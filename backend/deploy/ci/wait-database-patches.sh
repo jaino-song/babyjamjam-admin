@@ -18,8 +18,9 @@
 #   GH_BIN                      `gh` binary to invoke (default "gh"; override in tests)
 #   REQUIRED_JOB_NAME           optional; exact name of a job that must have
 #                                concluded "success" in every same-commit run
-#                                found. When no run is expected, check
-#                                prior push runs from newest to oldest, waiting
+#                                found, or in a newer run that repairs a failed
+#                                patch. When no run is expected, check prior
+#                                branch runs from newest to oldest, waiting
 #                                for unfinished runs and skipping successful
 #                                runs with a missing or skipped target job.
 #                                Unset or empty keeps the run-level check only.
@@ -127,6 +128,15 @@ lookup_jobs() {
         --jq '.jobs[] | "\(.name)\t\(.conclusion // "-")"'
 }
 
+patch_recovery_steps() {
+    local recovery="Re-run this Database Patches run"
+    case "$REF_NAME" in
+        main) recovery+=" or dispatch Database Patches on main with target=production" ;;
+        preview) recovery+=" or dispatch Database Patches on preview with target=dev" ;;
+    esac
+    printf '%s. After the patch succeeds, re-run the failed jobs of the Backend CI workflow or push again.' "$recovery"
+}
+
 # Exits 1 unless run $1 has a job named REQUIRED_JOB_NAME that concluded
 # "success". A skipped job is a failure: the run-level conclusion is "success"
 # even when the job that patches this backend's database never ran.
@@ -147,34 +157,42 @@ require_job_succeeded() {
         observed="$conclusion"
     done <<<"$jobs"
 
-    error "Database Patches run $id ($(run_url "$id")): job '$REQUIRED_JOB_NAME' is $observed, not success. The run did not patch the database this backend uses; fix or re-dispatch Database Patches for the target database, then re-run the failed jobs of the Backend CI workflow."
-    exit 1
-}
-
-# On a push without patch-trigger changes, a previous patch job failure can
-# still leave the schema behind the commit being deployed.
-check_previous_patch_job() {
-    local lookup_started_at="$1"
-    local runs id head_sha run_status run_conclusion completed_run
-    local jobs name conclusion job_conclusion recovery
-
-    if ! runs="$(lookup_api_with_retries "repos/$GITHUB_REPOSITORY/actions/workflows/database-patches.yml/runs" \
-        --method GET -f "branch=$REF_NAME" -f event=push \
-        -f "created=<$lookup_started_at" -f per_page=100 --paginate \
-        --jq '.workflow_runs[] | "\(.created_at) \(.id) \(.head_sha) \(.status) \(.conclusion // "-")"')"; then
-        warning "could not list Database Patches push runs on $REF_NAME after $LOOKUP_ATTEMPTS attempts. Proceeding without confirmation."
+    if check_recovery_patch_job "$id"; then
         return
     fi
 
-    while read -r _ id head_sha run_status run_conclusion; do
-        [[ -n "$id" && "$head_sha" != "$HEAD_SHA" ]] || continue
+    error "Database Patches run $id ($(run_url "$id")): job '$REQUIRED_JOB_NAME' is $observed, not success. The run did not patch the database this backend uses. $(patch_recovery_steps)"
+    exit 1
+}
+
+lookup_branch_runs() {
+    lookup_api_with_retries "repos/$GITHUB_REPOSITORY/actions/workflows/database-patches.yml/runs" \
+        --method GET -f "branch=$REF_NAME" -f "created=$1" -f per_page=100 --paginate \
+        --jq '.workflow_runs[] | "\(.created_at) \(.id) \(.head_sha) \(.event) \(.status) \(.conclusion // "-")"'
+}
+
+# Print the first relevant run ID and job conclusion. With a failed run's
+# timestamp, look for a verified success strictly after that run was created.
+find_patch_job() {
+    local runs="$1" failed_at="${2:-}"
+    local created_at id head_sha event run_status run_conclusion completed_run
+    local jobs name conclusion job_conclusion
+
+    while read -r created_at id head_sha event run_status run_conclusion; do
+        [[ -n "$id" ]] || continue
+        if [[ -n "$failed_at" ]]; then
+            [[ "$created_at" > "$failed_at" ]] || continue
+        elif [[ "$event" == push && "$head_sha" == "$HEAD_SHA" ]]; then
+            continue
+        fi
         if [[ "$run_status" != completed ]]; then
-            completed_run="$(wait_for_runs_to_complete "$id")" || exit 1
+            completed_run="$(wait_for_runs_to_complete "$id")" || return 1
             read -r _ _ run_conclusion <<<"$completed_run"
         fi
 
         if ! jobs="$(lookup_jobs "$id")"; then
-            warning "could not read jobs of previous Database Patches run $id ($(run_url "$id")) after $LOOKUP_ATTEMPTS attempts. Proceeding without confirmation."
+            [[ -z "$failed_at" ]] || continue
+            printf '%s unreadable\n' "$id"
             return
         fi
 
@@ -185,25 +203,64 @@ check_previous_patch_job() {
             [[ "$job_conclusion" == skipped ]] || break
         done <<<"$jobs"
 
-        if [[ "$job_conclusion" == success ]]; then
-            echo "Previous Database Patches run $id confirmed '$REQUIRED_JOB_NAME' succeeded."
-            return
-        fi
+        [[ -z "$failed_at" || "$job_conclusion" == success ]] || continue
         if [[ "$job_conclusion" == missing || "$job_conclusion" == skipped ]]; then
             [[ "$run_conclusion" == success ]] && continue
             job_conclusion+=" (run concluded $run_conclusion)"
         fi
 
-        recovery="Re-run this Database Patches push run"
-        case "$REF_NAME" in
-            main) recovery+=" or dispatch Database Patches with target=production to repair the database" ;;
-            preview) recovery+=" or dispatch Database Patches with target=dev to repair the database" ;;
-        esac
-        error "Previous Database Patches run $id ($(run_url "$id")): job '$REQUIRED_JOB_NAME' is $job_conclusion. $recovery. The gate requires a successful push run."
-        exit 1
+        printf '%s %s\n' "$id" "$job_conclusion"
+        return
     done <<<"$(LC_ALL=C sort -k1,1r -k2,2nr <<<"$runs")"
+    return 0
+}
 
-    warning "No Database Patches push run on $REF_NAME had a non-skipped job '$REQUIRED_JOB_NAME'. Proceeding without confirmation."
+# On a push without patch-trigger changes, a previous patch job failure can
+# still leave the schema behind the commit being deployed.
+check_previous_patch_job() {
+    local lookup_started_at="$1"
+    local runs result id job_conclusion
+
+    if ! runs="$(lookup_branch_runs "<$lookup_started_at")"; then
+        warning "could not list Database Patches runs on $REF_NAME after $LOOKUP_ATTEMPTS attempts. Proceeding without confirmation."
+        return
+    fi
+
+    result="$(find_patch_job "$runs")" || exit 1
+    read -r id job_conclusion <<<"$result"
+    case "$job_conclusion" in
+        "")
+            warning "No Database Patches run on $REF_NAME had a non-skipped job '$REQUIRED_JOB_NAME'. Proceeding without confirmation."
+            ;;
+        unreadable)
+            warning "could not read jobs of previous Database Patches run $id ($(run_url "$id")) after $LOOKUP_ATTEMPTS attempts. Proceeding without confirmation."
+            ;;
+        success)
+            echo "Previous Database Patches run $id confirmed '$REQUIRED_JOB_NAME' succeeded."
+            ;;
+        *)
+            error "Previous Database Patches run $id ($(run_url "$id")): job '$REQUIRED_JOB_NAME' is $job_conclusion. $(patch_recovery_steps)"
+            exit 1
+            ;;
+    esac
+}
+
+# A rerun keeps its original creation time. Use that time to distinguish
+# a repair from a successful patch that preceded the failed push.
+check_recovery_patch_job() {
+    local failed_id="$1"
+    local failed_at runs result id job_conclusion
+
+    [[ -n "$REQUIRED_JOB_NAME" ]] || return 1
+    failed_at="$(lookup_api_with_retries "repos/$GITHUB_REPOSITORY/actions/runs/$failed_id" \
+        --jq '.created_at // empty')" || return 1
+    [[ -n "$failed_at" ]] || return 1
+    runs="$(lookup_branch_runs ">$failed_at")" || return 1
+    result="$(find_patch_job "$runs" "$failed_at")" || return 1
+    read -r id job_conclusion <<<"$result"
+    [[ "$job_conclusion" == success ]] || return 1
+
+    echo "Database Patches run $id ($(run_url "$id")) cleared run $failed_id: job '$REQUIRED_JOB_NAME' succeeded."
 }
 
 # Polls the run IDs (first field of each line in $1). Prints the completed
@@ -266,9 +323,14 @@ require_runs_succeeded() {
 
     while read -r id _ conclusion; do
         [[ -n "$id" ]] || continue
-        ids+=("$id")
-        if [[ "$conclusion" != success ]]; then
-            error "Database Patches run $id concluded $conclusion; fix or approve the Database Patches run, then re-run the failed jobs of the Backend CI workflow."
+        if [[ "$conclusion" == success ]]; then
+            ids+=("$id")
+        elif ! check_recovery_patch_job "$id"; then
+            if [[ -n "$REQUIRED_JOB_NAME" ]]; then
+                error "Database Patches run $id concluded $conclusion ($(run_url "$id")). $(patch_recovery_steps)"
+            else
+                error "Database Patches run $id concluded $conclusion; fix or approve the Database Patches run, then re-run the failed jobs of the Backend CI workflow."
+            fi
             failed=true
         fi
     done <<<"$completed_runs"
@@ -281,7 +343,7 @@ require_runs_succeeded() {
         done
     fi
 
-    echo "Database Patches run(s) succeeded for $HEAD_SHA."
+    echo "Database Patches run(s) succeeded or were repaired for $HEAD_SHA."
 }
 
 main() {
