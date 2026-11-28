@@ -17,7 +17,7 @@
 |---|---|---|---|
 | 운영 | LightNode | 운영 트래픽, 스케줄러, 문서 잡, 문자 발송을 모두 처리 | 같음 |
 | 대기 | AWS Lightsail | 인스턴스 `babyjamjam-admin-server`가 **중지** 상태로 남아 있고, 스냅샷 `babyjamjam-admin-server-cold-standby-20261128`(80GB)이 있음. 삭제는 아직 안 함 | 스냅샷만 보관하고 인스턴스는 삭제 |
-| 스테이징 | Google Cloud Run | 스케줄러는 꺼져 있지만 API가 운영 DB에 붙어 있음 | BJJ-599에서 전용 DB로 분리 |
+| 스테이징 | Google Cloud Run | API는 dev DB 사용, 스케줄러는 꺼짐 | 같음 |
 
 - 백엔드 경로가 바뀐 `main` push는 검사와 DB 패치 대기 게이트가 통과한 뒤,
   `api.babyjamjam.com`이 LightNode를 가리킬 때만 LightNode에 배포합니다. 대기 게이트는 그
@@ -32,9 +32,9 @@
 - DNS 확인은 런타임 배포만 막습니다. `Database Patches` workflow는 별도로 돕니다. 그래서
   장애 전환 중에는 두 가지를 따로 통제합니다.
   - **이미지 SHA 고정:** `main` merge를 멈춥니다(B4).
-  - **운영 DB 패치 통제:** 조건에 맞는 `main` push뿐 아니라 `preview` push(preview가 운영
-    DB를 같이 쓰는 동안)와 수동 `production` 실행도 같은 운영 DB를 패치할 수 있습니다.
-    `preview` merge와 수동 실행도 멈추고, 끝나지 않은 패치 실행이 하나도 없는지 확인합니다.
+  - **운영 DB 패치 통제:** 조건에 맞는 `main` push와 수동 `target=production` 실행이
+    운영 DB를 패치합니다. 수동 운영 패치도 멈추고, 끝나지 않은 운영 패치 실행이 하나도 없는지
+    확인합니다. `preview` push는 dev DB를 패치합니다.
     실행 중인 것뿐 아니라 큐에 있거나 승인 대기 중인 것도 포함합니다. 패치 실행은 한 번에
     하나씩 돌기 때문에 큐에 있던 실행이 전환 도중에 시작할 수 있습니다.
 - 스케줄러 실행권(`scheduler_lease`의 `background-owner` 행, ADR-010)은 예약 작업만 막고
@@ -293,7 +293,8 @@ migration `20261126010000_baby_case_keys`가 추가됐습니다. 운영 DB에 �
 않습니다.
 
 1. **전환 결정 (B6).** LightNode가 일시적 장애가 아닌지 확인합니다. `main` merge를 멈추고,
-   운영 DB 패치(`preview` merge, 수동 실행, 끝나지 않은 모든 실행)를 1절대로 통제합니다.
+   운영 DB 패치(`main` push, 수동 `target=production`, 끝나지 않은 모든 운영 패치 실행)를
+   1절대로 통제합니다.
 2. **이미지와 DB 전제 확인 (B4, B5).** `main` tip SHA의 이미지 digest가 조회되는지
    확인합니다. 그 이미지의 migration과 운영 DB의 단계 적용 상태를 확인합니다. case 키 변경의
    단계 적용이 필요하면 `CI_AUTOMATION.md`의 "Release and recovery contract" 절차(기존 쓰기

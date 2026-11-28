@@ -77,10 +77,8 @@ is part of this change. Staging verification is required before production.
 `20261014000000_add_eformsign_doc_voided` adds nullable `eformsign_doc.voided_at` /
 `voided_by`; null means not voided. Only the BJJ-439 application reads them, so an
 older release treats a voided contract (signed ones included) as active again even
-while the columns exist. The preview backend shares the production database
-(`docs/devops-deployment-rules.md` §10 item 5, `docs/plans/2026-09-23-preview-cloud-run.md:239`),
-so a contract voided on preview is active for the production app until main runs this
-release; do not void contracts on preview before then, or promote main promptly.
+while the columns exist. Preview uses the dev database patched by `apply-dev`,
+so apply the void and rollback checks separately for dev and production.
 
 Rollback: roll forward only once the first contract is voided. Before any application
 rollback that crosses BJJ-439 run
@@ -90,6 +88,6 @@ a database where no void ever happened and refuses to drop the columns otherwise
 an ACCESS EXCLUSIVE lock on `eformsign_doc` before counting so no void can commit between
 the check and the DROP, so set `SET lock_timeout = '5s'` first if it should fail instead of
 queueing behind live traffic. The preflight is a point-in-time check only: before running
-it, stop or drain every backend that can void contracts on the shared database (preview
-Cloud Run AND production), and keep voiding unavailable while any pre-BJJ-439 runtime is
+it, stop or drain every backend that can void contracts on the target database,
+and keep voiding unavailable while any pre-BJJ-439 runtime is
 serving. Both are manual operator tools and are not wired into `database-patches.yml`.

@@ -4,10 +4,10 @@
 
 인증과 활성 지점 권한을 확인한 `GET /clients/baby-record-capability`는 `{ "enabled": true }`를 반환한다. 기존 지점 설정은 등록, 링크 발급, 큐 처리에 영향을 주지 않는다. 승인된 백필의 원래 케이스 ID, 아기 ID, 서명 회차와 유효한 단일 링크는 저장된 출처를 바탕으로 이어진다. 그룹 준비 이후에는 그룹 선택과 담당자 검증을 적용한다. 배정 변경 등으로 철회된 링크는 새 발급으로 되살아나지 않는다.
 
-preview와 production이 DB를 공유하는 동안에는 additive 스키마와 기존 단일 고객·일정 unique 키가 공존할 수 있다. 이 상태에서도 전 지점의 예약 전 등록에 아기와 담당 배정을 저장할 수 있다. 여러 케이스를 생성하는 예약 확정은 케이스별 키 전환이 필요하다. 기존 키와 충돌하면 HTTP 409 `REQUEST_CONFLICT`와 사유 `SERVICE_RECORD_CASE_KEYS_NOT_STAGED`를 반환한다. 확정 상태, 케이스, 발송 작업은 같은 트랜잭션에서 롤백되며 기존 등록 초안과 배정은 남는다. 예약 확정 상태를 포함한 신규 등록에서 같은 충돌이 나면 그 등록 요청 전체가 롤백된다.
+케이스별 키 전환 전에는 각 DB에서 additive 스키마와 기존 단일 고객·일정 unique 키가 공존할 수 있다. 이 상태에서도 전 지점의 예약 전 등록에 아기와 담당 배정을 저장할 수 있다. 여러 케이스를 생성하는 예약 확정은 케이스별 키 전환이 필요하다. 기존 키와 충돌하면 HTTP 409 `REQUEST_CONFLICT`와 사유 `SERVICE_RECORD_CASE_KEYS_NOT_STAGED`를 반환한다. 확정 상태, 케이스, 발송 작업은 같은 트랜잭션에서 롤백되며 기존 등록 초안과 배정은 남는다. 예약 확정 상태를 포함한 신규 등록에서 같은 충돌이 나면 그 등록 요청 전체가 롤백된다.
 
 - 스키마 승격 전 DB 대상, migration ledger, 모든 활성 및 복구 리비전의 키 호환성을 확인한다. 키 전환과 다태아 예약 확정 검증은 격리 복제본에서 수행한다.
-- 키 전환 전에는 해당 DB에 쓰는 `Database Patches`의 대기·실행 중인 구버전 run을 모두 종료하고, 이후 push와 수동 dispatch가 replay 보호가 포함된 리비전을 사용하도록 한다. preview push, main push, production dispatch는 같은 운영 DB를 대상으로 한다. 전환 중에는 다른 DB 패치나 배포를 시작하지 않는다. 키 상태 검증에 실패하면 패치를 중단하고 해당 DB의 인덱스와 migration ledger를 확인한다.
+- 키 전환 전에는 해당 DB에 쓰는 `Database Patches`의 대기·실행 중인 구버전 run을 모두 종료하고, 이후 push와 수동 dispatch가 replay 보호가 포함된 리비전을 사용하도록 한다. `main` push와 `target=production` dispatch는 운영 DB를, `dev`·`preview` push와 `target=dev` dispatch는 dev DB를 대상으로 한다. 전환 중에는 같은 DB를 대상으로 다른 패치나 배포를 시작하지 않는다. 키 상태 검증에 실패하면 패치를 중단하고 해당 DB의 인덱스와 migration ledger를 확인한다.
 - 화면 확인용 preview는 배포 워크플로에서 `SCHEDULERS_ENABLED=false`를 확인한다. 등록 화면은 읽기 전용으로 확인한다. 등록·예약 확정 저장과 발송·재시도 요청은 실제 쓰기 또는 즉시 발송을 일으킬 수 있다. DB 쓰기와 통신사 동작은 격리 PostgreSQL과 vendor stub으로 검증한다.
 
 ## 운영 DB 키 전환
@@ -15,7 +15,7 @@ preview와 production이 DB를 공유하는 동안에는 additive 스키마와 �
 `backend/scripts/cutover-baby-case-keys.sh`는 승인된 점검 시간에 운영자가 수동 실행한다. `Database Patches`는 기존처럼 현재 키에 맞는 SQL을 재실행한다.
 
 1. 독립적으로 확인한 운영 DB 직접 연결을 사용한다. 기존 자격 증명과 libpq 설정으로 `PGHOST`, `PGDATABASE`, `PGUSER`를 지정하고 TCP 연결은 `PGSSLMODE=verify-full`로 검증한다. 비밀번호와 접속 URI를 인자나 작업 기록에 넣지 않는다.
-2. 기존 런타임 확인 결과에서 ingress와 인증·콜백 경로가 LightNode 및 같은 DB를 쓰는 Cloud Run preview로 한정되고, 양쪽의 현재·복구 리비전이 두 키 레이아웃을 처리하는지 확인한다. LightNode의 scheduler lease 갱신을 유지하고 수동 failover는 해제 상태로 둔다. 두 서비스는 실행 상태를 유지하며 키 전환 명령 자체에서 DB 쓰기를 일시 정지한다.
+2. 운영 DB를 쓰는 ingress와 인증·콜백 경로가 LightNode로 한정되고, LightNode의 현재·복구 리비전이 두 키 레이아웃을 처리하는지 확인한다. LightNode의 scheduler lease 갱신을 유지하고 수동 failover는 해제 상태로 둔다. LightNode는 실행 상태를 유지하며 키 전환 명령 자체에서 DB 쓰기를 일시 정지한다. Cloud Run preview는 dev DB를 사용한다.
 3. 해당 DB를 대상으로 실행 중이거나 대기 중인 DB patch·배포가 없는 상태를 확인하고 전환 종료까지 신규 실행을 막는다. 실패한 patch가 남긴 부분 적용 상태도 먼저 확인하고 해결한다. 운영 DB에서 시험용 데이터나 lease 행을 만들지 않는다.
 4. `backend/scripts/cutover-baby-case-keys.test.sh`로 폐기 가능한 PostgreSQL 회귀를 실행한다. 테스트는 `rehearse`로 정본 SQL과 검증을 실행한 뒤 롤백한다. 운영 창에서는 검토된 커밋에서 `backend/scripts/cutover-baby-case-keys.sh apply`를 한 번 실행한다.
 5. `Baby case keys verified (COMMIT).`을 성공 기준으로 삼는다. 성공과 롤백 모두 DB 세션이 끝나면 대기하던 호환 writer가 자동으로 진행한다. 종료 결과가 불명확하면 아래 읽기 전용 SQL로 키 레이아웃을 확인한다. 잠금 충돌로 거절되면 진행 중인 트랜잭션이나 유지보수 작업의 종료를 확인한다. 공급사 시도가 남아 있으면 기존 조회·대조 절차로 상태를 확인한다. 발송 결과 불명 사유로 실패한 제공기록 링크 작업이 하나라도 있으면 아래의 중단 기준을 적용한다. 실패한 명령을 자동 재시도하지 않는다.

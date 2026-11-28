@@ -22,7 +22,9 @@
 #                                was skipped did not patch the database the
 #                                backend uses (BJJ-484), so a skipped, missing or
 #                                failed required job fails the gate. Unset or
-#                                empty keeps the run-level check only.
+#                                empty keeps the run-level check only. Backend
+#                                CI supplies the dev job on preview and the
+#                                production job on main.
 
 set -euo pipefail
 

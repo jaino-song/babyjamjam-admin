@@ -30,7 +30,7 @@
 | 브랜치 | 역할 | 프론트(Vercel) | 백엔드 | DB 패치 잡 |
 |---|---|---|---|---|
 | `dev` | 통합 대상. 모든 feature/fix PR의 목적지 | 빌드 안 함 (2026-08-06부터, [외부] Ignored Build Step) | 배포 없음. 로컬 `localhost:3001`로 테스트 | `apply-dev` (prisma 경로 push 시) |
-| `preview` | 릴리스 후보 검증 | preview 빌드 | Google Cloud Run `babyjamjam-api-preview` (`*.run.app`, asia-northeast3, min 0 / max 1), push 시 `deploy-cloudrun` 잡이 자동(`apply-production` 뒤, BJJ-341부터). runbook: `docs/plans/2026-09-23-preview-cloud-run.md` | `apply-production` (운영 DB, BJJ-484) |
+| `preview` | 릴리스 후보 검증 | preview 빌드 | Google Cloud Run `babyjamjam-api-preview` (`*.run.app`, asia-northeast3, min 0 / max 1), push 시 `deploy-cloudrun` 잡이 자동. runbook: `backend/deploy/cloudrun/README.md` | `apply-dev` (dev DB, BJJ-599) |
 | `main` | 프로덕션 | production 빌드 (`admin.babyjamjam.com`, `m.admin.babyjamjam.com`) | **LightNode** 하나(2026-11-27 결정, BJJ-597). 백엔드 경로가 바뀐 push는 검사와 DB 패치 대기 게이트(`wait-database-patches`)가 통과한 뒤, `api.babyjamjam.com` DNS가 LightNode일 때 `deploy-lightnode` 잡이 배포한다. 대기 게이트는 그 커밋의 `Database Patches` 실행이 조회되면 각 실행이 끝나고 그 안의 `apply production database patches` 잡이 성공하기를 기다린다(실행이 성공으로 끝나도 그 잡이 건너뛰어졌으면 실패). 조회되지 않으면 변경 파일로 판단한다(`backend/prisma/`나 패치 workflow 파일이 바뀌었으면 실행을 기다리다 없으면 실패, 아니면 바로 통과). 게이트 통과가 항상 패치 성공을 뜻하지는 않는다: 리플레이 스크립트만 바뀐 커밋에서 실행이 아직 조회되지 않았거나, 변경 파일 비교가 실패한 채 실행이 나타나지 않으면 패치 확인 없이 통과한다. **AWS Lightsail은 대기 서버**이고 main push로는 배포되지 않는다(2026-11-28 기준 인스턴스 중지 + 스냅샷 보관, 삭제는 리허설 뒤). 장애 전환 초안은 `backend/deploy/lightsail/COLD_STANDBY_FAILOVER.md`(아직 실행 불가) | `apply-production` |
 
 규칙:
@@ -38,8 +38,8 @@
 1. **`main`에 직접 커밋 금지.** 승격은 `dev → preview → main` PR로만. (`README.md`)
 2. **preview/main 룰셋은 linear history + Vercel deploy 체크 필수** [외부]. squash 승격은 다음 승격에서 대량 add/add 충돌을 만든다 (2026-07 실측, 79건). 승격 PR은 merge commit으로.
 3. **dev 호스팅은 없다.** dev Railway는 2026-07-16 삭제, dev Vercel 빌드는 2026-08-06 제거. `*-dev.up.railway.app`, `dev.m.admin.*` 같은 URL을 전제로 한 설정·안내는 전부 오류다.
-4. **preview 백엔드는 프로덕션과 같은 Supabase DB를 본다** (2026-07-17 Railway env 실측: NODE_ENV 외 53개 값 동일). preview 승격 = prod 데이터에 적용이라고 전제한다. 진짜 격리가 필요하면 preview 전용 DB 분리가 선행 과제다.
-5. **업데이트(2026-11-27 사용자 결정, BJJ-597/BJJ-598): 프로덕션은 LightNode 하나, AWS Lightsail은 cold standby.** (2026-10-31의 "Lightsail 주 호스트, LightNode 상시 warm standby" 결정을 대체한다.) 운영 트래픽과 예약 작업(스케줄러·문서 잡·문자 발송)을 처리하는 런타임은 LightNode 하나다. 단, Cloud Run preview API는 BJJ-599에서 분리하기 전까지 같은 운영 DB에 붙어 있다(스케줄러는 꺼짐, 위 4번). 백엔드 경로가 바뀐 main push는 검사와 DB 패치 대기 게이트가 통과한 뒤 `deploy-lightnode`로 LightNode에만 배포한다. `resolve-backend-deploy-target`(`backend/deploy/fallback-server/ci/resolve-deploy-target.mjs`)은 `api.babyjamjam.com` DNS가 LightNode일 때만 `lightnode`를 돌려주고, DNS가 Lightsail이면(장애 전환 중) **실패**한다 — 그동안의 운영 배포는 사람이 `Lightsail operations` workflow로 한다. 이 확인은 런타임 배포만 막는다: `Database Patches` workflow는 별도로 돈다. 그래서 전환 중에는 이미지 SHA를 고정하려고 main merge를 멈추고, 이와 별개로 운영 DB 패치를 통제한다 — 조건에 맞는 main·preview push와 수동 `production` 실행이 모두 같은 운영 DB를 패치할 수 있으므로 preview merge와 수동 실행도 멈추고, 실행 중·큐 대기·승인 대기를 포함해 끝나지 않은 패치 실행이 하나도 없는지 확인한다(패치 실행은 한 번에 하나씩 돌아 큐에 있던 실행이 전환 도중에 시작할 수 있다). `deploy-lightsail`·`deploy-lightnode-standby` 잡과 `ci/standby-decision.sh`·`ci/newer-primary-release.sh`는 삭제됐다. Lightsail 인스턴스는 2026-11-28 중지·스냅샷했고 아직 삭제하지 않았다(삭제는 리허설 뒤). preview는 Cloud Run 그대로다. 장애 전환 절차는 `backend/deploy/lightsail/COLD_STANDBY_FAILOVER.md`에 초안으로 있으며, 그 문서의 차단 항목이 닫히기 전에는 실행할 수 없다. Sentry/컨트롤러 자동 전환은 설치하지 않는다. **어떤 시점에도 스케줄러 lease를 쥔 런타임은 하나여야 한다** (DB lease, ADR-010; 중복 발송 위험, §5 참고). 이 문서 §4.1과 `backend/deploy/**`의 나머지 서술 중 "Lightsail 주 호스트"·"LightNode passive standby"를 전제로 한 부분은 역사 기록이며 BJJ-604에서 정리한다.
+4. **preview 백엔드는 로컬 개발과 같은 dev Supabase DB를 사용한다** (2026-11-28, BJJ-599). 스테이징의 읽기·쓰기는 공유 dev DB를 대상으로 한다.
+5. **업데이트(2026-11-27 사용자 결정, BJJ-597/BJJ-598): 프로덕션은 LightNode 하나, AWS Lightsail은 cold standby.** (2026-10-31의 "Lightsail 주 호스트, LightNode 상시 warm standby" 결정을 대체한다.) 운영 트래픽과 예약 작업(스케줄러·문서 잡·문자 발송)을 처리하는 런타임은 LightNode 하나다. 백엔드 경로가 바뀐 main push는 검사와 DB 패치 대기 게이트가 통과한 뒤 `deploy-lightnode`로 LightNode에만 배포한다. `resolve-backend-deploy-target`(`backend/deploy/fallback-server/ci/resolve-deploy-target.mjs`)은 `api.babyjamjam.com` DNS가 LightNode일 때만 `lightnode`를 돌려주고, DNS가 Lightsail이면(장애 전환 중) **실패**한다 — 그동안의 운영 배포는 사람이 `Lightsail operations` workflow로 한다. 이 확인은 런타임 배포만 막는다: `Database Patches` workflow는 별도로 돈다. 그래서 전환 중에는 이미지 SHA를 고정하려고 main merge를 멈추고, 이와 별개로 운영 DB 패치를 통제한다 — 조건에 맞는 `main` push와 수동 `target=production` 실행이 운영 DB를 패치하므로 수동 운영 패치도 멈추고, 실행 중·큐 대기·승인 대기를 포함해 끝나지 않은 운영 패치 실행이 하나도 없는지 확인한다(패치 실행은 한 번에 하나씩 돌아 큐에 있던 실행이 전환 도중에 시작할 수 있다). `deploy-lightsail`·`deploy-lightnode-standby` 잡과 `ci/standby-decision.sh`·`ci/newer-primary-release.sh`는 삭제됐다. Lightsail 인스턴스는 2026-11-28 중지·스냅샷했고 아직 삭제하지 않았다(삭제는 리허설 뒤). preview는 Cloud Run 그대로다. 장애 전환 절차는 `backend/deploy/lightsail/COLD_STANDBY_FAILOVER.md`에 초안으로 있으며, 그 문서의 차단 항목이 닫히기 전에는 실행할 수 없다. Sentry/컨트롤러 자동 전환은 설치하지 않는다. **어떤 시점에도 스케줄러 lease를 쥔 런타임은 하나여야 한다** (DB lease, ADR-010; 중복 발송 위험, §5 참고). 이 문서 §4.1과 `backend/deploy/**`의 나머지 서술 중 "Lightsail 주 호스트"·"LightNode passive standby"를 전제로 한 부분은 역사 기록이며 BJJ-604에서 정리한다.
 
 ---
 
@@ -99,27 +99,27 @@ PR을 `dev`에 열면 아래 워크플로가 돌고, 필수 체크는 GitHub 브
 - BJJ-439을 가로지르는 앱 롤백 전에 반드시 `psql "$DIRECT_URL" -v ON_ERROR_STOP=1 -f backend/prisma/scripts/preflight-app-rollback-voided.sql`을 실행한다. 무효화된 행이 하나라도 있으면 실패한다(컬럼이 없으면 notice와 함께 통과).
 - LightNode Fallback의 수동 롤백(`babyjamjam-fallback-server rollback`, `backend/deploy/fallback-server/operator.sh` `rollback_release`)도 같다. 이 명령은 `previous-image-tag`로 한 단계 되돌리므로, BJJ-439이 들어간 첫 main 배포 직후에는 BJJ-439 이전 릴리스로 돌아간다 — 실행 전에 위 preflight를 먼저 돌린다. 배포 실패 시의 자동 복구(`deploy_release`/`replace_temporary_active_release`)는 직전 실행 중이던 릴리스로만 돌아가므로, BJJ-439을 가로지르는 경우는 첫 배포가 실패할 때뿐이다.
 - `rollback-eformsign-doc-voided.sql`은 무효화가 한 번도 없던 DB 전용이며, 무효화된 행이 있으면 DROP을 거부한다.
-- preflight는 **실행 시점의 확인일 뿐**이다. 실행 전에 같은 DB를 쓰는 계약 무효화 가능 백엔드(preview Cloud Run과 프로덕션 모두 — DB 공유)를 모두 중지하거나 드레인하고, BJJ-439 이전 런타임이 서빙되는 동안에는 무효화를 사용할 수 없게 유지한다. 그렇지 않으면 preflight와 앱 다운그레이드 사이에 새 무효화가 생길 수 있다.
+- preflight는 **실행 시점의 확인일 뿐**이다. 실행 전에 대상 DB에서 계약을 무효화할 수 있는 백엔드를 모두 중지하거나 드레인하고, BJJ-439 이전 런타임이 서빙되는 동안에는 무효화를 사용할 수 없게 유지한다. 그렇지 않으면 preflight와 앱 다운그레이드 사이에 새 무효화가 생길 수 있다.
 - `rollback-eformsign-doc-voided.sql`은 카운트 전에 `eformsign_doc`에 ACCESS EXCLUSIVE 락을 잡아 카운트와 DROP 사이에 void가 커밋되지 못하게 한다. 대신 진행 중인 쓰기 뒤에서 대기하므로, 실행 전에 `SET lock_timeout = '5s'` 같은 값을 세션에 설정해 라이브 트래픽 뒤에서 큐잉되는 대신 실패하게 할 수 있다.
-- preview 백엔드는 프로덕션과 같은 DB를 쓴다(§10 5번, `docs/plans/2026-09-23-preview-cloud-run.md:239`). preview에서 무효화한 계약은 main이 이 릴리스를 배포하기 전까지 프로덕션 앱에서 활성으로 보인다. main이 이 릴리스를 돌리기 전에는 preview에서 계약을 무효화하지 말고, 하게 되면 main 승격을 지체하지 않는다.
+- Preview는 dev DB를 사용한다. 무효화와 롤백 조건을 dev와 운영에서 각각 확인한다.
 - 두 SQL은 수동 운영자 도구다. `database-patches.yml`에 배선하지 않는다(void 이후 매 패치 런이 실패한다).
 
 #### 3.2.2 계약 authority 전환·앱 롤백 게이트 (2026-11-13 PLAN R4)
 
 이 절은 `eformsign_contract_authority`를 도입하는 후보의 **수동 실행 전 게이트**다. 문서/도구 구현이나 CI 성공은 maintenance, 운영 SQL, 승격·배포, 발송 승인이 아니다. §3.2.1의 voided 롤백 preflight와 기존 릴리스 게이트도 함께 적용한다. 상세 상태/retention 계약은 `docs/adr/ADR-005-durable-eformsign-document-jobs.md`를 확인한다.
 
-**공유 DB와 writer 차단이 먼저다.** preview Cloud Run과 DNS가 선택한 main 런타임이 같은 운영 DB를 사용한다. 패치 전에 다음 실행 기록을 완성하고 ALL-writer quiesce를 시작한다.
+**대상 DB를 확인하고 모든 writer를 먼저 차단한다.** Preview Cloud Run은 dev DB를, DNS가 선택한 운영 런타임은 운영 DB를 쓴다. 각 DB를 패치하기 전에 다음 실행 기록을 완성하고 그 DB의 ALL-writer quiesce를 시작한다.
 
-- DB identity(시크릿 제외), 후보 source SHA·이미지 digest/Cloud Run revision, 현재 실행 중인 release와 자동 복구할 previous release의 source·digest를 기록한다. Lightsail, LightNode active/passive·standby, 모든 preview 구/신 revision, 별도 API·worker·scheduler, 수동 복구·legacy create·pointer 갱신 경로, lease를 획득하거나 나중에 활성화될 수 있는 런타임을 모두 포함한다.
+- DB identity(시크릿 제외), 후보 source SHA·이미지 digest/Cloud Run revision, 현재 실행 중인 release와 자동 복구할 previous release의 source·digest를 기록한다. 대상 DB에 접근하는 런타임과 경로를 모두 포함한다. 운영에서는 Lightsail과 LightNode의 active/passive·standby를, dev에서는 Preview의 구/신 revision과 로컬 서버를 확인한다. 각 환경의 별도 API·worker·scheduler, 수동 복구·legacy create·pointer 갱신 경로, lease를 획득하거나 나중에 활성화될 수 있는 런타임도 확인한다.
 - 각 writer의 실제 차단/드레인 수단, 리소스/revision, 적용 시각, 진행 중 요청·작업 0의 근거, 재시작·배포·트래픽 변경 뒤에도 차단이 유지되는 근거를 기록한다. accepting 플래그 하나, preview scheduler OFF, health/readiness, DB shared/direct 선택, route `BLOCKED`/`DEGRADED`는 전체 writer 차단 증거가 아니다.
 - **현재 소스에서 중앙 ALL-writer fence는 입증되지 않았다.** Fallback `stop`은 후속 deploy의 재기동을 막지 않으며 Cloud Run deploy는 새 revision으로 트래픽을 옮긴다. 기존 제어로 위 증거를 완성할 수 없으면 **패치·승격 직전의 최종 실행 게이트에서 STOP**한다. 운영자가 유지보수 방식과 전체 writer 차단을 결정·승인해야 재개할 수 있다. 여기서는 새 스위치/명령, 운영 승인 또는 자동화 변경을 가정하지 않는다.
 
 **차단 → 승인된 스키마 패치 → 검증 → preview 직전 두 보고서 → main 직전 두 보고서 → compatible main health** 순서를 지킨다.
 
-1. ALL-writer 차단을 유지한 상태에서만 §3.1/§3.3의 승인된 멱등 SQL 경로로 스키마를 먼저 적용한다. 원격 `prisma migrate deploy`/`db push`는 금지한다. `database-patches.yml`의 해당 source/ref와 `apply-production` 실제 성공을 기록한다. `target=preview`는 공유 운영 DB를 패치하지 않는다. 두 preflight 파일은 자동 패치 workflow에 추가하지 않는다.
+1. ALL-writer 차단을 유지한 상태에서만 §3.1/§3.3의 승인된 멱등 SQL 경로로 스키마를 먼저 적용한다. 원격 `prisma migrate deploy`/`db push`는 금지한다. `database-patches.yml`의 해당 source/ref와 대상 DB 잡의 실제 성공을 기록한다. Preview는 `target=dev`의 `apply-dev`, 운영은 `target=production`의 `apply-production`을 사용한다. 두 preflight 파일은 자동 패치 workflow에 추가하지 않는다.
 2. 소스의 세 patch 잡은 기존 선행 패치 뒤 `20261109120000_add_service_record_day_period_mismatch_kept_at` → `20261110120000_raise_service_record_token_expiry_end_plus_8` → `20261111120000_add_eformsign_contract_authority` → `20261111130000_add_eformsign_document_job_progress_detail` 순서다. 이후 기존 verifier 순서도 유지한다: `verify-service-end-notice-suppression.sql` → `verify-employee-client-hardening.sql` → `verify-replacement-schedule-start-date.sql` → `verify-receipt-link-patches.sql`. 날짜만 보고 다른 순서로 재조립하지 않는다.
 3. authority/job generation/progress_detail 컬럼, authority의 scoped NO ACTION FKs·CHECK·unique 제약과 RLS, 필수 SELECT 권한이 실제로 존재하는 schema 증거를 확인한다. `progress_detail` CHECK는 해당 migration에 포함된다. `verify-eformsign-contract-authority.sql`은 fixture를 쓰고 롤백하는 **일회용 owned CI DB 전용** 검증이며 운영 DB에서 실행하지 않는다. 정확한 후보의 fresh PostgreSQL CI에서 전체 migrations → 이 verifier → 실제 SQL-file 테스트 → cleanup 성공을 먼저 확인한다. 배포의 `/health/schema`는 트래픽 전환 후 검사여서 사전 schema 증거를 대신하지 못한다. 스키마/권한 미확인·검증 실패는 STOP이다.
-4. 패치 후 차단이 계속 유지됨을 확인하고 **preview 승격 직전** 아래 두 수동 보고서를 승인된 동일 direct/session DB URL로 실행한다(저장소 루트 기준). URL 값·고객 식별자·payload는 기록하지 않고 실행 source, 시각, 집계, 종료 코드만 기록한다.
+4. 패치 후 차단이 계속 유지됨을 확인하고 **preview 승격 직전** 아래 두 수동 보고서를 승인된 dev direct/session DB URL로 실행한다(저장소 루트 기준). URL 값·고객 식별자·payload는 기록하지 않고 실행 source, 시각, 집계, 종료 코드만 기록한다.
 
    ```sh
    psql --no-psqlrc --set ON_ERROR_STOP=1 --dbname "$DIRECT_URL" --file backend/prisma/scripts/preflight-eformsign-contract-authority-cutover.sql
@@ -135,8 +135,8 @@ PR을 `dev`에 열면 아래 워크플로가 돌고, 필수 체크는 GitHub 브
    | rollback, authority/미해결 효과/bound nonterminal 모두 없음 | `OLD_APP_ROLLBACK_PREFLIGHT_CLEAR` — 계속 차단된 동안의 구 앱 롤백 사전 조건만 충족 |
 
    cutover는 unbound staff-contract create의 queued(재시도 포함)/processing/reconciling/requires_attention, payload 또는 active key가 남은 failed, payload가 만료·purge됐어도 같은 scope의 미해결 create/create_draft 효과가 남은 failed를 거부한다. service-record request key와 revision payload는 별도 집계하며 계약 job으로 바꾸지 않는다. 모든 started/uncertain create/create_draft 효과를 durable authority reference의 bound/unbound로 구분하고 unbound 효과는 job 유무와 무관하게 거부한다. 업무 generation 문자열이 authority UUID와 같다고 추측하지 않는다. legacy blocker는 기존 호환 앱/운영자 경로로 해결하고 전체 차단·새 보고서를 다시 확인한다. 자동 완료·재발송·backfill은 하지 않는다.
-5. preview에서는 health/UI/read-only 검증만 수행하고 **main이 검증된 authority-compatible source/artifact로 건강하게 실행될 때까지 모든 계약 writer를 차단**한다. API/legacy/pointer/manual 경로도 포함한다. 새 preview가 만든 authority를 구 main worker·수동 복구·retention이 보게 하지 않는다. preview lease owner는 0이다.
-6. **첫 main 배포 직전에도 ALL-writer quiesce 아래 두 보고서를 모두 새로 실행**한다. preview 때 성공한 결과를 재사용하지 않는다. 사이에 구 main writer가 재개됐다면 다시 전체를 차단하고 새 보고서를 얻는다. 첫 main 배포 실패 시 Lightsail `deploy_environment`, Fallback `deploy_release`/`replace_temporary_active_release`는 현재의 구 릴리스를 자동 복구한다. 이를 끄는 기존 스위치는 없다. 따라서 첫 main 전환은 **모든 phase의 authority 0(닫힌 closed 포함), generation-bound nonterminal job 0, 모든 미해결 create/create_draft 효과 0, legacy report clear**가 필수다. 어느 집계든 blocker가 있거나 보고서가 실패하면 최종 실행 게이트에서 STOP하고 운영자 결정을 기다린다. `roll-forward-only`라는 선언이나 새 후보의 호환성만으로 이 첫 전환 조건을 우회하지 않는다.
+5. preview에서는 health/UI/read-only 검증만 수행한다. 운영 전환에서는 **main이 검증된 authority-compatible source/artifact로 건강하게 실행될 때까지 모든 운영 계약 writer를 차단**한다. API/legacy/pointer/manual 경로도 포함한다. preview lease owner는 0이다.
+6. **첫 main 배포 직전에도 운영 DB의 ALL-writer quiesce 아래 두 보고서를 모두 새로 실행**한다. Preview 보고서는 dev DB의 결과다. 사이에 구 main writer가 재개됐다면 다시 전체를 차단하고 새 보고서를 얻는다. 첫 main 배포 실패 시 Lightsail `deploy_environment`, Fallback `deploy_release`/`replace_temporary_active_release`는 현재의 구 릴리스를 자동 복구한다. 이를 끄는 기존 스위치는 없다. 따라서 첫 main 전환은 **모든 phase의 authority 0(닫힌 closed 포함), generation-bound nonterminal job 0, 모든 미해결 create/create_draft 효과 0, legacy report clear**가 필수다. 어느 집계든 blocker가 있거나 보고서가 실패하면 최종 실행 게이트에서 STOP하고 운영자 결정을 기다린다. `roll-forward-only`라는 선언이나 새 후보의 호환성만으로 이 첫 전환 조건을 우회하지 않는다.
 7. 보고서부터 compatible main 배포·health/source·digest 확인까지 ALL-writer 차단을 연속 유지한다. 자동으로 구 앱이 복구되면 차단을 유지하고 재시도 전에 두 보고서를 다시 실행한다. 예외적으로 **기록된 previous release 자체가 이미 authority-compatible source+digest로 검증된 경우에만** compatible previous-artifact 경로를 고려할 수 있다. closed 및 미해결 reference가 있는 terminal history의 retention, unresolved guard와 provider 경로 검증 근거를 기록한다. 근거가 없으면 검증된 롤백 타깃은 없고 roll-forward-only이며, 자동 구 버전 복구가 가능한 첫 배포는 여전히 STOP이다.
 8. writer 재개 전에 기존 `status`, `standby-status`, `lightsail-operations.yml` `status` 경로로 서빙하거나 lease를 잡을 수 있는 **모든** 런타임의 source·digest/revision·역할을 기록한다. DNS가 선택한 active와 lagging standby까지 확인하고 허용된 호환 writer만 재개한다. 활성 production scheduler owner는 정확히 1, preview는 0으로 유지한다. 내부 health, public edge, `/health/schema`, 계약 regression/smoke, 오류율·latency·재시작/연결 상태와 관찰 기간, 안전한 rollback rehearsal 등 기존 게이트는 별도로 충족한다. SQL 성공은 런타임 검증/운영 승인을 대신하지 않는다.
 
@@ -144,20 +144,20 @@ PR을 `dev`에 열면 아래 워크플로가 돌고, 필수 체크는 GitHub 브
 
 ### 3.3 적용 순서 — 스키마가 코드보다 먼저
 
-- **마이그레이션이 있는 변경은 dev 병합 전에 preview/production DB를 먼저 패치한다.**
+- **마이그레이션이 있는 변경은 dev 병합 전에 스테이징의 dev DB와 운영 DB를 먼저 패치한다.** 운영 DB 패치는 기존 승인 절차를 따른다.
   ```
   gh workflow run database-patches.yml --ref dev -f target=production
-  gh workflow run database-patches.yml --ref dev -f target=preview
+  gh workflow run database-patches.yml --ref dev -f target=dev
   ```
-  `--ref dev`가 핵심이다. preview/main의 워크플로 사본에는 새 스텝이 없다. `apply-production`은 `if: always()`라 skip된 preview 잡에 막히지 않는다. `-f target=preview`는 이제 어떤 백엔드도 쓰지 않는 preview 전용 DB(`PREVIEW_DATABASE_URL`)만 패치한다.
+  `--ref dev`가 핵심이다. 승격 전 preview/main의 워크플로 사본에는 새 스텝이 없다. `apply-production`은 `if: always()`라 skip된 preview 잡에 막히지 않는다.
 - push 트리거(`paths: backend/prisma/**`)는 브랜치 이름이 아니라 **백엔드가 실제로 쓰는 DB**를 패치한다 (BJJ-484):
-  - preview push와 main push는 둘 다 **운영 DB**를 패치한다 (`apply-production`). preview 백엔드(Cloud Run)와 main 백엔드가 같은 운영 DB를 쓰기 때문이다.
-  - dev push는 dev DB를 패치한다 (`apply-dev`).
-  - preview 전용 DB(`PREVIEW_DATABASE_URL`)는 수동 `-f target=preview` dispatch로만 패치한다 (`apply-preview`는 push에서 실행되지 않는다).
-  - 백엔드 배포 게이트(`wait for database patches`)는 같은 커밋의 `Database Patches` 런이 성공했을 뿐 아니라 그 안의 `apply production database patches` 잡이 `success`였는지까지 확인한다. 잡이 skipped이거나 없으면 게이트가 실패한다(런 단위 결론만 보면 skip된 잡도 `success`로 보인다).
+  - `dev`·`preview` push와 `target=dev` dispatch는 **dev DB**를 패치한다 (`apply-dev`).
+  - `main` push와 `target=production` dispatch는 **운영 DB**를 패치한다 (`apply-production`).
+  - 별도 DB(`PREVIEW_DATABASE_URL`)는 수동 `target=preview` dispatch로 패치한다 (`apply-preview`). dispatch 기본값이 `preview`이므로 스테이징 DB를 수동 패치할 때는 `target=dev`를 직접 선택한다.
+  - 백엔드 배포 게이트(`wait for database patches`)는 같은 커밋의 `Database Patches` 런이 성공했을 뿐 아니라 그 안의 대상 잡이 `success`였는지까지 확인한다. `preview`는 `apply dev database patches`, `main`은 `apply production database patches`를 확인한다. 잡이 skipped이거나 없으면 게이트가 실패한다(런 단위 결론만 보면 skip된 잡도 `success`로 보인다).
   - Cloud Run 배포 잡은 마지막에 `/health/schema`로 Prisma 컬럼이 DB에 모두 있는지 확인한다. 이 확인은 트래픽이 새 리비전으로 넘어간 **뒤에** 실행되므로 드리프트를 배포 후에 감지할 뿐 막지는 못한다.
-  - preview push, main push, `target=production` dispatch는 같은 concurrency 그룹(`database-patches-production`)을 쓴다. GitHub은 그룹당 실행 1개 + 대기 1개만 유지하므로 더 새로운 런이 대기에 들어오면 이전 대기 런이 취소된다. 게이트는 취소된 런을 실패로 처리하므로(fail closed) "취소된 push 런을 재실행한 뒤 Backend CI 실패 잡을 재실행한다".
-- 사고: PR #830(2026-10-18) preview 승격 후 preview 마이그레이션 6개가 운영 DB에 없어 preview 고객 화면 500 (BJJ-484). 수동 `-f target=production` dispatch(run 39125064314)로 복구. 원인은 preview push가 `apply-preview`(다른 DB)만 실행하고 `apply-production`을 skip했는데도 런이 `success`로 끝나 게이트를 통과한 것이다.
+  - `dev`·`preview` push와 `target=dev` dispatch는 `database-patches-dev`를, `main` push와 `target=production` dispatch는 `database-patches-production`을 쓴다. `target=preview`는 `database-patches-preview-db`를 쓴다. GitHub은 그룹당 실행 1개 + 대기 1개만 유지하므로 더 새로운 런이 대기에 들어오면 이전 대기 런이 취소된다. 게이트는 취소된 런을 실패로 처리하므로(fail closed) "취소된 push 런을 재실행한 뒤 Backend CI 실패 잡을 재실행한다".
+- 사고: PR #830(2026-10-18) 당시 Preview가 운영 DB를 쓰던 시기에, 승격 후 운영 DB에 마이그레이션 6개가 없어 Preview 고객 화면에서 500이 발생했다 (BJJ-484). 수동 `-f target=production` dispatch(run 39125064314)로 복구. 원인은 preview push가 `apply-preview`(다른 DB)만 실행하고 `apply-production`을 skip했는데도 런이 `success`로 끝나 게이트를 통과한 것이다.
 - 사고: `eformsign_doc` 컬럼(PR #407, 2026-07-28). 앱은 배포됐는데 프로덕션 DB에 컬럼이 없던 하루 동안 호환 SELECT가 `templateId`를 null로 채워 **10분 중복 발송 가드가 조용히 무력화**됐다. 2026-07-29 11:52 수동 dispatch로 복구.
 - 같은 유형: PR #616(2026-09-03). `backend-ci`가 `database-patches.yml`의 production 승인 대기와 무관하게 ~20분 만에 배포를 끝냈고, 새 코드가 아직 없던 `employee_schedule.terminated_at`/`scheduler_lease`를 조회해 데스크톱 목록이 500으로 빈 상태가 됐다.
 - 승격 후 확인: `git show origin/main:.github/workflows/database-patches.yml | grep -c '<패치 이름>'`.
@@ -288,7 +288,7 @@ Lightsail(2026-10-31 복귀)에도 같은 펜스 절차를 적용한다 (the sam
 
 1. `dev` CI 전부 green (`enforce` leg 포함). 조회는 §2-4 방식으로.
 2. 신규 migrations ↔ `database-patches.yml` 세 잡 배선 대조 (§3.2-2).
-3. 계약 authority 후보는 **패치 전에 §3.2.2의 ALL-writer quiesce·최종 운영 게이트**를 먼저 적용한다. preview/main 직전 두 보고서와 첫 main의 zero-authority 조건을 포함한다. 마이그레이션이 있으면 **먼저** `gh workflow run database-patches.yml --ref dev -f target=<preview|production>` 실행·성공 확인 (§3.3).
+3. 계약 authority 후보는 **패치 전에 §3.2.2의 ALL-writer quiesce·최종 운영 게이트**를 먼저 적용한다. preview/main 직전 두 보고서와 첫 main의 zero-authority 조건을 포함한다. 마이그레이션이 있으면 **먼저** `gh workflow run database-patches.yml --ref dev -f target=<dev|production>` 실행·성공 확인 (§3.3).
 4. 새 env 키가 있으면 `env.tpl` 갱신 + 원격 환경(Lightsail·LightNode 호스트 env 둘 다, preview Cloud Run Secret Manager, Vercel env)에 값 추가. 플래그는 아직 OFF.
 5. 승격 PR은 merge commit (linear history 룰셋).
 6. 배포 완료 확인: 백엔드 `/health/ready` 200 + `deploy Lightsail backend` 잡(장애 중이면 `deploy LightNode fallback backend`)의 tag/digest 일치, `deploy LightNode standby backend`가 같은 tag이거나 superseded(실패 표시라도 `current_tag`/`container_health`를 확인), 프론트 production 배포 sha.
@@ -315,7 +315,7 @@ Lightsail(2026-10-31 복귀)에도 같은 펜스 절차를 적용한다 (the sam
 2. 코드 먼저 배포하고 DB 패치를 나중에 → 호환 폴백이 가드를 무력화하는 창이 열림.
 3. `prisma migrate deploy`를 원격에 실행.
 4. `DATABASE_URL=… prisma db execute`로 prod에 적용했다고 믿음 (실제로는 dev에 적용됨).
-5. preview를 "격리된 스테이징"으로 전제 (prod DB 공유).
+5. preview를 로컬 개발과 분리된 DB로 전제 (dev DB 공유).
 6. dev 호스팅 URL을 전제로 한 설정.
 7. Vercel 빌드 브랜치를 프로젝트 하나에서만 변경.
 8. `gh run list --commit`으로 "CI 대기중"이라고 보고.

@@ -190,7 +190,7 @@ run_script() {
         GH_TOKEN=fake-token \
         GITHUB_REPOSITORY="acme/widgets" \
         HEAD_SHA="$HEAD_SHA_FIXTURE" \
-        REF_NAME="main" \
+        REF_NAME="${REF_NAME:-main}" \
         BEFORE_SHA="${BEFORE_SHA:-$BEFORE_SHA_FIXTURE}" \
         POLL_SECONDS="${POLL_SECONDS:-0}" \
         APPEAR_TIMEOUT_SECONDS="${APPEAR_TIMEOUT_SECONDS:-0}" \
@@ -208,7 +208,7 @@ run_script() {
 reset_scenario_env() {
     unset BEFORE_SHA POLL_SECONDS APPEAR_TIMEOUT_SECONDS COMPLETE_TIMEOUT_SECONDS
     unset CHANGED_FILES COMPARE_FAIL RUNS_PRIMARY PRIMARY_FAIL RUNS_FALLBACK FALLBACK_FAIL
-    unset REQUIRED_JOB_NAME
+    unset REF_NAME REQUIRED_JOB_NAME
     for name in $(compgen -v | grep -E '^RUN_STATUS_SEQUENCE_|^RUN_STATUS_FAIL_UNTIL_|^JOBS_JSON_|^JOBS_FAIL_' || true); do
         unset "$name"
     done
@@ -339,9 +339,8 @@ grep -Fq 'Database Patches run(s) succeeded' <<<"$out" \
     || fail "scenario 10: expected the success message, got: $out"
 
 # --- BJJ-484: REQUIRED_JOB_NAME. A run can conclude "success" while the job
-#     that patches this backend's database was skipped (preview push ran only
-#     apply-preview). The jobs fixtures below are raw GitHub payloads; the fake
-#     gh runs the script's own --jq over them with real jq.
+#     that patches this backend's database was skipped. The fixtures are raw
+#     GitHub job payloads. The fake gh applies the script's --jq with real jq.
 REQUIRED_JOB="apply production database patches"
 
 jobs_json() {
@@ -366,8 +365,7 @@ out="$(run_script)" || fail "scenario 11: expected exit 0 when the required job 
 grep -Fq 'Database Patches run(s) succeeded' <<<"$out" \
     || fail "scenario 11: expected the success message, got: $out"
 
-# --- Scenario 12: run success but required job skipped (the BJJ-484 incident
-#     shape: preview push, apply-production skipped) -> exit 1.
+# --- Scenario 12: run success but main's production patch job skipped -> exit 1.
 reset_scenario_env
 export REQUIRED_JOB_NAME="$REQUIRED_JOB"
 RUNS_PRIMARY="602 completed success"
@@ -406,20 +404,26 @@ set -e
 grep -Fq "job 'apply production database patches' is missing" <<<"$out" \
     || fail "scenario 13: expected the job to be reported missing, got: $out"
 
-# --- Scenario 13b: a different job succeeded but the required one was skipped
-#     (a preview push: apply-preview success, apply-production skipped) -> exit 1.
+# --- Scenario 13b: preview accepts the dev patch job with production skipped.
 reset_scenario_env
-export REQUIRED_JOB_NAME="$REQUIRED_JOB"
+REF_NAME="preview"
+export REQUIRED_JOB_NAME="apply dev database patches"
 RUNS_PRIMARY="604 completed success"
 export RUN_STATUS_SEQUENCE_604="completed:success"
 export JOBS_JSON_604
-JOBS_JSON_604="$(jobs_json "apply preview database patches:success" "apply production database patches:skipped")"
+JOBS_JSON_604="$(jobs_json "$REQUIRED_JOB_NAME:success" "$REQUIRED_JOB:skipped")"
+out="$(run_script)" || fail "scenario 13b: expected exit 0 for preview when the dev job succeeded: $out"
+grep -Fq 'Database Patches run(s) succeeded' <<<"$out" \
+    || fail "scenario 13b: expected the success message, got: $out"
+
+# --- Scenario 13b (negative): preview rejects a successful run for the wrong database.
+JOBS_JSON_604="$(jobs_json "$REQUIRED_JOB:success" "$REQUIRED_JOB_NAME:skipped")"
 set +e
 out="$(run_script 2>&1)"
 status=$?
 set -e
 [[ "$status" -eq 1 ]] || fail "scenario 13b: expected exit 1 when only a different job succeeded, got exit $status: $out"
-grep -Fq "job 'apply production database patches' is skipped" <<<"$out" \
+grep -Fq "job '$REQUIRED_JOB_NAME' is skipped" <<<"$out" \
     || fail "scenario 13b: expected the skipped required job, got: $out"
 
 # --- Scenario 13c: required job failed -> exit 1 naming the conclusion.
