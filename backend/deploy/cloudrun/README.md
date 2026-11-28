@@ -73,6 +73,9 @@ check can use the ordinary backend entry point for one temporary process.
    Set `E2E_VENDOR_STUBS=1` on this development process when a fixture needs
    simulated Aligo, eformsign API or Gemini responses. Keep the egress controls
    in place for provider paths outside those stubs.
+   Keep `EFORMSIGN_RECONCILE_ENABLED=false` unless you intend to exercise the
+   eformsign document reconciliation sweep. To exercise it, supply the required
+   eformsign configuration and leave the flag unset or set it to `true`.
 
    ```sh
    NODE_ENV=development \
@@ -83,6 +86,7 @@ check can use the ordinary backend entry point for one temporary process.
    OUTBOUND_ALLOWLIST_REQUIRED=true \
    SMS_RECIPIENT_ALLOWLIST='' EMAIL_RECIPIENT_ALLOWLIST='' \
    PWA_NOTIFICATIONS_ENABLED=false \
+   EFORMSIGN_RECONCILE_ENABLED=false \
    pnpm --dir backend start
    ```
 
@@ -105,7 +109,7 @@ check can use the ordinary backend entry point for one temporary process.
 | Service-record auto-finalization | Every minute | Requires `SERVICE_RECORD_AUTO_FINALIZE_ENABLED=true`. Can queue eformsign work and downstream link SMS. |
 | Contract auto-finalization | 17:00 KST | Requires `CONTRACT_AUTO_FINALIZE_ENABLED=true`, `CONTRACT_AUTO_FINALIZE_SINCE=YYYY-MM-DD` with an approved cutoff, and `EFORMSIGN_DOCUMENT_JOBS_ACCEPTING_ENABLED=true`. Queues eformsign finalization and can notify branch users on retry exhaustion (email and Web Push when enabled). |
 | eformsign document worker | Every 5 seconds | Requires `EFORMSIGN_DOCUMENT_JOBS_WORKER_ENABLED=true`. Processes provider operations including document sends and finalization, which may send SMS or email through eformsign. |
-| eformsign document reconciliation | Every 6 hours starting at 00:00 KST | Reads eformsign and reconciles local state. Requires eformsign configuration and a `VALKEY_URL` lock, or `EFORMSIGN_RECONCILE_ALLOW_UNLOCKED=true` when a single scheduler replica is guaranteed. `EFORMSIGN_RECONCILE_ENABLED=true` explicitly enables the sweep. |
+| eformsign document reconciliation | Every 6 hours starting at 00:00 KST | Reads eformsign and reconciles local state. When `EFORMSIGN_RECONCILE_ENABLED` is unset or empty and all required eformsign settings are present, the sweep is enabled by default. Set `EFORMSIGN_RECONCILE_ENABLED=false` to disable it explicitly. The sweep requires a `VALKEY_URL` lock, or `EFORMSIGN_RECONCILE_ALLOW_UNLOCKED=true` when a single scheduler replica is guaranteed. |
 | eformsign webhook ledger purge | 03:30 KST | Deletes expired ledger rows. No direct sends. |
 | Auth email outbox | Every 5 seconds | Sends verification and password-reset email. |
 | PWA daily digest | 09:00 KST | Writes in-app notifications, with email via `NOTIFICATION_EMAIL_ENABLED=true` and Web Push via `PWA_NOTIFICATIONS_ENABLED=true` when configured. |
