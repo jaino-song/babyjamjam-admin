@@ -3,7 +3,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPOSITORY_ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
+REPOSITORY_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 WORKFLOW="$REPOSITORY_ROOT/.github/workflows/backend-ci.yml"
 OPERATIONS_WORKFLOW="$REPOSITORY_ROOT/.github/workflows/lightsail-operations.yml"
 INFRASTRUCTURE_TEMPLATE="$SCRIPT_DIR/github-oidc-ssm.yaml"
@@ -466,6 +466,33 @@ operation_input="$(sed -n '/^      operation:$/,/^      [a-z_-]*:$/p' "$OPERATIO
 assert_text_contains "$operation_input" '^          - deploy$' "Lightsail operations must offer the deploy choice"
 approval_job="$(sed -n '/^  approve-production:$/,/^  [a-z_-]*:$/p' "$OPERATIONS_WORKFLOW")"
 assert_text_contains "$approval_job" '^    environment: production$' "Lightsail operations must gate production on approval"
+
+operate_job="$(yaml_block "$OPERATIONS_WORKFLOW" '  operate:')"
+operate_steps="$(yaml_block /dev/stdin '    steps:' <<<"$operate_job")"
+for step_name in \
+    'Set up Docker Buildx for immutable image lookup' \
+    'Resolve published image digest' \
+    'Authenticate with short-lived GitHub OIDC credentials' \
+    'Run fixed Systems Manager operation'; do
+    assert_text_contains "$operate_steps" "^      - name: $step_name$" "operate job must retain the step ($step_name)"
+done
+assert_text_not_contains "$operate_steps" "^      (- |  )[\"']?continue-on-error[\"']?[[:space:]]*:" \
+    "operate job steps must not set continue-on-error"
+
+# Read continuation lines only for step-level if fields, including folded scalars.
+operate_step_conditions="$(awk '
+    /^      (- |  )["\047]?if["\047]?[[:space:]]*:/ {
+        printf "\n%s", tolower($0)
+        in_condition = 1
+        next
+    }
+    /^[[:space:]]*(#|$)/ { next }
+    in_condition && /^          / { printf " %s", tolower($0); next }
+    { in_condition = 0 }
+    END { print "" }
+' <<<"$operate_steps")"
+assert_text_not_contains "$operate_step_conditions" '(^|[^[:alnum:]_])(always|failure|cancelled|success)[[:space:]]*\(' \
+    "operate job step conditions must rely on the default success check"
 
 assert_not_contains "$OPERATIONS_WORKFLOW" '^[[:space:]]+AWS_[A-Z_]+DOCUMENT_NAME:.*(&&|\|\|)' \
     "workflow must not use a chained expression to choose a document"

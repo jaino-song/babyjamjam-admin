@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { resolveProductionRoute } from "./resolve-deploy-target.mjs";
+import { DEFAULT_PUBLIC_API_HOST, resolveProductionRoute } from "./resolve-deploy-target.mjs";
 
 const fallbackRecords = ["192.0.2.10", "192.0.2.11"];
 const lightsailRecords = ["198.51.100.20"];
@@ -77,11 +77,31 @@ test("empty record lists and non-IPv4 records are refused", () => {
 
 const resolver = new URL("./resolve-production-route.mjs", import.meta.url);
 
-function runCli(t, inputs, args = [fileURLToPath(resolver)]) {
+function runCli(t, inputs, {
+  args = [fileURLToPath(resolver)],
+  expectedLookupHost,
+  lookupError,
+} = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "resolve-production-route-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
 
-  const result = spawnSync(process.execPath, args, {
+  const preload = join(cwd, "dns-stub.mjs");
+  writeFileSync(preload, `
+    import { createRequire, syncBuiltinESMExports } from "node:module";
+
+    const require = createRequire(import.meta.url);
+    require("node:dns/promises").resolve4 = async (host) => {
+      if (host !== ${JSON.stringify(expectedLookupHost)}) {
+        throw new Error("Unexpected DNS lookup host");
+      }
+      const error = ${JSON.stringify(lookupError)};
+      if (error) throw new Error(error);
+      return ${JSON.stringify(lightsailRecords)};
+    };
+    syncBuiltinESMExports();
+  `);
+
+  const result = spawnSync(process.execPath, ["--import", pathToFileURL(preload).href, ...args], {
     cwd,
     encoding: "utf8",
     env: {
@@ -108,6 +128,35 @@ function assertCliFailure({ status, stdout, stderr }, message) {
   assert.equal(status, 1);
   assert.equal(stdout, "");
   assert.equal(stderr, `Production route resolution failed: ${message}\n`);
+}
+
+test("the CLI redacts a DNS lookup error when DEPLOY_DNS_RECORDS is unset", (t) => {
+  const hostname = "missing.example.test";
+  const address = "192.0.2.42";
+  const result = runCli(t, {}, {
+    expectedLookupHost: DEFAULT_PUBLIC_API_HOST,
+    lookupError: `Lookup of ${hostname} at ${address} failed`,
+  });
+
+  assertCliFailure(result, "Unable to resolve the production IPv4 A records.");
+  const output = result.stdout + result.stderr;
+  for (const value of [hostname, address]) {
+    assert.ok(!output.includes(value), "failure output exposed a DNS lookup detail");
+  }
+});
+
+const customLookupHost = "api.example.test";
+for (const [scenario, inputs, expectedLookupHost] of [
+  ["DEPLOY_DNS_RECORDS is unset", {}, DEFAULT_PUBLIC_API_HOST],
+  ["DEPLOY_DNS_RECORDS is empty", { DEPLOY_DNS_RECORDS: "" }, DEFAULT_PUBLIC_API_HOST],
+  ["PUBLIC_API_HOST overrides the default host", { PUBLIC_API_HOST: customLookupHost }, customLookupHost],
+]) {
+  test(`the CLI resolves the Lightsail route by DNS when ${scenario}`, (t) => {
+    const { status, stdout, stderr } = runCli(t, inputs, { expectedLookupHost });
+    assert.equal(status, 0, stderr);
+    assert.equal(stdout, "route=lightsail\n");
+    assert.equal(stderr, "");
+  });
 }
 
 test("the CLI rejects a malformed hash", (t) => {
@@ -140,7 +189,9 @@ test("the CLI refuses mixed routes without revealing records or hashes", (t) => 
 test("importing the CLI without a script argument has no side effects", (t) => {
   const { status, stdout, stderr } = runCli(t, {
     DEPLOY_DNS_RECORDS: lightsailRecords.join(","),
-  }, ["--input-type=module", "--eval", `await import(${JSON.stringify(resolver.href)})`]);
+  }, {
+    args: ["--input-type=module", "--eval", `await import(${JSON.stringify(resolver.href)})`],
+  });
   assert.equal(status, 0, stderr);
   assert.equal(stdout, "");
   assert.equal(stderr, "");
