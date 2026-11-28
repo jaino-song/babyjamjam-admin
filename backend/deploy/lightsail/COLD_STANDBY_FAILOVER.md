@@ -73,7 +73,7 @@
 | `standby` | 호스트의 운영 API를 먼저 멈추고 이어서 preview API를 멈춤. 운영 DNS가 LightNode를 가리킬 때만 실행됨. 중간에 실패하면 한쪽만 멈춘 상태일 수 있음 | 예 |
 | `status production --self` | 공개 주소를 쓰지 않고 이 호스트의 컨테이너 상태, 이미지 일치, 내부 readiness를 확인 | 예 |
 | `deploy production --self` | `main` tip 이미지를 배포하고 위와 같은 방식으로 확인 | 예 |
-| `status production`, `deploy production` | 위 확인에 더해 운영 공개 주소의 readiness와 liveness까지 확인. 응답한 서버가 어느 쪽인지는 구분하지 않습니다. `deploy production`은 workflow가 먼저 운영 DNS를 조회해 승인된 Lightsail 주소일 때만 진행합니다. `status production`에는 이 확인이 없습니다(B1) | 예 |
+| `status production`, `deploy production` | 위 확인에 더해 운영 공개 주소의 readiness와 liveness까지 확인. 응답한 서버가 어느 쪽인지는 구분하지 않습니다. `deploy production`의 workflow는 두 DNS 시크릿이 B1의 형식과 서로 달라야 한다는 조건을 충족하고, GitHub runner가 조회한 운영 A 레코드 집합의 해시가 `LIGHTSAIL_DNS_SHA256`과 일치할 때만 이미지 조회 단계로 넘어갑니다. DNS 확인에 실패하면 호스트에 명령을 보내지 않습니다. `status production`에는 이 확인이 없습니다(B1) | 예 |
 | `operator-upgrade` | 호스트의 운영자 도구 번들을 `main` tip 버전으로 다시 설치하고 검증. 내용이 같아도 호스트를 바꾸는 작업 | 예 |
 
 `standby`, `--self`, `node-status`는 BJJ-605에서 추가됐습니다. 앞의 둘은 CloudFormation 스택을
@@ -394,8 +394,10 @@ migration `20261126010000_baby_case_keys`가 추가됐습니다. 운영 DB에 �
 12. **확인.** `/health/ready`가 200인지 보고, 로그인, 고객 조회, 제공기록지 링크 열기, 테스트
     번호로 문자 1건을 확인합니다.
 13. **전환 뒤.** LightNode는 꺼 둡니다. DNS 전환과 공개 경로 확인을 마친 뒤의 운영 배포는
-    `lightsail-cli.sh deploy production`으로 합니다. workflow가 운영 DNS가 승인된 Lightsail
-    주소인지 먼저 확인하고, 아니면 명령을 보내지 않고 거부합니다(B1). 배포가 실패하면 B5에 따라 실패 지점과 실제 호스트 상태를 확인한
+    `lightsail-cli.sh deploy production`으로 합니다. `deploy production`의 workflow는 두 DNS
+    시크릿이 B1의 형식과 서로 달라야 한다는 조건을 충족하고, GitHub runner가 조회한 운영 A
+    레코드 집합의 해시가 `LIGHTSAIL_DNS_SHA256`과 일치할 때만 이미지 조회 단계로 넘어갑니다.
+    DNS 확인에 실패하면 호스트에 명령을 보내지 않습니다. 배포가 실패하면 B5에 따라 실패 지점과 실제 호스트 상태를 확인한
     뒤 다음 작업을 진행합니다. 전환 뒤에도 복구 분기는 해당 배포를 시작할 때 대상 API가
     실행 중이었는지에 따라 결정됩니다.
 
