@@ -54,9 +54,9 @@ case "$cmd" in
                 flags=" $* "
                 cutoff_pattern=' -f created=<[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z '
                 if [[ "$flags" != *" --method GET "* || "$flags" != *" -f branch=$REF_NAME "* ||
-                      "$flags" != *" -f event=push "* || "$flags" != *" -f status=completed "* ||
+                      "$flags" != *" -f event=push "* ||
                       "$flags" != *" --paginate "* || ! "$flags" =~ $cutoff_pattern ]]; then
-                    echo "fake gh: history lookup must scope completed pushes by branch and creation time" >&2
+                    echo "fake gh: history lookup must scope pushes by branch and creation time" >&2
                     exit 99
                 fi
                 counter_file="$state_dir/history_calls"
@@ -71,7 +71,11 @@ case "$cmd" in
                     shift
                 done
                 empty_history='{"workflow_runs":[]}'
-                printf '%s' "${PREVIOUS_RUNS_JSON:-$empty_history}" | /usr/bin/jq -r "$2"
+                history_json="${PREVIOUS_RUNS_JSON:-$empty_history}"
+                if [[ "$flags" == *" -f status=completed "* ]]; then
+                    history_json="$(/usr/bin/jq '.workflow_runs |= map(select(.status == "completed"))' <<<"$history_json")"
+                fi
+                /usr/bin/jq -r "$2" <<<"$history_json"
                 ;;
             */actions/workflows/database-patches.yml/runs\?*)
                 [[ "${PRIMARY_FAIL:-0}" == 1 ]] && exit 1
@@ -532,7 +536,7 @@ reset_scenario_env
 export REQUIRED_JOB_NAME="$REQUIRED_JOB"
 CHANGED_FILES=$'backend/src/foo.ts'
 out="$(run_script)" || fail "scenario 17: expected exit 0 on the no-run path with REQUIRED_JOB_NAME set: $out"
-grep -Fq "::warning::No completed Database Patches push run" <<<"$out" \
+grep -Fq '::warning::No Database Patches push run' <<<"$out" \
     || fail "scenario 17: expected an empty-history warning, got: $out"
 grep -Fq "No Database Patches run for $HEAD_SHA_FIXTURE" <<<"$out" \
     || fail "scenario 17: expected the no-run-expected message, got: $out"
@@ -556,7 +560,7 @@ reset_scenario_env
 export REQUIRED_JOB_NAME="$REQUIRED_JOB"
 CHANGED_FILES='backend/src/foo.ts'
 export PREVIOUS_RUNS_JSON JOBS_JSON_701
-PREVIOUS_RUNS_JSON='{"workflow_runs":[{"id":701,"created_at":"2026-09-03T12:00:00Z","head_sha":"previous"}]}'
+PREVIOUS_RUNS_JSON='{"workflow_runs":[{"id":701,"created_at":"2026-09-03T12:00:00Z","head_sha":"previous","status":"completed","conclusion":"success"}]}'
 JOBS_JSON_701="$(jobs_json "$REQUIRED_JOB:success")"
 out="$(run_script)" || fail "scenario 19: expected a previous success to allow deployment: $out"
 grep -Fq 'Previous Database Patches run 701' <<<"$out" \
@@ -573,8 +577,8 @@ for conclusion in failure cancelled; do
     CHANGED_FILES='backend/src/foo.ts'
     export PREVIOUS_RUNS_JSON JOBS_JSON_701 JOBS_JSON_702
     PREVIOUS_RUNS_JSON='{"workflow_runs":[
-        {"id":701,"created_at":"2026-09-03T12:00:00Z","head_sha":"older"},
-        {"id":702,"created_at":"2026-09-04T12:00:00Z","head_sha":"newer"}
+        {"id":701,"created_at":"2026-09-03T12:00:00Z","head_sha":"older","status":"completed","conclusion":"success"},
+        {"id":702,"created_at":"2026-09-04T12:00:00Z","head_sha":"newer","status":"completed","conclusion":"'"$conclusion"'"}
     ]}'
     JOBS_JSON_701="$(jobs_json "$REQUIRED_JOB:success")"
     JOBS_JSON_702="$(jobs_json "$REQUIRED_JOB:$conclusion")"
@@ -595,9 +599,9 @@ REF_NAME=preview
 CHANGED_FILES='backend/src/foo.ts'
 export PREVIOUS_RUNS_JSON JOBS_JSON_701 JOBS_JSON_702
 PREVIOUS_RUNS_JSON='{"workflow_runs":[
-    {"id":703,"created_at":"2026-09-05T12:00:00Z","head_sha":"'"$HEAD_SHA_FIXTURE"'"},
-    {"id":702,"created_at":"2026-09-04T12:00:00Z","head_sha":"newer"},
-    {"id":701,"created_at":"2026-09-03T12:00:00Z","head_sha":"older"}
+    {"id":703,"created_at":"2026-09-05T12:00:00Z","head_sha":"'"$HEAD_SHA_FIXTURE"'","status":"completed","conclusion":"failure"},
+    {"id":702,"created_at":"2026-09-04T12:00:00Z","head_sha":"newer","status":"completed","conclusion":"success"},
+    {"id":701,"created_at":"2026-09-03T12:00:00Z","head_sha":"older","status":"completed","conclusion":"success"}
 ]}'
 JOBS_JSON_702="$(jobs_json "$REQUIRED_JOB_NAME:skipped" "$REQUIRED_JOB:success")"
 JOBS_JSON_701="$(jobs_json "$REQUIRED_JOB_NAME:success")"
@@ -620,7 +624,7 @@ export REQUIRED_JOB_NAME="$REQUIRED_JOB" PREVIOUS_FAILURES=5
 CHANGED_FILES='backend/src/foo.ts'
 history_calls_dir="$(mktemp -d "$STATE_DIR/calls.XXXXXX")"
 out="$(run_script "$history_calls_dir")" || fail "scenario 23: expected to proceed when history is unavailable: $out"
-grep -Fq '::warning::could not list completed Database Patches push runs' <<<"$out" \
+grep -Fq '::warning::could not list Database Patches push runs' <<<"$out" \
     || fail "scenario 23: expected a history lookup warning: $out"
 [[ "$(cat "$history_calls_dir/history_calls")" -eq 5 ]] || fail "scenario 23: expected five history lookup attempts"
 
@@ -636,11 +640,93 @@ grep -Fq 'patch trigger paths changed' <<<"$out" || fail "scenario 24: expected 
 reset_scenario_env
 export REQUIRED_JOB_NAME="$REQUIRED_JOB" JOBS_FAIL_ALWAYS_701=1 PREVIOUS_RUNS_JSON
 CHANGED_FILES='backend/src/foo.ts'
-PREVIOUS_RUNS_JSON='{"workflow_runs":[{"id":701,"created_at":"2026-09-03T12:00:00Z","head_sha":"previous"}]}'
+PREVIOUS_RUNS_JSON='{"workflow_runs":[{"id":701,"created_at":"2026-09-03T12:00:00Z","head_sha":"previous","status":"completed","conclusion":"success"}]}'
 history_calls_dir="$(mktemp -d "$STATE_DIR/calls.XXXXXX")"
 out="$(run_script "$history_calls_dir")" || fail "scenario 25: expected to proceed when historical jobs are unavailable: $out"
 grep -Fq '::warning::could not read jobs of previous Database Patches run 701' <<<"$out" \
     || fail "scenario 25: expected a historical jobs lookup warning: $out"
 [[ "$(cat "$history_calls_dir/jobs_calls_701")" -eq 5 ]] || fail "scenario 25: expected five jobs lookup attempts"
+
+# --- Scenarios 26 and 27: a cancelled run blocks even without an executed patch job. ---
+for job_conclusion in missing skipped; do
+    reset_scenario_env
+    export REQUIRED_JOB_NAME="$REQUIRED_JOB"
+    CHANGED_FILES='backend/src/foo.ts'
+    export PREVIOUS_RUNS_JSON JOBS_JSON_701 JOBS_JSON_702
+    PREVIOUS_RUNS_JSON='{"workflow_runs":[
+        {"id":701,"created_at":"2026-09-03T12:00:00Z","head_sha":"older","status":"completed","conclusion":"success"},
+        {"id":702,"created_at":"2026-09-04T12:00:00Z","head_sha":"newer","status":"completed","conclusion":"cancelled"}
+    ]}'
+    JOBS_JSON_701="$(jobs_json "$REQUIRED_JOB:success")"
+    JOBS_JSON_702='{"total_count":0,"jobs":[]}'
+    if [[ "$job_conclusion" == skipped ]]; then
+        JOBS_JSON_702="$(jobs_json "$REQUIRED_JOB:skipped")"
+    fi
+    status=0
+    out="$(run_script 2>&1)" || status=$?
+    [[ "$status" -eq 1 ]] || fail "cancelled run with $job_conclusion job: expected exit 1, got exit $status: $out"
+    grep -Fq "https://github.com/acme/widgets/actions/runs/702" <<<"$out" \
+        || fail "cancelled run with $job_conclusion job: expected the latest run URL: $out"
+    grep -Fq "job '$REQUIRED_JOB' is $job_conclusion" <<<"$out" \
+        || fail "cancelled run with $job_conclusion job: expected the job conclusion: $out"
+    grep -Fq 'run concluded cancelled' <<<"$out" \
+        || fail "cancelled run with $job_conclusion job: expected the run conclusion: $out"
+    grep -Fq 'The gate requires a successful push run.' <<<"$out" \
+        || fail "cancelled run with $job_conclusion job: expected recovery guidance: $out"
+done
+
+# --- Scenario 28: a successful run with no target job falls back to the older success,
+#     whether its conclusion was available at lookup or returned by polling. ---
+for run_status in completed in_progress; do
+    reset_scenario_env
+    export REQUIRED_JOB_NAME="$REQUIRED_JOB"
+    CHANGED_FILES='backend/src/foo.ts'
+    export PREVIOUS_RUNS_JSON JOBS_JSON_701 JOBS_JSON_702
+    listed_conclusion='"success"'
+    if [[ "$run_status" == in_progress ]]; then
+        listed_conclusion=null
+        export RUN_STATUS_SEQUENCE_702="in_progress:-|completed:success"
+    fi
+    PREVIOUS_RUNS_JSON='{"workflow_runs":[
+        {"id":701,"created_at":"2026-09-03T12:00:00Z","head_sha":"older","status":"completed","conclusion":"success"},
+        {"id":702,"created_at":"2026-09-04T12:00:00Z","head_sha":"newer","status":"'"$run_status"'","conclusion":'"$listed_conclusion"'}
+    ]}'
+    JOBS_JSON_701="$(jobs_json "$REQUIRED_JOB:success")"
+    JOBS_JSON_702='{"total_count":0,"jobs":[]}'
+    out="$(run_script 2>&1)" || fail "scenario 28 ($run_status): expected exit 0 after skipping the run without the target job: $out"
+    grep -Fq "Previous Database Patches run 701 confirmed" <<<"$out" \
+        || fail "scenario 28 ($run_status): expected confirmation of the older success: $out"
+done
+
+# --- Scenarios 29 and 30: wait for the latest in-progress run, then use its result. ---
+for run_conclusion in success failure; do
+    reset_scenario_env
+    export REQUIRED_JOB_NAME="$REQUIRED_JOB"
+    CHANGED_FILES='backend/src/foo.ts'
+    export PREVIOUS_RUNS_JSON JOBS_JSON_701 JOBS_JSON_702
+    PREVIOUS_RUNS_JSON='{"workflow_runs":[
+        {"id":701,"created_at":"2026-09-03T12:00:00Z","head_sha":"older","status":"completed","conclusion":"success"},
+        {"id":702,"created_at":"2026-09-04T12:00:00Z","head_sha":"newer","status":"in_progress","conclusion":null}
+    ]}'
+    JOBS_JSON_701="$(jobs_json "$REQUIRED_JOB:success")"
+    JOBS_JSON_702="$(jobs_json "$REQUIRED_JOB:$run_conclusion")"
+    export RUN_STATUS_SEQUENCE_702="in_progress:-|completed:$run_conclusion"
+    history_calls_dir="$(mktemp -d "$STATE_DIR/calls.XXXXXX")"
+    status=0
+    out="$(run_script "$history_calls_dir" 2>&1)" || status=$?
+    if [[ "$run_conclusion" == success ]]; then
+        [[ "$status" -eq 0 ]] || fail "unfinished run succeeded: expected exit 0, got exit $status: $out"
+        grep -Fq "Previous Database Patches run 702 confirmed" <<<"$out" \
+            || fail "unfinished run succeeded: expected confirmation of the latest run: $out"
+    else
+        [[ "$status" -eq 1 ]] || fail "unfinished run failed: expected exit 1, got exit $status: $out"
+        grep -Fq "job '$REQUIRED_JOB' is failure" <<<"$out" \
+            || fail "unfinished run failed: expected the failure from the latest run: $out"
+    fi
+    [[ -f "$history_calls_dir/calls_702" && "$(cat "$history_calls_dir/calls_702")" -eq 2 ]] \
+        || fail "unfinished run $run_conclusion: expected two status polls: $out"
+    [[ ! -e "$history_calls_dir/jobs_calls_701" ]] \
+        || fail "unfinished run $run_conclusion: expected the older run to be ignored: $out"
+done
 
 echo "wait-database-patches unit tests passed"
