@@ -464,6 +464,37 @@ assert_not_contains "$OPERATIONS_WORKFLOW" 'AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_
 
 operation_input="$(sed -n '/^      operation:$/,/^      [a-z_-]*:$/p' "$OPERATIONS_WORKFLOW")"
 assert_text_contains "$operation_input" '^          - deploy$' "Lightsail operations must offer the deploy choice"
+
+# Compare job headers and direct keys in order. Keep unexpected shallow lines so
+# quoted keys and flow mappings cannot disappear from the comparison.
+cmp -s - <(awk '
+    /^[[:space:]]*(#|$)/ { next }
+    /^jobs:$/ { in_jobs = 1; print; next }
+    /^[^ ]/ { in_jobs = 0 }
+    !in_jobs || match($0, /[^ ]/) > 5 { next }
+    /^    [a-z][a-z0-9-]*:([[:blank:]]|$)/ { sub(/:.*/, ":") }
+    { print }
+' "$OPERATIONS_WORKFLOW") <<'EOF' || fail "Lightsail operations must match the pinned block-style jobs and job-level keys"
+jobs:
+  approve-production:
+    name:
+    if:
+    runs-on:
+    timeout-minutes:
+    environment:
+    steps:
+  operate:
+    name:
+    needs:
+    if:
+    runs-on:
+    timeout-minutes:
+    permissions:
+    concurrency:
+    env:
+    steps:
+EOF
+
 approval_job="$(sed -n '/^  approve-production:$/,/^  [a-z_-]*:$/p' "$OPERATIONS_WORKFLOW")"
 assert_text_contains "$approval_job" '^    environment: production$' "Lightsail operations must gate production on approval"
 assert_text_contains "$approval_job" "^    if: inputs\.environment == 'production'$" \
