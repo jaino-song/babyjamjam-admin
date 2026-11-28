@@ -85,6 +85,13 @@ yaml_block() {
     ' "$file"
 }
 
+assert_workflow_step_block() {
+    local name="$1"
+
+    cmp -s - <(yaml_block "$OPERATIONS_WORKFLOW" "      - name: $name") \
+        || fail "workflow step ($name) must match the pinned block"
+}
+
 extract_workflow_step_run() {
     local name="$1"
     local body
@@ -361,15 +368,11 @@ EOF
         || fail "a failed SSM invocation must report its status"
 )
 
-assert_standby_dns_guard() (
-    local node_stdout="$1"
-    local node_status="$2"
-    local expected="$3"
-    local label="$4"
+assert_dns_guard() (
+    local body="$1" resolver_path="$2" refusal="$3"
+    local node_stdout="$4" node_status="$5" expected="$6" label="$7"
     local probe_root
     local guard_status=0
-    local resolver_path='backend/deploy/fallback-server/ci/resolve-deploy-target.mjs'
-    local refusal='Production DNS is not on LightNode. Refusing to put the Lightsail host in standby.'
 
     probe_root="$(mktemp -d)"
     trap 'rm -rf "$probe_root"' EXIT
@@ -382,22 +385,22 @@ printf '%s' "$FAKE_NODE_STDOUT"
 exit "$FAKE_NODE_STATUS"
 EOF
     chmod 0755 node
-    printf '%s\n' "$standby_dns_script" >guard.sh
+    printf '%s\n' "$body" >guard.sh
 
-    env -i PATH="$probe_root" DEPLOY_REF_NAME=main \
+    env -i PATH="$probe_root" \
         FAKE_NODE_STDOUT="$node_stdout" FAKE_NODE_STATUS="$node_status" \
         /bin/bash --noprofile --norc -eo pipefail guard.sh >guard.stdout 2>guard.stderr || guard_status=$?
 
     [[ -f node-calls && "$(<node-calls)" == "$resolver_path" ]] \
-        || fail "standby DNS guard ($label) must call node with $resolver_path as the first argument"
+        || fail "DNS guard ($label) must call node with $resolver_path as the first argument"
     if [[ "$expected" == allow ]]; then
-        [[ "$guard_status" -eq 0 ]] || fail "standby DNS guard ($label) must exit 0, got $guard_status"
+        [[ "$guard_status" -eq 0 ]] || fail "DNS guard ($label) must exit 0, got $guard_status"
         if grep -Fq -- "$refusal" guard.stdout guard.stderr; then
-            fail "standby DNS guard ($label) must not print the refusal"
+            fail "DNS guard ($label) must not print the refusal"
         fi
     else
-        [[ "$guard_status" -ne 0 ]] || fail "standby DNS guard ($label) must exit non-zero"
-        grep -Fxq -- "$refusal" guard.stderr || fail "standby DNS guard ($label) must print the refusal on stderr"
+        [[ "$guard_status" -ne 0 ]] || fail "DNS guard ($label) must exit non-zero"
+        grep -Fxq -- "$refusal" guard.stderr || fail "DNS guard ($label) must print the refusal on stderr"
     fi
 )
 
@@ -488,26 +491,85 @@ assert_text_contains "$node_preflight" '"agent_version=\\\(\.AgentVersion\)"' "n
 assert_text_not_contains "$node_preflight" 'InstanceId|IPAddress|ComputerName|\.Name|SourceId|(echo|printf).*\$nodes' \
     "node preflight must not log node identifiers, addresses, or the raw response"
 
-standby_checkout="$(yaml_block "$OPERATIONS_WORKFLOW" '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0')"
-standby_dns_guard="$(yaml_block "$OPERATIONS_WORKFLOW" '      - name: Verify production DNS is on LightNode before standby')"
-standby_dns_script="$(extract_workflow_step_run 'Verify production DNS is on LightNode before standby')"
-assert_standby_dns_guard $'target=lightnode\n' 0 allow 'LightNode target'
-assert_standby_dns_guard '' 1 refuse 'resolver failure'
-assert_standby_dns_guard $'target=cloudrun\n' 0 refuse 'Cloud Run target'
-assert_standby_dns_guard '' 0 refuse 'empty target'
+operations_checkout="$(yaml_block "$OPERATIONS_WORKFLOW" '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0')"
+standby_guard_name='Verify production DNS is on LightNode before standby'
+standby_dns_guard="$(yaml_block "$OPERATIONS_WORKFLOW" "      - name: $standby_guard_name")"
+standby_dns_probe=(
+    "$(extract_workflow_step_run "$standby_guard_name")"
+    'backend/deploy/fallback-server/ci/resolve-deploy-target.mjs'
+    'Production DNS is not on LightNode. Refusing to put the Lightsail host in standby.'
+)
+assert_dns_guard "${standby_dns_probe[@]}" $'target=lightnode\n' 0 allow 'standby: LightNode target'
+assert_dns_guard "${standby_dns_probe[@]}" '' 1 refuse 'standby: resolver failure'
+assert_dns_guard "${standby_dns_probe[@]}" $'target=cloudrun\n' 0 refuse 'standby: Cloud Run target'
+assert_dns_guard "${standby_dns_probe[@]}" '' 0 refuse 'standby: empty target'
 
-assert_text_contains "$standby_checkout" "^        if: inputs.operation == 'standby'$" "checkout must run only for standby"
-assert_text_contains "$standby_checkout" '^          persist-credentials: false$' "standby checkout must not persist credentials"
+production_guard_name='Verify production DNS is on Lightsail before a public-scope production deploy'
+production_dns_probe=(
+    "$(extract_workflow_step_run "$production_guard_name")"
+    'backend/deploy/fallback-server/ci/resolve-production-route.mjs'
+    'Production DNS is not on Lightsail. Refusing a public-scope production deploy to the Lightsail host. Before DNS cutover, deploy with the self health scope (--self).'
+)
+assert_dns_guard "${production_dns_probe[@]}" $'route=lightsail\n' 0 allow 'production deploy: Lightsail route'
+assert_dns_guard "${production_dns_probe[@]}" $'route=lightnode\n' 0 refuse 'production deploy: LightNode route'
+assert_dns_guard "${production_dns_probe[@]}" '' 1 refuse 'production deploy: resolver failure'
+assert_dns_guard "${production_dns_probe[@]}" '' 0 refuse 'production deploy: empty route'
+assert_dns_guard "${production_dns_probe[@]}" $'route=lightsail\n' 1 refuse 'production deploy: Lightsail route with resolver failure'
+
+assert_workflow_step_block "$standby_guard_name" <<'EOF'
+      - name: Verify production DNS is on LightNode before standby
+        if: inputs.operation == 'standby'
+        env:
+          DEPLOY_REF_NAME: main
+          FALLBACK_DNS_SHA256: ${{ secrets.FALLBACK_DNS_SHA256 }}
+          LIGHTSAIL_DNS_SHA256: ${{ secrets.LIGHTSAIL_DNS_SHA256 }}
+        run: |
+          set -euo pipefail
+          if ! target="$(node backend/deploy/fallback-server/ci/resolve-deploy-target.mjs)" ||
+             [[ "$target" != "target=lightnode" ]]; then
+            echo "Production DNS is not on LightNode. Refusing to put the Lightsail host in standby." >&2
+            exit 1
+          fi
+
+EOF
+
+assert_workflow_step_block "$production_guard_name" <<'EOF'
+      - name: Verify production DNS is on Lightsail before a public-scope production deploy
+        if: inputs.operation == 'deploy' && inputs.environment == 'production' && inputs.health_scope != 'self'
+        env:
+          FALLBACK_DNS_SHA256: ${{ secrets.FALLBACK_DNS_SHA256 }}
+          LIGHTSAIL_DNS_SHA256: ${{ secrets.LIGHTSAIL_DNS_SHA256 }}
+        run: |
+          set -euo pipefail
+          if ! route="$(node backend/deploy/fallback-server/ci/resolve-production-route.mjs)" ||
+             [[ "$route" != "route=lightsail" ]]; then
+            echo "Production DNS is not on Lightsail. Refusing a public-scope production deploy to the Lightsail host. Before DNS cutover, deploy with the self health scope (--self)." >&2
+            exit 1
+          fi
+
+EOF
+
+grep -Fxq -- "        if: inputs.operation == 'standby' || (inputs.operation == 'deploy' && inputs.environment == 'production' && inputs.health_scope != 'self')" <<<"$operations_checkout" \
+    || fail "checkout must run for standby and public-scope production deploys"
+assert_text_contains "$operations_checkout" '^          persist-credentials: false$' "operations checkout must not persist credentials"
 assert_text_contains "$standby_dns_guard" "^        if: inputs.operation == 'standby'$" "DNS guard must run only for standby"
 assert_text_contains "$standby_dns_guard" 'node backend/deploy/fallback-server/ci/resolve-deploy-target\.mjs' \
     "standby must use the production routing resolver"
 assert_text_contains "$standby_dns_guard" '"\$target" != "target=lightnode"' "standby must require LightNode routing"
 assert_text_contains "$standby_dns_guard" 'Production DNS is not on LightNode\. Refusing to put the Lightsail host in standby\.' \
     "standby must explain why other DNS routes are refused"
-assert_ordered_contains "$OPERATIONS_WORKFLOW" 'uses: actions/checkout@' 'name: Verify production DNS' \
+assert_ordered_contains "$OPERATIONS_WORKFLOW" 'uses: actions/checkout@' "name: $standby_guard_name$" \
     "standby must check out the resolver before running it"
-assert_ordered_contains "$OPERATIONS_WORKFLOW" 'name: Verify production DNS' 'uses: aws-actions/configure-aws-credentials@' \
+assert_ordered_contains "$OPERATIONS_WORKFLOW" "name: $standby_guard_name$" 'uses: aws-actions/configure-aws-credentials@' \
     "standby DNS must be verified before AWS authentication"
+assert_ordered_contains "$OPERATIONS_WORKFLOW" "name: $standby_guard_name$" "name: $production_guard_name$" \
+    "the production deploy DNS guard must run after checkout and the standby DNS guard"
+assert_ordered_contains "$OPERATIONS_WORKFLOW" "name: $production_guard_name$" 'name: Set up Docker Buildx for immutable image lookup$' \
+    "the production deploy DNS guard must run before image lookup"
+assert_ordered_contains "$OPERATIONS_WORKFLOW" "name: $production_guard_name$" 'uses: aws-actions/configure-aws-credentials@' \
+    "the production deploy DNS guard must run before AWS authentication"
+assert_not_contains "$OPERATIONS_WORKFLOW" 'DEPLOY_DNS_RECORDS|PUBLIC_API_HOST' \
+    "Lightsail operations must not configure DNS resolver overrides"
 
 self_result="$(yaml_block "$OPERATIONS_WORKFLOW" '          if [[ "$HEALTH_SCOPE" == "self" ]]; then')"
 assert_text_contains "$self_result" '"\$\(read_value public_health\)" == "skipped"' "self scope must report skipped public health"

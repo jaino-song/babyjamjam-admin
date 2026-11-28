@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const LIGHTNODE_REQUEST = "Production-Deploy-Target: lightnode";
+export const DEFAULT_PUBLIC_API_HOST = "api.babyjamjam.com";
 
 function requiresLightNode(commitMessage) {
   const lines = commitMessage.split(/\r?\n/);
@@ -38,6 +39,14 @@ export function canonicalDnsHash(records) {
   return createHash("sha256")
     .update(`${canonicalRecords.join("\n")}\n`)
     .digest("hex");
+}
+
+export function resolveProductionRoute({ dnsRecords = [], fallbackDnsSha256, lightsailDnsSha256 }) {
+  requireApprovedHashes(fallbackDnsSha256, lightsailDnsSha256);
+  const currentDnsSha256 = canonicalDnsHash(dnsRecords);
+  if (currentDnsSha256 === fallbackDnsSha256) return "lightnode";
+  if (currentDnsSha256 === lightsailDnsSha256) return "lightsail";
+  throw new Error("The current production route does not match an approved production target.");
 }
 
 export function resolveDeployTarget({
@@ -73,7 +82,7 @@ function readPushedCommitMessage() {
 async function main() {
   const refName = process.env.DEPLOY_REF_NAME ?? "";
   const commitMessage = refName === "main" ? readPushedCommitMessage() : "";
-  const apiHost = process.env.PUBLIC_API_HOST ?? "api.babyjamjam.com";
+  const apiHost = process.env.PUBLIC_API_HOST ?? DEFAULT_PUBLIC_API_HOST;
   const dnsRecords = refName === "preview"
     ? []
     : process.env.DEPLOY_DNS_RECORDS
