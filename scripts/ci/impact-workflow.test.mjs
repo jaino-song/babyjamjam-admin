@@ -409,7 +409,11 @@ test('backend auth matrix/steps and every operational/deploy block remain byte-i
   ]) {
     assert.equal(current.split(original).length-1,1,`${id}: negative mutation has one exact target`);
     const mutant = backendWorkflowAtBase(current.replace(original, mutated), 'negative mutation');
-    assert.throws(()=>assert.equal(jobText(mutant,id),jobText(before,id),`${id} raw block changed`),/raw block changed/,`${id}: unrelated deployment edits must remain visible to the frozen comparison`);
+    const baseBlock = jobText(before, id);
+    const mutantBlock = jobText(mutant, id);
+    assert.ok(baseBlock?.includes(original), `${id}: frozen block contains the original text`);
+    assert.ok(mutantBlock?.includes(mutated), `${id}: projected block contains the mutation`);
+    assert.notEqual(mutantBlock, baseBlock, `${id}: unrelated deployment edits must remain visible to the frozen comparison`);
   }
 });
 test('LightNode lease comment projection rejects duplicate and unrecognized comment edits',()=>{
