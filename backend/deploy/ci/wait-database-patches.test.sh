@@ -50,6 +50,29 @@ case "$cmd" in
                     printf '%s\n' "${CHANGED_FILES}"
                 fi
                 ;;
+            */actions/workflows/database-patches.yml/runs)
+                flags=" $* "
+                cutoff_pattern=' -f created=<[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z '
+                if [[ "$flags" != *" --method GET "* || "$flags" != *" -f branch=$REF_NAME "* ||
+                      "$flags" != *" -f event=push "* || "$flags" != *" -f status=completed "* ||
+                      "$flags" != *" --paginate "* || ! "$flags" =~ $cutoff_pattern ]]; then
+                    echo "fake gh: history lookup must scope completed pushes by branch and creation time" >&2
+                    exit 99
+                fi
+                counter_file="$state_dir/history_calls"
+                count=0
+                [[ -f "$counter_file" ]] && count="$(cat "$counter_file")"
+                count=$((count + 1))
+                echo "$count" >"$counter_file"
+                if (( count <= ${PREVIOUS_FAILURES:-0} )); then
+                    exit 1
+                fi
+                while [[ "$1" != --jq ]]; do
+                    shift
+                done
+                empty_history='{"workflow_runs":[]}'
+                printf '%s' "${PREVIOUS_RUNS_JSON:-$empty_history}" | /usr/bin/jq -r "$2"
+                ;;
             */actions/workflows/database-patches.yml/runs\?*)
                 [[ "${PRIMARY_FAIL:-0}" == 1 ]] && exit 1
                 if [[ -n "${HEAD_SHA:-}" && "$endpoint" != *"head_sha=$HEAD_SHA"* ]]; then
@@ -208,7 +231,7 @@ run_script() {
 reset_scenario_env() {
     unset BEFORE_SHA POLL_SECONDS APPEAR_TIMEOUT_SECONDS COMPLETE_TIMEOUT_SECONDS
     unset CHANGED_FILES COMPARE_FAIL RUNS_PRIMARY PRIMARY_FAIL RUNS_FALLBACK FALLBACK_FAIL
-    unset REF_NAME REQUIRED_JOB_NAME
+    unset REF_NAME REQUIRED_JOB_NAME PREVIOUS_RUNS_JSON PREVIOUS_FAILURES
     for name in $(compgen -v | grep -E '^RUN_STATUS_SEQUENCE_|^RUN_STATUS_FAIL_UNTIL_|^JOBS_JSON_|^JOBS_FAIL_' || true); do
         unset "$name"
     done
@@ -504,15 +527,13 @@ grep -Fq 'Database Patches run(s) succeeded' <<<"$out" \
 [[ ! -e "$scenario16_calls_dir/jobs_calls_610" ]] \
     || fail "scenario 16: the jobs endpoint must not be called when REQUIRED_JOB_NAME is unset"
 
-# --- Scenario 17: REQUIRED_JOB_NAME set but no run exists and none is
-#     expected (no prisma changes) -> still proceeds; the job check is not
-#     added to the no-run path.
+# --- Scenario 17: no current or prior run exists, so warn and proceed. ---
 reset_scenario_env
 export REQUIRED_JOB_NAME="$REQUIRED_JOB"
 CHANGED_FILES=$'backend/src/foo.ts'
-RUNS_PRIMARY=""
-RUNS_FALLBACK=""
 out="$(run_script)" || fail "scenario 17: expected exit 0 on the no-run path with REQUIRED_JOB_NAME set: $out"
+grep -Fq "::warning::No completed Database Patches push run" <<<"$out" \
+    || fail "scenario 17: expected an empty-history warning, got: $out"
 grep -Fq "No Database Patches run for $HEAD_SHA_FIXTURE" <<<"$out" \
     || fail "scenario 17: expected the no-run-expected message, got: $out"
 
@@ -529,5 +550,97 @@ set -e
 [[ "$status" -eq 1 ]] || fail "scenario 18: expected exit 1 for a failed run, got exit $status: $out"
 grep -Fq '::error::Database Patches run 611 concluded failure' <<<"$out" \
     || fail "scenario 18: expected the run-level failure message, got: $out"
+
+# --- Scenario 19: the previous push's required job succeeded. ---
+reset_scenario_env
+export REQUIRED_JOB_NAME="$REQUIRED_JOB"
+CHANGED_FILES='backend/src/foo.ts'
+export PREVIOUS_RUNS_JSON JOBS_JSON_701
+PREVIOUS_RUNS_JSON='{"workflow_runs":[{"id":701,"created_at":"2026-09-03T12:00:00Z","head_sha":"previous"}]}'
+JOBS_JSON_701="$(jobs_json "$REQUIRED_JOB:success")"
+out="$(run_script)" || fail "scenario 19: expected a previous success to allow deployment: $out"
+grep -Fq 'Previous Database Patches run 701' <<<"$out" \
+    || fail "scenario 19: expected confirmation of the prior push run: $out"
+if grep -Fq '::warning::' <<<"$out"; then
+    fail "scenario 19: expected no history warning after confirming success: $out"
+fi
+
+# --- Scenarios 20 and 21: a failed or cancelled job in the newest eligible
+#     run blocks deployment even if an older run succeeded. ---
+for conclusion in failure cancelled; do
+    reset_scenario_env
+    export REQUIRED_JOB_NAME="$REQUIRED_JOB"
+    CHANGED_FILES='backend/src/foo.ts'
+    export PREVIOUS_RUNS_JSON JOBS_JSON_701 JOBS_JSON_702
+    PREVIOUS_RUNS_JSON='{"workflow_runs":[
+        {"id":701,"created_at":"2026-09-03T12:00:00Z","head_sha":"older"},
+        {"id":702,"created_at":"2026-09-04T12:00:00Z","head_sha":"newer"}
+    ]}'
+    JOBS_JSON_701="$(jobs_json "$REQUIRED_JOB:success")"
+    JOBS_JSON_702="$(jobs_json "$REQUIRED_JOB:$conclusion")"
+    status=0
+    out="$(run_script 2>&1)" || status=$?
+    [[ "$status" -eq 1 ]] || fail "prior $conclusion: expected exit 1, got exit $status: $out"
+    grep -Fq "https://github.com/acme/widgets/actions/runs/702" <<<"$out" \
+        || fail "prior $conclusion: expected the latest failed run URL: $out"
+    grep -Fq "is $conclusion" <<<"$out" || fail "prior $conclusion: expected the job conclusion: $out"
+    grep -Fq 'target=production' <<<"$out" || fail "prior $conclusion: expected production recovery guidance: $out"
+done
+
+# --- Scenario 22: skip a newer run with the required job skipped and use
+#     the older success. Ignore a same-SHA run appearing in the history. ---
+reset_scenario_env
+export REQUIRED_JOB_NAME='apply dev database patches'
+REF_NAME=preview
+CHANGED_FILES='backend/src/foo.ts'
+export PREVIOUS_RUNS_JSON JOBS_JSON_701 JOBS_JSON_702
+PREVIOUS_RUNS_JSON='{"workflow_runs":[
+    {"id":703,"created_at":"2026-09-05T12:00:00Z","head_sha":"'"$HEAD_SHA_FIXTURE"'"},
+    {"id":702,"created_at":"2026-09-04T12:00:00Z","head_sha":"newer"},
+    {"id":701,"created_at":"2026-09-03T12:00:00Z","head_sha":"older"}
+]}'
+JOBS_JSON_702="$(jobs_json "$REQUIRED_JOB_NAME:skipped" "$REQUIRED_JOB:success")"
+JOBS_JSON_701="$(jobs_json "$REQUIRED_JOB_NAME:success")"
+history_calls_dir="$(mktemp -d "$STATE_DIR/calls.XXXXXX")"
+out="$(run_script "$history_calls_dir")" || fail "scenario 22: expected to use the older dev success: $out"
+grep -Fq 'Previous Database Patches run 701' <<<"$out" || fail "scenario 22: expected the older run: $out"
+[[ -f "$history_calls_dir/jobs_calls_702" && ! -e "$history_calls_dir/jobs_calls_703" ]] \
+    || fail "scenario 22: expected the skipped job to be inspected and the same SHA to be ignored"
+
+# The same preview history should block once the latest eligible job failed.
+JOBS_JSON_702="$(jobs_json "$REQUIRED_JOB_NAME:failure")"
+status=0
+out="$(run_script 2>&1)" || status=$?
+[[ "$status" -eq 1 ]] || fail "scenario 22: expected a failed dev patch to block preview: $out"
+grep -Fq 'target=dev' <<<"$out" || fail "scenario 22: expected dev recovery guidance: $out"
+
+# --- Scenario 23: unavailable history warns and proceeds after five attempts. ---
+reset_scenario_env
+export REQUIRED_JOB_NAME="$REQUIRED_JOB" PREVIOUS_FAILURES=5
+CHANGED_FILES='backend/src/foo.ts'
+history_calls_dir="$(mktemp -d "$STATE_DIR/calls.XXXXXX")"
+out="$(run_script "$history_calls_dir")" || fail "scenario 23: expected to proceed when history is unavailable: $out"
+grep -Fq '::warning::could not list completed Database Patches push runs' <<<"$out" \
+    || fail "scenario 23: expected a history lookup warning: $out"
+[[ "$(cat "$history_calls_dir/history_calls")" -eq 5 ]] || fail "scenario 23: expected five history lookup attempts"
+
+# --- Scenario 24: replay script changes alone require a same-commit run. ---
+reset_scenario_env
+CHANGED_FILES='backend/scripts/replay-service-record-patch.sh'
+status=0
+out="$(run_script 2>&1)" || status=$?
+[[ "$status" -eq 1 ]] || fail "scenario 24: expected exit 1 when the replay patch run is missing, got $status: $out"
+grep -Fq 'patch trigger paths changed' <<<"$out" || fail "scenario 24: expected the patch trigger error: $out"
+
+# --- Scenario 25: unreadable historical jobs warn after retrying. ---
+reset_scenario_env
+export REQUIRED_JOB_NAME="$REQUIRED_JOB" JOBS_FAIL_ALWAYS_701=1 PREVIOUS_RUNS_JSON
+CHANGED_FILES='backend/src/foo.ts'
+PREVIOUS_RUNS_JSON='{"workflow_runs":[{"id":701,"created_at":"2026-09-03T12:00:00Z","head_sha":"previous"}]}'
+history_calls_dir="$(mktemp -d "$STATE_DIR/calls.XXXXXX")"
+out="$(run_script "$history_calls_dir")" || fail "scenario 25: expected to proceed when historical jobs are unavailable: $out"
+grep -Fq '::warning::could not read jobs of previous Database Patches run 701' <<<"$out" \
+    || fail "scenario 25: expected a historical jobs lookup warning: $out"
+[[ "$(cat "$history_calls_dir/jobs_calls_701")" -eq 5 ]] || fail "scenario 25: expected five jobs lookup attempts"
 
 echo "wait-database-patches unit tests passed"
