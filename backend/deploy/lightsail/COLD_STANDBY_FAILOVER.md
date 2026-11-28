@@ -58,7 +58,7 @@
 | 항목 | 이유 |
 |---|---|
 | Lightsail 스냅샷 1개 이상 | 복원 원본 |
-| Lightsail 고정 IP `babyjamjam-admin-server-static-ip` | GitHub secret `LIGHTSAIL_DNS_SHA256`이 이 IP의 해시입니다. IP가 바뀌면 배포 대상 결정이 "승인되지 않은 운영 경로"로 실패합니다 |
+| Lightsail 고정 IP `babyjamjam-admin-server-static-ip` | GitHub secret `LIGHTSAIL_DNS_SHA256`이 이 IP의 해시입니다. IP가 바뀌면 배포 대상 결정이 "승인되지 않은 운영 경로"로 실패하고, `--self` 없는 `deploy production`도 거부됩니다(B1) |
 | GHCR 이미지 `ghcr.io/jaino-song/babyjamjam-admin-backend` 공개 pull | 호스트에는 registry 자격 증명이 없습니다 (`CI_AUTOMATION.md`) |
 | `github-oidc-ssm` CloudFormation 스택, GitHub 변수 `AWS_PRODUCTION_*`, `AWS_HOST_STANDBY_DOCUMENT_NAME`, `LIGHTSAIL_SSM_TARGET_TAG` | `Lightsail operations` workflow가 사용합니다. 호스트에 명령을 보내는 작업은 환경과 확인 범위에 맞는 문서 변수 하나를 고르고, 그 변수가 비어 있으면 변수 이름을 찍고 실패합니다. `node-status`는 문서 변수를 쓰지 않습니다. 태그나 역할 변수가 비어 있으면 변수 이름 없이 먼저 실패할 수 있습니다 |
 
@@ -73,7 +73,7 @@
 | `standby` | 호스트의 운영 API를 먼저 멈추고 이어서 preview API를 멈춤. 운영 DNS가 LightNode를 가리킬 때만 실행됨. 중간에 실패하면 한쪽만 멈춘 상태일 수 있음 | 예 |
 | `status production --self` | 공개 주소를 쓰지 않고 이 호스트의 컨테이너 상태, 이미지 일치, 내부 readiness를 확인 | 예 |
 | `deploy production --self` | `main` tip 이미지를 배포하고 위와 같은 방식으로 확인 | 예 |
-| `status production`, `deploy production` | 위 확인에 더해 운영 공개 주소의 readiness와 liveness까지 확인. 응답한 서버가 어느 쪽인지는 구분하지 않습니다. **대기 상태에서 DNS가 LightNode를 가리킬 때 `--self` 없는 `deploy production`을 실행하지 않습니다**(B1) | 예 |
+| `status production`, `deploy production` | 위 확인에 더해 운영 공개 주소의 readiness와 liveness까지 확인. 응답한 서버가 어느 쪽인지는 구분하지 않습니다. `deploy production`은 workflow가 먼저 운영 DNS를 조회해 승인된 Lightsail 주소일 때만 진행합니다. `status production`에는 이 확인이 없습니다(B1) | 예 |
 | `operator-upgrade` | 호스트의 운영자 도구 번들을 `main` tip 버전으로 다시 설치하고 검증. 내용이 같아도 호스트를 바꾸는 작업 | 예 |
 
 `standby`, `--self`, `node-status`는 BJJ-605에서 추가됐습니다. 앞의 둘은 CloudFormation 스택을
@@ -113,10 +113,20 @@ BJJ-605에서 `--self`를 추가했습니다.
   없고, 인증서는 DNS가 이 호스트를 가리켜야 새로 받을 수 있습니다. 인증서가 만료돼
   `edge_tls`만 실패하는 호스트도 DNS 전환 전의 실행 주체 자격 조회(4절 9단계)를 통과할 수
   없습니다. 이 두 경우에 어떻게 진행할지는 정해져 있지 않습니다(결정). 스냅샷 안의 인증서로 통과하는지는 리허설에서 확인합니다(5절).
-- **대기 상태의 호스트에 `--self` 없이 `deploy production`을 실행하면 안 됩니다.** DNS가
+- **대기 상태의 호스트에는 `--self` 없이 `deploy production`을 실행하지 않습니다.** DNS가
   LightNode를 가리키는 동안에는 공개 주소 검사가 LightNode의 응답으로 통과할 수 있습니다.
-  나머지 배포 검사도 통과하면 Lightsail API는 스케줄러가 켜진 채로 실행됩니다. workflow는 이 조합을 막지 않습니다. `standby`와
-  달리 배포에는 DNS 확인이 없습니다.
+  나머지 배포 검사도 통과하면 Lightsail API는 스케줄러가 켜진 채로 실행됩니다.
+  - BJJ-610에서 workflow에 확인을 추가했습니다. `--self`가 아닌 `deploy production`은 이미지
+    조회와 명령 전송 전에 운영 DNS의 A 레코드를 조회하고, 그 집합이 승인된 Lightsail 주소와
+    일치할 때만 진행합니다. LightNode 주소, 두 주소가 섞인 응답, 승인되지 않은 주소, 조회
+    실패는 모두 거부합니다. DNS 전환 전에는 `--self`로 배포합니다.
+  - 이 확인은 GitHub runner가 그 시점에 조회한 값을 봅니다. workflow에만 있고 호스트의
+    운영자 도구에는 없습니다.
+  - `--self` 없는 `status production`에는 이 확인이 없습니다. 대기 상태에서는 LightNode의
+    응답으로 통과할 수 있습니다.
+  - GitHub secret `LIGHTSAIL_DNS_SHA256`이 실제 고정 IP의 해시와 맞는지는 확인하지
+    못했습니다(5절 17번). 맞지 않으면 DNS 전환 뒤에도 `--self` 없는 `deploy production`이
+    거부됩니다.
 
 남은 것: 이 도구를 호스트에 적용하고(6절), 4절의 순서와 위 인증서 경우의 처리를 사용자가
 승인합니다(결정).
@@ -381,7 +391,8 @@ migration `20261126010000_baby_case_keys`가 추가됐습니다. 운영 DB에 �
 12. **확인.** `/health/ready`가 200인지 보고, 로그인, 고객 조회, 제공기록지 링크 열기, 테스트
     번호로 문자 1건을 확인합니다.
 13. **전환 뒤.** LightNode는 꺼 둡니다. DNS 전환과 공개 경로 확인을 마친 뒤의 운영 배포는
-    `lightsail-cli.sh deploy production`으로 합니다. 배포가 실패하면 B5에 따라 실패 지점과 실제 호스트 상태를 확인한
+    `lightsail-cli.sh deploy production`으로 합니다. workflow가 운영 DNS가 승인된 Lightsail
+    주소인지 먼저 확인하고, 아니면 명령을 보내지 않고 거부합니다(B1). 배포가 실패하면 B5에 따라 실패 지점과 실제 호스트 상태를 확인한
     뒤 다음 작업을 진행합니다. 전환 뒤에도 복구 분기는 해당 배포를 시작할 때 대상 API가
     실행 중이었는지에 따라 결정됩니다.
 
@@ -407,6 +418,7 @@ migration `20261126010000_baby_case_keys`가 추가됐습니다. 운영 DB에 �
 | 14 | API 컨테이너가 일시정지나 재시작 반복 상태일 때 `standby`가 멈추는가 | 미확인. 테스트는 Docker를 흉내 낸 대역으로만 돌렸습니다. `standby`는 멈춘 뒤 다시 조회해서 남아 있으면 실패로 끝납니다 |
 | 15 | Lightsail 방화벽에서 80·443을 닫은 상태로 Systems Manager 명령이 호스트에 전달되는가 | 미확인. 에이전트는 바깥으로 나가는 연결만 쓰는 것으로 알려져 있습니다 |
 | 16 | 인바운드를 연 뒤 고정 IP를 대상으로 `/health/lease`와 `/health/ready`를 직접 조회할 수 있는가 | 미확인. 4절 9·10단계가 이 조회에 의존합니다 |
+| 17 | GitHub secret `LIGHTSAIL_DNS_SHA256`이 Lightsail 고정 IP의 해시와 일치하는가 | 미확인. 일치하지 않으면 DNS 전환 뒤에도 `--self` 없는 `deploy production`이 거부됩니다(B1) |
 
 ## 6. Cold standby로 내리는 진행 상황
 
