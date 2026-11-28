@@ -466,9 +466,27 @@ operation_input="$(sed -n '/^      operation:$/,/^      [a-z_-]*:$/p' "$OPERATIO
 assert_text_contains "$operation_input" '^          - deploy$' "Lightsail operations must offer the deploy choice"
 approval_job="$(sed -n '/^  approve-production:$/,/^  [a-z_-]*:$/p' "$OPERATIONS_WORKFLOW")"
 assert_text_contains "$approval_job" '^    environment: production$' "Lightsail operations must gate production on approval"
+assert_text_contains "$approval_job" "^    if: inputs\.environment == 'production'$" \
+    "Lightsail operations must require approval only for production"
 
 operate_job="$(yaml_block "$OPERATIONS_WORKFLOW" '  operate:')"
+cmp -s - <(awk '
+    /^    [^ ]/ { in_gate = /^    (needs|if)[[:blank:]]*:/ }
+    in_gate { print }
+' <<<"$operate_job") <<'EOF' || fail "operate job must match the pinned production approval dependency and condition"
+    needs: approve-production
+    if: >-
+      always() &&
+      (inputs.environment == 'preview' || needs.approve-production.result == 'success')
+EOF
+
 operate_steps="$(yaml_block /dev/stdin '    steps:' <<<"$operate_job")"
+# Require the block layout used by the step field scans below.
+awk '
+    /^      -([[:blank:]]|$)/ && !/^      - (name|uses):([[:blank:]]|$)/ { exit 1 }
+    /^        [^ #]/ && !/^        [a-z][a-z0-9-]*:([[:blank:]]|$)/ { exit 1 }
+' <<<"$operate_steps" || fail "operate job steps must start with name or uses in block style and have unquoted keys"
+
 for step_name in \
     'Set up Docker Buildx for immutable image lookup' \
     'Resolve published image digest' \
