@@ -73,10 +73,20 @@ The last four exist for the cold standby host (BJJ-605):
   the loopback address. The workflow shows a warning when either is not `ok`
   and does not fail on them. `--self` is production-only.
 - Without `--self`, `status` and `deploy` also require the public hostname to
-  answer, and cannot tell which server answered. Do not run `deploy production`
-  without `--self` against a standby host while production DNS points at
-  LightNode. LightNode can satisfy the public checks, and a successful deploy
-  leaves the Lightsail API running.
+  answer, and cannot tell which server answered. On a standby host LightNode
+  can satisfy those public checks, and a successful deploy would leave the
+  Lightsail API running. For `deploy production` without `--self` the workflow
+  therefore checks DNS first. Before image lookup or command dispatch, the
+  GitHub runner resolves the production A records. The workflow requires
+  distinct lowercase SHA-256 values in `FALLBACK_DNS_SHA256` and
+  `LIGHTSAIL_DNS_SHA256` and proceeds only if the returned record set hashes to
+  `LIGHTSAIL_DNS_SHA256`. With the secrets configured for their respective
+  routes, the guard refuses LightNode, mixed, and unapproved answers. A failed
+  lookup also blocks deployment. Use `--self` before DNS cutover. The check
+  exists only in this workflow, not in the host operator. `status production`
+  without `--self` has no such check: when the Lightsail API is running and
+  passes the host's own checks, its public checks can pass on LightNode's
+  answer.
 - A host-side rejection before the deployment helper runs leaves the target
   service API in its starting state. A nonzero result from the deployment
   helper, digest recording, or final host verification triggers the recovery
