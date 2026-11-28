@@ -58,7 +58,7 @@
 | 항목 | 이유 |
 |---|---|
 | Lightsail 스냅샷 1개 이상 | 복원 원본 |
-| Lightsail 고정 IP `babyjamjam-admin-server-static-ip` | GitHub secret `LIGHTSAIL_DNS_SHA256`이 이 IP의 해시입니다. IP가 바뀌면 배포 대상 결정이 "승인되지 않은 운영 경로"로 실패하고, `--self` 없는 `deploy production`도 거부됩니다(B1) |
+| Lightsail 고정 IP `babyjamjam-admin-server-static-ip` | GitHub secret `LIGHTSAIL_DNS_SHA256`에는 Lightsail 고정 IPv4 주소 한 개 뒤에 줄바꿈을 붙인 문자열의 SHA-256 해시가 필요합니다. 현재 시크릿이 이 해시와 일치하는지는 미확인입니다(5절 17번). 운영 DNS를 새 Lightsail 주소로 바꾼 뒤에도 이전 해시를 쓰면 배포 대상 확인과 `--self` 없는 `deploy production`이 실패합니다(B1) |
 | GHCR 이미지 `ghcr.io/jaino-song/babyjamjam-admin-backend` 공개 pull | 호스트에는 registry 자격 증명이 없습니다 (`CI_AUTOMATION.md`) |
 | `github-oidc-ssm` CloudFormation 스택, GitHub 변수 `AWS_PRODUCTION_*`, `AWS_HOST_STANDBY_DOCUMENT_NAME`, `LIGHTSAIL_SSM_TARGET_TAG` | `Lightsail operations` workflow가 사용합니다. 호스트에 명령을 보내는 작업은 환경과 확인 범위에 맞는 문서 변수 하나를 고르고, 그 변수가 비어 있으면 변수 이름을 찍고 실패합니다. `node-status`는 문서 변수를 쓰지 않습니다. 태그나 역할 변수가 비어 있으면 변수 이름 없이 먼저 실패할 수 있습니다 |
 
@@ -116,14 +116,17 @@ BJJ-605에서 `--self`를 추가했습니다.
 - **대기 상태의 호스트에는 `--self` 없이 `deploy production`을 실행하지 않습니다.** DNS가
   LightNode를 가리키는 동안에는 공개 주소 검사가 LightNode의 응답으로 통과할 수 있습니다.
   나머지 배포 검사도 통과하면 Lightsail API는 스케줄러가 켜진 채로 실행됩니다.
-  - BJJ-610에서 workflow에 확인을 추가했습니다. `--self`가 아닌 `deploy production`은 이미지
-    조회와 명령 전송 전에 운영 DNS의 A 레코드를 조회하고, 그 집합이 승인된 Lightsail 주소와
-    일치할 때만 진행합니다. LightNode 주소, 두 주소가 섞인 응답, 승인되지 않은 주소, 조회
-    실패는 모두 거부합니다. DNS 전환 전에는 `--self`로 배포합니다.
+  - BJJ-610에서 workflow에 확인을 추가했습니다. `--self` 없는 `deploy production`은 이미지
+    조회와 명령 전송 전에 운영 A 레코드를 조회합니다. `FALLBACK_DNS_SHA256`과
+    `LIGHTSAIL_DNS_SHA256`에 서로 다른 소문자 SHA-256 값이 설정되어 있고, 조회한 레코드
+    집합의 해시가 `LIGHTSAIL_DNS_SHA256`과 일치할 때만 진행합니다. 두 시크릿이 각 경로에
+    맞게 설정되어 있으면 LightNode 주소, 두 경로가 섞인 응답, 승인되지 않은 주소를
+    거부합니다. DNS 조회가 실패해도 배포를 거부합니다. DNS 전환 전에는 `--self`로 배포합니다.
   - 이 확인은 GitHub runner가 그 시점에 조회한 값을 봅니다. workflow에만 있고 호스트의
     운영자 도구에는 없습니다.
-  - `--self` 없는 `status production`에는 이 확인이 없습니다. 대기 상태에서는 LightNode의
-    응답으로 통과할 수 있습니다.
+  - `--self` 없는 `status production`에는 이 확인이 없습니다. Lightsail API가 실행 중이고
+    호스트 내부 검사를 통과하면, 공개 상태 검사는 LightNode의 응답으로도 통과할 수 있습니다.
+    API가 멈춰 있으면 공개 검사 전에 실패합니다.
   - GitHub secret `LIGHTSAIL_DNS_SHA256`이 실제 고정 IP의 해시와 맞는지는 확인하지
     못했습니다(5절 17번). 맞지 않으면 DNS 전환 뒤에도 `--self` 없는 `deploy production`이
     거부됩니다.
