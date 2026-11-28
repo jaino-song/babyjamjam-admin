@@ -836,4 +836,30 @@ out="$(run_script 2>&1)" || fail "failed job repaired by later push: expected ex
 grep -Fq 'cleared run 711' <<<"$out" \
     || fail "failed job repaired by later push: expected confirmation of the recovery: $out"
 
+# Recovery must keep looking when the newest run has no verifiable success.
+reset_scenario_env
+REF_NAME=main
+export REQUIRED_JOB_NAME="$REQUIRED_JOB"
+CHANGED_FILES='backend/prisma/migrations/20260903_x/migration.sql'
+RUNS_PRIMARY='721 completed success'
+export RUN_CREATED_AT_721='2026-09-05T12:00:00Z'
+export JOBS_JSON_721 JOBS_JSON_722 JOBS_JSON_723
+JOBS_JSON_721="$(jobs_json "$REQUIRED_JOB:failure")"
+JOBS_JSON_722="$(jobs_json "$REQUIRED_JOB:success")"
+JOBS_JSON_723="$(jobs_json "$REQUIRED_JOB:failure")"
+export PREVIOUS_RUNS_JSON='{"workflow_runs":[
+    {"id":723,"created_at":"2026-09-07T12:00:00Z","head_branch":"main","head_sha":"newest","event":"push","status":"completed","conclusion":"failure"},
+    {"id":722,"created_at":"2026-09-06T12:00:00Z","head_branch":"main","head_sha":"newer","event":"push","status":"completed","conclusion":"success"}
+]}'
+expected_recovery="Database Patches run 722 (https://github.com/acme/widgets/actions/runs/722) cleared run 721: job '$REQUIRED_JOB' succeeded."
+
+out="$(run_script 2>&1)" || fail "newest recovery job failed: expected exit 0: $out"
+grep -Fxq "$expected_recovery" <<<"$out" \
+    || fail "newest recovery job failed: expected run 722 to clear run 721: $out"
+
+export JOBS_FAIL_ALWAYS_723=1
+out="$(run_script 2>&1)" || fail "newest recovery jobs unreadable: expected exit 0: $out"
+grep -Fxq "$expected_recovery" <<<"$out" \
+    || fail "newest recovery jobs unreadable: expected run 722 to clear run 721: $out"
+
 echo "wait-database-patches unit tests passed"
