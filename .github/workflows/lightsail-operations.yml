@@ -138,7 +138,7 @@ jobs:
           printf 'AWS_OPERATION_DOCUMENT_NAME=%s\n' "$name" >>"$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        if: inputs.operation == 'standby'
+        if: inputs.operation == 'standby' || (inputs.operation == 'deploy' && inputs.environment == 'production' && inputs.health_scope != 'self')
         with:
           persist-credentials: false
 
@@ -153,6 +153,19 @@ jobs:
           if ! target="$(node backend/deploy/fallback-server/ci/resolve-deploy-target.mjs)" ||
              [[ "$target" != "target=lightnode" ]]; then
             echo "Production DNS is not on LightNode. Refusing to put the Lightsail host in standby." >&2
+            exit 1
+          fi
+
+      - name: Verify production DNS is on Lightsail before a public-scope production deploy
+        if: inputs.operation == 'deploy' && inputs.environment == 'production' && inputs.health_scope != 'self'
+        env:
+          FALLBACK_DNS_SHA256: ${{ secrets.FALLBACK_DNS_SHA256 }}
+          LIGHTSAIL_DNS_SHA256: ${{ secrets.LIGHTSAIL_DNS_SHA256 }}
+        run: |
+          set -euo pipefail
+          if ! route="$(node backend/deploy/fallback-server/ci/resolve-production-route.mjs)" ||
+             [[ "$route" != "route=lightsail" ]]; then
+            echo "Production DNS is not on Lightsail. Refusing a public-scope production deploy to the Lightsail host. Before DNS cutover, deploy with the self health scope (--self)." >&2
             exit 1
           fi
 
