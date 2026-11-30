@@ -7017,6 +7017,91 @@ describe("MessageTriggerService", () => {
         expect(jobRepository.upsertPending).not.toHaveBeenCalled();
     });
 
+    describe("client re-evaluation tick without caregiver rules", () => {
+        const stableBatchAt = new Date("2026-07-15T00:00:00.000Z");
+        const tickOptions = { preserveExisting: true, stableBatchAt };
+
+        beforeEach(() => jest.useFakeTimers().setSystemTime(stableBatchAt));
+        afterEach(() => jest.useRealTimers());
+
+        const setupScheduledRule = (templateKey = MessageTriggerTemplateKey.SERVICE_END_NOTICE) => {
+            const rule = createRule({
+                eventType: MessageTriggerEventType.SERVICE_END,
+                offsetType: MessageTriggerOffsetType.SAME_DAY,
+                templateKey,
+            });
+            const endDate = new Date("2026-07-17T00:00:00.000Z");
+            const pending = createJob({ ruleId: rule.id, templateKey, scheduledFor: endDate });
+            const sync = createSyncService({ endDate });
+            sync.ruleRepository.findActiveByEventTypes.mockResolvedValue([rule]);
+            sync.jobRepository.findPendingByRuleIdsAndClientId.mockResolvedValue([pending]);
+            return { ...sync, rule, pending };
+        };
+
+        it("rebuilds a scheduled client rule with existing-row updates after canceling it", async () => {
+            const { service, jobRepository, rule, pending } = setupScheduledRule();
+
+            await service.syncClientRulesForClient(branchId, 1, false, true, tickOptions);
+
+            expect(pending).toMatchObject({ status: "canceled", cancelReason: "Client data changed" });
+            expect(jobRepository.upsertPendingForRuleGeneration).toHaveBeenCalledTimes(1);
+            expect(jobRepository.upsertPendingForRuleGeneration).toHaveBeenCalledWith(
+                expect.objectContaining({ ruleId: rule.id, status: "pending" }), rule.updatedAt, false, false, expect.anything(),
+            );
+        });
+
+        it("preserves existing jobs without canceling them when includePast is true", async () => {
+            const { service, jobRepository, rule } = setupScheduledRule();
+
+            await service.syncClientRulesForClient(branchId, 1, true, false, tickOptions);
+
+            expect(jobRepository.cancelPendingForRuleGeneration).not.toHaveBeenCalled();
+            expect(jobRepository.upsertPendingForRuleGeneration).toHaveBeenCalledWith(
+                expect.objectContaining({ ruleId: rule.id }), rule.updatedAt, false, true, expect.anything(),
+            );
+        });
+
+        it("still cancels and rebuilds scheduled jobs on a direct sync without options", async () => {
+            const { service, jobRepository, rule, pending } = setupScheduledRule();
+
+            await service.syncClientRulesForClient(branchId, 1, false);
+
+            expect(pending).toMatchObject({ status: "canceled", cancelReason: "Client data changed" });
+            expect(jobRepository.upsertPendingForRuleGeneration).toHaveBeenCalledWith(
+                expect.objectContaining({ ruleId: rule.id, status: "pending" }), rule.updatedAt, false, false, expect.anything(),
+            );
+        });
+
+        it("neither cancels nor inserts an immediate candidate on the tick", async () => {
+            const rule = createRule({ templateKey: MessageTriggerTemplateKey.INFO });
+            const sync = createSyncService();
+            sync.ruleRepository.findActiveByEventTypes.mockResolvedValue([rule]);
+
+            await sync.service.syncClientRulesForClient(branchId, 1, false, true, tickOptions);
+
+            expect(sync.jobRepository.findPendingByRuleIdsAndClientId).toHaveBeenCalledWith([rule.id], 1);
+            expect(sync.jobRepository.cancelPendingForRuleGeneration).not.toHaveBeenCalled();
+            expect(sync.jobRepository.upsertPendingForRuleGeneration).not.toHaveBeenCalled();
+        });
+
+        it("keeps a suppressed scheduled greeting pending and refreshes it on a direct sync", async () => {
+            const { service, jobRepository, rule, pending } = setupScheduledRule(MessageTriggerTemplateKey.CLIENT_GREETING);
+
+            await service.syncClientRulesForClient(branchId, 1, false, true, tickOptions);
+
+            expect(jobRepository.cancelPendingForRuleGeneration).not.toHaveBeenCalled();
+            expect(jobRepository.upsertPendingForRuleGeneration).not.toHaveBeenCalled();
+            expect(pending.status).toBe("pending");
+
+            await service.syncClientRulesForClient(branchId, 1, false);
+
+            expect(pending).toMatchObject({ status: "canceled", cancelReason: "Client data changed" });
+            expect(jobRepository.upsertPendingForRuleGeneration).toHaveBeenCalledWith(
+                expect.objectContaining({ ruleId: rule.id, status: "pending" }), rule.updatedAt, false, false, expect.anything(),
+            );
+        });
+    });
+
     it("does not enqueue a new IMMEDIATE greeting on re-sync (includePast=false) but fires it on create (includePast=true)", async () => {
         const greetingRule = createRule({
             id: "rule-greeting-active",
@@ -8609,7 +8694,7 @@ describe("MessageTriggerService", () => {
 
 
 // Phase7 C3 B: real impact, committed-record verification, fulfiller, core and final gates over synthetic persistence.
-async function deferredCaregiverIntentFixture(clientFuture = false, coverageOnly = false, denied = false) {
+async function deferredCaregiverIntentFixture(clientFuture = false, coverageOnly = false, denied = false, recordPreserveFlags = false) {
     const id = (n: number) => `97000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
     const branchId = id(1);
     const client = { id: 7, branchId, name: "합성 고객", phone: "01000000007", createdAt: new Date("2026-10-01T00:00:00Z"), deletedAt: null,
@@ -8641,8 +8726,10 @@ async function deferredCaregiverIntentFixture(clientFuture = false, coverageOnly
         } };
     const rules = { findActiveByEventTypes: jest.fn(async () => [clientRule, ...(careRule.isActive ? [careRule] : [])]), findAll: jest.fn(async () => [clientRule, careRule]),
         findGroup: jest.fn(async (_branch: string, group: string) => ({ id: group, version: 1 })), findGroupRules: jest.fn(async (_branch: string, group: string) => [clientRule, careRule].filter((rule) => rule.groupId === group)) };
-    const jobs = { findForClientAutomationReview: jest.fn(async () => []), upsertPendingForRuleGeneration: jest.fn(async (job: MessageTriggerJobEntity, _version: Date, _stale: boolean, preserve: boolean, tx: unknown) => {
-        expect(preserve).toBe(true); expect(tx).toBe(db);
+    const jobs = { findForClientAutomationReview: jest.fn(async () => []), cancelPendingForRuleGeneration: jest.fn().mockResolvedValue(0),
+        upsertPendingForRuleGeneration: jest.fn(async (job: MessageTriggerJobEntity, _version: Date, _stale: boolean, preserve: boolean, tx: unknown) => {
+        if (!recordPreserveFlags) expect(preserve).toBe(true);
+        expect(tx).toBe(db);
         const previous = rows.find((row) => row.dedupeKey === job.dedupeKey);
         if (previous) return Object.assign(Object.create(MessageTriggerJobEntity.prototype), structuredClone(previous)) as MessageTriggerJobEntity;
         const saved: MessageTriggerJobEntity = Object.assign(Object.create(MessageTriggerJobEntity.prototype), structuredClone(job), { id: id(20 + rows.length) }); rows.push(structuredClone(saved)); return saved;
@@ -8716,6 +8803,22 @@ async function deferredCaregiverIntentFixture(clientFuture = false, coverageOnly
 describe("Phase7 C3 deferred reviewed-family isolation", () => {
     beforeEach(() => { jest.useFakeTimers(); jest.setSystemTime(new Date("2026-11-05T12:00:00Z")); });
     afterEach(() => jest.useRealTimers());
+    it("passes distinct preserve flags for client re-evaluation tick jobs in a mixed batch", async () => {
+        const f = await deferredCaregiverIntentFixture(true, false, false, true);
+
+        await f.core.syncClientRulesForClient(f.branchId, f.client.id, false, true, {
+            preserveExisting: true,
+            stableBatchAt: new Date(),
+        });
+
+        expect(f.jobs.cancelPendingForRuleGeneration).toHaveBeenCalledTimes(1);
+        expect(f.jobs.cancelPendingForRuleGeneration).toHaveBeenCalledWith(
+            f.branchId, f.clientRule.id, f.clientRule.updatedAt, false, "Client data changed", { clientId: f.client.id, needsSetup: "within_window" },
+        );
+        const preserveByRule = f.jobs.upsertPendingForRuleGeneration.mock.calls.map(([job, , , preserve]) => [job.ruleId, preserve]);
+        expect(preserveByRule).toHaveLength(2);
+        expect(preserveByRule).toEqual(expect.arrayContaining([[f.clientRule.id, false], [f.careRule.id, true]]));
+    });
     it.each([false, true])("caregiver active=%s never admits an unreviewed CLIENT during actual intent consumption", async (active) => {
         const f = await deferredCaregiverIntentFixture(); f.careRule.isActive = active;
         expect(await f.fulfill()).toBe(true);

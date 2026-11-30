@@ -583,6 +583,7 @@ function decodeClientUpcomingCursor(
 type ClientRuleJobCandidate = {
     rule: MessageTriggerRuleEntity;
     job: MessageTriggerJobEntity;
+    rebuildAfterCancel?: boolean;
 };
 
 type PendingJobPersistence = "handled" | "conflict" | "suppressed";
@@ -2880,6 +2881,7 @@ export class MessageTriggerService {
         const rules = allRules.filter((rule) => rule.recipientType === MessageTriggerRecipientType.CLIENT
             && (!intentOptions?.taskOrigin || this.referenceIncludesClientRule(intentOptions.taskAutomationReference, branchId, client, rule)));
 
+        let canceledRuleIds: Set<string> | undefined;
         if (includePast) {
             if (!intentOptions?.preserveExisting) {
                 await this.cancelPendingJobsForClient(
@@ -2894,7 +2896,8 @@ export class MessageTriggerService {
                 (rule) => rule.offsetType === MessageTriggerOffsetType.IMMEDIATE,
             );
             const nonImmediateRules = rules.filter(
-                (rule) => rule.offsetType !== MessageTriggerOffsetType.IMMEDIATE,
+                (rule) => rule.offsetType !== MessageTriggerOffsetType.IMMEDIATE
+                    && !(suppressGreeting && rule.templateKey === MessageTriggerTemplateKey.CLIENT_GREETING),
             );
 
             if (nonImmediateRules.length > 0) {
@@ -2904,6 +2907,7 @@ export class MessageTriggerService {
                     clientId,
                     "Client data changed",
                 );
+                canceledRuleIds = new Set(nonImmediateRules.map((rule) => rule.id));
             }
 
             await this.refreshPendingImmediateClientJobs(branchId, immediateRules, clientId, client);
@@ -2922,7 +2926,7 @@ export class MessageTriggerService {
             }
             const job = this.buildClientJob(rule, client);
             if (!job) continue;
-            candidateJobs.push({ rule, job });
+            candidateJobs.push({ rule, job, rebuildAfterCancel: canceledRuleIds?.has(rule.id) });
         }
 
         if (caregiverRules.length) {
@@ -2945,13 +2949,13 @@ export class MessageTriggerService {
             await this.retainExistingMixedBatchClientSlots(branchId, jobsToPersist, intentOptions.stableBatchAt);
         }
 
-        await this.persistClientRuleBatch(jobsToPersist, ({ rule, job }) =>
+        await this.persistClientRuleBatch(jobsToPersist, ({ rule, job, rebuildAfterCancel }) =>
             this.persistPendingJob(
                 job,
                 rule,
                 includePast,
                 false,
-                intentOptions?.preserveExisting === true,
+                !rebuildAfterCancel && intentOptions?.preserveExisting === true,
                 undefined,
                 intentOptions?.taskOrigin ? intentOptions.taskAutomationReference : undefined,
             ),
@@ -3254,7 +3258,7 @@ export class MessageTriggerService {
             if (includePast && options?.preserveExisting && options.stableBatchAt) {
                 await this.retainExistingMixedBatchClientSlots(branchId, jobsToPersist, options.stableBatchAt, tx);
             }
-            await this.persistClientRuleBatch(jobsToPersist, async ({ rule, job }) => {
+            await this.persistClientRuleBatch(jobsToPersist, async ({ rule, job, rebuildAfterCancel }) => {
                 if (completedSlots.has(job.dedupeKey)) return "handled";
                 if (conflicts.has(job.dedupeKey)) {
                     const persisted = await this.jobRepository.upsertPendingForRuleGeneration(job, rule.updatedAt, rule.jobsStale, options?.preserveExisting === true, tx);
@@ -3263,7 +3267,7 @@ export class MessageTriggerService {
                     return "handled";
                 }
                 return this.persistPendingJob(job, rule, includePast, isCaregiverTriggerTemplate(rule.templateKey) ? rule.jobsStale : false,
-                    options?.preserveExisting === true, tx, options?.taskOrigin ? options.taskAutomationReference : undefined);
+                    !rebuildAfterCancel && options?.preserveExisting === true, tx, options?.taskOrigin ? options.taskAutomationReference : undefined);
             }, tx);
         }, transaction);
     }

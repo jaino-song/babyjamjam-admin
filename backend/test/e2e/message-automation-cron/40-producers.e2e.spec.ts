@@ -2,6 +2,7 @@ import { parseAgentAutomationTaskCommitReference } from "application/agent/agent
 import { createHash, randomUUID } from "node:crypto";
 import { ClientWriteAgentCapabilitiesProvider } from "application/usecases/client/client-write-agent-capabilities.provider";
 import { fulfillClientMessageAutomationIntent } from "application/services/client-message-automation-intent-fulfiller";
+import { persistClientMessageAutomationIntent } from "application/services/message-automation-intent-writer";
 import { AgentAutomationDeliveryGateService } from "application/services/agent-automation-delivery-gate.service";
 import { SmsTriggerDeliveryService } from "application/services/sms-trigger-delivery.service";
 import { MessageAutomationActivationService } from "application/services/message-automation-activation.service";
@@ -77,10 +78,12 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
     let triggers: MessageTriggerService;
     let aligoStub: ScriptedAligoStub;
 
-    // Unique-per-run phones, canonical hyphenated form (safeguard spec shape):
-    // a 1-digit tag keeps every number 11 digits.
-    // Keep flow 6b distinct from flow 6 after phone normalization strips letters.
-    const clientPhone = (tag: string) => tag === "6b" ? `010-76${RUN.slice(1, 8)}` : `010-5${tag}${RUN.slice(1, 8)}`;
+    // Keep the re-evaluation cases and flow 6b distinct from the single-digit tags.
+    const clientPhone = (tag: string) => {
+        if (tag === "6b") return `010-76${RUN.slice(-6)}`;
+        if (tag.length === 2) return `010-8${tag}${RUN.slice(-5, -4)}-${RUN.slice(-4)}`;
+        return `010-5${tag}${RUN.slice(-6)}`;
+    };
     const employeePhone = (tag: string) => `010-6${tag}${RUN.slice(1, 8)}`;
 
     // Cleanup bookkeeping (FK-safe order handled in afterAll).
@@ -442,6 +445,116 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
             select: { status: true },
         })).every((job) => job.status === "sent")).toBe(true);
     }, 30_000);
+
+    describe("A1 client re-evaluation after a direct sync", () => {
+        const endRules = [
+            { templateKey: MessageTriggerTemplateKey.SERVICE_END_NOTICE, offsetType: MessageTriggerOffsetType.SAME_DAY, offsetDays: 0 },
+            { templateKey: MessageTriggerTemplateKey.SURVEY, offsetType: MessageTriggerOffsetType.AFTER_DAYS, offsetDays: 1 },
+        ].map((rule) => ({
+            ...rule,
+            id: `e2e:producer-40:reevaluation:${rule.templateKey}:${RUN}`,
+            branchId: MESSAGE_CRON_BRANCH_ID,
+            name: `생산자40 종료 후 재평가 ${rule.templateKey} ${RUN}`,
+            isActive: true,
+            eventType: MessageTriggerEventType.SERVICE_END,
+            sendTime: "09:00",
+            recipientType: MessageTriggerRecipientType.CLIENT,
+            jobsStale: false,
+        }));
+
+        afterAll(async () => {
+            await prisma.message_trigger_rule.deleteMany({
+                where: { branchId: MESSAGE_CRON_BRANCH_ID, id: { in: endRules.map((rule) => rule.id) } },
+            });
+        });
+
+        const pendingScheduledClientJobs = (clientId: number) => prisma.message_trigger_job.findMany({
+            where: {
+                branchId: MESSAGE_CRON_BRANCH_ID,
+                clientId,
+                recipientType: MessageTriggerRecipientType.CLIENT,
+                rule: { offsetType: { not: MessageTriggerOffsetType.IMMEDIATE } },
+                status: "pending",
+            },
+            orderBy: [{ ruleId: "asc" }, { id: "asc" }],
+        });
+
+        async function seedScheduledClient(tag: string) {
+            await triggers.ensureDefaultRulesForBranch(MESSAGE_CRON_BRANCH_ID);
+            // The branch defaults include greeting and service-start info. This
+            // fixture also configures the two rules that use the client's end date.
+            await prisma.message_trigger_rule.createMany({ data: endRules, skipDuplicates: true });
+            const endDate = kstDate(14);
+            const clientId = await createSilentClient(tag, { endDate, smsAutomationEnabled: true });
+            await triggers.syncClientRulesForClient(MESSAGE_CRON_BRANCH_ID, clientId, false);
+            const before = await pendingScheduledClientJobs(clientId);
+            expect(before.map((job) => job.templateKey)).toEqual(expect.arrayContaining([
+                MessageTriggerTemplateKey.SERVICE_END_NOTICE,
+                MessageTriggerTemplateKey.SURVEY,
+            ]));
+            expect(new Set(before.map((job) => job.ruleId)).size).toBe(before.length);
+            return { clientId, endDate, before };
+        }
+
+        async function runClientReevaluationTick(clientId: number) {
+            await prisma.$transaction((tx) => persistClientMessageAutomationIntent(tx, {
+                branchId: MESSAGE_CRON_BRANCH_ID,
+                clientId,
+                includePast: false,
+                suppressGreeting: true,
+                intentAt: new Date(),
+            }));
+            const intentKey = getClientAutomationIntentDedupeKey(MESSAGE_CRON_BRANCH_ID, clientId);
+            await markIntentDue(intentKey);
+            await harness.tick.intents(new Date());
+            await expect(prisma.message_trigger_job.findUnique({ where: { dedupeKey: intentKey } })).resolves.toBeNull();
+        }
+
+        it("restores every scheduled client job to pending under the same row id", async () => {
+            const { clientId, before } = await seedScheduledClient("11");
+
+            await runClientReevaluationTick(clientId);
+
+            const after = await pendingScheduledClientJobs(clientId);
+            expect(after.map(({ id, ruleId, status, canceledAt, cancelReason }) => ({ id, ruleId, status, canceledAt, cancelReason })))
+                .toEqual(before.map(({ id, ruleId }) => ({ id, ruleId, status: "pending", canceledAt: null, cancelReason: null })));
+        }, 30_000);
+
+        it("cancels the old slots and schedules one pending job per rule after the end date moves", async () => {
+            const { clientId, endDate, before } = await seedScheduledClient("12");
+            const dateShiftMs = 7 * 24 * 60 * 60 * 1000;
+            const movedEndDate = new Date(new Date(endDate).getTime() + dateShiftMs);
+            await prisma.client.update({ where: { id: clientId, branchId: MESSAGE_CRON_BRANCH_ID }, data: { endDate: movedEndDate } });
+
+            await runClientReevaluationTick(clientId);
+
+            const oldJobs = await prisma.message_trigger_job.findMany({
+                where: { branchId: MESSAGE_CRON_BRANCH_ID, clientId, id: { in: before.map((job) => job.id) } },
+                orderBy: [{ ruleId: "asc" }, { id: "asc" }],
+            });
+            expect(oldJobs.map(({ id, status, cancelReason }) => ({ id, status, cancelReason })))
+                .toEqual(before.map(({ id }) => ({ id, status: "canceled", cancelReason: "Client data changed" })));
+            const pending = await pendingScheduledClientJobs(clientId);
+            expect(pending.map(({ ruleId, scheduledFor }) => ({ ruleId, scheduledFor })))
+                .toEqual(before.map(({ ruleId, scheduledFor }) => ({ ruleId, scheduledFor: new Date(scheduledFor.getTime() + dateShiftMs) })));
+        }, 30_000);
+
+        it("refreshes the raw recipient phone on the same pending rows after the phone changes", async () => {
+            const { clientId, before } = await seedScheduledClient("13");
+            const phone = clientPhone("14");
+            expect(before.map((job) => job.recipientPhone)).not.toContain(phone);
+            await prisma.client.update({
+                where: { id: clientId, branchId: MESSAGE_CRON_BRANCH_ID },
+                data: { phone, phoneNormalized: normalizePhone(phone) },
+            });
+
+            await runClientReevaluationTick(clientId);
+
+            const pending = await pendingScheduledClientJobs(clientId);
+            expect(pending.map(({ id, status, recipientPhone }) => ({ id, status, recipientPhone })))
+                .toEqual(before.map(({ id }) => ({ id, status: "pending", recipientPhone: phone })));
+        }, 30_000);
+    });
 
     it("A2 (flow 2) re-claims an expired fulfiller claim and fulfills the intent", async () => {
         // The fulfiller leases a claim with `next_attempt_at = claimed_at + 10
