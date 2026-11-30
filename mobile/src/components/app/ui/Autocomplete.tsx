@@ -211,6 +211,7 @@ export function Autocomplete<T>({
         (!hideEmptyDropdown || isLoading || showError || !!manualEntry || filteredItems.length > 0);
     const visibleItemCount = isLoading || showError ? 0 : filteredItems.length;
     const optionCount = visibleItemCount + (manualEntry ? 1 : 0);
+    const isListboxVisible = isDropdownVisible && (isLoading || optionCount > 0);
     const highlightedItemIndex = highlight !== null && highlight !== MANUAL_ENTRY_HIGHLIGHT && visibleItemCount > 0
         ? filteredItems.findIndex((item) => getItemKey(item) === highlight)
         : -1;
@@ -218,7 +219,7 @@ export function Autocomplete<T>({
         : highlightedItemIndex >= 0 ? highlightedItemIndex
         : !isFreeText && query && visibleItemCount > 0 ? 0
         : -1;
-    const toggleActionLabel = isEditing ? "목록 닫기" : "목록 열기";
+    const toggleActionLabel = isDropdownVisible ? "목록 닫기" : "목록 열기";
     const selectedIndex = isDropdownVisible && !isFreeText && !query && value !== null && visibleItemCount > 0
         ? filteredItems.findIndex((item) => getItemKey(item) === getItemKey(value))
         : -1;
@@ -373,9 +374,9 @@ export function Autocomplete<T>({
                     type="text"
                     role="combobox"
                     aria-expanded={isDropdownVisible}
-                    aria-controls={isDropdownVisible ? optionsId : undefined}
+                    aria-controls={isListboxVisible ? optionsId : undefined}
                     aria-autocomplete="list"
-                    aria-activedescendant={isDropdownVisible && activeIndex >= 0
+                    aria-activedescendant={isListboxVisible && activeIndex >= 0
                         ? activeIndex === visibleItemCount ? manualEntryId : optionId(activeIndex)
                         : undefined}
                     autoComplete="off"
@@ -428,7 +429,7 @@ export function Autocomplete<T>({
                         <button
                             type="button"
                             onClick={() => {
-                                if (isEditing) {
+                                if (isDropdownVisible) {
                                     leaveDropdown();
                                 } else {
                                     inputRef.current?.focus();
@@ -441,7 +442,7 @@ export function Autocomplete<T>({
                             data-component={toggleDc}
                             data-slot="autocomplete-toggle"
                         >
-                            <ChevronDown className={cn("h-3.5 w-3.5", isEditing && "rotate-180")} aria-hidden="true" />
+                            <ChevronDown className={cn("h-3.5 w-3.5", isDropdownVisible && "rotate-180")} aria-hidden="true" />
                         </button>
                     )}
                 </div>
@@ -477,11 +478,12 @@ export function Autocomplete<T>({
                                 {emptyMessage ?? "결과 없음"}
                             </div>
                         ) : null}
-                        <div
+                        {isListboxVisible && <div
                             ref={optionsRef}
                             id={optionsId}
                             role="listbox"
                             aria-label="검색 결과"
+                            aria-busy={isLoading || undefined}
                             aria-owns={manualEntry ? manualEntryId : undefined}
                             data-component={sub("options")}
                             className="relative overflow-y-auto"
@@ -545,7 +547,7 @@ export function Autocomplete<T>({
                                     </div>
                                 );
                             })}
-                        </div>
+                        </div>}
 
                         {manualEntry && (
                             <>

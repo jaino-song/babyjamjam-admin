@@ -34,3 +34,23 @@ it.each<[ReactNode, string]>([
   }
   expect(screen.queryByText(/\[object Object\]/)).not.toBeInTheDocument();
 });
+
+it('exposes a busy listbox while loading without manual entry', () => {
+  render(<Autocomplete<{ id: number; name: string }>
+    name="client"
+    data-component="mobile_clients_search_autocomplete"
+    label="산모"
+    value={null}
+    onChange={jest.fn()}
+    items={[]}
+    getItemKey={(item) => item.id}
+    getItemLabel={(item) => item.name}
+    isLoading
+  />);
+  const input = screen.getByRole('combobox');
+  fireEvent.focus(input);
+
+  const listbox = screen.getByRole('listbox');
+  expect(listbox).toHaveAttribute('aria-busy', 'true');
+  expect(input).toHaveAttribute('aria-controls', listbox.id);
+});

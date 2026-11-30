@@ -446,14 +446,24 @@ describe("Autocomplete pick-only search", () => {
     fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
+
+  it("shows a load error without exposing a listbox when there is no manual entry", () => {
+    renderAutocomplete({ loadError: { message: "목록을 불러오지 못했어요." } });
+    const input = screen.getByRole("combobox");
+    fireEvent.focus(input);
+
+    expect(screen.getByText("목록을 불러오지 못했어요.")).toBeVisible();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(input).not.toHaveAttribute("aria-controls");
+    expect(input).not.toHaveAttribute("aria-activedescendant");
+  });
 });
 
 describe("Autocomplete free-text search", () => {
   function ControlledAutocomplete({
-    onChange,
     onSelect = jest.fn(),
-  }: {
-    onChange?: TestProps["onChange"];
+    ...props
+  }: Pick<TestProps, "onChange" | "hideEmptyDropdown" | "manualEntry"> & {
     onSelect?: (query: string) => void;
   }) {
     const [text, setText] = useState("");
@@ -461,11 +471,39 @@ describe("Autocomplete free-text search", () => {
       <TestAutocomplete
         inputValue={text}
         onInputValueChange={setText}
-        onChange={onChange}
         manualEntry={{ label: "직접 입력", onSelect }}
+        {...props}
       />
     );
   }
+
+  it("names and orients the toggle by the visible dropdown for free text", async () => {
+    const user = userEvent.setup();
+    render(<ControlledAutocomplete hideEmptyDropdown manualEntry={undefined} />);
+    const input = screen.getByRole("combobox");
+    await user.click(input);
+    await user.type(input, "없는 이름");
+
+    expect(screen.queryByTestId("test_autocomplete_dropdown")).not.toBeInTheDocument();
+    expect(input).toHaveAttribute("aria-expanded", "false");
+    const openToggle = screen.getByRole("button", { name: "목록 열기" });
+    expect(openToggle).toHaveAttribute("title", "목록 열기");
+    expect(openToggle.querySelector("svg")).not.toHaveClass("rotate-180");
+    await user.click(openToggle);
+    expect(input).toHaveFocus();
+    expect(screen.queryByTestId("test_autocomplete_dropdown")).not.toBeInTheDocument();
+    expect(openToggle).toHaveAccessibleName("목록 열기");
+
+    fireEvent.change(input, { target: { value: "김" } });
+    expect(screen.getByTestId("test_autocomplete_dropdown")).toBeVisible();
+    expect(input).toHaveAttribute("aria-expanded", "true");
+    const closeToggle = screen.getByRole("button", { name: "목록 닫기" });
+    expect(closeToggle).toHaveAttribute("title", "목록 닫기");
+    expect(closeToggle.querySelector("svg")).toHaveClass("rotate-180");
+    await user.click(closeToggle);
+    expect(input).not.toHaveFocus();
+    expect(screen.queryByTestId("test_autocomplete_dropdown")).not.toBeInTheDocument();
+  });
 
   it("closes with the toggle without invoking manual entry for free text", async () => {
     jest.useFakeTimers();
@@ -673,6 +711,45 @@ describe("Autocomplete optional empty-dropdown hiding", () => {
     expect(screen.getByTestId("test_autocomplete_dropdown")).toBeVisible();
     expect(screen.getByText("검색 결과 없음")).toBeVisible();
     expect(input).toHaveAttribute("data-state", "open");
+  });
+
+  it("clears the listbox and its input references when the query has no results", () => {
+    renderAutocomplete({ emptyMessage: "검색 결과 없음" });
+    const input = screen.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "김" } });
+    const listbox = screen.getByRole("listbox");
+    expect(input).toHaveAttribute("aria-controls", listbox.id);
+    expect(input).toHaveAttribute("aria-activedescendant", within(listbox).getByRole("option").id);
+
+    fireEvent.change(input, { target: { value: "없는 이름" } });
+
+    expect(screen.getByText("검색 결과 없음")).toBeVisible();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(input).not.toHaveAttribute("aria-controls");
+    expect(input).not.toHaveAttribute("aria-activedescendant");
+  });
+
+  it("keeps the listbox when manual entry is the only option", () => {
+    jest.useFakeTimers();
+    try {
+      const onSelect = jest.fn();
+      renderAutocomplete({ items: [], manualEntry: { label: "직접 입력", onSelect } });
+      const input = screen.getByRole("combobox");
+      fireEvent.focus(input);
+
+      const listbox = screen.getByRole("listbox");
+      const manualOption = screen.getByRole("option", { name: "직접 입력" });
+      expect(input).toHaveAttribute("aria-controls", listbox.id);
+      expect(listbox).toHaveAttribute("aria-owns", manualOption.id);
+
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      expect(input).toHaveAttribute("aria-activedescendant", manualOption.id);
+      fireEvent.keyDown(input, { key: "Enter" });
+      act(() => jest.advanceTimersByTime(100));
+      expect(onSelect).toHaveBeenCalledWith("");
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("keeps the loading dropdown visible when opted in", () => {
