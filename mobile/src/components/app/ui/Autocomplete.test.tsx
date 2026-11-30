@@ -392,12 +392,19 @@ describe("Autocomplete pick-only search", () => {
 });
 
 describe("Autocomplete free-text search", () => {
-  function ControlledAutocomplete({ onSelect = jest.fn() }: { onSelect?: (query: string) => void }) {
+  function ControlledAutocomplete({
+    onChange,
+    onSelect = jest.fn(),
+  }: {
+    onChange?: TestProps["onChange"];
+    onSelect?: (query: string) => void;
+  }) {
     const [text, setText] = useState("");
     return (
       <TestAutocomplete
         inputValue={text}
         onInputValueChange={setText}
+        onChange={onChange}
         manualEntry={{ label: "직접 입력", onSelect }}
       />
     );
@@ -435,6 +442,58 @@ describe("Autocomplete free-text search", () => {
       jest.useRealTimers();
     }
   });
+
+  it.each(["Enter", "manual-entry row click"])("keeps focus after manual entry via %s", (trigger) => {
+    jest.useFakeTimers();
+    try {
+      const onSelect = jest.fn();
+      render(<ControlledAutocomplete onSelect={onSelect} />);
+      const input = screen.getByRole("combobox");
+      act(() => input.focus());
+      fireEvent.change(input, { target: { value: "새 이름" } });
+
+      if (trigger === "Enter") {
+        fireEvent.keyDown(input, { key: "Enter" });
+      } else {
+        fireEvent.click(screen.getByRole("option", { name: "직접 입력" }));
+      }
+
+      expect(onSelect).not.toHaveBeenCalled();
+      act(() => jest.advanceTimersByTime(100));
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      expect(onSelect).toHaveBeenCalledWith("새 이름");
+      expect(input).toHaveAttribute("aria-expanded", "false");
+      expect(document.activeElement).toBe(input);
+
+      fireEvent.change(input, { target: { value: "김" } });
+      expect(input).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("option", { name: "김산모" })).toBeVisible();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("keeps free text on Enter when a result matches and no row is active", () => {
+    jest.useFakeTimers();
+    try {
+      const onChange = jest.fn();
+      const onSelect = jest.fn();
+      render(<ControlledAutocomplete onChange={onChange} onSelect={onSelect} />);
+      const input = screen.getByRole("combobox");
+      act(() => input.focus());
+      fireEvent.change(input, { target: { value: "김" } });
+      expect(screen.getByRole("option", { name: "김산모" })).toBeVisible();
+
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(onSelect).not.toHaveBeenCalled();
+      act(() => jest.advanceTimersByTime(100));
+      expect(onChange).not.toHaveBeenCalled();
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(input).toHaveValue("김");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe("Autocomplete manual-entry activation", () => {
@@ -465,7 +524,9 @@ describe("Autocomplete manual-entry activation", () => {
   it.each(["touch", "pen", "mouse"])("delays manual entry until after a completed %s click", (pointerType) => {
     const onSelect = jest.fn();
     renderAutocomplete({ manualEntry: { label: "직접 입력", onSelect } });
-    fireEvent.change(screen.getByLabelText("산모"), { target: { value: "새 수신자" } });
+    const input = screen.getByLabelText("산모");
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: "새 수신자" } });
     const option = screen.getByText("직접 입력");
 
     fireEvent.pointerDown(option, { pointerType });
@@ -475,6 +536,7 @@ describe("Autocomplete manual-entry activation", () => {
     fireEvent.click(option);
 
     expect(screen.queryByTestId("test_autocomplete_dropdown")).not.toBeInTheDocument();
+    expect(input).not.toHaveFocus();
     act(() => jest.advanceTimersByTime(99));
     expect(onSelect).not.toHaveBeenCalled();
     act(() => jest.advanceTimersByTime(1));

@@ -270,7 +270,11 @@ export function Autocomplete<T>({
 
     const handleManualEntry = () => {
         if (disabled || !manualEntry) return;
-        leaveDropdown();
+        if (isFreeText) {
+            closeDropdown();
+        } else {
+            leaveDropdown();
+        }
         setTimeout(() => manualEntry.onSelect(currentInputValue), 100);
     };
 
