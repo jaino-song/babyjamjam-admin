@@ -655,6 +655,201 @@ for edge_check in edge_route edge_tls; do
     assert_text_contains "$edge_result" 'echo "::warning::' "self scope must warn when $edge_check fails"
 done
 
+runtime_probe_root="$(mktemp -d)"
+trap 'rm -rf "$runtime_probe_root"' EXIT
+# SSM runs each item under /bin/sh. Allow the fixed operator calls and the
+# upgrade document's explicit handoff to Bash, then check both shells' syntax.
+# The runtime probe's EXIT trap also removes this scratch directory.
+ssm_shell_check_root="$runtime_probe_root/ssm-shell-check"
+mkdir "$ssm_shell_check_root"
+python3 - "$INFRASTRUCTURE_TEMPLATE" "$ssm_shell_check_root" <<'SSM_SHELL_CHECK' \
+    || fail "SSM runShellScript commands must match the allowlist"
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+SHELL_ACTION = "- action: aws:runShellScript"
+UPGRADE_DOCUMENT = "OperatorUpgradeDocument"
+UPGRADE_DELIMITER = "BJJ_OPERATOR_UPGRADE"
+UPGRADE_OPENER = f"/bin/bash -euo pipefail /dev/fd/3 3<<'{UPGRADE_DELIMITER}'"
+OPERATOR_CALL = (
+    r"/usr/local/sbin/babyjamjam-ci-operator (?:status|deploy|diagnostics|standby|db-reconcile)"
+    r' (?:preview|production)(?: "\{\{ [A-Za-z]+ \}\}")*(?: self)?'
+)
+OPERATOR_ITEM = re.compile(rf"- '({OPERATOR_CALL}(?: && {OPERATOR_CALL})?)'")
+
+def unsupported_template_line(lines):
+    exact_forms = (
+        ("runShellScript", SHELL_ACTION, "aws:runShellScript line"),
+        ("runCommand", "runCommand:", "runCommand key"),
+        ("mainSteps", "mainSteps:", "mainSteps key"),
+    )
+    for line in lines:
+        content = line.strip()
+        if content.startswith("#"):
+            continue
+        for keyword, required, label in exact_forms:
+            if keyword in line and content != required:
+                return f"unsupported {label} form: {content}"
+    return None
+
+def indentation(line):
+    return len(line) - len(line.lstrip(" "))
+
+def literal_body(lines, index, item_indent):
+    body, body_indent = [], None
+    while index < len(lines):
+        line = lines[index]
+        if line.strip():
+            if body_indent is None:
+                body_indent = indentation(line)
+            if body_indent <= item_indent or indentation(line) < body_indent:
+                break
+        body.append(line[body_indent:] if body_indent is not None else "")
+        index += 1
+    return body, index
+
+def check_upgrade_heredoc(lines):
+    start = 0
+    while start < len(lines) and lines[start].startswith("#"):
+        if "<<" in lines[start]:
+            sys.exit(f"{UPGRADE_DOCUMENT}: comments before Bash must not contain <<")
+        start += 1
+    if lines[start:start + 1] != [UPGRADE_OPENER]:
+        sys.exit(f"{UPGRADE_DOCUMENT}: expected Bash heredoc opener: {UPGRADE_OPENER}")
+
+    definition = lines[start + 1] if start + 1 < len(lines) else ""
+    function = re.fullmatch(r"([a-z_][a-z0-9_]*)\(\) \{", definition)
+    if not function:
+        sys.exit(f"{UPGRADE_DOCUMENT}: expected a NAME() {{ function definition")
+    for end in range(start + 2, len(lines)):
+        if lines[end] == UPGRADE_DELIMITER:
+            sys.exit(f"{UPGRADE_DOCUMENT}: heredoc terminator appears in the function body")
+        if lines[end].startswith("}"):
+            break
+    else:
+        sys.exit(f"{UPGRADE_DOCUMENT}: missing function closing brace")
+    if lines[end] != "}":
+        sys.exit(f"{UPGRADE_DOCUMENT}: function closing brace must be exactly }} at column 0")
+
+    name = function[1]
+    if lines[end + 1:end + 2] != [name]:
+        sys.exit(f"{UPGRADE_DOCUMENT}: function must be followed by the matching call: {name}")
+    if lines[end + 2:end + 3] != [UPGRADE_DELIMITER]:
+        sys.exit(f"{UPGRADE_DOCUMENT}: expected heredoc terminator immediately after the call: {UPGRADE_DELIMITER}")
+    if any(line.strip() for line in lines[end + 3:]):
+        sys.exit(f"{UPGRADE_DOCUMENT}: unexpected content after the heredoc terminator")
+
+    bash_body = "\n".join(lines[start + 1:end + 2]) + "\n"
+    if subprocess.run(["/bin/bash", "-n"], input=bash_body, text=True, env={}).returncode:
+        sys.exit(f"{UPGRADE_DOCUMENT}: heredoc body does not parse under bash")
+
+def extract_item(lines, index, resource):
+    key_indent = indentation(lines[index])
+    script = None
+    index += 1
+    while index < len(lines):
+        line = lines[index]
+        content = line.strip()
+        if not content or content.startswith("#"):
+            index += 1
+            continue
+        indent = indentation(line)
+        list_item = re.match(r"-(?:\s|$)", content)
+        if indent < key_indent or (indent == key_indent and not list_item):
+            break
+        if script is not None:
+            sys.exit(f"{resource}: runCommand block must have exactly one item")
+
+        index += 1
+        if content == "- |":
+            if resource != UPGRADE_DOCUMENT:
+                sys.exit(f"{resource}: runCommand literal item is allowed only in {UPGRADE_DOCUMENT}")
+            body, index = literal_body(lines, index, indent)
+            check_upgrade_heredoc(body)
+            script = "\n".join(body) + "\n"
+        else:
+            operator_item = OPERATOR_ITEM.fullmatch(content)
+            if not operator_item:
+                sys.exit(f"runCommand item is not an allowed operator call: {content}")
+            if resource == UPGRADE_DOCUMENT:
+                sys.exit(f"{UPGRADE_DOCUMENT}: runCommand item must be a literal Bash heredoc (- |)")
+            script = operator_item[1] + "\n"
+    if script is None:
+        sys.exit(f"{resource}: runCommand block has zero items")
+    return script, index
+
+def extract_scripts(lines):
+    scripts, blocks_per_action = [], []
+    documents = set()
+    resource = action_index = None
+    in_resources = False
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        content = line.strip()
+        if not content or content.startswith("#"):
+            index += 1
+            continue
+        if not line.startswith(" "):
+            in_resources = line == "Resources:"
+            resource = action_index = None
+        resource_header = re.fullmatch(r"  ([A-Za-z0-9]+):", line)
+        if resource_header:
+            resource = resource_header[1] if in_resources else None
+            action_index = None
+        if resource and line.rstrip() == "    Type: AWS::SSM::Document":
+            documents.add(resource)
+        if content.startswith("- action:"):
+            action_index = None
+            if content == SHELL_ACTION:
+                action_index = len(blocks_per_action)
+                blocks_per_action.append(0)
+        if content == "runCommand:":
+            if action_index is not None:
+                blocks_per_action[action_index] += 1
+            script, index = extract_item(lines, index, resource)
+            scripts.append((resource, script))
+        else:
+            index += 1
+
+    action_count, block_count, document_count = len(blocks_per_action), len(scripts), len(documents)
+    if (not scripts or action_count != block_count or block_count != document_count
+            or any(count != 1 for count in blocks_per_action)):
+        sys.exit(f"found {action_count} aws:runShellScript actions, {block_count} runCommand blocks, "
+                 f"and {document_count} AWS::SSM::Document resources; expected one block per action "
+                 "and matching totals")
+    if sum(resource == UPGRADE_DOCUMENT for resource, _ in scripts) != 1:
+        sys.exit(f"{UPGRADE_DOCUMENT} must have exactly one runCommand item")
+    return scripts
+
+template, out_dir = map(Path, sys.argv[1:])
+lines = template.read_text().split("\n")
+error = unsupported_template_line(lines)
+if error:
+    sys.exit(error)
+
+# The template includes a comment mentioning the action. The same marker in a
+# non-comment field must be rejected even though it cannot start a shell action.
+note = "note: aws:runShellScript"
+if unsupported_template_line([*lines, note]) != f"unsupported aws:runShellScript line form: {note}":
+    sys.exit("non-comment runShellScript negative control did not reject the note")
+
+for number, (_, script) in enumerate(extract_scripts(lines), start=1):
+    (out_dir / f"{number}.sh").write_text(script)
+SSM_SHELL_CHECK
+if command -v dash >/dev/null 2>&1; then
+    ssm_shell=dash
+elif [[ "$(readlink -f /bin/sh)" == */dash ]]; then
+    ssm_shell=/bin/sh
+else
+    fail "dash is required for the SSM runShellScript parse check"
+fi
+for ssm_script in "$ssm_shell_check_root"/*.sh; do
+    "$ssm_shell" -n "$ssm_script" || fail "SSM runShellScript command does not parse under dash: $(basename "$ssm_script")"
+done
+
 assert_contains "$INFRASTRUCTURE_TEMPLATE" 'token.actions.githubusercontent.com:aud' "OIDC trust must pin the AWS audience"
 assert_contains "$INFRASTRUCTURE_TEMPLATE" 'SeoulRegionOnly:' "Lightsail IAM/SSM stack must enforce the Seoul region"
 assert_contains "$INFRASTRUCTURE_TEMPLATE" 'Assert: !Equals' "Lightsail IAM/SSM stack must reject deployment outside Seoul"
@@ -682,8 +877,8 @@ assert_contains "$INFRASTRUCTURE_TEMPLATE" 'PreviewDiagnosticsDocumentArn:' "pre
 assert_contains "$INFRASTRUCTURE_TEMPLATE" 'ProductionDiagnosticsDocumentArn:' "production diagnostics document ARN must be exported"
 assert_contains "$INFRASTRUCTURE_TEMPLATE" 'AgentLightsailDiagnosticsPolicyArn:' "diagnostics policy ARN must be exported for explicit attachment"
 assert_contains "$INFRASTRUCTURE_TEMPLATE" 'ssm:ListCommands' "diagnostics policy must retain the fourth SSM read action"
-preview_diagnostics_document_section="$(sed -n '/^  PreviewDiagnosticsDocument:/,/^  ProductionDeployDocument:/p' "$INFRASTRUCTURE_TEMPLATE")"
-production_diagnostics_document_section="$(sed -n '/^  ProductionDiagnosticsDocument:/,/^  PreviewDbReconcileDocument:/p' "$INFRASTRUCTURE_TEMPLATE")"
+preview_diagnostics_document_section="$(yaml_block "$INFRASTRUCTURE_TEMPLATE" '  PreviewDiagnosticsDocument:')"
+production_diagnostics_document_section="$(yaml_block "$INFRASTRUCTURE_TEMPLATE" '  ProductionDiagnosticsDocument:')"
 assert_text_not_contains "$preview_diagnostics_document_section" 'parameters:' "preview diagnostics document must not accept parameters"
 assert_text_not_contains "$production_diagnostics_document_section" 'parameters:' "production diagnostics document must not accept parameters"
 assert_text_not_contains "$preview_diagnostics_document_section" 'CommitSha|ImageDigest|RequestId' "preview diagnostics document must not accept deployment or arbitrary parameters"
@@ -865,8 +1060,6 @@ fi
 # A hostile repository helper and Compose override must be inert when invoked
 # as root. The repository entrypoints fail before Docker/Compose is resolved;
 # the installed operator is the only path that can reach the protected bundle.
-runtime_probe_root="$(mktemp -d)"
-trap 'rm -rf "$runtime_probe_root"' EXIT
 runtime_probe_marker="$runtime_probe_root/docker-called"
 runtime_probe_docker="$runtime_probe_root/docker"
 printf '%s\n' '#!/usr/bin/env bash' "printf '%s\\n' called > '$runtime_probe_marker'" >"$runtime_probe_docker"
@@ -884,178 +1077,6 @@ if PATH="$runtime_probe_root:$PATH" "$EDGE_SCRIPT" >/dev/null 2>&1; then
     fail "repository edge helper unexpectedly executed"
 fi
 [[ ! -e "$runtime_probe_marker" ]] || fail "repository mutation reached Docker"
-
-# aws:runShellScript executes each runCommand with /bin/sh (dash on Ubuntu), so any
-# inline script outside a quoted heredoc must stay POSIX: bash-only syntax there fails
-# on the host before the first command runs.
-# The runtime probe's EXIT trap also removes this scratch directory.
-ssm_shell_check_root="$runtime_probe_root/ssm-shell-check"
-mkdir "$ssm_shell_check_root"
-python3 - "$INFRASTRUCTURE_TEMPLATE" "$ssm_shell_check_root" <<'SSM_SHELL_CHECK' \
-    || fail "SSM runShellScript commands must be POSIX sh outside a quoted heredoc"
-import re
-import sys
-from collections import deque
-from pathlib import Path
-
-def indentation(line):
-    return len(line) - len(line.lstrip(" "))
-
-def literal_body(lines, i, item_indent):
-    body, body_indent = [], None
-    while i < len(lines):
-        line = lines[i]
-        if line.strip():
-            if body_indent is None:
-                body_indent = indentation(line)
-            if body_indent <= item_indent or indentation(line) < body_indent:
-                break
-        body.append(line[body_indent:] if body_indent is not None else "")
-        i += 1
-    return "\n".join(body).rstrip("\n") + "\n", i
-
-# Parse the template's supported runCommand forms and require one block per shell action.
-def extract_scripts(lines):
-    scripts, i = [], 0
-    action_count = block_count = 0
-    resource = None
-    while i < len(lines):
-        line = lines[i]
-        key = line.strip()
-        i += 1
-        resource_header = re.fullmatch(r"  ([A-Za-z0-9]+):", line.rstrip())
-        if resource_header:
-            resource = resource_header[1]
-        if re.fullmatch(r"(?:-\s+)?action: aws:runShellScript", key):
-            action_count += 1
-        if not key.startswith("runCommand:"):
-            continue
-        if key != "runCommand:":
-            sys.exit(f"unsupported runCommand key form: {key}")
-
-        block_count += 1
-        key_indent = indentation(line)
-        item_indent = None
-        while i < len(lines):
-            line = lines[i]
-            content = line.lstrip(" ")
-            if not content.strip() or content.startswith("#"):
-                i += 1
-                continue
-            indent = indentation(line)
-            list_item = re.match(r"-(?:\s|$)", content)
-            if indent < key_indent or (indent == key_indent and not list_item):
-                break
-            if item_indent is None:
-                item_indent = indent
-            if indent != item_indent or not content.startswith("- "):
-                sys.exit(f"unsupported runCommand item form: {content}")
-
-            i += 1
-            item = content[2:]
-            quoted = re.fullmatch(r"'((?:[^']|'')*)'", item)
-            if item == "|":
-                script, i = literal_body(lines, i, item_indent)
-            elif quoted:
-                script = quoted[1].replace("''", "'") + "\n"
-            elif (item and not item[0].isspace() and item[0] not in ">|'\"[{&*!%@#"
-                  and not re.search(r"\s#|:(?:\s|$)|^[-?](?:\s|$)", item)):
-                script = item + "\n"
-            else:
-                sys.exit(f"unsupported runCommand item form: {content}")
-            scripts.append((resource, script))
-        if item_indent is None:
-            sys.exit(f"{resource}: runCommand block has zero items")
-    if action_count != block_count:
-        sys.exit(f"found {action_count} aws:runShellScript actions but parsed {block_count} runCommand blocks")
-    if not scripts:
-        sys.exit("no runCommand scripts found")
-    return scripts
-
-shell_token = re.compile(r"""\\.|['"]|(?<!<)<<(?!<)|(?<!\S)#""")
-quoted_end = {"'": re.compile(r"[^']*'"), '"': re.compile(r'(?:\\.|[^"\\])*"')}
-heredoc_delimiter = re.compile(r"(-?)[ \t]*'([^']*)'(?=$|[ \t;|&()<>])")
-
-def shell_line(line, quote, pending):
-    position = 0
-    while position < len(line):
-        if quote:
-            end = quoted_end[quote].match(line, position)
-            if not end:
-                break
-            quote, position = None, end.end()
-            continue
-        token = shell_token.search(line, position)
-        if not token:
-            break
-        position = token.end()
-        if token[0] == "#":
-            return line[:token.start()], quote
-        if token[0] in ("'", '"'):
-            quote = token[0]
-        if token[0] == "<<":
-            delimiter = heredoc_delimiter.match(line, position)
-            if delimiter:
-                pending.append((delimiter[2], delimiter[1] == "-"))
-                position = delimiter.end()
-    return line, quote
-
-def split_heredocs(script, label):
-    outside, bodies = [], []
-    pending = deque()
-    quote = None
-    body = []
-    for line in script.removesuffix("\n").split("\n"):
-        if pending:
-            tag, strip_tabs = pending[0]
-            if (line.lstrip("\t") if strip_tabs else line) == tag:
-                pending.popleft()
-                bodies.append(body)
-                body = []
-            else:
-                body.append(line)
-            continue
-        line, quote = shell_line(line, quote, pending)
-        outside.append(line)
-    if pending:
-        tag, _ = pending[0]
-        sys.exit(f"{label}: quoted heredoc <<'{tag}' is never terminated")
-    return outside, bodies
-
-bash_only = (
-    r"\[\[", r"^\s*set\b.*\bpipefail\b", r"^\s*set\s+-[A-Za-z]*E",
-    r"<\(", r"^\s*function\s", r"&>", r"\$\{[A-Za-z_][A-Za-z0-9_]*//",
-    r"^\s*(?:source|local)\s+", r"^\s*shopt\b",
-    r"(?<!\[)\[\s+[^\]]*\s==\s+[^\]]*\]", r"\$'", r"^\s*set\s+-o\s+errtrace\b",
-)
-template, out_dir = map(Path, sys.argv[1:])
-scripts = extract_scripts(template.read_text().split("\n"))
-if sum(resource == "OperatorUpgradeDocument" for resource, _ in scripts) != 1:
-    sys.exit("OperatorUpgradeDocument must have exactly one runCommand item")
-
-for n, (resource, script) in enumerate(scripts):
-    label = f"runCommand #{n}"
-    outside, bodies = split_heredocs(script, label)
-    for line in outside:
-        if any(re.search(pattern, line) for pattern in bash_only):
-            sys.exit(f"{label} uses bash-only syntax outside a quoted heredoc: {line.strip()}")
-    if resource == "OperatorUpgradeDocument":
-        if re.search(r"\bupgrade_script\b", script) or any(re.search(r"\bmktemp\b", line) for line in outside):
-            sys.exit("OperatorUpgradeDocument must not create a wrapper script file")
-        if len(bodies) != 1 or bodies[0][-2:] != ["}", "upgrade_shared_operator"]:
-            sys.exit("OperatorUpgradeDocument heredoc must end with } followed by upgrade_shared_operator")
-    (out_dir / f"{n}.sh").write_text(script)
-SSM_SHELL_CHECK
-if command -v dash >/dev/null 2>&1; then
-    ssm_shell=dash
-elif [[ "$(readlink -f /bin/sh)" == */dash ]]; then
-    ssm_shell=/bin/sh
-else
-    fail "dash is required for the SSM runShellScript parse check"
-fi
-for ssm_script in "$ssm_shell_check_root"/*.sh; do
-    "$ssm_shell" -n "$ssm_script" || fail "SSM runShellScript command does not parse under dash: $(basename "$ssm_script")"
-done
 
 migration_line="$(grep -n 'if ! run_release_migrations' "$CI_OPERATOR" | cut -d: -f1)"
 activation_line="$(grep -n 'if run_deploy_script' "$CI_OPERATOR" | cut -d: -f1)"
