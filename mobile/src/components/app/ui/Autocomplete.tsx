@@ -8,16 +8,28 @@ import {
     useRef,
     type ReactNode,
 } from "react";
-import { Check, X, Play } from "lucide-react";
+import { Check, ChevronDown, X } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import type { SlotMessage } from "@/lib/validations/field-message";
 import { Input } from "@/components/app/v3";
+import { Button } from "@/components/ui/button";
 
 import { LoadingState } from "./LoadingState";
 import { FieldLabelRow } from "./FieldLabelRow";
 
 const SOURCE_COMPONENT = "Autocomplete";
+const ACTIVE_ROW_CLASS = "relative bg-v3-primary/10 before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-v3-primary";
+
+function revealOption(options: HTMLDivElement, option: HTMLElement) {
+    const top = option.offsetTop;
+    const bottom = top + option.offsetHeight;
+    if (top < options.scrollTop) {
+        options.scrollTop = top;
+    } else if (bottom > options.scrollTop + options.clientHeight) {
+        options.scrollTop = bottom - options.clientHeight;
+    }
+}
 
 export interface AutocompleteManualEntry {
     label: ReactNode;
@@ -37,15 +49,19 @@ export interface AutocompleteProps<T> {
     inputId?: string;
     value: T | null;
     onChange: (item: T | null) => void;
+    /** Controlled text is the field value. When undefined, typing only searches for an item to pick. */
     inputValue?: string;
     onInputValueChange?: (value: string) => void;
+    fallbackValueLabel?: string;
     items: T[];
     isLoading?: boolean;
+    loadError?: { message: string; onRetry?: () => void };
     getItemKey: (item: T) => string | number;
     getItemLabel: (item: T) => string;
     getItemMeta?: (item: T, ctx: AutocompleteItemContext) => ReactNode;
     getItemHeaderExtra?: (item: T, ctx: AutocompleteItemContext) => ReactNode;
     filter?: (item: T, query: string) => boolean;
+    getMatchRank?: (item: T, query: string) => number;
     placeholder?: string;
     label?: ReactNode;
     required?: boolean;
@@ -74,13 +90,16 @@ export function Autocomplete<T>({
     onChange,
     inputValue: controlledInputValue,
     onInputValueChange,
+    fallbackValueLabel,
     items,
     isLoading = false,
+    loadError,
     getItemKey,
     getItemLabel,
     getItemMeta,
     getItemHeaderExtra,
     filter,
+    getMatchRank,
     placeholder,
     label,
     required,
@@ -94,125 +113,196 @@ export function Autocomplete<T>({
     disabled = false,
     className,
 }: AutocompleteProps<T>) {
-    const [uncontrolledInputValue, setUncontrolledInputValue] = useState("");
-    const [isFocused, setIsFocused] = useState(false);
-    const [isToggledOpen, setIsToggledOpen] = useState(false);
-    const [highlightedIndex, setHighlightedIndex] = useState(-1);
+    const [searchQuery, setSearchQuery] = useState("");
+    const [isOpen, setIsOpen] = useState(false);
+    const [highlight, setHighlight] = useState<number | "first-result" | "manual-entry" | null>(null);
+    const [optionsMaxHeight, setOptionsMaxHeight] = useState(200);
     const containerRef = useRef<HTMLDivElement>(null);
     const inputRef = useRef<HTMLInputElement>(null);
-    const selectedInputValue = value ? getItemLabel(value) : "";
+    const optionsRef = useRef<HTMLDivElement>(null);
+    const manualEntryRef = useRef<HTMLDivElement>(null);
+    const interacting = useRef(false);
+    const blurredDuringPress = useRef(false);
+    const interactionRelease = useRef<number | undefined>(undefined);
+    const selectedLabel = value !== null ? getItemLabel(value) : fallbackValueLabel ?? "";
+    const hasSelection = value !== null || Boolean(fallbackValueLabel);
     const loadingSubject = (typeof label === "string" || typeof label === "number") && label !== ""
         ? label
         : "선택 항목";
-    const currentInputValue = controlledInputValue ?? uncontrolledInputValue;
-    const isInputControlled = controlledInputValue !== undefined;
-    const updateInputValue = (next: string) => {
-        if (!isInputControlled) setUncontrolledInputValue(next);
-        onInputValueChange?.(next);
-    };
+    const isFreeText = controlledInputValue !== undefined;
+    const currentInputValue = controlledInputValue ?? searchQuery;
+    const isEditing = isOpen && !disabled;
+    const displayInputValue = !isEditing && (!isFreeText || (value === null && fallbackValueLabel))
+        ? selectedLabel
+        : currentInputValue;
+    const query = currentInputValue.trim();
+
     const openDropdown = () => {
-        if (disabled) return;
-        setIsFocused(true);
-        setIsToggledOpen(true);
+        if (!disabled) setIsOpen(true);
     };
-    const isEditingInput = isFocused || isToggledOpen;
-    const displayInputValue = isEditingInput
-        ? currentInputValue
-        : selectedInputValue || currentInputValue;
+    const closeDropdown = () => {
+        setIsOpen(false);
+        setSearchQuery("");
+        setHighlight(null);
+    };
+    const leaveDropdown = () => {
+        closeDropdown();
+        inputRef.current?.blur();
+    };
 
     useEffect(() => {
-        const handleClickOutside = (e: MouseEvent) => {
-            if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-                setIsFocused(false);
-                setIsToggledOpen(false);
-            }
+        const releaseInteraction = () => {
+            if (!interacting.current) return;
+            window.clearTimeout(interactionRelease.current);
+            interactionRelease.current = window.setTimeout(() => {
+                interacting.current = false;
+            }, 80);
         };
-        document.addEventListener("mousedown", handleClickOutside);
-        return () => document.removeEventListener("mousedown", handleClickOutside);
+        window.addEventListener("pointerup", releaseInteraction);
+        window.addEventListener("pointercancel", releaseInteraction);
+        return () => {
+            window.removeEventListener("pointerup", releaseInteraction);
+            window.removeEventListener("pointercancel", releaseInteraction);
+            window.clearTimeout(interactionRelease.current);
+        };
     }, []);
 
-    const filteredItems = useMemo(() => {
-        const query = displayInputValue.trim();
-        if (!query) return items;
-        if (filter) return items.filter((item) => filter(item, query));
-        return items.filter((item) =>
-            getItemLabel(item).toLowerCase().includes(query.toLowerCase())
-        );
-    }, [items, displayInputValue, filter, getItemLabel]);
+    useEffect(() => {
+        if (!isEditing) return;
+        const handleOutside = (event: Event) => {
+            if (event.type === "focusin") {
+                if (!blurredDuringPress.current || !(event.target instanceof Element)) return;
+                blurredDuringPress.current = false;
+            }
+            if (!containerRef.current?.contains(event.target as Node)) {
+                closeDropdown();
+                if (event.type === "pointerdown") inputRef.current?.blur();
+            }
+        };
+        document.addEventListener("pointerdown", handleOutside, true);
+        // Touch scrolling can blur the input before focus moves to a different field.
+        document.addEventListener("focusin", handleOutside);
+        return () => {
+            blurredDuringPress.current = false;
+            document.removeEventListener("pointerdown", handleOutside, true);
+            document.removeEventListener("focusin", handleOutside);
+        };
+    }, [isEditing]);
 
-    const showDropdown = !disabled && (isFocused || isToggledOpen);
-    const hasQuery = displayInputValue.trim().length > 0;
-    const isDropdownVisible =
-        showDropdown &&
-        !(hideEmptyDropdown && !isLoading && !manualEntry && filteredItems.length === 0) &&
-        (filteredItems.length > 0 || isLoading || hasQuery || items.length === 0);
-    const optionCount = filteredItems.length + (manualEntry ? 1 : 0);
-    const activeHighlightedIndex =
-        highlightedIndex >= 0 && highlightedIndex < optionCount ? highlightedIndex : -1;
-    const toggleActionLabel =
-        currentInputValue.trim().length > 0 && manualEntry
-            ? "수동 입력으로 진행"
-            : showDropdown
-              ? "목록 닫기"
-              : "목록 열기";
+    if (disabled && isOpen) closeDropdown();
+
+    const filteredItems = useMemo(() => {
+        if (!query) return items;
+        const matches = items.filter((item) =>
+            filter
+                ? filter(item, query)
+                : getItemLabel(item).toLowerCase().includes(query.toLowerCase())
+        );
+        if (!getMatchRank) return matches;
+        return matches
+            .map((item) => ({ item, rank: getMatchRank(item, query) }))
+            .sort((a, b) => a.rank - b.rank)
+            .map(({ item }) => item);
+    }, [items, query, filter, getItemLabel, getMatchRank]);
+
+    const showError = !isLoading && !!loadError;
+    const isDropdownVisible = isEditing &&
+        (!hideEmptyDropdown || isLoading || showError || !!manualEntry || filteredItems.length > 0);
+    const visibleItemCount = isLoading || showError ? 0 : filteredItems.length;
+    const optionCount = visibleItemCount + (manualEntry ? 1 : 0);
+    const activeIndex = highlight === "first-result" && visibleItemCount > 0 ? 0
+        : highlight === "manual-entry" && manualEntry ? visibleItemCount
+        : typeof highlight === "number" && highlight < visibleItemCount ? highlight
+        : -1;
+    const toggleActionLabel = isEditing ? "목록 닫기" : "목록 열기";
+    const selectedIndex = isDropdownVisible && !isFreeText && !query && value !== null && visibleItemCount > 0
+        ? filteredItems.findIndex((item) => getItemKey(item) === getItemKey(value))
+        : -1;
+
+    useEffect(() => {
+        if (!isDropdownVisible) return;
+        const viewport = window.visualViewport;
+        let settleTimer: number | undefined;
+
+        const roomForOptions = () => {
+            const visibleBottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
+            const manualEntryHeight = manualEntryRef.current?.getBoundingClientRect().height ?? 0;
+            return visibleBottom - (inputRef.current?.getBoundingClientRect().bottom ?? 0) - manualEntryHeight - 2;
+        };
+        const resizeOptions = (room: number) => setOptionsMaxHeight(Math.max(132, Math.min(200, room)));
+        const fit = () => {
+            const room = roomForOptions();
+            resizeOptions(room);
+            window.clearTimeout(settleTimer);
+            if (room < 150) {
+                containerRef.current?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+                settleTimer = window.setTimeout(() => resizeOptions(roomForOptions()), 420);
+            }
+        };
+
+        fit();
+        viewport?.addEventListener("resize", fit);
+        return () => {
+            viewport?.removeEventListener("resize", fit);
+            window.clearTimeout(settleTimer);
+        };
+    }, [isDropdownVisible]);
+
+    useEffect(() => {
+        const options = optionsRef.current;
+        const selected = options?.children.item(selectedIndex);
+        if (options && selected instanceof HTMLElement) revealOption(options, selected);
+    }, [selectedIndex, optionsMaxHeight]);
 
     const handleSelect = (item: T) => {
         if (disabled) return;
-        updateInputValue(getItemLabel(item));
+        onInputValueChange?.(getItemLabel(item));
         onChange(item);
-        setIsFocused(false);
-        setIsToggledOpen(false);
-        inputRef.current?.blur();
+        leaveDropdown();
     };
 
     const handleClear = () => {
         if (disabled) return;
-        updateInputValue("");
+        onInputValueChange?.("");
         onChange(null);
-        setIsFocused(false);
-        setIsToggledOpen(false);
-        inputRef.current?.blur();
+        leaveDropdown();
     };
 
     const handleManualEntry = () => {
-        if (disabled) return;
-        const query = currentInputValue;
-        setIsFocused(false);
-        setIsToggledOpen(false);
-        setTimeout(() => manualEntry?.onSelect(query), 100);
+        if (disabled || !manualEntry) return;
+        leaveDropdown();
+        setTimeout(() => manualEntry.onSelect(currentInputValue), 100);
     };
 
     const handleKeyDown = (e: React.KeyboardEvent) => {
-        if (disabled) return;
+        if (disabled || e.nativeEvent.isComposing || e.keyCode === 229) return;
+        if (e.key === "Escape" && isEditing) {
+            e.preventDefault();
+            leaveDropdown();
+            return;
+        }
         if (!isDropdownVisible) return;
-        if (optionCount === 0) return;
 
-        if (e.key === "ArrowDown") {
+        if ((e.key === "ArrowDown" || e.key === "ArrowUp") && optionCount > 0) {
             e.preventDefault();
-            setHighlightedIndex((prev) => (prev + 1) % optionCount);
-        } else if (e.key === "ArrowUp") {
-            e.preventDefault();
-            setHighlightedIndex((prev) => (prev - 1 + optionCount) % optionCount);
+            const step = e.key === "ArrowDown" ? 1 : -1;
+            const start = activeIndex < 0 && step < 0 ? 0 : activeIndex;
+            const nextIndex = (start + step + optionCount) % optionCount;
+            setHighlight(nextIndex === visibleItemCount ? "manual-entry" : nextIndex);
+            const options = optionsRef.current;
+            const nextOption = options?.children.item(nextIndex);
+            if (options && nextOption instanceof HTMLElement) revealOption(options, nextOption);
         } else if (e.key === "Enter") {
-            if (activeHighlightedIndex >= 0) {
-                e.preventDefault();
-                if (activeHighlightedIndex < filteredItems.length) {
-                    handleSelect(filteredItems[activeHighlightedIndex]);
-                } else if (manualEntry) {
-                    handleManualEntry();
-                }
-            } else if (
-                manualEntry &&
-                filteredItems.length === 0 &&
-                currentInputValue.trim().length > 0
-            ) {
-                e.preventDefault();
+            const hasActiveItem = activeIndex >= 0 && activeIndex < visibleItemCount;
+            const hasActiveManualEntry = manualEntry && activeIndex === visibleItemCount;
+            const useFreeTextManualEntry =
+                isFreeText && manualEntry && !isLoading && !showError && filteredItems.length === 0 && query;
+            if (!isFreeText || hasActiveItem || hasActiveManualEntry || useFreeTextManualEntry) e.preventDefault();
+            if (hasActiveItem) {
+                handleSelect(filteredItems[activeIndex]);
+            } else if (hasActiveManualEntry || useFreeTextManualEntry) {
                 handleManualEntry();
             }
-        } else if (e.key === "Escape") {
-            setIsFocused(false);
-            setIsToggledOpen(false);
-            inputRef.current?.blur();
         }
     };
 
@@ -228,15 +318,31 @@ export function Autocomplete<T>({
     const hasLabelRow = Boolean(label) || slotMessage !== null;
     // Several autocompletes can share a `name`, so the slot needs an id of its own.
     const slotId = useId();
+    const optionsId = `${slotId}-options`;
+    const optionId = (index: number) => `${optionsId}-${index + 1}`;
+    const manualEntryId = `${optionsId}-manual`;
 
     return (
         <div
+            ref={containerRef}
             data-component={dataComponent}
             data-slot="autocomplete"
             data-source-component={SOURCE_COMPONENT}
             data-testid={dataComponent}
             data-disabled={disabled ? "true" : undefined}
-            className={cn("space-y-2", className)}
+            className={cn("scroll-mt-4 space-y-2", className)}
+            onPointerDown={() => {
+                window.clearTimeout(interactionRelease.current);
+                interacting.current = true;
+            }}
+            onBlur={(event) => {
+                if (event.currentTarget.contains(event.relatedTarget)) return;
+                if (interacting.current) {
+                    blurredDuringPress.current = true;
+                    return;
+                }
+                closeDropdown();
+            }}
         >
             {hasLabelRow && (
                 <FieldLabelRow
@@ -248,25 +354,34 @@ export function Autocomplete<T>({
                     messageId={slotId}
                 />
             )}
-            <div ref={containerRef} data-component={sub("control")} className="relative">
+            <div data-component={sub("control")} className="relative">
                 <Input
                     id={resolvedInputId}
                     ref={inputRef}
                     type="text"
+                    role="combobox"
+                    aria-expanded={isDropdownVisible}
+                    aria-controls={isDropdownVisible ? optionsId : undefined}
+                    aria-autocomplete="list"
+                    aria-activedescendant={isDropdownVisible && activeIndex >= 0
+                        ? activeIndex === visibleItemCount ? manualEntryId : optionId(activeIndex)
+                        : undefined}
+                    autoComplete="off"
                     value={displayInputValue}
                     onChange={(e) => {
-                        updateInputValue(e.target.value);
-                        setHighlightedIndex(-1);
+                        const next = e.target.value;
+                        if (!isFreeText) {
+                            setSearchQuery(next);
+                            if (optionsRef.current) optionsRef.current.scrollTop = 0;
+                        }
+                        onInputValueChange?.(next);
+                        setHighlight(!isFreeText && next.trim() ? "first-result" : null);
                         openDropdown();
                     }}
                     onClick={openDropdown}
-                    onFocus={() => {
-                        updateInputValue(selectedInputValue || currentInputValue);
-                        setHighlightedIndex(-1);
-                        openDropdown();
-                    }}
+                    onFocus={openDropdown}
                     onKeyDown={handleKeyDown}
-                    placeholder={placeholder}
+                    placeholder={isEditing && !isFreeText && hasSelection ? selectedLabel : placeholder}
                     disabled={disabled}
                     aria-describedby={hasLabelRow ? slotId : ariaDescribedBy}
                     aria-invalid={error ? true : undefined}
@@ -284,7 +399,7 @@ export function Autocomplete<T>({
                     data-component={sub("actions")}
                     className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1"
                 >
-                    {value && !isLoading && !disabled && (
+                    {hasSelection && !isLoading && !disabled && (
                         <button
                             type="button"
                             onClick={handleClear}
@@ -298,25 +413,15 @@ export function Autocomplete<T>({
                     {isLoading && (
                         <LoadingState data-component={sub("actions_loading")} inline label={`${loadingSubject} 목록을 불러오는 중`} size="sm" />
                     )}
-                    {!value && !isLoading && !disabled && (isFocused || isToggledOpen) ? (
+                    {!isLoading && !disabled && (
                         <button
                             type="button"
-                            onClick={(e) => {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                if (currentInputValue.trim().length > 0 && manualEntry) {
-                                    handleManualEntry();
+                            onClick={() => {
+                                if (isEditing) {
+                                    leaveDropdown();
                                 } else {
-                                    if (showDropdown) {
-                                        setIsToggledOpen(false);
-                                        setIsFocused(false);
-                                        inputRef.current?.blur();
-                                    } else {
-                                        updateInputValue(selectedInputValue || currentInputValue);
-                                        setHighlightedIndex(-1);
-                                        setIsToggledOpen(true);
-                                        inputRef.current?.focus();
-                                    }
+                                    inputRef.current?.focus();
+                                    openDropdown();
                                 }
                             }}
                             className="relative flex h-8 w-8 items-center justify-center rounded-2xl after:absolute after:-inset-1.5 after:content-[''] text-v3-primary transition-colors hover:text-v3-primary/80 disabled:cursor-not-allowed disabled:opacity-40"
@@ -325,9 +430,9 @@ export function Autocomplete<T>({
                             data-component={toggleDc}
                             data-slot="autocomplete-toggle"
                         >
-                            <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                            <ChevronDown className={cn("h-3.5 w-3.5", isEditing && "rotate-180")} aria-hidden="true" />
                         </button>
-                    ) : null}
+                    )}
                 </div>
 
                 {isDropdownVisible && (
@@ -337,95 +442,117 @@ export function Autocomplete<T>({
                         data-testid={dropdownDc}
                         data-state="open"
                         className="absolute top-full left-0 right-0 z-50 overflow-hidden rounded-2xl !rounded-t-none border !border-v3-border bg-white shadow-[0_4px_16px_rgba(0,0,0,0.06)] animate-in fade-in-0 zoom-in-95"
+                        onMouseDown={(event) => event.preventDefault()}
                     >
                         {isLoading ? (
                             <LoadingState data-component={sub("loading")} label={`${loadingSubject} 목록을 불러오는 중`} size="sm" className="py-6" />
+                        ) : loadError ? (
+                            <div data-component={sub("error")} className="flex flex-col items-center gap-2 py-4 text-sm text-muted-foreground">
+                                {loadError.message}
+                                {loadError.onRetry && (
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        data-component={sub("retry")}
+                                        onClick={loadError.onRetry}
+                                    >
+                                        다시 시도
+                                    </Button>
+                                )}
+                            </div>
                         ) : filteredItems.length === 0 ? (
                             <div data-component={sub("empty")} className="py-6 text-center text-sm text-muted-foreground">
                                 {emptyMessage ?? "결과 없음"}
                             </div>
-                        ) : (
-                            <div data-component={sub("options")} className="max-h-[200px] overflow-y-auto">
-                                {filteredItems.map((item, index) => {
-                                    const selected =
-                                        value != null &&
-                                        getItemKey(value) === getItemKey(item);
-                                    const highlighted = activeHighlightedIndex === index;
-                                    const ctx = { highlighted, selected };
-                                    const meta = getItemMeta?.(item, ctx);
-                                    const headerExtra = getItemHeaderExtra?.(item, ctx);
-                                    return (
+                        ) : null}
+                        <div
+                            ref={optionsRef}
+                            id={optionsId}
+                            role="listbox"
+                            aria-label="검색 결과"
+                            aria-owns={manualEntry ? manualEntryId : undefined}
+                            data-component={sub("options")}
+                            className="relative overflow-y-auto"
+                            style={{ maxHeight: optionsMaxHeight }}
+                        >
+                            {visibleItemCount > 0 && filteredItems.map((item, index) => {
+                                const selected =
+                                    value != null &&
+                                    getItemKey(value) === getItemKey(item);
+                                const highlighted = activeIndex === index;
+                                const ctx = { highlighted, selected };
+                                const meta = getItemMeta?.(item, ctx);
+                                const headerExtra = getItemHeaderExtra?.(item, ctx);
+                                return (
+                                    <div
+                                        key={getItemKey(item)}
+                                        id={optionId(index)}
+                                        role="option"
+                                        aria-selected={selected}
+                                        data-component={sub(`option-${index + 1}`)}
+                                        onClick={(e) => {
+                                            e.preventDefault();
+                                            handleSelect(item);
+                                        }}
+                                        onPointerMove={(event) => {
+                                            if (event.pointerType === "mouse") setHighlight(index);
+                                        }}
+                                        className={cn(
+                                            "flex flex-col items-start px-3 py-2 cursor-pointer transition-colors",
+                                            highlighted && ACTIVE_ROW_CLASS,
+                                            selected && !highlighted && "bg-v3-primary/10"
+                                        )}
+                                    >
                                         <div
-                                            key={getItemKey(item)}
-                                            data-component={sub(`option-${index + 1}`)}
-                                            onPointerDown={(e) => {
-                                                // Keep mouse focus without blocking native touch/pen scrolling.
-                                                if (e.pointerType === "mouse") e.preventDefault();
-                                            }}
-                                            onClick={(e) => {
-                                                e.preventDefault();
-                                                handleSelect(item);
-                                            }}
-                                            onMouseEnter={() => setHighlightedIndex(index)}
-                                            className={cn(
-                                                "flex flex-col items-start px-3 py-2 cursor-pointer transition-colors",
-                                                highlighted && "bg-v3-primary text-white",
-                                                selected && !highlighted && "bg-v3-primary/10"
-                                            )}
+                                            data-component={sub(`option-${index + 1}-header`)}
+                                            className="flex items-center gap-2 w-full"
                                         >
-                                            <div
-                                                data-component={sub(`option-${index + 1}-header`)}
-                                                className="flex items-center gap-2 w-full"
+                                            <Check
+                                                className={cn(
+                                                    "h-4 w-4 shrink-0",
+                                                    selected ? "opacity-100" : "opacity-0"
+                                                )}
+                                            />
+                                            <span
+                                                data-component={sub(`option-${index + 1}-label`)}
+                                                className="font-medium text-sm"
                                             >
-                                                <Check
-                                                    className={cn(
-                                                        "h-4 w-4 shrink-0",
-                                                        selected ? "opacity-100" : "opacity-0"
-                                                    )}
-                                                />
-                                                <span
-                                                    data-component={sub(`option-${index + 1}-label`)}
-                                                    className="font-medium text-sm"
-                                                >
-                                                    {getItemLabel(item)}
-                                                </span>
-                                                {headerExtra}
-                                            </div>
-                                            {meta != null && meta !== "" && (
-                                                <div
-                                                    data-component={sub(`option-${index + 1}-meta`)}
-                                                    className={cn(
-                                                        "text-xs ml-6 mt-1",
-                                                        !highlighted && "text-muted-foreground"
-                                                    )}
-                                                >
-                                                    {meta}
-                                                </div>
-                                            )}
+                                                {getItemLabel(item)}
+                                            </span>
+                                            {headerExtra}
                                         </div>
-                                    );
-                                })}
-                            </div>
-                        )}
+                                        {meta != null && meta !== "" && (
+                                            <div
+                                                data-component={sub(`option-${index + 1}-meta`)}
+                                                className="text-xs ml-6 mt-1 text-muted-foreground"
+                                            >
+                                                {meta}
+                                            </div>
+                                        )}
+                                    </div>
+                                );
+                            })}
+                        </div>
 
                         {manualEntry && (
                             <>
                                 <div data-component={sub("manual-divider")} className="h-px bg-v3-border" />
                                 <div
-                                    onPointerDown={(e) => {
-                                        if (e.pointerType === "mouse") e.preventDefault();
-                                    }}
+                                    ref={manualEntryRef}
+                                    id={manualEntryId}
+                                    role="option"
+                                    aria-selected={false}
                                     onClick={(e) => {
                                         e.preventDefault();
                                         handleManualEntry();
                                     }}
-                                    onMouseEnter={() =>
-                                        setHighlightedIndex(filteredItems.length)
-                                    }
+                                    onPointerMove={(event) => {
+                                        if (event.pointerType === "mouse") setHighlight("manual-entry");
+                                    }}
                                     className={cn(
                                         "flex flex-col w-full py-3 px-3 cursor-pointer transition-colors",
-                                        activeHighlightedIndex === filteredItems.length &&
-                                            "bg-v3-primary text-white"
+                                        activeIndex === visibleItemCount && ACTIVE_ROW_CLASS
                                     )}
                                     data-component={addBtnDc}
                                     data-testid={addBtnDc}
@@ -434,11 +561,7 @@ export function Autocomplete<T>({
                                         {manualEntry.icon}
                                         <span
                                             data-component={sub("manual-label")}
-                                            className={cn(
-                                                "text-sm font-medium",
-                                                activeHighlightedIndex !== filteredItems.length &&
-                                                    "text-primary"
-                                            )}
+                                            className="text-sm font-medium text-primary"
                                         >
                                             {manualEntry.label}
                                         </span>
@@ -446,11 +569,7 @@ export function Autocomplete<T>({
                                     {manualEntry.description && (
                                         <span
                                             data-component={sub("manual-description")}
-                                            className={cn(
-                                                "text-xs mt-1 ml-6",
-                                                activeHighlightedIndex !== filteredItems.length &&
-                                                    "text-muted-foreground"
-                                            )}
+                                            className="text-xs mt-1 ml-6 text-muted-foreground"
                                         >
                                             {manualEntry.description}
                                         </span>

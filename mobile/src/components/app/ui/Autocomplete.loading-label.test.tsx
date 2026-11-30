@@ -25,7 +25,7 @@ it.each<[ReactNode, string]>([
   const status = screen.getByRole('status', { name: `${expected} 목록을 불러오는 중` });
   expect(status).toHaveAttribute('data-slot', 'loading-state');
   expect(status.querySelector('.sr-only')).toHaveTextContent(`${expected} 목록을 불러오는 중`);
-  fireEvent.focus(screen.getByRole('textbox'));
+  fireEvent.focus(screen.getByRole('combobox'));
   const statuses = screen.getAllByRole('status', { name: `${expected} 목록을 불러오는 중` });
   expect(statuses).toHaveLength(2);
   for (const loading of statuses) {

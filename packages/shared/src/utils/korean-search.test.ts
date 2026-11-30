@@ -52,6 +52,8 @@ describe("shared Korean search", () => {
     ["최과장", "과자", true],
     ["최과장", "과장", true],
     ["달가", "닭", true],
+    ["가소", "곳", false],
+    ["달나", "닭", false],
     ["김 소희", "김소", true],
     ["김소희", "김 ㅅ", true],
     ["메모ㅋㅋ", "ㅋㅋ", true],

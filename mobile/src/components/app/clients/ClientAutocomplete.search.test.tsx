@@ -61,7 +61,7 @@ describe("ClientAutocomplete shared search", () => {
   ])("matches %s through the shared multi-field search", (query, expectedName) => {
     renderAutocomplete();
 
-    const input = within(screen.getByTestId("mobile_messages_recipient_search")).getByRole("textbox");
+    const input = within(screen.getByTestId("mobile_messages_recipient_search")).getByRole("combobox");
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: query } });
 
@@ -72,7 +72,7 @@ describe("ClientAutocomplete shared search", () => {
   it("shows the signed status as 서명 완료 in search results", () => {
     renderAutocomplete();
 
-    const input = within(screen.getByTestId("mobile_messages_recipient_search")).getByRole("textbox");
+    const input = within(screen.getByTestId("mobile_messages_recipient_search")).getByRole("combobox");
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "박서연" } });
 

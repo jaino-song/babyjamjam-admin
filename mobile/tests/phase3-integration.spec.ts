@@ -183,6 +183,9 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     await autocompleteInput.focus();
     await autocompleteInput.click();
     await expect(page.locator(selector(`${phase3Selectors.primaryAutocomplete}_dropdown`))).toBeVisible();
+    await expect(autocompleteInput).toHaveValue("");
+    await expect(autocompleteInput).toHaveAttribute("placeholder", "테스트제공인력");
+    await page.locator(selector(`${phase3Selectors.primaryAutocomplete}_toggle`)).click();
     await expect(autocompleteInput).toHaveValue("테스트제공인력");
     await expect.poll(() => employeeRequests, { timeout: 5_000 }).toBeGreaterThanOrEqual(requestsAfterSelect);
     await expect.poll(() => employeeRequests, { timeout: 5_000 }).toBeLessThanOrEqual(requestsAfterSelect + 3);
