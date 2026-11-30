@@ -242,6 +242,24 @@ describe("Autocomplete pick-only search", () => {
     expect(input).toHaveAttribute("aria-expanded", "false");
   });
 
+  it("closes on Escape from the focused toggle and restores the selected label", async () => {
+    const user = userEvent.setup();
+    renderAutocomplete({ value: secondItem, items: availableItems });
+    const input = screen.getByRole("combobox");
+    await user.tab();
+    await user.type(input, "김");
+    await user.tab();
+    await user.tab();
+
+    expect(screen.getByRole("button", { name: "목록 닫기" })).toHaveFocus();
+    expect(screen.getByRole("listbox")).toBeVisible();
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(input).toHaveAttribute("aria-expanded", "false");
+    expect(input).toHaveValue(secondItem.name);
+  });
+
   it.each([false, true])("closes when focus moves to another picker (after touch blur: %s)", (afterTouchBlur) => {
     render(
       <>
@@ -279,6 +297,39 @@ describe("Autocomplete pick-only search", () => {
 
     expect(onChange).toHaveBeenCalledWith(secondItem);
     expect(input).toHaveValue(secondItem.name);
+  });
+
+  it("keeps the keyboard-highlighted item active when matches rerank", () => {
+    const onChange = jest.fn();
+    const { rerender } = renderAutocomplete({ items: availableItems, onChange, getMatchRank: (item) => item.id });
+    const input = screen.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "산모" } });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input).toHaveAttribute("aria-activedescendant", screen.getByRole("option", { name: secondItem.name }).id);
+
+    rerender(<TestAutocomplete items={availableItems} onChange={onChange} getMatchRank={(item) => -item.id} />);
+    const activeDescendant = input.getAttribute("aria-activedescendant");
+    const [firstOption] = screen.getAllByRole("option");
+    expect(firstOption).toHaveTextContent(secondItem.name);
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(onChange).toHaveBeenCalledWith(secondItem);
+    expect(activeDescendant).toBe(firstOption.id);
+  });
+
+  it("selects the first remaining match when the keyboard-highlighted item disappears", () => {
+    const onChange = jest.fn();
+    const getMatchRank = (item: Item) => item.id;
+    const { rerender } = renderAutocomplete({ items: availableItems, onChange, getMatchRank });
+    const input = screen.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "산모" } });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input).toHaveAttribute("aria-activedescendant", screen.getByRole("option", { name: secondItem.name }).id);
+
+    rerender(<TestAutocomplete items={items} onChange={onChange} getMatchRank={getMatchRank} />);
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(onChange).toHaveBeenCalledWith(items[0]);
   });
 
   it("leaves a no-result search open on Enter until manual entry is explicitly highlighted", () => {

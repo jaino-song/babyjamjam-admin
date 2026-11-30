@@ -20,6 +20,7 @@ import { FieldLabelRow } from "./FieldLabelRow";
 
 const SOURCE_COMPONENT = "Autocomplete";
 const ACTIVE_ROW_CLASS = "relative bg-v3-primary/10 before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-v3-primary";
+const MANUAL_ENTRY_HIGHLIGHT = Symbol("manual-entry");
 
 function revealOption(options: HTMLDivElement, option: HTMLElement) {
     const top = option.offsetTop;
@@ -115,7 +116,7 @@ export function Autocomplete<T>({
 }: AutocompleteProps<T>) {
     const [searchQuery, setSearchQuery] = useState("");
     const [isOpen, setIsOpen] = useState(false);
-    const [highlight, setHighlight] = useState<number | "first-result" | "manual-entry" | null>(null);
+    const [highlight, setHighlight] = useState<string | number | typeof MANUAL_ENTRY_HIGHLIGHT | null>(null);
     const [optionsMaxHeight, setOptionsMaxHeight] = useState(200);
     const containerRef = useRef<HTMLDivElement>(null);
     const inputRef = useRef<HTMLInputElement>(null);
@@ -210,9 +211,12 @@ export function Autocomplete<T>({
         (!hideEmptyDropdown || isLoading || showError || !!manualEntry || filteredItems.length > 0);
     const visibleItemCount = isLoading || showError ? 0 : filteredItems.length;
     const optionCount = visibleItemCount + (manualEntry ? 1 : 0);
-    const activeIndex = highlight === "first-result" && visibleItemCount > 0 ? 0
-        : highlight === "manual-entry" && manualEntry ? visibleItemCount
-        : typeof highlight === "number" && highlight < visibleItemCount ? highlight
+    const highlightedItemIndex = highlight !== null && highlight !== MANUAL_ENTRY_HIGHLIGHT && visibleItemCount > 0
+        ? filteredItems.findIndex((item) => getItemKey(item) === highlight)
+        : -1;
+    const activeIndex = highlight === MANUAL_ENTRY_HIGHLIGHT ? (manualEntry ? visibleItemCount : -1)
+        : highlightedItemIndex >= 0 ? highlightedItemIndex
+        : !isFreeText && query && visibleItemCount > 0 ? 0
         : -1;
     const toggleActionLabel = isEditing ? "목록 닫기" : "목록 열기";
     const selectedIndex = isDropdownVisible && !isFreeText && !query && value !== null && visibleItemCount > 0
@@ -278,21 +282,24 @@ export function Autocomplete<T>({
         setTimeout(() => manualEntry.onSelect(currentInputValue), 100);
     };
 
-    const handleKeyDown = (e: React.KeyboardEvent) => {
-        if (disabled || e.nativeEvent.isComposing || e.keyCode === 229) return;
-        if (e.key === "Escape" && isEditing) {
+    const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+        const fromInput = e.target === inputRef.current;
+        if (disabled || (fromInput && (e.nativeEvent.isComposing || e.keyCode === 229))) return;
+        if (e.key === "Escape" && isEditing && e.currentTarget.contains(e.target as Node)) {
             e.preventDefault();
             leaveDropdown();
             return;
         }
-        if (!isDropdownVisible) return;
+        if (!fromInput || !isDropdownVisible) return;
 
         if ((e.key === "ArrowDown" || e.key === "ArrowUp") && optionCount > 0) {
             e.preventDefault();
             const step = e.key === "ArrowDown" ? 1 : -1;
             const start = activeIndex < 0 && step < 0 ? 0 : activeIndex;
             const nextIndex = (start + step + optionCount) % optionCount;
-            setHighlight(nextIndex === visibleItemCount ? "manual-entry" : nextIndex);
+            setHighlight(nextIndex === visibleItemCount
+                ? MANUAL_ENTRY_HIGHLIGHT
+                : getItemKey(filteredItems[nextIndex]));
             const options = optionsRef.current;
             const nextOption = options?.children.item(nextIndex);
             if (options && nextOption instanceof HTMLElement) revealOption(options, nextOption);
@@ -335,6 +342,7 @@ export function Autocomplete<T>({
             data-testid={dataComponent}
             data-disabled={disabled ? "true" : undefined}
             className={cn("scroll-mt-4 space-y-2", className)}
+            onKeyDown={handleKeyDown}
             onPointerDown={() => {
                 window.clearTimeout(interactionRelease.current);
                 interacting.current = true;
@@ -379,12 +387,11 @@ export function Autocomplete<T>({
                             if (optionsRef.current) optionsRef.current.scrollTop = 0;
                         }
                         onInputValueChange?.(next);
-                        setHighlight(!isFreeText && next.trim() ? "first-result" : null);
+                        setHighlight(null);
                         openDropdown();
                     }}
                     onClick={openDropdown}
                     onFocus={openDropdown}
-                    onKeyDown={handleKeyDown}
                     placeholder={isEditing && !isFreeText && hasSelection ? selectedLabel : placeholder}
                     disabled={disabled}
                     aria-describedby={hasLabelRow ? slotId : ariaDescribedBy}
@@ -481,16 +488,17 @@ export function Autocomplete<T>({
                             style={{ maxHeight: optionsMaxHeight }}
                         >
                             {visibleItemCount > 0 && filteredItems.map((item, index) => {
+                                const itemKey = getItemKey(item);
                                 const selected =
                                     value != null &&
-                                    getItemKey(value) === getItemKey(item);
+                                    getItemKey(value) === itemKey;
                                 const highlighted = activeIndex === index;
                                 const ctx = { highlighted, selected };
                                 const meta = getItemMeta?.(item, ctx);
                                 const headerExtra = getItemHeaderExtra?.(item, ctx);
                                 return (
                                     <div
-                                        key={getItemKey(item)}
+                                        key={itemKey}
                                         id={optionId(index)}
                                         role="option"
                                         aria-selected={selected}
@@ -500,7 +508,7 @@ export function Autocomplete<T>({
                                             handleSelect(item);
                                         }}
                                         onPointerMove={(event) => {
-                                            if (event.pointerType === "mouse") setHighlight(index);
+                                            if (event.pointerType === "mouse") setHighlight(itemKey);
                                         }}
                                         className={cn(
                                             "flex flex-col items-start px-3 py-2 cursor-pointer transition-colors",
@@ -552,7 +560,7 @@ export function Autocomplete<T>({
                                         handleManualEntry();
                                     }}
                                     onPointerMove={(event) => {
-                                        if (event.pointerType === "mouse") setHighlight("manual-entry");
+                                        if (event.pointerType === "mouse") setHighlight(MANUAL_ENTRY_HIGHLIGHT);
                                     }}
                                     className={cn(
                                         "flex flex-col w-full py-3 px-3 cursor-pointer transition-colors",
