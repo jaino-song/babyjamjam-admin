@@ -7,9 +7,12 @@ import type {
     ServiceRecordRevisionDocumentOperation,
     ServiceRecordRevisionDocumentStatus,
     ServiceRecordRevisionDocumentState as SharedServiceRecordRevisionDocumentState,
-    ServiceRecordRevisionHistoryResponse,
+    ServiceRecordRevisionDocumentSummary as SharedRevisionDocumentSummary,
+    ServiceRecordRevisionHistoryResponse as SharedRevisionHistoryResponse,
 } from "@babyjamjam/shared/types/service-record";
+import type { InitialNoProviderDocumentProjection } from "domain/constants/service-record-initial-no-provider-document";
 import type { Prisma } from "@prisma/client";
+import type { HolidayCalendarReadData } from "./holiday-calendar.repository.interface";
 
 /** JSON value shape kept in the domain boundary so this port does not import Prisma. */
 export type ServiceRecordEditJsonValue =
@@ -26,6 +29,16 @@ export type ServiceRecordEditJsonObject = {
 
 /** Storage-facing state is shared with adapter workers without importing Prisma. */
 export type ServiceRecordRevisionDocumentState = SharedServiceRecordRevisionDocumentState;
+
+export interface ServiceRecordRevisionDocumentSummary extends SharedRevisionDocumentSummary {
+    noProviderDocumentConfirmable?: InitialNoProviderDocumentProjection;
+}
+
+export interface ServiceRecordRevisionHistoryResponse extends SharedRevisionHistoryResponse {
+    revisions: Array<Omit<SharedRevisionHistoryResponse["revisions"][number], "documents"> & {
+        documents: ServiceRecordRevisionDocumentSummary[];
+    }>;
+}
 
 /** Immutable source rows captured for a draft in one repeatable-read snapshot. */
 export interface ServiceRecordEditSourceDay {
@@ -85,6 +98,8 @@ export interface ServiceRecordEditCaseLifecycle {
 }
 
 export interface ServiceRecordEditSource {
+    /** Household terms and schedules are shared by multiple cases or expected babies. */
+    sharedHousehold?: boolean;
     caseId: string;
     caseVersion: number;
     formVersion: number;
@@ -492,6 +507,18 @@ export interface ServiceRecordEditConfirmPlan {
      * a document or a start-date change.
      */
     materializedPlannedSessions?: { plannedSessions: ServiceRecordEditJsonValue; endDate: string | null };
+    /**
+     * When the case must be due for finalization, as an ISO instant. Set by a resume
+     * replan or an end-date change; immutable finalized cases retain their stored deadline.
+     */
+    finalizationDueAt?: string;
+    /**
+     * `raise_only` keeps an active link token's later expiry: the confirm may only extend it.
+     * It applies to a `no_changes` plan too (with `endDate`): the raise still runs in the confirm
+     * transaction, without a revision. Absent keeps the unconditional write every other change
+     * kind uses, and a `no_changes` plan without it writes no token.
+     */
+    tokenExpiryMode?: "raise_only";
 }
 
 export interface ServiceRecordEditConfirmInput {
@@ -512,6 +539,31 @@ export interface ServiceRecordEditConfirmInput {
         | Promise<ServiceRecordEditConfirmPlan>;
 }
 
+export interface ServiceRecordOwnerWritePrincipal {
+    branchId: string;
+    userId: string;
+    sessionId: string;
+    tokenVersion: number;
+}
+
+export interface ServiceRecordOwnerJsonConfirmInput {
+    principal: ServiceRecordOwnerWritePrincipal;
+    clientId: number;
+    caseId: string;
+    idempotencyKey: string;
+    requestFingerprint: string;
+    targets: ReadonlyArray<{ op: "edit" | "fill"; sessionIndex: number; serviceDate: string }>;
+    serviceRecordTemplateIds: readonly string[];
+    prepareDraft: (source: ServiceRecordEditSource) => Pick<
+        CreateServiceRecordEditDraftInput, "sourceCaseVersion" | "sourceFingerprint" | "sourceSnapshot" | "changes"
+    >;
+    prepare: (snapshot: ServiceRecordEditConfirmSnapshot, calendar: HolidayCalendarReadData) => {
+        plan: ServiceRecordEditConfirmPlan;
+        /** Required for missing-row fills on a case with a null stored vector. */
+        verifyInsertedProjection?: (sourceAfterInserts: ServiceRecordEditSource) => void;
+    };
+}
+
 export interface ServiceRecordEditTransactionContext {
     readonly tx: Prisma.TransactionClient;
 }
@@ -519,10 +571,35 @@ export interface ServiceRecordEditTransactionContext {
 export interface IServiceRecordEditRepository {
     /** Return the one active draft, creating it atomically when absent. */
     createOrResumeDraft(input: CreateServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft>;
+    /**
+     * Create the case's draft only when no ACTIVE draft exists, deciding that under the same case
+     * lock as `createOrResumeDraft`. Returns null (and creates nothing) when one exists, including
+     * one a concurrent writer just created; it never returns a draft this call did not create.
+     */
+    createDraftIfNoneActive(input: CreateServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft | null>;
     findActiveDraft(branchId: string, serviceRecordCaseId: string): Promise<ServiceRecordEditDraft | null>;
     findDraft(branchId: string, serviceRecordCaseId: string, draftId: string): Promise<ServiceRecordEditDraft | null>;
     /** Find a draft by id without exposing whether another branch owns it. */
     findDraftById(branchId: string, draftId: string): Promise<ServiceRecordEditDraft | null>;
+    /**
+     * Read-only: the stored confirmation response of the CONFIRMED draft that `confirmedByUserId`
+     * confirmed with `idempotencyKey` in this branch, or null. Never confirms or mutates anything.
+     */
+    findConfirmedDraftByIdempotencyKey(
+        branchId: string,
+        confirmedByUserId: string,
+        idempotencyKey: string,
+    ): Promise<{ confirmationResponse: ServiceRecordEditJsonValue | null } | null>;
+    /**
+     * Read-only: the snapshot the confirm hands its `prepare` callback (draft, branch-owned source,
+     * private revision facts), loaded with the same readers but without taking the confirm's locks
+     * or writing anything. Null when the draft or its case is not in the branch.
+     */
+    loadConfirmSnapshot(
+        branchId: string,
+        draftId: string,
+        serviceRecordTemplateIds?: readonly string[],
+    ): Promise<ServiceRecordEditConfirmSnapshot | null>;
     /** Capture a draft and its branch-owned source in one repeatable-read operation. */
     loadDraftWithSource(
         branchId: string,
@@ -531,7 +608,7 @@ export interface IServiceRecordEditRepository {
     /** Capture the branch-owned case, client, sessions, and assignments atomically. */
     loadSource(
         branchId: string,
-        target: { clientId?: number; caseId?: string },
+        target: { clientId?: number; caseId?: string; writable?: boolean },
     ): Promise<ServiceRecordEditSource | null>;
     /** Compare-and-swap a draft's changes and increment its version. */
     updateDraft(input: UpdateServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft>;
@@ -540,15 +617,25 @@ export interface IServiceRecordEditRepository {
     /** Append an immutable revision, allocating the next case-local number under a row lock. */
     appendRevision(input: AppendServiceRecordRevisionInput): Promise<ServiceRecordRevision>;
     /** Read branch/client-scoped revision history and safe operation summaries. */
-    listRevisionHistory(branchId: string, clientId: number): Promise<ServiceRecordRevisionHistoryResponse | null>;
+    /** Includes the advisory regeneration blocker for the current INITIAL generation. */
+    listRevisionHistory(branchId: string, clientId: number, caseId?: string): Promise<ServiceRecordRevisionHistoryResponse | null>;
     /** Read immutable content only inside the owning branch and client. */
-    findRevisionForChanges(branchId: string, clientId: number, revisionId: string): Promise<
+    findRevisionForChanges(branchId: string, clientId: number, revisionId: string, caseId?: string): Promise<
         Pick<ServiceRecordRevision, "id" | "revisionNumber" | "confirmedAt" | "formVersionAtConfirm" | "payload" | "plannedSessions">
         & { beforeSnapshot: ServiceRecordEditJsonValue | null }
         | null
     >;
+    /**
+     * Read only branch/client-scoped revisions with a before-snapshot; never drafts.
+     * The payload is reduced to startDate, endDate, header and sessions.
+     * Sessions carry clientSignatureFingerprint instead of clientSignature.
+     */
+    listRevisionsForChanges(branchId: string, clientId: number, caseId?: string): Promise<Array<
+        Pick<ServiceRecordRevision, "id" | "revisionNumber" | "confirmedAt" | "formVersionAtConfirm" | "payload" | "plannedSessions">
+        & { beforeSnapshot: ServiceRecordEditJsonValue | null }
+    >>;
     /** Read one caregiver edit of a submitted day only inside the owning branch and client. */
-    findCaregiverEditForChanges(branchId: string, clientId: number, editId: string): Promise<{
+    findCaregiverEditForChanges(branchId: string, clientId: number, editId: string, caseId?: string): Promise<{
         id: string;
         editedAt: Date;
         employeeNameSnapshot: string;
@@ -573,6 +660,7 @@ export interface IServiceRecordEditRepository {
         branchId: string,
         revisionId: string,
         stateId: string,
+        context?: ServiceRecordEditTransactionContext,
     ): Promise<ServiceRecordRevisionDocumentState | null>;
     /** Create a generation-bound operation state. The unique operation/generation constraints are authoritative. */
     createRevisionDocumentState(
@@ -610,6 +698,13 @@ export interface IServiceRecordEditRepository {
         context: ServiceRecordEditTransactionContext,
         input: AllocateServiceRecordRevisionDocumentVersionInput,
     ): Promise<number>;
+    /** Record initial creation while retaining the completion-only usable pointer. */
+    recordInitialFinalizationDocumentsCreated(input: PromoteServiceRecordRevisionSnapshotInput): Promise<boolean>;
+    recordInitialFinalizationDocumentsCreatedInTransaction(
+        context: ServiceRecordEditTransactionContext,
+        input: PromoteServiceRecordRevisionSnapshotInput,
+        precondition?: "cancelled_after_dispatch",
+    ): Promise<boolean>;
     /** Promote a complete chunk/document set and advance usable pointers atomically. */
     promoteServiceRecordRevisionSnapshot(
         input: PromoteServiceRecordRevisionSnapshotInput,
@@ -625,6 +720,10 @@ export interface IServiceRecordEditRepository {
      * order and fresh source reread have completed.
      */
     confirmDraft(input: ServiceRecordEditConfirmInput): Promise<ServiceRecordEditConfirmResponse>;
+    confirmOwnerJson(input: ServiceRecordOwnerJsonConfirmInput): Promise<{
+        confirmed: ServiceRecordEditConfirmResponse;
+        replayed: boolean;
+    }>;
 }
 
 export const SERVICE_RECORD_EDIT_REPOSITORY = "SERVICE_RECORD_EDIT_REPOSITORY";

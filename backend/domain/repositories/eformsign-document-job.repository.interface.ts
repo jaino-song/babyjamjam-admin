@@ -1,3 +1,4 @@
+import type { InitialNoProviderDocumentProjection } from "domain/constants/service-record-initial-no-provider-document";
 import {
     EformsignDocumentJobEntity,
     EformsignDocumentJobPayload,
@@ -22,15 +23,31 @@ export interface EnqueueEformsignDocumentJobInput {
     payload: EformsignDocumentJobPayload;
     payloadFingerprint: string;
     createdByUserId?: string | null;
+    /** Validated explicit date from a new creation request. Retries omit it. */
+    copaymentReceivedDate?: Date;
+}
+
+export interface InitialDocumentRegenerationProjection {
+    stateId: string;
+    revisionId: string;
+    generation: string;
+    clientId: number;
+    ready: boolean;
+    reasonCode: string | null;
 }
 
 export interface EformsignDocumentJobSummary {
+    initialRegenerations?: InitialDocumentRegenerationProjection[];
+    noProviderDocumentConfirmable?: InitialNoProviderDocumentProjection[];
     activeCount: number;
-    /** Every `requires_attention` row, whatever its kind. */
+    /** 종류와 기간에 관계없이 모든 `requires_attention` 작업 수. */
     requiresAttentionCount: number;
-    /** Contract-job `failed` rows from the last 7 days. */
+    /** `completed_at`이 최근 7일 이내인 계약 `failed` 작업 수. `superseded`도 포함하고 `cancelled`는 제외한다. */
     failedCount: number;
-    /** `failedCount` plus contract-job `requires_attention` rows: what staff can act on. */
+    /**
+     * `completed_at`이 최근 7일 이내인 계약 `failed` 작업(`superseded`·`cancelled` 제외)과
+     * 기간 제한 없는 모든 계약 `requires_attention` 작업 수.
+     */
     unresolvedCount: number;
     /** Ids behind `unresolvedCount`, newest `completed_at` first, at most 50. */
     unresolvedJobIds: string[];
@@ -42,6 +59,15 @@ export interface ManualRecoveryInput {
     userId: string;
     now: Date;
 }
+
+export type RetryDocumentJobResult =
+    | { kind: "retried"; jobId: string; status: EformsignDocumentJobStatus }
+    | { kind: "not_found" }
+    | { kind: "not_retryable" };
+
+export type CancelDocumentJobResult =
+    | { kind: "cancelled" | "already_cancelled" | "not_found" }
+    | { kind: "not_cancellable"; reason: string };
 
 export type ClaimRecoveryResult =
     | { kind: "claimed"; job: EformsignDocumentJobEntity }
@@ -57,6 +83,8 @@ export type ResolveManuallyResult =
     | { kind: "invalid_state"; status: EformsignDocumentJobStatus };
 
 export interface EformsignDocumentJobList {
+    initialRegenerations?: InitialDocumentRegenerationProjection[];
+    noProviderDocumentConfirmable?: InitialNoProviderDocumentProjection[];
     active: EformsignDocumentJobEntity[];
     requiresAttention: EformsignDocumentJobEntity[];
     recent: EformsignDocumentJobEntity[];
@@ -75,7 +103,32 @@ export interface AuthorizeEformsignDocumentJobForDispatchInput {
     expectedContext?: ServiceRecordRevisionDispatchContext | null;
 }
 
+export type RequeueInitialFinalizationJobResult =
+    | { kind: "requeued"; job: EformsignDocumentJobEntity }
+    | { kind: "not_found" }
+    | { kind: "not_requeueable"; reason: string };
+
+export type DiagnoseInitialFinalizationJobResult =
+    | { kind: "not_found" }
+    | {
+        kind: "diagnosed";
+        jobId: string;
+        verifier: boolean;
+        reason?: string;
+        jobEligible: boolean;
+        jobReason?: string;
+        stateStatus: string | null;
+        progressStep: string | null;
+        /** In-process shape checks only; never log or print the payload. */
+        payload: unknown;
+    };
+
 export interface IEformsignDocumentJobRepository {
+    retry(input: ManualRecoveryInput): Promise<RetryDocumentJobResult>;
+    cancel(input: ManualRecoveryInput): Promise<CancelDocumentJobResult>;
+    /** Read-only diagnosis without write-set or row locks. */
+    diagnoseInitialFinalizationJob(input: { jobId: string; branchId: string }): Promise<DiagnoseInitialFinalizationJobResult>;
+    requeueInitialFinalizationJob(input: { jobId: string; branchId: string }): Promise<RequeueInitialFinalizationJobResult>;
     enqueue(input: EnqueueEformsignDocumentJobInput): Promise<{ job: EformsignDocumentJobEntity; existing: boolean }>;
     /** Read one immutable request-key row inside an already-owned transaction. */
     findByRequestKeyInTransaction(
@@ -101,7 +154,7 @@ export interface IEformsignDocumentJobRepository {
         input: AuthorizeEformsignDocumentJobForDispatchInput,
     ): Promise<ServiceRecordDispatchAuthorizationResult>;
     claimDue(limit?: number): Promise<EformsignDocumentJobEntity[]>;
-    updateProgress(id: string, leaseToken: string, progressStep: string, heartbeatAt?: Date): Promise<EformsignDocumentJobEntity | null>;
+    updateProgress(id: string, leaseToken: string, progressStep: string, heartbeatAt?: Date, progressDetail?: string): Promise<EformsignDocumentJobEntity | null>;
     scheduleRetry(id: string, leaseToken: string, nextAttemptAt: Date, errorCode: string): Promise<EformsignDocumentJobEntity | null>;
     markReconciling(id: string, leaseToken: string, progressStep?: string): Promise<EformsignDocumentJobEntity | null>;
     markCompleted(id: string, leaseToken: string, documentId?: string): Promise<EformsignDocumentJobEntity | null>;

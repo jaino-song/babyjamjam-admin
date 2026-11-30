@@ -7,7 +7,6 @@ import {
   type FieldKind,
 } from "@babyjamjam/shared/utils/field-validation-message";
 
-
 import { useState, useMemo, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Check, ChevronLeft } from "lucide-react";
@@ -20,6 +19,7 @@ import { useOutOfPocketPriceInfos, useVoucherPriceInfos, useVoucherYears } from 
 import { api } from "@/lib/api/client";
 import type { CreateClientDto, ServiceStatus } from "@/lib/client/types";
 import { SERVICE_STATUS_OPTIONS } from "@/lib/client/types";
+import { formatVoucherDurationLabel } from "@/lib/client/voucher-duration-label";
 import { EmployeeAutocomplete } from "@/components/app/clients/EmployeeAutocomplete";
 import { EmployeeFormDialog } from "@/components/app/employees/EmployeeFormDialog";
 import { FormField } from "@/components/auth/form-field";
@@ -41,8 +41,9 @@ import { getErrorMessage } from "@/lib/errors/prisma-error-mapper";
 import { useNavigationPending } from "@/lib/hooks/use-navigation-pending";
 import voucherOptions from "@/components/app/messages/templates/json/voucher.json";
 import { FieldMessageText } from "@/components/app/ui/field-message";
+import { LoadingState } from "@/components/app/ui/LoadingState";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
-import { FormField as AppFormField, FormNativeSelect, FormSwitchGroupRow, FormTextInputWithSuffix } from "@/components/app/ui/form-section";
+import { FormChip, FormField as AppFormField, FormNativeSelect, FormSwitchGroupRow, FormTextInputWithSuffix } from "@/components/app/ui/form-section";
 import { TogglePill } from "@/components/app/ui/toggle-pill";
 import { cn } from "@/lib/utils";
 
@@ -222,7 +223,7 @@ export default function NewClientPage() {
       }));
     }
 
-    return availableDurations.map((duration) => ({ value: String(duration), label: `${duration}일` }));
+    return availableDurations.map((duration) => ({ value: String(duration), label: formatVoucherDurationLabel(duration, availableDurations) }));
   }, [availableDurations, outOfPocketPriceInfos, store.voucherClient]);
 
   const isDurationSelectLocked = store.voucherClient
@@ -660,7 +661,7 @@ export default function NewClientPage() {
                 />
                 {(store.voucherClient ? isPriceLoading : isOutOfPocketPriceLoading) && (
                   <div data-component="desktop_clients-new_service_step_grid_duration-field_duration-select-wrap_duration-loading" className="absolute right-10 top-1/2 -translate-y-1/2">
-                    <div data-component="desktop_clients-new_service_step_grid_duration-field_duration-select-wrap_duration-loading_duration-spinner" className="w-4 h-4 border-2 border-v3-primary/30 border-t-v3-primary rounded-full animate-spin" />
+                    <LoadingState inline size="sm" label="요금 정보를 불러오는 중" data-component="desktop_clients-new_service_step_grid_duration-field_duration-select-wrap_duration-loading_duration-spinner" />
                   </div>
                 )}
               </div>
@@ -775,21 +776,16 @@ export default function NewClientPage() {
                 { key: "breastPump" as const, label: t(locale, "clients.form.breast-pump") },
                 { key: "applyMessageAutomation" as const, label: t(locale, "clients.form.message-automation") },
               ]).map(({ key, label }) => (
-                <button
+                <FormChip
                   key={key}
                   data-component={`desktop_clients-new_service_flags-${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}-chip`}
                   type="button"
                   onClick={() => setField(key, !store[key])}
-                  className={cn(
-                    "px-4 py-2.5 rounded-[14px] text-[0.8rem] font-semibold transition-all border-[1.5px]",
-                    store[key]
-                      ? "bg-v3-primary-light border-v3-primary text-v3-primary"
-                      : "bg-white border-v3-border text-v3-text-muted hover:border-v3-primary/40"
-                  )}
+                  selected={store[key]}
                 >
                   {store[key] && <Check className="w-3.5 h-3.5 inline mr-1.5" strokeWidth={2.5} />}
                   {label}
-                </button>
+                </FormChip>
               ))}
             </div>
           </div>

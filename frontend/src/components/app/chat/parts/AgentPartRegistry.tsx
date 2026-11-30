@@ -2,6 +2,7 @@
 
 import type { UIMessage } from "ai";
 import remarkGfm from "remark-gfm";
+import { LoadingState } from "@/components/app/ui/LoadingState";
 import { Button } from "@/components/ui/button";
 import { AgentActionApprovalCard } from "@/components/app/ui/AgentActionApprovalCard";
 import { ChatMarkdown } from "../ChatMarkdown";
@@ -77,6 +78,12 @@ function readContactRef(target: Record<string, unknown> | undefined, changes: Re
     return null;
 }
 
+/** Unknown parts render a safe fallback; only structural markers and blank text are invisible. */
+export function hasRenderableAgentPart(parts: readonly { type: string; text?: string }[]): boolean {
+    return parts.some((part) => part.type !== "step-start" && part.type !== "reasoning"
+        && (part.type !== "text" || Boolean(part.text?.trim())));
+}
+
 export function AgentPartRegistry({ "data-component": dataComponent, message, task, onTaskEntitySelect, onTaskPatch, onTaskCommand, onEntitySelect, onFeedback, onApproveAction, onRejectAction, onSubmitForm, onRetry, terminalActionIds, isBusy = false, taskBusy = false }: AgentPartRegistryProps) {
     const component = (suffix: string) => `${dataComponent}_${suffix}`;
 
@@ -90,6 +97,7 @@ export function AgentPartRegistry({ "data-component": dataComponent, message, ta
                 // "can't display this" fallback.
                 if (part.type === "step-start" || part.type === "reasoning") return null;
                 if (part.type === "text") {
+                    if (!part.text.trim()) return null;
                     return (
                         <div key={index} data-component={component("text")} data-slot="text" className="markdown-content break-words">
                             <ChatMarkdown remarkPlugins={AGENT_TEXT_REMARK_PLUGINS} components={AGENT_TEXT_MARKDOWN_COMPONENTS}>{part.text}</ChatMarkdown>
@@ -106,7 +114,7 @@ export function AgentPartRegistry({ "data-component": dataComponent, message, ta
                         const serialized = JSON.stringify(toolPart.output, null, 2);
                         return <details key={index} data-component={component("tool-result")} data-slot="tool-result" className="rounded-lg border p-3"><summary data-component={component("tool-result_summary")} className="cursor-pointer text-sm font-medium">{toolName} 결과</summary><pre data-component={component("tool-result_output")} className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs">{serialized?.slice(0, 4000) ?? "결과 없음"}</pre></details>;
                     }
-                    return <p key={index} data-component={component("tool-progress")} data-slot="tool-progress" className="text-sm text-muted-foreground">{toolName} 처리 중…</p>;
+                    return <p key={index} data-component={component("tool-progress")} data-slot="tool-progress" className="flex items-center gap-2 text-sm text-muted-foreground"><LoadingState data-component={component("tool-progress_loading")} label={`${toolName} 처리 중`} size="sm" inline />{toolName} 처리 중…</p>;
                 }
                 const data = (part as { data?: unknown }).data;
                 if (part.type === "data-activity") {

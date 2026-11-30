@@ -1,11 +1,24 @@
+import { resolveAdminServiceRecordTarget } from "application/services/admin-service-record-target";
 import { Injectable } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+
+import {
+    INITIAL_FINALIZATION_REQUEST_PREFIX,
+    initialFinalizationStateSql,
+    initialRegenerationReadiness,
+    type InitialRegenerationReadiness,
+    isInitialFinalizationWorkflowScopeForRevision,
+    newestInitialFinalizationStateSql,
+    releaseTerminalInitialFinalizationKey,
+} from "application/policies/service-record-initial-finalization.policy";
+import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
 
 import {
     ServiceRecordEditConflictError,
     ServiceRecordEditDraftConflictError,
     ServiceRecordEditNotFoundError,
+    ServiceRecordOwnerWriteAccessDeniedError,
     ServiceRecordRevisionOperationUnresolvedError,
     SERVICE_RECORD_BORN_STUCK_ERROR_CODES,
 } from "domain/errors/service-record-edit.error";
@@ -17,6 +30,7 @@ import {
 } from "domain/constants/eformsign-doc-status.constants";
 import { normalizeEformsignStatusCode } from "domain/utils/eformsign-status-code";
 import { getServiceRecordTokenExpiresAt } from "domain/constants/service-record-link-message";
+import { RECEIPT_LINK_KIND } from "domain/repositories/receipt-link-token.repository.interface";
 import {
     type AppendServiceRecordRevisionInput,
     type ServiceRecordEditConfirmInput,
@@ -24,6 +38,8 @@ import {
     type ServiceRecordEditConfirmOperationPlan,
     type ServiceRecordEditConfirmNewSession,
     type ServiceRecordEditConfirmSnapshot,
+    type ServiceRecordOwnerJsonConfirmInput,
+    type ServiceRecordOwnerWritePrincipal,
     type CreateServiceRecordEditDraftInput,
     type DiscardServiceRecordEditDraftInput,
     type IServiceRecordEditRepository,
@@ -37,6 +53,7 @@ import {
     type ServiceRecordEditRevisionFactsReceiptToken,
     type ServiceRecordRevision,
     type ServiceRecordRevisionDocumentState,
+    type ServiceRecordRevisionHistoryResponse,
     type CreateServiceRecordRevisionDocumentStateInput,
     type AdvanceServiceRecordRevisionDocumentStateInput,
     type RetryServiceRecordRevisionDocumentInput,
@@ -46,11 +63,14 @@ import {
     type UpdateServiceRecordEditDraftInput,
 } from "domain/repositories/service-record-edit.repository.interface";
 import { DISPATCH_AUTHORIZED_PROGRESS_STEP } from "domain/entities/eformsign-document-job.entity";
+import { noProviderDocumentConfirmable } from "infrastructure/database/utils/service-record-initial-no-provider-document-projection";
 import { PrismaService } from "infrastructure/database/prisma.service";
+import { initialFinalizationSupersessionMarkerSql } from "infrastructure/database/utils/service-record-initial-recovery-sql";
+import { readHolidayCalendarRows } from "./sb.holiday-calendar.repository";
 import { sha256CanonicalJson } from "application/services/eformsign-document-job.service";
 import { selectCurrentContractDocument } from "application/utils/current-contract-document";
 import {
-    persistClientMessageAutomationIntent,
+    persistClientDateMessageAutomationIntent,
     persistScheduleMessageAutomationIntent,
 } from "application/services/message-automation-intent-writer";
 import {
@@ -67,11 +87,19 @@ import type {
     ServiceRecordRevisionDocumentOperation,
     ServiceRecordRevisionDocumentStatus,
     ServiceRecordRevisionOperationJobPayload,
-    ServiceRecordRevisionHistoryResponse,
 } from "@babyjamjam/shared/types/service-record";
 
 type DraftRow = Prisma.service_record_edit_draftGetPayload<Record<string, never>>;
 type RevisionRow = Prisma.service_record_revisionGetPayload<Record<string, never>>;
+type RevisionChangeRow = {
+    id: string;
+    revisionNumber: number;
+    confirmedAt: Date;
+    formVersionAtConfirm: number;
+    payload: Prisma.JsonValue;
+    plannedSessions: Prisma.JsonValue;
+    beforeSnapshot: Prisma.JsonValue | null;
+};
 type RevisionClient = Prisma.TransactionClient;
 type DraftClient = Pick<PrismaService, "service_record_edit_draft">;
 type DraftLockClient = DraftClient & Pick<PrismaService, "$queryRaw">;
@@ -150,7 +178,7 @@ type DocumentScopeRow = {
     createdDate: Date;
     receiptLinkTokens?: Array<{
         id: string;
-        eformsignDocId: number;
+        eformsignDocId: number | null;
         clientId: number | null;
         branchId: string;
         active: boolean;
@@ -218,7 +246,7 @@ async function loadDocumentScope(
     branchId: string,
     record: DocumentScopeRecord,
     client: DocumentScopeClient,
-    scheduleIds: number[],
+    legacyScheduleIds: number[],
 ): Promise<ServiceRecordEditDocumentScope> {
     const fallback = unverifiedDocumentScope(record.formVersion);
     const documentDelegate = tx.eformsign_doc;
@@ -239,8 +267,8 @@ async function loadDocumentScope(
                     branchId,
                     OR: [
                         { documentKind: "service_record_snapshot", serviceRecordCaseId: record.id },
-                        ...(scheduleIds.length > 0
-                            ? [{ documentKind: "service_record_snapshot", employeeScheduleId: { in: scheduleIds } }]
+                        ...(legacyScheduleIds.length > 0
+                            ? [{ documentKind: "service_record_snapshot", serviceRecordCaseId: null, employeeScheduleId: { in: legacyScheduleIds } }]
                             : []),
                         { documentKind: "contract", clientId: client.id },
                     ],
@@ -260,6 +288,7 @@ async function loadDocumentScope(
                     updatedDate: true,
                     createdDate: true,
                     receiptLinkTokens: {
+                        where: { kind: RECEIPT_LINK_KIND.CONTRACT },
                         select: {
                             id: true,
                             eformsignDocId: true,
@@ -297,9 +326,11 @@ async function loadDocumentScope(
 
     const snapshots = documents.filter((document) => (
         document.documentKind === "service_record_snapshot"
+        && (document.clientId === client.id || document.clientId === null)
         && (
             document.serviceRecordCaseId === record.id
-            || (document.employeeScheduleId !== null && scheduleIds.includes(document.employeeScheduleId))
+            || (document.serviceRecordCaseId === null && document.employeeScheduleId !== null
+                && legacyScheduleIds.includes(document.employeeScheduleId))
         )
     ));
     const snapshotChunks: ServiceRecordEditDocumentChunk[] = snapshots
@@ -334,6 +365,7 @@ async function loadDocumentScope(
         .filter((token) => (
             token.branchId === branchId
             && token.clientId === client.id
+            && token.eformsignDocId !== null
             && token.active
             && token.revokedAt === null
         ));
@@ -481,6 +513,7 @@ export async function loadRevisionFactsSource(
                 stepRecipientSms: true,
                 detailPayload: true,
                 receiptLinkTokens: {
+                    where: { kind: RECEIPT_LINK_KIND.CONTRACT },
                     select: {
                         id: true,
                         eformsignDocId: true,
@@ -511,14 +544,14 @@ export async function loadRevisionFactsSource(
                 : toDomainJson(row.detailPayload),
         });
         const toFactsTokens = (row: FactsRow): ServiceRecordEditRevisionFactsReceiptToken[] => row.receiptLinkTokens
-            .map((token) => ({
+            .flatMap((token) => token.eformsignDocId === null ? [] : [{
                 id: token.id,
                 eformsignDocId: token.eformsignDocId,
                 branchId: token.branchId,
                 clientId: token.clientId,
                 active: token.active,
                 revokedAt: token.revokedAt,
-            }));
+            }]);
 
         const contractRow = factsDocumentId === null
             ? null
@@ -626,6 +659,25 @@ function sameSortedNumbers(left: number[], right: number[]): boolean {
     const a = [...new Set(left)].sort((x, y) => x - y);
     const b = [...new Set(right)].sort((x, y) => x - y);
     return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+function confirmEmployeeIds(source: ServiceRecordEditSource): number[] {
+    return [...new Set(source.assignments.flatMap((assignment) => [
+        assignment.employeeId, assignment.primaryEmployeeId, assignment.secondaryEmployeeId,
+    ]).filter((id): id is number => id !== null))].sort((left, right) => left - right);
+}
+
+function confirmScheduleIds(source: ServiceRecordEditSource): number[] {
+    return source.assignments.map((assignment) => assignment.scheduleId).filter((id): id is number => id !== null);
+}
+
+function ownerJsonDraftId(scope: string): string {
+    // A namespaced UUIDv8 keeps receipts separate from the editor's UUIDv4 draft IDs and caller keys.
+    const hash = createHash("sha256").update(scope).digest();
+    hash[6] = (hash[6]! & 0x0f) | 0x80;
+    hash[8] = (hash[8]! & 0x3f) | 0x80;
+    const hex = hash.subarray(0, 16).toString("hex");
+    return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
 type OptionalQueryTransaction = Prisma.TransactionClient & {
@@ -1078,6 +1130,7 @@ async function selectRevisionDocumentStateForBranch(
 
 type RevisionGenerationCaseRow = {
     id: string;
+    status: string;
     formVersion: number;
     currentRevisionId: string | null;
     currentUsableRevisionId: string | null;
@@ -1154,6 +1207,7 @@ async function lockRevisionDocumentTargets(
         documentStateId: string;
         generation: string;
     },
+    initial = false,
 ): Promise<void> {
     const transaction = tx as OptionalQueryTransaction;
     if (typeof transaction.$queryRaw !== "function") return;
@@ -1180,6 +1234,9 @@ async function lockRevisionDocumentTargets(
     )].sort((left, right) => left - right);
     await lockRowsByBranchAndIds(tx, "employee", "employee", input.branchId, employeeIds, false);
     await lockRowsByBranchAndIds(tx, "service_record_case", "service_record_case", input.branchId, [input.serviceRecordCaseId], true);
+    if (initial) {
+        await lockRowsByBranchAndIds(tx, "service_record_revision_document_state", "service_record_revision_document_state", input.branchId, [input.documentStateId], true);
+    }
     const scheduleIds = [...new Set(
         discovered
             .map((row) => row.scheduleId)
@@ -1191,7 +1248,9 @@ async function lockRevisionDocumentTargets(
     await lockCaseChildren(tx, input.branchId, input.serviceRecordCaseId, "eformsign_doc", "eformsign_doc", "service_record_case_id");
     await lockCaseChildren(tx, input.branchId, input.serviceRecordCaseId, "service_record_snapshot_chunk", "service_record_snapshot_chunk", "service_record_case_id");
     await lockCaseChildren(tx, input.branchId, input.serviceRecordCaseId, "service_record_revision", "service_record_revision", "service_record_case_id");
-    await lockRowsByBranchAndIds(tx, "service_record_revision_document_state", "service_record_revision_document_state", input.branchId, [input.documentStateId], true);
+    if (!initial) {
+        await lockRowsByBranchAndIds(tx, "service_record_revision_document_state", "service_record_revision_document_state", input.branchId, [input.documentStateId], true);
+    }
     await transaction.$queryRaw(Prisma.sql`
         SELECT job.id
         FROM "eformsign_document_job" AS job
@@ -1212,6 +1271,7 @@ async function selectRevisionGenerationCase(
     const rows = await rawStateQuery<RevisionGenerationCaseRow[]>(tx, Prisma.sql`
         SELECT
             id,
+            status,
             form_version AS "formVersion",
             current_revision_id AS "currentRevisionId",
             current_usable_revision_id AS "currentUsableRevisionId",
@@ -1339,6 +1399,7 @@ async function lockRowsByBranchAndIds(
             FROM ${Prisma.raw(table)}
             WHERE branch_id = ${branchId}::uuid
               AND id IN (${values})
+            ORDER BY id ASC
             FOR UPDATE
         `);
         return;
@@ -1367,6 +1428,7 @@ async function lockCaseChildren(
             FROM ${Prisma.raw(table)}
             WHERE branch_id = ${branchId}::uuid
               AND ${Prisma.raw(caseColumn)} = ${caseId}::uuid
+            ORDER BY id ASC
             FOR UPDATE
         `);
         return;
@@ -1475,7 +1537,7 @@ function isServiceRecordRevisionGenerationPayload(value: unknown, requestKey?: u
     if (excludedRequestKey) return false;
     if (normalizedRequestKey !== null && (
         normalizedRequestKey.startsWith("service-record-revision:")
-        || normalizedRequestKey.startsWith("service-record-initial-finalization:")
+        || normalizedRequestKey.startsWith(INITIAL_FINALIZATION_REQUEST_PREFIX)
     )) {
         return true;
     }
@@ -1506,7 +1568,7 @@ function documentJobSupersessionPredicate(
                 AND (
                     job.payload->>'kind' = 'service_record_revision'
                     OR COALESCE(job.request_key, '') LIKE 'service-record-revision:%'
-                    OR COALESCE(job.request_key, '') LIKE 'service-record-initial-finalization:%'
+                    OR ${initialFinalizationSupersessionMarkerSql}
                 )
             )
         `;
@@ -1556,6 +1618,8 @@ function eformsignDocumentJobOwnershipPredicate(
 
 type BlockingRevisionDocumentStateRow = {
     id: string;
+    revisionId: string;
+    workflowScope: Prisma.JsonValue;
     operation: string;
     status: string;
     step: string;
@@ -1628,6 +1692,13 @@ function operationRevisionDispatchContext(
     };
 }
 
+export async function assertNoBlockingRevisionDocumentStates(
+    tx: Prisma.TransactionClient,
+    input: { branchId: string; clientId: number; serviceRecordCaseId: string },
+): Promise<void> {
+    await checkRevisionDocumentStatesForConfirm(tx, input);
+}
+
 /**
  * A new confirmation may proceed only after the current revision's external
  * operation markers have reached a terminal outcome.  The partial record
@@ -1640,16 +1711,19 @@ function operationRevisionDispatchContext(
  * were unavailable at confirm time (see SERVICE_RECORD_BORN_STUCK_ERROR_CODES).
  * It has no provider job and no target document, so it cannot duplicate a
  * send; blocking on it would make the record uneditable forever.
+ * Returns whether a terminal INITIAL was ready after lazy key release.
  */
-export async function assertNoBlockingRevisionDocumentStates(
+async function checkRevisionDocumentStatesForConfirm(
     tx: Prisma.TransactionClient,
     input: { branchId: string; clientId: number; serviceRecordCaseId: string },
-): Promise<void> {
+): Promise<boolean> {
     const transaction = tx as OptionalQueryTransaction;
-    if (typeof transaction.$queryRaw !== "function") return;
+    if (typeof transaction.$queryRaw !== "function") return false;
     const rows = await transaction.$queryRaw<BlockingRevisionDocumentStateRow[]>(Prisma.sql`
         SELECT
             state.id,
+            state.revision_id AS "revisionId",
+            state.workflow_scope AS "workflowScope",
             state.operation,
             state.status,
             state.step,
@@ -1663,27 +1737,41 @@ export async function assertNoBlockingRevisionDocumentStates(
         WHERE owner_case.branch_id = ${input.branchId}::uuid
           AND owner_case.client_id = ${input.clientId}
           AND owner_case.id = ${input.serviceRecordCaseId}::uuid
+          AND (NOT ${initialFinalizationStateSql("state")} OR ${newestInitialFinalizationStateSql("state")})
           AND NOT (
-                state.status IN ('not_required', 'completed')
-                OR (state.operation = 'record_snapshot' AND state.status = 'waiting_for_completion')
-                OR (
-                    state.status = 'manual_review'
-                    AND COALESCE(state.last_error_code IN (${Prisma.join([...SERVICE_RECORD_BORN_STUCK_ERROR_CODES])}), FALSE)
-                    AND state.target_document_id IS NULL
-                )
+                state.status = 'completed'
+                OR (NOT ${initialFinalizationStateSql("state")} AND (
+                    state.status = 'not_required'
+                    OR (state.operation = 'record_snapshot' AND state.status = 'waiting_for_completion')
+                    OR (
+                        state.status = 'manual_review'
+                        AND COALESCE(state.last_error_code IN (${Prisma.join([...SERVICE_RECORD_BORN_STUCK_ERROR_CODES])}), FALSE)
+                        AND state.target_document_id IS NULL
+                    )
+                ))
           )
         ORDER BY state.created_at ASC, state.id ASC
         FOR UPDATE OF state
     `);
-    const blocking = rows[0];
-    if (!blocking) return;
-    const detail = blocking.lastErrorCode ?? `${blocking.operation}:${blocking.step}`;
-    throw new ServiceRecordRevisionOperationUnresolvedError(
-        `A revision document operation is unresolved (${blocking.operation}:${blocking.status}:${detail})`,
-        blocking.operation,
-        blocking.status,
-        blocking.lastErrorCode,
-    );
+    let terminalInitialReady = false;
+    for (const blocking of rows) {
+        let reason = blocking.lastErrorCode;
+        if (blocking.operation === "record_snapshot"
+            && isInitialFinalizationWorkflowScopeForRevision(blocking.workflowScope, blocking.revisionId)) {
+            const readiness = await releaseTerminalInitialFinalizationKey(tx, input.serviceRecordCaseId, blocking.revisionId);
+            if (readiness.ready) {
+                terminalInitialReady = true;
+                continue;
+            }
+            reason = readiness.reason;
+        }
+        const detail = reason ?? `${blocking.operation}:${blocking.step}`;
+        throw new ServiceRecordRevisionOperationUnresolvedError(
+            `A revision document operation is unresolved (${blocking.operation}:${blocking.status}:${detail})`,
+            blocking.operation, blocking.status, reason,
+        );
+    }
+    return terminalInitialReady;
 }
 
 /**
@@ -1806,6 +1894,30 @@ async function findClientOwnedLegacyDocumentIds(
         .filter((documentId): documentId is string => typeof documentId === "string");
 }
 
+/**
+ * Moves the case's active link tokens to the expiry for `endDate`. `raise_only` keeps a token whose
+ * stored expiry is already later: it never shortens a link a caregiver may still be using.
+ */
+async function writeActiveTokenExpiry(
+    tx: Prisma.TransactionClient,
+    branchId: string,
+    serviceRecordCaseId: string,
+    endDate: string,
+    mode: ServiceRecordEditConfirmPlan["tokenExpiryMode"],
+): Promise<void> {
+    const expiresAt = getServiceRecordTokenExpiresAt(dateValue(endDate)!);
+    await tx.service_record_token.updateMany({
+        where: {
+            branchId,
+            serviceRecordCaseId,
+            active: true,
+            revokedAt: null,
+            ...(mode === "raise_only" ? { expiresAt: { lt: expiresAt } } : {}),
+        },
+        data: { expiresAt },
+    });
+}
+
 function jsonValueForConfirmation(response: ServiceRecordEditConfirmResponse): ServiceRecordEditJsonValue {
     return response as unknown as ServiceRecordEditJsonValue;
 }
@@ -1881,6 +1993,39 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         }
     }
 
+    async createDraftIfNoneActive(input: CreateServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft | null> {
+        // Same case lock and ownership check as createOrResumeDraft; the difference is that an
+        // existing ACTIVE draft is never handed back, so the caller owns exactly what it created.
+        try {
+            return await this.prisma.$transaction(async (tx) => {
+                await this.assertCaseBelongsToBranchWithClient(tx, input.branchId, input.serviceRecordCaseId);
+
+                const existing = await this.findActiveDraftWithClient(tx, input.branchId, input.serviceRecordCaseId);
+                if (existing) return null;
+
+                const created = await tx.service_record_edit_draft.create({
+                    data: {
+                        branchId: input.branchId,
+                        serviceRecordCaseId: input.serviceRecordCaseId,
+                        createdByUserId: input.actorUserId,
+                        updatedByUserId: input.actorUserId,
+                        sourceCaseVersion: input.sourceCaseVersion,
+                        sourceFingerprint: input.sourceFingerprint,
+                        sourceSnapshot: toPrismaJson(input.sourceSnapshot),
+                        changes: toPrismaJson(input.changes ?? {}),
+                        draftVersion: 1,
+                        status: "ACTIVE",
+                    },
+                });
+                return toDraft(created);
+            });
+        } catch (error) {
+            // Someone else created the active draft concurrently: it is theirs, not ours.
+            if (isUniqueConstraintError(error)) return null;
+            throw error;
+        }
+    }
+
     async findActiveDraft(branchId: string, serviceRecordCaseId: string): Promise<ServiceRecordEditDraft | null> {
         return this.findActiveDraftWithClient(this.prisma, branchId, serviceRecordCaseId);
     }
@@ -1932,6 +2077,23 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         return row ? toDraft(row) : null;
     }
 
+    async findConfirmedDraftByIdempotencyKey(
+        branchId: string,
+        confirmedByUserId: string,
+        idempotencyKey: string,
+    ): Promise<{ confirmationResponse: ServiceRecordEditJsonValue | null } | null> {
+        const row = await this.prisma.service_record_edit_draft.findFirst({
+            where: { branchId, confirmedByUserId, confirmationIdempotencyKey: idempotencyKey, status: "CONFIRMED" },
+            select: { confirmationResponse: true },
+        });
+        if (!row) return null;
+        return {
+            confirmationResponse: row.confirmationResponse === null
+                ? null
+                : row.confirmationResponse as unknown as ServiceRecordEditJsonValue,
+        };
+    }
+
     private async findDraftByIdWithClient(
         client: DraftClient,
         branchId: string,
@@ -1943,6 +2105,23 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         return row ? toDraft(row) : null;
     }
 
+    async loadConfirmSnapshot(
+        branchId: string,
+        draftId: string,
+        serviceRecordTemplateIds: readonly string[] = [],
+    ): Promise<ServiceRecordEditConfirmSnapshot | null> {
+        // The reads of confirmDraftWithClient (draft, source for the draft's case, revision facts),
+        // in one repeatable-read snapshot and with none of its locks or writes.
+        return this.prisma.$transaction(async (tx) => {
+            const draft = await this.findDraftByIdWithClient(tx, branchId, draftId);
+            if (!draft) return null;
+            const source = await this.loadSourceWithClient(tx, branchId, { caseId: draft.serviceRecordCaseId, writable: true });
+            if (!source) return null;
+            const revisionFactsSource = await loadRevisionFactsSource(tx, branchId, source, new Set(serviceRecordTemplateIds));
+            return { draft, source, revisionFactsSource };
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    }
+
     async loadDraftWithSource(
         branchId: string,
         draftId: string,
@@ -1950,14 +2129,14 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         return this.prisma.$transaction(async (tx) => {
             const draft = await this.findDraftByIdWithClient(tx, branchId, draftId);
             if (!draft) return null;
-            const source = await this.loadSourceWithClient(tx, branchId, { caseId: draft.serviceRecordCaseId });
+            const source = await this.loadSourceWithClient(tx, branchId, { caseId: draft.serviceRecordCaseId, writable: true });
             return source ? { draft, source } : null;
         }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     }
 
     async loadSource(
         branchId: string,
-        target: { clientId?: number; caseId?: string },
+        target: { clientId?: number; caseId?: string; writable?: boolean },
     ): Promise<ServiceRecordEditSource | null> {
         return this.prisma.$transaction(
             (tx) => this.loadSourceWithClient(tx, branchId, target),
@@ -1968,29 +2147,31 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
     private async loadSourceWithClient(
         tx: Prisma.TransactionClient,
         branchId: string,
-        target: { clientId?: number; caseId?: string },
+        target: { clientId?: number; caseId?: string; writable?: boolean },
     ): Promise<ServiceRecordEditSource | null> {
         if (target.clientId === undefined && target.caseId === undefined) return null;
-        let clientId = target.clientId;
-        if (clientId !== undefined) {
-            const ownedClient = await tx.client.findFirst({
-                where: { id: clientId, branchId },
-                select: { id: true },
-            });
-            if (!ownedClient) return null;
-        }
+        const selected = target.clientId === undefined ? null : await resolveAdminServiceRecordTarget(
+            tx,
+            { branchId, clientId: target.clientId, caseId: target.caseId },
+            target.writable ? "write" : "read",
+        );
+        const caseId = selected?.caseId ?? target.caseId;
+        if (!caseId) return null;
 
         const record = await tx.service_record_case.findFirst({
             where: {
                 branchId,
-                ...(target.caseId ? { id: target.caseId } : {}),
-                ...(clientId !== undefined ? { clientId } : {}),
+                id: caseId,
+                ...(target.clientId !== undefined ? { clientId: target.clientId } : {}),
+                client: { branchId, deletedAt: null },
+                ...(target.writable ? { OR: [{ babyId: null }, { baby: { active: true } }] } : {}),
             },
             select: {
                 id: true,
                 branch: { select: { name: true } },
                 clientId: true,
                 version: true,
+                babyId: true,
                 formVersion: true,
                 status: true,
                 completedAt: true,
@@ -2041,7 +2222,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             },
         });
         if (!record || record.clientId === null) return null;
-        clientId = record.clientId;
+        const clientId = record.clientId;
 
         const client = await tx.client.findFirst({
             where: { id: record.clientId, branchId },
@@ -2062,7 +2243,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         if (!client) return null;
 
         const schedules = await tx.employee_schedule.findMany({
-            where: { branchId, clientId },
+            where: { branchId, clientId, primaryEmployee: { branchId } },
             orderBy: { id: "asc" },
             select: {
                 id: true,
@@ -2074,20 +2255,12 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 primaryEmployeeId: true,
                 secondaryEmployeeId: true,
                 primaryEmployee: { select: { name: true } },
-                serviceRecordAssignment: {
-                    select: {
-                        id: true,
-                        branchId: true,
-                        serviceRecordCaseId: true,
-                        scheduleId: true,
-                        employeeId: true,
-                        startDate: true,
-                        endDate: true,
-                        employeeNameSnapshot: true,
-                    },
-                },
             },
         });
+        const caseAssignments = await tx.service_record_assignment.findMany({
+            where: { branchId, serviceRecordCaseId: caseId, scheduleId: { in: schedules.map(({ id }) => id) } },
+        });
+        const assignmentsBySchedule = new Map(caseAssignments.map((assignment) => [assignment.scheduleId, assignment]));
 
         const rawSessions = record.days.map((day) => ({
             id: day.id,
@@ -2120,31 +2293,38 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             ambiguous: (sessionIndexCounts.get(session.sessionIndex) ?? 0) > 1,
         }));
 
-        const assignments: ServiceRecordEditSourceAssignment[] = schedules.map((schedule) => ({
-            id: schedule.serviceRecordAssignment?.id ?? null,
-            branchId: schedule.serviceRecordAssignment?.branchId ?? schedule.branchId ?? null,
-            serviceRecordCaseId: schedule.serviceRecordAssignment?.serviceRecordCaseId ?? null,
-            scheduleId: schedule.id,
-            employeeId: schedule.serviceRecordAssignment?.employeeId ?? schedule.primaryEmployeeId,
-            startDate: dateOnly(schedule.serviceRecordAssignment?.startDate ?? schedule.startDate) ?? "",
-            endDate: dateOnly(schedule.serviceRecordAssignment?.endDate ?? schedule.endDate) ?? "",
-            replaced: schedule.replaced,
-            employeeName: schedule.serviceRecordAssignment?.employeeNameSnapshot ?? schedule.primaryEmployee.name,
-            scheduleStartDate: dateOnly(schedule.startDate) ?? "",
-            scheduleEndDate: dateOnly(schedule.endDate) ?? "",
-            scheduleTerminatedAt: instant(schedule.terminatedAt),
-            primaryEmployeeId: schedule.primaryEmployeeId,
-            secondaryEmployeeId: schedule.secondaryEmployeeId ?? null,
-            primaryEmployeeName: schedule.primaryEmployee.name,
-        }));
+        const assignments: ServiceRecordEditSourceAssignment[] = schedules.map((schedule) => {
+            const assignment = assignmentsBySchedule.get(schedule.id);
+            return {
+                id: assignment?.id ?? null,
+                branchId: assignment?.branchId ?? schedule.branchId ?? null,
+                serviceRecordCaseId: assignment?.serviceRecordCaseId ?? null,
+                scheduleId: schedule.id,
+                employeeId: assignment?.employeeId ?? schedule.primaryEmployeeId,
+                startDate: dateOnly(assignment?.startDate ?? schedule.startDate) ?? "",
+                endDate: dateOnly(assignment?.endDate ?? schedule.endDate) ?? "",
+                replaced: schedule.replaced,
+                employeeName: assignment?.employeeNameSnapshot ?? schedule.primaryEmployee.name,
+                scheduleStartDate: dateOnly(schedule.startDate) ?? "",
+                scheduleEndDate: dateOnly(schedule.endDate) ?? "",
+                scheduleTerminatedAt: instant(schedule.terminatedAt),
+                primaryEmployeeId: schedule.primaryEmployeeId,
+                secondaryEmployeeId: schedule.secondaryEmployeeId ?? null,
+                primaryEmployeeName: schedule.primaryEmployee.name,
+            };
+        });
 
-        const [sourceSignatureMetadata, documentScope] = await Promise.all([
-            Promise.resolve(signatureMetadata(rawSessions)),
-            loadDocumentScope(tx, branchId, record, client, schedules.map((schedule) => schedule.id)),
-        ]);
+        const implicit = !target.caseId && selected ? selected
+            : await resolveAdminServiceRecordTarget(tx, { branchId, clientId }, "overview");
+        const sharedHousehold = implicit?.caseId !== record.id;
+        const legacy = !sharedHousehold && record.babyId === null;
+        const sourceSignatureMetadata = signatureMetadata(rawSessions);
+        const documentScope = await loadDocumentScope(tx, branchId, record, client,
+            legacy ? schedules.map(({ id }) => id) : []);
 
         return {
             caseId: record.id,
+            ...(sharedHousehold ? { sharedHousehold: true } : {}),
             caseVersion: record.version,
             formVersion: record.formVersion,
             branchName: record.branch?.name ?? null,
@@ -2204,6 +2384,13 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                     branchId: input.branchId,
                     serviceRecordCaseId: input.serviceRecordCaseId,
                     status: "ACTIVE",
+                    serviceRecordCase: {
+                        branchId: input.branchId,
+                        AND: [
+                            { OR: [{ clientId: null }, { client: { branchId: input.branchId, deletedAt: null } }] },
+                            { OR: [{ babyId: null }, { baby: { active: true } }] },
+                        ],
+                    },
                     draftVersion: input.expectedDraftVersion,
                 },
                 data: {
@@ -2237,6 +2424,13 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                     branchId: input.branchId,
                     serviceRecordCaseId: input.serviceRecordCaseId,
                     status: "ACTIVE",
+                    serviceRecordCase: {
+                        branchId: input.branchId,
+                        AND: [
+                            { OR: [{ clientId: null }, { client: { branchId: input.branchId, deletedAt: null } }] },
+                            { OR: [{ babyId: null }, { baby: { active: true } }] },
+                        ],
+                    },
                     draftVersion: input.expectedDraftVersion,
                 },
                 data: {
@@ -2317,14 +2511,14 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         }
     }
 
-    async findRevisionForChanges(branchId: string, clientId: number, revisionId: string) {
+    async findRevisionForChanges(branchId: string, clientId: number, revisionId: string, caseId?: string) {
         assertUuid(branchId, "branch");
         assertClientId(clientId);
         // Do not send malformed identifiers to PostgreSQL's uuid cast (or the
         // conflict-oriented write validator). All unavailable revisions are 404.
         if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(revisionId)) return null;
         const revision = await this.prisma.service_record_revision.findFirst({
-            where: { id: revisionId, branchId, serviceRecordCase: { branchId, clientId } },
+            where: { id: revisionId, branchId, serviceRecordCase: { branchId, clientId, ...(caseId ? { id: caseId } : {}) } },
             select: {
                 id: true,
                 revisionNumber: true,
@@ -2343,13 +2537,61 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         } : null;
     }
 
-    async findCaregiverEditForChanges(branchId: string, clientId: number, editId: string) {
+    /**
+     * Read only branch/client-scoped revisions with a before-snapshot.
+     * The payload is reduced to startDate, endDate, header and sessions.
+     * Sessions carry clientSignatureFingerprint instead of clientSignature.
+     */
+    async listRevisionsForChanges(branchId: string, clientId: number, caseId?: string) {
+        assertUuid(branchId, "branch");
+        assertClientId(clientId);
+        const revisions = await this.prisma.$queryRaw<RevisionChangeRow[]>(Prisma.sql`
+            SELECT r.id AS "id",
+                   r.revision_number AS "revisionNumber",
+                   r.confirmed_at AS "confirmedAt",
+                   r.form_version_at_confirm AS "formVersionAtConfirm",
+                   jsonb_build_object(
+                     'startDate', r.payload->'startDate',
+                     'endDate',   r.payload->'endDate',
+                     'header',    r.payload->'header',
+                     'sessions', CASE WHEN jsonb_typeof(r.payload->'sessions') = 'array' THEN COALESCE((
+                         SELECT jsonb_agg(
+                                  CASE WHEN jsonb_typeof(e.s) = 'object' THEN
+                                    (e.s - 'clientSignature') || jsonb_build_object('clientSignatureFingerprint',
+                                      CASE WHEN jsonb_typeof(e.s->'clientSignature') = 'string' AND e.s->>'clientSignature' <> ''
+                                           THEN encode(sha256(convert_to(e.s->>'clientSignature', 'UTF8')), 'hex') END)
+                                  ELSE NULL END
+                                  ORDER BY e.ord)
+                         FROM jsonb_array_elements(r.payload->'sessions') WITH ORDINALITY AS e(s, ord)
+                       ), '[]'::jsonb) ELSE '[]'::jsonb END
+                   ) AS "payload",
+                   r.planned_sessions AS "plannedSessions",
+                   r.before_snapshot AS "beforeSnapshot"
+            FROM "service_record_revision" AS r
+            INNER JOIN "service_record_case" AS c
+              ON c.branch_id = r.branch_id AND c.id = r.service_record_case_id
+            WHERE r.branch_id = ${branchId}::uuid
+              AND c.branch_id = ${branchId}::uuid
+              AND c.client_id = ${clientId}
+              ${caseId ? Prisma.sql`AND c.id = ${caseId}::uuid` : Prisma.empty}
+              AND r.before_snapshot IS NOT NULL
+            ORDER BY r.revision_number ASC
+        `);
+        return revisions.map((revision) => ({
+            ...revision,
+            payload: toDomainJson(revision.payload),
+            plannedSessions: toDomainJson(revision.plannedSessions),
+            beforeSnapshot: toDomainJson(revision.beforeSnapshot),
+        }));
+    }
+
+    async findCaregiverEditForChanges(branchId: string, clientId: number, editId: string, caseId?: string) {
         assertUuid(branchId, "branch");
         assertClientId(clientId);
         // Same 404 contract as revisions: a malformed id never reaches the uuid cast.
         if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(editId)) return null;
         const edit = await this.prisma.service_record_day_edit_log.findFirst({
-            where: { id: editId, branchId, serviceRecordCase: { branchId, clientId } },
+            where: { id: editId, branchId, serviceRecordCase: { branchId, clientId, ...(caseId ? { id: caseId } : {}) } },
             select: {
                 id: true,
                 editedAt: true,
@@ -2369,11 +2611,12 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
     async listRevisionHistory(
         branchId: string,
         clientId: number,
+        caseId?: string,
     ): Promise<ServiceRecordRevisionHistoryResponse | null> {
         assertUuid(branchId, "branch");
         assertClientId(clientId);
         return this.prisma.$transaction(
-            (tx) => this.listRevisionHistoryWithClient(tx, branchId, clientId),
+            (tx) => this.listRevisionHistoryWithClient(tx, branchId, clientId, caseId),
             { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
         );
     }
@@ -2382,6 +2625,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         tx: Prisma.TransactionClient,
         branchId: string,
         clientId: number,
+        caseId?: string,
     ): Promise<ServiceRecordRevisionHistoryResponse | null> {
         const cases = await rawStateQuery<Array<{
             caseId: string;
@@ -2397,10 +2641,11 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             FROM "service_record_case"
             WHERE branch_id = ${branchId}::uuid
               AND client_id = ${clientId}
-            LIMIT 1
+              ${caseId ? Prisma.sql`AND id = ${caseId}::uuid` : Prisma.empty}
+            LIMIT 2
         `);
         const ownerCase = cases[0];
-        if (!ownerCase) return null;
+        if (!ownerCase || cases.length !== 1) return null;
 
         const revisions = await rawStateQuery<Array<{
             id: string;
@@ -2447,6 +2692,17 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             documentsByRevision.set(state.revisionId, existing);
         }
 
+        let initialReadiness: InitialRegenerationReadiness | undefined;
+        if (ownerCase.currentRevisionId && states.some(state => state.revisionId === ownerCase.currentRevisionId
+            && state.operation === "record_snapshot" && state.status === "failed"
+            && isInitialFinalizationWorkflowScopeForRevision(state.workflowScope, state.revisionId))) {
+            initialReadiness = await initialRegenerationReadiness(tx, ownerCase.caseId, ownerCase.currentRevisionId, { lock: false });
+        }
+        const readyInitialStateId = initialReadiness?.ready ? initialReadiness.state.id : null;
+
+        const confirmable = ownerCase.currentRevisionId && states.some(state => state.status === "manual_review")
+            ? await noProviderDocumentConfirmable(tx, branchId, ownerCase.caseId) : [];
+        const attestableByState = new Map(confirmable.map(projection => [projection.stateId, projection]));
         return {
             caseId: ownerCase.caseId,
             caseVersion: ownerCase.caseVersion,
@@ -2465,8 +2721,13 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                         generation: state.generation,
                         status: state.status,
                         documentVersion: state.documentVersion,
-                        canRetry: canRetryRevisionDocumentState(state),
+                        canRetry: state.operation === "record_snapshot"
+                            && isInitialFinalizationWorkflowScopeForRevision(state.workflowScope, state.revisionId)
+                            ? state.id === readyInitialStateId : canRetryRevisionDocumentState(state),
                         reasonCode: state.lastErrorCode,
+                        ...(state.status === "failed" && initialReadiness?.ready === false && initialReadiness.state?.id === state.id
+                            ? { regenerationBlockedReason: initialReadiness.reason } : {}),
+                        ...(attestableByState.has(state.id) ? { noProviderDocumentConfirmable: attestableByState.get(state.id) } : {}),
                     })),
             })),
             caregiverEdits: caregiverEdits.map((edit) => ({
@@ -2502,11 +2763,12 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         branchId: string,
         revisionId: string,
         stateId: string,
+        context?: ServiceRecordEditTransactionContext,
     ): Promise<ServiceRecordRevisionDocumentState | null> {
         assertUuid(branchId, "branch");
         assertUuid(revisionId, "revision");
         assertUuid(stateId, "state");
-        const rows = await selectRevisionDocumentStateForBranch(this.prisma, {
+        const rows = await selectRevisionDocumentStateForBranch(context?.tx ?? this.prisma, {
             branchId,
             revisionId,
             stateId,
@@ -3047,6 +3309,114 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         return nextVersion;
     }
 
+    async recordInitialFinalizationDocumentsCreated(
+        input: PromoteServiceRecordRevisionSnapshotInput,
+    ): Promise<boolean> {
+        assertRevisionPromotionInput(input);
+        return this.prisma.$transaction((tx) => this.recordInitialFinalizationDocumentsCreatedInTransaction({ tx }, input));
+    }
+
+    async recordInitialFinalizationDocumentsCreatedInTransaction(
+        context: ServiceRecordEditTransactionContext,
+        input: PromoteServiceRecordRevisionSnapshotInput,
+        precondition?: "cancelled_after_dispatch",
+    ): Promise<boolean> {
+        assertRevisionPromotionInput(input);
+        // Recovery already owns case -> state -> chunk/doc locks. Do not acquire
+        // client/employee locks here, which would invert the lifecycle lock order.
+        if (!precondition) await lockRevisionDocumentTargets(context.tx, input, true);
+        const ownerCase = await selectRevisionGenerationCase(context.tx, input);
+        if (!ownerCase || ownerCase.currentRevisionId !== input.revisionId
+            || !["READY_TO_FINALIZE", "FINALIZATION_FAILED", "FINALIZING", "DOCUMENTS_CREATED"].includes(ownerCase.status)) {
+            return false;
+        }
+        const stateRows = await selectRevisionDocumentState(context.tx, {
+            branchId: input.branchId, clientId: input.clientId, serviceRecordCaseId: input.serviceRecordCaseId,
+            revisionId: input.revisionId, stateId: input.documentStateId, generation: input.generation, forUpdate: true,
+        });
+        const state = stateRows[0];
+        if (!state || state.operation !== "record_snapshot") return false;
+        const current = toRevisionDocumentState(state);
+        if (current.documentVersion !== input.documentVersion
+            || !isInitialFinalizationWorkflowScopeForRevision(current.workflowScope, input.revisionId)) return false;
+        const replay = current.status === "processing" && current.step === "documents_created"
+            && ownerCase.status === "DOCUMENTS_CREATED";
+        if (precondition === "cancelled_after_dispatch") {
+            if (current.status !== "manual_review" || current.lastErrorCode !== "JOB_CANCELLED_AFTER_DISPATCH"
+                || !["READY_TO_FINALIZE", "FINALIZATION_FAILED"].includes(ownerCase.status)) return false;
+        } else if (!replay && (current.status !== "processing" || current.step !== "dispatch_authorized"
+            || ownerCase.status === "DOCUMENTS_CREATED")) return false;
+        const rows = await selectRevisionSnapshotChunks(context.tx, input);
+        if (rows.length !== input.chunkCount) return false;
+        const persistedIds = new Set<string>();
+        const indexes = new Set<number>();
+        for (const row of rows) {
+            const tombstone = row.documentStatusType === "049" && row.documentClientId === null
+                && row.documentCaseId === null && row.documentKind === null
+                && row.documentSnapshotVersion === null && row.documentSnapshotChunkIndex === null;
+            if (
+                row.revisionId !== input.revisionId
+                || row.snapshotVersion !== input.documentVersion
+                || row.status !== "CREATED"
+                || row.chunkCount !== input.chunkCount
+                || !Number.isInteger(row.chunkIndex)
+                || row.chunkIndex < 1
+                || row.chunkIndex > input.chunkCount
+                || indexes.has(row.chunkIndex)
+                || !row.documentId
+                || !row.storedDocumentId
+                || row.documentId !== row.storedDocumentId
+                || (row.documentRevisionId !== input.revisionId
+                    && !(tombstone && row.documentRevisionId === null))
+                || row.documentBranchId !== input.branchId
+                || (!tombstone && (row.documentClientId !== input.clientId
+                    || row.documentCaseId !== input.serviceRecordCaseId
+                    || row.documentKind !== "service_record_snapshot"
+                    || row.documentSnapshotVersion !== input.documentVersion
+                    || row.documentSnapshotChunkIndex !== row.chunkIndex))
+            ) return false;
+            indexes.add(row.chunkIndex);
+            persistedIds.add(row.documentId);
+        }
+        if (indexes.size !== input.chunkCount || persistedIds.size !== input.chunkCount) return false;
+        const suppliedIds = new Set(input.documentIds);
+        if (suppliedIds.size !== persistedIds.size || [...suppliedIds].some((id) => !persistedIds.has(id))) {
+            return false;
+        }
+
+        if (replay) {
+            for (const documentId of persistedIds) {
+                await ServiceRecordLifecycleService.evaluateInitialSnapshotTerminalOutcomeInTransaction({ branchId: input.branchId, documentId }, context.tx);
+            }
+            return true;
+        }
+        const stateUpdated = await rawStateExecute(context.tx, Prisma.sql`
+            UPDATE "service_record_revision_document_state"
+            SET status = 'processing', step = 'documents_created', last_error_code = NULL,
+                version = version + 1, updated_at = now()
+            WHERE id = ${input.documentStateId}::uuid AND generation = ${input.generation}
+              AND version = ${current.version}
+        `);
+        if (stateUpdated !== 1) throw new ServiceRecordEditConflictError("Initial documents-created state CAS lost");
+        const caseUpdated = await rawStateExecute(context.tx, Prisma.sql`
+            UPDATE "service_record_case"
+            SET status = 'DOCUMENTS_CREATED', finalized_at = COALESCE(finalized_at, now()), next_attempt_at = NULL,
+                last_error = NULL, version = version + 1, updated_at = now()
+            WHERE id = ${input.serviceRecordCaseId}::uuid AND branch_id = ${input.branchId}::uuid
+              AND client_id = ${input.clientId} AND current_revision_id = ${input.revisionId}::uuid
+              AND status IN ('READY_TO_FINALIZE', 'FINALIZATION_FAILED', 'FINALIZING')
+        `);
+        if (caseUpdated !== 1) throw new ServiceRecordEditConflictError("Initial documents-created case CAS lost");
+        await rawStateExecute(context.tx, Prisma.sql`
+            UPDATE "service_record_token" SET active = false, revoked_at = now()
+            WHERE service_record_case_id = ${input.serviceRecordCaseId}::uuid AND active = true
+        `);
+        for (const documentId of persistedIds) {
+            await ServiceRecordLifecycleService.evaluateInitialSnapshotTerminalOutcomeInTransaction({ branchId: input.branchId, documentId }, context.tx);
+        }
+        return true;
+    }
+
     async promoteServiceRecordRevisionSnapshot(
         input: PromoteServiceRecordRevisionSnapshotInput,
     ): Promise<boolean> {
@@ -3200,10 +3570,179 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         return this.prisma.$transaction((tx) => this.confirmDraftWithClient(tx, input));
     }
 
+    async confirmOwnerJson(input: ServiceRecordOwnerJsonConfirmInput) {
+        const { principal, clientId, caseId, idempotencyKey, requestFingerprint } = input;
+        const { branchId, userId } = principal;
+        const scope = JSON.stringify(["owner-service-record-json-v1", branchId, userId, idempotencyKey]);
+        const draftId = ownerJsonDraftId(scope);
+        const target = { clientId, caseId };
+        try {
+            return await this.prisma.$transaction(async (tx) => {
+                await tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${scope}, 0))`);
+                const saved = await this.findDraftByIdWithClient(tx, branchId, draftId);
+                let replay: ServiceRecordEditConfirmResponse | null = null;
+                if (saved) {
+                    replay = parseConfirmationResponse(saved.confirmationResponse);
+                    if (saved.status !== "CONFIRMED" || saved.confirmedByUserId !== userId
+                        || saved.confirmationIdempotencyKey !== draftId || saved.confirmationFingerprint !== requestFingerprint
+                        || saved.serviceRecordCaseId !== caseId || replay?.status !== "confirmed"
+                        || replay.caseId !== caseId || replay.clientId !== clientId || replay.draftId !== draftId) {
+                        throw new ServiceRecordEditConflictError("The idempotency key was reused with different input");
+                    }
+                }
+
+                const discovered = await this.loadSourceWithClient(tx, branchId, target);
+                if (!discovered) throw new ServiceRecordEditNotFoundError();
+                await this.lockConfirmSourceTargets(tx, branchId, discovered);
+                const source = await this.loadSourceWithClient(tx, branchId, target);
+                if (!source) throw new ServiceRecordEditNotFoundError();
+                if (!sameSortedNumbers(confirmScheduleIds(discovered), confirmScheduleIds(source))
+                    || !sameSortedNumbers(confirmEmployeeIds(discovered), confirmEmployeeIds(source))) {
+                    throw new ServiceRecordEditConflictError("Service-record ownership changed while waiting for locks");
+                }
+                await this.lockOwnerJsonPrincipal(tx, principal);
+
+                if (replay) return { confirmed: replay, replayed: true };
+
+                if (await this.findActiveDraftWithClient(tx, branchId, caseId)) {
+                    throw new ServiceRecordEditDraftConflictError("The service-record case has an active draft");
+                }
+                const activeEmployeeIds = await this.assertOwnerJsonDayScope(tx, source, principal, input.targets);
+                const projectedFill = source.plannedSessions === null && input.targets.some(({ op, sessionIndex }) =>
+                    op === "fill" && !source.sessions.some((day) => day.sessionIndex === sessionIndex));
+                const draft = input.prepareDraft(source);
+                await tx.service_record_edit_draft.create({
+                    data: {
+                        id: draftId,
+                        branchId,
+                        serviceRecordCaseId: caseId,
+                        createdByUserId: userId,
+                        updatedByUserId: userId,
+                        sourceCaseVersion: draft.sourceCaseVersion,
+                        sourceFingerprint: draft.sourceFingerprint,
+                        sourceSnapshot: toPrismaJson(draft.sourceSnapshot),
+                        changes: toPrismaJson(draft.changes ?? {}),
+                        draftVersion: 1,
+                        status: "ACTIVE",
+                    },
+                });
+                const projectionCheck: { run?: () => Promise<void> } = {};
+                const confirmed = await this.confirmDraftWithClient(tx, {
+                    branchId,
+                    draftId,
+                    expectedDraftVersion: 1,
+                    idempotencyKey: draftId,
+                    requestFingerprint,
+                    actorUserId: userId,
+                    serviceRecordTemplateIds: input.serviceRecordTemplateIds,
+                    prepare: async (snapshot) => {
+                        const revisionQuery = { where: { id: 1 }, select: { revision: true } } as const;
+                        const revision = (await tx.holiday_calendar_revision.findUnique(revisionQuery))?.revision ?? null;
+                        if (projectedFill && revision === null) {
+                            throw new ServiceRecordEditConflictError("The holiday calendar revision is unavailable");
+                        }
+                        const rows = await readHolidayCalendarRows(tx, branchId);
+                        if (!projectedFill) {
+                            const current = (await tx.holiday_calendar_revision.findUnique(revisionQuery))?.revision ?? null;
+                            if (current !== revision) {
+                                throw new ServiceRecordEditConflictError("The holiday calendar changed while being read");
+                            }
+                        }
+                        const { plan, verifyInsertedProjection } = input.prepare(snapshot, { ...rows, revision: Number(revision ?? 0n) });
+                        if (projectedFill) {
+                            if (!verifyInsertedProjection || plan.newSessions.some((session) => !activeEmployeeIds.has(session.employeeId))) {
+                                throw new ServiceRecordEditConflictError("The projected fill could not be verified");
+                            }
+                            projectionCheck.run = async () => {
+                                const updated = await this.loadSourceWithClient(tx, branchId, target);
+                                if (!updated) throw new ServiceRecordEditConflictError("The service-record source changed");
+                                verifyInsertedProjection(updated);
+                                // The existing revision row fences calendar writers through commit.
+                                // NOWAIT keeps the editor's lock order free of new wait edges.
+                                const current = await tx.$queryRaw<Array<{ revision: bigint }>>(Prisma.sql`
+                                    SELECT revision FROM "holiday_calendar_revision" WHERE id = 1 FOR SHARE NOWAIT
+                                `);
+                                if (current[0]?.revision !== revision) {
+                                    throw new ServiceRecordEditConflictError("The holiday calendar changed during the projected fill");
+                                }
+                            };
+                        }
+                        return plan;
+                    },
+                }, source);
+                await projectionCheck.run?.();
+                // The shared row locks fence mutable auth state through commit.
+                // Check the time-dependent session expiry again after the writes.
+                await this.lockOwnerJsonPrincipal(tx, principal);
+                return { confirmed, replayed: false };
+            }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+        } catch (error) {
+            if (isUniqueConstraintError(error) || (error instanceof Prisma.PrismaClientKnownRequestError
+                && (error.code === "P2034" || (error.code === "P2010" && error.meta?.["code"] === "55P03")))) {
+                throw new ServiceRecordEditConflictError("A concurrent write changed the service-record target");
+            }
+            throw error;
+        }
+    }
+
+    private async lockOwnerJsonPrincipal(tx: Prisma.TransactionClient, principal: ServiceRecordOwnerWritePrincipal) {
+        // These auth rows are outside the editor's lock hierarchy. NOWAIT avoids
+        // adding a wait edge to a branch or session update coupled to another write.
+        const active = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+            SELECT s.id
+            FROM "auth_session" s
+            JOIN "user" u ON u.id = s.user_id
+            JOIN "branch" b ON b.id = s.selected_branch_id
+            WHERE s.id = ${principal.sessionId}::uuid
+              AND u.id = ${principal.userId}::uuid
+              AND b.id = ${principal.branchId}::uuid
+              AND b.is_active = true AND u.role = 'owner'
+              AND u.token_version = ${principal.tokenVersion}
+              AND s.revoked_at IS NULL AND s.expires_at > clock_timestamp()
+            FOR SHARE OF s, u, b NOWAIT
+        `);
+        if (active.length !== 1) throw new ServiceRecordOwnerWriteAccessDeniedError();
+    }
+
+    private async assertOwnerJsonDayScope(
+        tx: Prisma.TransactionClient,
+        source: ServiceRecordEditSource,
+        { branchId }: ServiceRecordOwnerWritePrincipal,
+        targets: ServiceRecordOwnerJsonConfirmInput["targets"],
+    ): Promise<ReadonlySet<number>> {
+        const scheduleIds = confirmScheduleIds(source);
+        const employeeIds = confirmEmployeeIds(source);
+        if (!scheduleIds.length || !employeeIds.length) throw new ServiceRecordEditConflictError();
+        const employees = await tx.employee.findMany({
+            where: { branchId, id: { in: employeeIds } },
+            select: { id: true, deletedAt: true },
+        });
+        if (employees.length !== employeeIds.length) throw new ServiceRecordEditConflictError();
+
+        // A legacy day can still hang off a locked schedule rather than this
+        // case. It must not be mistaken for an empty slot or a second record.
+        const indexes = targets.map(({ sessionIndex }) => sessionIndex);
+        const dates = targets.map(({ serviceDate }) => Prisma.sql`${serviceDate}::date`);
+        const fills = targets.filter(({ op }) => op === "fill").map(({ sessionIndex }) => sessionIndex);
+        const collisions = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+            SELECT id FROM "service_record_day"
+            WHERE (service_record_case_id IS DISTINCT FROM ${source.caseId}::uuid
+                AND schedule_id IN (${Prisma.join(scheduleIds)})
+                AND (service_date IN (${Prisma.join(dates)}) OR session_index IN (${Prisma.join(indexes)})))
+            ${fills.length ? Prisma.sql`OR (service_record_case_id = ${source.caseId}::uuid
+                AND case_session_index IN (${Prisma.join(fills)}) AND period_mismatch_kept_at IS NOT NULL)` : Prisma.empty}
+            LIMIT 1
+        `);
+        if (collisions.length) throw new ServiceRecordEditConflictError("A legacy service-record row conflicts with a target");
+        return new Set(employees.filter((employee) => employee.deletedAt === null).map((employee) => employee.id));
+    }
+
     private async confirmDraftWithClient(
         tx: Prisma.TransactionClient,
-        input: ServiceRecordEditConfirmInput,
+        input: Omit<ServiceRecordEditConfirmInput, "previewId">,
+        lockedSource?: ServiceRecordEditSource,
     ): Promise<ServiceRecordEditConfirmResponse> {
+        const contentOnly = lockedSource !== undefined;
         // Discovery is branch-scoped and intentionally happens before the
         // common lock sequence. A confirmed row can replay without reading
         // mutable case/provider state at all.
@@ -3224,13 +3763,14 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             throw new ServiceRecordEditDraftConflictError("The service-record draft is already closed");
         }
 
-        const discoveredSource = await this.loadSourceWithClient(
+        const discoveredSource = lockedSource ?? await this.loadSourceWithClient(
             tx,
             input.branchId,
-            { caseId: discovered.serviceRecordCaseId },
+            { caseId: discovered.serviceRecordCaseId, writable: true },
         );
         if (!discoveredSource) throw new ServiceRecordEditNotFoundError();
-        await this.lockConfirmTargets(tx, input.branchId, discoveredSource, input.draftId);
+        if (!lockedSource) await this.lockConfirmSourceTargets(tx, input.branchId, discoveredSource);
+        const terminalInitialReady = await this.lockConfirmDraftTargets(tx, input.branchId, discoveredSource, input.draftId);
 
         // The parent/case/employee locks serialize all cooperating writers.
         // Re-read every business row after those locks and reject a writer
@@ -3252,7 +3792,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         if (draft.draftVersion !== input.expectedDraftVersion) {
             throw new ServiceRecordEditDraftConflictError();
         }
-        const source = await this.loadSourceWithClient(tx, input.branchId, { caseId: draft.serviceRecordCaseId });
+        const source = lockedSource ?? await this.loadSourceWithClient(tx, input.branchId, { caseId: draft.serviceRecordCaseId, writable: true });
         if (!source) throw new ServiceRecordEditNotFoundError();
         if (
             source.client.id !== discoveredSource.client.id
@@ -3292,6 +3832,10 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         if (!/^[0-9a-f]{64}$/i.test(plan.sourceFingerprint)) {
             throw new ServiceRecordEditConflictError("Confirmation plan source fingerprint is invalid");
         }
+        if (contentOnly && (plan.status !== "confirmed" || !plan.revision || plan.clientServiceDays
+            || plan.materializedPlannedSessions || plan.finalizationDueAt || plan.tokenExpiryMode)) {
+            throw new ServiceRecordEditConflictError("Owner JSON confirmation requires a content-only revision");
+        }
         assertFutureSessionPlan(plan, source);
 
         const now = new Date();
@@ -3321,7 +3865,10 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                     data: {
                         plannedSessions: toPrismaJson(materialized.plannedSessions),
                         ...(materializedEnd && materialized.endDate !== source.endDate
-                            ? { endDate: materializedEnd }
+                            ? {
+                                endDate: materializedEnd,
+                                ...(plan.finalizationDueAt ? { finalizationDueAt: new Date(plan.finalizationDueAt) } : {}),
+                            }
                             : {}),
                         version: { increment: 1 },
                     },
@@ -3329,68 +3876,100 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 });
                 caseVersion = materializedCase.version;
                 if (materializedEnd) {
-                    if (materialized.endDate !== source.client.endDate) {
+                    const caseEndMoves = materialized.endDate !== source.endDate;
+                    const clientEndMoves = materialized.endDate !== source.client.endDate;
+                    if (clientEndMoves) {
                         await tx.client.updateMany({
                             where: { id: source.client.id, branchId: input.branchId },
                             data: { endDate: materializedEnd },
                         });
                     }
-                    const expiresAt = getServiceRecordTokenExpiresAt(materializedEnd);
-                    await tx.service_record_token.updateMany({
-                        where: {
-                            branchId: input.branchId,
-                            serviceRecordCaseId: source.caseId,
-                            active: true,
-                            revokedAt: null,
-                            expiresAt: { not: expiresAt },
-                        },
-                        data: { expiresAt },
-                    });
+                    // Reset the link expiry only when an end date really moves. A toggle that keeps
+                    // the dates must not lower a link that was re-sent later and already expires
+                    // further out (never claw a later-reissued token back).
+                    if (caseEndMoves || clientEndMoves) {
+                        const expiresAt = getServiceRecordTokenExpiresAt(materializedEnd);
+                        await tx.service_record_token.updateMany({
+                            where: {
+                                branchId: input.branchId,
+                                serviceRecordCaseId: source.caseId,
+                                active: true,
+                                revokedAt: null,
+                                expiresAt: { not: expiresAt },
+                            },
+                            data: { expiresAt },
+                        });
+                    }
                 }
             }
+        }
+        if (plan.status === "no_changes" && plan.tokenExpiryMode === "raise_only" && plan.endDate) {
+            // A resume replan can find every date, owner and due time already right while the incoming
+            // caregiver's link still expires on the old end date. The raise is idempotent (it only
+            // matches a token that expires earlier) and is not a business change: no revision, no
+            // document, no case version bump. It shares this transaction with the draft closure.
+            await writeActiveTokenExpiry(tx, input.branchId, source.caseId, plan.endDate, "raise_only");
         }
         if (plan.status === "confirmed") {
             if (plan.revision) {
                 revision = await this.appendRevisionWithClient(tx, plan.revision);
             }
             const caseUpdate = await tx.service_record_case.update({
-                where: { id: source.caseId },
+                where: {
+                    id: source.caseId,
+                    ...(contentOnly ? { branchId: input.branchId, clientId: source.client.id, version: source.caseVersion } : {}),
+                },
                 data: {
-                    startDate: dateValue(plan.startDate),
-                    endDate: dateValue(plan.endDate),
-                    requiredSessionCount: plan.requiredSessionCount,
-                    plannedSessions: plan.plannedSessions === null ? Prisma.JsonNull : toPrismaJson(plan.plannedSessions),
-                    momName: plan.header.momName,
-                    momBirth: plan.header.momBirth,
-                    babyName: plan.header.babyName,
-                    babyBirth: plan.header.babyBirth,
-                    deliveryType: plan.header.deliveryType,
-                    babyWeight: plan.header.babyWeight,
+                    ...(!contentOnly ? {
+                        startDate: dateValue(plan.startDate),
+                        endDate: dateValue(plan.endDate),
+                        requiredSessionCount: plan.requiredSessionCount,
+                        plannedSessions: plan.plannedSessions === null ? Prisma.JsonNull : toPrismaJson(plan.plannedSessions),
+                        momName: plan.header.momName,
+                        momBirth: plan.header.momBirth,
+                        babyName: plan.header.babyName,
+                        babyBirth: plan.header.babyBirth,
+                        deliveryType: plan.header.deliveryType,
+                        babyWeight: plan.header.babyWeight,
+                        ...(plan.finalizationDueAt ? { finalizationDueAt: new Date(plan.finalizationDueAt) } : {}),
+                    } : {}),
                     ...(revision ? { currentRevisionId: revision.id } : {}),
+                    // Terminal INITIAL failures have no retry time. Make the new revision due
+                    // for the scheduler in the same write that installs it.
+                    ...(revision && terminalInitialReady && source.caseLifecycle.status === "FINALIZATION_FAILED"
+                        ? { nextAttemptAt: now }
+                        : {}),
                     version: { increment: 1 },
                 },
                 select: { version: true },
             });
             caseVersion = caseUpdate.version;
 
-            await tx.client.updateMany({
-                where: { id: source.client.id, branchId: input.branchId },
-                data: {
-                    startDate: dateValue(plan.startDate),
-                    endDate: dateValue(plan.endDate),
-                },
-            });
+            if (!contentOnly && !source.sharedHousehold) {
+                await tx.client.updateMany({
+                    where: { id: source.client.id, branchId: input.branchId },
+                    data: {
+                        startDate: dateValue(plan.startDate),
+                        endDate: dateValue(plan.endDate),
+                    },
+                });
+            }
             for (const session of plan.sessions) {
-                await tx.service_record_day.updateMany({
+                const written = await tx.service_record_day.updateMany({
                     where: { id: session.sourceRowId, branchId: input.branchId, serviceRecordCaseId: source.caseId },
                     data: {
-                        serviceDate: dateValue(session.serviceDate) ?? undefined,
+                        ...(!contentOnly ? {
+                            serviceDate: dateValue(session.serviceDate) ?? undefined,
+                            ...(session.serviceDate && source.sessions.find((row) => row.sourceRowId === session.sourceRowId)?.serviceDate !== session.serviceDate
+                                ? { periodMismatchKeptAt: null } : {}),
+                            paymentConfirmed: session.paymentConfirmed,
+                        } : {}),
                         answers: toPrismaJson(session.answers),
                         etcService: session.etcService,
                         notes: session.notes,
-                        paymentConfirmed: session.paymentConfirmed,
                     },
                 });
+                if (written.count !== 1) throw new ServiceRecordEditConflictError();
             }
             for (const session of plan.newSessions) {
                 const serviceDate = dateValue(session.serviceDate);
@@ -3424,7 +4003,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             for (const assignment of plan.assignments) {
                 // An assignment whose two tables already hold the computed dates is emitted for
                 // message automation only; otherwise both tables are re-synced to those dates.
-                if (assignment.datesChanged === false) continue;
+                if (contentOnly || assignment.datesChanged === false) continue;
                 if (assignment.assignmentId) {
                     await tx.service_record_assignment.updateMany({
                         where: { id: assignment.assignmentId, branchId: input.branchId, serviceRecordCaseId: source.caseId },
@@ -3434,7 +4013,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                         },
                     });
                 }
-                if (assignment.scheduleId !== null) {
+                if (assignment.scheduleId !== null && !source.sharedHousehold) {
                     await tx.employee_schedule.updateMany({
                         where: { id: assignment.scheduleId, branchId: input.branchId },
                         data: {
@@ -3444,11 +4023,8 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                     });
                 }
             }
-            if (plan.endDate) {
-                await tx.service_record_token.updateMany({
-                    where: { branchId: input.branchId, serviceRecordCaseId: source.caseId, active: true, revokedAt: null },
-                    data: { expiresAt: getServiceRecordTokenExpiresAt(dateValue(plan.endDate)!) },
-                });
+            if (!contentOnly && plan.endDate) {
+                await writeActiveTokenExpiry(tx, input.branchId, source.caseId, plan.endDate, plan.tokenExpiryMode);
             }
             if (plan.documentJob) {
                 // The planner emits an explicit boolean.  Only an observed
@@ -3466,7 +4042,6 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                     supersessionScope,
                 );
             }
-            await this.persistReevaluationIntents(tx, input.branchId, source.client.id, plan.assignments, now);
             if (revision && plan.documentJob && plan.dispatchContext) {
                 const generation = randomUUID();
                 const documentState = await this.createRevisionDocumentStateInTransaction({ tx }, {
@@ -3584,6 +4159,10 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             }
         }
 
+        if (!contentOnly && !source.sharedHousehold) {
+            await this.persistReevaluationIntents(tx, input.branchId, source, plan, `${input.draftId}:${draft.draftVersion}`, now);
+        }
+
         const response: ServiceRecordEditConfirmResponse = {
             status: plan.status,
             caseId: source.caseId,
@@ -3620,7 +4199,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
     }
 
     /**
-     * Confirmation invalidates old pending work and leaves a durable marker
+     * Date changes leave an independent durable marker
      * for the existing automation reconciler to recalculate future jobs. The
      * marker is written in this transaction so any later failure rolls it back
      * with the case, day, revision, and draft writes.
@@ -3628,83 +4207,84 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
     private async persistReevaluationIntents(
         tx: Prisma.TransactionClient,
         branchId: string,
-        clientId: number,
-        assignments: ServiceRecordEditConfirmPlan["assignments"],
+        source: ServiceRecordEditSource,
+        plan: ServiceRecordEditConfirmPlan,
+        confirmation: string,
         intentAt: Date,
     ): Promise<void> {
+        const startDate = plan.status === "confirmed" ? plan.startDate : source.client.startDate;
+        const endDate = plan.status === "confirmed" ? plan.endDate
+            : plan.clientServiceDays && plan.materializedPlannedSessions?.endDate
+                ? plan.materializedPlannedSessions.endDate : source.client.endDate;
+        const scheduleIds = plan.status === "confirmed" ? [...new Set(plan.assignments.filter((assignment) => {
+            if (assignment.datesChanged === false || assignment.scheduleId === null) return false;
+            const before = source.assignments.find((row) => row.scheduleId === assignment.scheduleId);
+            return (dateValue(assignment.startDate) !== null && assignment.startDate !== before?.scheduleStartDate)
+                || (dateValue(assignment.endDate) !== null && assignment.endDate !== before?.scheduleEndDate);
+        }).map((assignment) => assignment.scheduleId!))].sort((a, b) => a - b) : [];
+        const dateScope = { startDate: startDate !== source.client.startDate, endDate: endDate !== source.client.endDate, scheduleIds };
+        if (!dateScope.startDate && !dateScope.endDate && !scheduleIds.length) return;
+        const clientId = source.client.id;
         const transaction = tx as unknown as {
-            message_trigger_rule?: { upsert?: unknown };
+            message_trigger_rule?: { findUnique?: unknown };
             message_trigger_job?: { upsert?: unknown };
         };
         // Narrow unit doubles used by older repository tests do not expose the
         // message delegates. A real Prisma transaction always does, and the
         // production path therefore remains durable and atomic.
         if (
-            typeof transaction.message_trigger_rule?.upsert !== "function"
+            typeof transaction.message_trigger_rule?.findUnique !== "function"
             || typeof transaction.message_trigger_job?.upsert !== "function"
         ) {
             return;
         }
-        await persistClientMessageAutomationIntent(tx, {
-            branchId,
-            clientId,
-            includePast: false,
-            suppressGreeting: true,
-            intentAt,
+        await persistClientDateMessageAutomationIntent(tx, {
+            branchId, clientId, confirmation, dateScope, intentAt,
         });
-        const scheduleIds = [...new Set(
-            assignments
-                .map((assignment) => assignment.scheduleId)
-                .filter((scheduleId): scheduleId is number => (
-                    typeof scheduleId === "number"
-                    && Number.isInteger(scheduleId)
-                    && scheduleId > 0
-                )),
-        )].sort((left, right) => left - right);
         for (const scheduleId of scheduleIds) {
             await persistScheduleMessageAutomationIntent(tx, {
                 branchId,
                 clientId,
                 scheduleId,
+                refreshServiceRecordLink: true,
+                confirmation,
                 includePast: false,
                 intentAt,
             });
         }
     }
 
-    private async lockConfirmTargets(
+    private async lockConfirmSourceTargets(
         tx: Prisma.TransactionClient,
         branchId: string,
         source: ServiceRecordEditSource,
-        draftId: string,
     ): Promise<void> {
         // Common order: client -> sorted employees -> case -> sorted child
         // schedules/assignments/days/docs -> draft -> revision/jobs.
         await lockRowsByBranchAndIds(tx, "client", "client", branchId, [source.client.id], false);
-        const employeeIds = source.assignments.flatMap((assignment) => [
-            assignment.employeeId,
-            assignment.primaryEmployeeId,
-            assignment.secondaryEmployeeId,
-        ]).filter((id): id is number => id !== null).sort((left, right) => left - right);
-        await lockRowsByBranchAndIds(tx, "employee", "employee", branchId, [...new Set(employeeIds)], false);
+        await lockRowsByBranchAndIds(tx, "employee", "employee", branchId, confirmEmployeeIds(source), false);
         await lockRowsByBranchAndIds(tx, "service_record_case", "service_record_case", branchId, [source.caseId], true);
 
-        const scheduleIds = source.assignments
-            .map((assignment) => assignment.scheduleId)
-            .filter((id): id is number => id !== null)
-            .sort((left, right) => left - right);
+        const scheduleIds = confirmScheduleIds(source).sort((left, right) => left - right);
         await lockRowsByBranchAndIds(tx, "employee_schedule", "employee_schedule", branchId, [...new Set(scheduleIds)], false);
         await lockCaseChildren(tx, branchId, source.caseId, "service_record_assignment", "service_record_assignment", "service_record_case_id");
         await lockCaseChildren(tx, branchId, source.caseId, "service_record_day", "service_record_day", "service_record_case_id");
         await lockCaseChildren(tx, branchId, source.caseId, "eformsign_doc", "eformsign_doc", "service_record_case_id");
         await lockClientOwnedContractDocuments(tx, branchId, source.client.id);
+    }
 
+    private async lockConfirmDraftTargets(
+        tx: Prisma.TransactionClient,
+        branchId: string,
+        source: ServiceRecordEditSource,
+        draftId: string,
+    ): Promise<boolean> {
         await lockRowsByBranchAndIds(tx, "service_record_edit_draft", "service_record_edit_draft", branchId, [draftId], true);
         await lockCaseChildren(tx, branchId, source.caseId, "service_record_revision", "service_record_revision", "service_record_case_id");
         // Operation state is a document child and must be locked before jobs
         // in the common order. Only the current revision blocks a new
         // confirmation; retained partial record history is explicitly safe.
-        await assertNoBlockingRevisionDocumentStates(tx, {
+        const terminalInitialReady = await checkRevisionDocumentStatesForConfirm(tx, {
             branchId,
             clientId: source.client.id,
             serviceRecordCaseId: source.caseId,
@@ -3718,17 +4298,9 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 WHERE ${eformsignDocumentJobOwnershipPredicate(branchId, source.client.id)}
                 FOR UPDATE
             `);
-            await transaction.$queryRaw(Prisma.sql`
-                SELECT id
-                FROM "message_trigger_job"
-                WHERE branch_id = ${branchId}::uuid
-                  AND client_id = ${source.client.id}
-                FOR UPDATE
-            `);
         } else {
             const jobs = tx as unknown as {
                 eformsign_document_job?: { findMany?: (args: unknown) => Promise<unknown> };
-                message_trigger_job?: { findMany?: (args: unknown) => Promise<unknown> };
             };
             const ownedDocumentIds = await findClientOwnedLegacyDocumentIds(tx, branchId, source.client.id);
             await jobs.eformsign_document_job?.findMany?.({
@@ -3742,11 +4314,8 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 },
                 select: { id: true },
             });
-            await jobs.message_trigger_job?.findMany?.({
-                where: { branchId, clientId: source.client.id },
-                select: { id: true },
-            });
         }
+        return terminalInitialReady;
     }
 
     private async invalidateSupersededJobs(
@@ -3757,7 +4326,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         scope: DocumentJobSupersessionScope = "all",
     ): Promise<void> {
         // Legacy create/finalize jobs do not carry a case id in their payload.
-        // lockConfirmTargets already locked every eformsign job owned by this
+        // lockConfirmDraftTargets already locked every eformsign job owned by this
         // branch/client, so use that durable ownership fence instead of a
         // payload-only case predicate that would let an active provider job
         // race confirmation. `caseId` remains part of the private seam for
@@ -3785,19 +4354,6 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                     "A service-record document dispatch is already irreversible",
                 );
             }
-            const inFlightMessages = await transaction.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-                SELECT id
-                FROM "message_trigger_job"
-                WHERE branch_id = ${branchId}::uuid
-                  AND client_id = ${clientId}
-                  AND status = 'dispatching'
-                FOR UPDATE
-            `);
-            if (inFlightMessages.length > 0) {
-                throw new ServiceRecordEditConflictError(
-                    "A service-record message dispatch is already irreversible",
-                );
-            }
             await rawStateExecute(transaction, Prisma.sql`
                 UPDATE "eformsign_document_job" AS job
                 SET status = 'failed',
@@ -3820,18 +4376,6 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                   AND job.status IN ('queued', 'processing', 'reconciling')
                   AND ${documentJobSupersessionPredicate(scope)}
             `);
-            await rawStateExecute(transaction, Prisma.sql`
-                UPDATE "message_trigger_job"
-                SET status = 'canceled',
-                    canceled_at = now(),
-                    cancel_reason = 'SERVICE_RECORD_REVISION_SUPERSEDED',
-                    canceled_by_user = false,
-                    claim_token = NULL,
-                    updated_at = now()
-                WHERE branch_id = ${branchId}::uuid
-                  AND client_id = ${clientId}
-                  AND status IN ('pending', 'processing')
-            `);
             return;
         }
         const fallback = tx as unknown as {
@@ -3843,10 +4387,6 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                     requestKey?: string;
                     payload?: unknown;
                 }>>;
-                updateMany?: (args: unknown) => Promise<unknown>;
-            };
-            message_trigger_job?: {
-                findMany?: (args: unknown) => Promise<Array<{ id?: string; status?: string }>>;
                 updateMany?: (args: unknown) => Promise<unknown>;
             };
         };
@@ -3875,15 +4415,6 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         if (scopedInFlightDocuments.length > 0) {
             throw new ServiceRecordEditConflictError(
                 "A service-record document dispatch is already irreversible",
-            );
-        }
-        const inFlightMessages = await fallback.message_trigger_job?.findMany?.({
-            where: { branchId, clientId, status: "dispatching" },
-            select: { id: true, status: true },
-        }) ?? [];
-        if (inFlightMessages.length > 0) {
-            throw new ServiceRecordEditConflictError(
-                "A service-record message dispatch is already irreversible",
             );
         }
         const cancellableDocuments = await fallback.eformsign_document_job?.findMany?.({
@@ -3930,21 +4461,11 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 data: { ...cancellationData, payload: null },
             });
         }
-        await fallback.message_trigger_job?.updateMany?.({
-            where: { branchId, clientId, status: { in: ["pending", "processing"] } },
-            data: {
-                status: "canceled",
-                canceledAt: new Date(),
-                cancelReason: "SERVICE_RECORD_REVISION_SUPERSEDED",
-                canceledByUser: false,
-                claimToken: null,
-            },
-        });
     }
 
     private async enqueueRevisionJob(
         tx: Prisma.TransactionClient,
-        input: ServiceRecordEditConfirmInput,
+        input: Pick<ServiceRecordEditConfirmInput, "branchId" | "actorUserId">,
         plan: ServiceRecordEditConfirmPlan,
         revision: ServiceRecordRevision,
         caseVersion: number,
@@ -4193,6 +4714,10 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             FROM service_record_case
             WHERE id = ${serviceRecordCaseId}::uuid
               AND branch_id = ${branchId}::uuid
+              AND NOT EXISTS (SELECT 1 FROM client
+                  WHERE client.id = service_record_case.client_id AND client.deleted_at IS NOT NULL)
+              AND (baby_id IS NULL OR EXISTS (SELECT 1 FROM client_baby
+                  WHERE client_baby.id = service_record_case.baby_id AND client_baby.active))
             FOR UPDATE
         `);
         if (rows.length !== 1) throw new ServiceRecordEditNotFoundError();

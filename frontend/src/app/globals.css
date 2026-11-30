@@ -113,6 +113,7 @@
   --v3-text: 214 25% 28%;
   --v3-text-muted: 214 10% 55%;
   --v3-border: 214 20% 92%;
+  --v3-selectable-border: 214 16% 82%;
 
   /* Status surfaces — one semantic triple per state: tinted surface, matching
      line, readable text. Single source for StatusBadge and Toaster, so a
@@ -214,6 +215,7 @@
   /* V3 Colors - Dark Mode */
   --v3-primary: 214 100% 50%;
   --v3-primary-light: 214 30% 20%;
+  --v3-selectable-border: 214 16% 42%;
   --v3-dim-white: 220 15% 15%;
 }
 
@@ -301,6 +303,7 @@
   --color-v3-text: hsl(var(--v3-text));
   --color-v3-text-muted: hsl(var(--v3-text-muted));
   --color-v3-border: hsl(var(--v3-border));
+  --color-v3-selectable-border: hsl(var(--v3-selectable-border));
   --color-v3-dim-white: hsl(var(--v3-dim-white));
 
   /* Status surfaces (defined in :root). The warning and danger lines carry
@@ -351,6 +354,7 @@
   --animate-bounce-subtle: bounce-subtle 1s ease-in-out infinite;
   --animate-pulse-subtle: pulse-subtle 2s ease-in-out infinite;
   --animate-shimmer: shimmer 2s linear infinite;
+  --animate-indeterminate-bar: indeterminate-bar 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   --animate-icon-bounce: icon-bounce 0.3s ease-out;
   --animate-glow: glow 2s ease-in-out infinite;
   --animate-spin-slow: spin 2s linear infinite;
@@ -478,6 +482,17 @@
   }
 }
 
+/* A 40%-wide fill slides across the track while the amount of work is unknown. */
+@keyframes indeterminate-bar {
+  0% {
+    transform: translateX(-100%);
+  }
+
+  100% {
+    transform: translateX(250%);
+  }
+}
+
 @keyframes icon-bounce {
 
   0%,
@@ -590,11 +605,11 @@
   animation: sheet-fade-out 300ms ease-out;
 }
 
-[data-slot="sheet-content"][data-state="open"] {
+[data-slot="sheet-content"][data-side="left"][data-state="open"] {
   animation: sheet-slide-in-from-left 300ms ease-out;
 }
 
-[data-slot="sheet-content"][data-state="closed"] {
+[data-slot="sheet-content"][data-side="left"][data-state="closed"] {
   animation: sheet-slide-out-to-left 300ms ease-out;
 }
 
@@ -1070,9 +1085,11 @@
    Base Styles
    ======================================== */
 
-/* Apply border color to all elements - matches reference design */
-* {
-  border-color: hsl(var(--border));
+/* Keep the default border below component and utility border colors. */
+@layer base {
+  * {
+    border-color: hsl(var(--border));
+  }
 }
 
 html {
@@ -1721,15 +1738,82 @@ body {
   .schedule-content-enter { animation: none; }
 }
 
+/* Full pages travel together with their headers; parallax stays the default. */
+.sliding-detail-panel[data-motion="page"] > .sliding-detail-list,
+.sliding-detail-panel[data-motion="page"] > .sliding-detail-content {
+  width: 100%; transition: transform 300ms cubic-bezier(.22,1,.36,1);
+}
+.sliding-detail-panel[data-motion="page"][data-open="true"] > .sliding-detail-list { transform: translateX(calc(-100% - 16px)); }
+.sliding-detail-panel[data-motion="page"] > .sliding-detail-content { transform: translateX(calc(100% + 16px)); }
+.sliding-detail-panel[data-motion="page"][data-open="true"] > .sliding-detail-content { transform: translateX(0); }
+.sliding-detail-header[data-layout="stack"] { flex-direction: column; gap: 16px; }
+.sliding-detail-header-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.sliding-detail-header-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.sliding-detail-header-summary { min-width: 0; }
+.sliding-detail-panel[data-motion="page"] > .sliding-detail-content > .sliding-detail-header { padding: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .sliding-detail-panel[data-motion="page"] > .sliding-detail-list,
+  .sliding-detail-panel[data-motion="page"] > .sliding-detail-content { transition: none; }
+}
+
 /* Embedded client detail follows the mobile card rhythm independent of viewport. */
 [data-slot="client-detail-presentation"][data-layout="mobile"] [data-slot="detail-panel"] { border-radius: 0; box-shadow: none; }
 [data-slot="client-detail-presentation"][data-layout="mobile"] [data-slot="detail-panel-header"] { padding: 16px; }
 [data-slot="client-detail-presentation"][data-layout="mobile"] [data-slot="detail-panel-scroll-content"] { padding: 16px; }
 [data-slot="client-detail-presentation"][data-layout="mobile"] [data-slot="detail-panel-bottom-spacer"] { height: 0; }
-[data-slot="client-detail-presentation"][data-layout="mobile"] :is([data-source-component="InfoCard"], [data-source-component="ServiceRecordHeaderCard"]) { padding: 14px 16px; border-radius: 18px; background: hsl(var(--v3-dim-white)); }
+[data-slot="client-detail-presentation"][data-layout="mobile"] [data-source-component="InfoCard"] { padding: 14px 16px; border: 1px solid #818b98; border-radius: 16px; background: #fff; }
+[data-slot="client-detail-presentation"][data-layout="mobile"] [data-source-component="ServiceRecordHeaderCard"] { padding: 14px 16px; border-radius: 18px; background: hsl(var(--v3-dim-white)); }
 [data-slot="client-detail-presentation"][data-layout="mobile"] :is([data-source-component="InfoCard"], [data-source-component="ServiceRecordHeaderCard"]) h3 { font-size: .6rem; letter-spacing: .08em; margin-bottom: 8px; }
 [data-slot="client-detail-presentation"][data-layout="mobile"] [data-source-component="InfoRow"] { gap: 12px; padding: 8px 0; }
 [data-slot="client-detail-presentation"][data-layout="mobile"] [data-source-component="InfoRow"] > span { font-size: .78rem; word-break: keep-all; }
 [data-slot="client-detail-presentation"][data-layout="mobile"] [data-source-component="ClientServiceRecordsTab"] .grid { grid-template-columns: minmax(0, 1fr); }
 
 [data-slot="client-detail-presentation"][data-layout="mobile"] [data-source-component="ClientServiceRecordsTab"] :is(button, a) { min-height: 40px; font-size: .78rem; }
+
+/* ChatWorkspace owns the bounded viewport; the controllers retain their scrollers. */
+.chat-workspace-thread > [data-slot="detail-panel"] > [data-slot="detail-panel-main"] > [data-slot="detail-panel-scroll-content"] {
+  overflow: hidden;
+  padding: 0;
+}
+.chat-workspace-thread > [data-slot="detail-panel"] > [data-slot="detail-panel-main"] > [data-slot="detail-panel-bottom-spacer"] {
+  display: none;
+}
+
+/* Chat workspace controls retain readable type and 44px targets under Glint scaling. */
+[data-chat-workspace-controls] :is(input, textarea) {
+  min-height: 44px;
+  font-size: 16px;
+  line-height: 26px;
+}
+[data-chat-workspace-controls] [data-slot="button"]:not([data-size="icon"]) {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+/* Chat workspace normal conversation text; rich registry cards and widgets retain their typography. */
+.chat-workspace [data-slot="chat-workspace-agent-message"] > div > [data-slot="text"],
+.chat-workspace [data-slot="chat-workspace-assistant-prose"] {
+  font-size: 16px;
+}
+.chat-workspace [data-slot="chat-workspace-agent-message"] > div > [data-slot="text"] :is(p, li),
+.chat-workspace [data-slot="chat-workspace-user-text"],
+.chat-workspace [data-slot="chat-workspace-assistant-prose"] :is(p, li) {
+  font-size: 16px;
+  line-height: 28px;
+}
+/* Controlled document jobs list presenter; geometry follows the approved notification mock. */
+.contract-document-jobs-list { display: flex; flex-direction: column; gap: 20px; }
+.contract-document-jobs-section { display: flex; flex-direction: column; gap: 8px; }
+.contract-document-jobs-toggle { width: 100%; height: auto; display: flex; align-items: center; justify-content: flex-start; gap: 8px; padding: 0; border: 0; border-radius: 0; background: transparent; color: hsl(214 10% 55%); font-size: 11.2px; line-height: 16.8px; font-weight: 700; text-align: left; }
+.contract-document-jobs-toggle:hover { background: transparent; color: hsl(214 10% 55%); }
+.contract-document-jobs-count { margin-left: auto; font-size: 10.4px; font-weight: 500; }
+.contract-document-jobs-chevron { width: 14px; height: 14px; transform: rotate(0deg); transition: transform 250ms ease; }
+.contract-document-jobs-toggle[aria-expanded="true"] .contract-document-jobs-chevron { transform: rotate(180deg); }
+.contract-document-jobs-content { display: grid; grid-template-rows: 1fr; min-height: 0; transition: grid-template-rows 250ms ease; }
+.contract-document-jobs-content[data-expanded="false"] { grid-template-rows: 0fr; }
+.contract-document-jobs-inner { min-height: 0; overflow: hidden; }
+.contract-document-jobs-empty { margin: 0; min-height: 116px; display: grid; place-items: center; padding: 16px 8px 20px; text-align: center; font-size: 11.2px; color: hsl(214 10% 55%); }
+.contract-document-jobs-state { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; padding: 24px; text-align: center; }
+@media (prefers-reduced-motion: reduce) {
+  .contract-document-jobs-content, .contract-document-jobs-chevron { transition: none; }
+}

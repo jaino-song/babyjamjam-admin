@@ -3,7 +3,6 @@
 import { AlertTriangle } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
 export interface QueryErrorStateProps {
@@ -54,7 +53,7 @@ export function QueryErrorState({
         className={cn("flex flex-col gap-1", isPanel ? "items-center" : "min-w-0 flex-1")}
       >
         <p
-          data-component={`${dataComponent}_title`}
+          data-component={`${dataComponent}_text_title`}
           data-slot="title"
           className="flex items-center gap-1.5 text-[0.85rem] font-bold text-v3-dark"
         >
@@ -63,7 +62,7 @@ export function QueryErrorState({
         </p>
         {description ? (
           <p
-            data-component={`${dataComponent}_description`}
+            data-component={`${dataComponent}_text_description`}
             data-slot="description"
             className="text-[0.73rem] text-v3-text-muted"
           >
@@ -78,11 +77,10 @@ export function QueryErrorState({
         data-component={`${dataComponent}_retry`}
         data-slot="retry"
         disabled={isRetrying}
+        loading={isRetrying}
+        loadingLabel="다시 시도 중"
         onClick={onRetry}
       >
-        {isRetrying ? (
-          <Spinner size="sm" aria-hidden="true" data-component={`${dataComponent}_retry_spinner`} />
-        ) : null}
         다시 시도
       </Button>
     </div>

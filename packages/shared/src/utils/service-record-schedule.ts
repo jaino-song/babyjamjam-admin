@@ -1,8 +1,45 @@
-import { KR_BUILTIN_CALENDAR, type KrBusinessDayCalendar } from "./business-days";
+import { KR_BUILTIN_CALENDAR, UnsupportedKoreanHolidayYearError, type KrBusinessDayCalendar } from "./business-days";
 
 export interface ServiceRecordScheduleEntry {
     sessionIndex: number;
     serviceDate: string;
+}
+
+/** Leave a selectable service day for each missing index between stored rows. */
+export function hasServiceDaysForGap({ sessionIndex, serviceDate, rows, calendar, first, last }: {
+    sessionIndex: number;
+    serviceDate: string;
+    rows: ReadonlyArray<ServiceRecordScheduleEntry>;
+    calendar: KrBusinessDayCalendar;
+    first?: string | null;
+    last?: string | null;
+}): boolean {
+    const lower = rows.filter((row) => row.sessionIndex < sessionIndex)
+        .sort((a, b) => b.sessionIndex - a.sessionIndex)[0];
+    const upper = rows.filter((row) => row.sessionIndex > sessionIndex)
+        .sort((a, b) => a.sessionIndex - b.sessionIndex)[0];
+    const hasDays = (after: string | null, before: string, needed: number): boolean => {
+        if (needed <= 0) return true;
+        // A leading gap with neither a stored lower date nor a window is unbounded.
+        if (!after && !first) return true;
+        const cursor = new Date(`${after ?? first}T00:00:00.000Z`);
+        if (after) cursor.setUTCDate(cursor.getUTCDate() + 1);
+        if (first && cursor.toISOString().slice(0, 10) < first) cursor.setTime(new Date(`${first}T00:00:00.000Z`).getTime());
+        for (let iso = cursor.toISOString().slice(0, 10); iso < before && (!last || iso <= last); iso = cursor.toISOString().slice(0, 10)) {
+            let serviceDay: boolean;
+            try {
+                serviceDay = calendar.isBusinessDay(iso);
+            } catch (error) {
+                if (!(error instanceof UnsupportedKoreanHolidayYearError)) throw error;
+                serviceDay = true;
+            }
+            if (serviceDay && --needed === 0) return true;
+            cursor.setUTCDate(cursor.getUTCDate() + 1);
+        }
+        return false;
+    };
+    return hasDays(lower?.serviceDate.slice(0, 10) ?? null, serviceDate, sessionIndex - (lower?.sessionIndex ?? 0) - 1)
+        && (!upper || hasDays(serviceDate, upper.serviceDate.slice(0, 10), upper.sessionIndex - sessionIndex - 1));
 }
 
 /** Immutable ownership metadata carried by every authoritative planned slot. */
@@ -22,6 +59,12 @@ export interface ServiceRecordPlannedSession extends ServiceRecordScheduleEntry,
 export interface ServiceRecordScheduleShiftResult {
     deltaBusinessDays: number;
     entries: ServiceRecordPlannedSession[];
+}
+
+export interface ServiceRecordScheduleReplanResult {
+    entries: ServiceRecordPlannedSession[];
+    /** Service date of the last session after the re-plan. */
+    endDate: string;
 }
 
 export class ServiceRecordScheduleValidationError extends Error {
@@ -260,6 +303,52 @@ export function shiftServiceRecordScheduleSuffix(
         shifted.push({ ...entry, serviceDate });
     }
     return { deltaBusinessDays, entries: validateServiceRecordScheduleVector(shifted, vector.length, calendar, { persisted: true }) };
+}
+
+/**
+ * Re-plans `fromSessionIndex..N` onto consecutive business days starting at
+ * `resumeDate` (or the next business day when it is not one). Unlike the suffix
+ * shift, old gaps are not preserved: used after a service pause plus caregiver
+ * replacement, where the remaining sessions run back to back from the resume.
+ * Only `serviceDate` changes; `originalDate` and provenance are kept.
+ */
+export function replanServiceRecordScheduleFromResume(
+    entries: ReadonlyArray<ServiceRecordPlannedSession>,
+    fromSessionIndex: number,
+    resumeDate: string,
+    calendar: KrBusinessDayCalendar = KR_BUILTIN_CALENDAR,
+): ServiceRecordScheduleReplanResult {
+    const vector = validateServiceRecordScheduleVector(entries, undefined, calendar, { persisted: true });
+    if (!Number.isInteger(fromSessionIndex) || fromSessionIndex < 1 || fromSessionIndex > vector.length) {
+        throw new ServiceRecordScheduleValidationError(
+            "INVALID_SESSION_INDEX",
+            `Session ${fromSessionIndex} is outside the contracted range 1..${vector.length}`,
+            fromSessionIndex,
+        );
+    }
+    assertDateOnly(resumeDate, fromSessionIndex, calendar);
+    let cursor = calendar.isBusinessDay(resumeDate) ? resumeDate : calendar.nextBusinessDay(resumeDate);
+
+    const previousKept = fromSessionIndex > 1 ? vector[fromSessionIndex - 2]! : null;
+    if (previousKept && cursor <= previousKept.serviceDate) {
+        throw new ServiceRecordScheduleValidationError(
+            "INVALID_DATE",
+            `Resume date ${resumeDate} must be after session ${previousKept.sessionIndex} (${previousKept.serviceDate})`,
+            fromSessionIndex,
+        );
+    }
+
+    const replanned: ServiceRecordPlannedSession[] = [];
+    for (const entry of vector) {
+        if (entry.sessionIndex < fromSessionIndex) {
+            replanned.push(cloneEntry(entry));
+            continue;
+        }
+        if (entry.sessionIndex > fromSessionIndex) cursor = calendar.nextBusinessDay(cursor);
+        replanned.push({ ...entry, serviceDate: cursor });
+    }
+    const validated = validateServiceRecordScheduleVector(replanned, vector.length, calendar, { persisted: true });
+    return { entries: validated, endDate: validated[validated.length - 1]!.serviceDate };
 }
 
 /** A per-session correction moves later dates only with explicit approval. */

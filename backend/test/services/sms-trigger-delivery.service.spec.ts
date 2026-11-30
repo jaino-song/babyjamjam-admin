@@ -1,5 +1,11 @@
+import { buildSmsProviderAcceptanceKey, SmsProviderAcceptanceService } from "application/services/sms-provider-acceptance.service";
+import { messageQuietHoldVariables, parseMessageQuietHold } from "domain/message-policy-evaluator";
+import { SystemSettingService } from "application/services/system-setting.service";
 import { createLegacyAutomationDeliveryGate } from "../fixtures/legacy-automation-delivery-gate";
 import { Prisma } from "@prisma/client";
+import { ConfigService } from "@nestjs/config";
+import { AligoApiClient } from "infrastructure/api/aligo-api.client";
+import { SendAligoSmsUsecase } from "application/usecases/aligo";
 import { AligoService } from "application/services/aligo.service";
 import {
     SMS_DELIVERY_CONFIG_VERSION,
@@ -18,11 +24,99 @@ import {
 } from "domain/constants/message-trigger-catalog";
 import { MessageTriggerJobEntity } from "domain/entities/message-trigger-job.entity";
 import { BranchSystemTemplateSnapshotError } from "domain/entities/branch-system-template-snapshot";
+import { AgentAutomationDispatchUncertainError } from "domain/errors/agent-automation-dispatch-uncertain.error";
 import { TriggerJobDeferredError } from "domain/errors/trigger-job-deferred.error";
 import { CARRIER_CHECK_DELAY_MS, MessageLogEntity } from "domain/entities/message-log.entity";
 import { IMessageLogRepository } from "domain/repositories/message-log.repository.interface";
 import { MESSAGE_AUTOMATION_INTENT_RULE_ID } from "domain/constants/message-automation-intent";
 import { AGENT_AUTOMATION_RECORD_DEDUPE_PREFIX, AGENT_AUTOMATION_RECORD_PAYLOAD_KEY } from "domain/constants/agent-automation-storage";
+import { OCCURRENCE_ALREADY_ACCEPTED, SMS_OCCURRENCE_HOLD_FIELD } from "domain/entities/message-occurrence";
+import { manualTemplateVariables } from "infrastructure/database/repositories/message-occurrence-ledger";
+import { memoryQueue } from "../fixtures/message-quiet-queue.fixture";
+
+function providerBoundary(repository: Pick<IMessageLogRepository, "save">): SmsProviderAcceptanceService {
+    return {
+        prepare: (log: MessageLogEntity) => repository.save(log),
+        beginProviderCall: async (log: MessageLogEntity) => {
+            log.markProviderCallStarted();
+            return log;
+        },
+    } as SmsProviderAcceptanceService;
+}
+
+describe("dispatch through a prepared occurrence hold", () => {
+    const night = new Date("2026-11-03T13:00:00.000Z");
+    const release = new Date("2026-11-03T23:00:00.000Z");
+    beforeEach(() => jest.useFakeTimers({ now: night }));
+    afterEach(() => jest.useRealTimers());
+
+    async function setup(quietEnabled = false) {
+        const f = memoryQueue("합성 안내");
+        f.configuration.quietHours.enabled = quietEnabled;
+        f.configuration.pastExpiryHours = 1;
+        f.configure(f.configuration);
+        f.tables["message_trigger_rule"]!.push({ id: "rule-occurrence", branchId: f.branchId,
+            isActive: true, deletedAt: null, templateKey: "CLIENT_GREETING", eventType: "CLIENT_CREATED", retryOnFailure: true });
+        const automatic = await f.jobs.create(MessageTriggerJobEntity.create({
+            branchId: f.branchId, ruleId: "rule-occurrence", clientId: 7, scheduledFor: night,
+            templateKey: MessageTriggerTemplateKey.CLIENT_GREETING, dedupeKey: "fixture-occurrence",
+            recipientPhone: "01000000011", recipientType: MessageTriggerRecipientType.CLIENT,
+            payload: { clientId: 7, memberId: "7", recipientPhone: "01000000011", recipientName: "synthetic",
+                templateVariables: { name: "synthetic" } },
+        }));
+        const manual = MessageLogEntity.create({
+            branchId: f.branchId, provider: "aligo_sms", templateKey: "manual_sms", clientId: 7, receiver: "01000000011",
+            messageBody: "수동 안내", variables: manualTemplateVariables({ kind: "system", key: "GREETING" }),
+            providerAcceptanceState: "prepared", providerAcceptanceKey: "manual-fixture", providerAcceptanceFingerprint: "manual-fixture",
+        });
+        const startManual = async () => f.acceptance.beginProviderCall(await f.acceptance.prepare(manual));
+        const dispatch = () => f.core.dispatchPendingJobNow(automatic.id, { expectedBranchId: f.branchId });
+        const autoLog = () => f.tables["message_log"]!.find(row => row["triggerJobId"] === automatic.id)!;
+        return { ...f, dispatch, automatic, startManual, autoLog };
+    }
+
+    it.each(["delivered", "not-delivered"] as const)("rechecks a held job after manual reconciliation as %s", async outcome => {
+        const f = await setup();
+        const manual = await f.startManual();
+        expect(await f.dispatch()).toMatchObject({ status: "pending", attempts: 0, nextAttemptAt: new Date(night.getTime() + 60_000) });
+        expect(f.aligo.sendSms).not.toHaveBeenCalled();
+        expect(f.autoLog()).toMatchObject({ attempts: 0, providerAcceptanceState: "prepared", providerCallStartedAt: null,
+            variables: { [SMS_OCCURRENCE_HOLD_FIELD]: expect.stringMatching(/^[a-f0-9]{64}$/) } });
+
+        manual.markProviderOutcomeUncertain("supplier result lost");
+        await f.acceptance.persist(manual);
+        await f.acceptance.reconcile({ branchId: f.branchId, logId: manual.id, actor: "fixture", reason: "provider history", outcome });
+        jest.setSystemTime(new Date(night.getTime() + 60_000));
+        expect(await f.dispatch()).toMatchObject(outcome === "delivered"
+            ? { status: "canceled", cancelReason: OCCURRENCE_ALREADY_ACCEPTED, attempts: 0 }
+            : { status: "sent" });
+        expect(f.aligo.sendSms).toHaveBeenCalledTimes(outcome === "delivered" ? 0 : 1);
+        expect(f.autoLog()["variables"]).not.toHaveProperty(SMS_OCCURRENCE_HOLD_FIELD);
+    });
+
+    it("rejects absent quiet metadata after removing an occurrence hold marker", async () => {
+        const f = await setup();
+        await f.startManual();
+        await f.dispatch();
+        const variables = f.autoLog()["variables"] as Record<string, unknown>;
+        delete variables[SMS_OCCURRENCE_HOLD_FIELD];
+        await expect(f.dispatch()).rejects.toThrow("Quiet hold metadata is missing");
+        expect(f.aligo.sendSms).not.toHaveBeenCalled();
+    });
+
+    it("keeps quiet expiry anchored to the quiet release when occurrence admission is held", async () => {
+        const f = await setup(true);
+        expect(await f.dispatch()).toMatchObject({ status: "pending", nextAttemptAt: release, attempts: 0 });
+        await f.startManual();
+        jest.setSystemTime(release);
+        expect(await f.dispatch()).toMatchObject({ status: "pending", nextAttemptAt: new Date(release.getTime() + 60_000), attempts: 0 });
+        expect(f.autoLog()["variables"]).toHaveProperty(SMS_OCCURRENCE_HOLD_FIELD);
+        expect(parseMessageQuietHold(f.autoLog()["variables"])?.releaseAt).toEqual(release);
+        jest.setSystemTime(new Date(release.getTime() + 3_600_001));
+        expect(await f.dispatch()).toMatchObject({ status: "canceled", cancelReason: "expired_after_quiet", attempts: 0 });
+        expect(f.aligo.sendSms).not.toHaveBeenCalled();
+    });
+});
 
 describe("SmsTriggerDeliveryService", () => {
     // F7: adding a new template key to the catalog cannot change an existing key's configHash —
@@ -74,6 +168,82 @@ describe("SmsTriggerDeliveryService", () => {
             new Date("2026-06-05T00:00:00.000Z"),
         );
 
+    function refreshFixture() {
+        const previous = createServiceInfoJob();
+        const releaseAt = new Date("2026-06-13T00:00:00Z");
+        previous.nextAttemptAt = releaseAt;
+        const job = Object.assign(Object.create(MessageTriggerJobEntity.prototype) as MessageTriggerJobEntity, structuredClone(previous));
+        job.payload.templateVariables["name"] = "QA-current";
+        const log = { id: 11, branchId, triggerJobId: job.id, provider: "aligo_sms", status: "pending", attempts: 0,
+            nextRetryAt: null, providerAcceptanceState: "prepared", providerCallStartedAt: null, providerAcceptedAt: null,
+            aligoMid: null, updatedAt: new Date("2026-06-12Z"),
+            providerAcceptanceKey: buildSmsProviderAcceptanceKey("automation", `${branchId}:${job.id}`),
+            providerAcceptanceFingerprint: "old-fingerprint", variables: messageQuietHoldVariables({ originalScheduledFor: previous.scheduledFor,
+                releaseAt, policyRevision: "original-policy", reason: "message_quiet_hours:DEFER" }) };
+        const logs = [log];
+        const tx = { $queryRaw: jest.fn(async () => [{ id: log.id }]), message_log: {
+            findMany: jest.fn(async () => logs), updateMany: jest.fn<Promise<{ count: number }>, [unknown]>().mockResolvedValue({ count: 1 }),
+        } };
+        const templates = { getByKeyForBranch: jest.fn(async () => ({ content: "{{name}} current", updatedAt: new Date("2026-06-01Z") })) };
+        const provider = { sendSms: jest.fn() };
+        const service = new SmsTriggerDeliveryService(provider as never, templates as never, {} as never);
+        return { previous, job, log, logs, tx, templates, provider, service };
+    }
+
+    it.each([0, 1, 2])("rebuilds only validated delivery details and keeps the exact DEFER metadata and key with %s trigger deferrals", async attempts => {
+        const f = refreshFixture();
+        f.previous.attempts = f.job.attempts = attempts;
+        const deadline = new Date(f.previous.nextAttemptAt!.getTime() + attempts * 300_000);
+        f.previous.nextAttemptAt = f.job.nextAttemptAt = deadline;
+        await f.service.refreshPendingQuietAttempt(f.previous, f.job, f.tx as never);
+        const write = f.tx.message_log.updateMany.mock.calls[0]![0] as unknown as { where: Record<string, unknown>; data: Record<string, unknown> };
+        expect(write.where).toMatchObject({ id: f.log.id, branchId, triggerJobId: f.job.id, providerAcceptanceState: "prepared",
+            providerAcceptanceKey: f.log.providerAcceptanceKey, providerAcceptanceFingerprint: "old-fingerprint",
+            providerCallStartedAt: null, providerAcceptedAt: null, nextRetryAt: null, attempts: 0, updatedAt: f.log.updatedAt });
+        expect(write.data).toMatchObject({ messageBody: "QA-current current", variables: expect.objectContaining(f.log.variables) });
+        expect(write.data["providerAcceptanceFingerprint"]).not.toBe("old-fingerprint");
+        expect(f.job).toMatchObject({ attempts, nextAttemptAt: deadline, quietHold: expect.objectContaining({
+            releaseAt: new Date("2026-06-13T00:00:00Z"), originalScheduledFor: f.previous.scheduledFor,
+        }) });
+        for (const field of ["triggerJobId", "providerAcceptanceKey", "nextRetryAt", "providerAcceptanceState", "status", "attempts"]) expect(write.data).not.toHaveProperty(field);
+        expect(f.provider.sendSms).not.toHaveBeenCalled();
+    });
+
+    it.each(["started", "accepted", "sent", "retry", "attempted", "wrong-key", "missing-fingerprint", "wrong-job", "wrong-branch",
+        "wrong-original", "bad-hold", "missing-hold", "duplicate", "late-deadline", "changed-attempts", "claim", "task", "manual", "uncertain"])("refuses %s quiet association before rendering or overwriting a fingerprint", async mode => {
+        const f = refreshFixture();
+        f.previous.attempts = f.job.attempts = 1;
+        if (mode === "started") f.log.providerCallStartedAt = new Date() as never;
+        if (mode === "accepted") f.log.providerAcceptedAt = new Date() as never;
+        if (mode === "sent") f.log.status = "sent";
+        if (mode === "retry") f.log.nextRetryAt = new Date() as never;
+        if (mode === "attempted") f.log.attempts = 1;
+        if (mode === "wrong-key") f.log.providerAcceptanceKey = "different-key";
+        if (mode === "missing-fingerprint") f.log.providerAcceptanceFingerprint = " ";
+        if (mode === "wrong-job") f.log.triggerJobId = "different-job";
+        if (mode === "wrong-branch") f.log.branchId = "different-branch";
+        if (mode === "wrong-original") f.log.variables["quietHoursOriginalScheduledFor"] = new Date(0).toISOString();
+        if (mode === "bad-hold") f.log.variables["quietHoursReleaseAt"] = "invalid";
+        if (mode === "missing-hold") f.log.variables = {};
+        if (mode === "duplicate") f.logs.push({ ...f.log, id: 12 });
+        if (mode === "late-deadline") f.job.nextAttemptAt = new Date(f.previous.nextAttemptAt!.getTime() - 1);
+        if (mode === "changed-attempts") f.job.attempts = 0;
+        if (mode === "claim") f.job.claimToken = "other-claim";
+        if (mode === "task") f.job.payload.taskAutomationReference = {} as never;
+        if (mode === "manual") f.job.dedupeKey = "manual:qa";
+        if (mode === "uncertain") f.log.variables["retrySafety"] = "uncertain";
+        await expect(f.service.refreshPendingQuietAttempt(f.previous, f.job, f.tx as never)).rejects.toThrow();
+        expect(f.tx.message_log.updateMany).not.toHaveBeenCalled();
+        expect(f.templates.getByKeyForBranch).not.toHaveBeenCalled();
+        expect(f.provider.sendSms).not.toHaveBeenCalled();
+    });
+
+    it("fails closed if the exact prepared log changes during rebind", async () => {
+        const f = refreshFixture(); f.tx.message_log.updateMany.mockResolvedValueOnce({ count: 0 });
+        await expect(f.service.refreshPendingQuietAttempt(f.previous, f.job, f.tx as never)).rejects.toThrow();
+        expect(f.provider.sendSms).not.toHaveBeenCalled();
+    });
+
     const createTransientPrismaError = () =>
         new Prisma.PrismaClientKnownRequestError("Can't reach database server", {
             code: "P1001",
@@ -89,7 +259,7 @@ describe("SmsTriggerDeliveryService", () => {
         const templates = { getTemplate: jest.fn() };
         const logs = { create: jest.fn() };
         const enrichers = { enrich: jest.fn() };
-        const service = new SmsTriggerDeliveryService(aligo as never, templates as never, logs as never, undefined, enrichers as never, createLegacyAutomationDeliveryGate());
+        const service = new SmsTriggerDeliveryService(aligo as never, templates as never, logs as never, undefined, enrichers as never, createLegacyAutomationDeliveryGate(), undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
         for (const operation of [() => service.resolveDeliverySnapshot(job), () => service.resolveCanonicalDeliverySnapshot(job), () => service.prepareJob(job),
             () => service.sendJob(job), () => service.sendPreparedJob(job, {} as never)]) {
             await expect(operation()).rejects.toThrow("Internal automation records cannot be delivered");
@@ -131,7 +301,7 @@ describe("SmsTriggerDeliveryService", () => {
             aligoService as unknown as AligoService,
             systemTemplateService as unknown as SystemTemplateService,
             logRepository as unknown as IMessageLogRepository,
-        undefined, undefined, createLegacyAutomationDeliveryGate());
+        providerBoundary(logRepository), undefined, createLegacyAutomationDeliveryGate(), undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
 
         await expect(service.sendJob(createServiceInfoJob())).resolves.toBe(true);
 
@@ -180,7 +350,7 @@ describe("SmsTriggerDeliveryService", () => {
             aligoService as unknown as AligoService,
             systemTemplateService as unknown as SystemTemplateService,
             logRepository as unknown as IMessageLogRepository,
-        undefined, undefined, createLegacyAutomationDeliveryGate());
+        providerBoundary(logRepository), undefined, createLegacyAutomationDeliveryGate(), undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
 
         const job = createServiceInfoJob();
         const snapshot = await service.resolveDeliverySnapshot(job);
@@ -190,7 +360,7 @@ describe("SmsTriggerDeliveryService", () => {
         expect(snapshot.title).toBe("서비스 안내");
         expect(snapshot.deliveryType).toBe("LMS");
         expect(snapshot.estimatedCost).toBe("LMS 요금제 기준");
-        expect(snapshot.templateVersion).toContain("2026-08-04T00:00:00.000Z");
+        expect(snapshot.templateVersion).toBe("template-service-info:2026-08-04T00:00:00.000Z");
         expect(snapshot.templateHash).toHaveLength(64);
         expect(snapshot.configHash).toHaveLength(64);
 
@@ -218,7 +388,7 @@ describe("SmsTriggerDeliveryService", () => {
             aligoService as unknown as AligoService,
             systemTemplateService as unknown as SystemTemplateService,
             logRepository as unknown as IMessageLogRepository,
-        undefined, undefined, createLegacyAutomationDeliveryGate());
+        providerBoundary(logRepository), undefined, createLegacyAutomationDeliveryGate(), undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
         const job = createServiceInfoJob();
         const snapshot = await service.resolveDeliverySnapshot(job);
         job.payload.templateVariables["retrySafety"] = "pending-agent-retry";
@@ -257,7 +427,7 @@ describe("SmsTriggerDeliveryService", () => {
             aligoService as unknown as AligoService,
             systemTemplateService as unknown as SystemTemplateService,
             logRepository as unknown as IMessageLogRepository,
-        undefined, undefined, createLegacyAutomationDeliveryGate());
+        providerBoundary(logRepository), undefined, createLegacyAutomationDeliveryGate(), undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
         const job = createServiceInfoJob();
         const snapshot = await service.resolveDeliverySnapshot(job);
         const staged = JSON.parse(service.serializeSnapshot(snapshot)) as Record<string, unknown>;
@@ -283,7 +453,7 @@ describe("SmsTriggerDeliveryService", () => {
             aligoService as unknown as AligoService,
             systemTemplateService as unknown as SystemTemplateService,
             logRepository as unknown as IMessageLogRepository,
-        undefined, undefined, createLegacyAutomationDeliveryGate());
+        providerBoundary(logRepository), undefined, createLegacyAutomationDeliveryGate(), undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
         const job = createServiceInfoJob();
         const snapshot = await service.resolveDeliverySnapshot(job);
         job.payload.templateVariables["retrySafety"] = "pending-agent-retry";
@@ -305,7 +475,7 @@ describe("SmsTriggerDeliveryService", () => {
             { sendSms: jest.fn() } as unknown as AligoService,
             { getByKeyForBranch: jest.fn() } as unknown as SystemTemplateService,
             { save: jest.fn() } as unknown as IMessageLogRepository,
-        undefined, undefined, createLegacyAutomationDeliveryGate());
+        undefined, undefined, createLegacyAutomationDeliveryGate(), undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
 
         expect(service.canHandle(templateKey)).toBe(false);
     });
@@ -372,7 +542,7 @@ describe("SmsTriggerDeliveryService", () => {
             aligoService as unknown as AligoService,
             systemTemplateService as unknown as SystemTemplateService,
             logRepository as unknown as IMessageLogRepository,
-        undefined, undefined, createLegacyAutomationDeliveryGate());
+        providerBoundary(logRepository), undefined, createLegacyAutomationDeliveryGate(), undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
 
         await expect(service.sendJob(greetingJob)).resolves.toBe(true);
 
@@ -412,7 +582,7 @@ describe("SmsTriggerDeliveryService", () => {
             aligoService as unknown as AligoService,
             systemTemplateService as unknown as SystemTemplateService,
             logRepository as unknown as IMessageLogRepository,
-        undefined, undefined, createLegacyAutomationDeliveryGate());
+        providerBoundary(logRepository), undefined, createLegacyAutomationDeliveryGate(), undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
         const job = createServiceInfoJob();
         job.branchId = null;
 
@@ -443,7 +613,7 @@ describe("SmsTriggerDeliveryService", () => {
             aligoService as unknown as AligoService,
             systemTemplateService as unknown as SystemTemplateService,
             logRepository as unknown as IMessageLogRepository,
-        undefined, undefined, createLegacyAutomationDeliveryGate());
+        providerBoundary(logRepository), undefined, createLegacyAutomationDeliveryGate(), undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
 
         const job = createServiceInfoJob();
         await expect(service.sendJob(job)).resolves.toBe(false);
@@ -469,7 +639,7 @@ describe("SmsTriggerDeliveryService", () => {
             aligoService as unknown as AligoService,
             systemTemplateService as unknown as SystemTemplateService,
             logRepository as unknown as IMessageLogRepository,
-        undefined, undefined, createLegacyAutomationDeliveryGate());
+        providerBoundary(logRepository), undefined, createLegacyAutomationDeliveryGate(), undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
 
         await expect(service.sendJob(createServiceInfoJob())).rejects.toBe(readError);
         expect(aligoService.sendSms).not.toHaveBeenCalled();
@@ -487,7 +657,7 @@ describe("SmsTriggerDeliveryService", () => {
             aligoService as unknown as AligoService,
             systemTemplateService as unknown as SystemTemplateService,
             logRepository as unknown as IMessageLogRepository,
-        undefined, undefined, createLegacyAutomationDeliveryGate());
+        providerBoundary(logRepository), undefined, createLegacyAutomationDeliveryGate(), undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
 
         const error = await captureError(service.sendJob(createServiceInfoJob()));
 
@@ -530,7 +700,7 @@ describe("SmsTriggerDeliveryService", () => {
             aligoService as unknown as AligoService,
             systemTemplateService as unknown as SystemTemplateService,
             logRepository as unknown as IMessageLogRepository,
-        undefined, undefined, createLegacyAutomationDeliveryGate());
+        providerBoundary(logRepository), undefined, createLegacyAutomationDeliveryGate(), undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
 
         const error = await captureError(service.sendJob(createServiceInfoJob()));
 
@@ -538,6 +708,27 @@ describe("SmsTriggerDeliveryService", () => {
         expect(error).not.toBeInstanceOf(TriggerJobDeferredError);
         expect(aligoService.sendSms).not.toHaveBeenCalled();
         expect(logRepository.save).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses to start a prepared SMS when the provider acceptance service is absent", async () => {
+        const aligo = { sendSms: jest.fn() };
+        const templates = {
+            getByKeyForBranch: jest.fn().mockResolvedValue({ content: "{{name}} 산모님 서비스 안내" }),
+        };
+        const logs = { save: jest.fn(async (log: MessageLogEntity) => log) };
+        const settings = new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never);
+        const service = new SmsTriggerDeliveryService(
+            aligo as never, templates as never, logs as never, undefined, undefined,
+            createLegacyAutomationDeliveryGate(), undefined, settings,
+        );
+
+        await expect(service.sendJob(createServiceInfoJob())).rejects.toBeInstanceOf(AgentAutomationDispatchUncertainError);
+        expect(logs.save).toHaveBeenCalledTimes(1);
+        expect(logs.save).toHaveBeenCalledWith(expect.objectContaining({
+            providerAcceptanceState: "prepared",
+            providerCallStartedAt: null,
+        }));
+        expect(aligo.sendSms).not.toHaveBeenCalled();
     });
 
     it("keeps the started fence when the provider accepts but result persistence fails", async () => {
@@ -576,7 +767,7 @@ describe("SmsTriggerDeliveryService", () => {
             aligoService as unknown as AligoService,
             systemTemplateService as unknown as SystemTemplateService,
             logRepository as unknown as IMessageLogRepository,
-        undefined, undefined, createLegacyAutomationDeliveryGate());
+        providerBoundary(logRepository), undefined, createLegacyAutomationDeliveryGate(), undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
 
         await expect(service.sendJob(createServiceInfoJob())).rejects.toThrow("database unavailable");
 
@@ -615,7 +806,7 @@ describe("SmsTriggerDeliveryService", () => {
                 aligoService as unknown as AligoService,
                 systemTemplateService as unknown as SystemTemplateService,
                 logRepository as unknown as IMessageLogRepository,
-            undefined, undefined, createLegacyAutomationDeliveryGate());
+            providerBoundary(logRepository), undefined, createLegacyAutomationDeliveryGate(), undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
             await service.sendJob(createServiceInfoJob());
             return { attempt: attempt!, logRepository };
         };
@@ -667,7 +858,7 @@ describe("SmsTriggerDeliveryService", () => {
             aligoService as unknown as AligoService,
             systemTemplateService as unknown as SystemTemplateService,
             logRepository as unknown as IMessageLogRepository,
-        undefined, undefined, createLegacyAutomationDeliveryGate());
+        providerBoundary(logRepository), undefined, createLegacyAutomationDeliveryGate(), undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
 
         await expect(service.sendJob(createServiceInfoJob())).rejects.toBe(providerError);
 
@@ -728,9 +919,9 @@ describe("SmsTriggerDeliveryService", () => {
             aligoService as unknown as AligoService,
             systemTemplateService as unknown as SystemTemplateService,
             logRepository as unknown as IMessageLogRepository,
+            providerBoundary(logRepository),
             undefined,
-            undefined,
-            createLegacyAutomationDeliveryGate(),
+            createLegacyAutomationDeliveryGate(),undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never),
         );
 
         const error = await captureError(service.sendJob(createServiceInfoJob()));
@@ -786,7 +977,7 @@ https://mobile.test/service-record/efl_token`;
             overrides.aligoService as unknown as AligoService,
             (overrides.systemTemplateService ?? { getByKeyForBranch: jest.fn() }) as unknown as SystemTemplateService,
             overrides.logRepository as unknown as IMessageLogRepository,
-        undefined, undefined, createLegacyAutomationDeliveryGate(), overrides.ruleRepository as never);
+        providerBoundary(overrides.logRepository as Pick<IMessageLogRepository, "save">), undefined, createLegacyAutomationDeliveryGate(), overrides.ruleRepository as never, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
 
     const createServiceRecordJob = () =>
         MessageTriggerJobEntity.reconstitute(
@@ -823,6 +1014,38 @@ https://mobile.test/service-record/efl_token`;
             new Date("2026-07-02T00:00:00.000Z"),
             new Date("2026-07-02T00:00:00.000Z"),
         );
+
+    it("keeps a staged service-record default valid across reads until its content changes", async () => {
+        const firstReadAt = new Date("2026-07-03T06:00:00.000Z");
+        const nextReadAt = new Date("2026-07-03T06:01:00.000Z");
+        const defaultTemplate = { id: "", content: serviceRecordLinkTemplate };
+        const getByKeyForBranch = jest.fn()
+            .mockResolvedValueOnce({ ...defaultTemplate, createdAt: firstReadAt, updatedAt: firstReadAt })
+            .mockResolvedValue({ ...defaultTemplate, createdAt: nextReadAt, updatedAt: nextReadAt });
+        const service = buildService({
+            aligoService: { sendSms: jest.fn() },
+            logRepository: { save: jest.fn() },
+            systemTemplateService: { getByKeyForBranch },
+        });
+        const job = createServiceRecordJob();
+
+        const snapshot = await service.resolveDeliverySnapshot(job);
+        job.payload.templateVariables["__smsDeliverySnapshot"] = service.serializeSnapshot(snapshot);
+
+        await expect(service.resolveCanonicalDeliverySnapshot(job)).resolves.toEqual(snapshot);
+        await expect(service.resolveDeliverySnapshot(job)).resolves.toEqual(snapshot);
+
+        getByKeyForBranch.mockResolvedValue({
+            ...defaultTemplate,
+            content: `${serviceRecordLinkTemplate}\n안내 문구 수정`,
+            createdAt: nextReadAt,
+            updatedAt: nextReadAt,
+        });
+        const edited = await service.resolveCanonicalDeliverySnapshot(job);
+        expect(edited.templateVersion).not.toBe(snapshot.templateVersion);
+        expect(edited.snapshotHash).not.toBe(snapshot.snapshotHash);
+        await expect(service.resolveDeliverySnapshot(job)).rejects.toThrow("template or provider configuration changed");
+    });
 
     it("renders the editable service-record system template and records it in SMS history", async () => {
         const aligoService = {
@@ -1057,6 +1280,48 @@ https://mobile.test/service-record/efl_token`;
     });
 
     it.each([
+        { configured: true, error: "Blocked by staging recipient allowlist: SMS recipient ***2222" },
+        { configured: false, error: "Aligo SMS integration is not configured." },
+    ])("persists a settled pre-HTTP failure when configured=$configured", async ({ configured, error }) => {
+        const env = { ...process.env };
+        delete env["OUTBOUND_ALLOWLIST_REQUIRED"];
+        delete env["SMS_RECIPIENT_ALLOWLIST"];
+        if (configured) env["SMS_RECIPIENT_ALLOWLIST"] = "01000000001";
+        const envMock = jest.replaceProperty(process, "env", env);
+        const fetchMock = jest.spyOn(global, "fetch").mockRejectedValue(new Error("unexpected provider call"));
+        try {
+            const values: Record<string, string> = configured
+                ? { ALIGO_API_KEY: "test-key", ALIGO_USER_ID: "test-user" }
+                : {};
+            const config = { get: (name: string) => values[name] } as ConfigService;
+            const aligoService = new AligoService(new SendAligoSmsUsecase(new AligoApiClient(config)));
+            const logRepository = {
+                save: jest.fn().mockImplementation(async (log: MessageLogEntity) => log),
+                update: jest.fn().mockImplementation(async (log: MessageLogEntity) => log),
+            };
+            const service = buildService({
+                aligoService,
+                systemTemplateService: { getByKeyForBranch: jest.fn().mockResolvedValue({ content: serviceRecordLinkTemplate }) },
+                logRepository,
+            });
+            const job = createServiceRecordJob();
+
+            await expect(service.sendJob(job)).rejects.toThrow(error);
+            expect(fetchMock).not.toHaveBeenCalled();
+            expect(logRepository.update).toHaveBeenCalledTimes(1);
+            expect(logRepository.update).toHaveBeenCalledWith(expect.objectContaining({
+                status: "failed", providerAcceptanceState: "rejected", nextRetryAt: null,
+                errorMessage: error, attempts: 1,
+                variables: expect.objectContaining({ retrySafety: "permanent-provider-rejected" }),
+            }));
+            expect(job.payload.templateVariables["retrySafety"]).toBe("permanent-provider-rejected");
+        } finally {
+            fetchMock.mockRestore();
+            envMock.restore();
+        }
+    });
+
+    it.each([
         [-101, "인증오류입니다.", "인증 오류"],
         [-999, "잔액 부족", "잔액 부족"],
     ])("parks permanent first-send rejection %s without job retry authorization", async (result_code, message, reason) => {
@@ -1161,7 +1426,7 @@ describe("SMS system-template variable coverage", () => {
     const allTemplateVariables: Record<string, string> = {
         name: "fixture-name",
         clientName: "fixture-clientName",
-        phone: "010-6621-1878",
+        phone: "010-0000-6621",
         employeeName: "fixture-employeeName",
         registrationDate: "fixture-registrationDate",
         serviceType: "fixture-serviceType",
@@ -1183,7 +1448,8 @@ describe("SMS system-template variable coverage", () => {
     };
 
     const smsTemplateCases = Object.values(MESSAGE_TRIGGER_TEMPLATE_CATALOG)
-        .filter((item) => item.providers.sms)
+        // New automatic caregiver keys are covered through real permits in the recipient resolver suite.
+        .filter((item) => item.providers.sms && item.key !== "CAREGIVER_SERVICE_START_NOTICE" && item.key !== "CAREGIVER_SERVICE_END_NOTICE")
         .map((item) => {
             const systemTemplateKey = SMS_TEMPLATE_DELIVERY[item.key]?.systemTemplateKey;
             if (!systemTemplateKey) {
@@ -1212,7 +1478,7 @@ describe("SMS system-template variable coverage", () => {
         155,
         recipientType === MessageTriggerRecipientType.CLIENT ? null : 77,
         recipientType,
-        "010-6621-1878",
+        "010-0000-6621",
         templateKey,
         `rule-${templateKey}:fixture`,
         {
@@ -1221,8 +1487,8 @@ describe("SMS system-template variable coverage", () => {
             employeeId: recipientType === MessageTriggerRecipientType.CLIENT ? undefined : 0,
             employeeName: templateVariables["employeeName"],
             memberId: recipientType === MessageTriggerRecipientType.CLIENT ? "155" : "employee:0",
-            recipientName: templateVariables["name"] ?? templateVariables["employeeName"] ?? "김정인",
-            recipientPhone: "010-6621-1878",
+            recipientName: templateVariables["name"] ?? templateVariables["employeeName"] ?? "최가나",
+            recipientPhone: "010-0000-6621",
             buttonUrl: templateVariables["serviceRecordUrl"],
             templateVariables,
         },
@@ -1233,7 +1499,7 @@ describe("SMS system-template variable coverage", () => {
     const createDeliveryHarness = () => {
         const aligoService = {
             sendSms: jest.fn().mockResolvedValue({
-                request: { receiver: "01066211878", msgType: "LMS", testModeYn: "N" },
+                request: { receiver: "01000006621", msgType: "LMS", testModeYn: "N" },
                 response: { result_code: 1, message: "성공", msg_id: 1878, success_cnt: 1, error_cnt: 0 },
             }),
         };
@@ -1253,7 +1519,7 @@ describe("SMS system-template variable coverage", () => {
             aligoService as unknown as AligoService,
             systemTemplateService as unknown as SystemTemplateService,
             logRepository as unknown as IMessageLogRepository,
-        undefined, undefined, createLegacyAutomationDeliveryGate());
+        providerBoundary(logRepository), undefined, createLegacyAutomationDeliveryGate(), undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
         return { aligoService, logRepository, service };
     };
 
@@ -1319,7 +1585,7 @@ describe("SMS system-template variable coverage", () => {
 
             const providerRequest = aligoService.sendSms.mock.calls[0]?.[0];
             expect(providerRequest?.message).not.toMatch(/\{\{\s*\w+\s*\}\}/);
-            expect(providerRequest?.receiver).toBe("010-6621-1878");
+            expect(providerRequest?.receiver).toBe("010-0000-6621");
         },
     );
 
@@ -1415,7 +1681,7 @@ describe("SMS system-template variable coverage", () => {
         await expect(service.sendJob(job)).resolves.toBe(true);
 
         expect(aligoService.sendSms).toHaveBeenCalledWith(expect.objectContaining({
-            message: "fixture-name 산모님 연락처 010-6621-1878",
+            message: "fixture-name 산모님 연락처 010-0000-6621",
         }));
     });
 
@@ -1481,7 +1747,7 @@ describe("PRICE_INFO data guard", () => {
                 getByKeyForBranch: jest.fn().mockResolvedValue({ content: "총 금액 {{fullPrice}}원 / {{bankName}} {{accNum}}" }),
             }) as unknown as SystemTemplateService,
             overrides.logRepository as unknown as IMessageLogRepository,
-        undefined, undefined, createLegacyAutomationDeliveryGate());
+        providerBoundary(overrides.logRepository as Pick<IMessageLogRepository, "save">), undefined, createLegacyAutomationDeliveryGate(), undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
 
     it("cancels a PRICE_INFO job and does not send when price/bank data is missing", async () => {
         const aligoService = { sendSms: jest.fn() };

@@ -3,6 +3,7 @@ import { ConfigService } from "@nestjs/config";
 import { ClientEntity } from "domain/entities/client.entity";
 import {
     ClientWithInitialSchedule,
+    ServiceRecordAlertCandidate,
     ClientPhoneMatch,
     AutomaticServiceStatusUpdateResult,
     IClientRepository,
@@ -48,7 +49,39 @@ import {
     ScopedDeleteNotFoundError,
 } from "domain/errors/retention-delete-blocked.error";
 import { ordinaryAutomationJobWhere } from "application/utils/message-automation-record-sql";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
+import { assertAuthorityPointerWrite, AuthorityConflictError, discoverAuthorityClientIds } from "../utils/eformsign-contract-authority";
+import type { ServiceRecordEditJsonValue } from "domain/repositories/service-record-edit.repository.interface";
+
+const ALERT_CLIENT_PAGE_SIZE = 100;
+const ALERT_RELATION_PAGE_SIZE = 500;
+
+/** Bounded keyset reads; each callback keeps the branch predicates on every page. */
+async function readAlertRelationPages<T extends { id: string | number }>(
+    read: (after: T["id"] | undefined) => Promise<T[]>,
+): Promise<T[]> {
+    const result: T[] = [];
+    let after: T["id"] | undefined;
+    for (;;) {
+        const page = await read(after);
+        result.push(...page);
+        if (page.length < ALERT_RELATION_PAGE_SIZE) return result;
+        after = page[page.length - 1]!.id;
+    }
+}
+
+function alertDate(value: Date | null): string | null {
+    return value && Number.isFinite(value.getTime()) ? value.toISOString().slice(0, 10) : null;
+}
+
+function alertProjectionJson(value: Prisma.JsonValue): ServiceRecordEditJsonValue {
+    if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
+    if (Array.isArray(value)) return value.map(alertProjectionJson);
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+        if (item === undefined) throw new Error("Unexpected undefined JSON value");
+        return [key, alertProjectionJson(item)];
+    }));
+}
 
 const CLIENT_DELETED_CANCEL_REASON = "고객 삭제";
 
@@ -135,6 +168,144 @@ export class SbClientRepository implements IClientRepository {
         @Optional() private readonly configService?: ConfigService,
     ) {}
 
+    async findServiceRecordAlertCandidates(branchId: string): Promise<ServiceRecordAlertCandidate[]> {
+        const candidates: ServiceRecordAlertCandidate[] = [];
+        let afterClientId: number | undefined;
+        for (;;) {
+            const clients = await this.prismaService.client.findMany({
+                where: {
+                    branchId, deletedAt: null,
+                    ...(afterClientId === undefined ? {} : { id: { gt: afterClientId } }),
+                    // Do not silently select an older schedule after omitting a newer,
+                    // inconsistently owned schedule or employee.
+                    employeeSchedules: { none: { OR: [
+                        { branchId: null }, { branchId: { not: branchId } },
+                        { primaryEmployee: { OR: [{ branchId: null }, { branchId: { not: branchId } }] } },
+                    ] } },
+                },
+                orderBy: { id: "asc" }, take: ALERT_CLIENT_PAGE_SIZE,
+                select: {
+                    id: true, branchId: true, name: true, duration: true, startDate: true, endDate: true,
+                    serviceStatus: true, allowSaturdayService: true, allowSundayService: true, allowHolidayService: true,
+                },
+            });
+            if (clients.length === 0) break;
+            const clientIds = clients.map((client) => client.id);
+            const [records, schedules, babies] = await Promise.all([
+                readAlertRelationPages((after: string | undefined) => this.prismaService.service_record_case.findMany({
+                    where: { branchId, clientId: { in: clientIds }, client: { branchId, deletedAt: null },
+                        OR: [{ babyId: null }, { baby: { active: true } }],
+                        ...(after === undefined ? {} : { id: { gt: after } }) },
+                    orderBy: { id: "asc" }, take: ALERT_RELATION_PAGE_SIZE,
+                    select: { id: true, babyId: true, clientId: true, version: true, requiredSessionCount: true,
+                        startDate: true, endDate: true, plannedSessions: true, babyName: true },
+                })),
+                readAlertRelationPages((after: number | undefined) => this.prismaService.employee_schedule.findMany({
+                    where: { branchId, clientId: { in: clientIds }, client: { branchId, deletedAt: null },
+                        primaryEmployee: { branchId }, ...(after === undefined ? {} : { id: { gt: after } }) },
+                    orderBy: { id: "asc" }, take: ALERT_RELATION_PAGE_SIZE,
+                    select: {
+                        id: true, branchId: true, clientId: true, startDate: true, endDate: true,
+                        replaced: true, terminatedAt: true, primaryEmployeeId: true, secondaryEmployeeId: true,
+                        primaryEmployee: { select: { name: true } },
+                    },
+                })),
+                this.prismaService.client_baby.findMany({
+                    where: { branchId, clientId: { in: clientIds }, active: true },
+                    select: { id: true, clientId: true },
+                    orderBy: { ordinal: "asc" },
+                }),
+            ]);
+            const caseIds = records.map((record) => record.id);
+            const scheduleIds = schedules.map((schedule) => schedule.id);
+            const days = caseIds.length === 0 ? [] : await readAlertRelationPages((after: string | undefined) =>
+                this.prismaService.service_record_day.findMany({
+                    where: { branchId, OR: [
+                        { serviceRecordCaseId: { in: caseIds } },
+                        { scheduleId: { in: scheduleIds }, schedule: { branchId, client: { branchId, deletedAt: null }, primaryEmployee: { branchId } } },
+                    ], ...(after === undefined ? {} : { id: { gt: after } }) },
+                    orderBy: { id: "asc" }, take: ALERT_RELATION_PAGE_SIZE,
+                    select: { id: true, serviceRecordCaseId: true, scheduleId: true, caseSessionIndex: true,
+                        sessionIndex: true, serviceDate: true, employeeId: true },
+                }));
+            const recordAssignments = caseIds.length === 0 ? [] : await readAlertRelationPages((after: string | undefined) =>
+                this.prismaService.service_record_assignment.findMany({
+                    where: { branchId, serviceRecordCaseId: { in: caseIds }, scheduleId: { in: scheduleIds },
+                        ...(after === undefined ? {} : { id: { gt: after } }) },
+                    orderBy: { id: "asc" }, take: ALERT_RELATION_PAGE_SIZE,
+                    select: { id: true, branchId: true, serviceRecordCaseId: true, scheduleId: true,
+                        employeeId: true, startDate: true, endDate: true, employeeNameSnapshot: true },
+                }));
+            const schedulesById = new Map(schedules.map((schedule) => [schedule.id, schedule]));
+            const clientsById = new Map(clients.map((client) => [client.id, client]));
+            const daysByCase = new Map<string, typeof days>();
+            for (const day of days) {
+                if (day.serviceRecordCaseId === null) continue;
+                const group = daysByCase.get(day.serviceRecordCaseId) ?? [];
+                group.push(day);
+                daysByCase.set(day.serviceRecordCaseId, group);
+            }
+            for (const record of records) {
+                const client = record.clientId === null ? undefined : clientsById.get(record.clientId);
+                if (!client) continue;
+                const caseAssignments = recordAssignments.filter(({ serviceRecordCaseId }) => serviceRecordCaseId === record.id);
+                if (caseAssignments.length === 0) continue;
+                const familyBabies = babies.filter(({ clientId }) => clientId === client.id);
+                const rank = familyBabies.findIndex((baby) => baby.id === record.babyId) + 1;
+                const sourceDays = daysByCase.get(record.id) ?? [];
+                const ownedScheduleIds = new Set(caseAssignments.map(({ scheduleId }) => scheduleId));
+                const singleton = records.filter(({ clientId }) => clientId === client.id).length === 1 && familyBabies.length <= 1;
+                const localDays = singleton
+                    ? [...sourceDays, ...days.filter((day) => day.serviceRecordCaseId === null && ownedScheduleIds.has(day.scheduleId))]
+                    : sourceDays;
+                const counts = new Map<number, number>();
+                for (const day of sourceDays) {
+                    const index = day.caseSessionIndex ?? day.sessionIndex;
+                    counts.set(index, (counts.get(index) ?? 0) + 1);
+                }
+                candidates.push({
+                    rank: rank || null,
+                    babyCount: familyBabies.length || null,
+                    legacyName: record.babyId === null ? record.babyName : null,
+                    source: {
+                        caseId: record.id, caseVersion: record.version, requiredSessionCount: record.requiredSessionCount,
+                        startDate: alertDate(record.startDate), endDate: alertDate(record.endDate),
+                        plannedSessions: alertProjectionJson(record.plannedSessions),
+                        client: { ...client, startDate: alertDate(client.startDate), endDate: alertDate(client.endDate) },
+                        sessions: sourceDays.map((day) => ({
+                            sessionIndex: day.caseSessionIndex ?? day.sessionIndex, serviceDate: alertDate(day.serviceDate) ?? "",
+                            scheduleId: day.scheduleId, employeeId: day.employeeId,
+                            ambiguous: (counts.get(day.caseSessionIndex ?? day.sessionIndex) ?? 0) > 1,
+                        })),
+                        // Same field precedence as ServiceRecordEditRepository.loadSourceWithClient.
+                        assignments: caseAssignments.flatMap((assignment) => {
+                            const schedule = assignment.scheduleId === null ? undefined : schedulesById.get(assignment.scheduleId);
+                            if (!schedule || schedule.clientId !== client.id) return [];
+                            return [{
+                                id: assignment.id, branchId: assignment.branchId,
+                                serviceRecordCaseId: assignment.serviceRecordCaseId, scheduleId: schedule.id,
+                                employeeId: assignment.employeeId ?? schedule.primaryEmployeeId,
+                                startDate: alertDate(assignment.startDate) ?? "", endDate: alertDate(assignment.endDate) ?? "",
+                                replaced: schedule.replaced || schedule.terminatedAt !== null,
+                                employeeName: assignment.employeeNameSnapshot,
+                                scheduleStartDate: alertDate(schedule.startDate) ?? "", scheduleEndDate: alertDate(schedule.endDate) ?? "",
+                                scheduleTerminatedAt: schedule.terminatedAt?.toISOString() ?? null,
+                                primaryEmployeeId: schedule.primaryEmployeeId, secondaryEmployeeId: schedule.secondaryEmployeeId,
+                                primaryEmployeeName: assignment.employeeNameSnapshot,
+                            }];
+                        }),
+                    },
+                    assignmentSessions: localDays.flatMap((day) => day.scheduleId === null ? [] : [{
+                        scheduleId: day.scheduleId, sessionIndex: day.caseSessionIndex ?? day.sessionIndex, serviceDate: alertDate(day.serviceDate) ?? "",
+                    }]),
+                });
+            }
+            if (clients.length < ALERT_CLIENT_PAGE_SIZE) break;
+            afterClientId = clients[clients.length - 1]!.id;
+        }
+        return candidates;
+    }
+
     private async getClientSelect(capabilityClient: SchemaCapabilityClient = this.prismaService) {
         const supportsCreatedAt = await hasColumn(capabilityClient, "client", "created_at");
         const supportsAreaId = await hasColumn(capabilityClient, "client", "area_id");
@@ -151,6 +322,7 @@ export class SbClientRepository implements IClientRepository {
             fullPrice: true,
             grant: true,
             actualPrice: true,
+            copaymentReceivedDate: true,
             startDate: true,
             endDate: true,
             careCenter: true,
@@ -432,17 +604,18 @@ export class SbClientRepository implements IClientRepository {
         };
     }
 
-    async create(branchid: string, client: ClientEntity, transaction?: Prisma.TransactionClient): Promise<ClientEntity> {
+    async create(branchid: string, client: ClientEntity, transaction?: Prisma.TransactionClient, prelockedAuthorityOwnerIds?: readonly number[]): Promise<ClientEntity> {
+        if (client.eDocId !== null && !transaction) return this.prismaService.$transaction(tx => this.create(branchid, client, tx, prelockedAuthorityOwnerIds));
         const queryClient = transaction ?? this.prismaService;
         const select = await this.getClientSelect(queryClient);
         const data = await this.getClientCreateData(client, queryClient);
-        const created = await queryClient.client.create({
+        const created = await this.createWithAuthorityFence(queryClient, branchid, client.eDocId, prelockedAuthorityOwnerIds, () => queryClient.client.create({
             data: {
                 ...data,
                 branchId: branchid,
             },
             select,
-        });
+        }));
         return ClientMapper.toDomain(created as any);
     }
 
@@ -451,11 +624,13 @@ export class SbClientRepository implements IClientRepository {
         client: ClientEntity,
         schedule: InitialClientSchedule,
         transaction?: Prisma.TransactionClient,
+        prelockedAuthorityOwnerIds?: readonly number[],
     ): Promise<ClientWithInitialSchedule> {
+        if (client.eDocId !== null && !transaction) return this.prismaService.$transaction(tx => this.createWithInitialSchedule(branchid, client, schedule, tx, prelockedAuthorityOwnerIds));
         const queryClient = transaction ?? this.prismaService;
         const select = await this.getClientSelect(queryClient);
         const data = await this.getClientCreateData(client, queryClient);
-        const created = await queryClient.client.create({
+        const created = await this.createWithAuthorityFence(queryClient, branchid, client.eDocId, prelockedAuthorityOwnerIds, () => queryClient.client.create({
             data: {
                 ...data,
                 branchId: branchid,
@@ -479,7 +654,7 @@ export class SbClientRepository implements IClientRepository {
                     take: 1,
                 },
             },
-        });
+        }));
         const scheduleId = created.employeeSchedules[0]?.id;
         if (scheduleId === undefined) {
             throw new Error("Initial employee schedule was not created");
@@ -491,12 +666,38 @@ export class SbClientRepository implements IClientRepository {
         };
     }
 
+    private async createWithAuthorityFence<T extends { id: number }>(
+        tx: Prisma.TransactionClient, branchId: string, documentId: string | null,
+        prelockedAuthorityOwnerIds: readonly number[] | undefined, create: () => Promise<T>,
+    ): Promise<T> {
+        if (documentId === null) return create();
+        // A supplied snapshot must never expand after the caller has locked employees.
+        const owners = prelockedAuthorityOwnerIds ?? await discoverAuthorityClientIds(tx, branchId, [documentId]);
+        if (owners.length) await assertAuthorityPointerWrite(tx, { branchId, clientIds: owners, documentIds: [documentId] });
+        await tx.$executeRaw`SAVEPOINT client_authority_create`;
+        try {
+            const created = await create();
+            // Only the new unpublished client is a new lock here: no other transaction can see it.
+            // Rediscovery in the guard rejects new owners before acquiring their client locks.
+            await assertAuthorityPointerWrite(tx, { branchId, clientIds: [created.id, ...owners], documentIds: [documentId] });
+            await tx.$executeRaw`RELEASE SAVEPOINT client_authority_create`;
+            return created;
+        } catch (error) {
+            // Keep caller-owned work intact even when it catches this refusal and commits.
+            await tx.$executeRaw`ROLLBACK TO SAVEPOINT client_authority_create`;
+            await tx.$executeRaw`RELEASE SAVEPOINT client_authority_create`;
+            throw error;
+        }
+    }
+
     async update(
         branchid: string,
         client: ClientEntity,
         transaction?: Prisma.TransactionClient,
     ): Promise<ClientEntity> {
+        if (!transaction) return this.prismaService.$transaction(tx => this.update(branchid, client, tx));
         const db = transaction ?? this.prismaService;
+        if (!await this.guardPointerChange(db, branchid, client.id, client.eDocId)) throw new Error("Client not found for branch");
         const select = await this.getClientSelect(db);
         const data = await this.getClientUpdateData(client, db);
         const result = await db.client.updateMany({
@@ -514,6 +715,20 @@ export class SbClientRepository implements IClientRepository {
             throw new Error("Client not found after update");
         }
         return ClientMapper.toDomain(updated as any);
+    }
+
+    private async guardPointerChange(tx: Prisma.TransactionClient, branchId: string, id: number, next: string | null): Promise<boolean> {
+        const peek = await tx.client.findFirst({ where: { id, branchId, deletedAt: null }, select: { eDocId: true } });
+        if (!peek) return false;
+        const documentIds = [...new Set([peek.eDocId, next].filter((value): value is string => value !== null))];
+        const owners = peek.eDocId !== next ? await discoverAuthorityClientIds(tx, branchId, documentIds) : [];
+        const clientIds = [...new Set([id, ...owners])].sort((a, b) => a - b);
+        await tx.$queryRaw(Prisma.sql`SELECT id FROM client WHERE branch_id = ${branchId}::uuid
+            AND id IN (${Prisma.join(clientIds)}) ORDER BY id FOR UPDATE`);
+        const current = await tx.client.findFirst({ where: { id, branchId, deletedAt: null }, select: { eDocId: true } });
+        if (!current || current.eDocId !== peek.eDocId) throw new AuthorityConflictError();
+        if (current.eDocId !== next) await assertAuthorityPointerWrite(tx, { branchId, clientIds, documentIds });
+        return true;
     }
 
     async updateServiceStatusIfCurrent(
@@ -547,6 +762,7 @@ export class SbClientRepository implements IClientRepository {
         transaction?: Prisma.TransactionClient,
     ): Promise<ClientEntity | null> {
         const apply = async (tx: Prisma.TransactionClient): Promise<ClientEntity | null> => {
+            if (updates.eDocId !== undefined && !await this.guardPointerChange(tx, branchid, id, updates.eDocId)) return null;
             const current = await this.findByIdForUpdate(branchid, id, tx);
             if (!current || clientAgentTargetVersion(current) !== expectedTargetVersion) {
                 return null;
@@ -591,6 +807,12 @@ export class SbClientRepository implements IClientRepository {
                 FROM (
                     SELECT 1 FROM "employee_schedule"
                     WHERE "client_id" = ${id}
+                    UNION ALL
+                    SELECT 1 FROM "client_baby"
+                    WHERE "branch_id" = ${branchid}::uuid AND "client_id" = ${id}
+                    UNION ALL
+                    SELECT 1 FROM "service_record_team_slot"
+                    WHERE "branch_id" = ${branchid}::uuid AND "client_id" = ${id}
                     UNION ALL
                     SELECT 1 FROM "service_record_case"
                     WHERE "client_id" = ${id}

@@ -1,5 +1,6 @@
 import { ConflictException, ForbiddenException, NotFoundException } from "@nestjs/common";
 import { AdminServiceRecordService } from "application/services/admin-service-record.service";
+import { serviceRecordSignatureFingerprint } from "application/utils/service-record-signature-fingerprint";
 import { MESSAGE_AUTOMATION_PARENT_DISABLED_REASON } from "application/services/message-automation-activation.service";
 import { MessageTriggerService } from "application/services/message-trigger.service";
 import { ServiceRecordLinkService } from "application/services/service-record-link.service";
@@ -9,32 +10,39 @@ import {
     SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY,
 } from "domain/constants/service-record-link-message";
 import { EFORMSIGN_DOCUMENT_KIND } from "domain/entities/eformsign-doc.entity";
+import type { IServiceRecordEditRepository } from "domain/repositories/service-record-edit.repository.interface";
 import { KOREAN_HOLIDAY_CALENDAR, createKrBusinessDayCalendar } from "domain/utils/business-days";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
 
 describe("AdminServiceRecordService", () => {
-    const createPrisma = () => ({
-        client: {
-            findFirst: jest.fn(),
-        },
-        service_record_case: {
-            findFirst: jest.fn().mockResolvedValue(null),
-        },
-        employee_schedule: {
-            findMany: jest.fn(),
-            findFirst: jest.fn(),
-        },
-        message_trigger_job: {
-            findMany: jest.fn(),
-        },
-        message_log: {
-            findMany: jest.fn(),
-        },
-        eformsign_doc: {
-            findMany: jest.fn().mockResolvedValue([]),
-        },
-    });
+    const branchId = "11111111-1111-4111-8111-111111111111";
+    const caseId = "22222222-2222-4222-8222-222222222222";
+    const persistedCase = { id: caseId, babyId: null, days: [], status: "IN_PROGRESS", requiredSessionCount: 0 };
+    const createPrisma = () => {
+        const findCase = jest.fn().mockResolvedValue(null);
+        return {
+            $transaction: jest.fn(async (run: (tx: { $queryRaw: jest.Mock }) => Promise<unknown>) => run({
+                $queryRaw: jest.fn().mockResolvedValue([{ id: "case-1", status: "failed", version: 3 }]),
+            })),
+            client: { findFirst: jest.fn().mockResolvedValue({ id: 100, fetalConfirmation: null }) },
+            service_record_case: {
+                findFirst: findCase,
+                findMany: jest.fn(async () => {
+                    const row = await findCase();
+                    return row ? [{ babyId: null, _count: { days: 0 }, ...row }] : [];
+                }),
+            },
+            client_baby: { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) },
+            service_record_baby_assignment: { findMany: jest.fn().mockResolvedValue([]) },
+            service_record_assignment: { findMany: jest.fn().mockResolvedValue([]) },
+            service_record: { findMany: jest.fn().mockResolvedValue([]) },
+            employee_schedule: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn() },
+            message_trigger_job: { findMany: jest.fn().mockResolvedValue([]) },
+            message_log: { findMany: jest.fn().mockResolvedValue([]) },
+            eformsign_doc: { findMany: jest.fn().mockResolvedValue([]) },
+        };
+    };
 
     const createLinkService = () => ({
         prepareLink: jest.fn().mockResolvedValue({
@@ -60,7 +68,7 @@ describe("AdminServiceRecordService", () => {
 
     const createSchedule = (id: number, startDate: string) => ({
         id,
-        branchId: "branch-1",
+        branchId,
         clientId: 100,
         startDate: new Date(startDate),
         endDate: new Date("2026-07-12T00:00:00.000Z"),
@@ -80,6 +88,28 @@ describe("AdminServiceRecordService", () => {
         serviceRecord: null,
         serviceRecordDays: [],
         serviceRecordTokens: [],
+    });
+
+    it.each([null, new Date("2026-11-09T06:00:00.000Z")])("includes the ISO keep timestamp in overview sessions: %s", async (keptAt) => {
+        const prisma = createPrisma();
+        const session = {
+            caseSessionIndex: 1, sessionIndex: 11, serviceDate: new Date("2026-07-01"), locked: true,
+            submittedAt: new Date("2026-07-01"), updatedAt: new Date("2026-07-01"),
+            answers: {}, etcService: null, notes: null, paymentConfirmed: true, momApproval: "approved",
+            employeeId: 31, employeeNameSnapshot: "Provider", formVersion: 1, periodMismatchKeptAt: keptAt,
+        };
+        const schedule = { ...createSchedule(1, "2026-07-01"), serviceRecordDays: [session] };
+        prisma.employee_schedule.findMany.mockResolvedValue([schedule]);
+        prisma.message_trigger_job.findMany.mockResolvedValue([]);
+        prisma.message_log.findMany.mockResolvedValue([]);
+        prisma.service_record_case.findFirst.mockResolvedValue({
+            id: "case-1", status: "IN_PROGRESS", startDate: schedule.startDate, endDate: schedule.endDate,
+            requiredSessionCount: 5, days: [session],
+        });
+        const service = new AdminServiceRecordService(prisma as never, createLinkService() as never, createTriggerService() as never, createHolidayCalendarStub());
+        const overview = await service.getClientOverview(branchId, 100);
+        expect(overview.record?.sessions[0]).toMatchObject({ sessionIndex: 1, periodMismatchKeptAt: keptAt?.toISOString() ?? null });
+        expect(overview.assignments[0]?.sessions[0]).toMatchObject({ sessionIndex: 1, periodMismatchKeptAt: keptAt?.toISOString() ?? null });
     });
 
     it.each([
@@ -103,7 +133,7 @@ describe("AdminServiceRecordService", () => {
                 createLinkService() as unknown as ServiceRecordLinkService,
                 createTriggerService() as unknown as MessageTriggerService, createHolidayCalendarStub(),
             );
-            const overview = await service.getClientOverview("branch-1", 100);
+            const overview = await service.getClientOverview(branchId, 100);
             expect(overview.assignments[0]?.link.token?.state).toBe(state);
         } finally {
             jest.useRealTimers();
@@ -148,7 +178,7 @@ describe("AdminServiceRecordService", () => {
             createTriggerService() as unknown as MessageTriggerService, createHolidayCalendarStub(),
         );
 
-        const overview = await service.getClientOverview("branch-1", 100);
+        const overview = await service.getClientOverview(branchId, 100);
 
         expect(overview.record?.totalSessions).toBe(expected);
     });
@@ -168,7 +198,7 @@ describe("AdminServiceRecordService", () => {
             createLinkService() as unknown as ServiceRecordLinkService,
             createTriggerService() as unknown as MessageTriggerService, createHolidayCalendarStub(),
         );
-        const overview = await service.getClientOverview("branch-1", 100);
+        const overview = await service.getClientOverview(branchId, 100);
         expect(overview.assignments[0]?.totalSessions).toBe(4);
         expect(schedule.client.duration).toBe(15);
     });
@@ -217,9 +247,9 @@ describe("AdminServiceRecordService", () => {
             createTriggerService() as unknown as MessageTriggerService, holidayCalendar,
         );
 
-        const overview = await service.getClientOverview("branch-1", 100);
+        const overview = await service.getClientOverview(branchId, 100);
 
-        expect(holidayCalendar.forBranch).toHaveBeenCalledWith("branch-1");
+        expect(holidayCalendar.forBranch).toHaveBeenCalledWith(branchId);
         expect(overview.record?.totalSessions).toBe(3);
         expect(overview.assignments[0]?.totalSessions).toBe(3);
     });
@@ -235,7 +265,10 @@ describe("AdminServiceRecordService", () => {
         prisma.service_record_case.findFirst.mockResolvedValue(null);
         prisma.employee_schedule.findMany.mockResolvedValue([]);
 
-        await expect(service.getClientEditor("branch-1", 100)).resolves.toEqual({
+        await expect(service.getClientEditor(branchId, 100)).resolves.toEqual({
+            cases: [],
+            legacyLinkAssignment: null,
+            serviceDays: { saturday: false, sunday: false, holiday: false },
             record: null,
             assignments: [],
             scheduleProjection: {
@@ -248,11 +281,129 @@ describe("AdminServiceRecordService", () => {
         });
 
         expect(prisma.client.findFirst).toHaveBeenCalledWith({
-            where: { id: 100, branchId: "branch-1", deletedAt: null },
-            select: { id: true },
+            where: { id: 100, branchId, deletedAt: null },
+            select: { fetalConfirmation: true, serviceStatus: true, allowSaturdayService: true, allowSundayService: true, allowHolidayService: true },
         });
-        expect(prisma.service_record_case.findFirst).toHaveBeenCalled();
+        expect(prisma.service_record_case.findMany).toHaveBeenCalled();
         expect(prisma.employee_schedule.findMany).toHaveBeenCalled();
+    });
+
+    describe("getClientEditor admin edit confirmations", () => {
+        type Revision = NonNullable<Awaited<ReturnType<IServiceRecordEditRepository["findRevisionForChanges"]>>>;
+        const t1 = "2026-11-01T01:00:00.000Z";
+        const t2 = "2026-11-02T01:00:00.000Z";
+        const t3 = "2026-11-03T01:00:00.000Z";
+
+        function createEditor(revisions: Revision[] = [], withProjection = true, withRepository = true) {
+            const prisma = createPrisma();
+            prisma.client.findFirst.mockResolvedValue({ id: 100 });
+            const repository = {
+                loadSource: jest.fn().mockResolvedValue(null),
+                listRevisionsForChanges: jest.fn().mockResolvedValue(revisions),
+            };
+            const service = new AdminServiceRecordService(
+                prisma as never, createLinkService() as never, createTriggerService() as never,
+                createHolidayCalendarStub(), undefined, withRepository ? repository as never : undefined,
+            );
+            prisma.service_record_case.findFirst.mockResolvedValue(persistedCase);
+            if (!withProjection) jest.spyOn(
+                service as unknown as { loadScheduleProjection: () => Promise<unknown> }, "loadScheduleProjection",
+            ).mockResolvedValueOnce(undefined);
+            return { service, repository, prisma };
+        }
+
+        function revisionFixture(): Revision[] {
+            const before = [1, 2, 3, 4].map((sessionIndex) => ({
+                sessionIndex, serviceDate: `2026-11-0${sessionIndex}`, answers: {}, notes: null,
+            }));
+            const after1 = before.map((session) => ({
+                ...session,
+                ...(session.sessionIndex === 1 ? { answers: { care: "done" } } : {}),
+                ...(session.sessionIndex === 3 ? { serviceDate: "2026-11-05" } : {}),
+            }));
+            const after2 = after1.map((session) => ({
+                ...session, ...(session.sessionIndex === 3 ? { notes: "admin correction" } : {}),
+            }));
+            const plansBefore = [
+                { sessionIndex: 5, serviceDate: "2026-11-06" },
+                { sessionIndex: 6, serviceDate: "2026-11-09" },
+            ];
+            const plansAfter = [
+                { sessionIndex: 5, serviceDate: "2026-11-09" },
+                { sessionIndex: 6, serviceDate: "2026-11-10" },
+            ];
+            return [
+                {
+                    id: "revision-1", revisionNumber: 1, confirmedAt: new Date(t1), formVersionAtConfirm: 1,
+                    beforeSnapshot: { sessions: before }, payload: { sessions: after1 }, plannedSessions: [],
+                },
+                {
+                    id: "revision-2", revisionNumber: 2, confirmedAt: new Date(t2), formVersionAtConfirm: 1,
+                    beforeSnapshot: { sessions: after1 }, payload: { sessions: after2 }, plannedSessions: [],
+                },
+                {
+                    id: "revision-3", revisionNumber: 3, confirmedAt: new Date(t3), formVersionAtConfirm: 1,
+                    beforeSnapshot: { sessions: after2, plannedSessions: plansBefore },
+                    payload: { sessions: after2 }, plannedSessions: plansAfter,
+                },
+                {
+                    id: "legacy", revisionNumber: 4, confirmedAt: new Date("2026-11-04T01:00:00.000Z"),
+                    formVersionAtConfirm: 1, beforeSnapshot: null, payload: { sessions: before }, plannedSessions: [],
+                },
+                {
+                    id: "header-only", revisionNumber: 5, confirmedAt: new Date("2026-11-05T01:00:00.000Z"),
+                    formVersionAtConfirm: 1,
+                    beforeSnapshot: { header: { momName: "Before" }, sessions: after2, plannedSessions: plansAfter },
+                    payload: { header: { momName: "After" }, sessions: after2 }, plannedSessions: plansAfter,
+                },
+            ];
+        }
+
+        it.each([true, false])("returns latest confirmations including planned-only followers (projection: %s)", async (withProjection) => {
+            const { service, repository } = createEditor(revisionFixture(), withProjection);
+            const editor = await service.getClientEditor(branchId, 100);
+            expect(editor.adminEditConfirmedAtBySession).toEqual([
+                { sessionIndex: 1, confirmedAt: t1 },
+                { sessionIndex: 3, confirmedAt: t2 },
+                { sessionIndex: 5, confirmedAt: t3 },
+                { sessionIndex: 6, confirmedAt: t3 },
+            ]);
+            expect(repository.listRevisionsForChanges).toHaveBeenCalledTimes(1);
+            expect(repository.listRevisionsForChanges).toHaveBeenCalledWith(branchId, 100, caseId);
+        });
+
+        it("uses projected fingerprints to include only sessions whose signature changed", async () => {
+            const fingerprint = serviceRecordSignatureFingerprint("data:image/png;base64,original");
+            const before = [1, 2].map((sessionIndex) => ({ sessionIndex, clientSignatureFingerprint: fingerprint }));
+            const { service } = createEditor([{
+                id: "projected-revision", revisionNumber: 1, confirmedAt: new Date(t1), formVersionAtConfirm: 1,
+                beforeSnapshot: { sessions: before },
+                payload: { sessions: [before[0]!, { sessionIndex: 2, clientSignatureFingerprint: serviceRecordSignatureFingerprint("data:image/png;base64,replaced") }] },
+                plannedSessions: [],
+            }]);
+            expect((await service.getClientEditor(branchId, 100)).adminEditConfirmedAtBySession).toEqual([
+                { sessionIndex: 2, confirmedAt: t1 },
+            ]);
+        });
+
+        it("returns an empty list when there are no revisions", async () => {
+            const { service } = createEditor();
+            expect((await service.getClientEditor(branchId, 100)).adminEditConfirmedAtBySession).toEqual([]);
+        });
+
+        it("omits confirmations without throwing when the edit repository is unbound", async () => {
+            const { service, repository } = createEditor([], false, false);
+            expect(await service.getClientEditor(branchId, 100)).not.toHaveProperty("adminEditConfirmedAtBySession");
+            expect(repository.listRevisionsForChanges).not.toHaveBeenCalled();
+        });
+
+        it("does not read revisions before rejecting a foreign client", async () => {
+            const { service, repository, prisma } = createEditor();
+            // The branch-owned client lookup must precede every history read.
+            prisma.client.findFirst.mockResolvedValue(null);
+            await expect(service.getClientEditor("foreign-branch", 100)).rejects.toBeInstanceOf(NotFoundException);
+            expect(repository.listRevisionsForChanges).not.toHaveBeenCalled();
+        });
     });
 
     it("adds the canonical all-session projection to the regular overview for unwritten slots", async () => {
@@ -276,7 +427,7 @@ describe("AdminServiceRecordService", () => {
             sessions: [],
             assignments: [{
                 id: assignmentId,
-                branchId: "branch-1",
+                branchId,
                 serviceRecordCaseId: "case-1",
                 scheduleId: 55,
                 employeeId: 9,
@@ -302,7 +453,7 @@ describe("AdminServiceRecordService", () => {
             })),
             client: {
                 id: 100,
-                branchId: "branch-1",
+                branchId,
                 name: "김산모",
                 duration: 15,
                 startDate: "2026-09-01",
@@ -311,7 +462,7 @@ describe("AdminServiceRecordService", () => {
             },
         };
         prisma.client.findFirst.mockResolvedValue({ id: 100 });
-        prisma.service_record_case.findFirst.mockResolvedValue(null);
+        prisma.service_record_case.findFirst.mockResolvedValue(persistedCase);
         prisma.employee_schedule.findMany.mockResolvedValue([]);
         const editRepository = { loadSource: jest.fn().mockResolvedValue(source) };
         const service = new AdminServiceRecordService(
@@ -322,7 +473,7 @@ describe("AdminServiceRecordService", () => {
             editRepository as never,
         );
 
-        const overview = await service.getClientOverview("branch-1", 100);
+        const overview = await service.getClientOverview(branchId, 100);
 
         expect(overview.scheduleProjection?.blockingReasons).toEqual([]);
         expect(overview.scheduleProjection?.entries.map((entry) => entry.serviceDate)).toEqual([
@@ -335,7 +486,8 @@ describe("AdminServiceRecordService", () => {
             scheduleId: 55,
             employeeId: 9,
         }));
-        expect(editRepository.loadSource).toHaveBeenCalledWith("branch-1", { clientId: 100 });
+        expect(editRepository.loadSource).toHaveBeenCalledWith(branchId, { clientId: 100, caseId });
+        expect(overview).not.toHaveProperty("adminEditConfirmedAtBySession");
     });
 
     describe("client service days", () => {
@@ -354,7 +506,7 @@ describe("AdminServiceRecordService", () => {
                 sessions: [],
                 assignments: [{
                     id: assignmentId,
-                    branchId: "branch-1",
+                    branchId,
                     serviceRecordCaseId: "case-1",
                     scheduleId: 55,
                     employeeId: 9,
@@ -372,7 +524,7 @@ describe("AdminServiceRecordService", () => {
                 plannedSessions: null,
                 client: {
                     id: 100,
-                    branchId: "branch-1",
+                    branchId,
                     name: "김산모",
                     duration: 15,
                     startDate: "2026-09-04",
@@ -385,10 +537,13 @@ describe("AdminServiceRecordService", () => {
         function serviceFor(flags: Record<string, boolean | null>, withRepository = true) {
             const prisma = createPrisma();
             prisma.client.findFirst.mockResolvedValue({ id: 100, ...flags });
-            prisma.service_record_case.findFirst.mockResolvedValue(null);
+            prisma.service_record_case.findFirst.mockResolvedValue(persistedCase);
             // No schedules at all: the schedules' client include cannot carry the flags.
             prisma.employee_schedule.findMany.mockResolvedValue([]);
-            const editRepository = { loadSource: jest.fn().mockResolvedValue(legacySource()) };
+            const editRepository = {
+                loadSource: jest.fn().mockResolvedValue(legacySource()),
+                listRevisionsForChanges: jest.fn().mockResolvedValue([]),
+            };
             const service = new AdminServiceRecordService(
                 prisma as unknown as PrismaService,
                 createLinkService() as unknown as ServiceRecordLinkService,
@@ -401,7 +556,7 @@ describe("AdminServiceRecordService", () => {
 
         it("returns the toggles and projects the editor on the client's own calendar, even without schedules", async () => {
             const saturday = serviceFor({ allowSaturdayService: true, allowSundayService: false, allowHolidayService: false });
-            const editor = await saturday.service.getClientEditor("branch-1", 100);
+            const editor = await saturday.service.getClientEditor(branchId, 100);
             expect(editor.serviceDays).toEqual({ saturday: true, sunday: false, holiday: false });
             expect(editor.assignments).toEqual([]);
             expect(editor.scheduleProjection?.blockingReasons).toEqual([]);
@@ -409,12 +564,12 @@ describe("AdminServiceRecordService", () => {
                 "2026-09-04", "2026-09-05", "2026-09-07",
             ]);
             expect(saturday.prisma.client.findFirst).toHaveBeenCalledWith({
-                where: { id: 100, branchId: "branch-1" },
-                select: { allowSaturdayService: true, allowSundayService: true, allowHolidayService: true },
+                where: { id: 100, branchId, deletedAt: null },
+                select: { fetalConfirmation: true, serviceStatus: true, allowSaturdayService: true, allowSundayService: true, allowHolidayService: true },
             });
 
             const weekdaysOnly = serviceFor({ allowSaturdayService: false, allowSundayService: false, allowHolidayService: false });
-            const plain = await weekdaysOnly.service.getClientEditor("branch-1", 100);
+            const plain = await weekdaysOnly.service.getClientEditor(branchId, 100);
             expect(plain.serviceDays).toEqual({ saturday: false, sunday: false, holiday: false });
             expect(plain.scheduleProjection?.entries.map((entry) => entry.serviceDate)).toEqual([
                 "2026-09-04", "2026-09-07", "2026-09-08",
@@ -423,13 +578,13 @@ describe("AdminServiceRecordService", () => {
 
         it("carries the toggles on the regular overview and treats a null flag as off", async () => {
             const { service } = serviceFor({ allowSaturdayService: null, allowSundayService: true, allowHolidayService: null });
-            const overview = await service.getClientOverview("branch-1", 100);
+            const overview = await service.getClientOverview(branchId, 100);
             expect(overview.serviceDays).toEqual({ saturday: false, sunday: true, holiday: false });
         });
 
         it("keeps the toggles when the editor falls back without an edit repository", async () => {
             const { service } = serviceFor({ allowSaturdayService: true, allowSundayService: false, allowHolidayService: false }, false);
-            const editor = await service.getClientEditor("branch-1", 100);
+            const editor = await service.getClientEditor(branchId, 100);
             expect(editor.serviceDays).toEqual({ saturday: true, sunday: false, holiday: false });
             expect(editor.scheduleProjection?.blockingReasons).toEqual([
                 expect.objectContaining({ code: "EDITOR_PROJECTION_UNAVAILABLE" }),
@@ -446,7 +601,7 @@ describe("AdminServiceRecordService", () => {
                 createTriggerService() as unknown as MessageTriggerService,
                 createHolidayCalendarStub(),
             );
-            const overview = await service.getClientOverview("branch-1", 100);
+            const overview = await service.getClientOverview(branchId, 100);
             expect(overview.serviceDays).toBeUndefined();
         });
     });
@@ -494,6 +649,7 @@ describe("AdminServiceRecordService", () => {
         } as never);
         prisma.employee_schedule.findMany.mockResolvedValue([]);
         const editRepository = {
+            listRevisionsForChanges: jest.fn().mockResolvedValue([]),
             loadSource: jest.fn().mockResolvedValue({
                 caseId: "case-unsupported",
                 caseVersion: 1,
@@ -514,7 +670,7 @@ describe("AdminServiceRecordService", () => {
                 plannedSessions: null,
                 client: {
                     id: 100,
-                    branchId: "branch-1",
+                    branchId,
                     name: "김산모",
                     duration: null,
                     startDate: "2028-01-03",
@@ -531,7 +687,7 @@ describe("AdminServiceRecordService", () => {
             editRepository as never,
         );
 
-        const overview = await service.getClientEditor("branch-1", 100);
+        const overview = await service.getClientEditor(branchId, 100);
 
         expect(overview.record?.totalSessions).toBe(0);
         expect(overview.record?.sessions).toHaveLength(1);
@@ -555,7 +711,7 @@ describe("AdminServiceRecordService", () => {
         );
         prisma.client.findFirst.mockResolvedValue(null);
 
-        const rejection = service.getClientEditor("branch-1", 404);
+        const rejection = service.getClientEditor(branchId, 404);
         await expect(rejection).rejects.toBeInstanceOf(NotFoundException);
         await expect(rejection).rejects.toMatchObject({
             status: 404,
@@ -567,8 +723,8 @@ describe("AdminServiceRecordService", () => {
         });
 
         expect(prisma.client.findFirst).toHaveBeenCalledWith({
-            where: { id: 404, branchId: "branch-1", deletedAt: null },
-            select: { id: true },
+            where: { id: 404, branchId, deletedAt: null },
+            select: { fetalConfirmation: true, serviceStatus: true, allowSaturdayService: true, allowSundayService: true, allowHolidayService: true },
         });
         expect(prisma.service_record_case.findFirst).not.toHaveBeenCalled();
         expect(prisma.employee_schedule.findMany).not.toHaveBeenCalled();
@@ -627,11 +783,11 @@ describe("AdminServiceRecordService", () => {
             createTriggerService() as unknown as MessageTriggerService, createHolidayCalendarStub(),
         );
 
-        const overview = await service.getClientOverview("branch-1", 100);
+        const overview = await service.getClientOverview(branchId, 100);
         expect(overview.record?.sessions[0]).not.toHaveProperty("clientSignature");
         expect(overview.record?.sessions[0]).not.toHaveProperty("clientSignedAt");
 
-        const editor = await service.getClientEditor("branch-1", 100);
+        const editor = await service.getClientEditor(branchId, 100);
         expect(editor.record?.sessions[0]).toEqual(expect.objectContaining({
             clientSignature: "data:image/png;base64,stored",
             clientSignedAt: session.clientSignedAt,
@@ -654,7 +810,7 @@ describe("AdminServiceRecordService", () => {
         prisma.message_trigger_job.findMany.mockResolvedValue([
             {
                 id: "job-4",
-                branchId: "branch-1",
+                branchId,
                 employeeScheduleId: 4,
                 ruleId: SERVICE_RECORD_LINK_RULE_ID,
                 status: "sent",
@@ -663,7 +819,7 @@ describe("AdminServiceRecordService", () => {
             },
             {
                 id: "job-3",
-                branchId: "branch-1",
+                branchId,
                 employeeScheduleId: 3,
                 ruleId: SERVICE_RECORD_LINK_RULE_ID,
                 status: "sent",
@@ -672,7 +828,7 @@ describe("AdminServiceRecordService", () => {
             },
             {
                 id: "job-2",
-                branchId: "branch-1",
+                branchId,
                 employeeScheduleId: 2,
                 ruleId: SERVICE_RECORD_LINK_RULE_ID,
                 status: "pending",
@@ -683,7 +839,7 @@ describe("AdminServiceRecordService", () => {
         prisma.message_log.findMany.mockResolvedValue([
             {
                 id: 400,
-                branchId: "branch-1",
+                branchId,
                 templateKey: SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY,
                 triggerJobId: "job-4",
                 clientId: 100,
@@ -693,7 +849,7 @@ describe("AdminServiceRecordService", () => {
             },
             {
                 id: 300,
-                branchId: "branch-1",
+                branchId,
                 templateKey: SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY,
                 triggerJobId: "job-3",
                 clientId: 100,
@@ -727,14 +883,15 @@ describe("AdminServiceRecordService", () => {
             },
         ]);
 
-        const overview = await service.getClientOverview("branch-1", 100);
+        const overview = await service.getClientOverview(branchId, 100);
         expect(prisma.employee_schedule.findMany).toHaveBeenCalledWith(expect.objectContaining({
             include: expect.objectContaining({
                 serviceRecordTokens: {
                     where: {
-                        OR: [
-                            { active: true },
-                            { revokedAt: { not: null } },
+                        branchId,
+                        AND: [
+                            { OR: [{ serviceRecordCaseId: null }] },
+                            { OR: [{ active: true }, { revokedAt: { not: null } }] },
                         ],
                     },
                     orderBy: { createdAt: "desc" },
@@ -758,9 +915,9 @@ describe("AdminServiceRecordService", () => {
         );
         expect(prisma.eformsign_doc.findMany).toHaveBeenCalledWith(expect.objectContaining({
             where: expect.objectContaining({
-                branchId: "branch-1",
+                branchId,
                 documentKind: EFORMSIGN_DOCUMENT_KIND.SERVICE_RECORD_SNAPSHOT,
-                OR: [{ employeeScheduleId: { in: [1, 2, 3, 4] } }],
+                OR: [{ serviceRecordCaseId: null, employeeScheduleId: { in: [1, 2, 3, 4] } }],
             }),
         }));
         expect(overview.assignments.find((assignment) => assignment.scheduleId === 1)?.signatureDoc).toBeNull();
@@ -781,7 +938,7 @@ describe("AdminServiceRecordService", () => {
         const at = (iso: string) => new Date(`2026-07-0${iso}:00.000Z`);
         const job = (id: string, status: string, updatedAt: Date, extra: Record<string, unknown> = {}) => ({
             id,
-            branchId: "branch-1",
+            branchId,
             employeeScheduleId: 1,
             ruleId: SERVICE_RECORD_LINK_RULE_ID,
             status,
@@ -792,7 +949,7 @@ describe("AdminServiceRecordService", () => {
         });
         const log = (id: number, triggerJobId: string, status: string, when: Date) => ({
             id,
-            branchId: "branch-1",
+            branchId,
             templateKey: SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY,
             triggerJobId,
             clientId: 100,
@@ -811,7 +968,7 @@ describe("AdminServiceRecordService", () => {
             // Deliberately not sorted newest-first: derivation must not depend on query order.
             prisma.message_trigger_job.findMany.mockResolvedValue(jobs);
             prisma.message_log.findMany.mockResolvedValue(logs);
-            const overview = await service.getClientOverview("branch-1", 100);
+            const overview = await service.getClientOverview(branchId, 100);
             return overview.assignments[0]!.link;
         };
 
@@ -1073,7 +1230,7 @@ describe("AdminServiceRecordService", () => {
         prisma.message_log.findMany.mockResolvedValue([
             {
                 id: 500,
-                branchId: "branch-1",
+                branchId,
                 templateKey: SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY,
                 triggerJobId: null,
                 clientId: 100,
@@ -1084,7 +1241,7 @@ describe("AdminServiceRecordService", () => {
             },
         ]);
 
-        const overview = await service.getClientOverview("branch-1", 100);
+        const overview = await service.getClientOverview(branchId, 100);
         const statuses = new Map(overview.assignments.map((assignment) => [
             assignment.scheduleId,
             assignment.link.status,
@@ -1110,7 +1267,7 @@ describe("AdminServiceRecordService", () => {
             Object.assign(new Error("[PrismaException] Code: P2022, Field: N/A"), { code: "P2022" }),
         );
 
-        const overview = await service.getClientOverview("branch-1", 100);
+        const overview = await service.getClientOverview(branchId, 100);
 
         expect(overview.assignments).toHaveLength(1);
         expect(overview.assignments[0]?.signatureDoc).toBeNull();
@@ -1126,7 +1283,7 @@ describe("AdminServiceRecordService", () => {
         );
         prisma.employee_schedule.findFirst.mockResolvedValue(null);
 
-        const rejection = service.sendLinkNow("branch-1", 10);
+        const rejection = service.sendLinkNow(branchId, 10);
         await expect(rejection).rejects.toBeInstanceOf(NotFoundException);
         await expect(rejection).rejects.toMatchObject({
             status: 404,
@@ -1144,15 +1301,15 @@ describe("AdminServiceRecordService", () => {
             linkService as unknown as ServiceRecordLinkService,
             createTriggerService() as unknown as MessageTriggerService, createHolidayCalendarStub(),
         );
-        prisma.employee_schedule.findFirst.mockResolvedValue({ id: 10 });
+        prisma.employee_schedule.findFirst.mockResolvedValue({ id: 10, clientId: 100 });
 
-        const result = await service.prepareLink("branch-1", 10, "01066211878");
+        const result = await service.prepareLink(branchId, 10, "01000006621");
 
         expect(prisma.employee_schedule.findFirst).toHaveBeenCalledWith({
-            where: { id: 10, branchId: "branch-1" },
-            select: { id: true },
+            where: { id: 10, branchId, client: { branchId, deletedAt: null } },
+            select: { id: true, clientId: true },
         });
-        expect(linkService.prepareLink).toHaveBeenCalledWith(10, "01066211878");
+        expect(linkService.prepareLink).toHaveBeenCalledWith(10, "01000006621");
         expect(result.preparedLinkToken).toBe("efl_prepared");
     });
 
@@ -1165,10 +1322,10 @@ describe("AdminServiceRecordService", () => {
             linkService as unknown as ServiceRecordLinkService,
             triggerService as unknown as MessageTriggerService, createHolidayCalendarStub(),
         );
-        prisma.employee_schedule.findFirst.mockResolvedValue({ id: 10 });
+        prisma.employee_schedule.findFirst.mockResolvedValue({ id: 10, clientId: 100 });
 
         await expect(
-            service.sendLinkNow("branch-1", 10, "efl_prepared", "01066211878"),
+            service.sendLinkNow(branchId, 10, "efl_prepared", "01000006621"),
         ).resolves.toEqual({
             ok: true,
             jobId: "job-manual",
@@ -1176,9 +1333,9 @@ describe("AdminServiceRecordService", () => {
             scheduledFor: new Date("2026-07-03T01:00:00.000Z"),
         });
 
-        expect(linkService.sendNow).toHaveBeenCalledWith(10, "efl_prepared", "01066211878");
+        expect(linkService.sendNow).toHaveBeenCalledWith(10, "efl_prepared", "01000006621");
         expect(triggerService.dispatchPendingJobNow).toHaveBeenCalledWith("job-manual", {
-            expectedBranchId: "branch-1",
+            expectedBranchId: branchId,
         });
     });
 
@@ -1191,9 +1348,10 @@ describe("AdminServiceRecordService", () => {
             linkService as unknown as ServiceRecordLinkService,
             triggerService as unknown as MessageTriggerService, createHolidayCalendarStub(),
         );
-        prisma.employee_schedule.findFirst.mockResolvedValue({ id: 10 });
+        prisma.employee_schedule.findFirst.mockResolvedValue({ id: 10, clientId: 100 });
 
-        await expect(service.resetLink("branch-1", 10)).resolves.toEqual({
+        await expect(service.resetLink(branchId, 10)).resolves.toEqual({
+            kind: "legacy",
             serviceRecordUrl: "https://mobile.test/service-record/efl_reset",
             expiresAt: new Date("2026-07-13T01:00:00.000Z"),
         });
@@ -1213,9 +1371,9 @@ describe("AdminServiceRecordService", () => {
             createTriggerService() as unknown as MessageTriggerService,
             createHolidayCalendarStub(), securityEventService as never,
         );
-        prisma.employee_schedule.findFirst.mockResolvedValue({ id: 10 });
+        prisma.employee_schedule.findFirst.mockResolvedValue({ id: 10, clientId: 100 });
 
-        const rejection = service.resetLink("branch-1", 10);
+        const rejection = service.resetLink(branchId, 10);
         await expect(rejection).rejects.toBeInstanceOf(ForbiddenException);
         await expect(rejection).rejects.toMatchObject({
             status: 403,
@@ -1227,18 +1385,19 @@ describe("AdminServiceRecordService", () => {
         });
         expect(linkService.resetLink).not.toHaveBeenCalled();
 
-        await expect(service.resetLink("branch-1", 10, {
+        await expect(service.resetLink(branchId, 10, {
             userId: "admin-1",
             globalRole: "admin",
             branchRole: "admin",
         })).resolves.toEqual({
+            kind: "legacy",
             serviceRecordUrl: "https://mobile.test/service-record/efl_reset",
             expiresAt: new Date("2026-07-13T01:00:00.000Z"),
         });
         expect(securityEventService.emit).toHaveBeenCalledWith({
             outcome: "link_reissued",
             actorUserId: "admin-1",
-            branchId: "branch-1",
+            branchId,
             scheduleId: 10,
         });
     });
@@ -1273,24 +1432,26 @@ describe("AdminServiceRecordService", () => {
         it("returns a registered not-found body when the revision case is missing", async () => {
             const prisma = createPrisma();
             prisma.client.findFirst.mockResolvedValue({ id: 100 });
+            prisma.service_record_case.findFirst.mockResolvedValue(persistedCase);
             const editRepository = { listRevisionHistory: jest.fn().mockResolvedValue(null) };
             const service = buildService(prisma, editRepository);
 
             await expectProblemBody(
-                service.getRevisionHistory("branch-1", 100),
+                service.getRevisionHistory(branchId, 100),
                 404,
                 "RESOURCE_NOT_FOUND",
             );
-            expect(editRepository.listRevisionHistory).toHaveBeenCalledWith("branch-1", 100);
+            expect(editRepository.listRevisionHistory).toHaveBeenCalledWith(branchId, 100, caseId);
         });
 
         it("returns a registered conflict body when the edit repository is not bound", async () => {
             const prisma = createPrisma();
             prisma.client.findFirst.mockResolvedValue({ id: 100 });
+            prisma.service_record_case.findFirst.mockResolvedValue(persistedCase);
             const service = buildService(prisma);
 
             await expectProblemBody(
-                service.getRevisionHistory("branch-1", 100),
+                service.getRevisionHistory(branchId, 100),
                 409,
                 "REQUEST_CONFLICT",
             );
@@ -1302,28 +1463,28 @@ describe("AdminServiceRecordService", () => {
                 findRevisionDocumentStateForBranch: jest.fn().mockResolvedValue({
                     generation: "current-generation",
                 }),
-                retryRevisionDocumentState: jest.fn(),
+                retryRevisionDocumentStateInTransaction: jest.fn(),
             };
             const service = buildService(prisma, editRepository);
 
             await expectProblemBody(
-                service.retryRevisionDocument("branch-1", "revision-1", "state-1", "expected-generation", "admin-1"),
+                service.retryRevisionDocument(branchId, "revision-1", "state-1", "expected-generation", "admin-1"),
                 409,
                 "SERVICE_RECORD_WRITE_TARGET_CHANGED",
             );
-            expect(editRepository.retryRevisionDocumentState).not.toHaveBeenCalled();
+            expect(editRepository.retryRevisionDocumentStateInTransaction).not.toHaveBeenCalled();
         });
 
         it("maps an invalid retry generation to a registered conflict body", async () => {
             const prisma = createPrisma();
             const editRepository = {
                 findRevisionDocumentStateForBranch: jest.fn(),
-                retryRevisionDocumentState: jest.fn(),
+                retryRevisionDocumentStateInTransaction: jest.fn(),
             };
             const service = buildService(prisma, editRepository);
 
             await expectProblemBody(
-                service.retryRevisionDocument("branch-1", "revision-1", "state-1", "", "admin-1"),
+                service.retryRevisionDocument(branchId, "revision-1", "state-1", "", "admin-1"),
                 409,
                 "REQUEST_CONFLICT",
             );
@@ -1336,12 +1497,12 @@ describe("AdminServiceRecordService", () => {
                 findRevisionDocumentStateForBranch: jest.fn().mockResolvedValue({
                     generation: "current-generation",
                 }),
-                retryRevisionDocumentState: jest.fn().mockResolvedValue(null),
+                retryRevisionDocumentStateInTransaction: jest.fn().mockResolvedValue(null),
             };
             const service = buildService(prisma, editRepository);
 
             await expectProblemBody(
-                service.retryRevisionDocument("branch-1", "revision-1", "state-1", "current-generation", "admin-1"),
+                service.retryRevisionDocument(branchId, "revision-1", "state-1", "current-generation", "admin-1"),
                 409,
                 "REQUEST_CONFLICT",
             );
@@ -1351,16 +1512,16 @@ describe("AdminServiceRecordService", () => {
             const prisma = createPrisma();
             const editRepository = {
                 findRevisionDocumentStateForBranch: jest.fn().mockResolvedValue(null),
-                retryRevisionDocumentState: jest.fn(),
+                retryRevisionDocumentStateInTransaction: jest.fn(),
             };
             const service = buildService(prisma, editRepository);
 
             await expectProblemBody(
-                service.retryRevisionDocument("branch-1", "revision-1", "state-1", "expected-generation", "admin-1"),
+                service.retryRevisionDocument(branchId, "revision-1", "state-1", "expected-generation", "admin-1"),
                 404,
                 "RESOURCE_NOT_FOUND",
             );
-            expect(editRepository.retryRevisionDocumentState).not.toHaveBeenCalled();
+            expect(editRepository.retryRevisionDocumentStateInTransaction).not.toHaveBeenCalled();
         });
 
         it("keeps ConflictException as the rejection type for revision conflicts", async () => {
@@ -1369,12 +1530,12 @@ describe("AdminServiceRecordService", () => {
                 findRevisionDocumentStateForBranch: jest.fn().mockResolvedValue({
                     generation: "current-generation",
                 }),
-                retryRevisionDocumentState: jest.fn().mockResolvedValue(null),
+                retryRevisionDocumentStateInTransaction: jest.fn().mockResolvedValue(null),
             };
             const service = buildService(prisma, editRepository);
 
             await expect(service.retryRevisionDocument(
-                "branch-1",
+                branchId,
                 "revision-1",
                 "state-1",
                 "current-generation",

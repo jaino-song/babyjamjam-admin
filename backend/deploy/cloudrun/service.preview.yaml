@@ -24,7 +24,7 @@ spec:
       # single instance let two tabs starve every other request (all calls timed out, QA 2026-11-01).
       # Not higher: uploads buffer up to 25 MiB each in memory; 80 concurrent uploads OOM'd a 2 GiB
       # container in review, 16 peaked near 710 MiB. The Prisma pool is per instance, so this does
-      # not raise production-database connections.
+      # not raise the number of dev database connections.
       containerConcurrency: 16
       timeoutSeconds: 300
       serviceAccountName: babyjamjam-preview-runtime@${PROJECT_ID}.iam.gserviceaccount.com
@@ -77,8 +77,17 @@ spec:
             # would send preview logins to production mobile.
             - name: PRODUCTION_MOBILE_FRONTEND_URL
               value: "https://preview.m.admin.babyjamjam.com"
+            # Plain literals, not secrets: caregiver service-record links and receipt
+            # links are built from these. Unset, both fall back to production
+            # https://m.admin.babyjamjam.com, sending preview recipients to production.
+            - name: MOBILE_SERVICE_RECORD_BASE_URL
+              value: "https://preview.m.admin.babyjamjam.com"
+            - name: MOBILE_RECEIPT_BASE_URL
+              value: "https://preview.m.admin.babyjamjam.com"
             - name: SENTRY_ENVIRONMENT
               value: "preview"
+            - name: OUTBOUND_ALLOWLIST_REQUIRED
+              value: "true"
             # Aligo disabled (operator decision 2026-09-23): Cloud Run has no
             # Aligo-registered outbound IP; mirrors
             # backend/deploy/fallback-server/compose.yml lines 29-34.
@@ -89,7 +98,7 @@ spec:
             - name: ALIGO_SENDER_PHONE
               value: ""
             # Secret env: Secret Manager secret id == env var name, version latest.
-            # Excluded (not deployed): DEVELOPMENT_API_BASE_URL, DEVELOPMENT_FRONTEND_URL, DEVELOPMENT_MOBILE_FRONTEND_URL, MOBILE_SERVICE_RECORD_BASE_URL, MOBILE_RECEIPT_BASE_URL, GEMINI_CHAT_MODEL, GEMINI_CHAT_TEMPERATURE, GEMINI_CHAT_MAX_OUTPUT_TOKENS, GEMINI_CHAT_TIMEOUT_MS, GEMINI_EXTRACTION_MODEL, NEXT_PUBLIC_API_BASE_URL, ALIGO_API_URL, ALIGO_SENDER_KEY, CHANNELTALK_API_URL.
+            # Excluded (not deployed): DEVELOPMENT_API_BASE_URL, DEVELOPMENT_FRONTEND_URL, DEVELOPMENT_MOBILE_FRONTEND_URL, GEMINI_CHAT_MODEL, GEMINI_CHAT_TEMPERATURE, GEMINI_CHAT_MAX_OUTPUT_TOKENS, GEMINI_CHAT_TIMEOUT_MS, GEMINI_EXTRACTION_MODEL, NEXT_PUBLIC_API_BASE_URL, ALIGO_API_URL, ALIGO_SENDER_KEY, CHANNELTALK_API_URL.
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -104,6 +113,16 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: JWT_SECRET
+                  key: latest
+            - name: SMS_RECIPIENT_ALLOWLIST
+              valueFrom:
+                secretKeyRef:
+                  name: SMS_RECIPIENT_ALLOWLIST
+                  key: latest
+            - name: EMAIL_RECIPIENT_ALLOWLIST
+              valueFrom:
+                secretKeyRef:
+                  name: EMAIL_RECIPIENT_ALLOWLIST
                   key: latest
             - name: KAKAO_CLIENT_ID
               valueFrom:
@@ -255,9 +274,8 @@ spec:
                 secretKeyRef:
                   name: EFORMSIGN_SERVICE_RECORD_TEMPLATE_ID_20
                   key: latest
-            # 공공데이터포털 특일 정보 (KASI) key for the nightly holiday sync. Preview is
-            # the only hosted server that runs this sync, and the preview service uses the
-            # production database (shared with production; see docs/devops-deployment-rules.md), so it syncs there.
+            # 공공데이터포털 특일 정보 (KASI) key for manual holiday sync into the dev DB.
+            # Preview has schedulers disabled, so its 04:00 KST sync does not run.
             - name: DATA_GO_KR_SERVICE_KEY
               valueFrom:
                 secretKeyRef:

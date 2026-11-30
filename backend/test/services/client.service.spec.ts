@@ -1,3 +1,18 @@
+import type { StartDateChangeMode } from "@babyjamjam/shared/types/start-date-change";
+import { plainToInstance } from "class-transformer";
+import { validate } from "class-validator";
+import { ClientController } from "interface/controllers/client.controller";
+import { CreateClientDto, UpdateClientDto } from "interface/dto/client.dto";
+import { ServiceRecordStartDateChangeService } from "application/services/service-record-start-date-change.service";
+// These business regressions model the explicit legacy/no-authority dependency.
+// Real authority SQL and paired writer denials run in eformsign-contract-authority-writers.spec.ts.
+jest.mock("infrastructure/database/utils/eformsign-contract-authority", () => ({
+    ...jest.requireActual("infrastructure/database/utils/eformsign-contract-authority"),
+    discoverAuthorityClientIds: jest.fn().mockResolvedValue([]),
+    assertAuthorityPointerWrite: jest.fn().mockResolvedValue(undefined),
+    assertNoUnresolvedAuthorityForDocuments: jest.fn().mockResolvedValue(undefined),
+}));
+
 import { BadRequestException, ConflictException, Logger, NotFoundException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import type { Request, Response } from "express";
@@ -6,7 +21,6 @@ import { mapHttpProblem, sendProblemResponse } from "../../infrastructure/filter
 
 import { ClientService } from "../../application/services/client.service";
 import { ServiceRecordLifecycleService } from "../../application/services/service-record-lifecycle.service";
-import { ServiceRecordScheduleRealignmentService } from "../../application/services/service-record-schedule-realignment.service";
 import {
     CreateClientUsecase,
     DeleteClientUsecase,
@@ -33,6 +47,28 @@ import { ClientMapper } from "infrastructure/database/mapper/client.mapper";
 import { clearSchemaCapabilityCache } from "infrastructure/database/schema-capabilities";
 import { isActiveContractSignal } from "application/utils/current-contract-document";
 import { legacyClientBadges } from "../../../packages/shared/src/client/badges";
+import { ClientAutomationSourceReader } from "application/services/client-automation-source.reader";
+import { ClientAutomationImpactService } from "application/services/client-automation-impact.service";
+import { CaregiverTemplateResolverService } from "application/services/caregiver-template-resolver.service";
+import { MessageTriggerRecipientResolverService, describeCaregiverMessageEffect } from "application/services/message-trigger-recipient-resolver.service";
+import { SmsTriggerDeliveryService } from "application/services/sms-trigger-delivery.service";
+import { buildSmsProviderAcceptanceKey, SmsProviderAcceptanceService } from "application/services/sms-provider-acceptance.service";
+import { MessageAutomationBranchLockService } from "application/services/message-automation-branch-lock.service";
+import { AgentAutomationDeliveryGateService } from "application/services/agent-automation-delivery-gate.service";
+import { AgentAutomationJobAuthorityService } from "application/services/agent-automation-job-authority.service";
+import { AgentAutomationAuthorityService } from "application/agent/agent-automation-authority.service";
+import { AgentAutomationRecordRefusedError, AgentAutomationRecordStoreService, agentAutomationTaskCommitReference } from "application/agent/agent-automation-record-store.service";
+import { createAgentAutomationTerminalRecord, agentAutomationRecordKey } from "application/agent/agent-automation-terminal-record";
+import { agentAutomationCoverageRecordDigest, agentAutomationCoverageScope } from "application/agent/agent-automation-coverage";
+import { agentAutomationEffectDigest, agentAutomationRecordDigest, agentAutomationScheduleIdentity } from "application/agent/agent-automation-consent";
+import type { AgentAutomationAuthority, AgentAutomationCoverage, AgentAutomationScope } from "domain/entities/agent-automation-consent";
+import { agentBindingHash } from "domain/repositories/agent-linked-action.types";
+import { MessageTriggerJobEntity } from "domain/entities/message-trigger-job.entity";
+import { MessageTriggerRuleEntity } from "domain/entities/message-trigger-rule.entity";
+import { MessageTriggerEventType, MessageTriggerOffsetType, MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
+import { defaultMessageAutomationPolicy } from "domain/entities/system-setting.entity";
+
+import { createSmsProviderAttemptFixture } from "../fixtures/sms-provider-attempt.fixture";
 
 /** A 2026 branch calendar: the built-in public holidays plus the given branch-added days off. */
 const branchCalendar2026 = (extra: string[]) => createKrBusinessDayCalendar(
@@ -103,7 +139,7 @@ describe("ClientService", () => {
                 count: jest.fn().mockResolvedValue(0),
                 update: jest.fn(),
                 updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-                findUnique: jest.fn().mockResolvedValue(null),
+                findUnique: jest.fn().mockImplementation(async ({ select }) => Object.keys(select ?? {}).join() === "eDocId" ? { eDocId: null } : null),
                 findMany: jest.fn().mockResolvedValue([]),
             },
             eformsign_doc: {
@@ -112,12 +148,11 @@ describe("ClientService", () => {
                 findFirst: jest.fn().mockResolvedValue(null),
                 updateMany: jest.fn().mockResolvedValue({ count: 0 }),
             },
-            schedule_change_request: {
-                findMany: jest.fn().mockResolvedValue([]),
-            },
             service_record_case: {
                 findMany: jest.fn().mockResolvedValue([]),
+                update: jest.fn(),
             },
+            service_record_day: { updateMany: jest.fn() },
             area: {
                 findFirst: jest.fn().mockResolvedValue({ id: "incheon" }),
             },
@@ -142,6 +177,9 @@ describe("ClientService", () => {
     });
 
     const createMockServiceRecordLinkService = () => ({
+        observeAssignmentInTransaction: jest.fn().mockResolvedValue(false),
+        recordClientTransitionInTransaction: jest.fn().mockResolvedValue(undefined),
+        recheckClientRecovery: jest.fn().mockResolvedValue(undefined),
         scheduleForServiceStart: jest.fn().mockResolvedValue(undefined),
         revoke: jest.fn().mockResolvedValue(undefined),
     });
@@ -184,7 +222,8 @@ describe("ClientService", () => {
 
     const createMockServiceRecordLifecycleService = () => ({
         validatePeriodChange: jest.fn().mockResolvedValue(undefined),
-        ensureForClient: jest.fn().mockResolvedValue(undefined),
+        ensureAllForClient: jest.fn().mockResolvedValue([]),
+        recompute: jest.fn().mockResolvedValue(undefined),
         resolveCalendarBeforeTransaction: jest.fn().mockResolvedValue(undefined),
         markTerminated: jest.fn().mockResolvedValue(undefined),
     });
@@ -208,6 +247,7 @@ describe("ClientService", () => {
     });
 
     const createMockClientRepository = (): jest.Mocked<IClientRepository> => ({
+        findServiceRecordAlertCandidates: jest.fn().mockResolvedValue([]),
         findById: jest.fn(),
         findByIdForUpdate: jest.fn(),
         findAll: jest.fn(),
@@ -369,18 +409,20 @@ describe("ClientService", () => {
         jest.clearAllMocks();
     });
 
-    /**
-     * A service wired with the schedule re-lay collaborator (and optionally the
-     * message-automation branch lock), which the default positional construction
-     * above leaves out.
-     */
-    const createServiceWithRealignment = (
-        realignment: {
-            realignForServiceDayChangeInTransaction: jest.Mock;
-            assertCanCombineWithAssignmentChange?: jest.Mock;
-        },
-        branchLock?: { runExclusive: jest.Mock },
-    ) => new ClientService(
+    const expectNoDateWrites = () => {
+        expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
+        expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
+        expect(prismaService.service_record_case.update.mock.calls.filter(([arg]) =>
+            ["plannedSessions", "startDate", "endDate"].some((key) => key in arg.data),
+        )).toEqual([]);
+        expect(prismaService.service_record_day.updateMany).not.toHaveBeenCalled();
+    };
+
+    /** Wire the optional branch lock and live start-date change collaborator. */
+    const createServiceWith = (options: {
+        branchLock?: { runExclusive: jest.Mock };
+        startDateChange?: { applyInTransaction: jest.Mock };
+    } = {}) => new ClientService(
         createClientUsecase as unknown as CreateClientUsecase,
         findClientByIdUsecase as unknown as FindClientByIdUsecase,
         listClientsUsecase as unknown as ListClientsUsecase,
@@ -399,11 +441,8 @@ describe("ClientService", () => {
         linkMirroredDocumentByPhoneUsecase as unknown as LinkMirroredEformsignDocByPhoneUsecase,
         undefined,
         undefined,
-        branchLock as never,
-        {
-            assertCanCombineWithAssignmentChange: jest.fn().mockResolvedValue(undefined),
-            ...realignment,
-        } as unknown as ServiceRecordScheduleRealignmentService,
+        options.branchLock as never,
+        options.startDateChange as unknown as ServiceRecordStartDateChangeService,
     );
 
     // ============================================
@@ -693,10 +732,148 @@ describe("ClientService", () => {
                 expect(persisted.allowHolidayService).toBe(false);
             });
 
-            describe("re-laying the remaining sessions", () => {
-                const realign = () => ({
-                    realignForServiceDayChangeInTransaction: jest.fn().mockResolvedValue({ changed: true }),
+            describe("confirmed start-date changes", () => {
+            const setup = (mode: StartDateChangeMode = "MOVE") => {
+                const client = createClientEntity();
+                client.startDate = new Date("2026-12-14T00:00:00Z");
+                client.endDate = new Date("2026-12-28T00:00:00Z");
+                client.duration = 10;
+                findClientByIdUsecase.execute.mockResolvedValue(client);
+                const decision = { mode, previousStartDate: client.startDate, recordedSessionCount: mode === "CONFIRM_STARTED" ? 0 : 3 };
+                serviceRecordLifecycleService.validatePeriodChange.mockResolvedValue(decision);
+                const startChange = { applyInTransaction: jest.fn().mockResolvedValue({ restoreRequiredSessionCount: 10 }) };
+                const withStartChange = createServiceWith({ startDateChange: startChange });
+                const patch = { startDate: "2026-12-21", endDate: "2026-12-31", startDateChangeMode: mode, actorUserId: "actor-id" };
+                return { client, decision, startChange, withStartChange, patch };
+            };
+
+            it.each(["CONFIRM_STARTED", "RESTART", "MOVE"] as const)("rejects %s before any writes when the start-date change service is missing", async (mode) => {
+                const w = setup(mode);
+                const withoutStartChange = createServiceWith();
+
+                await expect(withoutStartChange.update(branchId, 1, w.patch)).rejects.toMatchObject({
+                    status: 500,
+                    response: { code: "INTERNAL_ERROR" },
                 });
+                expect(serviceRecordLifecycleService.validatePeriodChange).toHaveBeenCalledWith(expect.objectContaining({
+                    clientId: 1, startDate: new Date("2026-12-21T00:00:00Z"), startDateChangeMode: mode,
+                }), prismaService);
+                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                expect(prismaService.client.update).not.toHaveBeenCalled();
+                expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
+                expect(prismaService.employee_schedule.create).not.toHaveBeenCalled();
+                expect(w.startChange.applyInTransaction).not.toHaveBeenCalled();
+                expect(serviceRecordLifecycleService.ensureAllForClient).not.toHaveBeenCalled();
+            });
+
+            it.each(["CONFIRM_STARTED", "RESTART", "MOVE"] as const)("saves %s after the client write and before ensureAllForClient, skipping flag realignment", async (mode) => {
+                const w = setup(mode);
+                await w.withStartChange.update(branchId, 1, { ...w.patch, allowSaturdayService: true });
+                expect(serviceRecordLifecycleService.validatePeriodChange).toHaveBeenCalledWith(expect.objectContaining({
+                    clientId: 1, startDate: new Date("2026-12-21T00:00:00Z"), startDateChangeMode: mode,
+                }), prismaService);
+                expect(w.startChange.applyInTransaction).toHaveBeenCalledWith(prismaService, {
+                    branchId, clientId: 1, decision: w.decision, newStartDate: new Date("2026-12-21T00:00:00Z"),
+                    actorUserId: "actor-id", calendar: expect.anything(),
+                });
+                expect(prismaService.client.updateMany.mock.invocationCallOrder[0])
+                    .toBeLessThan(w.startChange.applyInTransaction.mock.invocationCallOrder[0]!);
+                expect(w.startChange.applyInTransaction.mock.invocationCallOrder[0])
+                    .toBeLessThan(serviceRecordLifecycleService.ensureAllForClient.mock.invocationCallOrder[0]!);
+                expectNoDateWrites();
+            });
+
+            it.each([
+                { primaryEmployeeId: 9 }, { secondaryEmployeeId: 8 },
+            ])("refuses a simultaneous actual assignment change (%s) before any writes", async (employeePatch) => {
+                const w = setup();
+                prismaService.employee_schedule.findFirst.mockResolvedValue({
+                    id: 100, primaryEmployeeId: 7, secondaryEmployeeId: null,
+                });
+                await expect(w.withStartChange.update(branchId, 1, { ...w.patch, ...employeePatch })).rejects.toMatchObject({
+                    response: { scheduleCode: "REALIGNMENT_REQUIRES_MANUAL_SCHEDULE" },
+                });
+                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
+                expect(prismaService.employee_schedule.create).not.toHaveBeenCalled();
+                expect(w.startChange.applyInTransaction).not.toHaveBeenCalled();
+            });
+
+            it("allows resubmitting the same employees with a mode", async () => {
+                const w = setup();
+                prismaService.employee_schedule.findFirst.mockResolvedValue({ id: 100, primaryEmployeeId: 7, secondaryEmployeeId: null });
+                await w.withStartChange.update(branchId, 1, { ...w.patch, primaryEmployeeId: 7, secondaryEmployeeId: null });
+                expect(w.startChange.applyInTransaction).toHaveBeenCalledTimes(1);
+                expect(prismaService.employee_schedule.create).not.toHaveBeenCalled();
+            });
+
+            it("does not apply a mode when the lifecycle returned no locked-start decision", async () => {
+                const w = setup();
+                serviceRecordLifecycleService.validatePeriodChange.mockResolvedValue(null);
+                await w.withStartChange.update(branchId, 1, { ...w.patch, allowSaturdayService: true });
+                expect(w.startChange.applyInTransaction).not.toHaveBeenCalled();
+                expectNoDateWrites();
+            });
+
+            it.each([7, 10])("restores legacy N only if ensureAllForClient changed it to %s", async (syncedN) => {
+                const w = setup();
+                serviceRecordLifecycleService.ensureAllForClient.mockResolvedValue([{ id: "case-1", requiredSessionCount: syncedN }]);
+                const { recompute } = serviceRecordLifecycleService;
+                const { update: updateCase } = prismaService.service_record_case;
+                await w.withStartChange.update(branchId, 1, w.patch);
+                if (syncedN !== 10) {
+                    expect(updateCase).toHaveBeenCalledWith({ where: { id: "case-1", branchId }, data: { requiredSessionCount: 10 } });
+                    expect(recompute).toHaveBeenCalledWith("case-1", prismaService, expect.anything());
+                } else {
+                    expect(updateCase).not.toHaveBeenCalled();
+                    expect(recompute).not.toHaveBeenCalled();
+                }
+            });
+
+            it("restores each sibling's own required session count after start-date synchronization", async () => {
+                const w = setup();
+                const restoreByCase = new Map([
+                    ["case-1", 10],
+                    ["case-2", 12],
+                    ["case-3", 7],
+                ]);
+                serviceRecordLifecycleService.validatePeriodChange.mockResolvedValue({
+                    ...w.decision,
+                    cases: [...restoreByCase.keys()].map((caseId) => ({
+                        caseId,
+                        previousStartDate: w.decision.previousStartDate,
+                        recordedSessionCount: w.decision.recordedSessionCount,
+                    })),
+                });
+                w.startChange.applyInTransaction.mockResolvedValue({ restoreRequiredSessionCount: null, restoreByCase });
+                serviceRecordLifecycleService.ensureAllForClient.mockResolvedValue([
+                    { id: "case-2", requiredSessionCount: 7 },
+                    { id: "case-3", requiredSessionCount: 7 },
+                    { id: "case-1", requiredSessionCount: 7 },
+                ]);
+
+                await w.withStartChange.update(branchId, w.client.id, w.patch);
+
+                const { update: updateCase } = prismaService.service_record_case;
+                expect(updateCase).toHaveBeenCalledTimes(2);
+                expect(updateCase).toHaveBeenCalledWith({ where: { id: "case-1", branchId }, data: { requiredSessionCount: 10 } });
+                expect(updateCase).toHaveBeenCalledWith({ where: { id: "case-2", branchId }, data: { requiredSessionCount: 12 } });
+                const { recompute } = serviceRecordLifecycleService;
+                expect(recompute).toHaveBeenCalledTimes(2);
+                expect(recompute).toHaveBeenCalledWith("case-1", prismaService, expect.anything());
+                expect(recompute).toHaveBeenCalledWith("case-2", prismaService, expect.anything());
+            });
+
+            it("propagates archive/apply failure and never runs lifecycle synchronization afterward", async () => {
+                const w = setup();
+                const failure = new Error("archive insert failed");
+                w.startChange.applyInTransaction.mockRejectedValue(failure);
+                await expect(w.withStartChange.update(branchId, 1, w.patch)).rejects.toBe(failure);
+                expect(serviceRecordLifecycleService.ensureAllForClient).not.toHaveBeenCalled();
+            });
+        });
+
+        describe("saving service-day flags without re-laying sessions", () => {
                 const reusedClient = (saturday: boolean) => {
                     const reused = createClientEntity();
                     reused.allowSaturdayService = saturday;
@@ -704,11 +881,10 @@ describe("ClientService", () => {
                     return reused;
                 };
 
-                it("writes the flags and re-lays in one locked transaction when a flag changes", async () => {
-                    const realignment = realign();
+                it("writes changed flags in one locked transaction without realignment", async () => {
                     const reused = reusedClient(false);
 
-                    await createServiceWithRealignment(realignment).create(branchId, {
+                    await createServiceWith().create(branchId, {
                         ...baseParams, reuseExistingClient: true, allowSaturdayService: true,
                     });
 
@@ -717,42 +893,38 @@ describe("ClientService", () => {
                     const flagWrite = prismaService.client.updateMany.mock.calls
                         .findIndex(([arg]) => "allowSaturdayService" in arg.data);
                     const flagWriteOrder = prismaService.client.updateMany.mock.invocationCallOrder[flagWrite]!;
-                    // The client row is locked (FOR UPDATE) before the flag write, and the re-lay follows it.
+                    // The client row is locked (FOR UPDATE) before the flag write.
                     expect(prismaService.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(flagWriteOrder);
-                    expect(realignment.realignForServiceDayChangeInTransaction).toHaveBeenCalledTimes(1);
-                    expect(realignment.realignForServiceDayChangeInTransaction.mock.invocationCallOrder[0])
-                        .toBeGreaterThan(flagWriteOrder);
-                    expect(realignment.realignForServiceDayChangeInTransaction).toHaveBeenCalledWith(prismaService, {
-                        branchId,
-                        clientId: reused.id,
-                        calendar: expect.anything(),
+                    expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+                        where: { id: reused.id, branchId },
+                        data: { allowSaturdayService: true },
                     });
+                    expect(reused.allowSaturdayService).toBe(true);
+                    expectNoDateWrites();
                 });
 
                 it("runs under the message-automation branch lock when one is wired", async () => {
                     const branchLock = {
                         runExclusive: jest.fn(async (_branch: string, work: (tx: unknown) => Promise<void>) => work(prismaService)),
                     };
-                    const realignment = realign();
                     reusedClient(false);
 
-                    await createServiceWithRealignment(realignment, branchLock).create(branchId, {
+                    await createServiceWith({ branchLock }).create(branchId, {
                         ...baseParams, reuseExistingClient: true, allowSaturdayService: true,
                     });
 
                     expect(branchLock.runExclusive).toHaveBeenCalledWith(branchId, expect.any(Function));
-                    expect(realignment.realignForServiceDayChangeInTransaction).toHaveBeenCalledTimes(1);
+                    expectNoDateWrites();
                 });
 
-                it("compares against the locked row, not the pre-read copy", async () => {
-                    const realignment = realign();
+                it("writes the supplied flag even when the locked row already has it", async () => {
                     reusedClient(false);
                     // Another writer already turned Saturday on while this request was in flight.
                     prismaService.client.findUnique.mockResolvedValue({
                         branchId, allowSaturdayService: true, allowSundayService: false, allowHolidayService: false,
                     });
 
-                    await createServiceWithRealignment(realignment).create(branchId, {
+                    await createServiceWith().create(branchId, {
                         ...baseParams, reuseExistingClient: true, allowSaturdayService: true,
                     });
 
@@ -760,31 +932,21 @@ describe("ClientService", () => {
                         where: { id: 1, branchId },
                         data: { allowSaturdayService: true },
                     });
-                    expect(realignment.realignForServiceDayChangeInTransaction).not.toHaveBeenCalled();
+                    expectNoDateWrites();
                 });
 
                 it("does not touch the re-lay when the flags are omitted", async () => {
-                    const realignment = realign();
                     reusedClient(true);
 
-                    await createServiceWithRealignment(realignment).create(branchId, {
+                    await createServiceWith().create(branchId, {
                         ...baseParams, reuseExistingClient: true,
                     });
 
                     expect(prismaService.client.updateMany).not.toHaveBeenCalled();
-                    expect(realignment.realignForServiceDayChangeInTransaction).not.toHaveBeenCalled();
+                    expectNoDateWrites();
                 });
 
-                it("reconciles the period to the planned vector's last date when the flag change moves no session", async () => {
-                    // The real re-lay against a fake transaction: both planned sessions are in the
-                    // past, so nothing moves, yet the stored case/client end must follow the vector.
-                    const realService = new ServiceRecordScheduleRealignmentService();
-                    const realignment = {
-                        realignForServiceDayChangeInTransaction: jest.fn(
-                            (tx: Prisma.TransactionClient, params: Parameters<ServiceRecordScheduleRealignmentService["realignForServiceDayChangeInTransaction"]>[1]) =>
-                                realService.realignForServiceDayChangeInTransaction(tx, params),
-                        ),
-                    };
+                it("keeps an existing planned period and sessions when reused flags change", async () => {
                     const reused = reusedClient(false);
                     const dbDate = (value: string) => new Date(`${value}T00:00:00.000Z`);
                     const row = {
@@ -837,37 +999,23 @@ describe("ClientService", () => {
                         service_record_token: { updateMany: tokenUpdate },
                     });
 
-                    await createServiceWithRealignment(realignment).create(branchId, {
+                    await createServiceWith().create(branchId, {
                         ...baseParams, reuseExistingClient: true, allowSaturdayService: true,
                     });
 
-                    expect(realignment.realignForServiceDayChangeInTransaction).toHaveBeenCalledTimes(1);
-                    expect(caseUpdate).toHaveBeenCalledWith({
-                        where: { id: "case-1", branchId },
-                        data: { endDate: dbDate("2024-05-14"), version: { increment: 1 } },
-                    });
+                    expectNoDateWrites();
+                    expect(caseUpdate).not.toHaveBeenCalled();
+                    expect(prismaService.client.updateMany).toHaveBeenCalledTimes(1);
                     expect(prismaService.client.updateMany).toHaveBeenCalledWith({
                         where: { id: reused.id, branchId },
-                        data: { endDate: dbDate("2024-05-14") },
+                        data: { allowSaturdayService: true },
                     });
-                    expect(row.endDate).toEqual(dbDate("2024-05-14"));
-                    expect(tokenUpdate).toHaveBeenCalledTimes(1);
+                    expect(row.allowSaturdayService).toBe(true);
+                    expect(row.endDate).toEqual(dbDate("2024-05-16"));
+                    expect(tokenUpdate).not.toHaveBeenCalled();
                     expect(dayUpdate).not.toHaveBeenCalled();
                     expect(assignmentUpdate).not.toHaveBeenCalled();
                     expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
-                });
-
-                it("does not report the flags as written when the re-lay refuses", async () => {
-                    const refusal = new ConflictException({ code: "REQUEST_CONFLICT", scheduleCode: "REALIGNMENT_REQUIRES_MANUAL_SCHEDULE" });
-                    const realignment = realign();
-                    realignment.realignForServiceDayChangeInTransaction.mockRejectedValue(refusal);
-                    const reused = reusedClient(false);
-
-                    await expect(createServiceWithRealignment(realignment).create(branchId, {
-                        ...baseParams, reuseExistingClient: true, allowSaturdayService: true,
-                    })).rejects.toBe(refusal);
-
-                    expect(reused.allowSaturdayService).toBe(false);
                 });
             });
         });
@@ -1064,6 +1212,7 @@ describe("ClientService", () => {
                     }),
                     expect.anything(),
                     KR_BUILTIN_CALENDAR,
+                    [],
                 );
                 expect(createClientUsecase.execute).not.toHaveBeenCalled();
                 expect(prismaService.employee_schedule.create).not.toHaveBeenCalled();
@@ -1264,7 +1413,7 @@ describe("ClientService", () => {
             expect(linkMirroredDocumentByPhoneUsecase.execute).not.toHaveBeenCalled();
             expect(mockClient.eDocId).toBeNull();
             expect(documentSnapshotService.bumpVersion).not.toHaveBeenCalled();
-            expect(serviceRecordLifecycleService.ensureForClient).toHaveBeenCalled();
+            expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalled();
         });
 
         it("links every matching contract by normalized phone after manual client creation", async () => {
@@ -1481,7 +1630,7 @@ describe("ClientService", () => {
                 ]);
                 const clientLock = queries.find((query) => phoneLinkQueryKind(query) === "client-lock")!;
                 expect(clientLock.sql).toContain("ORDER BY id");
-                expect(clientLock.values).toEqual([mockClient.id, 55, 99]);
+                expect(clientLock.values).toEqual([mockClient.id, 55, 99, branchId]);
                 const documentLock = queries.find((query) => phoneLinkQueryKind(query) === "document-lock")!;
                 expect(documentLock.values).toEqual([10, 11, branchId]);
                 // Nothing is written before both lock groups are held.
@@ -1532,9 +1681,9 @@ describe("ClientService", () => {
                 expect(queries.filter((query) => phoneLinkQueryKind(query) === "document-lock")).toHaveLength(retry ? 2 : 1);
                 const clientLocks = queries.filter((query) => phoneLinkQueryKind(query) === "client-lock");
                 expect(clientLocks.map((query) => query.values)).toEqual(retry ? [
-                    [mockClient.id, 99],
-                    [mockClient.id, 77, 99],
-                ] : [[mockClient.id, 77, 99]]);
+                    [mockClient.id, 99, branchId],
+                    [mockClient.id, 77, 99, branchId],
+                ] : [[mockClient.id, 77, 99, branchId]]);
                 expect(prismaService.eformsign_doc.findMany).toHaveBeenNthCalledWith(
                     2,
                     expect.objectContaining({ select: expect.objectContaining({ clientId: true }) }),
@@ -2198,6 +2347,7 @@ describe("ClientService", () => {
                     }),
                     expect.anything(),
                     KR_BUILTIN_CALENDAR,
+                    [],
                 );
                 expect(serviceRecordLinkService.scheduleForServiceStart).toHaveBeenCalledWith(10);
             });
@@ -2264,7 +2414,7 @@ describe("ClientService", () => {
                 });
 
                 expect(prismaService.$transaction).toHaveBeenCalledTimes(1);
-                expect(serviceRecordLifecycleService.ensureForClient).toHaveBeenCalledWith(
+                expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(
                     existingClient.id,
                     prismaService,
                     KR_BUILTIN_CALENDAR,
@@ -2355,7 +2505,7 @@ describe("ClientService", () => {
                 expect(serviceRecordLinkService.scheduleForServiceStart).toHaveBeenCalledWith(33);
             });
 
-            it("preserves the automation opt-out when reuse creates a missing assignment", async () => {
+            it("keeps general automation off and schedules the link for a fresh assignment to a reused client", async () => {
                 const existingClient = createClientEntity();
                 clientRepository.findByPhone.mockResolvedValue(existingClient);
                 prismaService.employee_schedule.findFirst.mockResolvedValue(null);
@@ -2377,7 +2527,7 @@ describe("ClientService", () => {
 
                 expect(prismaService.employee_schedule.create).toHaveBeenCalled();
                 expect(triggerService.syncEmployeeAssignmentRulesForSchedule).not.toHaveBeenCalled();
-                expect(serviceRecordLinkService.scheduleForServiceStart).not.toHaveBeenCalled();
+                expect(serviceRecordLinkService.scheduleForServiceStart).toHaveBeenCalledWith(33);
             });
 
             it("rejects an employee that does not belong to the client branch", async () => {
@@ -2751,15 +2901,7 @@ describe("ClientService", () => {
             });
         });
 
-        describe("re-laying the remaining sessions when a service-day flag changes", () => {
-            const realignment = () => ({
-                realignForServiceDayChangeInTransaction: jest.fn().mockResolvedValue({
-                    changed: true,
-                    mode: "planned",
-                    endDate: "2026-12-24",
-                    restoreRequiredSessionCount: null,
-                }),
-            });
+        describe("saving service-day flags without realignment", () => {
             const storedClient = (flags: { sat?: boolean; sun?: boolean; hol?: boolean } = {}) => {
                 const client = createClientEntity();
                 client.startDate = new Date("2026-12-14T00:00:00Z");
@@ -2772,173 +2914,127 @@ describe("ClientService", () => {
             };
             const callOrder = (mock: jest.Mock) => mock.mock.invocationCallOrder[0]!;
 
-            it("re-lays inside the update transaction, after the client write and before the lifecycle sync", async () => {
-                const realign = realignment();
-                const withRealignment = createServiceWithRealignment(realign);
-                findClientByIdUsecase.execute.mockResolvedValue(storedClient());
-
-                await withRealignment.update(branchId, 1, { allowSaturdayService: true });
-
-                expect(realign.realignForServiceDayChangeInTransaction).toHaveBeenCalledTimes(1);
-                expect(realign.realignForServiceDayChangeInTransaction).toHaveBeenCalledWith(prismaService, {
-                    branchId,
-                    clientId: 1,
-                    calendar: expect.anything(),
-                    callerSuppliedEndDate: false,
+            it("writes planned-mode flags without rewriting sessions and syncs once on the same transaction", async () => {
+                const client = storedClient();
+                findClientByIdUsecase.execute.mockResolvedValue(client);
+                prismaService.client.findUnique.mockResolvedValue({ ...client, branchId });
+                const caseUpdate = jest.fn();
+                const dayUpdate = jest.fn();
+                Object.assign(prismaService.service_record_case, {
+                    findUnique: jest.fn().mockResolvedValue({
+                        id: "case-1", branchId, status: "IN_PROGRESS", requiredSessionCount: 10,
+                        plannedSessions: ["14", "15", "16", "17", "18", "21", "22", "23", "24", "28"].map((day, index) => ({
+                            sessionIndex: index + 1,
+                            serviceDate: `2026-12-${day}`,
+                            originalDate: `2026-12-${day}`,
+                            assignmentId: "a-1", scheduleId: 5, employeeId: 7, provenanceVersion: "1",
+                        })),
+                    }),
+                    update: caseUpdate,
                 });
+                Object.assign(prismaService, { service_record_day: { updateMany: dayUpdate } });
+                prismaService.$queryRaw.mockResolvedValue([{ id: "case-1" }]);
+
+                await createServiceWith().update(branchId, 1, { allowSaturdayService: true });
+
+                expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+                    where: { id: 1, branchId },
+                    data: expect.objectContaining({ allowSaturdayService: true }),
+                });
+                expectNoDateWrites();
+                expect(caseUpdate).not.toHaveBeenCalledWith(expect.objectContaining({
+                    data: expect.objectContaining({ plannedSessions: expect.anything() }),
+                }));
+                expect(dayUpdate).not.toHaveBeenCalled();
+                expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
+                expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
+                expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledTimes(1);
+                expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(1, prismaService, expect.anything());
                 expect(callOrder(prismaService.client.updateMany))
-                    .toBeLessThan(callOrder(realign.realignForServiceDayChangeInTransaction));
-                expect(callOrder(realign.realignForServiceDayChangeInTransaction))
-                    .toBeLessThan(callOrder(serviceRecordLifecycleService.ensureForClient));
-                // The lifecycle sync runs on the same transaction the re-lay used.
-                expect(serviceRecordLifecycleService.ensureForClient.mock.calls[0]![1]).toBe(prismaService);
+                    .toBeLessThan(callOrder(serviceRecordLifecycleService.ensureAllForClient));
             });
 
             it.each([
                 ["Sunday", { allowSundayService: true }],
                 ["holiday", { allowHolidayService: true }],
-            ])("re-lays when only the %s flag changes", async (_label, patch) => {
-                const realign = realignment();
+            ])("writes the %s flag without realignment", async (_label, patch) => {
                 findClientByIdUsecase.execute.mockResolvedValue(storedClient());
 
-                await createServiceWithRealignment(realign).update(branchId, 1, patch);
+                await createServiceWith().update(branchId, 1, patch);
 
-                expect(realign.realignForServiceDayChangeInTransaction).toHaveBeenCalledTimes(1);
+                expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+                    where: { id: 1, branchId },
+                    data: expect.objectContaining(patch),
+                });
+                expectNoDateWrites();
             });
 
             it("does not re-lay when no flag is in the update or the flags equal the stored ones", async () => {
-                const realign = realignment();
-                const withRealignment = createServiceWithRealignment(realign);
+                const withCollaborators = createServiceWith();
                 findClientByIdUsecase.execute.mockResolvedValue(storedClient({ sat: true }));
 
-                await withRealignment.update(branchId, 1, { name: "Renamed" });
-                await withRealignment.update(branchId, 1, { allowSaturdayService: true });
-                await withRealignment.update(branchId, 1, { allowSundayService: false, allowHolidayService: false });
+                await withCollaborators.update(branchId, 1, { name: "Renamed" });
+                await withCollaborators.update(branchId, 1, { allowSaturdayService: true });
+                await withCollaborators.update(branchId, 1, { allowSundayService: false, allowHolidayService: false });
 
-                expect(realign.realignForServiceDayChangeInTransaction).not.toHaveBeenCalled();
-                expect(serviceRecordLifecycleService.ensureForClient).toHaveBeenCalledTimes(3);
+                expectNoDateWrites();
+                expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledTimes(3);
             });
 
-            it("compares against the locked row, not the stale preflight copy", async () => {
-                const realign = realignment();
-                const withRealignment = createServiceWithRealignment(realign);
+            it("does not re-lay regardless of a stale preflight flag value", async () => {
+                const withCollaborators = createServiceWith();
                 // The pre-read says Saturday is off, the locked row already has it on: no change.
                 findClientByIdUsecase.execute.mockResolvedValue(storedClient({ sat: false }));
                 prismaService.client.findUnique.mockResolvedValue({ ...storedClient({ sat: true }), branchId });
-                await withRealignment.update(branchId, 1, { allowSaturdayService: true });
-                expect(realign.realignForServiceDayChangeInTransaction).not.toHaveBeenCalled();
+                await withCollaborators.update(branchId, 1, { allowSaturdayService: true });
+                expectNoDateWrites();
 
                 // The pre-read says on, the locked row says off: changed.
                 findClientByIdUsecase.execute.mockResolvedValue(storedClient({ sat: true }));
                 prismaService.client.findUnique.mockResolvedValue({ ...storedClient({ sat: false }), branchId });
-                await withRealignment.update(branchId, 1, { allowSaturdayService: true });
-                expect(realign.realignForServiceDayChangeInTransaction).toHaveBeenCalledTimes(1);
+                await withCollaborators.update(branchId, 1, { allowSaturdayService: true });
+                expectNoDateWrites();
             });
 
-            it("tells the re-lay when the same update supplied an end date", async () => {
-                const realign = realignment();
+            it("stores the supplied end date exactly when flags also change", async () => {
                 findClientByIdUsecase.execute.mockResolvedValue(storedClient());
 
-                await createServiceWithRealignment(realign).update(branchId, 1, {
+                await createServiceWith().update(branchId, 1, {
                     allowSaturdayService: true,
-                    endDate: "2026-12-24",
+                    endDate: "2026-12-30",
                     duration: 10,
                 });
 
-                expect(realign.realignForServiceDayChangeInTransaction).toHaveBeenCalledWith(
-                    prismaService,
-                    expect.objectContaining({ callerSuppliedEndDate: true }),
-                );
+                expect(prismaService.client.updateMany).toHaveBeenCalledTimes(1);
+                expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+                    where: { id: 1, branchId },
+                    data: expect.objectContaining({
+                        allowSaturdayService: true,
+                        endDate: new Date("2026-12-30T00:00:00Z"),
+                    }),
+                });
+                expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledTimes(1);
+                expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
+                expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
             });
 
-            it("refuses a flag change that arrives with an assignment change, before anything is written", async () => {
-                const realign = realignment();
-                const refusal = new ConflictException({ code: "REQUEST_CONFLICT", scheduleCode: "REALIGNMENT_REQUIRES_MANUAL_SCHEDULE" });
-                const assertCombinable = jest.fn().mockRejectedValue(refusal);
-                const withRealignment = createServiceWithRealignment({
-                    ...realign,
-                    assertCanCombineWithAssignmentChange: assertCombinable,
-                });
-                findClientByIdUsecase.execute.mockResolvedValue(storedClient());
-                prismaService.employee_schedule.findFirst.mockResolvedValue({
-                    id: 5, primaryEmployeeId: 7, secondaryEmployeeId: null, startDate: new Date("2026-12-14"), endDate: new Date("2026-12-28"),
-                });
-
-                await expect(withRealignment.update(branchId, 1, { allowSaturdayService: true, primaryEmployeeId: 9 }))
-                    .rejects.toBe(refusal);
-
-                expect(assertCombinable).toHaveBeenCalledWith(prismaService, { branchId, clientId: 1 });
-                expect(prismaService.employee_schedule.create).not.toHaveBeenCalled();
-                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
-                expect(realign.realignForServiceDayChangeInTransaction).not.toHaveBeenCalled();
-            });
-
-            it("does not consult the assignment guard when no flag changed", async () => {
-                const assertCombinable = jest.fn().mockResolvedValue(undefined);
-                const withRealignment = createServiceWithRealignment({
-                    ...realignment(),
-                    assertCanCombineWithAssignmentChange: assertCombinable,
-                });
+            it("creates an assignment schedule with changed flags", async () => {
+                const withCollaborators = createServiceWith();
                 findClientByIdUsecase.execute.mockResolvedValue(storedClient());
                 prismaService.employee_schedule.findFirst.mockResolvedValue({
                     id: 5, primaryEmployeeId: 7, secondaryEmployeeId: null, startDate: new Date("2026-12-14"), endDate: new Date("2026-12-28"),
                 });
                 prismaService.employee_schedule.create.mockResolvedValue({ id: 6 });
 
-                await withRealignment.update(branchId, 1, { primaryEmployeeId: 9 });
+                await withCollaborators.update(branchId, 1, { allowSaturdayService: true, primaryEmployeeId: 9 });
 
-                expect(assertCombinable).not.toHaveBeenCalled();
-            });
-
-            it("restores the session count the lifecycle sync re-capped after a legacy re-lay", async () => {
-                const realign = realignment();
-                realign.realignForServiceDayChangeInTransaction.mockResolvedValue({
-                    changed: true,
-                    mode: "legacy",
-                    endDate: "2026-12-24",
-                    restoreRequiredSessionCount: 10,
+                expect(prismaService.employee_schedule.create).toHaveBeenCalledWith({
+                    data: expect.objectContaining({ clientId: 1, branchId, primaryEmployeeId: 9 }),
                 });
-                const recompute = jest.fn().mockResolvedValue(undefined);
-                (serviceRecordLifecycleService as unknown as { recompute: jest.Mock }).recompute = recompute;
-                serviceRecordLifecycleService.ensureForClient.mockResolvedValue({ id: "case-1", requiredSessionCount: 7 });
-                const caseUpdate = jest.fn();
-                (prismaService.service_record_case as unknown as Record<string, jest.Mock>)["update"] = caseUpdate;
-                findClientByIdUsecase.execute.mockResolvedValue(storedClient());
-
-                await createServiceWithRealignment(realign).update(branchId, 1, { allowSaturdayService: true });
-
-                expect(caseUpdate).toHaveBeenCalledWith({ where: { id: "case-1" }, data: { requiredSessionCount: 10 } });
-                expect(recompute).toHaveBeenCalledWith("case-1", prismaService, expect.anything());
-            });
-
-            it("leaves the session count alone when the sync kept it", async () => {
-                const realign = realignment();
-                realign.realignForServiceDayChangeInTransaction.mockResolvedValue({
-                    changed: true,
-                    mode: "legacy",
-                    endDate: "2026-12-24",
-                    restoreRequiredSessionCount: 10,
+                expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+                    where: { id: 1, branchId },
+                    data: expect.objectContaining({ allowSaturdayService: true }),
                 });
-                const recompute = jest.fn();
-                (serviceRecordLifecycleService as unknown as { recompute: jest.Mock }).recompute = recompute;
-                serviceRecordLifecycleService.ensureForClient.mockResolvedValue({ id: "case-1", requiredSessionCount: 10 });
-                findClientByIdUsecase.execute.mockResolvedValue(storedClient());
-
-                await createServiceWithRealignment(realign).update(branchId, 1, { allowSaturdayService: true });
-
-                expect(recompute).not.toHaveBeenCalled();
-            });
-
-            it("rolls the whole update back when the re-lay refuses", async () => {
-                const refusal = new ConflictException({ code: "REQUEST_CONFLICT", scheduleCode: "REALIGNMENT_REQUIRES_MANUAL_SCHEDULE" });
-                const realign = realignment();
-                realign.realignForServiceDayChangeInTransaction.mockRejectedValue(refusal);
-                findClientByIdUsecase.execute.mockResolvedValue(storedClient());
-
-                await expect(createServiceWithRealignment(realign).update(branchId, 1, { allowSaturdayService: true }))
-                    .rejects.toBe(refusal);
-
-                expect(serviceRecordLifecycleService.ensureForClient).not.toHaveBeenCalled();
             });
         });
 
@@ -3174,7 +3270,7 @@ describe("ClientService", () => {
                 expect(holidayCalendar.forBranch).toHaveBeenCalledTimes(1);
                 expect((holidayCalendar.forBranch as jest.Mock).mock.invocationCallOrder[0]!)
                     .toBeLessThan((prismaService.$transaction as jest.Mock).mock.invocationCallOrder[0]!);
-                expect(serviceRecordLifecycleService.ensureForClient).toHaveBeenCalledWith(
+                expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(
                     existingClient.id, expect.anything(), calendar,
                 );
             });
@@ -4011,7 +4107,7 @@ describe("ClientService", () => {
 
                             expect(prismaService.client.findUnique).toHaveBeenCalledWith({
                                 where: { id: client.id },
-                                select: { phone: true, name: true, birthday: true },
+                                select: change === null ? { eDocId: true } : { phone: true, name: true, birthday: true },
                             });
                             expect(prismaService.eformsign_doc.updateMany).not.toHaveBeenCalled();
                             expect(prismaService.client.updateMany).not.toHaveBeenCalled();
@@ -4066,7 +4162,7 @@ describe("ClientService", () => {
 
                 expect(prismaService.$transaction).toHaveBeenCalledTimes(1);
                 expect(serviceRecordLifecycleService.validatePeriodChange).not.toHaveBeenCalled();
-                expect(serviceRecordLifecycleService.ensureForClient).not.toHaveBeenCalled();
+                expect(serviceRecordLifecycleService.ensureAllForClient).not.toHaveBeenCalled();
                 expect(triggerService.syncClientRulesForClient).not.toHaveBeenCalled();
                 expect(prismaService.eformsign_doc.findMany).toHaveBeenCalledWith(
                     expect.objectContaining({
@@ -4170,7 +4266,7 @@ describe("ClientService", () => {
             it("treats an empty update as relink-only even when lifecycle reconciliation would fail", async () => {
                 const existingClient = createClientEntity();
                 findClientByIdUsecase.execute.mockResolvedValue(existingClient);
-                serviceRecordLifecycleService.ensureForClient.mockRejectedValue(
+                serviceRecordLifecycleService.ensureAllForClient.mockRejectedValue(
                     new NotFoundException("Client not found"),
                 );
 
@@ -4179,7 +4275,7 @@ describe("ClientService", () => {
                 expect(prismaService.eformsign_doc.findMany).toHaveBeenCalled();
                 expect(prismaService.$transaction).not.toHaveBeenCalled();
                 expect(serviceRecordLifecycleService.validatePeriodChange).not.toHaveBeenCalled();
-                expect(serviceRecordLifecycleService.ensureForClient).not.toHaveBeenCalled();
+                expect(serviceRecordLifecycleService.ensureAllForClient).not.toHaveBeenCalled();
                 expect(triggerService.syncClientRulesForClient).not.toHaveBeenCalled();
             });
 
@@ -4219,177 +4315,82 @@ describe("ClientService", () => {
             });
         });
 
-        describe("given a client that leaves 예약 전 (service-record link SMS for already-assigned schedules)", () => {
-            const futureStart = new Date("2026-11-02T00:00:00.000Z");
-            const futureEnd = new Date("2026-11-30T00:00:00.000Z");
+        describe("service-record link recovery after a customer save", () => {
+            const startDate = new Date("2026-11-02T00:00:00Z");
+            const endDate = new Date("2026-11-30T00:00:00Z");
+            const bookingConfirmedAt = new Date("2026-01-01");
+            type Inputs = { serviceStatus: string | null; startDate: Date | null; endDate: Date | null };
+            const before: Inputs = { serviceStatus: "pre_booking", startDate, endDate: null };
+            const waiting: Inputs = { serviceStatus: "waiting", startDate, endDate };
 
-            type StatusInputs = {
-                serviceStatus: string | null;
-                startDate: Date | null;
-                endDate: Date | null;
-            };
+            beforeEach(() => jest.useFakeTimers({ now: new Date("2026-10-30T00:00:00Z") }));
+            afterEach(() => jest.useRealTimers());
 
-            // The preflight read (and the locked row, absent from this mock) sees
-            // the client before the write; the re-read after commit sees it after.
-            const arrange = (before: StatusInputs, after: StatusInputs) => {
-                const beforeClient = Object.assign(createClientEntity(), before);
-                const afterClient = Object.assign(createClientEntity(), after);
+            function arrange(previous: Inputs, next: Inputs) {
+                const beforeClient = Object.assign(createClientEntity(), { ...previous, bookingConfirmedAt });
+                const afterClient = Object.assign(createClientEntity(), { ...next, bookingConfirmedAt });
                 findClientByIdUsecase.execute.mockImplementation(async () =>
-                    prismaService.client.updateMany.mock.calls.length > 0 ? afterClient : beforeClient);
+                    prismaService.client.updateMany.mock.calls.length ? afterClient : beforeClient);
                 const events: string[] = [];
                 prismaService.$transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => {
                     const result = await callback(prismaService);
-                    events.push("committed");
+                    events.push("commit");
                     return result;
                 });
-                serviceRecordLinkService.scheduleForServiceStart.mockImplementation(async (scheduleId: number) => {
-                    events.push(`schedule:${scheduleId}`);
-                });
+                serviceRecordLinkService.recordClientTransitionInTransaction.mockImplementation(async () => { events.push("record"); });
+                serviceRecordLinkService.recheckClientRecovery.mockImplementation(async () => { events.push("recheck"); });
                 return { events, afterClient };
-            };
+            }
 
-            const activeSchedulesAfterCommit = (ids: number[]) => {
-                prismaService.employee_schedule.findMany.mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
-                    where["terminatedAt"] === null ? ids.map((id) => ({ id })) : []);
-            };
-
-            const preBooking: StatusInputs = { serviceStatus: "pre_booking", startDate: futureStart, endDate: null };
-            const waiting: StatusInputs = { serviceStatus: "waiting", startDate: futureStart, endDate: futureEnd };
-
-            it("schedules the link for the one active schedule after the transaction commits", async () => {
-                const { events } = arrange(preBooking, waiting);
-                activeSchedulesAfterCommit([7]);
+            it.each(["pre_booking", null])("records the observed %s exit inside the write and rechecks after commit", async serviceStatus => {
+                const { events } = arrange({ ...before, serviceStatus }, waiting);
 
                 await service.update(branchId, 1, { endDate: "2026-11-30" });
 
-                expect(serviceRecordLinkService.scheduleForServiceStart).toHaveBeenCalledTimes(1);
-                expect(serviceRecordLinkService.scheduleForServiceStart).toHaveBeenCalledWith(7);
-                expect(events).toEqual(["committed", "schedule:7"]);
-                expect(prismaService.employee_schedule.findMany).toHaveBeenCalledWith(expect.objectContaining({
-                    where: expect.objectContaining({
-                        branchId,
-                        clientId: 1,
-                        replaced: false,
-                        terminatedAt: null,
-                    }),
-                    orderBy: { id: "asc" },
-                }));
-            });
-
-            it("schedules the link for every active schedule, in id order", async () => {
-                arrange(preBooking, waiting);
-                activeSchedulesAfterCommit([7, 9]);
-
-                await service.update(branchId, 1, { endDate: "2026-11-30" });
-
-                expect(serviceRecordLinkService.scheduleForServiceStart.mock.calls).toEqual([[7], [9]]);
-            });
-
-            it("does not schedule while the end date is still missing (effective status stays 예약 전)", async () => {
-                arrange(
-                    preBooking,
-                    { serviceStatus: "waiting", startDate: futureStart, endDate: null },
+                expect(serviceRecordLinkService.recordClientTransitionInTransaction).toHaveBeenCalledWith(
+                    prismaService, branchId, 1, expect.objectContaining({ serviceStatus, bookingConfirmedAt, endDate: null }),
                 );
-                activeSchedulesAfterCommit([7]);
-
-                await service.update(branchId, 1, { serviceStatus: "waiting" });
-
+                expect(serviceRecordLinkService.recheckClientRecovery).toHaveBeenCalledWith(branchId, 1);
                 expect(serviceRecordLinkService.scheduleForServiceStart).not.toHaveBeenCalled();
+                expect(events).toEqual(["record", "commit", "recheck"]);
             });
 
-            it("schedules the link when the save fills in the missing end date of a client with no stored status", async () => {
-                arrange(
-                    { serviceStatus: null, startDate: futureStart, endDate: null },
-                    { serviceStatus: null, startDate: futureStart, endDate: futureEnd },
-                );
-                activeSchedulesAfterCommit([7]);
-
-                await service.update(branchId, 1, { endDate: "2026-11-30" });
-
-                expect(serviceRecordLinkService.scheduleForServiceStart).toHaveBeenCalledTimes(1);
-                expect(serviceRecordLinkService.scheduleForServiceStart).toHaveBeenCalledWith(7);
-            });
-
-            it("does not schedule when the save keeps the client in 예약 전", async () => {
-                arrange(preBooking, preBooking);
-                activeSchedulesAfterCommit([7]);
+            it.each([
+                [before, { ...waiting, endDate: null }],
+                [before, before],
+                [waiting, waiting],
+                [before, { ...waiting, serviceStatus: "terminated" }],
+            ])("keeps an ineligible save out of the post-commit recheck", async (previous, next) => {
+                arrange(previous, next);
 
                 await service.update(branchId, 1, { name: "새 고객 이름" });
 
+                expect(serviceRecordLinkService.recheckClientRecovery).not.toHaveBeenCalled();
                 expect(serviceRecordLinkService.scheduleForServiceStart).not.toHaveBeenCalled();
             });
 
-            it("does not schedule when the client was not 예약 전 before the save", async () => {
-                arrange(waiting, waiting);
-                activeSchedulesAfterCommit([7]);
+            it("classifies an attachment made while 예약 전 before rechecking the transition", async () => {
+                arrange(before, waiting);
+                prismaService.employee_schedule.findFirst.mockResolvedValue({ id: 10, clientId: 1, primaryEmployeeId: 5, secondaryEmployeeId: null });
+                prismaService.employee_schedule.update.mockResolvedValue({});
+                prismaService.employee_schedule.create.mockResolvedValue({ id: 20, clientId: 1 });
+                serviceRecordLinkService.observeAssignmentInTransaction.mockResolvedValue(true);
 
-                await service.update(branchId, 1, { name: "새 고객 이름" });
+                await service.update(branchId, 1, { endDate: "2026-11-30", primaryEmployeeId: 7 });
 
+                expect(serviceRecordLinkService.observeAssignmentInTransaction).toHaveBeenCalledWith(prismaService, branchId, 20);
                 expect(serviceRecordLinkService.scheduleForServiceStart).not.toHaveBeenCalled();
+                expect(serviceRecordLinkService.recheckClientRecovery).toHaveBeenCalledWith(branchId, 1);
             });
 
-            it("schedules a schedule created by the same save exactly once", async () => {
-                arrange(preBooking, waiting);
-                prismaService.employee_schedule.findFirst.mockResolvedValue({
-                    id: 10,
-                    clientId: 1,
-                    primaryEmployeeId: 5,
-                    secondaryEmployeeId: null,
-                });
-                prismaService.employee_schedule.update.mockResolvedValue({});
-                prismaService.employee_schedule.create.mockResolvedValue({ id: 20, clientId: 1 });
-                activeSchedulesAfterCommit([20]);
-
-                await service.update(branchId, 1, { endDate: "2026-11-30", primaryEmployeeId: 7 });
-
-                expect(prismaService.employee_schedule.create).toHaveBeenCalled();
-                expect(serviceRecordLinkService.scheduleForServiceStart.mock.calls).toEqual([[20]]);
-            });
-
-            it("still schedules the other active schedules when the save also creates one", async () => {
-                arrange(preBooking, waiting);
-                prismaService.employee_schedule.findFirst.mockResolvedValue({
-                    id: 10,
-                    clientId: 1,
-                    primaryEmployeeId: 5,
-                    secondaryEmployeeId: null,
-                });
-                prismaService.employee_schedule.update.mockResolvedValue({});
-                prismaService.employee_schedule.create.mockResolvedValue({ id: 20, clientId: 1 });
-                activeSchedulesAfterCommit([20, 21]);
-
-                await service.update(branchId, 1, { endDate: "2026-11-30", primaryEmployeeId: 7 });
-
-                expect(serviceRecordLinkService.scheduleForServiceStart.mock.calls).toEqual([[20], [21]]);
-            });
-
-            it("keeps the save successful and logs when scheduling a link rejects", async () => {
-                const { afterClient } = arrange(preBooking, waiting);
-                activeSchedulesAfterCommit([7, 9]);
-                serviceRecordLinkService.scheduleForServiceStart.mockRejectedValueOnce(new Error("sms unavailable"));
+            it("keeps the save successful when the post-commit recheck fails", async () => {
+                const { afterClient } = arrange(before, waiting);
+                serviceRecordLinkService.recheckClientRecovery.mockRejectedValueOnce(new Error("recheck unavailable"));
                 const logError = jest.spyOn((service as unknown as { logger: { error: (message: string) => void } }).logger, "error")
                     .mockImplementation(() => undefined);
 
                 await expect(service.update(branchId, 1, { endDate: "2026-11-30" })).resolves.toBe(afterClient);
-
-                expect(logError).toHaveBeenCalledWith(expect.stringContaining("sms unavailable"));
-                // The failure of one schedule does not stop the next one.
-                expect(serviceRecordLinkService.scheduleForServiceStart.mock.calls).toEqual([[7], [9]]);
-            });
-
-            it("keeps the save successful and logs when reading the active schedules fails", async () => {
-                const { afterClient } = arrange(preBooking, waiting);
-                prismaService.employee_schedule.findMany.mockImplementation(async ({ where }: { where: Record<string, unknown> }) => {
-                    if (where["terminatedAt"] === null) throw new Error("read unavailable");
-                    return [];
-                });
-                const logError = jest.spyOn((service as unknown as { logger: { error: (message: string) => void } }).logger, "error")
-                    .mockImplementation(() => undefined);
-
-                await expect(service.update(branchId, 1, { endDate: "2026-11-30" })).resolves.toBe(afterClient);
-
-                expect(logError).toHaveBeenCalledWith(expect.stringContaining("read unavailable"));
-                expect(serviceRecordLinkService.scheduleForServiceStart).not.toHaveBeenCalled();
+                expect(logError).toHaveBeenCalledWith(expect.stringContaining("recheck unavailable"));
             });
         });
 
@@ -6510,7 +6511,7 @@ describe("ClientService", () => {
             expect(createClientUsecase.execute).toHaveBeenCalledWith(
                 branchId, expect.anything(), expect.anything(), calendar,
             );
-            expect(serviceRecordLifecycleService.ensureForClient).toHaveBeenCalledWith(
+            expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(
                 mockClient.id, expect.anything(), calendar,
             );
         });
@@ -6526,9 +6527,9 @@ describe("ClientService", () => {
             expect(holidayCalendar.forBranch).toHaveBeenCalledTimes(1);
             loadedBeforeTransaction();
             expect(createClientUsecase.executeWithInitialSchedule).toHaveBeenCalledWith(
-                branchId, expect.anything(), expect.anything(), expect.anything(), calendar,
+                branchId, expect.anything(), expect.anything(), expect.anything(), calendar, [],
             );
-            expect(serviceRecordLifecycleService.ensureForClient).toHaveBeenCalledWith(
+            expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(
                 mockClient.id, expect.anything(), calendar,
             );
         });
@@ -6545,7 +6546,7 @@ describe("ClientService", () => {
 
             expect(holidayCalendar.forBranch).toHaveBeenCalledTimes(1);
             loadedBeforeTransaction();
-            expect(serviceRecordLifecycleService.ensureForClient).toHaveBeenCalledWith(
+            expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(
                 existingClient.id, expect.anything(), calendar,
             );
         });
@@ -6562,7 +6563,7 @@ describe("ClientService", () => {
             expect(serviceRecordLifecycleService.resolveCalendarBeforeTransaction).toHaveBeenCalledWith(1);
             expect(serviceRecordLifecycleService.resolveCalendarBeforeTransaction.mock.invocationCallOrder[0]!)
                 .toBeLessThan((prismaService.$transaction as jest.Mock).mock.invocationCallOrder[0]!);
-            expect(serviceRecordLifecycleService.ensureForClient).toHaveBeenCalledWith(1, expect.anything(), calendar);
+            expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(1, expect.anything(), calendar);
         });
 
         it("terminateService loads the calendar before the transaction and passes it to the update", async () => {
@@ -6596,7 +6597,7 @@ describe("ClientService", () => {
             expect(updateClientUsecase.execute).toHaveBeenCalledWith(
                 branchId, 1, expect.anything(), expect.anything(), calendar,
             );
-            expect(serviceRecordLifecycleService.ensureForClient).toHaveBeenCalledWith(1, expect.anything(), calendar);
+            expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(1, expect.anything(), calendar);
         });
     });
 
@@ -6730,7 +6731,7 @@ describe("ClientService", () => {
             triggerService.syncClientRulesForClient.mockImplementation(async () => { followUpSawCommit.push(committed); });
             prismaService.employee_schedule.findMany.mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
                 where["terminatedAt"] === null ? [{ id: 7 }] : []);
-            serviceRecordLinkService.scheduleForServiceStart.mockImplementation(async () => { followUpSawCommit.push(committed); });
+            serviceRecordLinkService.recheckClientRecovery.mockImplementation(async () => { followUpSawCommit.push(committed); });
         };
         const expectRefusal = async (detail: string) => {
             const error = await service.confirmBooking(branchId, 1).catch((cause: unknown) => cause);
@@ -6740,7 +6741,7 @@ describe("ClientService", () => {
                 errors: [{ pointer: "/id", code: "INVALID_VALUE", detail, location: "path" }],
             });
             expect(tx.client.updateMany).not.toHaveBeenCalled();
-            expect(serviceRecordLifecycleService.ensureForClient).not.toHaveBeenCalled();
+            expect(serviceRecordLifecycleService.ensureAllForClient).not.toHaveBeenCalled();
             expect(triggerService.syncClientRulesForClient).not.toHaveBeenCalled();
             expect(serviceRecordLinkService.scheduleForServiceStart).not.toHaveBeenCalled();
         };
@@ -6762,7 +6763,7 @@ describe("ClientService", () => {
             await expect(service.confirmBooking(branchId, 1)).rejects.toBeInstanceOf(NotFoundException);
 
             expect(tx.client.updateMany).not.toHaveBeenCalled();
-            expect(serviceRecordLifecycleService.ensureForClient).not.toHaveBeenCalled();
+            expect(serviceRecordLifecycleService.ensureAllForClient).not.toHaveBeenCalled();
         });
 
         it("answers a client deleted before the lock with not-found, not the write-set conflict, and writes nothing", async () => {
@@ -6775,7 +6776,7 @@ describe("ClientService", () => {
             expect(error).toBeInstanceOf(NotFoundException);
             expect((error as NotFoundException).getResponse()).toMatchObject({ code: "RESOURCE_NOT_FOUND" });
             expect(tx.client.updateMany).not.toHaveBeenCalled();
-            expect(serviceRecordLifecycleService.ensureForClient).not.toHaveBeenCalled();
+            expect(serviceRecordLifecycleService.ensureAllForClient).not.toHaveBeenCalled();
             expect(triggerService.syncClientRulesForClient).not.toHaveBeenCalled();
             expect(serviceRecordLinkService.scheduleForServiceStart).not.toHaveBeenCalled();
         });
@@ -6793,7 +6794,7 @@ describe("ClientService", () => {
             expect(error).toBeInstanceOf(ConflictException);
             expect((error as ConflictException).getResponse()).toMatchObject({ code: "SERVICE_RECORD_WRITE_TARGET_CHANGED" });
             expect(tx.client.updateMany).not.toHaveBeenCalled();
-            expect(serviceRecordLifecycleService.ensureForClient).not.toHaveBeenCalled();
+            expect(serviceRecordLifecycleService.ensureAllForClient).not.toHaveBeenCalled();
             expect(triggerService.syncClientRulesForClient).not.toHaveBeenCalled();
             expect(serviceRecordLinkService.scheduleForServiceStart).not.toHaveBeenCalled();
         });
@@ -6866,13 +6867,13 @@ describe("ClientService", () => {
             expect(holidayCalendar.forBranch).toHaveBeenCalledWith(branchId, { fresh: true });
             expect((holidayCalendar.forBranch as jest.Mock).mock.invocationCallOrder[0]!)
                 .toBeLessThan((prismaService.$transaction as jest.Mock).mock.invocationCallOrder[0]!);
-            expect(serviceRecordLifecycleService.ensureForClient).toHaveBeenCalledTimes(1);
-            const [clientId, transactionArg, calendarArg] = serviceRecordLifecycleService.ensureForClient.mock.calls[0]!;
+            expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledTimes(1);
+            const [clientId, transactionArg, calendarArg] = serviceRecordLifecycleService.ensureAllForClient.mock.calls[0]!;
             expect(clientId).toBe(1);
             expect(transactionArg).toBe(tx);
             expect(calendarArg).toBe(calendar);
             expect(tx.client.updateMany.mock.invocationCallOrder[0]!)
-                .toBeLessThan(serviceRecordLifecycleService.ensureForClient.mock.invocationCallOrder[0]!);
+                .toBeLessThan(serviceRecordLifecycleService.ensureAllForClient.mock.invocationCallOrder[0]!);
         });
 
         it("runs both follow-ups after commit and returns the post-commit client", async () => {
@@ -6882,8 +6883,8 @@ describe("ClientService", () => {
             await expect(service.confirmBooking(branchId, 1)).resolves.toBe(confirmed);
 
             expect(triggerService.syncClientRulesForClient).toHaveBeenCalledWith(branchId, 1, false);
-            // The client left 예약 전, so the provider link SMS is scheduled for the active schedule.
-            expect(serviceRecordLinkService.scheduleForServiceStart).toHaveBeenCalledWith(7);
+            expect(serviceRecordLinkService.recordClientTransitionInTransaction).toHaveBeenCalledWith(tx, branchId, 1, expect.anything());
+            expect(serviceRecordLinkService.recheckClientRecovery).toHaveBeenCalledWith(branchId, 1);
             expect(followUpSawCommit).toEqual([true, true]);
         });
 
@@ -6891,7 +6892,7 @@ describe("ClientService", () => {
             const confirmed = confirmedRow();
             arrange(unconfirmedRow(), confirmed);
             triggerService.syncClientRulesForClient.mockRejectedValue(new Error("trigger sync down"));
-            serviceRecordLinkService.scheduleForServiceStart.mockRejectedValue(new Error("sms down"));
+            serviceRecordLinkService.recheckClientRecovery.mockRejectedValue(new Error("sms down"));
             const logError = jest.spyOn((service as unknown as { logger: { error: (message: string) => void } }).logger, "error")
                 .mockImplementation(() => undefined);
 
@@ -6903,7 +6904,7 @@ describe("ClientService", () => {
 
         it("rejects the confirm and runs neither follow-up when the lifecycle repair rejects", async () => {
             arrange(unconfirmedRow(), confirmedRow());
-            serviceRecordLifecycleService.ensureForClient.mockRejectedValue(new Error("lifecycle repair failed"));
+            serviceRecordLifecycleService.ensureAllForClient.mockRejectedValue(new Error("lifecycle repair failed"));
 
             await expect(service.confirmBooking(branchId, 1)).rejects.toThrow("lifecycle repair failed");
 
@@ -6918,7 +6919,7 @@ describe("ClientService", () => {
 
             await expect(service.confirmBooking(branchId, 1)).rejects.toBeInstanceOf(NotFoundException);
 
-            expect(serviceRecordLifecycleService.ensureForClient).not.toHaveBeenCalled();
+            expect(serviceRecordLifecycleService.ensureAllForClient).not.toHaveBeenCalled();
             expect(triggerService.syncClientRulesForClient).not.toHaveBeenCalled();
         });
 
@@ -6930,7 +6931,7 @@ describe("ClientService", () => {
             await expect(service.confirmBooking(branchId, 1)).resolves.toBe(row);
 
             expect(tx.client.updateMany).not.toHaveBeenCalled();
-            expect(serviceRecordLifecycleService.ensureForClient).not.toHaveBeenCalled();
+            expect(serviceRecordLifecycleService.ensureAllForClient).not.toHaveBeenCalled();
             expect(triggerService.syncClientRulesForClient).not.toHaveBeenCalled();
             expect(serviceRecordLinkService.scheduleForServiceStart).not.toHaveBeenCalled();
         });
@@ -6998,7 +6999,7 @@ describe("ClientService", () => {
             });
             expect(prismaService.client.updateMany).not.toHaveBeenCalled();
             expect(prismaService.employee_schedule.create).not.toHaveBeenCalled();
-            expect(serviceRecordLifecycleService.ensureForClient).not.toHaveBeenCalled();
+            expect(serviceRecordLifecycleService.ensureAllForClient).not.toHaveBeenCalled();
         });
 
         it("judges the locked row, not the preflight snapshot", async () => {
@@ -7111,13 +7112,14 @@ describe("ClientService", () => {
                 expect(result.serviceStatus).toBe("terminated");
                 expect(clientRepository.update).toHaveBeenCalledWith(branchId, result, prismaService);
                 expect(serviceRecordLifecycleService.validatePeriodChange).toHaveBeenCalledWith({
+                    branchId,
                     clientId: 1, endDate: new Date(expectedEnd),
                 }, prismaService);
                 expect(prismaService.employee_schedule.updateMany).toHaveBeenCalledWith({
                     where: { clientId: 1, branchId, replaced: false, terminatedAt: null },
                     data: { terminatedAt: new Date(now) },
                 });
-                expect(serviceRecordLifecycleService.markTerminated).toHaveBeenCalledWith(1, prismaService);
+                expect(serviceRecordLifecycleService.markTerminated).toHaveBeenCalledWith(1, prismaService, branchId);
             });
         });
 
@@ -7379,7 +7381,7 @@ describe("ClientService", () => {
                 expect(prismaService.client.updateMany).not.toHaveBeenCalled();
                 expect(prismaService.employee_schedule.create).not.toHaveBeenCalled();
                 expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
-                expect(serviceRecordLifecycleService.ensureForClient).not.toHaveBeenCalled();
+                expect(serviceRecordLifecycleService.ensureAllForClient).not.toHaveBeenCalled();
                 expect(serviceRecordLinkService.revoke).not.toHaveBeenCalled();
                 expect(serviceRecordLinkService.scheduleForServiceStart).not.toHaveBeenCalled();
             };
@@ -7433,7 +7435,7 @@ describe("ClientService", () => {
                     where: { id: 1, branchId },
                     data: { serviceStatus: "replacement_requested" },
                 });
-                expect(serviceRecordLifecycleService.ensureForClient).toHaveBeenCalled();
+                expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalled();
                 expect(serviceRecordLinkService.scheduleForServiceStart).toHaveBeenCalledWith(20);
             });
         });
@@ -7862,7 +7864,7 @@ describe("ClientService", () => {
             expect(triggerService.syncEmployeeAssignmentRulesForSchedule).not.toHaveBeenCalled();
             expect(serviceRecordLinkService.revoke).not.toHaveBeenCalled();
             expect(serviceRecordLinkService.scheduleForServiceStart).not.toHaveBeenCalled();
-            expect(serviceRecordLifecycleService.ensureForClient).not.toHaveBeenCalled();
+            expect(serviceRecordLifecycleService.ensureAllForClient).not.toHaveBeenCalled();
         };
 
         it.each(invalidCases)(
@@ -7985,7 +7987,7 @@ describe("ClientService", () => {
                     response: expect.objectContaining({ code: "REQUEST_CONFLICT", outcome: "NOT_APPLIED" }),
                 });
                 expect(updateClientUsecase.execute).not.toHaveBeenCalled();
-                expect(serviceRecordLifecycleService.ensureForClient).not.toHaveBeenCalled();
+                expect(serviceRecordLifecycleService.ensureAllForClient).not.toHaveBeenCalled();
             });
         });
 
@@ -8529,5 +8531,275 @@ describe("ClientService", () => {
             expect(result).toHaveLength(1);
             expect(result[0]?.serviceStatus).toBe("active");
         });
+    });
+});
+
+/** Real ordinary caller and caregiver controls; only persistence/config/provider boundaries are synthetic. */
+describe("ClientService ordinary caregiver authority successors", () => {
+    beforeEach(() => jest.useFakeTimers({ now: new Date("2026-11-05T00:00:00.000Z") }));
+    afterEach(() => jest.useRealTimers());
+    const uuid = (n: number) => `88000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const branchId = uuid(1);
+    const digest = "a".repeat(64);
+    type Row = { id: string; branchId: string | null; dedupeKey: string; payload: unknown; status?: unknown; claimToken?: unknown; [key: string]: unknown };
+
+    async function fixture(event: "START" | "END" = "START", decision: "allow" | "deny" | "noSend" | "empty-review" = "allow") {
+        const client = { id: 7, branchId, name: "변경 전 고객", phone: "01000000007", createdAt: new Date("2026-10-01T00:00:00Z"), deletedAt: null,
+            serviceStatus: "waiting", startDate: new Date("2026-12-01T00:00:00Z"), endDate: new Date("2026-12-31T00:00:00Z"), bookingConfirmedAt: new Date("2026-10-02T00:00:00Z"),
+            type: null, duration: 1, voucherClient: false, allowSaturdayService: false, allowSundayService: false, allowHolidayService: false };
+        const schedule = { id: 91, incarnationId: uuid(2), branchId, clientId: 7, replaced: false, terminatedAt: null,
+            startDate: new Date("2026-11-10T00:00:00Z"), endDate: new Date("2026-11-20T00:00:00Z"), primaryEmployeeId: 11, secondaryEmployeeId: null,
+            primaryEmployee: { id: 11, branchId, name: "합성 주", phone: "01000000011", deletedAt: null, smsAutomationEnabled: true }, secondaryEmployee: null };
+        const branch = { id: branchId, name: "합성 지점", systemTemplateSnapshot: null };
+        const rule = MessageTriggerRuleEntity.create({ branchId, name: "배정 안내", groupId: uuid(3), isActive: true,
+            eventType: event === "START" ? MessageTriggerEventType.SERVICE_START : MessageTriggerEventType.SERVICE_END,
+            offsetType: MessageTriggerOffsetType.SAME_DAY, offsetDays: 0, sendTime: "10:30", recipientType: MessageTriggerRecipientType.PRIMARY_EMPLOYEE,
+            templateKey: event === "START" ? MessageTriggerTemplateKey.CAREGIVER_SERVICE_START_NOTICE : MessageTriggerTemplateKey.CAREGIVER_SERVICE_END_NOTICE });
+        Object.assign(rule, { id: uuid(4) });
+        const rows: Row[] = [];
+        let inTransaction = false;
+        const database = {
+            client: {
+                findFirst: jest.fn(async () => client), findUnique: jest.fn(async () => client),
+                updateMany: jest.fn(async ({ data }: { data: Record<string, unknown> }) => {
+                    expect(inTransaction).toBe(true);
+                    Object.assign(client, Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined)));
+                    return { count: 1 };
+                }),
+            },
+            branch: { findUnique: jest.fn(async () => branch) },
+            employee_schedule: { findMany: jest.fn<Promise<(typeof schedule)[]>, [query?: { take?: number }]>().mockResolvedValue([schedule]), findFirst: jest.fn(async () => schedule) },
+            eformsign_doc: { findMany: jest.fn(async () => []) },
+            $executeRaw: jest.fn(async () => 1),
+            $transaction: jest.fn(async <T,>(work: (transaction: Prisma.TransactionClient) => Promise<T>): Promise<T> => {
+                expect(inTransaction).toBe(false);
+                const beforeClient = structuredClone(client);
+                const beforeRows = structuredClone(rows);
+                inTransaction = true;
+                try { return await work(database as never); }
+                catch (error) { Object.assign(client, beforeClient); rows.splice(0, rows.length, ...beforeRows); throw error; }
+                finally { inTransaction = false; }
+            }),
+            message_trigger_job: {
+                findMany: jest.fn(async ({ where }: { where: { dedupeKey?: { startsWith: string }; id?: { in: string[] } } }) =>
+                    rows.filter((row) => !where.dedupeKey || row.dedupeKey.startsWith(where.dedupeKey.startsWith))
+                        .filter((row) => !where.id || where.id.in.includes(row.id))),
+                findFirst: jest.fn(async ({ where }: { where: { id: string; branchId?: string; status?: string; claimToken?: string } }) =>
+                    rows.find((row) => row.id === where.id && (!where.branchId || row.branchId === where.branchId)
+                        && (!where.status || row.status === where.status) && (!where.claimToken || row.claimToken === where.claimToken)) ?? null),
+                create: jest.fn(async ({ data }: { data: Row }) => {
+                    expect(inTransaction).toBe(true);
+                    const row = { sentAt: null, ...structuredClone(data) }; rows.push(row); return row;
+                }),
+                updateMany: jest.fn(async ({ where, data }: { where: { id: string; branchId: string; status?: string; claimToken?: string | null }; data: Record<string, unknown> }) => {
+                    const row = rows.find((entry) => entry.id === where.id && entry.branchId === where.branchId
+                        && (!where.status || entry.status === where.status) && (where.claimToken === undefined || entry.claimToken === where.claimToken));
+                    if (!row) return { count: 0 };
+                    Object.assign(row, structuredClone(data)); return { count: 1 };
+                }),
+            },
+        };
+        const sources = new ClientAutomationSourceReader(database as never, {} as never, {} as never, {} as never);
+        const settings = { status: "available" as const, rules: [rule], defaultsPresent: true, dispatchEnabled: true, senderApproved: true,
+            senderApprovedAt: null, pastTriggerEnabled: true, pastTriggerConfig: { sendIntervalMinutes: 1, ruleOrder: [] } };
+        // Keep unrelated legacy-source/config boundaries bounded. The caregiver SourceReader method itself is real.
+        jest.spyOn(sources, "readClientAutomationSettings").mockResolvedValue(settings);
+        jest.spyOn(sources, "readClientAutomationSource").mockImplementation(async () => ({ ...client, serviceEndNoticeSentAt: null, area: null }));
+        jest.spyOn(sources, "readClientAutomationSchedules").mockResolvedValue([]);
+        jest.spyOn(sources, "readClientAutomationServiceRecordLinks").mockResolvedValue([]);
+        const templates = new CaregiverTemplateResolverService(database as never);
+        const resolver = new MessageTriggerRecipientResolverService(sources, templates, { findGroup: async () => ({ id: uuid(3), version: 1 }) } as never);
+        const lock = new MessageAutomationBranchLockService(database as never);
+        const records = new AgentAutomationRecordStoreService(lock);
+        const sender = { read: () => ({ availability: "available", identityDigest: digest }) };
+        const authority = new AgentAutomationJobAuthorityService(new AgentAutomationAuthorityService(records), sources, sender as never, undefined, resolver);
+        const gate = new AgentAutomationDeliveryGateService(database as never, lock, authority);
+        const logs = createSmsProviderAttemptFixture();
+        const provider = { sendSms: jest.fn(async (request: { receiver: string }) => {
+            expect(logs.rows).toEqual([expect.objectContaining({ providerAcceptanceState: "started" })]);
+            return { response: { result_code: 1, message: "성공", msg_id: 9876, success_cnt: 1, error_cnt: 0 }, request };
+        }) };
+        const delivery = new SmsTriggerDeliveryService(provider as never, {} as never, logs,
+            new SmsProviderAcceptanceService(logs), undefined, gate, undefined,
+            { getMessageAutomationPolicyConfig: async () => ({ configuration: defaultMessageAutomationPolicy() }) } as never, templates);
+        const impact = new ClientAutomationImpactService(sources, delivery, sender as never,
+            { findForClientAutomationReview: async () => rows.filter((row) => row.id === uuid(12)).map((row) => ({ ...row, canceledByUser: false })) } as never, undefined, resolver);
+        const resolve = async () => (await resolver.resolve(branchId, 7, [rule], database as never)).recipients[0]!.recipe!;
+        const recipe = await resolve();
+        const subject = { kind: "client" as const, clientId: 7,
+            clientIdentity: agentBindingHash({ version: 1, resource: "client", id: 7, createdAt: client.createdAt.toISOString() }) };
+        const effect = describeCaregiverMessageEffect({ branchId, subject, rule, recipe, change: "refresh",
+            snapshot: await delivery.resolveCanonicalDeliverySnapshot(MessageTriggerJobEntity.create(recipe)),
+            policy: { dispatchEnabled: true, senderApproved: true, senderIdentityDigest: digest, senderApprovedAt: null,
+                pastTriggerEnabled: true, pastTriggerConfig: settings.pastTriggerConfig } });
+        if (!effect) throw new Error("Synthetic caregiver source did not produce an effect");
+        const scope: AgentAutomationScope = { branchId, clientId: 7, clientIdentity: subject.clientIdentity, kind: "caregiver-service", ruleId: rule.id,
+            scheduleId: 91, scheduleIdentity: agentAutomationScheduleIdentity(schedule.incarnationId), recipientType: "primary-employee" };
+        const origin = { kind: "task" as const, userId: uuid(5), actionId: uuid(6), taskId: uuid(7), taskRevision: 2, consentEventId: uuid(8) };
+        const recordedAt = "2026-11-01T00:00:00.000Z";
+        const coverage: AgentAutomationCoverage = { kind: "coverage", version: 1, id: uuid(9), scope: agentAutomationCoverageScope(scope), sequence: 1,
+            previousId: null, origin, mutationDigest: digest, grandfatheredScopes: [], recordedAt, recordDigest: "" };
+        coverage.recordDigest = agentAutomationCoverageRecordDigest(coverage);
+        const reviewed: AgentAutomationAuthority = { version: 1, id: uuid(10), scope, sequence: 1, previousId: null, origin,
+            decision: decision === "deny" || decision === "noSend" ? "deny" : "allow", noSend: decision === "noSend", effects: [effect], scopeEffectDigest: agentAutomationEffectDigest([effect]),
+            reviewedEffectDigest: agentAutomationEffectDigest([effect]), reviewedPolicyDigest: effect.policyDigest, recordedAt, recordDigest: "" };
+        reviewed.recordDigest = agentAutomationRecordDigest(reviewed);
+        const authorities = decision === "empty-review" ? [] : [reviewed];
+        for (const record of [coverage, ...authorities]) {
+            const terminal = createAgentAutomationTerminalRecord(record, { version: 1, kind: "task", actionId: uuid(6), userId: uuid(5), taskId: uuid(7),
+                taskRevision: 2, questionRef: uuid(11), inputHash: digest, capability: "clients.update", resourceId: 7, receiptDigest: digest, recordedAt });
+            rows.push({ id: record.id, branchId, ruleId: "system:message_automation_intent", dedupeKey: agentAutomationRecordKey(record), status: "canceled",
+                cancelReason: "agent_automation_authority_record", canceledAt: new Date(recordedAt), scheduledFor: new Date(recordedAt), sentAt: null, clientId: null,
+                employeeScheduleId: null, recipientPhone: null, recipientType: "CLIENT", templateKey: "CLIENT_GREETING", nextAttemptAt: null, attempts: 0,
+                claimToken: null, canceledByUser: false, payload: { agentAutomationRecord: terminal } });
+        }
+        const reference = agentAutomationTaskCommitReference({ actionId: uuid(6), taskId: uuid(7), taskRevision: 2, batch: { authorities, coverages: [coverage] } });
+        const job = MessageTriggerJobEntity.create({ ...recipe, payload: { ...recipe.payload, taskAutomationReference: reference } });
+        Object.assign(job, { id: uuid(12) }); rows.push({ ...job });
+        const storeJob = () => { rows.splice(rows.findIndex((row) => row.id === job.id), 1, { ...structuredClone(job) }); };
+        const render = (candidate: MessageTriggerJobEntity, transaction: Prisma.TransactionClient) => delivery.resolveCanonicalDeliverySnapshot(candidate, transaction);
+        const check = () => authority.checkAutomaticJob(database as never, job, "materialize", render);
+        const refresh = async () => { Object.assign(job, await resolve()); storeJob(); };
+        const service = new ClientService(undefined as never, { execute: async () => client } as never, undefined as never, undefined as never,
+            undefined as never, undefined as never, database as never, { findByPhone: async () => null } as never, undefined as never, undefined as never, undefined as never,
+            { forBranch: async () => branchCalendar2026([]) } as never, undefined, undefined, undefined, undefined, undefined, impact, records, lock);
+        const append = jest.spyOn(records, "appendOrdinarySuccessors");
+        return { client, schedule, rows, database, sources, records, authority, gate, delivery, provider, logs, impact, service, job, reference, check, refresh, render, storeJob, append };
+    }
+
+    it.each(["START", "END"] as const)("keeps reviewed %s authority through the real ordinary caller and sends the refreshed literal body once", async (event) => {
+        const f = await fixture(event);
+        expect((await f.check()).status).toBe("allowed");
+        const beforeRows = structuredClone(f.rows);
+        const planned = await f.impact.planClientWrite(branchId, { kind: "update", clientId: 7, values: { name: "변경 후 고객" } });
+        expect(planned).toMatchObject({ availability: "available", complete: true, effects: [{ kind: "caregiver-service", change: "refresh", scheduleId: 91 }] });
+        await f.service.update(branchId, 7, { name: "변경 후 고객" });
+        expect(f.client.name).toBe("변경 후 고객");
+        expect(f.append).toHaveBeenCalledTimes(1);
+        expect(f.append).toHaveBeenCalledWith(f.database, expect.objectContaining({ branchId, clientId: 7, operation: "client-write", effects: planned.effects }));
+        expect(f.database.$transaction).toHaveBeenCalledTimes(1);
+        expect(f.database.message_trigger_job.create).toHaveBeenCalledTimes(1);
+        const successor = f.database.message_trigger_job.create.mock.calls[0]![0].data;
+        expect(successor.payload).toMatchObject({ agentAutomationRecord: { record: { sequence: 2, previousId: uuid(10), decision: "allow", noSend: false,
+            scope: { kind: "caregiver-service", ruleId: uuid(4), scheduleId: 91, recipientType: "primary-employee" },
+            origin: { kind: "ordinary", operation: "client-write", mutationId: f.append.mock.calls[0]![1].mutationId } },
+            commit: { kind: "ordinary", operation: "client-write", mutationId: f.append.mock.calls[0]![1].mutationId, resourceId: 7 } } });
+        expect(f.rows.slice(0, beforeRows.length)).toEqual(beforeRows);
+        await f.refresh();
+        expect(f.job.payload).toMatchObject({ caregiverSourceSnapshot: { version: 1, client: { name: "변경 후 고객" }, schedule: { id: 91, incarnationId: uuid(2) } } });
+        expect(f.job.scheduledFor.toISOString()).toBe(event === "START" ? "2026-11-10T01:30:00.000Z" : "2026-11-20T01:30:00.000Z");
+        // An actual missing persisted successor must fail the same authority path, even with a freshly resolved recipe.
+        const index = f.rows.findIndex((row) => row.id === successor.id);
+        const [saved] = f.rows.splice(index, 1);
+        expect((await f.check()).status).toBe("refused");
+        f.rows.splice(index, 0, saved!);
+        expect((await f.check()).status).toBe("allowed");
+        await f.database.$transaction((tx) => f.gate.bindMaterialization(tx as never, f.job, f.render));
+        f.job.markProcessing("claim-ordinary-caregiver"); f.storeJob();
+        expect(await f.gate.authorizePreparation(f.job, f.render, async () => ({ kind: "allow" }))).toEqual({ kind: "allow" });
+        const preparation = await f.delivery.prepareJob(f.job);
+        expect(preparation).not.toBeNull();
+        f.storeJob();
+        expect(await f.gate.authorizeDispatch(f.job, preparation!, f.render, async (tx) => {
+            const updated = await tx.message_trigger_job.updateMany({ where: { id: f.job.id, branchId, status: "processing", claimToken: f.job.claimToken }, data: { status: "dispatching" } });
+            return updated.count === 1 ? { kind: "allow" } : { kind: "lost" };
+        })).toEqual({ kind: "allow" });
+        f.job.status = "dispatching";
+        expect(await f.delivery.sendPreparedJob(f.job, preparation!)).toBe(true);
+        expect(f.provider.sendSms).toHaveBeenCalledTimes(1);
+        expect(f.provider.sendSms).toHaveBeenCalledWith(expect.objectContaining({ receiver: "01000000011", message: event === "START"
+            ? "합성 주 관리사님, 변경 후 고객 고객님의 서비스가 2026-11-10에 시작됩니다. 배정 일정과 근무 안내를 확인해 주세요. - 합성 지점"
+            : "합성 주 관리사님, 변경 후 고객 고객님의 서비스가 2026-11-20에 종료됩니다. 마무리 안내를 확인해 주세요. - 합성 지점" }));
+        const acceptedRows = f.logs.rows;
+        expect(acceptedRows).toEqual([expect.objectContaining({
+            branchId,
+            triggerJobId: f.job.id,
+            providerAcceptanceKey: buildSmsProviderAcceptanceKey("automation", `${branchId}:${f.job.id}`),
+            providerAcceptanceFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+            providerAcceptanceState: "accepted",
+            aligoMid: "9876",
+        })]);
+        expect(acceptedRows[0]?.providerCallStartedAt?.getTime()).toBe(Date.now());
+        await expect(f.delivery.sendPreparedJob(f.job, preparation!)).rejects.toThrow();
+        expect(f.provider.sendSms).toHaveBeenCalledTimes(1);
+        expect(f.logs.startedCount).toBe(1);
+        expect(f.logs.rows).toEqual(acceptedRows);
+    });
+
+    it.each(["deny", "noSend"] as const)("preserves task %s and rolls back the ordinary name mutation", async (decision) => {
+        const f = await fixture("START", decision);
+        expect((await f.check()).status).toBe("refused");
+        const beforeRows = structuredClone(f.rows);
+        await expect(f.service.update(branchId, 7, { name: "변경 후 고객" })).rejects.toBeInstanceOf(AgentAutomationRecordRefusedError);
+        expect(f.client.name).toBe("변경 전 고객");
+        expect(f.rows).toEqual(beforeRows);
+        expect(f.database.message_trigger_job.create).not.toHaveBeenCalled();
+        expect(f.provider.sendSms).not.toHaveBeenCalled();
+    });
+
+    it("does not grant a new rule from an empty prior task review", async () => {
+        const f = await fixture("START", "empty-review");
+        expect((await f.check()).status).toBe("refused");
+        const beforeRows = structuredClone(f.rows);
+        await f.service.update(branchId, 7, { name: "변경 후 고객" });
+        expect(f.append).toHaveBeenCalledTimes(1);
+        expect(f.client.name).toBe("변경 후 고객");
+        expect(f.rows).toEqual(beforeRows);
+        expect(f.database.message_trigger_job.create).not.toHaveBeenCalled();
+        await f.refresh();
+        expect((await f.check()).status).toBe("refused");
+        expect(f.provider.sendSms).not.toHaveBeenCalled();
+    });
+
+    it("rolls back the client write when the same-transaction successor cannot persist", async () => {
+        const f = await fixture();
+        const beforeRows = structuredClone(f.rows);
+        f.database.message_trigger_job.create.mockRejectedValueOnce(new Error("synthetic persistence failure"));
+        await expect(f.service.update(branchId, 7, { name: "변경 후 고객" })).rejects.toThrow("synthetic persistence failure");
+        expect(f.client.name).toBe("변경 전 고객");
+        expect(f.rows).toEqual(beforeRows);
+        expect((await f.check()).status).toBe("allowed");
+        expect(f.provider.sendSms).not.toHaveBeenCalled();
+    });
+
+    it.each(["read-failure", "overflow"] as const)("keeps current authority refused after a %s prevents a complete successor plan", async (failure) => {
+        const f = await fixture();
+        expect((await f.check()).status).toBe("allowed");
+        f.database.employee_schedule.findMany.mockImplementation(async (query) => {
+            if (query?.take !== 501) return [f.schedule];
+            if (failure === "read-failure") throw new Error("synthetic source failure");
+            return Array.from({ length: 501 }, (_, index) => ({ ...f.schedule, id: 91 + index }));
+        });
+        await f.service.update(branchId, 7, { name: "변경 후 고객" });
+        expect(f.client.name).toBe("변경 후 고객");
+        expect(f.append).not.toHaveBeenCalled();
+        expect(f.database.message_trigger_job.create).not.toHaveBeenCalled();
+        f.database.employee_schedule.findMany.mockResolvedValue([f.schedule]);
+        await f.refresh();
+        expect((await f.check()).status).toBe("refused");
+        expect(f.provider.sendSms).not.toHaveBeenCalled();
+    });
+});
+
+
+describe("client update start-date confirmation request", () => {
+    it.each(["CONFIRM_STARTED", "RESTART", "MOVE"] as const)("accepts %s on update and forwards the tenant actor", async (mode) => {
+        const dto = plainToInstance(UpdateClientDto, { startDateChangeMode: mode });
+        await expect(validate(dto)).resolves.toEqual([]);
+        const service = { update: jest.fn() };
+        const controller = new ClientController(service as unknown as ClientService);
+        controller.update({ branchId: "branch-1", userId: "tenant-user" }, 1, dto);
+        expect(service.update).toHaveBeenCalledWith("branch-1", 1, expect.objectContaining({
+            startDateChangeMode: mode, actorUserId: "tenant-user",
+        }));
+    });
+
+    it("rejects unknown modes and keeps the field out of create DTO", async () => {
+        const errors = await validate(plainToInstance(UpdateClientDto, { startDateChangeMode: "BYPASS" }));
+        expect(errors).toEqual(expect.arrayContaining([expect.objectContaining({ property: "startDateChangeMode" })]));
+        const createErrors = await validate(plainToInstance(CreateClientDto, { name: "Client", startDateChangeMode: "MOVE" }), {
+            whitelist: true, forbidNonWhitelisted: true,
+        });
+        expect(createErrors).toEqual(expect.arrayContaining([expect.objectContaining({ property: "startDateChangeMode" })]));
     });
 });

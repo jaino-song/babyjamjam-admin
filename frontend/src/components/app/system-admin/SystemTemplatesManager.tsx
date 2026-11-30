@@ -171,8 +171,10 @@ export function SystemTemplatesManager({
           data-component={component("footer_save-button")}
           disabled={!draft?.isDirty || !draft.isValid || isSaving}
           onClick={handleSave}
+          loading={isSaving}
+          loadingLabel="저장 중"
         >
-          {isSaving ? "저장 중..." : "저장"}
+          저장
         </Button>
       </div>
     </>
@@ -209,6 +211,9 @@ export function SystemTemplatesManager({
               loadingCount={9}
               className="space-y-2"
               getItemKey={(template) => template.templateKey}
+              getItemGroup={(template) => template.group && template.groupLabel
+                ? { id: template.group, label: template.groupLabel }
+                : undefined}
               getSlotState={({ item, isLoading }) => ({
                 isActive: !isLoading && item?.templateKey === selectedTemplateKey,
                 isInteractive: !isLoading && Boolean(item) && !isSaving,

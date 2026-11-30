@@ -1,4 +1,5 @@
 "use client";
+
 import { normalizeBirthdayIsoDate } from "@babyjamjam/shared/utils/birthday";
 import { formatIsoDateInput } from "@babyjamjam/shared/utils/date-input";
 import { useState, useEffect, useMemo, useRef } from "react";
@@ -7,6 +8,7 @@ import {
     formatOutOfPocketDurationLabel,
     getUserErrorMessage,
     resolveProblemPresentation,
+    type StartDateChangeMode,
 } from "@babyjamjam/shared";
 import {
     normalizeApiError,
@@ -19,6 +21,7 @@ import { EmployeeAutocomplete } from "./EmployeeAutocomplete";
 import { EmployeeFormDialog } from "../employees/EmployeeFormDialog";
 import {
     buildClientUpdatePayload,
+    splitEmployeeChangeFromStartDateChange,
     CLIENT_END_DATE_CHANGED_MESSAGE,
     END_DATE_CHANGED_PROBLEM_CODE,
 } from "./client-update-payload";
@@ -74,7 +77,8 @@ import { TogglePill } from "@/components/app/ui/toggle-pill";
 import { Separator } from "@/components/ui/separator";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { StatusBadge } from "@/components/app/ui/status-badge";
-import { Spinner } from "@/components/ui/spinner";
+import { LoadingState } from "@/components/app/ui/LoadingState";
+import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
 
 interface ClientFormDialogProps {
     open: boolean;
@@ -100,6 +104,13 @@ type ClientFormState = Omit<CreateClientDto, "primaryEmployeeId"> & { primaryEmp
 interface ClientFormErrorState {
     message: string;
     normalized?: NormalizedApiError;
+}
+
+interface StartDateConfirmation {
+    id: number;
+    dto: UpdateClientDto;
+    lock: NonNullable<NonNullable<NormalizedApiError["problem"]>["startDateLock"]>;
+    step: "started" | "records";
 }
 
 interface StructuredErrorPresentation {
@@ -230,6 +241,10 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     // Read pre-filled name from Zustand store (when opened from ClientAutocomplete)
     const prefillName = useClientDialogStore((state) => state.prefillName);
     const clearPrefillName = useClientDialogStore((state) => state.clearPrefillName);
+
+    const [startDateConfirmation, setStartDateConfirmation] = useState<StartDateConfirmation | null>(null);
+    const [isRetryingStartDate, setIsRetryingStartDate] = useState(false);
+    const startDateRetryInFlightRef = useRef(false);
 
     const createClient = useCreateClient();
     const updateClient = useUpdateClient();
@@ -427,6 +442,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     useEffect(() => {
         if (!open) {
             formSessionRef.current.open = false;
+            queueMicrotask(() => setStartDateConfirmation(null));
             return;
         }
         const sessionClientId = client?.id ?? null;
@@ -498,6 +514,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             }
             resetFieldMessages();
             setErrorState(null);
+            setStartDateConfirmation(null);
             setHasUnknownMutationOutcome(false);
         });
     }, [open, client, prefillName, clearPrefillName, resetFieldMessages]);
@@ -523,8 +540,127 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         }
     };
 
+    const handleMutationError = async (error: unknown, endDateGuardSent: boolean, updateDto?: UpdateClientDto): Promise<void> => {
+        const normalized = normalizeApiError(error, {
+            locale: locale === "en" ? "en-US" : "ko-KR",
+            operation: "mutation",
+        });
+        const responseData = error && typeof error === "object" && "response" in error
+            ? (error.response as { data?: unknown } | undefined)?.data : error;
+        const claimsProblem = responseData !== null && typeof responseData === "object"
+            && ("type" in responseData || "requestId" in responseData);
+        const isLegacyClientError = !normalized.verified && !claimsProblem
+            && normalized.status !== undefined && normalized.status >= 400 && normalized.status < 500;
+        // Only the first attempt may open confirmations. A failed retry uses normal error handling.
+        const lock = normalized.problem?.startDateLock;
+        if (
+            updateDto && client
+            && normalized.status === 409
+            && normalized.problem?.code === "SERVICE_RECORD_START_DATE_LOCKED"
+            && lock
+        ) {
+            if (!lock.serviceStarted && lock.recordedSessionCount === 0) {
+                await retryStartDateChange("CONFIRM_STARTED", { id: client.id, dto: updateDto });
+                return;
+            }
+            setStartDateConfirmation({
+                id: client.id,
+                dto: updateDto,
+                lock,
+                step: lock.serviceStarted ? "started" : "records",
+            });
+            return;
+        }
+        // The save carried the end date this form was opened with and the backend found it moved.
+        if (
+            endDateGuardSent
+            && normalized.status === 409
+            && normalized.problem?.code === END_DATE_CHANGED_PROBLEM_CODE
+        ) {
+            setErrorAndScroll(CLIENT_END_DATE_CHANGED_MESSAGE);
+            return;
+        }
+        // A handover the server cannot re-lay on its own: send the admin to the schedule editor.
+        if (
+            normalized.status === 409
+            && responseData !== null
+            && typeof responseData === "object"
+            && (responseData as { scheduleCode?: unknown }).scheduleCode === MANUAL_SCHEDULE_REQUIRED_CODE
+        ) {
+            setErrorAndScroll(t(locale, "clients.form.error-manual-schedule"));
+            return;
+        }
+        const shouldUseNormalized = !isLegacyClientError;
+        if (shouldUseNormalized) {
+            setErrorAndScroll(normalized.message, normalized);
+            return;
+        }
+        setErrorAndScroll(getErrorMessage(error, locale, "clients.form.error-save-failed"));
+    };
+
+    const retryStartDateChange = async (
+        startDateChangeMode: StartDateChangeMode,
+        request?: { id: number; dto: UpdateClientDto },
+    ) => {
+        const remembered = request ?? startDateConfirmation;
+        if (!open || !remembered || startDateRetryInFlightRef.current) return;
+        const session = formSessionRef.current;
+        startDateRetryInFlightRef.current = true;
+        setIsRetryingStartDate(true);
+        try {
+            const { startDateDto, employeeDto } = splitEmployeeChangeFromStartDateChange(remembered.dto);
+            let updatedClient = await updateClient.mutateAsync({
+                id: remembered.id,
+                dto: { ...startDateDto, startDateChangeMode },
+            });
+            if (!session.open || session !== formSessionRef.current) return;
+            if (employeeDto) {
+                try {
+                    updatedClient = await updateClient.mutateAsync({ id: remembered.id, dto: employeeDto });
+                } catch (error: unknown) {
+                    if (!session.open || session !== formSessionRef.current) return;
+                    setStartDateConfirmation(null);
+                    const normalized = normalizeApiError(error, {
+                        locale: locale === "en" ? "en-US" : "ko-KR",
+                        operation: "mutation",
+                    });
+                    const responseData = error && typeof error === "object" && "response" in error
+                        ? (error.response as { data?: unknown } | undefined)?.data : error;
+                    const claimsProblem = responseData !== null && typeof responseData === "object"
+                        && ("type" in responseData || "requestId" in responseData);
+                    const isLegacyClientError = !normalized.verified && !claimsProblem
+                        && normalized.status !== undefined && normalized.status >= 400 && normalized.status < 500;
+                    const msg = t(locale, "clients.form.error-employee-after-start-date");
+                    if (isLegacyClientError) {
+                        setErrorAndScroll(msg);
+                    } else if (normalized.outcome === "UNKNOWN") {
+                        setErrorAndScroll(normalized.message, normalized);
+                    } else {
+                        setErrorAndScroll(msg, { ...normalized, message: msg });
+                    }
+                    return;
+                }
+                if (!session.open || session !== formSessionRef.current) return;
+            }
+            setStartDateConfirmation(null);
+            onSuccess?.(updatedClient);
+            onClose();
+        } catch (error: unknown) {
+            if (!session.open || session !== formSessionRef.current) return;
+            setStartDateConfirmation(null);
+            await handleMutationError(error, remembered.dto.expectedEndDate !== undefined);
+        } finally {
+            startDateRetryInFlightRef.current = false;
+            setIsRetryingStartDate(false);
+        }
+    };
+
+    const dismissStartDateConfirmation = () => {
+        if (!startDateRetryInFlightRef.current) setStartDateConfirmation(null);
+    };
+
     const handleSubmit = async () => {
-        if (hasUnknownMutationOutcome) {
+        if (hasUnknownMutationOutcome || startDateConfirmation || startDateRetryInFlightRef.current) {
             return;
         }
         setErrorState(null);
@@ -538,6 +674,8 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             return;
         }
         let endDateGuardSent = false;
+        let updateDto: UpdateClientDto | undefined;
+        const session = formSessionRef.current;
         try {
             if (isEditMode && client) {
                 // Send only what the user changed since the form was opened. The backend moves the end
@@ -551,7 +689,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                 const baseline = openingTablePricesRef.current && !priceBaselineFrozenRef.current
                     ? { ...storedBaseline, ...openingTablePricesRef.current }
                     : storedBaseline;
-                const updateDto: UpdateClientDto = buildClientUpdatePayload({ baseline, current: formData });
+                updateDto = buildClientUpdatePayload({ baseline, current: formData });
                 endDateGuardSent = updateDto.expectedEndDate !== undefined;
                 const updatedClient = await updateClient.mutateAsync({ id: client.id, dto: updateDto });
                 onSuccess?.(updatedClient);
@@ -585,45 +723,12 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             }
             onClose();
         } catch (error: unknown) {
-            const normalized = normalizeApiError(error, {
-                locale: locale === "en" ? "en-US" : "ko-KR",
-                operation: "mutation",
-            });
-            const responseData = error && typeof error === "object" && "response" in error
-                ? (error.response as { data?: unknown } | undefined)?.data : error;
-            const claimsProblem = responseData !== null && typeof responseData === "object"
-                && ("type" in responseData || "requestId" in responseData);
-            const isLegacyClientError = !normalized.verified && !claimsProblem
-                && normalized.status !== undefined && normalized.status >= 400 && normalized.status < 500;
-            // The save carried the end date this form was opened with and the backend found it moved.
-            if (
-                endDateGuardSent
-                && normalized.status === 409
-                && normalized.problem?.code === END_DATE_CHANGED_PROBLEM_CODE
-            ) {
-                setErrorAndScroll(CLIENT_END_DATE_CHANGED_MESSAGE);
-                return;
-            }
-            // A handover the server cannot re-lay on its own: send the admin to the schedule editor.
-            if (
-                normalized.status === 409
-                && responseData !== null
-                && typeof responseData === "object"
-                && (responseData as { scheduleCode?: unknown }).scheduleCode === MANUAL_SCHEDULE_REQUIRED_CODE
-            ) {
-                setErrorAndScroll(t(locale, "clients.form.error-manual-schedule"));
-                return;
-            }
-            const shouldUseNormalized = !isLegacyClientError;
-            if (shouldUseNormalized) {
-                setErrorAndScroll(normalized.message, normalized);
-                return;
-            }
-            setErrorAndScroll(getErrorMessage(error, locale, "clients.form.error-save-failed"));
+            if (!session.open || session !== formSessionRef.current) return;
+            await handleMutationError(error, endDateGuardSent, updateDto);
         }
     };
 
-    const isSubmitting = createClient.isPending || updateClient.isPending;
+    const isSubmitting = createClient.isPending || updateClient.isPending || isRetryingStartDate;
     // 고객-04: a new client is always 예약 전, and a save can no longer move a client between 예약 전
     // and 대기·진행·완료 (only [예약 확정] does), so the select offers only what the server accepts.
     const serviceStatusOptions = getServiceStatusFormOptions({
@@ -1004,9 +1109,13 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                         </SelectContent>
                                     </Select>
                                     {(formData.voucherClient ? isPriceLoading : isOutOfPocketPriceLoading) && (
-                                        <div className="absolute right-10 top-1/2 -translate-y-1/2">
-                                            <Spinner className="h-4 w-4" />
-                                        </div>
+                                        <LoadingState
+                                            inline
+                                            size="sm"
+                                            label="서비스 기간 요금 정보를 불러오는 중"
+                                            data-component={`${CLIENT_FORM_DIALOG_BASE}_content_duration-field_loading`}
+                                            className="absolute right-10 top-1/2 -translate-y-1/2"
+                                        />
                                     )}
                                 </div>
                             </div>
@@ -1248,14 +1357,13 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                     <Button variant="outline" onClick={onClose} disabled={isSubmitting}>
                         {t(locale, "common.cancel")}
                     </Button>
-                    <Button onClick={handleSubmit} disabled={isSubmitting || hasUnknownMutationOutcome}>
-                        {isSubmitting ? (
-                            <Spinner className="h-4 w-4" />
-                        ) : isEditMode ? (
-                            t(locale, "common.save")
-                        ) : (
-                            t(locale, "common.create")
-                        )}
+                    <Button
+                        onClick={handleSubmit}
+                        disabled={isSubmitting || hasUnknownMutationOutcome}
+                        loading={isSubmitting}
+                        loadingLabel={isEditMode ? "저장 중" : "등록 중"}
+                    >
+                        {isEditMode ? t(locale, "common.save") : t(locale, "common.create")}
                     </Button>
                 </DialogFooter>
 
@@ -1276,6 +1384,41 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                     }}
                 />
             </DialogContent>
+            <MobileTwoButtonModal
+                data-component={`${CLIENT_FORM_DIALOG_BASE}_start-date-started-confirmation`}
+                open={open && startDateConfirmation?.step === "started"}
+                title="서비스 시작 후 변경"
+                description="서비스가 이미 시작되었어요. 그래도 변경할까요?"
+                cancelLabel="취소"
+                confirmLabel="진행"
+                confirmVariant="default"
+                actionOrder="cancel-confirm"
+                loading={isSubmitting}
+                onOpenChange={(isOpen) => { if (!isOpen) dismissStartDateConfirmation(); }}
+                onCancel={dismissStartDateConfirmation}
+                onConfirm={() => {
+                    if (!startDateConfirmation || startDateRetryInFlightRef.current) return;
+                    if (startDateConfirmation.lock.recordedSessionCount > 0) {
+                        setStartDateConfirmation({ ...startDateConfirmation, step: "records" });
+                    } else {
+                        void retryStartDateChange("CONFIRM_STARTED");
+                    }
+                }}
+            />
+            <MobileTwoButtonModal
+                data-component={`${CLIENT_FORM_DIALOG_BASE}_start-date-records-confirmation`}
+                open={open && startDateConfirmation?.step === "records"}
+                title="제공기록지 회차 처리"
+                description="이미 제출된 제공기록지 기록이 있어요. 새로운 시작일을 기준으로 1회차부터 작성된 회차까지 모두 옮길까요?"
+                cancelLabel="처음부터 시작"
+                confirmLabel="모두 옮기기"
+                confirmVariant="default"
+                actionOrder="cancel-confirm"
+                loading={isSubmitting}
+                onOpenChange={(isOpen) => { if (!isOpen) dismissStartDateConfirmation(); }}
+                onCancel={() => { void retryStartDateChange("RESTART"); }}
+                onConfirm={() => retryStartDateChange("MOVE")}
+            />
         </Dialog>
     );
 }

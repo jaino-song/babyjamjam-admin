@@ -210,6 +210,8 @@ const PUBLIC_ROUTES = [
   "/forgot-password",
   "/reset-password",
   "/verify-email",
+  "/privacy",
+  "/terms",
   "/callback",
   "/logout",
   "/auth",
@@ -288,6 +290,11 @@ export async function middleware(request: NextRequest) {
   if (PUBLIC_API_ROUTES.some((route) => isRouteMatch(pathname, route))) {
     return NextResponse.next();
   }
+
+  if (
+    (pathname === "/onboarding" && request.cookies.get("pending_account_onboarding")?.value)
+    || (pathname === "/kakao/onboarding" && request.cookies.get("pending_kakao_signup")?.value)
+  ) return NextResponse.next();
 
   const isLocalLoginNavigation = !isApiRoute(pathname)
     && (

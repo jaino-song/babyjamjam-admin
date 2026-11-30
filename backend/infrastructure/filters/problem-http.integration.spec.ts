@@ -1,13 +1,20 @@
-import { BadRequestException, Body, ConflictException, Controller, INestApplication, Post } from "@nestjs/common";
+import { BadRequestException, Body, ConflictException, Controller, Get, INestApplication, NotFoundException, Post } from "@nestjs/common";
 import { HttpAdapterHost } from "@nestjs/core";
 import { Test } from "@nestjs/testing";
+import * as Sentry from "@sentry/nestjs";
 import { IsDefined, IsString } from "class-validator";
 import request from "supertest";
 
+import { legacyRecordBindingConflict } from "../../application/services/client-legacy-record-binding";
 import { codeOnlyProblemBody, problemBody } from "../../application/utils/problem-bodies";
 import { PROBLEM_CATALOG } from "@babyjamjam/shared/errors/problem-details";
 import { ServiceRecordSentryExceptionFilter } from "../observability/service-record-sentry-exception.filter";
 import { GlobalValidationPipe } from "../pipes/global-validation.pipe";
+
+jest.mock("@sentry/nestjs", () => ({
+    ...jest.requireActual("@sentry/nestjs"),
+    captureEvent: jest.fn(),
+}));
 
 jest.mock("../observability/service-record-sentry", () => ({
     captureBackendError: jest.fn(), captureServiceRecordError: jest.fn(),
@@ -22,6 +29,11 @@ let changes = 0;
 
 @Controller("problem-probe")
 class ProbeController {
+    @Get("missing/:id")
+    missing() {
+        throw new NotFoundException();
+    }
+
     @Post()
     create(@Body() input: Input) {
         changes += 1;
@@ -81,6 +93,11 @@ class ProbeController {
         });
     }
 
+    @Post("legacy-record-binding")
+    legacyRecordBinding() {
+        legacyRecordBindingConflict("link");
+    }
+
     @Post("schedule-validation")
     scheduleValidation() {
         // updateDraft 일정 벡터 검증 (admin-service-record-edit.service.ts:498-507)
@@ -93,6 +110,19 @@ class ProbeController {
             }),
             message: "2회차 날짜가 다른 회차와 겹칩니다.",
             sessionIndex: 2,
+        });
+    }
+
+    @Post("service-date-validation")
+    serviceDateValidation() {
+        throw new BadRequestException({
+            ...problemBody("VALIDATION_FAILED", {
+                pointer: "/serviceDate",
+                code: "INVALID_VALUE",
+                detail: "앞 회차보다 이르게 바꿀 수 없어요. 앞 회차를 먼저 변경해 주세요.",
+                location: "body",
+            }),
+            serviceDateReason: "BEFORE_PREVIOUS",
         });
     }
 
@@ -127,8 +157,28 @@ describe("problem contract over HTTP", () => {
         app.useGlobalFilters(new ServiceRecordSentryExceptionFilter(app.get(HttpAdapterHost)));
         await app.init();
     });
-    beforeEach(() => { changes = 0; });
+    beforeEach(() => {
+        changes = 0;
+        jest.mocked(Sentry.captureEvent).mockClear();
+    });
     afterAll(async () => { await app.close(); });
+
+    it("does not report a 404 from an unmatched route", async () => {
+        await request(app.getHttpServer()).get("/unknown-probe-path").expect(404);
+        expect(Sentry.captureEvent).not.toHaveBeenCalled();
+    });
+
+    it("reports a 404 from a matched route with its registered template", async () => {
+        await request(app.getHttpServer()).get("/problem-probe/missing/118").expect(404);
+        expect(Sentry.captureEvent).toHaveBeenCalledTimes(1);
+        expect(Sentry.captureEvent).toHaveBeenCalledWith(expect.objectContaining({
+            tags: expect.objectContaining({
+                feature: "http-advisory",
+                status_code: "404",
+                route: "/problem-probe/missing/:id",
+            }),
+        }));
+    });
 
     it("returns both missing fields and leaves the operation unapplied", async () => {
         const response = await request(app.getHttpServer()).post("/problem-probe").send({}).expect(400);
@@ -216,6 +266,44 @@ describe("problem contract over HTTP", () => {
         // 나가요(생산자 message 텍스트는 와이어로 나가지 않는 기존 불변식).
         expect(response.body.message).toBe(PROBLEM_CATALOG.VALIDATION_FAILED.detail["ko-KR"]);
         expect(response.body.message).not.toBe("2회차 날짜가 다른 회차와 겹칩니다.");
+    });
+
+    it.each([
+        ["ko-KR", "허용되지 않는 값이에요."],
+        ["en-US", "This value is not allowed."],
+    ] as const)("returns a sanitized legacy-record binding conflict in %s", async (locale, fieldDetail) => {
+        const response = await request(app.getHttpServer()).post("/problem-probe/legacy-record-binding")
+            .set("Accept-Language", locale).expect(409);
+        expect(response.headers["content-type"]).toContain("application/problem+json");
+        expect(response.headers["content-language"]).toBe(locale);
+        expect(response.body).toMatchObject({
+            code: "REQUEST_CONFLICT",
+            status: 409,
+            outcome: "NOT_APPLIED",
+            detail: PROBLEM_CATALOG.REQUEST_CONFLICT.detail[locale],
+            message: PROBLEM_CATALOG.REQUEST_CONFLICT.detail[locale],
+            errors: [{ pointer: "/legacyRecordBinding", code: "INVALID_VALUE", detail: fieldDetail, location: "body" }],
+        });
+        expect(JSON.stringify(response.body)).not.toContain("기존 담당자에게 발송된");
+    });
+
+    it("keeps the serviceDateReason extra while using catalogue validation details", async () => {
+        const response = await request(app.getHttpServer()).post("/problem-probe/service-date-validation").expect(400);
+        expect(response.headers["content-type"]).toContain("application/problem+json");
+        expect(response.body).toMatchObject({
+            code: "VALIDATION_FAILED",
+            status: 400,
+            serviceDateReason: "BEFORE_PREVIOUS",
+            detail: PROBLEM_CATALOG.VALIDATION_FAILED.detail["ko-KR"],
+            message: PROBLEM_CATALOG.VALIDATION_FAILED.detail["ko-KR"],
+            errors: [{
+                pointer: "/serviceDate",
+                code: "INVALID_VALUE",
+                detail: "허용되지 않는 값이에요.",
+                location: "body",
+            }],
+        });
+        expect(JSON.stringify(response.body)).not.toContain("앞 회차보다 이르게");
     });
 
     it("never lets a thrown body override boundary-owned members or leak producer texts", async () => {

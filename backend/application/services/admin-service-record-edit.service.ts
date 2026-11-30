@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -8,7 +8,8 @@ import {
 import { isValidBirthdayIsoDate, normalizeContractBirthday } from "@babyjamjam/shared/utils/birthday";
 import { getServiceRecordHeaderFieldError } from "@babyjamjam/shared/utils/service-record-input";
 
-import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
+import { IMMUTABLE_FINALIZATION_STATUSES, SERVICE_RECORD_CASE_STATUS } from "application/services/service-record-lifecycle.service";
+import { codeOnlyProblemBody, codeOnlyProblemException, problemBody } from "application/utils/problem-bodies";
 import { configuredServiceRecordTemplateIds } from "application/utils/eformsign-document-kind";
 import { serviceRecordSignatureFingerprint } from "application/utils/service-record-signature-fingerprint";
 import {
@@ -17,17 +18,25 @@ import {
 } from "application/policies/service-record-answer-validation.policy";
 import {
     buildServiceRecordEditPreview,
+    confirmAssignmentWrites,
+    draftResumeReplan,
     draftServiceDays,
     normalizeServiceRecordEditChanges,
+    resolveResumeReplan,
+    resolveServiceRecordScheduleProjection,
     sameServiceDays,
+    ServiceRecordResumeAssignmentError,
     ServiceRecordScheduleValidationError,
     storedServiceDays,
     type ServiceRecordEditDateMove,
+    type ServiceRecordEditResumeReplan,
     type ServiceRecordEditScheduleReplacement,
 } from "application/policies/service-record-edit-preview.policy";
+import { isSupersededAssignment } from "application/policies/service-record-period-ownership.policy";
 import {
     ServiceRecordEditConflictError,
     ServiceRecordEditNotFoundError,
+    ServiceRecordOwnerWriteAccessDeniedError,
     ServiceRecordRevisionOperationUnresolvedError,
     SERVICE_RECORD_CONTRACT_FACTS_UNAVAILABLE,
     SERVICE_RECORD_RECEIPT_FACTS_UNAVAILABLE,
@@ -45,7 +54,6 @@ import {
     type CreateServiceRecordEditDraftInput,
     type IServiceRecordEditRepository,
     type ServiceRecordEditDraft,
-    type ServiceRecordEditConfirmAssignmentUpdate,
     type ServiceRecordEditConfirmPlan,
     type ServiceRecordEditConfirmOperationPlan,
     type ServiceRecordEditConfirmNewSession,
@@ -55,6 +63,7 @@ import {
     type ServiceRecordEditSource,
     type ServiceRecordEditSourceDay,
     type ServiceRecordEditRevisionFactsSource,
+    type ServiceRecordOwnerWritePrincipal,
 } from "domain/repositories/service-record-edit.repository.interface";
 import type {
     ServiceRecordEditConfirmDocumentStatus,
@@ -70,8 +79,11 @@ import type {
     PreviewServiceRecordEditDraftDto,
     UpdateServiceRecordEditDraftDto,
 } from "interface/dto/admin-service-record-edit.dto";
+import type { OwnerRecordJsonRequest, OwnerRecordJsonTarget } from "interface/dto/owner-record-json.dto";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import { ServiceRecordCaseEventBus } from "application/services/service-record-case-event-bus.service";
+import { getServiceRecordFinalizationDueAt } from "domain/constants/service-record-link-message";
+
 
 const EDITABLE_HEADER_KEYS = new Set([
     "momName",
@@ -296,6 +308,153 @@ function hasExistingContentDifference(
     );
 }
 
+const FILLABLE_CASE_STATUSES = new Set<string>([
+    SERVICE_RECORD_CASE_STATUS.SCHEDULED,
+    SERVICE_RECORD_CASE_STATUS.IN_PROGRESS,
+    SERVICE_RECORD_CASE_STATUS.WAITING_FOR_END,
+    SERVICE_RECORD_CASE_STATUS.AWAITING_COMPLETION,
+]);
+
+function hasRecordedDayState(day: ServiceRecordEditSourceDay): boolean {
+    return day.paymentConfirmed || day.locked || day.momApproval !== null
+        || day.clientSignature !== null || day.clientSignedAt !== null || day.submittedAt !== null;
+}
+
+function hasMeaningfulContent(content: {
+    answers?: ServiceRecordEditJsonValue;
+    etcService?: string | null;
+    notes?: string | null;
+}): boolean {
+    const answers = Object.values(asJsonRecord(content.answers) ?? {}).flat();
+    return Boolean(content.etcService?.trim() || content.notes?.trim() || answers.some((value) => (
+        typeof value === "boolean" || typeof value === "number" && Number.isFinite(value)
+        || typeof value === "string" && value.trim().length > 0
+    )));
+}
+
+function assertOwnerJsonSchedule(source: SourceSnapshot, plan: ServiceRecordEditConfirmPlan): void {
+    if (
+        plan.startDate !== source.startDate || plan.endDate !== source.endDate
+        || !plan.startDate || !plan.endDate
+        || plan.startDate !== source.client.startDate || plan.endDate !== source.client.endDate
+        || plan.requiredSessionCount !== source.requiredSessionCount
+        || plan.assignments.some((assignment) => assignment.datesChanged !== false)
+        || source.sessions.some((day) => day.ambiguous || day.branchId !== source.client.branchId
+            || day.sessionIndex < 1 || day.sessionIndex > (source.requiredSessionCount ?? 0))
+        || plan.sessions.some((session) => source.sessions.find((day) => day.sourceRowId === session.sourceRowId)?.serviceDate !== session.serviceDate)
+    ) {
+        throw new ServiceRecordEditConflictError("Confirmation would repair service-record schedule drift");
+    }
+    if (source.plannedSessions === null) return;
+    const stored = asJsonRecord(source.plannedSessions);
+    const vectors = [source.plannedSessions, stored?.["sessions"], stored?.["entries"], stored?.["plannedSessions"]]
+        .filter(Array.isArray);
+    const entries = vectors.length === 1 ? vectors[0] : undefined;
+    const projected = Array.isArray(plan.plannedSessions) ? plan.plannedSessions.map(asJsonRecord) : [];
+    if (!entries || entries.length !== projected.length || entries.some((value) => {
+        const entry = asJsonRecord(value);
+        const slot = projected.find((item) => item?.["sessionIndex"] === entry?.["sessionIndex"]);
+        const provenance = asJsonRecord(entry?.["provenance"]);
+        return !slot || !entry
+            || slot["serviceDate"] !== entry["serviceDate"] || slot["originalDate"] !== entry["originalDate"]
+            || slot["assignmentId"] !== entry["assignmentId"]
+            || slot["scheduleId"] !== (entry["scheduleId"] ?? provenance?.["scheduleId"])
+            || slot["employeeId"] !== (entry["employeeId"] ?? provenance?.["employeeId"])
+            || slot["provenanceVersion"] !== String(entry["provenanceVersion"] ?? provenance?.["version"] ?? entry["version"]);
+    })) {
+        throw new ServiceRecordEditConflictError("Confirmation would change the stored service-record schedule");
+    }
+}
+
+function ownerJsonSessionUpdates(
+    source: SourceSnapshot,
+    draft: ServiceRecordEditDraft,
+    plan: ServiceRecordEditConfirmPlan,
+    operations: OwnerRecordJsonRequest["operations"],
+): ServiceRecordEditConfirmSessionUpdate[] {
+    assertOwnerJsonSchedule(source, plan);
+    const expected = source.requiredSessionCount ?? 0;
+    const patches = sessionChangeMap(asJsonRecord(draft.changes)?.["sessions"]);
+    const slots = (Array.isArray(plan.plannedSessions) ? plan.plannedSessions : []).map(asJsonRecord);
+    const touchedRows = new Set<string>();
+    for (const operation of operations) {
+        const { sessionIndex, serviceDate } = operation;
+        const slot = slots[sessionIndex - 1];
+        const assignment = source.assignments.find((candidate) => candidate.id === slot?.["assignmentId"]);
+        const day = source.sessions.find((candidate) => candidate.sessionIndex === sessionIndex);
+        const patch = patches.get(sessionIndex);
+        if (!patch || sessionIndex > expected || slot?.["sessionIndex"] !== sessionIndex || slot["serviceDate"] !== serviceDate
+            || !assignment || assignment.serviceRecordCaseId !== source.caseId || assignment.branchId !== source.client.branchId
+            || (day && (day.ambiguous || day.branchId !== source.client.branchId || day.serviceDate !== serviceDate
+                || day.scheduleId !== assignment.scheduleId || day.employeeId !== assignment.employeeId))) {
+            throw new ServiceRecordEditConflictError("The requested session does not match the existing schedule");
+        }
+        if (operation.op === "edit") {
+            if (!day || !(hasRecordedDayState(day) || hasMeaningfulContent(day)) || !hasExistingContentDifference(day, patch)) {
+                throw new ServiceRecordEditConflictError("An edit must change an existing service record");
+            }
+        } else if (
+            !FILLABLE_CASE_STATUSES.has(source.caseLifecycle.status) || !hasMeaningfulContent(patch)
+            || serviceDate < assignment.startDate || serviceDate > assignment.endDate
+            || serviceDate < assignment.scheduleStartDate || serviceDate > assignment.scheduleEndDate
+            || (day ? (
+                hasRecordedDayState(day) || !sameJsonValue(day.answers, {}) || day.etcService !== null || day.notes !== null
+                || day.rawCaseSessionIndex !== sessionIndex || day.rawSessionIndex !== sessionIndex
+            ) : !plan.newSessions.some((created) => created.sessionIndex === sessionIndex && created.serviceDate === serviceDate))
+        ) {
+            throw new ServiceRecordEditConflictError("A fill requires an empty scheduled session and meaningful content");
+        }
+        if (day) touchedRows.add(day.sourceRowId);
+    }
+    if (plan.status !== "confirmed" || !plan.revision) {
+        throw new ServiceRecordEditConflictError("A service-record content change is required");
+    }
+    return plan.sessions.filter((session) => touchedRows.has(session.sourceRowId));
+}
+
+function prepareProjectedOwnerFill(
+    source: SourceSnapshot,
+    plan: ServiceRecordEditConfirmPlan,
+    calendar: KrBusinessDayCalendar,
+): (sourceAfterInserts: SourceSnapshot) => void {
+    const serviceDays = storedServiceDays(source);
+    const effectiveCalendar = calendar.withServiceDays(serviceDays);
+    const before = resolveServiceRecordScheduleProjection(source, effectiveCalendar);
+    const vector = jsonValue(before.entries);
+    if (before.blockingReasons.length || !sameJsonValue(vector, plan.plannedSessions)) {
+        throw new ServiceRecordEditConflictError("The write plan would change the projected service-record schedule");
+    }
+    for (const created of plan.newSessions) {
+        const slot = before.entries[created.sessionIndex - 1];
+        const candidates = source.assignments.filter((assignment) => assignment.id
+            && (assignment.startDate || assignment.scheduleStartDate) <= created.serviceDate
+            && (assignment.endDate || assignment.scheduleEndDate) >= created.serviceDate);
+        const assignment = candidates[0];
+        if (!slot || slot.sessionIndex !== created.sessionIndex || slot.serviceDate !== created.serviceDate
+            || slot.originalDate !== created.originalDate || slot.assignmentId !== created.assignmentId
+            || slot.scheduleId !== created.scheduleId || slot.employeeId !== created.employeeId
+            || slot.provenanceVersion !== created.provenanceVersion
+            || candidates.length !== 1 || !assignment || assignment.id !== slot.assignmentId
+            || isSupersededAssignment(assignment)) {
+            throw new ServiceRecordEditConflictError("The projected session does not have a unique active assignment");
+        }
+    }
+
+    return (updated) => {
+        // Legacy provenance includes the case version. Compare both observations
+        // at the locked input version, before this confirmation's own increment.
+        const after = resolveServiceRecordScheduleProjection({ ...updated, caseVersion: source.caseVersion }, effectiveCalendar);
+        if (after.source !== before.source || after.blockingReasons.length || !sameJsonValue(vector, jsonValue(after.entries))
+            || !sameServiceDays(serviceDays, storedServiceDays(updated))
+            || plan.newSessions.some((created) => !updated.sessions.some((day) => day.sourceRowId === created.sourceRowId
+                && day.branchId === source.client.branchId && day.rawCaseSessionIndex === created.sessionIndex
+                && day.rawSessionIndex === created.sessionIndex && day.serviceDate === created.serviceDate
+                && day.scheduleId === created.scheduleId && day.employeeId === created.employeeId))) {
+            throw new ServiceRecordEditConflictError("The inserted rows changed the projected service-record schedule");
+        }
+    };
+}
+
 function mergeSparseAnswers(
     source: ServiceRecordEditJsonValue,
     patch: ServiceRecordEditJsonValue | undefined,
@@ -339,161 +498,16 @@ function hasPlannedDateDifference(
     return after.some((entry) => before.find((candidate) => candidate.sessionIndex === entry.sessionIndex)?.serviceDate !== entry.serviceDate);
 }
 
-/**
- * Dates written to service_record_assignment and employee_schedule on confirm.
- *
- * An assignment period is a record only: it never gates who may write the service
- * record, and a session dated outside every period never blocks the confirm. The
- * confirm keeps that record as accurate as it safely can, so only the two outer
- * edges follow the planned session dates; an inner handover boundary (outgoing
- * end == incoming start) is owned by the caregiver replacement flow, which
- * deliberately stores it that way, so every stored assignment keeps its dates
- * except those two outer edges. The outer edges follow the assignments, not who
- * wrote the sessions: an unwritten service record does not mean the caregiver did
- * not work, so a replaced caregiver whose period covers a day worked it even when
- * a successor backfilled that day's record. The earliest active assignment
- * (replaced ones are candidates; a terminated schedule is one only when it owns a
- * session, so a case ended early still follows its session dates) therefore
- * starts on the first planned session and the latest active one ends on the last
- * one, regardless of which caregiver owns the sessions (ownership in the records
- * and documents stays with the writer). That also keeps a single caregiver's
- * schedule following moved session dates. An outer edge never crosses into a
- * session-less terminated assignment's stored period: when an assignment sorting
- * before the earliest active one stored an end after the new start, or one sorting
- * after the latest active one stored a start before the new end, the stored date
- * is kept, since taking the session date would move that boundary. Every stored
- * assignment is still emitted so the repository re-evaluates each schedule's
- * message automation as before, but only the ones whose service_record_assignment
- * or employee_schedule dates differ from the computed ones are flagged
- * `datesChanged`; those are re-synced in both tables.
- *
- * An edge also stays put when a neighbour merely touches it (a neighbour's stored
- * end equal to the edge's stored start, or the mirror), so a shared boundary is
- * never pulled apart. A terminated edge candidate keeps its contracted period: its
- * start may only move earlier and its end only later, never shrink.
- *
- * The one exception is a single session-less terminated zero-length placeholder (a
- * caregiver replaced before the service started, stored as a one-day period) whose
- * date equals the edge's stored start (or end) and which sits directly before the
- * earliest (after the latest) active assignment: it is no real boundary, only a
- * marker of the same day, so when the edge moves earlier (later) the placeholder
- * moves with it and stays on the edge's date, which keeps the handover invariant
- * (its end == the edge's start). With several such placeholders none moves: the ordinary neighbour
- * guard is what keeps them all in place.
- *
- * Moving an outer edge across any other neighbour's stored boundary cannot be done
- * without moving that boundary, so the stored date is kept silently; changing
- * boundaries belongs to the caregiver replacement flow. An edge candidate that
- * owns no session and whose new edge would fall outside its own period keeps
- * its stored dates and no other assignment takes the edge. Only a session-owning
- * candidate whose computed start falls after its end is refused as a conflict.
- */
-export function assignmentWrites(
-    source: Pick<ServiceRecordEditSource, "assignments">,
-    startDate: string | null,
-    endDate: string | null,
-    ownerAssignmentIds: ReadonlySet<string>,
-): ServiceRecordEditConfirmAssignmentUpdate[] {
-    const sessionlessTerminatedRank = (assignment: (typeof source.assignments)[number]) =>
-        assignment.scheduleTerminatedAt && !(assignment.id !== null && ownerAssignmentIds.has(assignment.id)) ? 0 : 1;
-    const stored = source.assignments
-        .filter((assignment) => Boolean(assignment.id) && assignment.scheduleId !== null)
-        .map((assignment) => {
-            const storedStart = assignment.startDate || assignment.scheduleStartDate;
-            const storedEnd = assignment.endDate || assignment.scheduleEndDate;
-            return {
-                assignment,
-                storedStart,
-                storedEnd,
-                startDate: storedStart,
-                endDate: storedEnd,
-            };
-        })
-        .sort((left, right) =>
-            left.storedStart.localeCompare(right.storedStart)
-            || left.storedEnd.localeCompare(right.storedEnd)
-            // Identical one-day stored periods: a terminated session-less placeholder sorts before an
-            // active one, so it is deterministically on the head side whatever the source order. Longer
-            // identical periods keep source order.
-            || (left.storedStart === left.storedEnd
-                ? sessionlessTerminatedRank(left.assignment) - sessionlessTerminatedRank(right.assignment)
-                : 0));
-    if (stored.length === 0) return [];
-    const ownsSession = (item: (typeof stored)[number]) =>
-        item.assignment.id !== null && ownerAssignmentIds.has(item.assignment.id);
-    const isTerminated = (item: (typeof stored)[number]) => Boolean(item.assignment.scheduleTerminatedAt);
-    const activeIndexes = stored
-        .map((item, index) => (
-            !isTerminated(item) || ownsSession(item) ? index : -1
-        ))
-        .filter((index) => index >= 0);
-    if (activeIndexes.length > 0) {
-        const head = stored[activeIndexes[0]!]!;
-        const tail = stored[activeIndexes[activeIndexes.length - 1]!]!;
-        const first = activeIndexes[0]!;
-        const last = activeIndexes[activeIndexes.length - 1]!;
-        // A single session-less terminated zero-length placeholder on the edge's own stored date is no
-        // boundary: it moves with the edge (see the doc comment). Anything else stays a blocking neighbour.
-        const isPlaceholderAt = (item: (typeof stored)[number], date: string) =>
-            isTerminated(item) && !ownsSession(item) && item.storedStart === date && item.storedEnd === date;
-        const headPlaceholders = stored.slice(0, first).filter((item) => isPlaceholderAt(item, head.storedStart));
-        const headPlaceholder = headPlaceholders.length === 1 && stored[first - 1] === headPlaceholders[0]
-            ? headPlaceholders[0]
-            : undefined;
-        const tailPlaceholders = stored.slice(last + 1).filter((item) => isPlaceholderAt(item, tail.storedEnd));
-        const tailPlaceholder = tailPlaceholders.length === 1 && stored[last + 1] === tailPlaceholders[0]
-            ? tailPlaceholders[0]
-            : undefined;
-        // A candidate that owns no session (a caregiver replaced before the contract start is stored
-        // as a zero-length period) cannot take an edge date beyond its own stored period: keep it.
-        // Only a candidate that owns sessions may produce the start-after-end conflict below.
-        if (
-            startDate
-            && stored.slice(0, first).every((item) =>
-                (item === headPlaceholder && startDate < head.storedStart)
-                || (item.storedEnd < head.storedStart && item.storedEnd <= startDate))
-            && (ownsSession(head) || startDate <= head.storedEnd)
-            && (!isTerminated(head) || startDate < head.storedStart)
-        ) {
-            head.startDate = startDate;
-            if (headPlaceholder) {
-                headPlaceholder.startDate = startDate;
-                headPlaceholder.endDate = startDate;
-            }
-        }
-        if (
-            endDate
-            && stored.slice(last + 1).every((item) =>
-                (item === tailPlaceholder && endDate > tail.storedEnd)
-                || (item.storedStart > tail.storedEnd && item.storedStart >= endDate))
-            && (ownsSession(tail) || endDate >= tail.storedStart)
-            && (!isTerminated(tail) || endDate > tail.storedEnd)
-        ) {
-            tail.endDate = endDate;
-            if (tailPlaceholder) {
-                tailPlaceholder.startDate = endDate;
-                tailPlaceholder.endDate = endDate;
-            }
-        }
-    }
-    return stored.map((item) => {
-        if (!item.startDate || !item.endDate || item.startDate > item.endDate) {
-            throw new ServiceRecordEditConflictError(
-                `Assignment ${item.assignment.id} would be written with its start after its end`,
-            );
-        }
-        return {
-            assignmentId: item.assignment.id,
-            scheduleId: item.assignment.scheduleId,
-            startDate: item.startDate,
-            endDate: item.endDate,
-            // Both tables must already hold the computed dates, else they are re-synced.
-            datesChanged: item.startDate !== item.assignment.startDate
-                || item.startDate !== item.assignment.scheduleStartDate
-                || item.endDate !== item.assignment.endDate
-                || item.endDate !== item.assignment.scheduleEndDate,
-        };
-    });
+function hasPlannedOwnerDifference(
+    before: Array<{ sessionIndex: number; assignmentId: string }>,
+    after: Array<{ sessionIndex: number; assignmentId: string }>,
+): boolean {
+    return after.some((entry) => before.find((candidate) => candidate.sessionIndex === entry.sessionIndex)?.assignmentId !== entry.assignmentId);
+}
+
+function sameInstant(left: string | null, right: string | null): boolean {
+    if (left === null || right === null) return left === right;
+    return new Date(left).getTime() === new Date(right).getTime();
 }
 
 function buildFutureContentSession(
@@ -682,9 +696,17 @@ export class AdminServiceRecordEditService {
         clientId: number,
         actorUserId: string,
         dto: CreateServiceRecordEditDraftDto = {},
+        caseId?: string,
     ): Promise<AdminServiceRecordEditStateDto> {
-        const loaded = await this.loadSource(branchId, { clientId });
-        const changes = this.validateChanges(dto.changes, loaded.source);
+        const loaded = await this.loadSource(branchId, { clientId, caseId, writable: true });
+        const validatedChanges = this.validateChanges(dto.changes, loaded.source);
+        if (this.changesCarryServiceDate(validatedChanges)) {
+            const existing = await this.repository.findActiveDraft(branchId, loaded.source.caseId);
+            // createOrResumeDraft ignores input.changes on ACTIVE rows. Resume that
+            // row without normalizing dates which will never be applied.
+            if (existing) return this.state(existing, loaded);
+        }
+        const changes = await this.normalizeStartChanges(branchId, loaded.source, validatedChanges);
         const input: CreateServiceRecordEditDraftInput = {
             branchId,
             serviceRecordCaseId: loaded.source.caseId,
@@ -703,10 +725,60 @@ export class AdminServiceRecordEditService {
         return this.state(draft, loaded);
     }
 
-    async getDraft(branchId: string, clientId: number): Promise<AdminServiceRecordEditStateDto> {
-        const loaded = await this.loadSource(branchId, { clientId });
+    /**
+     * Like `startDraft`, but only ever returns a draft this call created. When the case already
+     * has an ACTIVE draft (including one created a moment ago by the same person) it answers 409
+     * REQUEST_CONFLICT and touches nothing, so a caller that updates or discards what it started
+     * can never act on somebody else's draft.
+     */
+    async startOwnDraft(
+        branchId: string,
+        clientId: number,
+        actorUserId: string,
+        dto: CreateServiceRecordEditDraftDto = {},
+        caseId?: string,
+    ): Promise<AdminServiceRecordEditStateDto> {
+        const loaded = await this.loadSource(branchId, { clientId, caseId, writable: true });
+        const changes = await this.normalizeStartChanges(
+            branchId, loaded.source, this.validateChanges(dto.changes, loaded.source),
+        );
+        const input: CreateServiceRecordEditDraftInput = {
+            branchId,
+            serviceRecordCaseId: loaded.source.caseId,
+            actorUserId,
+            sourceCaseVersion: loaded.source.caseVersion,
+            sourceFingerprint: loaded.fingerprint,
+            sourceSnapshot: jsonValue({ ...loaded.source, caseVersion: loaded.source.caseVersion }),
+            ...(changes ? { changes } : {}),
+        };
+        let draft: ServiceRecordEditDraft | null;
+        try {
+            draft = await this.repository.createDraftIfNoneActive(input);
+        } catch (error) {
+            this.throwRepositoryNotFound(error);
+        }
+        if (!draft) throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+        return this.state(draft, loaded);
+    }
+
+    async getDraft(branchId: string, clientId: number, caseId?: string): Promise<AdminServiceRecordEditStateDto> {
+        const loaded = await this.loadSource(branchId, { clientId, caseId });
         const draft = await this.repository.findActiveDraft(branchId, loaded.source.caseId);
         return this.state(draft, loaded);
+    }
+
+    /**
+     * Read-only lookup of a confirmed draft's stored response by the idempotency key the caller
+     * confirmed with. Lets a caller that lost the confirm response find out whether it landed,
+     * without confirming again.
+     */
+    async findConfirmedResponseByIdempotencyKey(
+        branchId: string,
+        actorUserId: string,
+        idempotencyKey: string,
+    ): Promise<unknown | null> {
+        const found = await this.repository.findConfirmedDraftByIdempotencyKey(branchId, actorUserId, idempotencyKey);
+        return found?.confirmationResponse ?? null;
     }
 
     async updateDraft(
@@ -715,16 +787,32 @@ export class AdminServiceRecordEditService {
         actorUserId: string,
         dto: UpdateServiceRecordEditDraftDto,
     ): Promise<AdminServiceRecordEditStateDto> {
-        if (dto.schedule !== undefined && dto.dateMove !== undefined) {
+        if (dto.schedule !== undefined && (dto.dateMove !== undefined || dto.dateMoves !== undefined)) {
             throw this.scheduleRejection(
                 "SCHEDULE_WITH_DATE_MOVE",
                 "/schedule",
                 "일정 전체 변경과 단일 날짜 이동은 함께 요청할 수 없어요.",
             );
         }
+        if (dto.resumeReplan !== undefined && (dto.schedule !== undefined || dto.dateMove !== undefined || dto.dateMoves !== undefined)) {
+            throw this.scheduleRejection(
+                "RESUME_REPLAN_COMBINATION",
+                "/resumeReplan",
+                "재개 일정 재배치는 일정 전체 변경이나 단일 날짜 이동과 함께 요청할 수 없어요.",
+            );
+        }
+        if (dto.dateMove !== undefined && dto.dateMoves !== undefined) {
+            throw new BadRequestException(problemBody("VALIDATION_FAILED", {
+                pointer: "/dateMoves",
+                code: "INVALID_VALUE",
+                detail: "단일 날짜 이동과 여러 날짜 이동은 함께 요청할 수 없어요.",
+                location: "body",
+            }));
+        }
         const target = await this.resolveDraftTarget(branchId, draftId);
         const validatedChanges = this.validateChanges(dto.changes, target.loaded.source);
         const schedule = dto.schedule === undefined ? undefined : this.validateSchedule(dto.schedule);
+        const resumeReplan = dto.resumeReplan === undefined ? undefined : this.validateResumeReplan(dto.resumeReplan);
         if (schedule && this.changesCarryServiceDate(validatedChanges)) {
             throw this.scheduleRejection(
                 "SCHEDULE_WITH_DATE_MOVE",
@@ -742,43 +830,18 @@ export class AdminServiceRecordEditService {
         }
         // The normalized dates are persisted into the draft, so they are SAVED computations.
         const calendar = await this.holidayCalendar.forBranch(branchId, { fresh: true });
-        let changes: ServiceRecordEditJsonObject;
-        try {
-            changes = normalizeServiceRecordEditChanges(
+        let changes = target.draft.changes;
+        const moves = dto.dateMoves ?? [dto.dateMove];
+        for (const [index, move] of moves.entries()) {
+            changes = this.normalizeChanges(
                 target.loaded.source,
-                target.draft.changes,
-                validatedChanges,
+                changes,
+                index === 0 ? validatedChanges : {},
                 calendar,
-                dto.dateMove as ServiceRecordEditDateMove | undefined,
+                move as ServiceRecordEditDateMove | undefined,
                 schedule,
-            ).changes;
-        } catch (error) {
-            if (error instanceof ServiceRecordScheduleValidationError) {
-                // 일정 벡터 사유 코드는 카탈로그에 없는 실행시점 표기라서(EM-CAT-01)
-                // 등록된 검증 코드로 응답하고, 구체 사유는 호환 확장 키 scheduleCode로
-                // 전달해 화면이 사유를 구분할 수 있게 해요. 원인 텍스트는 호환 message로만 남겨요.
-                throw new BadRequestException({
-                    ...problemBody("VALIDATION_FAILED", {
-                        pointer: "/changes",
-                        code: "INVALID_VALUE",
-                        detail: "제공기록 일정 변경을 적용할 수 없어요.",
-                        location: "body",
-                    }),
-                    message: error.message,
-                    sessionIndex: error.sessionIndex,
-                    scheduleCode: error.code,
-                });
-            }
-            if (error instanceof UnsupportedKoreanHolidayYearError) {
-                // 공휴일 데이터가 없는 연도의 날짜는 서버 오류가 아니라 입력 거절이에요.
-                throw this.scheduleRejection(
-                    "UNSUPPORTED_HOLIDAY_YEAR",
-                    "/changes",
-                    "공휴일 정보가 없는 연도의 날짜는 선택할 수 없어요.",
-                    error.message,
-                );
-            }
-            throw error;
+                resumeReplan,
+            );
         }
 
         let draft: ServiceRecordEditDraft;
@@ -796,8 +859,7 @@ export class AdminServiceRecordEditService {
             await this.throwConflictWithLatest(branchId, target.loaded.source.caseId, draftId, error);
             throw error;
         }
-        const latest = await this.loadSource(branchId, { caseId: target.loaded.source.caseId });
-        return this.state(draft, latest);
+        return this.state(draft, target.loaded);
     }
 
     async previewDraft(
@@ -937,6 +999,111 @@ export class AdminServiceRecordEditService {
         return confirmed;
     }
 
+    async confirmOwnerRecordJson(
+        principal: ServiceRecordOwnerWritePrincipal,
+        target: OwnerRecordJsonTarget,
+        request: OwnerRecordJsonRequest,
+    ) {
+        const { branchId, userId } = principal;
+        const { operations, expectedCaseVersion, expectedSourceFingerprint, idempotencyKey } = request;
+        const requestFingerprint = jsonFingerprint(jsonValue({ branchId, userId, ...target, ...request }));
+        try {
+            const { confirmed, replayed } = await this.repository.confirmOwnerJson({
+                principal,
+                ...target,
+                idempotencyKey,
+                requestFingerprint,
+                targets: operations.map(({ op, sessionIndex, serviceDate }) => ({ op, sessionIndex, serviceDate })),
+                serviceRecordTemplateIds: [...configuredServiceRecordTemplateIds(this.configService)],
+                prepareDraft: (source) => {
+                    const fingerprint = sourceFingerprint(source);
+                    if (source.caseVersion !== expectedCaseVersion || fingerprint !== expectedSourceFingerprint) {
+                        throw new ServiceRecordEditConflictError("The case version or source fingerprint is stale");
+                    }
+                    const changes = this.validateChanges({ sessions: operations.map(({ sessionIndex, changes }) => ({
+                        sessionIndex,
+                        ...changes,
+                    })) }, source);
+                    return { sourceCaseVersion: source.caseVersion, sourceFingerprint: fingerprint, sourceSnapshot: jsonValue(source), changes };
+                },
+                prepare: ({ draft, source, revisionFactsSource }, calendarData) => {
+                    const calendar = this.holidayCalendar.fromReadData(calendarData);
+                    const plan = this.buildConfirmPlan({
+                        draft, source, revisionFactsSource, branchId, draftId: draft.id, actorUserId: userId, calendar,
+                    });
+                    const sessions = ownerJsonSessionUpdates(source, draft, plan, operations);
+                    const verifyInsertedProjection = source.plannedSessions === null && plan.newSessions.length
+                        ? prepareProjectedOwnerFill(source, plan, calendar)
+                        : undefined;
+                    return { plan: { ...plan, sessions }, verifyInsertedProjection };
+                },
+            });
+            if (!replayed) this.emitCaseChanged(branchId, confirmed);
+            const { status, caseId, clientId, caseVersion, revisionId, revisionNumber, documentStatus, confirmedAt } = confirmed;
+            return { status, caseId, clientId, caseVersion, revisionId, revisionNumber, documentStatus, confirmedAt };
+        } catch (error) {
+            if (error instanceof ServiceRecordOwnerWriteAccessDeniedError) {
+                throw new ForbiddenException(codeOnlyProblemBody("ACCESS_DENIED"));
+            }
+            if (error instanceof ServiceRecordEditNotFoundError) this.throwRepositoryNotFound(error);
+            if (error instanceof ServiceRecordEditConflictError || error instanceof ConflictException) {
+                throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
+            }
+            throw error;
+        }
+    }
+
+    /**
+     * Read-only dry run of the confirm: the plan `confirmDraft` would build for this draft and
+     * preview right now, from the same `buildConfirmPlan` with the same inputs (draft, source,
+     * private revision facts, fresh branch calendar). It writes nothing and takes no lock, so a
+     * concurrent writer can still change the answer before a real confirm; the confirm remains
+     * the authority. Errors are mapped exactly as the confirm maps them.
+     */
+    async planConfirmDryRun(
+        branchId: string,
+        draftId: string,
+        actorUserId: string,
+        previewId: string,
+    ): Promise<ServiceRecordEditConfirmPlan> {
+        if (!UUID_PATTERN.test(draftId)) {
+            throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
+        }
+        if (typeof previewId !== "string" || !/^srp_[0-9a-f]{64}$/i.test(previewId)) {
+            throw new BadRequestException(problemBody("VALIDATION_FAILED", {
+                pointer: "/previewId",
+                code: "INVALID_FORMAT",
+                detail: "미리보기 식별자가 올바르지 않아요.",
+                location: "body",
+            }));
+        }
+        const calendar = await this.holidayCalendar.forBranch(branchId, { fresh: true });
+        try {
+            const snapshot = await this.repository.loadConfirmSnapshot(
+                branchId,
+                draftId,
+                [...configuredServiceRecordTemplateIds(this.configService)],
+            );
+            if (!snapshot) throw new ServiceRecordEditNotFoundError();
+            return this.buildConfirmPlan({
+                draft: snapshot.draft,
+                source: snapshot.source,
+                ...(snapshot.revisionFactsSource ? { revisionFactsSource: snapshot.revisionFactsSource } : {}),
+                branchId,
+                draftId,
+                actorUserId,
+                previewId,
+                calendar,
+            });
+        } catch (error) {
+            if (error instanceof ServiceRecordEditNotFoundError) this.throwRepositoryNotFound(error);
+            if (error instanceof ServiceRecordEditConflictError) {
+                throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
+            }
+            throw error;
+        }
+    }
+
     /** Tell open editors the case changed; a bus failure must never fail the confirm. */
     private emitCaseChanged(branchId: string, confirmed: ServiceRecordEditConfirmResponse): void {
         if (!this.caseEventBus) return;
@@ -961,7 +1128,7 @@ export class AdminServiceRecordEditService {
         branchId: string;
         draftId: string;
         actorUserId: string;
-        previewId: string;
+        previewId?: string;
         calendar: KrBusinessDayCalendar;
     }): ServiceRecordEditConfirmPlan {
         const { draft, source, revisionFactsSource, branchId, draftId, actorUserId, previewId, calendar } = args;
@@ -986,13 +1153,16 @@ export class AdminServiceRecordEditService {
         // would otherwise hide it behind the generic write-target response. A dateMove draft
         // is not held to it.
         const isScheduleDraft = draftServiceDays(draft.changes) !== null;
-        let provisional = isScheduleDraft ? buildProvisional() : null;
+        const isResumeDraft = draftResumeReplan(draft.changes) !== null;
+        let provisional = isScheduleDraft || isResumeDraft ? buildProvisional() : null;
         if (provisional) {
-            const lockedReasons = provisional.blockingReasons.filter((entry) => entry.code === "LOCKED_SESSION_DATE_CHANGED");
-            if (lockedReasons.length > 0) {
+            // A resume replan is likewise refused outright once the case is finalized, whatever the preview said.
+            const hardStops = provisional.blockingReasons.filter((entry) =>
+                entry.code === "LOCKED_SESSION_DATE_CHANGED" || entry.code === "CASE_FINALIZED");
+            if (hardStops.length > 0) {
                 throw new ConflictException({
                     ...codeOnlyProblemBody("REQUEST_CONFLICT"),
-                    blockingReasons: lockedReasons,
+                    blockingReasons: hardStops,
                 });
             }
         }
@@ -1011,7 +1181,7 @@ export class AdminServiceRecordEditService {
         const computedPreviewId = `srp_${createHash("sha256")
             .update(stableStringify(jsonValue(previewValues)))
             .digest("hex")}`;
-        if (computedPreviewId !== previewId) {
+        if (previewId !== undefined && computedPreviewId !== previewId) {
             // 제출된 미리보기가 현재 원본/변경 내용과 어긋난 요청이라 등록된
             // 요청-만료 코드로 응답해요(EM-CAT-03: 기존 REQUEST_STALE 재사용).
             throw new ConflictException({
@@ -1043,6 +1213,12 @@ export class AdminServiceRecordEditService {
                 const value = headerChanges[key];
                 if (typeof value === "string") header[key as keyof typeof header] = value;
             }
+        }
+
+        // The boundary writes come from the same plan the preview's assignmentPeriods showed.
+        const resumePlan = isResumeDraft ? resolveResumeReplan(source, draft.changes, calendar)?.plan ?? null : null;
+        if (isResumeDraft && !resumePlan) {
+            throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
         }
 
         const bySession = sessionChangeMap(sourceChanges?.["sessions"]);
@@ -1159,11 +1335,26 @@ export class AdminServiceRecordEditService {
                 ? hasExistingContentDifference(sourceDay, patch)
                 : hasEffectiveFutureContent(patch);
         });
+        // A resume replan can have work left even when the session dates already match: an assignment
+        // boundary that still has to move, a handover of planned owners, a due time that is not yet
+        // the one for the new end date. Each of them is a write the preview showed.
+        const endDateChanged = provisional.after.endDate !== source.endDate;
+        const finalizationDueAt = !IMMUTABLE_FINALIZATION_STATUSES.has(source.caseLifecycle.status)
+            && provisional.after.endDate && (resumePlan !== null || endDateChanged)
+            ? getServiceRecordFinalizationDueAt(new Date(`${provisional.after.endDate}T00:00:00.000Z`)).toISOString()
+            : null;
+        const resumeWritesPending = resumePlan !== null && (
+            resumePlan.assignmentWrites.some((write) => write.datesChanged === true)
+            || hasPlannedOwnerDifference(provisional.before.sessions, provisional.after.sessions)
+            || !sameInstant(source.caseLifecycle.finalizationDueAt, finalizationDueAt)
+        );
         const changed = provisional.contentChanges.headerChanged
             || contentChanged
-            || hasPlannedDateDifference(provisional.before.sessions, provisional.after.sessions);
-        const periodChanged = provisional.after.startDate !== source.startDate
-            || provisional.after.endDate !== source.endDate;
+            || hasPlannedDateDifference(provisional.before.sessions, provisional.after.sessions)
+            || resumeWritesPending;
+        const periodChanged = !source.sharedHousehold && (
+            provisional.after.startDate !== source.startDate || provisional.after.endDate !== source.endDate
+        );
         const documentStatus = completeness === "partial"
             ? "waiting_for_completion"
             : documentStatusForSource(source);
@@ -1398,6 +1589,9 @@ export class AdminServiceRecordEditService {
         const clientServiceDays = pendingServiceDays && !sameServiceDays(pendingServiceDays, storedServiceDays(source))
             ? pendingServiceDays
             : undefined;
+        if (clientServiceDays && source.sharedHousehold) {
+            throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "SERVICE_RECORD_SHARED_SERVICE_DAYS" });
+        }
         // A legacy case (no stored vector) derives its dates on read, so flipping the toggles under
         // dates that merely equal the old projection would re-project them. Store the selected
         // vector next to the flags; a case that already stores a vector keeps flags-only.
@@ -1423,12 +1617,11 @@ export class AdminServiceRecordEditService {
             plannedSessions,
             sessions,
             newSessions,
-            assignments: assignmentWrites(
-                source,
-                provisional.after.startDate,
-                provisional.after.endDate,
-                new Set(provisional.provenance.map((range) => range.assignmentId)),
-            ),
+            // A resume replan writes the boundary the preview showed (same function); every
+            // other change keeps the outer-edge rule.
+            assignments: resumePlan
+                ? resumePlan.assignmentWrites
+                : confirmAssignmentWrites(source, provisional.after.sessions),
             revision: changed
                 ? {
                     branchId,
@@ -1466,6 +1659,8 @@ export class AdminServiceRecordEditService {
             receiptOperation,
             ...(clientServiceDays ? { clientServiceDays } : {}),
             ...(materializedPlannedSessions ? { materializedPlannedSessions } : {}),
+            ...(finalizationDueAt && (changed || resumePlan || materializedPlannedSessions) ? { finalizationDueAt } : {}),
+            ...(resumePlan ? { tokenExpiryMode: "raise_only" as const } : {}),
         };
     }
 
@@ -1592,6 +1787,53 @@ export class AdminServiceRecordEditService {
         });
     }
 
+    private normalizeChanges(
+        ...args: Parameters<typeof normalizeServiceRecordEditChanges>
+    ): ServiceRecordEditJsonObject {
+        try {
+            return normalizeServiceRecordEditChanges(...args).changes;
+        } catch (error) {
+            if (error instanceof ServiceRecordScheduleValidationError) {
+                // 일정 벡터 사유 코드는 카탈로그에 없는 실행시점 표기라서(EM-CAT-01)
+                // 등록된 검증 코드로 응답하고, 구체 사유는 호환 확장 키 scheduleCode로
+                // 전달해 화면이 사유를 구분할 수 있게 해요. 원인 텍스트는 호환 message로만 남겨요.
+                throw new BadRequestException({
+                    ...problemBody("VALIDATION_FAILED", {
+                        pointer: "/changes",
+                        code: "INVALID_VALUE",
+                        detail: "제공기록 일정 변경을 적용할 수 없어요.",
+                        location: "body",
+                    }),
+                    message: error.message,
+                    sessionIndex: error.sessionIndex,
+                    scheduleCode: error.code,
+                    // The chat agent asks the operator and retries with an explicit incomingAssignmentId.
+                    ...(error instanceof ServiceRecordResumeAssignmentError ? { candidates: error.candidates } : {}),
+                });
+            }
+            if (error instanceof UnsupportedKoreanHolidayYearError) {
+                // 공휴일 데이터가 없는 연도의 날짜는 서버 오류가 아니라 입력 거절이에요.
+                throw this.scheduleRejection(
+                    "UNSUPPORTED_HOLIDAY_YEAR",
+                    "/changes",
+                    "공휴일 정보가 없는 연도의 날짜는 선택할 수 없어요.",
+                    error.message,
+                );
+            }
+            throw error;
+        }
+    }
+
+    private async normalizeStartChanges(
+        branchId: string,
+        source: ServiceRecordEditSource,
+        changes: ServiceRecordEditJsonObject | undefined,
+    ): Promise<ServiceRecordEditJsonObject | undefined> {
+        if (!this.changesCarryServiceDate(changes)) return changes;
+        const calendar = await this.holidayCalendar.forBranch(branchId, { fresh: true });
+        return this.normalizeChanges(source, undefined, changes!, calendar);
+    }
+
     private changesCarryServiceDate(changes: ServiceRecordEditJsonObject | undefined): boolean {
         const sessions = changes?.["sessions"];
         return Array.isArray(sessions) && sessions.some((session) => (
@@ -1637,6 +1879,45 @@ export class AdminServiceRecordEditService {
                 holiday: serviceDays["holiday"] as boolean,
             },
             dates: dates as string[],
+        };
+    }
+
+    /** Shape of a resume replan; the dates are judged against the case by the schedule policy. */
+    private validateResumeReplan(raw: unknown): ServiceRecordEditResumeReplan {
+        const invalid = (pointer: string, code: "REQUIRED" | "INVALID_FORMAT", detail: string) =>
+            new BadRequestException(problemBody("VALIDATION_FAILED", { pointer, code, detail, location: "body" }));
+        if (!isPlainRecord(raw)) {
+            throw invalid("/resumeReplan", "INVALID_FORMAT", "재개 일정 재배치는 객체여야 해요.");
+        }
+        const fromSessionIndex = raw["fromSessionIndex"];
+        if (typeof fromSessionIndex !== "number" || !Number.isInteger(fromSessionIndex) || fromSessionIndex < 1) {
+            throw invalid("/resumeReplan/fromSessionIndex", "INVALID_FORMAT", "시작 회차는 1 이상의 정수여야 해요.");
+        }
+        const resumeDate = raw["resumeDate"];
+        if (typeof resumeDate !== "string" || !DATE_ONLY_PATTERN.test(resumeDate)) {
+            throw invalid("/resumeReplan/resumeDate", "INVALID_FORMAT", "재개일은 YYYY-MM-DD 형식이어야 해요.");
+        }
+        const outgoing = raw["outgoingLastServedDate"];
+        if (outgoing !== undefined && (typeof outgoing !== "string" || !DATE_ONLY_PATTERN.test(outgoing))) {
+            throw invalid(
+                "/resumeReplan/outgoingLastServedDate",
+                "INVALID_FORMAT",
+                "이전 관리사의 마지막 제공일은 YYYY-MM-DD 형식이어야 해요.",
+            );
+        }
+        const incoming = raw["incomingAssignmentId"];
+        if (incoming !== undefined && (typeof incoming !== "string" || incoming.length === 0 || incoming.length > 64)) {
+            throw invalid(
+                "/resumeReplan/incomingAssignmentId",
+                "INVALID_FORMAT",
+                "새로 맡는 관리사 배정 ID가 올바르지 않아요.",
+            );
+        }
+        return {
+            fromSessionIndex,
+            resumeDate,
+            ...(outgoing === undefined ? {} : { outgoingLastServedDate: outgoing as string }),
+            ...(incoming === undefined ? {} : { incomingAssignmentId: incoming as string }),
         };
     }
 
@@ -1817,7 +2098,7 @@ export class AdminServiceRecordEditService {
 
     private async loadSource(
         branchId: string,
-        target: { clientId?: number; caseId?: string },
+        target: { clientId?: number; caseId?: string; writable?: boolean },
     ): Promise<LoadedSource> {
         const source = await this.repository.loadSource(branchId, target);
         if (!source) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));

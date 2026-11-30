@@ -6,9 +6,11 @@ import {
 } from "domain/repositories/message-log.repository.interface";
 import { SchedulerExecutionGuard } from "./scheduler-execution.guard";
 import { SchedulerLeaseService } from "./scheduler-lease.service";
-import { SmsRetryService } from "./sms-retry.service";
+import { SmsRetryService, SmsRetryTimingPolicyUnavailableError } from "./sms-retry.service";
 import { SystemSettingService } from "./system-setting.service";
 import { SmsHistoryReconciliationService } from "./sms-history-reconciliation.service";
+import { parseMessageQuietHold } from "domain/message-policy-evaluator";
+import { captureBackendError } from "infrastructure/observability/service-record-sentry";
 import {
     isTransientPrismaConnectivityError,
     summarizePrismaError,
@@ -48,7 +50,7 @@ export class MessageRetrySchedulerService {
         private readonly smsHistoryReconciliationService?: SmsHistoryReconciliationService,
     ) {}
 
-    @Cron("*/5 * * * *", { timeZone: "Asia/Seoul" })
+    @Cron("* * * * *", { timeZone: "Asia/Seoul" })
     async retryFailedMessages(): Promise<void> {
         if (!this.schedulerLease.holdsLease()) {
             return;
@@ -60,7 +62,17 @@ export class MessageRetrySchedulerService {
         }
 
         try {
-            await this.smsHistoryReconciliationService?.reconcile().catch(() => this.logger.warn("Aligo history reconciliation step failed"));
+            await this.smsHistoryReconciliationService?.reconcile().catch((error: unknown) => {
+                try {
+                    captureBackendError(error instanceof Error ? error : new Error("Message retry scheduler reconcile history failed"), {
+                        handled: true,
+                        operation: "message-retry-scheduler:reconcile-history",
+                    });
+                } catch {
+                    // Reporting must not interrupt background processing.
+                }
+                this.logger.warn("Aligo history reconciliation step failed");
+            });
             const pendingLogs = await this.logRepository.findPendingRetriesSystemScope();
             if (pendingLogs.length === 0) return;
 
@@ -76,8 +88,18 @@ export class MessageRetrySchedulerService {
                 }
                 processedCount += 1;
                 try {
+                    const sourceId = Number(log.variables["retryOfLogId"]);
+                    const quietHeldRetry = log.provider === "aligo_sms" && log.branchId !== null
+                        && log.status === "pending" && log.providerAcceptanceState === "prepared"
+                        && log.providerCallStartedAt === null && log.providerAcceptedAt === null && log.aligoMid === null && Boolean(log.providerAcceptanceKey)
+                        && Boolean(log.providerAcceptanceFingerprint) && log.nextRetryAt !== null
+                        && Number.isSafeInteger(sourceId) && sourceId > 0 && sourceId !== log.id
+                        && ["manual", "automatic"].includes(log.variables["retryInvocation"] ?? "")
+                        && parseMessageQuietHold(log.variables) !== null;
+                    const manualQuietRetry = quietHeldRetry && log.variables["retryInvocation"] === "manual";
                     if (
-                        log.branchId
+                        !manualQuietRetry
+                        && log.branchId
                         && this.systemSettingService
                         && !(await this.systemSettingService.getMessageSettingsPolicyEnabled(
                             log.branchId,
@@ -104,6 +126,30 @@ export class MessageRetrySchedulerService {
                         continue;
                     }
 
+                    // Resume the already accepted local request, including
+                    // older holds whose conservative retrySafety is uncertain.
+                    // The service rechecks the source/acceptance association
+                    // under the branch lock before starting the provider.
+                    if (quietHeldRetry && (log.triggerJobId !== null || manualQuietRetry)) {
+                        try {
+                            await this.smsRetryService.retry(log, "automatic", () => this.schedulerLease.holdsLease());
+                        } catch (error) {
+                            try {
+                                captureBackendError(error instanceof Error ? error : new Error("Message retry scheduler quiet admission failed"), {
+                                    handled: true,
+                                    operation: "message-retry-scheduler:quiet-admission",
+                                });
+                            } catch {
+                                // Reporting must not interrupt background processing.
+                            }
+                            // A held acceptance is still provider-unstarted. A
+                            // failed admission/read must not rewrite its stale
+                            // snapshot as another failed delivery attempt.
+                            this.logger.warn(`[Retry] Quiet admission unavailable for log ${log.id}; stored retry unchanged`);
+                        }
+                        continue;
+                    }
+
                     if (log.variables["retrySafety"] === "uncertain"
                         || log.providerAcceptanceState === "started"
                         || log.providerAcceptanceState === "uncertain") {
@@ -124,18 +170,53 @@ export class MessageRetrySchedulerService {
                             );
                             continue;
                         }
-                        await this.smsRetryService.retry(log, "automatic");
+                        await this.smsRetryService.retry(log, "automatic", () => this.schedulerLease.holdsLease());
                     } else {
                         log.markRetrySuperseded("지원이 종료된 메시지 공급자라 재시도하지 않습니다.");
                         await this.logRepository.update(log);
                     }
                 } catch (error) {
-                    log.markFailed(error instanceof Error ? error.message : String(error));
+                    try {
+                        captureBackendError(error instanceof Error ? error : new Error("Message retry scheduler retry failed"), {
+                            handled: true,
+                            operation: "message-retry-scheduler:retry",
+                        });
+                    } catch {
+                        // Reporting must not interrupt background processing.
+                    }
+                    if (error instanceof SmsRetryTimingPolicyUnavailableError) {
+                        this.logger.warn(`[Retry] Timing policy unavailable for log ${log.id}; stored retry unchanged`);
+                        continue;
+                    }
+                    let retryDelayMs: number;
+                    try {
+                        retryDelayMs = await this.smsRetryService.getRetryDelayMs(log.branchId);
+                    } catch (timingError) {
+                        try {
+                            captureBackendError(timingError instanceof Error ? timingError : new Error("Message retry scheduler retry delay failed"), {
+                                handled: true,
+                                operation: "message-retry-scheduler:retry-delay",
+                            });
+                        } catch {
+                            // Reporting must not interrupt background processing.
+                        }
+                        this.logger.warn(`[Retry] Could not resolve failure timing for log ${log.id}; stored retry unchanged`);
+                        continue;
+                    }
+                    log.markFailed(error instanceof Error ? error.message : String(error), retryDelayMs);
                     await this.logRepository.update(log);
                     this.logger.warn(`[Retry] Failed attempt ${log.attempts} for log ${log.id}: ${error}`);
                 }
             }
         } catch (error) {
+            try {
+                captureBackendError(error instanceof Error ? error : new Error("Message retry scheduler tick failed"), {
+                    handled: true,
+                    operation: "message-retry-scheduler:tick",
+                });
+            } catch {
+                // Reporting must not interrupt background processing.
+            }
             if (isTransientPrismaConnectivityError(error)) {
                 this.executionGuard.enterCooldown(summarizePrismaError(error));
                 return;

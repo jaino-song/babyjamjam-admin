@@ -1,3 +1,6 @@
+import { ServiceRecordInitialNoProviderDocumentService } from "infrastructure/eformsign/service-record-initial-no-provider-document.service";
+import { initialFinalizationConflict, ServiceRecordFinalizationService } from "application/services/service-record-finalization.service";
+import { ConfirmInitialNoProviderDocumentJobDto, RegenerateInitialDocumentJobDto } from "interface/dto/eformsign-document-job.dto";
 import {
     BadRequestException,
     Body,
@@ -16,6 +19,7 @@ import {
     ParseUUIDPipe,
     Query,
     Req,
+    Res,
     Optional,
     ServiceUnavailableException,
     Sse,
@@ -23,6 +27,10 @@ import {
     UseGuards,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import type { Response } from "express";
+import { EformsignDocumentJobManualRecoveryService } from "application/services/eformsign-document-job-manual-recovery.service";
+import { ContractRecoveryError } from "domain/repositories/eformsign-contract-recovery.repository.interface";
+import { assertEmptyManualRecoveryBody, parseManualRecoveryEpochBody } from "interface/dto/eformsign-document-job-manual-recovery.dto";
 import { Observable, filter, interval, map, merge } from "rxjs";
 import { EformsignDocService } from "application/services/eformsign-doc.service";
 import { EformsignDocsEventBus } from "application/services/eformsign-docs-event-bus.service";
@@ -74,7 +82,7 @@ import {
     type EformsignProviderPrincipal,
 } from "application/services/eformsign-credential-boundary.service";
 import { sanitizeEformsignErrorMessage } from "application/utils/eformsign-error-message";
-import { codeOnlyProblemBody } from "application/utils/problem-bodies";
+import { codeOnlyProblemBody, codeOnlyProblemException } from "application/utils/problem-bodies";
 import { normalizeEformsignStatusCode } from "domain/utils/eformsign-status-code";
 
 type RecoveryRejection = Exclude<
@@ -101,6 +109,9 @@ export class EformsignDocController {
         private readonly listEformsignLinkConfirmationsUsecase: ListEformsignLinkConfirmationsUsecase,
         @Optional() private readonly dispatchBoundary?: EformsignDispatchBoundaryService,
         @Optional() private readonly contractSupersedeService?: ContractSupersedeService,
+        @Optional() private readonly manualRecovery?: EformsignDocumentJobManualRecoveryService,
+        @Optional() private readonly finalizationService?: ServiceRecordFinalizationService,
+        @Optional() private readonly initialNoProviderDocument?: ServiceRecordInitialNoProviderDocumentService,
     ) {}
 
     /**
@@ -365,6 +376,7 @@ export class EformsignDocController {
                 clientId: dto.clientId,
                 progressId: dto.progressId,
                 force: dto.force,
+                ...(dto.contractData.copaymentReceivedDate !== undefined ? { saveCopaymentReceivedDate: true } : {}),
             },
             tenant,
         );
@@ -618,6 +630,8 @@ export class EformsignDocController {
     ): Promise<EformsignDocumentJobSummaryResponseDto> {
         const summary = await this.documentJobService.getSummary(tenant.branchId ?? "");
         return {
+            initialRegenerations: summary.initialRegenerations ?? [],
+            noProviderDocumentConfirmable: summary.noProviderDocumentConfirmable ?? [],
             activeCount: summary.activeCount,
             requiresAttentionCount: summary.requiresAttentionCount,
             failedCount: summary.failedCount,
@@ -642,6 +656,8 @@ export class EformsignDocController {
             50,
         );
         return {
+            initialRegenerations: result.initialRegenerations ?? [],
+            noProviderDocumentConfirmable: result.noProviderDocumentConfirmable ?? [],
             active: result.active.map(toEformsignDocumentJobResponse),
             requiresAttention: result.requiresAttention.map(toEformsignDocumentJobResponse),
             recent: result.recent.map(toEformsignDocumentJobResponse),
@@ -653,6 +669,45 @@ export class EformsignDocController {
      * Take the 10-minute manual-recovery claim on a failed / requires_attention
      * contract job. Works even when new enqueues are paused.
      */
+    @Post("jobs/:jobId/recovery/open")
+    @HttpCode(HttpStatus.OK)
+    async openManualDocumentJobRecovery(
+        @CurrentTenant() tenant: EformsignProviderPrincipal, @Req() request: { user?: { userId?: string } },
+        @Param("jobId", new ParseUUIDPipe()) jobId: string, @Body() body: unknown, @Res() response: Response,
+    ) {
+        assertEmptyManualRecoveryBody(body);
+        return this.manualRecoveryResponse(tenant, request, response, principal => this.manualRecovery!.open(jobId, principal));
+    }
+
+    @Post("jobs/:jobId/recovery/verify")
+    @HttpCode(HttpStatus.OK)
+    async verifyManualDocumentJobRecovery(
+        @CurrentTenant() tenant: EformsignProviderPrincipal, @Req() request: { user?: { userId?: string } },
+        @Param("jobId", new ParseUUIDPipe()) jobId: string, @Body() body: unknown, @Res() response: Response,
+    ) {
+        const epoch = parseManualRecoveryEpochBody(body);
+        return this.manualRecoveryResponse(tenant, request, response, principal => this.manualRecovery!.verify(jobId, principal, epoch));
+    }
+
+    private async manualRecoveryResponse(tenant: EformsignProviderPrincipal, request: { user?: { userId?: string } }, response: Response,
+        run: (principal: EformsignProviderPrincipal) => Promise<unknown>) {
+        assertEformsignProviderCapability(tenant, "contract.dispatch");
+        const userId = tenant.userId ?? request.user?.userId;
+        if (!userId) throw new UnauthorizedException({ code: "AUTH_REQUIRED" });
+        if (tenant.userId && request.user?.userId && tenant.userId !== request.user.userId) throw new ForbiddenException({ code: "ACCESS_DENIED" });
+        try {
+            if (!this.manualRecovery) throw new ContractRecoveryError("RECOVERY_UNAVAILABLE", 503);
+            return response.status(200).json(await run({ ...tenant, userId }));
+        } catch (error) {
+            const safeCodes = ["AUTH_REQUIRED", "ACCESS_DENIED", "RESOURCE_NOT_FOUND", "VALIDATION_FAILED", "REQUEST_CONFLICT", "MANUAL_RECOVERY_CLAIMED", "RECOVERY_UNSUPPORTED", "RECOVERY_STALE", "RECOVERY_PENDING", "RECOVERY_PAYLOAD_EXPIRED", "RECOVERY_UNAVAILABLE"];
+            const reasons = ["legacy_unbound", "unsupported_job", "unverified_creation", "frame_already_exposed", "payload_expired", "claim_conflict", "document_mismatch", "draft_unavailable"];
+            if (error instanceof ContractRecoveryError && safeCodes.includes(error.code) && [401, 403, 404, 409, 410, 503].includes(error.status)) {
+                return response.status(error.status).json({ code: error.code, ...(error.reason && reasons.includes(error.reason) ? { reason: error.reason } : {}), ...(error.expiresAt && Number.isFinite(error.expiresAt.getTime()) ? { expiresAt: error.expiresAt.toISOString() } : {}) });
+            }
+            return response.status(503).json({ code: "RECOVERY_UNAVAILABLE" });
+        }
+    }
+
     @Post("jobs/:jobId/recovery")
     @HttpCode(HttpStatus.OK)
     async claimDocumentJobRecovery(
@@ -664,6 +719,11 @@ export class EformsignDocController {
         const result = await this.runManualRecovery(tenant, request, (input) =>
             this.documentJobService.claimRecovery(input), jobId);
         if (result.kind !== "claimed") return this.throwRecoveryRejection(result);
+        // Generation-bound jobs must open the iframe recovery flow, which owns
+        // the authority proof. They must never receive the legacy resend payload.
+        if (result.job.contractGeneration) {
+            throw new ConflictException({ code: "JOB_NOT_RECOVERABLE", status: result.job.status });
+        }
         const claim = parseManualClaim(result.job.progressStep);
         const claimExpiresAt = claim ? new Date(claim.expiresAtMs).toISOString() : null;
         const recoveryKind = classifyRecovery(result.job);
@@ -680,10 +740,70 @@ export class EformsignDocController {
         };
     }
 
-    /**
-     * POST /eformsign-docs/jobs/:jobId/resolve
-     * Record that staff finished a stuck contract job by hand. Idempotent.
-     */
+    @Post("jobs/regenerate-initial")
+    @HttpCode(HttpStatus.OK)
+    async regenerateInitialDocumentJob(
+        @CurrentTenant() tenant: EformsignProviderPrincipal,
+        @Req() request: { user?: { userId?: string } },
+        @Body() body: RegenerateInitialDocumentJobDto,
+    ): Promise<{ stateId: string; revisionId: string; generation: string; jobId: string; status: string }> {
+        assertEformsignProviderCapability(tenant, "contract.dispatch");
+        this.assertDocumentJobsAccepting();
+        if (!(tenant.userId ?? request.user?.userId)) throw codeOnlyProblemException("AUTH_REQUIRED");
+        if (!this.finalizationService) throw initialFinalizationConflict("SERVICE_RECORD_REVISION_GENERATION_UNAVAILABLE");
+        const result = await this.finalizationService.regenerateInitialFinalization(tenant.branchId ?? "", body);
+        return { stateId: result.state.id, revisionId: result.state.revisionId, generation: result.state.generation,
+            jobId: result.jobId, status: result.status };
+    }
+
+    @Post("jobs/confirm-no-provider-document")
+    @HttpCode(HttpStatus.OK)
+    async confirmInitialNoProviderDocument(
+        @CurrentTenant() tenant: EformsignProviderPrincipal,
+        @Req() request: { user?: { userId?: string } },
+        @Body() body: ConfirmInitialNoProviderDocumentJobDto,
+    ) {
+        assertEformsignProviderCapability(tenant, "contract.dispatch");
+        const actorUserId = tenant.userId ?? request.user?.userId;
+        if (!actorUserId) throw codeOnlyProblemException("AUTH_REQUIRED");
+        if (!this.initialNoProviderDocument) throw codeOnlyProblemException("DEPENDENCY_UNAVAILABLE");
+        return this.initialNoProviderDocument.confirmInitialNoProviderDocument({
+            branchId: tenant.branchId!, actorUserId, revisionId: body.revisionId,
+            documentStateId: body.documentStateId, expectedGeneration: body.expectedGeneration,
+        });
+    }
+
+    /** Cancel only a generation whose locked proof rules out provider effects. */
+    @Post("jobs/:jobId/cancel")
+    @HttpCode(HttpStatus.OK)
+    async cancelDocumentJob(
+        @CurrentTenant() tenant: EformsignProviderPrincipal,
+        @Req() request: { user?: { userId?: string } },
+        @Param("jobId", new ParseUUIDPipe()) jobId: string,
+    ): Promise<{ jobId: string; outcome: "cancelled" | "already_cancelled" }> {
+        assertEformsignProviderCapability(tenant, "contract.dispatch");
+        const result = await this.runManualRecovery(tenant, request, input => this.documentJobService.cancel(input), jobId);
+        if (result.kind === "not_found") throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
+        if (result.kind === "not_cancellable") throw new ConflictException({ code: "JOB_NOT_CANCELLABLE" });
+        return { jobId, outcome: result.kind };
+    }
+
+    @Post("jobs/:jobId/retry")
+    @HttpCode(HttpStatus.OK)
+    async retryDocumentJob(
+        @CurrentTenant() tenant: EformsignProviderPrincipal,
+        @Req() request: { user?: { userId?: string } },
+        @Param("jobId", new ParseUUIDPipe()) jobId: string,
+    ): Promise<{ jobId: string; status: string }> {
+        assertEformsignProviderCapability(tenant, "contract.dispatch");
+        this.assertDocumentJobsAccepting();
+        const result = await this.runManualRecovery(tenant, request, input => this.documentJobService.retry(input), jobId);
+        if (result.kind === "not_found") throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
+        if (result.kind === "not_retryable") throw new ConflictException({ code: "JOB_NOT_RETRYABLE" });
+        return { jobId: result.jobId, status: result.status };
+    }
+
+    /** Record that staff finished a stuck contract job by hand. Idempotent. */
     @Post("jobs/:jobId/resolve")
     @HttpCode(HttpStatus.OK)
     async resolveDocumentJob(

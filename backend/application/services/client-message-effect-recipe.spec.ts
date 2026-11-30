@@ -1,3 +1,4 @@
+import { SystemSettingService } from "application/services/system-setting.service";
 import { createLegacyAutomationDeliveryGate } from "../../test/fixtures/legacy-automation-delivery-gate";
 import { MessageTriggerEventType, MessageTriggerOffsetType, MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import { MessageTriggerRuleEntity } from "domain/entities/message-trigger-rule.entity";
@@ -29,7 +30,7 @@ function setup() {
     const aligo = { sendSms: jest.fn() };
     const logs = { save: jest.fn(), update: jest.fn() };
     const enrichers = { enrich: jest.fn() };
-    const delivery = new SmsTriggerDeliveryService(aligo as never, templates as never, logs as never, undefined, enrichers as never, createLegacyAutomationDeliveryGate());
+    const delivery = new SmsTriggerDeliveryService(aligo as never, templates as never, logs as never, undefined, enrichers as never, createLegacyAutomationDeliveryGate(), undefined, new SystemSettingService({ execute: jest.fn().mockResolvedValue(null) } as never, {} as never));
     const input = { branchId, subject: { kind: "task-client" as const, taskId }, client, rule, policy, now,
         change: "create" as const, delivery };
     return { input, template, templates, aligo, logs, enrichers };
@@ -125,13 +126,26 @@ describe("read-only client message effect recipe", () => {
         expect(enrichers.enrich).not.toHaveBeenCalled();
     });
 
-    it("does not invent a job when optional dates are absent or a one-shot message was already sent", async () => {
+    it("does not invent a job when the event date is absent", async () => {
         const { input, templates } = setup();
         input.rule.eventType = MessageTriggerEventType.SERVICE_END;
         input.rule.offsetType = MessageTriggerOffsetType.AFTER_DAYS;
         input.rule.templateKey = MessageTriggerTemplateKey.SERVICE_END_NOTICE;
         expect(await describeClientMessageEffect({ ...input, client: { ...client, endDate: null } })).toEqual({ status: "none" });
-        expect(await describeClientMessageEffect({ ...input, client: { ...client, serviceEndNoticeSentAt: now } })).toEqual({ status: "none" });
+        expect(templates.getByKeyForBranch).not.toHaveBeenCalled();
+    });
+
+    it("omits a stamped client's end notice when read-only occurrence proof confirms it", async () => {
+        const { input, templates } = setup();
+        input.rule.eventType = MessageTriggerEventType.SERVICE_END;
+        input.rule.offsetType = MessageTriggerOffsetType.AFTER_DAYS;
+        input.rule.templateKey = MessageTriggerTemplateKey.SERVICE_END_NOTICE;
+        const acceptance = jest.spyOn(input.delivery, "hasAcceptedOccurrence").mockResolvedValue(true);
+        expect(await describeClientMessageEffect({ ...input,
+            client: { ...client, id: 7, serviceEndNoticeSentAt: now },
+            subject: { kind: "client", clientId: 7, clientIdentity: "c".repeat(64) },
+        })).toEqual({ status: "none" });
+        expect(acceptance).toHaveBeenCalledWith(expect.objectContaining({ branchId, clientId: 7, templateKey: input.rule.templateKey }), undefined);
         expect(templates.getByKeyForBranch).not.toHaveBeenCalled();
     });
 });

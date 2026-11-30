@@ -1,4 +1,13 @@
 {
+  "service-record": {
+    "baby-1": "첫째 아기 제공기록지",
+    "baby-2": "둘째 아기 제공기록지",
+    "baby-3": "셋째 아기 제공기록지",
+    "baby-4": "넷째 아기 제공기록지",
+    "baby-5": "다섯째 아기 제공기록지",
+    "baby-6": "여섯째 아기 제공기록지",
+    "baby-n": "{rank}번째 아기 제공기록지"
+  },
   "roles": {
     "owner": "오너",
     "admin": "지점장",
@@ -354,7 +363,8 @@
       "add-description": "새로운 고객을 등록하기 위해 양식을 작성하세요",
       "edit-description": "고객 정보를 수정합니다",
       "error-phone-duplicate": "이미 등록된 연락처예요",
-      "error-manual-schedule": "제공기록지 일정 변경에서 날짜를 직접 지정해 주세요"
+      "error-manual-schedule": "제공기록지 일정 변경에서 날짜를 직접 지정해 주세요",
+      "error-employee-after-start-date": "시작일 변경은 저장했지만 담당 인력 변경은 저장하지 못했어요. 창을 닫고 다시 열어 담당 인력을 바꿔 주세요."
     },
     "schedule-sheet": {
       "title": "제공기록지 일정 변경",

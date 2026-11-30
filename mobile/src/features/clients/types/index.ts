@@ -31,15 +31,6 @@ export interface ClientBadge {
     priority?: number;
 }
 
-export interface PendingScheduleChange {
-    id: string;
-    sessionIndex: number;
-    fromDate: string;
-    toDate: string;
-    oldEndDate: string;
-    newEndDate: string;
-}
-
 // Client entity types
 export interface Client {
     id: number;
@@ -59,6 +50,7 @@ export interface Client {
     fullPrice: string | null;
     grant: string | null;
     actualPrice: string | null;
+    readonly copaymentReceivedDate?: string | null;
     startDate: string | null;
     endDate: string | null;
     careCenter: boolean;
@@ -82,7 +74,6 @@ export interface Client {
     latestContractDocumentId?: string | null;
     badges?: ClientBadge[];
     actionRequired?: ClientActionRequired | null;
-    pendingScheduleChange?: PendingScheduleChange | null;
     /** 서비스 기록이 확정 단계라 시작일·종료일·서비스 기간을 바꿀 수 없어요. */
     serviceRecordPeriodLocked?: boolean;
 }
@@ -199,3 +190,18 @@ export function canEditServiceRecordSchedule(client: { serviceStatus?: ServiceSt
 export const CONTRACT_STATUS_OPTIONS = SERVICE_STATUS_OPTIONS;
 /** @deprecated Use ServiceStatus instead */
 export type ContractStatus = ServiceStatus;
+
+export interface ServiceRecordMissingClientsResponse {
+    count: number;
+    recordCount?: number;
+    items: Array<{
+        clientId: number;
+        caseId?: string;
+        rank?: number | null;
+        babyCount?: number | null;
+        legacyName?: string | null;
+        clientName: string;
+        primaryEmployeeName: string;
+        unwrittenThroughSessionIndex: number;
+    }>;
+}

@@ -1,6 +1,9 @@
+import { INITIAL_PROVIDER_RECOVERY, type IInitialProviderRecovery } from "domain/repositories/service-record-initial-provider-recovery.interface";
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 
 import { EformsignDocumentMirrorService } from "application/services/eformsign-document-mirror.service";
+import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
+import { captureServiceRecordError } from "infrastructure/observability/service-record-sentry";
 import { UNASSIGNED_TERMINAL_STATUS_CODES } from "domain/constants/eformsign-doc-status.constants";
 import { EformsignService } from "application/services/eformsign.service";
 import { sanitizeEformsignErrorMessage } from "application/utils/eformsign-error-message";
@@ -18,6 +21,7 @@ import {
 import {
     isEformsignDocumentAbsentError,
 } from "infrastructure/api/eformsign-api.error";
+import { normalizeEformsignStatusCode } from "domain/utils/eformsign-status-code";
 
 import { MirrorUnassignedEformsignDocUsecase } from "./mirror-unassigned-eformsign-doc.usecase";
 import {
@@ -25,10 +29,6 @@ import {
     type EformsignProviderCredentials,
     type EformsignProviderPrincipal,
 } from "application/services/eformsign-credential-boundary.service";
-
-import { EformsignBackupCollectionWriter } from "application/services/eformsign-backup-collection-writer.service";
-import { documentIdSetDigest } from "domain/eformsign-backup/collection-receipt";
-import type { CollectionRunContext, EformsignCollectionObserver } from "domain/repositories/eformsign-backup-collection.repository.interface";
 
 const BACKFILL_PAGE_SIZE = 100;
 // Slack for very small lists, where doubling the page count barely adds anything.
@@ -77,9 +77,6 @@ export interface EformsignDocsBackfillProgress {
 }
 
 export interface BackfillEformsignDocsOptions {
-    receiptContext?: CollectionRunContext;
-    /** Explicit binding for isolated callers/tests; normal runtime has no writer registration. */
-    collectionObserver?: EformsignCollectionObserver;
     onProgress?: (progress: EformsignDocsBackfillProgress) => void;
     shouldContinue?: () => boolean;
     suppressOutboundAutomation?: boolean;
@@ -144,7 +141,9 @@ export class BackfillEformsignDocsUsecase {
         @Optional()
         private readonly eformsignService?: EformsignService,
         @Optional()
-        private readonly collectionWriter?: EformsignBackupCollectionWriter,
+        private readonly serviceRecordLifecycle?: ServiceRecordLifecycleService,
+        @Optional() @Inject(INITIAL_PROVIDER_RECOVERY)
+        private readonly initialProviderRecovery?: IInitialProviderRecovery,
     ) {}
 
     async execute(
@@ -170,16 +169,7 @@ export class BackfillEformsignDocsUsecase {
             summary: cloneSummary(summary),
         });
 
-        let observer = options.collectionObserver;
-        let runOutcome: "succeeded" | "failed" | "interrupted" = "failed";
-        try {
-            if (!observer && this.collectionWriter && options.receiptContext) {
-                try { observer = await this.collectionWriter.begin(options.receiptContext); }
-                catch { this.logger.warn("Eformsign collection receipt persistence-unhealthy"); }
-                this.assertCanContinue(options, summary);
-            }
-            options = { ...options, collectionObserver: observer };
-            const result = await this.credentialBoundary.withCredentials(
+        return this.credentialBoundary.withCredentials(
             principal,
             "document.backfill",
             async (initialCredentials) => {
@@ -300,26 +290,61 @@ export class BackfillEformsignDocsUsecase {
                 }
             }
 
-            if (scanFailures.length > 0) {
-                const failedTypes = scans
-                    .filter(({ documentType }) =>
-                        summary.byDocumentType[documentType].status === "failed")
-                    .map(({ documentType }) => documentType)
-                    .join(",");
-                throw new BackfillEformsignDocsError(
-                    `Eformsign document backfill failed for types=${failedTypes}`,
-                    summary,
-                    scanFailures,
-                );
-            }
+            let scanFailed = false;
+            try {
+                if (scanFailures.length > 0) {
+                    const failedTypes = scans
+                        .filter(({ documentType }) =>
+                            summary.byDocumentType[documentType].status === "failed")
+                        .map(({ documentType }) => documentType)
+                        .join(",");
+                    throw new BackfillEformsignDocsError(
+                        `Eformsign document backfill failed for types=${failedTypes}`,
+                        summary,
+                        scanFailures,
+                    );
+                }
 
-            await this.verifyLocallyActiveDocumentsMissingFromVendorLists(
-                mirroredUpdatedDates,
-                () => accessToken,
-                refreshAccessToken,
-                options,
-                summary,
-            );
+                await this.verifyLocallyActiveDocumentsMissingFromVendorLists(
+                    mirroredUpdatedDates,
+                    () => accessToken,
+                    refreshAccessToken,
+                    options,
+                    summary,
+                );
+            } catch (error) {
+                scanFailed = true;
+                throw error;
+            } finally {
+                // Preserve a propagating scan/verification error if the lease expires during healing.
+                try {
+                    this.assertCanContinue(options, summary);
+                    const branchId = principal.source === "worker" && principal.branchId?.startsWith("__system__:")
+                        ? undefined : principal.branchId;
+                    try {
+                        await this.serviceRecordLifecycle?.healInitialSnapshotTerminalOutcomes({
+                            branchId,
+                            shouldContinue: options.shouldContinue,
+                        });
+                    } catch (error) {
+                        this.logger.warn({ message: "INITIAL snapshot sweep heal failed", branchId });
+                        try {
+                            captureServiceRecordError(error, { operation: "auto-finalize", handled: true });
+                        } catch {
+                            // Reporting must not change the vendor scan outcome.
+                        }
+                    }
+                    this.assertCanContinue(options, summary);
+                    try {
+                        await this.initialProviderRecovery?.reconcile({ branchId, shouldContinue: options.shouldContinue });
+                    } catch {
+                        this.logger.warn({ message: "INITIAL provider recovery sweep failed", branchId });
+                    }
+                    this.assertCanContinue(options, summary);
+                } catch (error) {
+                    if (!scanFailed) throw error;
+                }
+            }
 
                     options.onProgress?.({
                         phase: "completed",
@@ -342,79 +367,6 @@ export class BackfillEformsignDocsUsecase {
                 }
             },
         );
-            runOutcome = "succeeded";
-            return result;
-        } catch (error) {
-            if (error instanceof EformsignBackfillLeaseLostError) runOutcome = "interrupted";
-            throw error;
-        } finally {
-            if (observer) {
-                try {
-                    if (options.shouldContinue) await observer.finish(runOutcome, options.shouldContinue);
-                    else await observer.finish(runOutcome);
-                }
-                catch { this.logger.warn("Eformsign collection receipt persistence-unhealthy"); }
-                // A ledger failure must preserve the original business exception.
-                try { this.assertCanContinue(options, summary); }
-                catch (error) { if (runOutcome === "succeeded") throw error; }
-            }
-        }
-    }
-
-    private async observe(
-        options: BackfillEformsignDocsOptions,
-        summary: EformsignDocsBackfillSummary,
-        operation: (observer: EformsignCollectionObserver) => Promise<void>,
-    ): Promise<void> {
-        if (!options.collectionObserver) return;
-        try { await operation(options.collectionObserver); }
-        catch { this.logger.warn("Eformsign collection receipt persistence-unhealthy"); }
-        this.assertCanContinue(options, summary);
-    }
-
-    private async observeScan(
-        params: { documentType: EformsignBackfillDocumentType; options: BackfillEformsignDocsOptions; summary: EformsignDocsBackfillSummary },
-        pass: 1 | 2,
-        ids: Set<string>,
-    ): Promise<void> {
-        await this.observe(params.options, params.summary, async observer => {
-            await observer.scan({ documentType: params.documentType, pass, distinctIdCount: ids.size,
-                documentIdSetSha256: documentIdSetDigest([...ids]) });
-        });
-    }
-
-    private async fetchObservedPage(
-        params: { documentType: EformsignBackfillDocumentType; fetchPage: (limit: number, skip: number) => Promise<EformsignApiListResponse>;
-            options: BackfillEformsignDocsOptions; summary: EformsignDocsBackfillSummary },
-        pass: 1 | 2, ordinal: number, startOffset: number,
-    ): Promise<EformsignApiListResponse> {
-        let page: EformsignApiListResponse;
-        try { page = await params.fetchPage(BACKFILL_PAGE_SIZE, startOffset); }
-        catch (error) {
-            try {
-                await this.observe(params.options, params.summary, observer => observer.page({ documentType: params.documentType,
-                    pass, ordinal, startOffset, requestedLimit: BACKFILL_PAGE_SIZE, returnedCount: null, totalCount: null,
-                    terminal: null, outcome: "failed", failureCode: "fetch-failed" }));
-            } catch (observationError) {
-                if (observationError instanceof EformsignBackfillLeaseLostError) {
-                    // Stop immediately after the required post-await lease check,
-                    // while retaining the provider failure that preceded it.
-                    throw new EformsignBackfillLeaseLostError(observationError.message, params.summary, error);
-                }
-                throw observationError;
-            }
-            throw error;
-        }
-        const valid = Number.isSafeInteger(page?.total_rows) && page.total_rows >= 0
-            && Array.isArray(page?.documents) && page.documents.length <= BACKFILL_PAGE_SIZE;
-        await this.observe(params.options, params.summary, observer => observer.page({ documentType: params.documentType,
-            pass, ordinal, startOffset, requestedLimit: BACKFILL_PAGE_SIZE,
-            returnedCount: valid ? page.documents.length : null, totalCount: valid ? page.total_rows : null,
-            terminal: valid ? startOffset + page.documents.length >= page.total_rows : null,
-            outcome: valid ? "succeeded" : "failed", failureCode: valid ? null : "invalid-page" }));
-        // Observation validation does not change the collector's existing business
-        // validation/exception behavior for malformed provider responses.
-        return page;
     }
 
     /**
@@ -462,9 +414,8 @@ export class BackfillEformsignDocsUsecase {
 
             let page: EformsignApiListResponse;
             try {
-                page = await this.fetchObservedPage(params, 1, pagesFetched, skip);
+                page = await params.fetchPage(BACKFILL_PAGE_SIZE, skip);
             } catch (error) {
-                if (error instanceof EformsignBackfillLeaseLostError) throw error;
                 throw new BackfillEformsignDocsError(
                     `Failed to fetch eformsign document page type=${params.documentType} skip=${skip}`,
                     params.summary,
@@ -500,7 +451,6 @@ export class BackfillEformsignDocsUsecase {
                     page.total_rows,
                     params.summary,
                 );
-                await this.observeScan(params, 1, seenDocumentIds);
                 await this.assertStableCoverage(
                     params,
                     seenDocumentIds,
@@ -563,7 +513,6 @@ export class BackfillEformsignDocsUsecase {
                     page.total_rows,
                     params.summary,
                 );
-                await this.observeScan(params, 1, seenDocumentIds);
                 await this.assertStableCoverage(
                     params,
                     seenDocumentIds,
@@ -612,9 +561,8 @@ export class BackfillEformsignDocsUsecase {
 
             let page: EformsignApiListResponse;
             try {
-                page = await this.fetchObservedPage(params, 2, pagesFetched, skip);
+                page = await params.fetchPage(BACKFILL_PAGE_SIZE, skip);
             } catch (error) {
-                if (error instanceof EformsignBackfillLeaseLostError) throw error;
                 throw new BackfillEformsignDocsError(
                     `Failed to verify eformsign document coverage`
                     + ` type=${params.documentType} skip=${skip}`,
@@ -693,7 +641,6 @@ export class BackfillEformsignDocsUsecase {
             }
         }
 
-        await this.observeScan(params, 2, verificationIds);
         this.assertCompleteCoverage(
             params.documentType,
             verificationIds.size,
@@ -806,9 +753,35 @@ export class BackfillEformsignDocsUsecase {
                     );
                 }
                 if (hasPermanentPurgeIntent) {
-                    await this.documentMirrorService.purgeDocuments([documentId]);
+                    await this.finishPermanentPurge(this.documentMirrorService, documentId);
                 } else {
                     await this.documentMirrorService.markDocumentsDeleted([documentId]);
+                }
+            }
+        }
+    }
+
+    private async finishPermanentPurge(
+        mirror: EformsignDocumentMirrorService, documentId: string, vendorStatusType?: string,
+    ): Promise<void> {
+        const lifecycle = this.serviceRecordLifecycle;
+        const branchId = await lifecycle?.findSnapshotChunkBranchForDocument(documentId);
+        await mirror.purgeDocuments([documentId]);
+        // Never acquire lifecycle case locks while holding the purge transaction's client/doc locks.
+        if (lifecycle && branchId) {
+            try {
+                await lifecycle.evaluateInitialSnapshotTerminalOutcome({
+                    branchId,
+                    documentId,
+                    deletedDocuments: vendorStatusType === undefined ? undefined : [{ documentId, statusType: vendorStatusType }],
+                });
+            } catch (error) {
+                // The heal sweep re-evaluates INITIAL states from their retained tombstones.
+                this.logger.error({ message: "INITIAL snapshot post-purge evaluation failed", documentId });
+                try {
+                    captureServiceRecordError(error, { operation: "auto-finalize", handled: true });
+                } catch {
+                    // Reporting must not interrupt the remaining purges.
                 }
             }
         }
@@ -859,7 +832,7 @@ export class BackfillEformsignDocsUsecase {
             }
         } catch (error) {
             if (isEformsignDocumentAbsentError(error)) {
-                await documentMirrorService.purgeDocuments([documentId]);
+                await this.finishPermanentPurge(documentMirrorService, documentId);
                 return;
             }
             if (isDefinitivePermanentDeleteHttpFailure(error)) {
@@ -870,7 +843,7 @@ export class BackfillEformsignDocsUsecase {
 
         const successfulIds = successfulPermanentDeleteDocumentIds(result);
         if (successfulIds.includes(documentId)) {
-            await documentMirrorService.purgeDocuments([documentId]);
+            await this.finishPermanentPurge(documentMirrorService, documentId, vendorStatusType);
             return;
         }
 
@@ -884,9 +857,8 @@ export class BackfillEformsignDocsUsecase {
         // claimCompletionStatus, updateDocument), so the local row stays frozen at its
         // pre-delete status for as long as the intent survives — which is exactly the
         // situation this branch exists to end.
-        if (vendorStatusType !== undefined
-            && UNASSIGNED_TERMINAL_STATUS_CODES.has(vendorStatusType)) {
-            await documentMirrorService.purgeDocuments([documentId]);
+        if (UNASSIGNED_TERMINAL_STATUS_CODES.has(normalizeEformsignStatusCode(vendorStatusType))) {
+            await this.finishPermanentPurge(documentMirrorService, documentId, vendorStatusType);
             return;
         }
 

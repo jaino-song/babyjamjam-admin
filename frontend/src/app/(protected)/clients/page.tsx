@@ -1,11 +1,11 @@
 "use client";
 
-
+import { legacyServiceRecordLinkAssignment, serviceRecordResetUrl } from "@babyjamjam/shared/utils";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useDebounce } from "use-debounce";
-import { normalizeApiError } from "@babyjamjam/shared";
+import { summarizeErrorForLog, normalizeApiError } from "@babyjamjam/shared";
 import {
     Workflow,
     Users,
@@ -37,11 +37,10 @@ import {
     useClient,
 } from "@/features/clients/hooks/use-clients";
 import { useSendClientReceipt } from "@/features/clients/hooks/use-send-client-receipt";
+import { SendClientReceiptDialog } from "@/components/app/clients/SendClientReceiptDialog";
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
-import { getScheduleChangeErrorMessage } from "@/features/service-records/utils/schedule-change-error";
 import { useToast } from "@/hooks/use-toast";
 import type { Client } from "@/lib/client/types";
-import { serviceDayPolicyOfClient } from "@/lib/date/service-day-policy";
 import { canEditServiceRecordSchedule, type ClientListTab } from "@/features/clients/types";
 import {
     getClientBadgeAvatarClassName,
@@ -55,21 +54,17 @@ import {
     ClientFormPanel,
 } from "@/components/app/clients/ClientFormDialog";
 import { MaternityContractDialog } from "@/components/app/clients/MaternityContractDialog";
-import { ServiceScheduleContractResendModal } from "@/components/app/clients/ServiceScheduleContractResendModal";
-import {
-    contractPaymentDateFromFields,
-    isCancellableContractStatus,
-} from "@babyjamjam/shared/eformsign/contract-reissue";
 import { canCreateNewContractDocument } from "@/components/app/contracts/ContractClientSelector";
-import { ClientDetailPanel } from "@/components/app/clients/ClientDetailPanel";
+import { ServiceRecordMissingStatMini } from "@/components/app/clients/ServiceRecordMissingStatMini";
+import { ClientDetailPanel, type ClientDetailTabKey } from "@/components/app/clients/ClientDetailPanel";
 import { getClientDisplayLabel } from "@/components/app/clients/client-display";
 import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
+import { StaleDataNotice } from "@/components/app/ui/StaleDataNotice";
 import { AutomationStatusNotice } from "@/components/app/ui/automation-status-notice";
 import { NotificationOneButtonModal } from "@/components/app/ui/NotificationOneButtonModal";
 import { ClientDetailModal } from "@/components/app/clients/ClientDetailModal";
 import { ServiceRecordLinkResetResultModal } from "@/components/app/clients/ServiceRecordLinkResetResultModal";
-import { ServiceScheduleChangeModal } from "@/components/app/clients/ServiceScheduleChangeModal";
 import { ServiceRecordScheduleDialog } from "@/components/app/service-record/ServiceRecordScheduleDialog";
 import { useLocale } from "@/providers/LocaleProvider";
 import { useGetAuthUser } from "@/hooks/useGetAuthUser";
@@ -96,7 +91,7 @@ import {
     SteppedWizardStepper,
 } from "@/components/app/v3";
 import { formatKoreanPhoneNumber } from "@/lib/phone";
-import { eformsignApi, settingsApi, type ClientRegistrationPolicy } from "@/services/api";
+import { settingsApi, type ClientRegistrationPolicy } from "@/services/api";
 
 const FILTER_CHIPS: Array<{ label: string; value: ClientListTab }> = [
     { label: "전체", value: "all" },
@@ -138,14 +133,6 @@ const CLIENT_AUTOMATION_ITEMS: readonly ClientAutomationItem[] = [
     },
 ];
 
-interface ServiceScheduleChangeTarget {
-    client: Client;
-    scheduleId: number;
-    sessionIndex: number;
-    currentDate: string;
-    minimumDate: string | null;
-}
-
 function ClientAutomationSection() {
     const { toast } = useToast();
     const queryClient = useQueryClient();
@@ -180,19 +167,19 @@ function ClientAutomationSection() {
 
     return (
         <section
-            data-component="desktop_clients_sections_section-content_automation-section"
+            data-component="desktop_clients_page_sections_section-content_automation-section"
             className="flex h-full min-h-0 flex-1 flex-col"
         >
-            <SplitLayout data-component="desktop_clients_sections_section-content_automation-section_split-layout"
+            <SplitLayout data-component="desktop_clients_page_sections_section-content_automation-section_split-layout"
                 hasSelection={selectedAutomation !== null}
                 onBack={() => setSelectedAutomationId(null)}
             >
-                <ListPanel data-component="desktop_clients_sections_section-content_automation-section_split-layout_list-panel"
+                <ListPanel data-component="desktop_clients_page_sections_section-content_automation-section_split-layout_list-panel"
                     title="고객 자동화"
                     subtitle="고객 등록과 문서 흐름을 자동화합니다."
                 >
                     <div
-                        data-component="desktop_clients_sections_section-content_automation-section_split-layout_list-panel_content"
+                        data-component="desktop_clients_page_sections_section-content_automation-section_split-layout_list-panel_content"
                         className="space-y-2"
                     >
                         <AnimatedSlotList<ClientAutomationItem>
@@ -211,14 +198,14 @@ function ClientAutomationSection() {
 
                                 return (
                                     <AnimatedSlotListItemContent
-                                        data-component="desktop_clients_sections_section-content_automation-section_split-layout_list-panel_content_item"
+                                        data-component="desktop_clients_page_sections_section-content_automation-section_split-layout_list-panel_content_item"
                                         icon={item.icon}
                                         iconContainerClassName="text-v3-primary"
                                         title={item.title}
                                         subtitle={item.subtitle}
                                         status={(
                                             <Switch
-                                                data-component="desktop_clients_sections_section-content_automation-section_split-layout_list-panel_content_item_toggle"
+                                                data-component="desktop_clients_page_sections_section-content_automation-section_split-layout_list-panel_content_item_toggle"
                                                 aria-label={`${item.title} 사용`}
                                                 checked={policy?.clientAutoRegistration === true}
                                                 disabled={isLoading || updatePolicy.isPending}
@@ -235,24 +222,24 @@ function ClientAutomationSection() {
                 </ListPanel>
 
                 {selectedAutomation ? (
-                    <DetailPanel data-component="desktop_clients_sections_section-content_automation-section_split-layout_detail-panel"
+                    <DetailPanel data-component="desktop_clients_page_sections_section-content_automation-section_split-layout_detail-panel"
                         compactBackLabel="자동화 목록으로 돌아가기"
                         title={selectedAutomation.title}
                         subtitle={selectedAutomation.subtitle}
                     >
                         <InfoCard
-                            data-component="desktop_clients_sections_section-content_automation-section_split-layout_detail-panel_info-card"
+                            data-component="desktop_clients_page_sections_section-content_automation-section_split-layout_detail-panel_info-card"
                             title="자동화 안내"
                         >
                             <AutomationStatusNotice
-                                data-component="desktop_clients_sections_section-content_automation-section_split-layout_detail-panel_info-card_notice"
+                                data-component="desktop_clients_page_sections_section-content_automation-section_split-layout_detail-panel_info-card_notice"
                                 enabled={selectedAutomationEnabled}
                                 automation={policy?.automation}
                             />
                         </InfoCard>
                     </DetailPanel>
                 ) : (
-                    <DetailPanel data-component="desktop_clients_sections_section-content_automation-section_split-layout_detail-panel-empty"
+                    <DetailPanel data-component="desktop_clients_page_sections_section-content_automation-section_split-layout_detail-panel-empty"
                         overlay={(
                             <ListEmptyState
                                 icon={Workflow}
@@ -286,30 +273,34 @@ export default function ClientsPage() {
     const [urlSelectionSuppressed, setUrlSelectionSuppressed] = useState(false);
     const [formDialogOpen, setFormDialogOpen] = useState(false);
     const [editingClient, setEditingClient] = useState<Client | null>(null);
+    const pendingEditReadRef = useRef<object | null>(null);
     const [maternityContractClient, setMaternityContractClient] = useState<Client | null>(null);
-    const [contractReissue, setContractReissue] = useState<{
-        paymentDate?: string;
-        supersedeDocumentId?: string;
-    } | null>(null);
-    const [isPreparingContractReissue, setIsPreparingContractReissue] = useState(false);
     const [deleteTargetClientId, setDeleteTargetClientId] = useState<number | null>(null);
     const [deleteErrorMessage, setDeleteErrorMessage] = useState<string | null>(null);
     const [resetLinkTargetClientId, setResetLinkTargetClientId] = useState<number | null>(null);
     const [resetServiceRecordUrl, setResetServiceRecordUrl] = useState<string | null>(null);
     const [isResettingLink, setIsResettingLink] = useState(false);
-    const [scheduleChangeTarget, setScheduleChangeTarget] = useState<ServiceScheduleChangeTarget | null>(null);
     const [serviceRecordScheduleClient, setServiceRecordScheduleClient] = useState<Client | null>(null);
-    const [contractResendClient, setContractResendClient] = useState<Client | null>(null);
-    const [selectedScheduleChangeDate, setSelectedScheduleChangeDate] = useState("");
-    const [isPreparingScheduleChange, setIsPreparingScheduleChange] = useState(false);
-    const [isApplyingScheduleChange, setIsApplyingScheduleChange] = useState(false);
     const { toast } = useToast();
     const queryClient = useQueryClient();
     const [searchQuery, setSearchQuery] = useState("");
     const [activeFilter, setActiveFilter] = useState<ClientListTab>("all");
     const [activeSection, setActiveSection] = useState<ClientSectionId>("list");
     const [clientFormActiveStep, setClientFormActiveStep] = useState(0);
+    const [tabRequest, setTabRequest] = useState<{ clientId: number; tab: ClientDetailTabKey; nonce: number; caseId?: string } | null>(null);
+    const tabRequestNonce = useRef(0);
     const [detailModalOpen, setDetailModalOpen] = useState(false);
+    const [previousClientIdParam, setPreviousClientIdParam] = useState(clientIdParam);
+
+    // Resolve a new URL selection before committing the detail panel and its receipt action.
+    if (previousClientIdParam !== clientIdParam) {
+        setPreviousClientIdParam(clientIdParam);
+        setTabRequest(request => request?.clientId === Number(clientIdParam) ? request : null);
+        if (clientIdParam) {
+            setSelectedClient(null);
+            setUrlSelectionSuppressed(false);
+        }
+    }
 
     const [debouncedSearchQuery] = useDebounce(searchQuery.trim(), 300);
     const isSearchSettled = searchQuery.trim() === debouncedSearchQuery;
@@ -321,10 +312,8 @@ export default function ClientsPage() {
     // The stats bar describes the whole branch: searching the list must not change or reload it.
     const listSummary = useClientListSummary();
     const deleteClient = useDeleteClient();
-    const { isSending: isSendingReceipt, sendReceipt } = useSendClientReceipt();
     const previousBranchIdRef = useRef<string | null | undefined>(undefined);
     const createdClientSelectionRef = useRef<Client | null>(null);
-    const previousClientIdParamRef = useRef(clientIdParam);
 
     const effectiveClientIdParam = urlSelectionSuppressed ? null : clientIdParam;
     const effectiveOpenClientForm = urlSelectionSuppressed ? false : shouldOpenClientFormFromUrl;
@@ -335,9 +324,7 @@ export default function ClientsPage() {
         isError: isClientFromParamError,
         isFetching: isClientFromParamFetching,
         refetch: refetchClientFromParam,
-    } = useClient(
-        effectiveClientIdParam ? Number(effectiveClientIdParam) : 0
-    );
+    } = useClient(selectedClient?.id ?? Number(effectiveClientIdParam ?? 0));
 
     const clients = useMemo(
         () => isSearchSettled && directory.isBranchContextReady ? directory.clients : [],
@@ -381,8 +368,16 @@ export default function ClientsPage() {
         && isClientFromParamError
         && clientFromParam === undefined
         && activeSelectedClient === null;
-    const panelFormClient = null;
-    const shouldShowClientFormPanel = isCreatingClient || effectiveOpenClientForm;
+    const panelFormClient = formDialogOpen ? null : editingClient;
+    const shouldShowClientFormPanel = isCreatingClient || effectiveOpenClientForm || panelFormClient !== null;
+    const receiptClientId = activeSection === "list" && !shouldShowClientFormPanel
+        ? activeSelectedClient?.id ?? null
+        : null;
+    const receipt = useSendClientReceipt(
+        activeBranchId,
+        receiptClientId,
+        clientFromParam?.id === receiptClientId ? clientFromParam?.copaymentReceivedDate : undefined,
+    );
 
     const isDirectoryInitialLoading = !isSearchSettled || directory.isInitialLoading;
     const isSummaryInitialLoading = listSummary.isInitialLoading;
@@ -394,6 +389,10 @@ export default function ClientsPage() {
         endingSoonCount: summary?.serviceEnd.count ?? "—",
     };
     const clearClientSelectionSources = useCallback(() => {
+        pendingEditReadRef.current = null;
+        setEditingClient(null);
+        setFormDialogOpen(false);
+        setTabRequest(null);
         createdClientSelectionRef.current = null;
         setSelectedClient(null);
         setIsCreatingClient(false);
@@ -408,17 +407,6 @@ export default function ClientsPage() {
             setUrlSelectionSuppressed(false);
         }
     }, [clientIdParam, shouldOpenClientFormFromUrl, urlSelectionSuppressed]);
-    useEffect(() => {
-        // A new ?id= (e.g. from a notification) outranks a stale row selection.
-        if (previousClientIdParamRef.current === clientIdParam) {
-            return;
-        }
-        previousClientIdParamRef.current = clientIdParam;
-        if (clientIdParam) {
-            setSelectedClient(null);
-            setUrlSelectionSuppressed(false);
-        }
-    }, [clientIdParam]);
     useEffect(() => {
         const previousBranchId = previousBranchIdRef.current;
         if (previousBranchId !== undefined && previousBranchId !== null && previousBranchId !== activeBranchId) {
@@ -464,7 +452,25 @@ export default function ClientsPage() {
         setIsCreatingClient(true);
     };
 
+    const handleSelectServiceRecordMissingClient = (clientId: number, caseId?: string): boolean => {
+        if (formDialogOpen || pendingCreateDiscard !== null) return false;
+        if (shouldShowClientFormPanel && isCreateFormDirty) return false;
+        pendingEditReadRef.current = null;
+        setEditingClient(null);
+        setActiveSection("list");
+        setIsCreatingClient(false);
+        setClientFormActiveStep(0);
+        setIsCreateFormDirty(false);
+        setUrlSelectionSuppressed(false);
+        // The URL owns selection, including when it already names this client.
+        setSelectedClient(null);
+        setTabRequest({ clientId, tab: "service-records", nonce: ++tabRequestNonce.current, caseId });
+        router.replace(`/clients?id=${clientId}`);
+        return true;
+    };
+
     const applyClientSelection = (client: Client) => {
+        setTabRequest(null);
         setActiveSection("list");
         clearClientSelectionSources();
         setSelectedClient(client);
@@ -483,9 +489,19 @@ export default function ClientsPage() {
         applyClientSelection(client);
     };
 
-    const handleEdit = (client: Client) => {
-        setEditingClient(client);
-        setFormDialogOpen(true);
+    const handleEdit = async (client: Client, surface: "panel" | "dialog") => {
+        const read = {};
+        pendingEditReadRef.current = read;
+        const result = await refetchClientFromParam();
+        if (pendingEditReadRef.current !== read) return;
+        pendingEditReadRef.current = null;
+        if (!result.isSuccess || result.data.id !== client.id) {
+            toast({ variant: "destructive", description: "고객 정보를 불러오지 못했어요. 다시 시도해 주세요." });
+            return;
+        }
+        setEditingClient(result.data);
+        setFormDialogOpen(surface === "dialog");
+        setClientFormActiveStep(0);
     };
 
     const handleDeleteRequest = (id: number) => {
@@ -497,22 +513,22 @@ export default function ClientsPage() {
 
         setIsResettingLink(true);
         try {
-            const overview = await serviceRecordsApi.getClientOverview(resetLinkTargetClientId);
-            const assignments = overview.data.assignments ?? [];
-            const activeAssignment = assignments.find((assignment) => !assignment.replaced)
-                ?? assignments[0]
-                ?? null;
+            const { data } = await serviceRecordsApi.getClientOverview(resetLinkTargetClientId);
+            const activeAssignment = legacyServiceRecordLinkAssignment(data);
+
             if (!activeAssignment) {
                 toast({
-                    description: "관리사 배정이 없어 링크를 재설정할 수 없어요",
+                    description: "현재 배정된 제공기록지를 선택해 주세요",
                     variant: "destructive",
                 });
                 return;
             }
 
             const reset = await serviceRecordsApi.resetLink(activeAssignment.scheduleId);
+            const url = serviceRecordResetUrl(reset.data, {});
+            if (!url) throw new Error("Unexpected service record reset target");
             setResetLinkTargetClientId(null);
-            setResetServiceRecordUrl(reset.data.serviceRecordUrl);
+            setResetServiceRecordUrl(url);
         } catch {
             toast({
                 description: "제공기록지 링크를 재설정하지 못했어요. 잠시 후 다시 시도해 주세요",
@@ -520,81 +536,6 @@ export default function ClientsPage() {
             });
         } finally {
             setIsResettingLink(false);
-        }
-    };
-
-    const handleOpenServiceScheduleChange = async (client: Client) => {
-        const clientId = client.id;
-        setIsPreparingScheduleChange(true);
-        try {
-            const overview = await serviceRecordsApi.getClientOverview(clientId);
-            const assignments = overview.data.assignments ?? [];
-            const activeAssignment = assignments.find((assignment) => !assignment.replaced)
-                ?? assignments[0]
-                ?? null;
-            if (!activeAssignment) {
-                toast({
-                    description: "관리사 배정이 없어 서비스 일정을 변경할 수 없어요",
-                    variant: "destructive",
-                });
-                return;
-            }
-
-            const preview = await serviceRecordsApi.previewScheduleChange(activeAssignment.scheduleId);
-            setSelectedScheduleChangeDate(preview.data.fromDate);
-            setScheduleChangeTarget({
-                client,
-                scheduleId: activeAssignment.scheduleId,
-                sessionIndex: preview.data.sessionIndex,
-                currentDate: preview.data.fromDate,
-                minimumDate: preview.data.minimumDate,
-            });
-        } catch {
-            toast({
-                description: "변경할 수 있는 다음 서비스 일정을 불러오지 못했어요",
-                variant: "destructive",
-            });
-        } finally {
-            setIsPreparingScheduleChange(false);
-        }
-    };
-
-    const handleApplyServiceScheduleChange = async (allowNonBusinessDay: boolean) => {
-        if (!scheduleChangeTarget) return;
-
-        setIsApplyingScheduleChange(true);
-        try {
-            const changed = await serviceRecordsApi.applyScheduleChange(scheduleChangeTarget.scheduleId, {
-                toDate: selectedScheduleChangeDate,
-                ...(allowNonBusinessDay ? { allowNonBusinessDay: true } : {}),
-            });
-            // The server decides whether the move also moved the service start.
-            const withNewPeriod = (currentClient: Client): Client => ({
-                ...currentClient,
-                ...(changed.data.startDate ? { startDate: changed.data.startDate } : {}),
-                endDate: changed.data.newEndDate,
-                pendingScheduleChange: null,
-            });
-            setSelectedClient((currentClient) => {
-                if (!currentClient || currentClient.id !== changed.data.clientId) return currentClient;
-                return withNewPeriod(currentClient);
-            });
-            setContractResendClient(withNewPeriod(scheduleChangeTarget.client));
-            setScheduleChangeTarget(null);
-            setSelectedScheduleChangeDate("");
-            await queryClient.invalidateQueries({ queryKey: ["clients"] });
-            toast({
-              variant: "success",
-                description: `서비스 일정과 종료일(${changed.data.newEndDate})을 변경했어요`,
-            });
-        } catch (error) {
-            toast({
-                // Registered-code mapper output is policy-safe copy.
-                description: getScheduleChangeErrorMessage(error),
-                variant: "destructive",
-            });
-        } finally {
-            setIsApplyingScheduleChange(false);
         }
     };
 
@@ -627,7 +568,7 @@ export default function ClientsPage() {
                 currentClient?.id === clientId ? null : currentClient
             ));
         } catch (err) {
-            console.error("Failed to delete client:", err);
+            console.error("Failed to delete client:", summarizeErrorForLog(err));
             // Registered problem message (verified) or locally authored copy —
             // upstream body messages are never rendered.
             const normalized = normalizeApiError(err, { locale: "ko-KR", operation: "mutation" });
@@ -635,16 +576,6 @@ export default function ClientsPage() {
                 normalized.verified ? normalized.message : "고객 삭제에 실패했어요. 다시 시도해 주세요.",
             );
         }
-    };
-
-    const clearSelectedClientScheduleChange = (clientId: number) => {
-        setSelectedClient((currentClient) => {
-            if (!currentClient || currentClient.id !== clientId) {
-                return currentClient;
-            }
-
-            return { ...currentClient, pendingScheduleChange: null };
-        });
     };
 
     const applyFilterChange = (nextFilter: ClientListTab) => {
@@ -714,32 +645,6 @@ export default function ClientsPage() {
             currentClient?.id === client.id ? client : currentClient
         ));
     };
-    // 수정 전송: reopen the contract wizard with the new period, keeping the old payment date.
-    // An unsigned old contract is cancelled by the wizard once the new one is sent.
-    const handleContractReissue = async (client: Client) => {
-        setIsPreparingContractReissue(true);
-        let paymentDate: string | undefined;
-        try {
-            const previousDocumentId = client.latestContractDocumentId ?? client.eDocId;
-            if (previousDocumentId) {
-                const previous = await eformsignApi.getDocument(previousDocumentId);
-                paymentDate = contractPaymentDateFromFields(previous.fields) ?? undefined;
-            }
-        } catch {
-            // Without the old document the payment date is simply left for the user to fill.
-        } finally {
-            setIsPreparingContractReissue(false);
-        }
-        setContractReissue({
-            paymentDate,
-            supersedeDocumentId: client.latestContractDocumentId && isCancellableContractStatus(client.documentStatus, { hasSigned: client.hasSigned })
-                ? client.latestContractDocumentId
-                : undefined,
-        });
-        setMaternityContractClient(client);
-        setContractResendClient(null);
-    };
-
     const handleMaternityContractSuccess = async () => {
         await queryClient.invalidateQueries({ queryKey: ["clients"] });
     };
@@ -759,6 +664,7 @@ export default function ClientsPage() {
         const createdClient = createdClientSelectionRef.current;
         createdClientSelectionRef.current = null;
         setIsCreatingClient(false);
+        setEditingClient(null);
         setClientFormActiveStep(0);
         setIsCreateFormDirty(false);
         setPendingCreateDiscard(null);
@@ -772,6 +678,7 @@ export default function ClientsPage() {
             return;
         }
 
+        if (panelFormClient) return;
         clearClientSelectionSources();
     };
 
@@ -800,6 +707,10 @@ export default function ClientsPage() {
             return;
         }
 
+        if (panelFormClient && action.type === "close") {
+            handleClientFormPanelClose();
+            return;
+        }
         setIsCreatingClient(false);
         setClientFormActiveStep(0);
         if (action.type === "select") {
@@ -827,29 +738,16 @@ export default function ClientsPage() {
         ? debouncedSearchQuery ? `검색 결과 ${matchedTotal}명` : `${matchedTotal}명`
         : undefined;
     const listSubHeader = isDirectoryRefreshError ? (
-        <Alert variant="warning" data-component="desktop_clients_sections_section-content_list-section_split-layout_list-panel_cached-data-error">
-            <AlertTitle>고객 목록을 새로 불러오지 못했어요</AlertTitle>
-            <AlertDescription>
-                최근에 확인된 목록을 표시하고 있어요.
-                <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    data-component="desktop_clients_sections_section-content_list-section_split-layout_list-panel_cached-data-error_retry"
-                    className="mt-3"
-                    aria-label="고객 목록 다시 시도"
-                    onClick={() => void directory.refetch()}
-                >
-                    다시 시도
-                </Button>
-            </AlertDescription>
-        </Alert>
+        <StaleDataNotice
+            dataComponent="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_cached-data-error"
+            message="새로 불러오지 못해 최근에 확인된 목록을 표시하고 있어요"
+        />
     ) : undefined;
 
     return (
-        <PageSection name="clients">
+        <PageSection name="desktop_clients_page">
             {listSummary.isInitialError ? (
-                <Alert variant="destructive" data-component="desktop_clients_summary_error">
+                <Alert variant="destructive" data-component="desktop_clients_page_summary_error">
                     <AlertTitle>고객 요약을 불러오지 못했어요</AlertTitle>
                     <AlertDescription>
                         현재 지점의 출산 예정일과 서비스 종료 수치를 확인할 수 없어요.
@@ -857,25 +755,7 @@ export default function ClientsPage() {
                             type="button"
                             variant="outline"
                             size="sm"
-                            data-component="desktop_clients_summary_error_retry"
-                            className="mt-3"
-                            onClick={() => void listSummary.refetch()}
-                        >
-                            다시 시도
-                        </Button>
-                    </AlertDescription>
-                </Alert>
-            ) : null}
-            {listSummary.isRefreshError && summary ? (
-                <Alert variant="warning" data-component="desktop_clients_summary_stale">
-                    <AlertTitle>고객 요약을 새로 불러오지 못했어요</AlertTitle>
-                    <AlertDescription>
-                        최근에 확인된 현재 지점 수치를 표시하고 있어요.
-                        <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            data-component="desktop_clients_summary_stale_retry"
+                            data-component="desktop_clients_page_summary_error_retry"
                             className="mt-3"
                             onClick={() => void listSummary.refetch()}
                         >
@@ -885,8 +765,9 @@ export default function ClientsPage() {
                 </Alert>
             ) : null}
             <StatsBar
-                name="clients" density="responsive-square" showDocumentJobs="whenActive"
+                name="desktop_clients_page" density="responsive-square" showDocumentJobs="whenActive"
                 isLoading={isSummaryInitialLoading}
+                trailing={<ServiceRecordMissingStatMini name="desktop_clients_page" density="responsive-square" onSelectClient={handleSelectServiceRecordMissingClient} />}
                 items={[
                     { icon: Calendar, value: stats.thisMonthCount, label: "이번 달 출산 예정", counter: "명" },
                     { icon: CalendarDays, value: stats.nextMonthCount, label: "다음 달 출산 예정", counter: "명", colorIndex: 1 },
@@ -897,31 +778,31 @@ export default function ClientsPage() {
             />
 
             <div
-                data-component="desktop_clients_sections"
+                data-component="desktop_clients_page_sections"
                 data-slot="clients-sections"
                 className="flex flex-1 min-h-0 flex-col gap-4 lg:flex-row lg:items-stretch"
             >
                 <SectionNav
-                    data-component="desktop_clients_sections_section-nav"
+                    data-component="desktop_clients_page_sections_section-nav"
                     items={CLIENT_SECTIONS}
                     activeId={activeSection}
                     onSelect={handleSectionSelect}
                 />
 
                 <div
-                    data-component="desktop_clients_sections_section-content"
+                    data-component="desktop_clients_page_sections_section-content"
                     className="flex min-h-0 min-w-0 flex-1 flex-col"
                 >
                     {activeSection === "list" ? (
                         <section
-                            data-component="desktop_clients_sections_section-content_list-section"
+                            data-component="desktop_clients_page_sections_section-content_list-section"
                             className="flex min-h-0 flex-1 flex-col"
                         >
-                            <SplitLayout data-component="desktop_clients_sections_section-content_list-section_split-layout"
+                            <SplitLayout data-component="desktop_clients_page_sections_section-content_list-section_split-layout"
                                 hasSelection={shouldShowClientFormPanel || !!activeSelectedClient || isDeepLinkedClientLoadFailed}
                                 onBack={handleCompactBack}
                             >
-                <ListPanel data-component="desktop_clients_sections_section-content_list-section_split-layout_list-panel"
+                <ListPanel data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel"
                     title="고객 목록"
                     subtitle={listScopeSubtitle}
                     tabs={FILTER_CHIPS}
@@ -938,7 +819,7 @@ export default function ClientsPage() {
                             label={t(locale, "clients.add")}
                             onClick={handleAddNew}
                             data-testid="add-client-button"
-                            data-component="desktop_clients_sections_section-content_list-section_split-layout_list-panel_header_add"
+                            data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_header_add"
                             className={
                                 shouldShowClientFormPanel
                                     ? "max-w-full shrink-0 whitespace-nowrap bg-v3-primary text-white hover:bg-v3-primary"
@@ -951,18 +832,18 @@ export default function ClientsPage() {
                     ) : undefined}
                 >
                     <div
-                        data-component="desktop_clients_sections_section-content_list-section_split-layout_list-panel_content"
+                        data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content"
                         className="space-y-2"
                     >
 	                        {isDirectoryUnavailable ? (
-	                            <Alert variant="info" data-component="desktop_clients_sections_section-content_list-section_split-layout_list-panel_unavailable">
+	                            <Alert variant="info" data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_unavailable">
 	                                <AlertTitle>고객 목록을 확인할 수 없어요</AlertTitle>
 	                                <AlertDescription>현재 지점 정보를 확인한 뒤 다시 시도해 주세요.</AlertDescription>
 	                            </Alert>
 	                        ) : isDirectoryInitialError ? (
 	                            <Alert
 	                                variant="destructive"
-	                                data-component="desktop_clients_sections_section-content_list-section_split-layout_list-panel_error"
+	                                data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_error"
 	                            >
 	                                <AlertTitle>고객 목록을 불러오지 못했어요</AlertTitle>
 	                                <AlertDescription>
@@ -971,7 +852,7 @@ export default function ClientsPage() {
 	                                        type="button"
 	                                        variant="outline"
 	                                        size="sm"
-	                                        data-component="desktop_clients_sections_section-content_list-section_split-layout_list-panel_error_retry"
+	                                        data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_error_retry"
 	                                        className="mt-3"
 	                                        aria-label="고객 목록 다시 시도"
 	                                        onClick={() => void directory.refetch()}
@@ -1001,10 +882,10 @@ export default function ClientsPage() {
 	                                        if (isLoading) {
 	                                            return (
 	                                                <>
-	                                                    <div data-component="desktop_clients_sections_section-content_list-section_split-layout_list-panel_content_item_avatar-skeleton" className="flex h-[calc(44px*var(--glint-ui-scale,1))] w-[calc(44px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[14px] bg-v3-dim-white shadow-md">
+	                                                    <div data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_avatar-skeleton" className="flex h-[calc(44px*var(--glint-ui-scale,1))] w-[calc(44px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[14px] bg-v3-dim-white shadow-md">
 	                                                        <Skeleton className="h-[calc(20px*var(--glint-ui-scale,1))] w-[calc(20px*var(--glint-ui-scale,1))] rounded-md bg-white/70" />
 	                                                    </div>
-	                                                    <div data-component="desktop_clients_sections_section-content_list-section_split-layout_list-panel_content_item_info-skeleton" className="flex-1 min-w-0">
+	                                                    <div data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_info-skeleton" className="flex-1 min-w-0">
 	                                                        <Skeleton className="h-[calc(16px*var(--glint-ui-scale,1))] w-[calc(112px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
 	                                                        <Skeleton className="mt-[calc(6px*var(--glint-ui-scale,1))] h-[calc(12px*var(--glint-ui-scale,1))] w-[calc(192px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
 	                                                    </div>
@@ -1021,7 +902,7 @@ export default function ClientsPage() {
 
 	                                        return (
 	                                            <AnimatedSlotListItemContent
-	                                                data-component="desktop_clients_sections_section-content_list-section_split-layout_list-panel_content_item"
+	                                                data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item"
 	                                                icon={Users}
 	                                                iconContainerClassName={getClientBadgeAvatarClassName(primaryClientBadge)}
 	                                                title={client.name}
@@ -1047,7 +928,7 @@ export default function ClientsPage() {
                                                             />
                                                             {remainingClientBadges.length > 0 ? (
                                                                 <span
-                                                                    data-component="desktop_clients_sections_section-content_list-section_split-layout_list-panel_content_item_status-more"
+                                                                    data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_status-more"
                                                                     className="shrink-0 text-[calc(10.4px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted"
                                                                 >
                                                                     +{remainingClientBadges.length}
@@ -1061,7 +942,7 @@ export default function ClientsPage() {
 	                                />
                         )}
                         {directory.isNextPageError ? (
-                            <Alert variant="warning" data-component="desktop_clients_sections_section-content_list-section_split-layout_list-panel_next-page-error">
+                            <Alert variant="warning" data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_next-page-error">
                                 <AlertTitle>고객 목록을 더 불러오지 못했어요</AlertTitle>
                                 <AlertDescription>
                                     현재 {clients.length}명까지 표시하고 있어요. 마지막 페이지인지 확인하지 못했어요.
@@ -1069,7 +950,7 @@ export default function ClientsPage() {
                                         type="button"
                                         variant="outline"
                                         size="sm"
-                                        data-component="desktop_clients_sections_section-content_list-section_split-layout_list-panel_next-page-error_retry"
+                                        data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_next-page-error_retry"
                                         className="mt-3"
                                         aria-label="고객 목록 더 불러오기 다시 시도"
                                         onClick={() => void directory.fetchNextPage()}
@@ -1084,7 +965,7 @@ export default function ClientsPage() {
 
                 {shouldShowClientFormPanel ? (
                     <ClientFormPanel
-                        data-component="desktop_clients_sections_section-content_list-section_split-layout_detail-panel_form-panel"
+                        data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-panel_form-panel"
                         client={panelFormClient}
                         onClose={handleClientFormPanelClose}
                         onBeforeClose={handleFormPanelBeforeClose}
@@ -1093,7 +974,7 @@ export default function ClientsPage() {
                         activeStep={clientFormActiveStep}
                         onActiveStepChange={setClientFormActiveStep}
                         renderLayout={({ content, footer }) => (
-                            <DetailPanel data-component="desktop_clients_sections_section-content_list-section_split-layout_detail-panel-form"
+                            <DetailPanel data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-panel-form"
                                 compactBackLabel="고객 목록으로 돌아가기"
                                 title={panelFormClient ? t(locale, "clients.form.edit-title") : t(locale, "clients.form.add-title")}
                                 subtitle={
@@ -1116,15 +997,15 @@ export default function ClientsPage() {
                 ) : activeSelectedClient ? (
                     <div
                         key={`clients-detail-${activeSelectedClient.id}`}
-                        data-component="desktop_clients_sections_section-content_list-section_split-layout_detail-selection"
+                        data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection"
                         className="h-full min-h-0 animate-v3-slide-up"
                     >
                         <ClientDetailPanel
                             client={activeSelectedClient}
-                            dataComponentPrefix="desktop_clients_sections_section-content_list-section_split-layout_detail-selection_detail-panel"
-                            messageHistoryDataComponentPrefix="desktop_clients_sections_section-content_list-section_split-layout_detail-selection_detail-panel_message-history"
+                            tabRequest={tabRequest?.clientId === activeSelectedClient.id ? tabRequest : null}
+                            dataComponentPrefix="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_detail-panel"
+                            messageHistoryDataComponentPrefix="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_detail-panel_message-history"
                             compactBackLabel="고객 목록으로 돌아가기"
-                            onScheduleChangeDecided={clearSelectedClientScheduleChange}
                             onBookingConfirmed={handleBookingConfirmed}
                             onCreateContract={
                                 canCreateNewContractDocument(activeSelectedClient)
@@ -1146,13 +1027,13 @@ export default function ClientsPage() {
                                         </Button>
                                     </DropdownMenuTrigger>
                                     <DropdownMenuContent align="end" className="min-w-[140px]">
-                                        <DropdownMenuItem onClick={() => handleEdit(activeSelectedClient)} className="gap-2">
+                                        <DropdownMenuItem onClick={() => void handleEdit(activeSelectedClient, "panel")} className="gap-2">
                                             <Pencil className="w-4 h-4" />
                                             {t(locale, "common.edit")}
                                         </DropdownMenuItem>
                                         {canCreateNewContractDocument(activeSelectedClient) && (
                                             <DropdownMenuItem
-                                                data-component="desktop_clients_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_create-maternity-contract"
+                                                data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_create-maternity-contract"
                                                 onClick={() => setMaternityContractClient(activeSelectedClient)}
                                                 className="gap-2"
                                             >
@@ -1161,27 +1042,17 @@ export default function ClientsPage() {
                                             </DropdownMenuItem>
                                         )}
                                         <DropdownMenuItem
-                                            data-component="desktop_clients_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_change-service-schedule"
-                                            disabled={isPreparingScheduleChange}
-                                            onClick={() => void handleOpenServiceScheduleChange(activeSelectedClient)}
-                                            className="gap-2"
-                                        >
-                                            <CalendarDays className="w-4 h-4" />
-                                            서비스 일정 변경
-                                        </DropdownMenuItem>
-                                        <DropdownMenuItem
-                                            data-component="desktop_clients_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_send-copayment-receipt"
-                                            disabled={isSendingReceipt}
-                                            onClick={() => void sendReceipt(activeSelectedClient.id)}
+                                            data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_send-copayment-receipt"
+                                            onClick={receipt.open}
                                             className="gap-2"
                                         >
                                             <Send className="w-4 h-4" />
-                                            {isSendingReceipt ? "영수증 발송 중..." : "본인부담금 영수증 발송"}
+                                            본인부담금 영수증 발송
                                         </DropdownMenuItem>
                                         {canManageBranchFeatures && (
                                             <DropdownMenuItem
                                                 asChild
-                                                data-component="desktop_clients_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_view-service-record"
+                                                data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_view-service-record"
                                             >
                                                 <a
                                                     href={`/service-record-admin/${encodeURIComponent(String(activeSelectedClient.id))}`}
@@ -1196,7 +1067,7 @@ export default function ClientsPage() {
                                         )}
                                         {canManageBranchFeatures && canEditServiceRecordSchedule(activeSelectedClient) && (
                                             <DropdownMenuItem
-                                                data-component="desktop_clients_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_edit-service-record-schedule"
+                                                data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_edit-service-record-schedule"
                                                 onClick={() => setServiceRecordScheduleClient(activeSelectedClient)}
                                                 className="gap-2"
                                             >
@@ -1206,7 +1077,7 @@ export default function ClientsPage() {
                                         )}
                                         {canManageBranchFeatures && (
                                             <DropdownMenuItem
-                                                data-component="desktop_clients_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_reset-service-record-link"
+                                                data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_reset-service-record-link"
                                                 onClick={() => setResetLinkTargetClientId(activeSelectedClient.id)}
                                                 className="gap-2"
                                             >
@@ -1215,7 +1086,7 @@ export default function ClientsPage() {
                                             </DropdownMenuItem>
                                         )}
                                         <DropdownMenuItem
-                                            data-component="desktop_clients_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_delete"
+                                            data-component="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_detail-panel_header_menu_delete"
                                             onClick={() => handleDeleteRequest(activeSelectedClient.id)}
                                             variant="destructive"
                                             className="gap-2"
@@ -1230,7 +1101,7 @@ export default function ClientsPage() {
                     </div>
                 ) : isDeepLinkedClientLoadFailed ? (
                     <QueryErrorState
-                        dataComponent="desktop_clients_sections_section-content_list-section_split-layout_detail-selection_load-error"
+                        dataComponent="desktop_clients_page_sections_section-content_list-section_split-layout_detail-selection_load-error"
                         size="panel"
                         title="고객 정보를 불러오지 못했습니다"
                         onRetry={() => void refetchClientFromParam()}
@@ -1254,37 +1125,32 @@ export default function ClientsPage() {
                     open={detailModalOpen}
                     onClose={handleDetailModalClose}
                     client={activeSelectedClient}
-                    onEdit={handleEdit}
+                    onEdit={(client) => void handleEdit(client, "dialog")}
                     onDelete={handleDeleteRequest}
                 />
 
+            {receipt.dialog ? (
+                <SendClientReceiptDialog
+                    data-component="desktop_clients_page_receipt-send-dialog"
+                    dialog={receipt.dialog}
+                />
+            ) : null}
+
             <ClientFormDialog
-                data-component="desktop_clients_form-dialog"
+                data-component="desktop_clients_page_form-dialog"
                 open={formDialogOpen}
                 onClose={handleFormDialogClose}
                 client={editingClient ?? null}
                 onSuccess={handleClientFormDialogSuccess}
             />
 
-            {contractResendClient ? (
-                <ServiceScheduleContractResendModal
-                    open
-                    dataComponent="desktop_clients-detail_service-schedule-contract-resend-modal"
-                    onKeep={() => setContractResendClient(null)}
-                    isPending={isPreparingContractReissue}
-                    onResend={() => void handleContractReissue(contractResendClient)}
-                />
-            ) : null}
-
             {maternityContractClient ? (
                 <MaternityContractDialog
+                    data-component="desktop_clients_page_maternity-contract-dialog"
                     open
                     client={maternityContractClient}
-                    initialPaymentDate={contractReissue?.paymentDate}
-                    supersedeDocumentId={contractReissue?.supersedeDocumentId}
                     onClose={() => {
                         setMaternityContractClient(null);
-                        setContractReissue(null);
                     }}
                     onSuccess={() => void handleMaternityContractSuccess()}
                 />
@@ -1295,12 +1161,12 @@ export default function ClientsPage() {
                 onOpenChange={(open) => {
                     if (!open && !isResettingLink) setResetLinkTargetClientId(null);
                 }}
-                data-component="desktop_clients_modals_reset-service-record-link-approval"
+                data-component="desktop_clients_page_modals_reset-service-record-link-approval"
                 title="제공기록지 링크를 재설정하시겠습니까?"
                 description="기존 링크가 만료 되었어요. 메시지는 발송되지 않아요."
                 isDescriptionVisuallyHidden={false}
                 approvalLabel="링크 재설정"
-                pendingLabel="재설정 중..."
+                pendingLabel="재설정 중"
                 isPending={isResettingLink}
                 onApprove={() => void handleResetServiceRecordLinkConfirm()}
             />
@@ -1312,26 +1178,9 @@ export default function ClientsPage() {
                 onCopy={(serviceRecordUrl) => void handleCopyResetServiceRecordLink(serviceRecordUrl)}
             />
 
-            {scheduleChangeTarget ? (
-                <ServiceScheduleChangeModal
-                    open
-                    sessionIndex={scheduleChangeTarget.sessionIndex}
-                    currentDate={scheduleChangeTarget.currentDate}
-                    minimumDate={scheduleChangeTarget.minimumDate}
-                    selectedDate={selectedScheduleChangeDate}
-                    isPending={isApplyingScheduleChange}
-                    onDateChange={setSelectedScheduleChangeDate}
-                    onClose={() => {
-                        setScheduleChangeTarget(null);
-                        setSelectedScheduleChangeDate("");
-                    }}
-                    onSubmit={(allowNonBusinessDay) => void handleApplyServiceScheduleChange(allowNonBusinessDay)}
-                    serviceDays={serviceDayPolicyOfClient(scheduleChangeTarget.client)}
-                />
-            ) : null}
-
             {serviceRecordScheduleClient ? (
                 <ServiceRecordScheduleDialog
+                    data-component="desktop_clients_page_service-record-schedule-dialog"
                     open
                     onOpenChange={(open) => {
                         if (!open) setServiceRecordScheduleClient(null);
@@ -1347,11 +1196,11 @@ export default function ClientsPage() {
                 onOpenChange={(open) => {
                     if (!open) setDeleteTargetClientId(null);
                 }}
-                data-component="desktop_clients_modals_delete-approval"
+                data-component="desktop_clients_page_modals_delete-approval"
                 title={t(locale, "clients.delete-confirm")}
                 description="삭제한 고객은 목록에서 사라지고 복구할 수 없어요."
                 approvalLabel={t(locale, "common.delete")}
-                pendingLabel="삭제 중..."
+                pendingLabel="삭제 중"
                 approvalVariant="destructive"
                 isPending={deleteClient.isPending}
                 onApprove={() => void handleDeleteConfirm()}
@@ -1362,7 +1211,7 @@ export default function ClientsPage() {
                 onOpenChange={(open) => {
                     if (!open) setPendingCreateDiscard(null);
                 }}
-                data-component="desktop_clients_modals_create-discard-approval"
+                data-component="desktop_clients_page_modals_create-discard-approval"
                 title="작성 중인 고객 정보를 버리시겠습니까?"
                 description="입력한 내용은 저장되지 않습니다."
                 approvalLabel="버리기"
@@ -1374,7 +1223,7 @@ export default function ClientsPage() {
                 onOpenChange={(open) => {
                     if (!open) setDeleteErrorMessage(null);
                 }}
-                data-component="desktop_clients_modals_delete-error-notification"
+                data-component="desktop_clients_page_modals_delete-error-notification"
                 title="고객을 삭제하지 못했습니다."
                 description={deleteErrorMessage ?? ""}
                 isDescriptionVisuallyHidden={false}

@@ -52,12 +52,21 @@ function createCredentialBoundary() {
     };
 }
 
+// Historical business cases model the explicit no-authority contract boundary.
+// Connected authority/lease behavior is exercised with the real adapter in the runtime specs.
+function legacyUsecase(...args: ConstructorParameters<typeof DispatchDocumentHeadlessUsecase>) {
+    const boundary: any = args[13] ?? { claim: jest.fn().mockResolvedValue({ disposition: "claimed", intent: { id: "fixture-intent", attemptCount: 1 } }),
+        markAccepted: jest.fn().mockResolvedValue(null), markUncertain: jest.fn().mockResolvedValue(null), releaseBeforeSend: jest.fn().mockResolvedValue(null) };
+    args[13] = { ...boundary, claimContract: boundary.claim };
+    return new DispatchDocumentHeadlessUsecase(...args);
+}
+
 describe("DispatchDocumentHeadlessUsecase", () => {
     it("rejects a malformed customer contact before assignment or headless provider work", async () => {
         const assignmentGuard = { assertLiveAssignedProvider: jest.fn() };
         const headless = { dispatchCreation: jest.fn() };
-        const usecase = new DispatchDocumentHeadlessUsecase(
-            { generateDocumentOptions: jest.fn(), resolveEffectiveTemplateId } as never,
+        const usecase = legacyUsecase(
+            { generateDispatchOptions: jest.fn(), resolveEffectiveTemplateId } as never,
             headless as never,
             { findByArea: jest.fn() } as never,
             createCredentialBoundary() as never,
@@ -92,8 +101,8 @@ describe("DispatchDocumentHeadlessUsecase", () => {
     it.each(["caretaker1Contact", "issuerPhone"])("rejects malformed %s before assignment or headless provider work", async (field) => {
         const assignmentGuard = { assertLiveAssignedProvider: jest.fn() };
         const headless = { dispatchCreation: jest.fn() };
-        const usecase = new DispatchDocumentHeadlessUsecase(
-            { generateDocumentOptions: jest.fn(), resolveEffectiveTemplateId } as never,
+        const usecase = legacyUsecase(
+            { generateDispatchOptions: jest.fn(), resolveEffectiveTemplateId } as never,
             headless as never,
             { findByArea: jest.fn() } as never,
             createCredentialBoundary() as never,
@@ -129,7 +138,7 @@ describe("DispatchDocumentHeadlessUsecase", () => {
     it("persists the current eformsign status after headless creation", async () => {
         const eformsignService = {
             resolveEffectiveTemplateId,
-            generateDocumentOptions: jest.fn().mockReturnValue({
+            generateDispatchOptions: jest.fn().mockReturnValue({
                 mode: { type: "01" },
                 prefill: { document_name: "산모신생아건강관리서비스 계약서" },
             }),
@@ -184,7 +193,7 @@ describe("DispatchDocumentHeadlessUsecase", () => {
             assertLiveAssignedProvider: jest.fn().mockResolvedValue({ scheduleId: 10 }),
         };
 
-        const usecase = new DispatchDocumentHeadlessUsecase(
+        const usecase = legacyUsecase(
             eformsignService as never,
             headlessService as never,
             areaTemplateService as never,
@@ -233,7 +242,7 @@ describe("DispatchDocumentHeadlessUsecase", () => {
     it("falls back to the initial sign-request status when eformsign status fetch fails", async () => {
         const eformsignService = {
             resolveEffectiveTemplateId,
-            generateDocumentOptions: jest.fn().mockReturnValue({ mode: { type: "01" } }),
+            generateDispatchOptions: jest.fn().mockReturnValue({ mode: { type: "01" } }),
         };
         const headlessService = {
             dispatchCreation: jest.fn().mockResolvedValue({
@@ -269,7 +278,7 @@ describe("DispatchDocumentHeadlessUsecase", () => {
             assertLiveAssignedProvider: jest.fn().mockResolvedValue({ scheduleId: 11 }),
         };
 
-        const usecase = new DispatchDocumentHeadlessUsecase(
+        const usecase = legacyUsecase(
             eformsignService as never,
             headlessService as never,
             areaTemplateService as never,
@@ -320,8 +329,8 @@ describe("DispatchDocumentHeadlessUsecase", () => {
                 new ConflictException(codeOnlyProblemBody("CLIENT_ASSIGNMENT_REQUIRED")),
             ),
         };
-        const usecase = new DispatchDocumentHeadlessUsecase(
-            { generateDocumentOptions: jest.fn(), resolveEffectiveTemplateId } as never,
+        const usecase = legacyUsecase(
+            { generateDispatchOptions: jest.fn(), resolveEffectiveTemplateId } as never,
             headlessService as never,
             { findByArea: jest.fn() } as never,
             createCredentialBoundary() as never,
@@ -367,8 +376,8 @@ describe("DispatchDocumentHeadlessUsecase", () => {
 
     it("keeps the sanitized message as the reason for errors without a registered problem code", async () => {
         const progressService = { emit: jest.fn() };
-        const usecase = new DispatchDocumentHeadlessUsecase(
-            { generateDocumentOptions: jest.fn() } as never,
+        const usecase = legacyUsecase(
+            { generateDispatchOptions: jest.fn() } as never,
             { dispatchCreation: jest.fn() } as never,
             { findByArea: jest.fn() } as never,
             createCredentialBoundary() as never,
@@ -405,8 +414,8 @@ describe("DispatchDocumentHeadlessUsecase", () => {
     });
 
     it("returns the remote document id when local persistence fails", async () => {
-        const usecase = new DispatchDocumentHeadlessUsecase(
-            { generateDocumentOptions: jest.fn().mockReturnValue({}), resolveEffectiveTemplateId } as never,
+        const usecase = legacyUsecase(
+            { generateDispatchOptions: jest.fn().mockReturnValue({}), resolveEffectiveTemplateId } as never,
             { dispatchCreation: jest.fn().mockResolvedValue({ ok: true, documentId: "remote-1", durationMs: 50 }) } as never,
             { findByArea: jest.fn().mockResolvedValue({ templateId: "template-1" }) } as never,
             createCredentialBoundary() as never,
@@ -451,9 +460,9 @@ describe("DispatchDocumentHeadlessUsecase", () => {
             workflowClient?: Record<string, jest.Mock>;
             progressService?: Record<string, jest.Mock>;
             areaTemplate?: unknown;
-        }) => new DispatchDocumentHeadlessUsecase(
+        }) => legacyUsecase(
             (overrides.eformsignService ?? {
-                generateDocumentOptions: jest.fn().mockReturnValue({}),
+                generateDispatchOptions: jest.fn().mockReturnValue({}),
                 resolveEffectiveTemplateId,
             }) as never,
             { dispatchCreation: overrides.dispatchCreation } as never,
@@ -489,7 +498,7 @@ describe("DispatchDocumentHeadlessUsecase", () => {
             const generate = jest.fn().mockReturnValue({ mode: { type: "01" } });
             const eformsignService = {
                 resolveEffectiveTemplateId: resolve,
-                generateDocumentOptions: generate,
+                generateDispatchOptions: generate,
             };
             const workflowClient = createWorkflowClient({
                 form_id: "template-override",
@@ -589,7 +598,7 @@ describe("DispatchDocumentHeadlessUsecase", () => {
 
         it("returns a stable manual-review result for a dispatch claim conflict before generation", async () => {
             const dispatchCreation = jest.fn();
-            const generateDocumentOptions = jest.fn();
+            const generateDispatchOptions = jest.fn();
             const claim = jest.fn().mockRejectedValue(
                 new ConflictException("전자문서 작업 요청이 기존 작업과 충돌합니다."),
             );
@@ -611,7 +620,7 @@ describe("DispatchDocumentHeadlessUsecase", () => {
                 },
                 eformsignService: {
                     resolveEffectiveTemplateId: jest.fn(resolveEffectiveTemplateId),
-                    generateDocumentOptions,
+                    generateDispatchOptions,
                 },
                 progressService: { emit },
             });
@@ -627,7 +636,7 @@ describe("DispatchDocumentHeadlessUsecase", () => {
                 fallbackHint: "manual_check",
             }));
             expect(claim).toHaveBeenCalledTimes(1);
-            expect(generateDocumentOptions).not.toHaveBeenCalled();
+            expect(generateDispatchOptions).not.toHaveBeenCalled();
             expect(dispatchCreation).not.toHaveBeenCalled();
             expect(releaseBeforeSend).not.toHaveBeenCalled();
             expect(markAccepted).not.toHaveBeenCalled();
@@ -644,7 +653,7 @@ describe("DispatchDocumentHeadlessUsecase", () => {
 
         it("retains the existing fallback for non-conflict claim errors", async () => {
             const dispatchCreation = jest.fn();
-            const generateDocumentOptions = jest.fn();
+            const generateDispatchOptions = jest.fn();
             const claim = jest.fn().mockRejectedValue(new Error("claim unavailable"));
             const releaseBeforeSend = jest.fn();
             const markAccepted = jest.fn();
@@ -655,7 +664,7 @@ describe("DispatchDocumentHeadlessUsecase", () => {
                 dispatchBoundary: { claim, releaseBeforeSend, markAccepted, markUncertain },
                 eformsignService: {
                     resolveEffectiveTemplateId: jest.fn(resolveEffectiveTemplateId),
-                    generateDocumentOptions,
+                    generateDispatchOptions,
                 },
                 progressService: { emit },
             });
@@ -671,7 +680,7 @@ describe("DispatchDocumentHeadlessUsecase", () => {
                 fallbackHint: "iframe",
             }));
             expect(claim).toHaveBeenCalledTimes(1);
-            expect(generateDocumentOptions).not.toHaveBeenCalled();
+            expect(generateDispatchOptions).not.toHaveBeenCalled();
             expect(dispatchCreation).not.toHaveBeenCalled();
             expect(releaseBeforeSend).not.toHaveBeenCalled();
             expect(markAccepted).not.toHaveBeenCalled();
@@ -883,8 +892,8 @@ describe("DispatchDocumentHeadlessUsecase", () => {
             statusType: "060",
             createdDate: new Date(),
         }]) };
-        const usecase = new DispatchDocumentHeadlessUsecase(
-            { generateDocumentOptions: jest.fn().mockReturnValue({}), resolveEffectiveTemplateId } as never,
+        const usecase = legacyUsecase(
+            { generateDispatchOptions: jest.fn().mockReturnValue({}), resolveEffectiveTemplateId } as never,
             { dispatchCreation } as never,
             { findByArea: jest.fn().mockResolvedValue({ templateId: "template-1" }) } as never,
             createCredentialBoundary() as never,
@@ -931,8 +940,8 @@ describe("DispatchDocumentHeadlessUsecase", () => {
             statusType,
             createdDate: new Date(),
         }]) };
-        const usecase = new DispatchDocumentHeadlessUsecase(
-            { generateDocumentOptions: jest.fn().mockReturnValue({}), resolveEffectiveTemplateId } as never,
+        const usecase = legacyUsecase(
+            { generateDispatchOptions: jest.fn().mockReturnValue({}), resolveEffectiveTemplateId } as never,
             { dispatchCreation } as never,
             { findByArea: jest.fn().mockResolvedValue({ templateId: "template-1" }) } as never,
             createCredentialBoundary() as never,
@@ -968,8 +977,8 @@ describe("DispatchDocumentHeadlessUsecase", () => {
         const buildGuardUsecase = (rows: Array<Record<string, unknown>>) => {
             const dispatchCreation = jest.fn().mockResolvedValue({ ok: false, reason: "stop", durationMs: 1 });
             const repository = { findByClientId: jest.fn().mockResolvedValue(rows) };
-            const usecase = new DispatchDocumentHeadlessUsecase(
-                { generateDocumentOptions: jest.fn().mockReturnValue({}), resolveEffectiveTemplateId } as never,
+            const usecase = legacyUsecase(
+                { generateDispatchOptions: jest.fn().mockReturnValue({}), resolveEffectiveTemplateId } as never,
                 { dispatchCreation } as never,
                 { findByArea: jest.fn().mockResolvedValue({ templateId: "template-1" }) } as never,
                 createCredentialBoundary() as never,
@@ -1040,10 +1049,10 @@ describe("DispatchDocumentHeadlessUsecase", () => {
         ["003", "완료"],
     ])("stores the same statusDetail as the webhook for a %s document after headless creation", async (statusType, statusDetail) => {
         const createEformsignDocUsecase = { execute: jest.fn().mockResolvedValue(undefined) };
-        const usecase = new DispatchDocumentHeadlessUsecase(
+        const usecase = legacyUsecase(
             {
                 resolveEffectiveTemplateId,
-                generateDocumentOptions: jest.fn().mockReturnValue({
+                generateDispatchOptions: jest.fn().mockReturnValue({
                     mode: { type: "01" },
                     prefill: { document_name: "산모신생아건강관리서비스 계약서" },
                 }),
@@ -1091,8 +1100,8 @@ describe("DispatchDocumentHeadlessUsecase", () => {
         const operationLock = {
             runExclusive: jest.fn().mockRejectedValue(new EformsignOperationAlreadyRunningError()),
         };
-        const usecase = new DispatchDocumentHeadlessUsecase(
-            { generateDocumentOptions: jest.fn(), resolveEffectiveTemplateId } as never,
+        const usecase = legacyUsecase(
+            { generateDispatchOptions: jest.fn(), resolveEffectiveTemplateId } as never,
             headlessService as never,
             { findByArea: jest.fn() } as never,
             createCredentialBoundary() as never,
@@ -1127,8 +1136,8 @@ describe("DispatchDocumentHeadlessUsecase", () => {
         const operationLock = {
             runExclusive: jest.fn().mockRejectedValue(new EformsignOperationLockUnavailableError("redis unavailable")),
         };
-        const usecase = new DispatchDocumentHeadlessUsecase(
-            { generateDocumentOptions: jest.fn(), resolveEffectiveTemplateId } as never,
+        const usecase = legacyUsecase(
+            { generateDispatchOptions: jest.fn(), resolveEffectiveTemplateId } as never,
             headlessService as never,
             { findByArea: jest.fn() } as never,
             createCredentialBoundary() as never,
@@ -1165,8 +1174,8 @@ describe("DispatchDocumentHeadlessUsecase", () => {
                 run: (lease: { isHeld: () => boolean }) => unknown,
             ) => run({ isHeld: () => false })),
         };
-        const usecase = new DispatchDocumentHeadlessUsecase(
-            { generateDocumentOptions: jest.fn().mockReturnValue({}), resolveEffectiveTemplateId } as never,
+        const usecase = legacyUsecase(
+            { generateDispatchOptions: jest.fn().mockReturnValue({}), resolveEffectiveTemplateId } as never,
             headlessService as never,
             { findByArea: jest.fn().mockResolvedValue(null) } as never,
             createCredentialBoundary() as never,
@@ -1213,8 +1222,8 @@ describe("DispatchDocumentHeadlessUsecase", () => {
             markUncertain: jest.fn(),
             releaseBeforeSend: jest.fn(),
         };
-        const usecase = new DispatchDocumentHeadlessUsecase(
-            { generateDocumentOptions: jest.fn(), resolveEffectiveTemplateId } as never,
+        const usecase = legacyUsecase(
+            { generateDispatchOptions: jest.fn(), resolveEffectiveTemplateId } as never,
             headlessService as never,
             { findByArea: jest.fn() } as never,
             createCredentialBoundary() as never,

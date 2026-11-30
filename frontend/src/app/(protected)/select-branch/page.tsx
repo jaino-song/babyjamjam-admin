@@ -2,18 +2,20 @@
 
 
 import { useCallback, useEffect, useState } from "react";
-import { normalizeApiError } from "@babyjamjam/shared";
+import { summarizeErrorForLog, normalizeApiError } from "@babyjamjam/shared";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { Building2 } from "lucide-react";
 import { AuthPanel } from "@/components/auth/auth-panel";
-import { Spinner } from "@/components/ui/spinner";
+import { LoadingState } from "@/components/app/ui/LoadingState";
 import { Skeleton } from "@/components/ui/skeleton";
+import { SelectableItemFrame } from "@/components/ui/selectable-item";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { FooterNavigation } from "@/components/ui/footer-navigation";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { getRoleLabel } from "@/lib/constants/roles";
 import { resetAuthorityState } from "@/lib/auth/authority-state";
 import { getCurrentPushEndpoint } from "@/lib/notifications/push-endpoint";
@@ -30,39 +32,13 @@ interface Branch {
 
 const BRANCHES_PER_PAGE = 5;
 
-function SelectBranchLoadingSkeleton() {
-    return (
-        <div data-component="desktop_select-branch_loading" className="flex w-full flex-1 flex-col gap-3">
-            {Array.from({ length: 3 }).map((_, index) => (
-                <Card
-                    key={index}
-                    data-component="desktop_select-branch_loading_card"
-                    className="rounded-[24px] border-[1.35px] border-v3-border bg-white shadow-[0_4px_24px_hsla(214,50%,20%,0.06)]"
-                >
-                    <CardContent className="p-4">
-                        <div data-component="desktop_select-branch_loading_card_row" className="flex items-center justify-between gap-4">
-                            <div data-component="desktop_select-branch_loading_card_row_main" className="flex min-w-0 items-center gap-3">
-                                <Skeleton className="h-11 w-11 shrink-0 rounded-[18px] bg-v3-dim-white" />
-                                <div data-component="desktop_select-branch_loading_card_row_main_copy" className="min-w-0 flex-1 space-y-2">
-                                    <Skeleton className="h-4 w-32 bg-v3-dim-white" />
-                                    <Skeleton className="h-3 w-48 max-w-full bg-v3-dim-white" />
-                                </div>
-                            </div>
-                            <Skeleton className="h-6 w-16 shrink-0 rounded-full bg-v3-dim-white" />
-                        </div>
-                    </CardContent>
-                </Card>
-            ))}
-        </div>
-    );
-}
-
 export default function SelectBranchPage() {
     const router = useRouter();
     const queryClient = useQueryClient(), returnPath = getSafeReturnPathFromSearchParams(useSearchParams());
     const [branches, setBranches] = useState<Branch[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+    const [selectionError, setSelectionError] = useState<string | null>(null);
     const [selecting, setSelecting] = useState<string | null>(null);
     const [loggingOut, setLoggingOut] = useState(false);
     const [currentPage, setCurrentPage] = useState(1);
@@ -84,7 +60,7 @@ export default function SelectBranchPage() {
 
             router.replace("/login");
         } catch (err) {
-            console.error("[Select Branch] Error logging out:", err);
+            console.error("[Select Branch] Error logging out:", summarizeErrorForLog(err));
             // Registered problem message (verified) or locally authored copy.
             const normalized = normalizeApiError(err, { locale: "ko-KR", operation: "mutation" });
             setError(normalized.verified ? normalized.message : "로그아웃에 실패했어요.");
@@ -93,6 +69,7 @@ export default function SelectBranchPage() {
     }, [loggingOut, selecting, queryClient, router]);
 
     const handleSelectBranch = useCallback(async (branchId: string): Promise<boolean> => {
+        setSelectionError(null);
         setSelecting(branchId);
 
         try {
@@ -104,7 +81,7 @@ export default function SelectBranchPage() {
 
             if (!result.success) {
                 // Server action already normalizes failures through the problem contract.
-                setError(result.error || "지점 선택에 실패했어요.");
+                setSelectionError(result.error || "지점 선택에 실패했어요.");
                 setSelecting(null);
                 return false;
             }
@@ -112,10 +89,10 @@ export default function SelectBranchPage() {
             router.replace(returnPath || "/dashboard");
             return true;
         } catch (err) {
-            console.error("[Select Branch] Error selecting branch:", err);
+            console.error("[Select Branch] Error selecting branch:", summarizeErrorForLog(err));
             // Registered problem message (verified) or locally authored copy.
             const normalized = normalizeApiError(err, { locale: "ko-KR", operation: "mutation" });
-            setError(normalized.verified ? normalized.message : "지점 선택에 실패했어요.");
+            setSelectionError(normalized.verified ? normalized.message : "지점 선택에 실패했어요.");
             setSelecting(null);
             return false;
         }
@@ -133,6 +110,9 @@ export default function SelectBranchPage() {
                     return;
                 }
 
+                setBranches(result.branches || []);
+                setCurrentPage(1);
+
                 // If user has only one branch AND is not an owner, auto-select it
                 // Owners should always see the selection screen to explicitly choose
                 const isOwner = result.branches?.some(org => org.role === 'owner');
@@ -142,10 +122,8 @@ export default function SelectBranchPage() {
                     return;
                 }
 
-                setBranches(result.branches || []);
-                setCurrentPage(1);
             } catch (err) {
-                console.error("[Select Branch] Error fetching branches:", err);
+                console.error("[Select Branch] Error fetching branches:", summarizeErrorForLog(err));
                 // Registered problem message (verified) or locally authored copy.
             const normalized = normalizeApiError(err, { locale: "ko-KR", operation: "mutation" });
             setError(normalized.verified ? normalized.message : "지점 목록을 불러오는데 실패했어요.");
@@ -173,10 +151,22 @@ export default function SelectBranchPage() {
                 containerClassName="!h-full min-h-0 items-center overflow-hidden py-0 md:py-0"
                 className="min-h-[70vh] gap-5 !p-5 sm:!p-6 [&_[data-component='select-branch-title']]:!text-[1.72rem] md:[&_[data-component='select-branch-title']]:!text-[1.5rem] [&_[data-component='select-branch-subtitle']]:!max-w-[30ch] [&_[data-component='select-branch-subtitle']]:!text-[0.82rem] md:[&_[data-component='select-branch-subtitle']]:!text-[0.76rem]"
                 contentClassName="flex-1 gap-5"
-                title="지점 불러오는 중"
-                subtitle="계정에 연결된 지점을 정리하고 있습니다."
+                title={<LoadingState data-component="desktop_select-branch_title_loading" label="지점 불러오는 중" inline />}
             >
-                <SelectBranchLoadingSkeleton />
+                <div data-component="desktop_select-branch_loading" className="flex w-full flex-1 flex-col gap-3">
+                    {Array.from({ length: 3 }).map((_, index) => (
+                        <Card key={index} variant="v3" data-component="desktop_select-branch_loading_card">
+                            <CardContent className="flex items-center gap-3 p-4">
+                                <Skeleton className="h-11 w-11 shrink-0" />
+                                <div className="flex-1 space-y-2">
+                                    <Skeleton className="h-4 w-32" />
+                                    <Skeleton className="h-3 w-48 max-w-full" />
+                                </div>
+                                <Skeleton className="h-6 w-16 shrink-0" />
+                            </CardContent>
+                        </Card>
+                    ))}
+                </div>
             </AuthPanel>
         );
     }
@@ -243,9 +233,11 @@ export default function SelectBranchPage() {
                         <Button
                             variant="outline"
                             onClick={handleLogout}
+                            loading={loggingOut}
+                            loadingLabel="로그아웃 중"
                             disabled={loggingOut}
                         >
-                            {loggingOut ? "로그아웃 중..." : "로그아웃"}
+                            로그아웃
                         </Button>
                     </div>
                 </div>
@@ -289,55 +281,59 @@ export default function SelectBranchPage() {
             title="지점 선택"
             subtitle="지점을 선택해 주세요."
         >
+            {selectionError && (
+                <Alert data-component="desktop_select-branch_content_selection-error" variant="destructive">
+                    <AlertDescription data-component="desktop_select-branch_content_selection-error_description">
+                        {selectionError}
+                    </AlertDescription>
+                </Alert>
+            )}
             <div data-component="desktop_select-branch_list" className="flex w-full flex-1 flex-col gap-3">
                 {paginatedBranches.map((org) => (
-                    <Button
-                        key={org.id}
-                        data-component="desktop_select-branch_list_card"
-                        className={`h-auto min-h-0 w-full justify-start rounded-[24px] border-[1.35px] border-v3-border bg-white p-0 text-left font-normal shadow-[0_4px_24px_hsla(214,50%,20%,0.06)] transition-all duration-300 ease-in-out hover:-translate-y-1 hover:border-v3-primary/35 hover:shadow-[0_12px_48px_hsla(214,50%,20%,0.12)] ${
-                            selecting ? "opacity-60 cursor-not-allowed" : ""
-                        }`}
-                        type="button"
-                        variant="ghost"
-                        aria-label={`${org.name} 지점 선택`}
-                        aria-busy={selecting ? "true" : undefined}
-                        disabled={Boolean(selecting)}
-                        onClick={() => !selecting && handleSelectBranch(org.id)}
-                    >
-                        <span className="block w-full p-4">
-                            <span data-component="desktop_select-branch_list_card-row" className="flex items-center justify-between gap-4">
-                                <span data-component="desktop_select-branch_list_card-row_main" className="flex items-center gap-3">
-                                    <Avatar className="h-11 w-11 rounded-[18px] bg-[linear-gradient(180deg,hsl(214,100%,34%),hsl(214,92%,28%))] ring-1 ring-v3-primary/15">
-                                        <AvatarFallback className="rounded-[18px] bg-transparent text-primary-foreground">
-                                            <Building2 className="w-5 h-5" />
-                                        </AvatarFallback>
-                                    </Avatar>
-                                    <span data-component="desktop_select-branch_list_card-row_main_text" className="flex min-w-0 flex-col gap-1">
-                                        <span className="text-base font-semibold tracking-[-0.02em] text-v3-dark">
-                                            {org.name}
-                                        </span>
-                                        {org.description && (
-                                            <span className="text-sm leading-5 text-v3-text-muted">
-                                                {org.description}
+                    <SelectableItemFrame key={org.id} asChild isSelected={false} isInteractive>
+                        <Button
+                            data-component="desktop_select-branch_list_card"
+                            className="h-auto min-h-0 w-full justify-start p-0 text-left font-normal"
+                            type="button"
+                            variant="ghost"
+                            aria-label={`${org.name} 지점 선택`}
+                            aria-busy={selecting ? "true" : undefined}
+                            disabled={Boolean(selecting)}
+                            onClick={() => !selecting && handleSelectBranch(org.id)}
+                        >
+                            <span className="block w-full p-4">
+                                <span data-component="desktop_select-branch_list_card-row" className="flex items-center justify-between gap-4">
+                                    <span data-component="desktop_select-branch_list_card-row_main" className="flex items-center gap-3">
+                                        <Avatar className="h-11 w-11 rounded-[18px] bg-[linear-gradient(180deg,hsl(214,100%,34%),hsl(214,92%,28%))] ring-1 ring-v3-primary/15">
+                                            <AvatarFallback className="rounded-[18px] bg-transparent text-primary-foreground">
+                                                <Building2 className="w-5 h-5" />
+                                            </AvatarFallback>
+                                        </Avatar>
+                                        <span data-component="desktop_select-branch_list_card-row_main_text" className="flex min-w-0 flex-col gap-1">
+                                            <span className="text-base font-semibold tracking-[-0.02em] text-v3-dark">
+                                                {org.name}
                                             </span>
-                                        )}
+                                            {org.description && (
+                                                <span className="text-sm leading-5 text-v3-text-muted">
+                                                    {org.description}
+                                                </span>
+                                            )}
+                                        </span>
                                     </span>
+                                    {selecting === org.id ? (
+                                        <LoadingState data-component="desktop_select-branch_list_card-row_spinner" label="지점 선택 중" size="sm" inline />
+                                    ) : (
+                                        <Badge
+                                            variant={getRoleBadgeVariant(org.role)}
+                                            className="px-2.5 py-1 text-[0.72rem] font-semibold"
+                                        >
+                                            {getRoleLabel(org.role)}
+                                        </Badge>
+                                    )}
                                 </span>
-                                {selecting === org.id ? (
-                                    <span data-component="desktop_select-branch_list_card-row_spinner" className="flex h-8 w-8 items-center justify-center rounded-full bg-v3-primary/10">
-                                        <Spinner size="sm" className="text-v3-primary" />
-                                    </span>
-                                ) : (
-                                    <Badge
-                                        variant={getRoleBadgeVariant(org.role)}
-                                        className="px-2.5 py-1 text-[0.72rem] font-semibold"
-                                    >
-                                        {getRoleLabel(org.role)}
-                                    </Badge>
-                                )}
                             </span>
-                        </span>
-                    </Button>
+                        </Button>
+                    </SelectableItemFrame>
                 ))}
             </div>
             <FooterNavigation

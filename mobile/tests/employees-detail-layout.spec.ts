@@ -1,11 +1,12 @@
 import { expect, type Page, test } from "@playwright/test";
 
+import { expectMeasuredInitialRows } from "./helpers/list-reveal";
 import { QUERY_RETRY_SETTLE_MS } from "./helpers/query-retry";
 
 const MOCK_EMPLOYEES = [
   {
     id: 101,
-    name: "김정인",
+    name: "최가나",
     workArea: ["인천 남동구"],
     phone: "010-1111-2222",
     grade: "A",
@@ -138,9 +139,9 @@ test.describe("employees mobile detail layout", () => {
     await search.fill("남동");
     await expect(rows).toHaveCount(2);
     await expect(rows.filter({ hasText: "박지영" })).toHaveCount(0);
-    await search.fill("김정인");
+    await search.fill("최가나");
     await expect(rows).toHaveCount(1);
-    await expect(rows).toContainText("김정인");
+    await expect(rows).toContainText("최가나");
     await search.fill("");
     await expect(rows).toHaveCount(3);
   });
@@ -162,16 +163,29 @@ test.describe("employees mobile detail layout", () => {
     await page.goto("/employees");
     const rows = page.locator('[data-component="mobile_employees_detail-sheet_stack_list-page_content_list-card_body_section_row"]');
     const search = page.getByRole("textbox", { name: "이름, 근무 지역 검색" });
-    await expect(rows).toHaveCount(8);
+    const scrollContainer = page.locator(".list-card-scroll");
+    const totalEmployees = MOCK_EMPLOYEES.length + matches.length;
+    // Wait for real rows and the footer that reduces the scroll container's height.
+    await expect(rows.first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole("button", { name: "더 많은 항목 불러오기" })).toBeVisible();
+    await expectMeasuredInitialRows(scrollContainer, totalEmployees);
     await search.fill("검색대상");
-    await expect(rows).toHaveCount(8);
     await expect(page.getByRole("button", { name: "전체 12", exact: true })).toBeVisible();
+    const initialMatches = await expectMeasuredInitialRows(scrollContainer, matches.length);
+    expect(initialMatches).toBeLessThan(matches.length);
     await page.getByRole("button", { name: "더 많은 항목 불러오기" }).click();
+    // A shorter viewport can need another sentinel reveal after the first tap.
+    await expect(async () => {
+      await scrollContainer.evaluate((container) => {
+        container.scrollTop = container.scrollHeight;
+      });
+      await expect(rows).toHaveCount(12, { timeout: 1_000 });
+    }).toPass({ timeout: 15_000 });
     await expect(rows).toHaveCount(12);
     await expect(rows.filter({ hasText: "검색대상" })).toHaveCount(12);
     await search.fill("");
     await expect(page.getByRole("button", { name: "전체 15", exact: true })).toBeVisible();
-    await expect(rows).toHaveCount(8);
+    await expectMeasuredInitialRows(scrollContainer, totalEmployees);
   });
 
   test("uses the shared absolute detail-sheet geometry", async ({ page }) => {
@@ -185,7 +199,7 @@ test.describe("employees mobile detail layout", () => {
     const row = page.locator('[data-component="mobile_employees_detail-sheet_stack_list-page_content_list-card_body_section_row"]');
     await expect(row).toHaveCount(3);
     const assignedRow = page.locator('[data-component="mobile_employees_detail-sheet_stack_list-page_content_list-card_body_section_row"]', {
-      hasText: "김정인",
+      hasText: "최가나",
     });
     await expect(assignedRow).toHaveCount(1);
     await assignedRow.click();
@@ -243,7 +257,7 @@ test.describe("employees mobile detail layout", () => {
     await page.goto("/employees");
     const assignedRow = page.locator(
       '[data-component="mobile_employees_detail-sheet_stack_list-page_content_list-card_body_section_row"]',
-      { hasText: "김정인" },
+      { hasText: "최가나" },
     );
     await expect(assignedRow).toBeVisible({ timeout: 15000 });
     await assignedRow.click();

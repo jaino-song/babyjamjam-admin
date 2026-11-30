@@ -7,7 +7,21 @@ import {
     type ServiceRecordRevisionOperationCoordinatorPort,
 } from "application/services/eformsign-document-job-worker.service";
 import { classifyRecovery, EformsignDocumentJobEntity } from "domain/entities/eformsign-document-job.entity";
+import { toJobErrorCode } from "domain/value-objects/eformsign-job-error-code";
+import * as sentryReporting from "infrastructure/observability/service-record-sentry";
 import { createSchedulerLeaseMock } from "../utils/mocks/scheduler-lease.mock";
+
+const mockSentryScope = {
+    setLevel: jest.fn(), setTag: jest.fn(), setContext: jest.fn(), setFingerprint: jest.fn(),
+};
+const mockSentryCapture = jest.fn((error: unknown) => {
+    void error;
+    return "event-id";
+});
+jest.mock("@sentry/nestjs", () => ({
+    withScope: (callback: (scope: typeof mockSentryScope) => unknown) => callback(mockSentryScope),
+    captureException: (error: unknown) => mockSentryCapture(error),
+}));
 
 const branchId = "00000000-0000-0000-0000-000000000010";
 const workerPrincipal = { branchId, source: "worker" as const };
@@ -28,7 +42,7 @@ function job(overrides: Partial<EformsignDocumentJobEntity> = {}): EformsignDocu
             contractData: contractData(),
         },
         payloadFingerprint: "a".repeat(64),
-        progressStep: null,
+        progressDetail: null, progressStep: null,
         attempts: 1,
         nextAttemptAt: new Date(),
         heartbeatAt: new Date(),
@@ -119,6 +133,7 @@ function buildWorker(overrides: {
     contractSupersede?: Record<string, jest.Mock> | ContractSupersedeService;
     notification?: Record<string, jest.Mock>;
     client?: Record<string, jest.Mock>;
+    contractRecovery?: { recoverBeforeCreation: jest.Mock };
 } = {}) {
     const repository = {
         recoverStale: jest.fn().mockResolvedValue([]),
@@ -192,6 +207,8 @@ function buildWorker(overrides: {
         notificationService as never,
         revisionGenerator as never,
         overrides.revisionOperationCoordinator as never,
+        undefined,
+        overrides.contractRecovery as never,
     );
     return {
         worker,
@@ -425,7 +442,7 @@ describe("EformsignDocumentJobWorkerService", () => {
             expect(reconciliation.reconcile).not.toHaveBeenCalled();
             expect(repository.scheduleRetry).toHaveBeenCalledTimes(1);
             const [id, token, nextAttemptAt, code] = repository.scheduleRetry.mock.calls[0];
-            expect([id, token, code]).toEqual([claimed.id, claimed.leaseToken, "operation_lock_unavailable"]);
+            expect([id, token, code]).toEqual([claimed.id, claimed.leaseToken, "OPERATION_LOCK_UNAVAILABLE"]);
             expect((nextAttemptAt as Date).getTime() - Date.now()).toBeGreaterThan(50_000);
             expect((nextAttemptAt as Date).getTime() - Date.now()).toBeLessThanOrEqual(60_000);
         });
@@ -443,9 +460,30 @@ describe("EformsignDocumentJobWorkerService", () => {
             expect(reconciliation.reconcile).not.toHaveBeenCalled();
             expect(repository.scheduleRetry).toHaveBeenCalledTimes(1);
             const [id, token, nextAttemptAt, code] = repository.scheduleRetry.mock.calls[0];
-            expect([id, token, code]).toEqual([claimed.id, claimed.leaseToken, "operation_lock_unavailable"]);
+            expect([id, token, code]).toEqual([claimed.id, claimed.leaseToken, "OPERATION_LOCK_UNAVAILABLE"]);
             expect((nextAttemptAt as Date).getTime() - Date.now()).toBeGreaterThan(50_000);
             expect((nextAttemptAt as Date).getTime() - Date.now()).toBeLessThanOrEqual(60_000);
+        });
+
+        it("passes a normalized pre-send failure code to contract recovery", async () => {
+            const claimed = job({ contractGeneration: "00000000-0000-0000-0000-000000000011" });
+            const contractRecovery = { recoverBeforeCreation: jest.fn().mockResolvedValue("retry") };
+            const { worker, repository, dispatch, reconciliation } = buildWorker({
+                repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+                dispatch: { execute: jest.fn().mockResolvedValue(lockUnavailable) },
+                contractRecovery,
+            });
+
+            await worker.processDueJobs();
+
+            expect(dispatch.execute).toHaveBeenCalled();
+            expect(contractRecovery.recoverBeforeCreation).toHaveBeenCalledWith(
+                { jobId: claimed.id, leaseToken: claimed.leaseToken, contractGeneration: claimed.contractGeneration },
+                expect.any(Date),
+                "OPERATION_LOCK_UNAVAILABLE",
+            );
+            expect(repository.scheduleRetry).not.toHaveBeenCalled();
+            expect(reconciliation.reconcile).not.toHaveBeenCalled();
         });
 
         it("still reconciles a create job whose lock refusal arrives after creating was latched", async () => {
@@ -558,7 +596,7 @@ describe("EformsignDocumentJobWorkerService", () => {
             claimed.id,
             claimed.leaseToken,
             expect.any(Date),
-            reason,
+            toJobErrorCode(reason),
         );
         expect(repository.markReconciling).not.toHaveBeenCalled();
         expect(reconciliation.reconcile).not.toHaveBeenCalled();
@@ -1033,7 +1071,7 @@ describe("EformsignDocumentJobWorkerService", () => {
         expect(repository.markRequiresAttention).toHaveBeenCalledWith(
             claimed.id,
             claimed.leaseToken,
-            "revision_or_business_state_changed",
+            "SERVICE_RECORD_REVISION_DISPATCH_NOT_AUTHORIZED",
         );
     });
 
@@ -1061,8 +1099,49 @@ describe("EformsignDocumentJobWorkerService", () => {
         expect(repository.markRequiresAttention).toHaveBeenCalledWith(
             claimed.id,
             claimed.leaseToken,
-            "ownership_changed",
+            "SERVICE_RECORD_REVISION_DISPATCH_NOT_AUTHORIZED",
         );
+    });
+
+    it.each([
+        { kind: "lost", reason: "ownership_changed", expected: "SERVICE_RECORD_REVISION_DISPATCH_NOT_AUTHORIZED" },
+        { kind: "stale", reason: "SERVICE_RECORD_INITIAL_FINALIZATION_SCOPE_CHANGED", expected: "SERVICE_RECORD_INITIAL_FINALIZATION_SCOPE_CHANGED" },
+        { kind: "stale", reason: "A".repeat(80), expected: "A".repeat(80) },
+        { kind: "lost", reason: "A".repeat(81), expected: "SERVICE_RECORD_REVISION_DISPATCH_NOT_AUTHORIZED" },
+        { kind: "stale", reason: "VALID_CODE:SUFFIX-1", expected: "VALID_CODE:SUFFIX-1" },
+        { kind: "stale", reason: undefined, expected: "SERVICE_RECORD_REVISION_DISPATCH_NOT_AUTHORIZED" },
+    ])("persists the same valid authorization code for legacy attention and terminal outcome %#", async ({ kind, reason, expected }) => {
+        const claimed = job({ source: "auto_finalize", jobType: "finalize_document", documentId: "legacy-doc",
+            payload: { documentId: "legacy-doc" } });
+        const transitioned = job({ status: "requires_attention", autoFinalizeOutcomeAttempts: 2 });
+        const { worker, repository, autoFinalizeScheduler, finalize } = buildWorker({ repository: {
+            claimDue: jest.fn().mockResolvedValue([claimed]),
+            authorizeForDispatch: jest.fn().mockResolvedValue({ kind, reason }),
+            markRequiresAttention: jest.fn().mockResolvedValue(transitioned),
+        } });
+        await worker.processDueJobs();
+        expect(repository.markRequiresAttention).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, expected);
+        expect(autoFinalizeScheduler.recordTerminalFailure).toHaveBeenCalledWith("legacy-doc", expected, 2);
+        expect(finalize.execute).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { reason: "SERVICE_RECORD_REVISION_SNAPSHOT_FACT_MISSING:clientName", expected: "SERVICE_RECORD_REVISION_DISPATCH_NOT_AUTHORIZED" },
+        { reason: "SERVICE_RECORD_REVISION_SNAPSHOT_FACT_MISSING", expected: "SERVICE_RECORD_REVISION_SNAPSHOT_FACT_MISSING" },
+    ])("persists a valid coordinator refusal code %#", async ({ reason, expected }) => {
+        const claimed = job({ payload: revisionOperationPayload() });
+        const coordinator: ServiceRecordRevisionOperationCoordinatorPort = {
+            process: jest.fn().mockResolvedValue({ status: "requires_attention", reason }),
+        };
+        const { worker, repository } = buildWorker({
+            repository: { claimDue: jest.fn().mockResolvedValue([claimed]) },
+            revisionOperationCoordinator: coordinator,
+        });
+        await worker.processDueJobs();
+        expect(coordinator.process).toHaveBeenCalled();
+        expect(repository.markRequiresAttention).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, expected);
+        expect(repository.markReconciling).not.toHaveBeenCalled();
+        expect(repository.scheduleRetry).not.toHaveBeenCalled();
     });
 
     it("fails closed for malformed operation descriptors without invoking the legacy creation path", async () => {
@@ -1780,6 +1859,7 @@ describe("EformsignDocumentJobWorkerService", () => {
             claimed.leaseToken,
             "creating",
             expect.any(Date),
+            "info-inserted",
         );
     });
 
@@ -2054,6 +2134,30 @@ describe("EformsignDocumentJobWorkerService", () => {
             expect(lostAttention.notificationService.sendToBranchUsers).not.toHaveBeenCalled();
         });
 
+        it("does not re-notify a superseded contract failure retained in history", async () => {
+            const failed = job({ status: "failed", progressStep: "superseded", lastErrorCode: "PRE_SEND_RETRY_EXHAUSTED" });
+            const { worker, repository, notificationService, clientRepository } = buildWorker({
+                repository: { listRecentStaffFailures: jest.fn().mockResolvedValue([failed]) },
+            });
+            await worker.processDueJobs(); await flush();
+            expect(repository.listRecentStaffFailures).toHaveBeenCalled();
+            expect(classifyRecovery(failed)).toBeNull();
+            expect(notificationService.sendToBranchUsers).not.toHaveBeenCalled();
+            expect(clientRepository.findById).not.toHaveBeenCalled();
+        });
+
+        it.each([false, true])("does not re-notify a cancelled contract failure with cancellable=%s retained in history", async cancellable => {
+            const failed = job({ status: "failed", progressStep: "cancelled", cancellable, lastErrorCode: "PRE_SEND_RETRY_EXHAUSTED" });
+            const { worker, repository, notificationService, clientRepository } = buildWorker({
+                repository: { listRecentStaffFailures: jest.fn().mockResolvedValue([failed]) },
+            });
+            await worker.processDueJobs(); await flush();
+            expect(repository.listRecentStaffFailures).toHaveBeenCalled();
+            expect(classifyRecovery(failed)).toBeNull();
+            expect(notificationService.sendToBranchUsers).not.toHaveBeenCalled();
+            expect(clientRepository.findById).not.toHaveBeenCalled();
+        });
+
         it("never notifies for auto_finalize or service-record revision jobs", async () => {
             const autoFinalize = job({
                 source: "auto_finalize",
@@ -2163,7 +2267,7 @@ describe("EformsignDocumentJobWorkerService", () => {
                 });
             }
 
-            it("notifies from the entity the reconciliation service transitioned", async () => {
+            it("keeps verify_result for an uncertain transition without a cancellation projection", async () => {
                 const transitioned = job({ status: "requires_attention" });
                 const { worker, reconciliation, notificationService } = reconcilingRun({
                     status: "requires_attention",
@@ -2174,6 +2278,7 @@ describe("EformsignDocumentJobWorkerService", () => {
                 await worker.processDueJobs();
                 await flush();
 
+                expect(transitioned.cancellable).toBeUndefined();
                 expect(reconciliation.reconcile).toHaveBeenCalledTimes(1);
                 expect(notificationService.sendToBranchUsers).toHaveBeenCalledTimes(1);
                 expect(notificationService.sendToBranchUsers).toHaveBeenCalledWith(
@@ -2222,6 +2327,27 @@ describe("EformsignDocumentJobWorkerService", () => {
             });
             afterEach(() => {
                 nowSpy.mockRestore();
+            });
+
+            it.each([true, false])("uses the list recovery copy for requires_attention with cancellable=%s", async cancellable => {
+                const failure = job({ status: "requires_attention", cancellable, clientName: "이산모" });
+                const { worker, repository, notificationService, clientRepository } = buildWorker({
+                    repository: { listRecentStaffFailures: jest.fn().mockResolvedValue([failure]) },
+                });
+
+                await worker.processDueJobs();
+                await flush();
+
+                expect(repository.listRecentStaffFailures).toHaveBeenCalledTimes(1);
+                expect(notificationService.sendToBranchUsers).toHaveBeenCalledTimes(1);
+                expect(notificationService.sendToBranchUsers).toHaveBeenCalledWith(
+                    ...expectedCall(
+                        cancellable ? "계약서 자동 전송 실패 · 이산모" : "전자문서 결과 확인 필요 · 이산모",
+                        cancellable ? "자동 전송에 실패했어요. 눌러서 직접 작성해 주세요." : "전송 여부를 확인하지 못했어요. 눌러서 결과를 확인해 주세요.",
+                        cancellable ? "manual_send" : "verify_result",
+                    ),
+                );
+                expect(clientRepository.findById).not.toHaveBeenCalled();
             });
 
             it("purges and re-notifies once per hour, using the joined client name", async () => {
@@ -2323,6 +2449,7 @@ describe("EformsignDocumentJobWorkerService", () => {
                 status: "queued" as FakeStatus,
                 attempts: 0,
                 progressStep: null as string | null,
+                progressDetail: null as string | null,
                 leaseToken: null as string | null,
                 nextAttemptAt: new Date(0),
                 lastErrorCode: null as string | null,
@@ -2333,6 +2460,7 @@ describe("EformsignDocumentJobWorkerService", () => {
                 status: row.status,
                 attempts: row.attempts,
                 progressStep: row.progressStep,
+                progressDetail: row.progressDetail,
                 leaseToken: row.leaseToken,
                 lastErrorCode: row.lastErrorCode,
             });
@@ -2342,6 +2470,7 @@ describe("EformsignDocumentJobWorkerService", () => {
                 claimDue: jest.fn(async () => {
                     if (row.status !== "queued" || row.nextAttemptAt.getTime() > Date.now()) return [];
                     row.status = "processing";
+                    row.progressDetail = null;
                     row.attempts += 1;
                     row.leaseToken = `00000000-0000-4000-8000-0000000001${String(row.attempts).padStart(2, "0")}`;
                     return [toEntity()];
@@ -2356,9 +2485,11 @@ describe("EformsignDocumentJobWorkerService", () => {
                     row.progressStep = "dispatch_authorized";
                     return { kind: "allow" };
                 }),
-                updateProgress: jest.fn(async (_id: string, leaseToken: string, step: string) => {
+                updateProgress: jest.fn(async (_id: string, leaseToken: string, step: string, _heartbeatAt?: Date, detail?: string) => {
                     if (!holdsLease(leaseToken) || (row.status !== "processing" && row.status !== "reconciling")) return null;
                     progressWrites.push(step);
+                    const stages = ["client-started", "info-inserted", "creating", "sent"];
+                    if (stages.indexOf(detail ?? "") > stages.indexOf(row.progressDetail ?? "")) row.progressDetail = detail!;
                     row.progressStep = step;
                     return toEntity();
                 }),
@@ -2503,6 +2634,7 @@ describe("EformsignDocumentJobWorkerService", () => {
             await Promise.resolve();
             expect(notificationService.sendToBranchUsers).toHaveBeenCalledTimes(1);
             expect(fake.progressWrites.every((step) => step === "dispatch_authorized")).toBe(true);
+            expect(fake.row.progressDetail).toBe("info-inserted");
         });
 
         it("keeps the fence up for the whole attempt: every progress write and heartbeat persists dispatch_authorized", async () => {
@@ -2530,10 +2662,15 @@ describe("EformsignDocumentJobWorkerService", () => {
 
             expect(fake.progressWrites).toEqual(["dispatch_authorized", "dispatch_authorized", "dispatch_authorized"]);
             expect(fake.row.progressStep).toBe("dispatch_authorized");
+            expect(fake.repository.updateProgress.mock.calls.map(call => [call[2], call[4]])).toEqual([
+                ["dispatch_authorized", "client-started"], ["dispatch_authorized", "info-inserted"], ["dispatch_authorized", "info-inserted"],
+            ]);
+            expect(fake.row.progressDetail).toBe("info-inserted");
 
             finish({ ok: false, reason: "editor timeout", fallbackHint: "iframe", durationMs: 1 });
             await processing;
             expect(fake.row.status).toBe("queued");
+            expect(fake.row.progressDetail).toBe("info-inserted");
         });
 
         it("reconciles and never retries when persisting the creating step fails, before the click can run", async () => {
@@ -2643,5 +2780,210 @@ describe("EformsignDocumentJobWorkerService", () => {
             expect(reconciliation.reconcile).toHaveBeenCalledWith(recovered, workerPrincipal);
             expect(repository.scheduleRetry).not.toHaveBeenCalled();
         });
+    });
+});
+
+function initialFinalizationJob(overrides: Partial<EformsignDocumentJobEntity> = {}) {
+    const revisionId = "00000000-0000-4000-8000-000000000021";
+    const requestKey = `service-record-initial-finalization:${revisionId}`;
+    return job({ source: "auto_finalize", requestKey, payload: {
+        kind: "service_record_revision", generationKind: "INITIAL_FINALIZATION", revisionId, revisionNumber: 1,
+        generation: "generation-1", documentStateId: "state-1", documentVersion: 3, snapshotReference: requestKey,
+        context: { branchId, clientId: 7, serviceRecordCaseId: "00000000-0000-4000-8000-000000000020",
+            revisionId, revisionNumber: 1, businessFingerprint: "b".repeat(64), plannedSessionCount: 1,
+            plannedSessionDates: [{ sessionIndex: 1, serviceDate: "2026-08-13" }],
+            documentSyncStatus: "capability_unverified", lifecycleStatus: "READY_TO_FINALIZE", formVersion: 1 },
+        immutablePayload: { generation: "generation-1" }, payloadFingerprint: "b".repeat(64),
+        completeness: "complete", manualReviewRequired: true,
+    }, ...overrides });
+}
+
+describe("INITIAL finalization worker authorization", () => {
+    it("passes the stored context to the repository and renders pending INITIAL only after allow", async () => {
+        const claimed = initialFinalizationJob();
+        const { worker, repository, revisionGenerator } = buildWorker({ repository: {
+            claimDue: jest.fn().mockResolvedValue([claimed]),
+        } });
+        await worker.processDueJobs();
+        expect(repository.authorizeForDispatch).toHaveBeenCalledWith({ jobId: claimed.id, leaseToken: claimed.leaseToken,
+            expectedContext: claimed.payload!["context"] });
+        expect(revisionGenerator.executeRevision).toHaveBeenCalledWith(expect.objectContaining({
+            generationKind: "INITIAL_FINALIZATION", documentSyncStatus: "pending", snapshotReference: claimed.requestKey,
+        }), workerPrincipal);
+        expect(repository.markCompleted).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, "revision-document-1");
+    });
+    it("keeps a repository stale reason and makes no renderer call", async () => {
+        const claimed = initialFinalizationJob();
+        const { worker, repository, revisionGenerator } = buildWorker({ repository: {
+            claimDue: jest.fn().mockResolvedValue([claimed]),
+            authorizeForDispatch: jest.fn().mockResolvedValue({ kind: "stale", reason: "SERVICE_RECORD_INITIAL_FINALIZATION_SCOPE_CHANGED" }),
+        } });
+        await worker.processDueJobs();
+        expect(repository.markRequiresAttention).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, "SERVICE_RECORD_INITIAL_FINALIZATION_SCOPE_CHANGED");
+        expect(revisionGenerator.executeRevision).not.toHaveBeenCalled();
+    });
+    it.each([{ requestKey: "wrong" }, { source: "staff" as const }, { documentId: "doc-1" }])(
+        "refuses a mismatched INITIAL identity %# before the repository", async (change) => {
+            const claimed = initialFinalizationJob(change);
+            const { worker, repository, revisionGenerator } = buildWorker({ repository: { claimDue: jest.fn().mockResolvedValue([claimed]) } });
+            await worker.processDueJobs();
+            expect(repository.authorizeForDispatch).not.toHaveBeenCalled();
+            expect(revisionGenerator.executeRevision).not.toHaveBeenCalled();
+            expect(repository.markRequiresAttention).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, "SERVICE_RECORD_REVISION_CAPABILITY_UNVERIFIED");
+        },
+    );
+    it("does not treat an INITIAL prefix as permission for REVISION_SNAPSHOT", async () => {
+        const initial = initialFinalizationJob();
+        const claimed = initialFinalizationJob({ payload: { ...initial.payload, generationKind: "REVISION_SNAPSHOT" } });
+        const { worker, repository, revisionGenerator } = buildWorker({ repository: { claimDue: jest.fn().mockResolvedValue([claimed]) } });
+        await worker.processDueJobs();
+        expect(repository.authorizeForDispatch).not.toHaveBeenCalled();
+        expect(revisionGenerator.executeRevision).not.toHaveBeenCalled();
+        expect(repository.markRequiresAttention).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, "SERVICE_RECORD_REVISION_MANUAL_REVIEW_REQUIRED");
+    });
+    it("reconciles a renderer failure as manual review without automatic retry", async () => {
+        const claimed = initialFinalizationJob();
+        const { worker, repository, reconciliation } = buildWorker({ repository: {
+            claimDue: jest.fn().mockResolvedValue([claimed]),
+            markReconciling: jest.fn().mockResolvedValue(initialFinalizationJob({ status: "reconciling", progressStep: "creating" })),
+        }, revisionGenerator: { executeRevision: jest.fn().mockRejectedValue(new Error("generation failed")) } });
+        await worker.processDueJobs();
+        expect(repository.markReconciling).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, "creating");
+        expect(repository.markRequiresAttention).toHaveBeenCalledWith(claimed.id, claimed.leaseToken, "SERVICE_RECORD_REVISION_MANUAL_REVIEW_REQUIRED");
+        expect(repository.scheduleRetry).not.toHaveBeenCalled();
+        expect(reconciliation.reconcile).not.toHaveBeenCalled();
+    });
+    it("keeps a recovered genuine INITIAL reconciliation in manual review", async () => {
+        const recovered = initialFinalizationJob({ status: "reconciling", progressStep: "creating" });
+        const { worker, repository, clientRepository, reconciliation } = buildWorker({ repository: { recoverStale: jest.fn().mockResolvedValue([recovered]) } });
+        await worker.processDueJobs();
+        expect(repository.markRequiresAttention).toHaveBeenCalledWith(recovered.id, recovered.leaseToken, "SERVICE_RECORD_REVISION_MANUAL_REVIEW_REQUIRED");
+        expect(clientRepository.findById).not.toHaveBeenCalled();
+        expect(reconciliation.reconcile).not.toHaveBeenCalled();
+    });
+});
+
+describe("document-job worker Sentry coverage", () => {
+    beforeEach(() => jest.clearAllMocks());
+    afterEach(() => jest.restoreAllMocks());
+
+    type TransitionWorker = {
+        notifyTransition(value: EformsignDocumentJobEntity | null): void;
+        notifyStaffFailure(value: EformsignDocumentJobEntity): Promise<void>;
+    };
+
+    it("captures a provider-state transition once and still notifies staff on both paths", () => {
+        const { worker } = buildWorker();
+        const target = worker as unknown as TransitionWorker;
+        const notify = jest.spyOn(target, "notifyStaffFailure").mockResolvedValue(undefined);
+        const transitioned = job({
+            id: "00000000-0000-0000-0000-000000000201",
+            status: "requires_attention", lastErrorCode: "PROVIDER_STATE_UNAVAILABLE",
+            completedAt: new Date("2026-11-18T00:00:00Z"),
+        });
+        target.notifyTransition(transitioned);
+        target.notifyTransition(transitioned);
+        expect(mockSentryCapture).toHaveBeenCalledTimes(1);
+        expect(Object.fromEntries(mockSentryScope.setTag.mock.calls)).toEqual({
+            feature: "document-jobs", app: "backend", runtime: "node", handled: "true",
+            operation: "create_document", "job.status": "requires_attention",
+            "job.error_code": "PROVIDER_STATE_UNAVAILABLE",
+        });
+        expect(mockSentryScope.setFingerprint).toHaveBeenCalledWith([
+            "document-jobs", "create_document", "requires_attention", "PROVIDER_STATE_UNAVAILABLE",
+        ]);
+        expect(mockSentryScope.setContext).toHaveBeenCalledWith("job", {
+            jobId: transitioned.id, jobType: "create_document", status: "requires_attention",
+            errorCode: "PROVIDER_STATE_UNAVAILABLE", attempts: 1,
+        });
+        expect(notify).toHaveBeenCalledTimes(2);
+        expect(notify).toHaveBeenCalledWith(transitioned);
+    });
+
+    it("reports non-contract revision jobs and finalization jobs too", () => {
+        const { worker } = buildWorker();
+        const target = worker as unknown as TransitionWorker;
+        jest.spyOn(target, "notifyStaffFailure").mockResolvedValue(undefined);
+        target.notifyTransition(job({
+            id: "00000000-0000-0000-0000-000000000202",
+            payload: revisionOperationPayload(), requestKey: "service-record-revision",
+            status: "failed", lastErrorCode: "ADOPTION_FAILED",
+        }));
+        target.notifyTransition(job({
+            id: "00000000-0000-0000-0000-000000000203",
+            jobType: "finalize_document", source: "auto_finalize", status: "failed",
+        }));
+        expect(mockSentryCapture).toHaveBeenCalledTimes(2);
+        expect(mockSentryScope.setTag).toHaveBeenCalledWith("operation", "finalize_document");
+    });
+
+    it("reports a requeued job again when only its completion time changed", () => {
+        const { worker } = buildWorker();
+        const target = worker as unknown as TransitionWorker;
+        jest.spyOn(target, "notifyStaffFailure").mockResolvedValue(undefined);
+        const first = job({
+            id: "00000000-0000-0000-0000-000000000205", status: "failed",
+            lastErrorCode: "PRE_SEND_RETRY_EXHAUSTED", attempts: 1,
+            completedAt: new Date("2026-11-18T00:00:00Z"),
+        });
+        target.notifyTransition(first);
+        target.notifyTransition(job({ ...first, completedAt: new Date("2026-11-18T00:01:00Z") }));
+        expect(mockSentryCapture).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not capture missing rows or non-failure transitions", () => {
+        const { worker } = buildWorker();
+        const target = worker as unknown as TransitionWorker;
+        jest.spyOn(target, "notifyStaffFailure").mockResolvedValue(undefined);
+        target.notifyTransition(null);
+        target.notifyTransition(job({ status: "completed" }));
+        expect(mockSentryCapture).not.toHaveBeenCalled();
+    });
+
+    it("preserves the transition and staff notification when Sentry throws", async () => {
+        const transitioned = job({
+            id: "00000000-0000-0000-0000-000000000204",
+            status: "requires_attention", lastErrorCode: "PROVIDER_STATE_UNAVAILABLE",
+        });
+        const { worker, repository } = buildWorker({
+            repository: {
+                claimDue: jest.fn().mockResolvedValue([job({ payload: null })]),
+                markRequiresAttention: jest.fn().mockResolvedValue(transitioned),
+            },
+        });
+        const notify = jest.spyOn(worker as unknown as TransitionWorker, "notifyStaffFailure").mockResolvedValue(undefined);
+        mockSentryCapture.mockImplementationOnce(() => { throw new Error("Sentry unavailable"); });
+        await expect(worker.processDueJobs()).resolves.toBeUndefined();
+        expect(repository.markRequiresAttention).toHaveBeenCalledWith(job().id, job().leaseToken, "MISSING_JOB_PAYLOAD");
+        expect(notify).toHaveBeenCalledWith(transitioned);
+        expect(repository.scheduleRetry).not.toHaveBeenCalled();
+    });
+
+    it("captures the execution cause while preserving the existing retry handling", async () => {
+        const error = new Error("browser disconnected");
+        const capture = jest.spyOn(sentryReporting, "captureBackendError");
+        const { worker, repository } = buildWorker({
+            repository: { claimDue: jest.fn().mockResolvedValue([job()]) },
+            dispatch: { execute: jest.fn().mockRejectedValue(error) },
+        });
+        const handleFailure = jest.spyOn(worker as unknown as {
+            handleExecutionFailure(job: EformsignDocumentJobEntity, evidence: { step?: string }, progress?: string): Promise<void>;
+        }, "handleExecutionFailure");
+        await worker.processDueJobs();
+        expect(capture).toHaveBeenCalledWith(error, { handled: true, operation: "document-job-execution" });
+        expect(handleFailure).toHaveBeenCalledWith(expect.objectContaining({ id: job().id }), { step: undefined }, undefined);
+        expect(repository.scheduleRetry).toHaveBeenCalledWith(job().id, job().leaseToken, expect.any(Date), "HEADLESS_EXECUTION_FAILURE");
+    });
+
+    it("captures a swallowed tick failure and releases the running flag even when Sentry throws", async () => {
+        const error = new Error("repository unavailable");
+        const capture = jest.spyOn(sentryReporting, "captureBackendError").mockImplementation(() => { throw new Error("Sentry unavailable"); });
+        const { worker, repository } = buildWorker({
+            repository: { recoverStale: jest.fn().mockRejectedValueOnce(error).mockResolvedValue([]) },
+        });
+        await expect(worker.processDueJobs()).resolves.toBeUndefined();
+        expect(capture).toHaveBeenCalledWith(error, { handled: true, operation: "document-job-tick" });
+        await worker.processDueJobs();
+        expect(repository.claimDue).toHaveBeenCalledTimes(1);
     });
 });

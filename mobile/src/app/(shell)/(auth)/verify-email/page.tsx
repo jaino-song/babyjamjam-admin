@@ -2,9 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { CheckCircle, AlertTriangle, Loader2 } from "lucide-react";
-import { normalizeApiError } from "@babyjamjam/shared";
+import { CheckCircle, AlertTriangle } from "lucide-react";
+import { summarizeErrorForLog, normalizeApiError } from "@babyjamjam/shared";
 import { authApi } from "@/services/api";
+import { AuthInlineLink } from "@/components/auth/auth-inline-link";
 import { AuthCard } from "@/components/auth/auth-card";
 import { FormField } from "@/components/auth/form-field";
 import { Button } from "@/components/ui/button";
@@ -62,7 +63,7 @@ export default function VerifyEmailPage() {
                     setMessage(verifiedOrCopy(response, "이메일 인증에 실패했어요."));
                 }
             } catch (err) {
-                console.error("Email verification error:", err);
+                console.error("Email verification error:", summarizeErrorForLog(err));
                 setStatus("error");
                 setMessage("네트워크 오류가 발생했어요. 다시 시도해 주세요.");
             }
@@ -91,7 +92,7 @@ export default function VerifyEmailPage() {
                     : "재발송에 실패했어요."),
             });
         } catch (err) {
-            console.error("Resend verification error:", err);
+            console.error("Resend verification error:", summarizeErrorForLog(err));
             setResendMessage({
                 type: "error",
                 text: "네트워크 오류가 발생했어요.",
@@ -106,8 +107,8 @@ export default function VerifyEmailPage() {
         return (
             <AuthCard data-component={VERIFY_EMAIL_BASE} data-slot="auth-verify-email-page" disableAnimation>
                 <div data-component={`${VERIFY_EMAIL_BASE}_loading`} className="flex flex-col items-center gap-4 text-center">
-                    <Loader2 className="h-12 w-12 text-primary animate-spin" />
-                    <p className="text-muted-foreground">이메일 인증 중...</p>
+                    <Spinner size="lg" aria-hidden="true" />
+                    <span className="sr-only">이메일 인증 중...</span>
                 </div>
             </AuthCard>
         );
@@ -169,22 +170,22 @@ export default function VerifyEmailPage() {
                         <Button
                             data-component={`${VERIFY_EMAIL_BASE}_error_resend-form_submit-button`}
                             type="submit"
-                            variant="outline"
+                            variant="default"
                             size="lg"
                             className="w-full"
+                            loading={resendLoading}
+                            loadingLabel="인증 이메일 재발송 중"
                             disabled={resendLoading || !resendEmail.trim()}
                         >
-                            {resendLoading ? <Spinner size="sm" /> : "인증 이메일 재발송"}
+                            인증 이메일 재발송
                         </Button>
                     </form>
 
-                    <Button
-                        data-component={`${VERIFY_EMAIL_BASE}_error_login-button`}
-                        variant="ghost"
-                        onClick={() => router.push("/login")}
-                    >
-                        로그인 페이지로 돌아가기
-                    </Button>
+                    <AuthInlineLink
+                        dataComponent={`${VERIFY_EMAIL_BASE}_error_login-button`}
+                        href="/login"
+                        linkLabel="로그인 페이지로 돌아가기"
+                    />
                 </div>
             </AuthCard>
         );
@@ -221,22 +222,22 @@ export default function VerifyEmailPage() {
                     <Button
                         data-component={`${VERIFY_EMAIL_BASE}_no-token_resend-form_submit-button`}
                         type="submit"
-                        variant="outline"
+                        variant="default"
                         size="lg"
                         className="w-full"
+                        loading={resendLoading}
+                        loadingLabel="인증 이메일 재발송 중"
                         disabled={resendLoading || !resendEmail.trim()}
                     >
-                        {resendLoading ? <Spinner size="sm" /> : "인증 이메일 재발송"}
+                        인증 이메일 재발송
                     </Button>
                 </form>
 
-                <Button
-                    data-component={`${VERIFY_EMAIL_BASE}_no-token_login-button`}
-                    variant="ghost"
-                    onClick={() => router.push("/login")}
-                >
-                    로그인 페이지로 돌아가기
-                </Button>
+                <AuthInlineLink
+                    dataComponent={`${VERIFY_EMAIL_BASE}_no-token_login-button`}
+                    href="/login"
+                    linkLabel="로그인 페이지로 돌아가기"
+                />
             </div>
         </AuthCard>
     );

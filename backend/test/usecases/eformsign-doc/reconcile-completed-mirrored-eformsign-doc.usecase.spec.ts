@@ -1,3 +1,12 @@
+// These business regressions model the explicit legacy/no-authority dependency.
+// Real authority SQL and paired writer denials run in eformsign-contract-authority-writers.spec.ts.
+jest.mock("infrastructure/database/utils/eformsign-contract-authority", () => ({
+    ...jest.requireActual("infrastructure/database/utils/eformsign-contract-authority"),
+    discoverAuthorityClientIds: jest.fn().mockResolvedValue([]),
+    assertAuthorityPointerWrite: jest.fn().mockResolvedValue(undefined),
+    assertNoUnresolvedAuthorityForDocuments: jest.fn().mockResolvedValue(undefined),
+}));
+
 import { ReconcileCompletedMirroredEformsignDocUsecase } from "application/usecases/eformsign-doc/reconcile-completed-mirrored-eformsign-doc.usecase";
 import { LinkMirroredEformsignDocByPhoneUsecase } from "application/usecases/eformsign-doc/link-mirrored-eformsign-doc-by-phone.usecase";
 import { SyncClientEndDateUsecase } from "application/usecases/eformsign-doc/sync-client-end-date.usecase";
@@ -573,7 +582,7 @@ describe("ReconcileCompletedMirroredEformsignDocUsecase with the real linker and
             $transaction: jest.fn((work: (tx: typeof transaction) => Promise<unknown>) => work(transaction)),
         };
         const lifecycle = {
-            ensureForClient: jest.fn().mockResolvedValue(undefined),
+            ensureAllForClient: jest.fn().mockResolvedValue([]),
             resolveCalendarBeforeTransaction: jest.fn().mockResolvedValue(undefined),
             syncEndDateFromMirroredContract: jest.fn().mockResolvedValue(true),
             completeServiceRecordSnapshotIfReady: jest.fn().mockResolvedValue(false),
@@ -643,7 +652,7 @@ describe("ReconcileCompletedMirroredEformsignDocUsecase with the real linker and
 
         expect(transaction.client.updateMany).not.toHaveBeenCalled();
         expect(transaction.eformsign_doc.updateMany).not.toHaveBeenCalled();
-        expect(lifecycle.ensureForClient).not.toHaveBeenCalled();
+        expect(lifecycle.ensureAllForClient).not.toHaveBeenCalled();
         expect(lifecycle.syncEndDateFromMirroredContract).not.toHaveBeenCalled();
         expect(clientRepository.update).not.toHaveBeenCalled();
     });
@@ -672,7 +681,7 @@ describe("ReconcileCompletedMirroredEformsignDocUsecase with the real linker and
             where: { id: 7, branchId: "branch-1", eDocId: null },
             data: { eDocId: "doc-1" },
         });
-        expect(lifecycle.ensureForClient).toHaveBeenCalledTimes(1);
+        expect(lifecycle.ensureAllForClient).toHaveBeenCalledTimes(1);
         expect(lifecycle.syncEndDateFromMirroredContract).toHaveBeenCalledWith(
             expect.objectContaining({
                 clientId: 7,

@@ -1,5 +1,8 @@
+import { Prisma } from "@prisma/client";
+import { MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON } from "domain/constants/message-automation-policy";
 import { BadRequestException, ConflictException, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import { allowsLegacyServiceRecordLink } from "application/services/service-record-legacy-link-target";
 import { ServiceRecordLinkService } from "application/services/service-record-link.service";
 import {
     SERVICE_RECORD_LINK_BRANCH_DISABLED_REASON,
@@ -9,6 +12,7 @@ import {
     SERVICE_RECORD_LINK_RULE_ID,
     SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY,
     SERVICE_RECORD_LINK_SMS_TITLE,
+    getServiceRecordLinkScheduledFor,
 } from "domain/constants/service-record-link-message";
 import {
     MessageTriggerEventType,
@@ -48,8 +52,12 @@ describe("ServiceRecordLinkService", () => {
             $transaction: jest.fn(),
             employee_schedule: {
                 findUnique: jest.fn(),
+                findFirst: jest.fn(),
+                findMany: jest.fn().mockResolvedValue([]),
             },
+            service_record_case: { findMany: jest.fn().mockResolvedValue([]) },
             message_trigger_job: {
+                findUnique: jest.fn().mockResolvedValue(null),
                 updateMany: jest.fn().mockResolvedValue({ count: 0 }),
             },
             message_trigger_rule: {
@@ -156,11 +164,204 @@ describe("ServiceRecordLinkService", () => {
             id: 20,
             name: "김산모",
             serviceStatus: "waiting",
+            fetalConfirmation: null,
             bookingConfirmedAt: new Date("2026-07-01T00:00:00Z"),
             startDate: new Date("2026-07-03T00:00:00.000Z"),
             endDate: new Date("2026-07-12T00:00:00.000Z"),
         },
         ...overrides,
+    });
+
+    it.each([
+        ["selected null", { fetalConfirmation: null }, ["case-1"], true],
+        ["explicit UNCONFIRMED", { fetalConfirmation: "UNCONFIRMED" }, ["case-1"], true],
+        ["explicit undefined", { fetalConfirmation: undefined }, ["case-1"], false],
+        ["corrupt confirmation", { fetalConfirmation: "invalid" }, ["case-1"], false],
+        ["ambiguous history", { fetalConfirmation: "UNCONFIRMED" }, ["case-1", "case-2"], false],
+    ] as const)("checks legacy link eligibility for %s", async (_label, client, ids, allowed) => {
+        const prisma = createPrisma();
+        prisma.service_record_case.findMany.mockResolvedValue(ids.map(id => ({ id })));
+        const schedule = { id: 10, branchId: "branch-1", clientId: 20, primaryEmployeeId: 30, client };
+
+        await expect(allowsLegacyServiceRecordLink(
+            prisma as unknown as Prisma.TransactionClient,
+            schedule as Parameters<typeof allowsLegacyServiceRecordLink>[1],
+        )).resolves.toBe(allowed);
+    });
+
+    it("declines legacy link eligibility when the client projection is incomplete", async () => {
+        const tx = createPrisma() as unknown as Prisma.TransactionClient;
+        const schedule = { id: 10, branchId: "branch-1", clientId: 20, primaryEmployeeId: 30 };
+
+        // @ts-expect-error The Prisma projection must include the client relation.
+        await expect(allowsLegacyServiceRecordLink(tx, schedule)).resolves.toBe(false);
+        // @ts-expect-error The client relation must include the confirmation field.
+        await expect(allowsLegacyServiceRecordLink(tx, { ...schedule, client: {} })).resolves.toBe(false);
+    });
+
+    describe("pre-booking recovery", () => {
+        const originalEpoch = new Date("2026-06-28T03:00:00.000Z");
+        const newEpoch = new Date("2026-06-29T03:00:00.000Z");
+        const assignment = () => {
+            const schedule = createSchedule();
+            return { ...schedule, primaryEmployeeId: schedule.primaryEmployee.id, incarnationId: "assignment-1",
+                client: { ...schedule.client, branchId: schedule.branchId },
+                primaryEmployee: { ...schedule.primaryEmployee, branchId: schedule.branchId } };
+        };
+        const createRecoveryFixture = () => {
+            const tokens = createTokenService();
+            const prisma = {
+                ...createPrisma(),
+                client: { findFirst: jest.fn() },
+                message_log: { findFirst: jest.fn().mockResolvedValue(null) },
+                message_trigger_job: {
+                    findFirst: jest.fn().mockResolvedValue(null),
+                    update: jest.fn().mockResolvedValue(undefined),
+                    updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+                    create: jest.fn(),
+                },
+            };
+            const service = new ServiceRecordLinkService(prisma as never, tokens as never, createConfigService() as never,
+                createJobRepository() as never, createLogRepository() as never, createOverrideRepository() as never,
+                undefined, undefined, createBranchLock(prisma) as never, createAutomationActivationService() as never);
+            return { service, prisma, tokens };
+        };
+
+        it.each([
+            ["the same enabled epoch", new Date(originalEpoch), true],
+            ["OFF", null, false],
+            ["a new epoch after OFF → ON", newEpoch, false],
+        ])("rechecks %s at admission and preserves the original due time", async (_label, currentEpoch, eligible) => {
+            const { service, prisma, tokens } = createRecoveryFixture();
+            const schedule = assignment();
+            const scheduledFor = getServiceRecordLinkScheduledFor(schedule.startDate);
+            schedule.startDate = new Date("2026-07-02T00:00:00.000Z");
+            prisma.$queryRaw.mockResolvedValueOnce([{ id: "original", branch_id: schedule.branchId }])
+                .mockResolvedValueOnce([{ approved: true }]);
+            prisma.employee_schedule.findFirst.mockResolvedValue(schedule);
+            prisma.message_trigger_job.findFirst.mockResolvedValueOnce({ id: "original", recoveryEpoch: originalEpoch,
+                employeeScheduleId: schedule.id, clientId: schedule.clientId, scheduledFor,
+                payload: { scheduleId: schedule.id, employeeId: schedule.primaryEmployeeId, scheduleIncarnationId: schedule.incarnationId } });
+            prisma.message_trigger_rule_branch_override.findUnique.mockResolvedValue({ canceledRetryEnabledAt: currentEpoch, isActive: true });
+
+            expect(await service.sweepRecovery()).toBe(0);
+
+            expect(prisma.message_trigger_job.update).toHaveBeenCalledTimes(1);
+            expect(prisma.message_trigger_job.update).toHaveBeenCalledWith({
+                where: { id: "original", branchId: schedule.branchId },
+                data: eligible ? { nextCheckAt: scheduledFor } : { recoveryState: "ineligible_terminal", nextCheckAt: null },
+            });
+            expect(prisma.message_trigger_job.create).not.toHaveBeenCalled();
+            expect(tokens.issueLink).not.toHaveBeenCalled();
+            expect(tokens.prepareLink).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["waiting", "2026-07-01T00:00:00Z", "waiting", true],
+            ["active", "2026-07-04T00:00:00Z", "waiting", true],
+            ["completed", "2026-07-13T00:00:00Z", "waiting", false],
+            ["terminated", "2026-07-01T00:00:00Z", "terminated", false],
+            ["replacement_requested", "2026-07-01T00:00:00Z", "replacement_requested", false],
+        ])("persists an observed exit to %s in the customer write transaction", async (status, time, storedStatus, eligible) => {
+            const now = new Date(time);
+            jest.setSystemTime(now);
+            const { service, prisma } = createRecoveryFixture();
+            const schedule = assignment();
+            prisma.client.findFirst.mockResolvedValue({ ...schedule.client, serviceStatus: storedStatus });
+            prisma.employee_schedule.findMany.mockResolvedValue([schedule] as never);
+            prisma.message_trigger_job.findFirst.mockResolvedValueOnce({ id: "original" });
+
+            await service.recordClientTransitionInTransaction(prisma as never, schedule.branchId, schedule.clientId,
+                { ...schedule.client, bookingConfirmedAt: null });
+
+            const enrollment = { recoveryEpoch: { not: null }, employeeSchedule: { is: {
+                branchId: schedule.branchId, clientId: schedule.clientId, replaced: false, terminatedAt: null,
+            } } };
+            const where = { branchId: schedule.branchId, clientId: schedule.clientId, status: "canceled",
+                cancelReason: SERVICE_RECORD_LINK_PRE_BOOKING_REASON, canceledByUser: false,
+                recoveryReason: "record_link_pre_booking", recoveryState: "awaiting_transition" };
+            expect(prisma.message_trigger_job.updateMany).toHaveBeenNthCalledWith(1, {
+                where: expect.objectContaining({ ...where, ...(eligible ? { NOT: enrollment } : {}) }),
+                data: { recoveryState: "ineligible_terminal", recoveryTransitionStatus: status },
+            });
+            expect(prisma.message_trigger_job.updateMany).toHaveBeenCalledTimes(eligible ? 2 : 1);
+            if (eligible) {
+                expect(prisma.message_trigger_job.updateMany).toHaveBeenNthCalledWith(2, {
+                    where: expect.objectContaining({ ...where, ...enrollment }),
+                    data: { recoveryState: "eligible", recoveryTransitionStatus: status, nextCheckAt: now },
+                });
+            }
+        });
+    });
+
+    it("routes a date change through automatic-only replacement under current source locks", async () => {
+        const prisma = createPrisma(), jobs = createJobRepository(), logs = createLogRepository(), tokens = createTokenService();
+        const schedule = createSchedule({ primaryEmployeeId: 30 });
+        prisma.employee_schedule.findUnique.mockResolvedValue(schedule);
+        prisma.employee_schedule.findFirst.mockResolvedValue(schedule);
+        prisma.employee_schedule.findMany.mockResolvedValue([schedule] as never);
+        prisma.message_trigger_job.findUnique.mockResolvedValue({ id: "automatic", branchId: "branch-1", clientId: 20,
+            employeeScheduleId: 10, status: "pending" } as never);
+        const lock = createBranchLock(prisma);
+        const service = new ServiceRecordLinkService(prisma as never, tokens as never, createConfigService() as never,
+            jobs as never, logs as never, createOverrideRepository() as never, undefined, undefined, lock as never,
+            createAutomationActivationService() as never);
+        expect(await service.scheduleForServiceStart(10, { rescheduleAutomatic: true, branchId: "branch-1" })).toBe(true);
+        expect(jobs.replacePendingJobsUnlessInFlight).toHaveBeenCalledWith(expect.objectContaining({
+            dedupeKey: `${SERVICE_RECORD_LINK_RULE_ID}:schedule:10:primary`, branchId: "branch-1", employeeScheduleId: 10,
+        }), SERVICE_RECORD_LINK_RESCHEDULED_REASON, { automaticOnly: true, requireActiveLinkToken: "efl_token", transaction: prisma });
+        expect(jobs.promoteAutomaticSchedulingClaim).not.toHaveBeenCalled();
+        expect(logs.findRetryableServiceRecordSmsByScheduleId).not.toHaveBeenCalled();
+        expect(prisma.employee_schedule.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 10, branchId: "branch-1", clientId: 20 } }));
+        jobs.replacePendingJobsUnlessInFlight.mockResolvedValueOnce({ kind: "in_flight", inFlightJobIds: ["automatic"] } as never);
+        await expect(service.scheduleForServiceStart(10, { rescheduleAutomatic: true, branchId: "branch-1" })).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it.each(["pending", "canceled"])("reconciles an eligible past start with an existing %s automatic link", async (status) => {
+        const prisma = createPrisma(), jobs = createJobRepository(), tokens = createTokenService();
+        const schedule = createSchedule({ primaryEmployeeId: 30, startDate: new Date("2026-06-30T00:00:00Z") });
+        prisma.employee_schedule.findUnique.mockResolvedValue(schedule);
+        prisma.employee_schedule.findFirst.mockResolvedValue(schedule);
+        prisma.message_trigger_job.findUnique.mockResolvedValue({ id: "automatic", branchId: "branch-1", clientId: 20,
+            employeeScheduleId: 10, status, cancelReason: status === "canceled" ? SERVICE_RECORD_LINK_ENDED_REASON : null } as never);
+        const service = new ServiceRecordLinkService(prisma as never, tokens as never, createConfigService() as never,
+            jobs as never, createLogRepository() as never, createOverrideRepository() as never, undefined, undefined,
+            createBranchLock(prisma) as never, createAutomationActivationService() as never);
+        expect(await service.scheduleForServiceStart(10, { rescheduleAutomatic: true, branchId: "branch-1" })).toBe(true);
+        expect(jobs.replacePendingJobsUnlessInFlight).toHaveBeenCalledWith(expect.objectContaining({
+            scheduledFor: new Date("2026-06-29T03:00:00Z"),
+            dedupeKey: `${SERVICE_RECORD_LINK_RULE_ID}:schedule:10:primary`,
+        }), SERVICE_RECORD_LINK_RESCHEDULED_REASON, expect.objectContaining({ automaticOnly: true, transaction: prisma }));
+        expect(jobs.promoteAutomaticSchedulingClaim).not.toHaveBeenCalled();
+    });
+
+    it.each(["ended", "pre_booking", "terminated"])("keeps an existing automatic link canceled while the schedule is %s", async (state) => {
+        const prisma = createPrisma(), jobs = createJobRepository(), tokens = createTokenService();
+        const schedule = createSchedule({ primaryEmployeeId: 30, startDate: new Date("2026-06-20T00:00:00Z"),
+            ...(state === "ended" ? { endDate: new Date("2026-06-30T00:00:00Z") } : {}),
+            ...(state === "terminated" ? { terminatedAt: new Date("2026-06-30T00:00:00Z") } : {}),
+        });
+        if (state === "pre_booking") Object.assign(schedule.client, { serviceStatus: "pre_booking", bookingConfirmedAt: null });
+        prisma.employee_schedule.findUnique.mockResolvedValue(schedule);
+        prisma.message_trigger_job.findUnique.mockResolvedValue({ id: "automatic", branchId: "branch-1", clientId: 20,
+            employeeScheduleId: 10, status: "canceled", cancelReason: SERVICE_RECORD_LINK_ENDED_REASON } as never);
+        const service = new ServiceRecordLinkService(prisma as never, tokens as never, createConfigService() as never,
+            jobs as never, createLogRepository() as never, createOverrideRepository() as never, undefined, undefined,
+            createBranchLock(prisma) as never, createAutomationActivationService() as never);
+        expect(await service.scheduleForServiceStart(10, { rescheduleAutomatic: true, branchId: "branch-1" })).toBe(false);
+        expect(tokens.issueLink).not.toHaveBeenCalled();
+        expect(jobs.replacePendingJobsUnlessInFlight).not.toHaveBeenCalled();
+        expect(jobs.promoteAutomaticSchedulingClaim).not.toHaveBeenCalled();
+    });
+
+    it("rejects a date-link request for another branch before token or queue writes", async () => {
+        const prisma = createPrisma(), jobs = createJobRepository(), tokens = createTokenService();
+        prisma.employee_schedule.findUnique.mockResolvedValue(createSchedule());
+        const service = new ServiceRecordLinkService(prisma as never, tokens as never, createConfigService() as never,
+            jobs as never, createLogRepository() as never, createOverrideRepository() as never, undefined, undefined,
+            createBranchLock(prisma) as never, createAutomationActivationService() as never);
+        await expect(service.scheduleForServiceStart(10, { rescheduleAutomatic: true, branchId: "other" })).rejects.toBeInstanceOf(ConflictException);
+        expect(tokens.issueLink).not.toHaveBeenCalled(); expect(jobs.replacePendingJobsUnlessInFlight).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -242,7 +443,7 @@ describe("ServiceRecordLinkService", () => {
             expect(prisma.employee_schedule.findUnique).toHaveBeenCalledWith({
                 where: { id: 10 },
                 include: { primaryEmployee: true,
-                    client: { select: { serviceStatus: true, startDate: true, endDate: true, bookingConfirmedAt: true } } },
+                    client: { select: { serviceStatus: true, startDate: true, endDate: true, bookingConfirmedAt: true, fetalConfirmation: true } } },
             });
         }
         expect(prisma.message_trigger_rule.upsert).not.toHaveBeenCalled();
@@ -254,7 +455,7 @@ describe("ServiceRecordLinkService", () => {
         for (const mock of Object.values(logs)) expect(mock).not.toHaveBeenCalled();
     });
 
-    it("issues a token expiring at next-day midnight and schedules SMS for previous-day noon KST", async () => {
+    it("issues a token expiring at end + 8 midnight and schedules SMS for previous-day noon KST", async () => {
         const prisma = createPrisma();
         const tokenService = createTokenService();
         const jobRepository = createJobRepository();
@@ -279,7 +480,7 @@ describe("ServiceRecordLinkService", () => {
             scheduleId: 10,
             employeeId: 30,
             expectedPhone: "010-1111-2222",
-            expiresAt: new Date("2026-07-12T15:00:00.000Z"),
+            expiresAt: new Date("2026-07-19T15:00:00.000Z"),
         });
         const job = jobRepository.promoteAutomaticSchedulingClaim.mock.calls[0]?.[2] as MessageTriggerJobEntity;
         expect(job.ruleId).toBe(SERVICE_RECORD_LINK_RULE_ID);
@@ -302,8 +503,8 @@ describe("ServiceRecordLinkService", () => {
         ["end date passed", { endDate: new Date("2026-11-01T00:00:00.000Z") }, false],
         ["terminated schedule", { terminatedAt: new Date() }, false],
         ["replaced schedule", { replaced: true }, false],
-        ["completed client", { client: { id: 20, name: "김산모", serviceStatus: "completed" } }, false],
-        ["terminated client", { client: { id: 20, name: "김산모", serviceStatus: "terminated" } }, false],
+        ["completed client", { client: { id: 20, name: "김산모", serviceStatus: "completed", fetalConfirmation: null } }, false],
+        ["terminated client", { client: { id: 20, name: "김산모", serviceStatus: "terminated", fetalConfirmation: null } }, false],
     ])("gates automatic scheduling for %s", async (_name, overrides, eligible) => {
         jest.setSystemTime(new Date("2026-11-02T06:00:00.000Z"));
         const prisma = createPrisma();
@@ -338,7 +539,7 @@ describe("ServiceRecordLinkService", () => {
         }
     });
 
-    it("refuses automatic scheduling exactly at next-day midnight expiry", async () => {
+    it("refuses automatic scheduling exactly at next-day midnight service end", async () => {
         jest.setSystemTime(new Date("2026-11-14T15:00:00.000Z"));
         const prisma = createPrisma();
         const tokenService = createTokenService();
@@ -363,9 +564,9 @@ describe("ServiceRecordLinkService", () => {
         expect(jobRepository.promoteAutomaticSchedulingClaim).not.toHaveBeenCalled();
     });
 
-    describe("expiry at the next-day midnight boundary", () => {
-        // Schedule end date 2026-07-12 (KST) -> normal expiry 2026-07-12T15:00:00.000Z.
-        const NORMAL_EXPIRY = new Date("2026-07-12T15:00:00.000Z");
+    describe("expiry at the end + 8 midnight boundary", () => {
+        // Schedule end date 2026-07-12 (KST) -> normal expiry 2026-07-19T15:00:00.000Z.
+        const NORMAL_EXPIRY = new Date("2026-07-19T15:00:00.000Z");
         const buildBoundaryService = () => {
             const prisma = createPrisma();
             const tokenService = createTokenService();
@@ -390,7 +591,7 @@ describe("ServiceRecordLinkService", () => {
             await service.sendNow(10);
 
             const issuedExpiry = tokenService.issueLink.mock.calls[0]?.[0].expiresAt as Date;
-            expect(issuedExpiry).toEqual(new Date(NORMAL_EXPIRY.getTime() + 24 * 60 * 60 * 1000));
+            expect(issuedExpiry).toEqual(new Date("2026-07-20T15:00:00.000Z"));
         });
 
         it("late reissue one millisecond before the expiry keeps the normal expiry", async () => {
@@ -402,8 +603,8 @@ describe("ServiceRecordLinkService", () => {
             expect(tokenService.issueLink.mock.calls[0]?.[0].expiresAt).toEqual(NORMAL_EXPIRY);
         });
 
-        it("automatic scheduling one millisecond before the expiry issues the normal expiry", async () => {
-            jest.setSystemTime(new Date(NORMAL_EXPIRY.getTime() - 1));
+        it("automatic scheduling one millisecond before service ends issues the end + 8 expiry", async () => {
+            jest.setSystemTime(new Date("2026-07-12T14:59:59.999Z"));
             const { service, tokenService } = buildBoundaryService();
 
             expect(await service.scheduleForServiceStart(10)).toBe(true);
@@ -412,7 +613,7 @@ describe("ServiceRecordLinkService", () => {
         });
     });
 
-    it("extends the stored token expiry to midnight after the extended end date", async () => {
+    it("extends the stored token expiry to midnight on extended end + 8", async () => {
         const prisma = createPrisma();
         const tokenService = createTokenService();
         const service = new ServiceRecordLinkService(
@@ -423,7 +624,7 @@ describe("ServiceRecordLinkService", () => {
             createOverrideRepository() as unknown as IMessageTriggerRuleBranchOverrideRepository,
         );
         await service.extendExpiryForEndDate(10, new Date("2026-11-17T00:00:00.000Z"));
-        expect(tokenService.extendExpiryForSchedule).toHaveBeenCalledWith(10, new Date("2026-11-17T15:00:00.000Z"));
+        expect(tokenService.extendExpiryForSchedule).toHaveBeenCalledWith(10, new Date("2026-11-24T15:00:00.000Z"));
     });
 
     it("keeps expiry extension and revoke available when the pre_booking lifecycle returns null", async () => {
@@ -444,7 +645,7 @@ describe("ServiceRecordLinkService", () => {
         await expect(service.extendExpiryForEndDate(10, new Date("2026-11-17"))).resolves.toBeUndefined();
         await expect(service.revoke(10)).resolves.toBeUndefined();
         expect(lifecycle.ensureForSchedule).toHaveBeenCalledWith(10);
-        expect(tokens.extendExpiryForSchedule).toHaveBeenCalledWith(10, new Date("2026-11-17T15:00:00.000Z"));
+        expect(tokens.extendExpiryForSchedule).toHaveBeenCalledWith(10, new Date("2026-11-24T15:00:00.000Z"));
         expect(tokens.revokeForSchedule).toHaveBeenCalledWith(10, FENCE_TRANSACTION);
     });
 
@@ -466,7 +667,7 @@ describe("ServiceRecordLinkService", () => {
         }));
         expect(await service.sendNow(10)).toMatchObject({ jobId: "job-1", scheduledFor: new Date() });
         expect(tokenService.issueLink).toHaveBeenCalledWith(expect.objectContaining({
-            expiresAt: new Date("2026-11-16T00:00:00.000Z"),
+            expiresAt: new Date("2026-11-21T15:00:00.000Z"),
         }));
         expect(jobRepository.promoteAutomaticSchedulingClaim).not.toHaveBeenCalled();
     });
@@ -576,7 +777,7 @@ describe("ServiceRecordLinkService", () => {
         expect(tokenService.issueLink).not.toHaveBeenCalled();
     });
 
-    it("keeps authentication tied to the provider when the delivery phone is overridden", async () => {
+    it("prepares a link only for the assigned provider phone", async () => {
         const prisma = createPrisma();
         const tokenService = createTokenService();
         const jobRepository = createJobRepository();
@@ -591,7 +792,12 @@ describe("ServiceRecordLinkService", () => {
         );
         prisma.employee_schedule.findUnique.mockResolvedValue(createSchedule());
 
-        const result = await service.prepareLink(10, "010-6621-1878");
+        await expect(service.prepareLink(10, "010-0000-6621")).rejects.toMatchObject({
+            response: { code: "SERVICE_RECORD_WRITE_TARGET_CHANGED" },
+        });
+        expect(tokenService.prepareLink).not.toHaveBeenCalled();
+        expect(tokenService.reuseActiveLink).not.toHaveBeenCalled();
+        const result = await service.prepareLink(10, "01011112222");
 
         expect(tokenService.reuseActiveLink).toHaveBeenCalledWith(expect.objectContaining({
             branchId: "branch-1",
@@ -683,7 +889,7 @@ describe("ServiceRecordLinkService", () => {
         expect(jobRepository.upsertPending).not.toHaveBeenCalled();
     });
 
-    it("sendNow overrides SMS delivery while retaining the current provider verification phone", async () => {
+    it("sendNow refuses another receiver and normalizes the assigned verification phone", async () => {
         const prisma = createPrisma();
         const tokenService = createTokenService();
         const jobRepository = createJobRepository();
@@ -697,7 +903,13 @@ describe("ServiceRecordLinkService", () => {
         );
         prisma.employee_schedule.findUnique.mockResolvedValue(createSchedule());
 
-        await service.sendNow(10, "efl_prepared", "01066211878");
+        await expect(service.sendNow(10, "efl_prepared", "01000006621")).rejects.toMatchObject({
+            response: { code: "SERVICE_RECORD_WRITE_TARGET_CHANGED" },
+        });
+        expect(tokenService.activatePreparedLink).not.toHaveBeenCalled();
+        expect(jobRepository.replacePendingJobsUnlessInFlight).not.toHaveBeenCalled();
+
+        await service.sendNow(10, "efl_prepared", "010-1111-2222");
 
         expect(tokenService.activatePreparedLink).toHaveBeenCalledWith(expect.objectContaining({
             linkToken: "efl_prepared",
@@ -708,8 +920,8 @@ describe("ServiceRecordLinkService", () => {
         }));
         expect(tokenService.issueLink).not.toHaveBeenCalled();
         const job = jobRepository.replacePendingJobsUnlessInFlight.mock.calls[0]?.[0] as MessageTriggerJobEntity;
-        expect(job.recipientPhone).toBe("01066211878");
-        expect(job.payload.recipientPhone).toBe("01066211878");
+        expect(job.recipientPhone).toBe("01011112222");
+        expect(job.payload.recipientPhone).toBe("01011112222");
         expect(job.payload.buttonUrl).toBe("https://mobile.test/service-record/efl_prepared");
         expect(job.payload.messageBody).toContain("https://mobile.test/service-record/efl_prepared");
     });
@@ -821,7 +1033,7 @@ describe("ServiceRecordLinkService", () => {
         const completedClientSchedule = () => createSchedule({
             startDate: new Date("2026-11-03T00:00:00.000Z"),
             endDate: new Date("2026-11-14T00:00:00.000Z"),
-            client: { id: 20, name: "김산모", serviceStatus: "completed" },
+            client: { id: 20, name: "김산모", serviceStatus: "completed", fetalConfirmation: null },
         });
 
         beforeEach(() => {
@@ -957,6 +1169,44 @@ describe("ServiceRecordLinkService", () => {
         expect(sql.strings.join("?")).toContain("blocker.\"status\" IN ('pending', 'processing', 'dispatching', 'sent', 'needs_setup')");
         expect(sql.strings.join("?")).toContain('"canceled_by_user" = false');
     });
+
+    it.each([MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON, SERVICE_RECORD_LINK_ENDED_REASON])(
+        "honors the base record-link claim and blocker allow-lists for %s while keeping new schedules eligible", async (reason) => {
+            const prisma = createPrisma();
+            const tokens = createTokenService();
+            const jobs = createJobRepository();
+            const service = new ServiceRecordLinkService(
+                prisma as unknown as PrismaService, tokens as never, createConfigService() as unknown as ConfigService, jobs as never,
+                createLogRepository() as never, createOverrideRepository() as never, undefined, undefined,
+                createBranchLock(prisma) as never, createAutomationActivationService() as never,
+            );
+            prisma.employee_schedule.findUnique.mockImplementation(async ({ where }) => createSchedule({ id: where.id }));
+            prisma.$queryRaw.mockImplementation(async (sql: Prisma.Sql) => {
+                const boundValues = (params: string) => [...params.matchAll(/\$(\d+)/g)].map((param) => sql.values[Number(param[1]) - 1]);
+                const blocker = /blocker\."cancel_reason" NOT IN \(([^)]+)\)/.exec(sql.text);
+                const reclaim = /"message_trigger_job"\."cancel_reason" IN \(([^)]+)\)/.exec(sql.text);
+                expect(blocker).not.toBeNull();
+                expect(reclaim).not.toBeNull();
+                const expected = reason === SERVICE_RECORD_LINK_ENDED_REASON;
+                expect(boundValues(blocker![1]!)).toEqual(expect.arrayContaining([SERVICE_RECORD_LINK_ENDED_REASON]));
+                expect(boundValues(reclaim![1]!)).toEqual(expect.arrayContaining([SERVICE_RECORD_LINK_ENDED_REASON]));
+                expect(boundValues(blocker![1]!).includes(reason)).toBe(expected);
+                expect(boundValues(reclaim![1]!).includes(reason)).toBe(expected);
+                const sameSchedule = sql.values.includes("system:service_record_link:schedule:10:primary");
+                if (sameSchedule && (!boundValues(blocker![1]!).includes(reason) || !boundValues(reclaim![1]!).includes(reason))) return [];
+                return [{ id: "claim-1", claim_version: "2026-07-09 00:00:00.123456+00" }];
+            });
+            const reclaimable = reason === SERVICE_RECORD_LINK_ENDED_REASON;
+            await expect(service.scheduleForServiceStart(10)).resolves.toBe(reclaimable);
+            expect(jobs.promoteAutomaticSchedulingClaim).toHaveBeenCalledTimes(reclaimable ? 1 : 0);
+            expect(tokens.issueLink).toHaveBeenCalledTimes(reclaimable ? 1 : 0);
+            jobs.promoteAutomaticSchedulingClaim.mockClear();
+
+            await expect(service.scheduleForServiceStart(11)).resolves.toBe(true);
+            expect(jobs.promoteAutomaticSchedulingClaim).toHaveBeenCalledTimes(1);
+            expect(jobs.promoteAutomaticSchedulingClaim.mock.calls[0]?.[2]).toMatchObject({ employeeScheduleId: 11, status: "pending" });
+        },
+    );
 
     it("promotes the owned automatic marker instead of generic failed-row upsert", async () => {
         const prisma = createPrisma();
@@ -1640,7 +1890,7 @@ describe("ServiceRecordLinkService", () => {
         expect(logRepository.save).not.toHaveBeenCalled();
     });
 
-    it("reports missing registered authentication phone even when delivery is overridden", async () => {
+    it("requires a registered authentication phone even when the request supplies a number", async () => {
         const prisma = createPrisma();
         const tokenService = createTokenService();
         const service = new ServiceRecordLinkService(
@@ -1650,9 +1900,9 @@ describe("ServiceRecordLinkService", () => {
             createOverrideRepository() as unknown as IMessageTriggerRuleBranchOverrideRepository,
         );
         prisma.employee_schedule.findUnique.mockResolvedValue(createSchedule({ primaryEmployee: { id: 30, name: "홍제공", phone: "", birthday: "900101" } }));
-        await expect(service.prepareLink(10, "01066211878")).rejects.toBeInstanceOf(BadRequestException);
-        await expect(service.prepareLink(10, "01066211878")).rejects.toMatchObject({ response: { code: "INVALID_PROVIDER_PHONE" } });
-        await expect(service.sendNow(10, undefined, "01066211878")).rejects.toBeInstanceOf(BadRequestException);
+        await expect(service.prepareLink(10, "01000006621")).rejects.toBeInstanceOf(BadRequestException);
+        await expect(service.prepareLink(10, "01000006621")).rejects.toMatchObject({ response: { code: "INVALID_PROVIDER_PHONE" } });
+        await expect(service.sendNow(10, undefined, "01000006621")).rejects.toBeInstanceOf(BadRequestException);
         expect(tokenService.prepareLink).not.toHaveBeenCalled();
         expect(tokenService.issueLink).not.toHaveBeenCalled();
     });
@@ -1721,7 +1971,7 @@ describe("ServiceRecordLinkService", () => {
         await expect(service.scheduleForServiceStart(10)).rejects.toThrow("token unavailable");
     });
 
-    it("extends an existing token to midnight KST after the end date", async () => {
+    it("extends an existing token to midnight KST on end + 8", async () => {
         const tokenService = createTokenService();
         const service = new ServiceRecordLinkService(
             createPrisma() as unknown as PrismaService,
@@ -1736,7 +1986,7 @@ describe("ServiceRecordLinkService", () => {
 
         expect(tokenService.extendExpiryForSchedule).toHaveBeenCalledWith(
             10,
-            new Date("2026-07-12T15:00:00.000Z"),
+            new Date("2026-07-19T15:00:00.000Z"),
         );
     });
 
@@ -1884,9 +2134,8 @@ describe("ServiceRecordLinkService", () => {
             );
             expect(occurrences).toHaveLength(2);
             expect(sql.values.filter((value) => value === SERVICE_RECORD_LINK_ENDED_REASON)).toHaveLength(2);
-            // A job cancelled at dispatch because the client was 예약 전 must be re-claimable once
-            // the client leaves 예약 전 (the schedule is not re-created by anything else).
-            expect(sql.values.filter((value) => value === SERVICE_RECORD_LINK_PRE_BOOKING_REASON)).toHaveLength(2);
+            // A pre-booking cancellation stays terminal at both ordinary scheduling fences.
+            expect(sql.values).not.toContain(SERVICE_RECORD_LINK_PRE_BOOKING_REASON);
             for (const reason of [
                 "Service record access revoked",
                 "Service record link reset without resend",

@@ -28,6 +28,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { Spinner } from "@/components/ui/spinner";
 import { MobileTaskControls } from "./MobileTaskControls";
 import type { MobileAgentTaskCommand, MobileAgentTaskMutationResult } from "@/hooks/useAgentChat";
 
@@ -74,14 +75,21 @@ type Props = {
     onTaskCommand?: (taskId: string, command: MobileAgentTaskCommand) => Promise<MobileAgentTaskMutationResult | void> | MobileAgentTaskMutationResult | void;
 };
 
+/** Unknown parts render a safe fallback; only structural markers and blank text are invisible. */
+export function hasRenderableAgentPart(parts: readonly { type: string; text?: string }[]): boolean {
+    return parts.some((part) => part.type !== "step-start" && part.type !== "reasoning"
+        && (part.type !== "text" || Boolean(part.text?.trim())));
+}
+
 export function MobileAgentPartRegistry({ "data-component": dataComponent, part, onEntitySelect, onApproveAction, onRejectAction, onSubmitForm, onTaskEntitySelect, task, terminalActionIds, taskBusy = false, taskNeedsReconciliation = false, onTaskPatch, onTaskCommand }: Props) {
     if (part.type === "step-start") return null;
     if (part.type === "reasoning") return null;
+    if (part.type === "text" && !part.text?.trim()) return null;
     if (part.type === "text") return <AgentMarkdownText data-component={dataComponent} text={part.text ?? ""} />;
     if (part.type === "dynamic-tool" || part.type.startsWith("tool-")) {
         if (part.state === "output-error") return <p data-slot="tool-error" className="text-sm text-muted-foreground">{part.errorText ?? "도구 결과를 표시할 수 없어요."}</p>;
         if (part.state === "output-available") return <details data-slot="tool-result" className="rounded-lg border p-2"><summary className="text-sm font-medium">{part.toolName ?? part.type.replace(/^tool-/, "").replaceAll("_", ".")} 결과</summary><pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words text-xs">{JSON.stringify(part.output, null, 2)?.slice(0, 4000)}</pre></details>;
-        return <p data-slot="tool-progress" className="text-sm text-muted-foreground">처리 중…</p>;
+        return <div data-component={dataComponent} data-slot="tool-progress" role="status"><Spinner size="sm" aria-hidden="true" /><span className="sr-only">처리 중…</span></div>;
     }
     if (part.type === "data-activity") {
         const parsed = AgentActivityPartSchema.safeParse(part.data);
@@ -140,6 +148,9 @@ export function MobileAgentPartRegistry({ "data-component": dataComponent, part,
     if (part.type === "data-action-proposal") {
         const parsed = AgentActionProposalPartSchema.safeParse(part.data);
         if (!parsed.success) return <Fallback />;
+        if (parsed.data.capability === "service-records.edit" && !terminalActionIds?.has(parsed.data.actionId)) {
+            return <p data-component={dataComponent} data-slot="desktop-approval-note" data-source-component="MobileAgentPartRegistry" className="text-sm text-muted-foreground">제공기록지 정정은 PC 관리자 화면에서 승인해 주세요.</p>;
+        }
         const candidates = [
             { clientId: contactId(parsed.data.target?.clientId) },
             { employeeId: contactId(parsed.data.target?.employeeId) },

@@ -1,38 +1,26 @@
 "use client";
 
-import { useState } from "react";
-import Link from "next/link";
-import {
-  AlertCircle,
-  CheckCircle2,
-  Clock3,
-  FileSignature,
-  History,
-  LoaderCircle,
-  RefreshCw,
-} from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 
-import { StatusBadge } from "@/components/app/ui/status-badge";
-import { AnimatedSlotList } from "@/components/app/v3/AnimatedSlotList";
-import { AnimatedSlotListItemContent } from "@/components/app/v3/AnimatedSlotListItemContent";
-import { EmptyState } from "@/components/app/v3/EmptyState";
 import { Button } from "@/components/ui/button";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetTitle,
-  SheetTrigger,
-} from "@/components/ui/sheet";
-import { Spinner } from "@/components/ui/spinner";
-import { isRecoverableJob, recoverJobHref } from "@/features/document-jobs/failure-popup-copy";
+import { Popover, PopoverTrigger } from "@/components/ui/popover";
+import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { InitialDocumentRecoveryDialog } from "@/features/document-jobs/InitialDocumentRecoveryDialog";
+import { documentJobRecoveryPresentation } from "@/features/document-jobs/recovery-presentation";
+import { recoverJobHref } from "@/features/document-jobs/failure-popup-copy";
+import { useActiveBranchId } from "@/features/system-templates/branch-context";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { cn } from "@/lib/utils";
+import { matchesInitialDocument, type InitialDocumentAction } from "@/lib/eformsign/initial-document-recovery-contract";
+import type { EformsignDocumentJobResponse, InitialDocumentRecoveryProjections } from "@/services/eformsign";
+
+import type { DocumentJobCancelHandler, DocumentJobRetryHandler, InitialDocumentActionHandler } from "./ContractDocumentJobDetail";
+import { ContractDocumentJobRetryDialog } from "./ContractDocumentJobRetryDialog";
+import { ContractDocumentJobCancelDialog } from "./ContractDocumentJobCancelDialog";
+import { ContractDocumentJobsModal } from "./ContractDocumentJobsModal";
+import { ContractDocumentJobsPanes, type ContractDocumentJobsPanesHandle } from "./ContractDocumentJobsPanes";
+import { DocumentJobRecoveryDialog } from "./DocumentJobRecoveryDialog";
 
 const SOURCE_COMPONENT = "ContractDocumentJobsPopover";
 
@@ -45,7 +33,10 @@ export type ContractDocumentJobStatus =
   | "requires_attention"
   | (string & {});
 
-export interface ContractDocumentJob {
+export interface ContractDocumentJob extends Pick<
+  EformsignDocumentJobResponse,
+  "documentKind" | "displayOperation" | "failureReasonCode" | "recoveryPresentation"
+> {
   jobId: string;
   jobType: string;
   source?: "staff" | "auto_finalize";
@@ -53,8 +44,12 @@ export interface ContractDocumentJob {
   clientId?: number | null;
   clientName?: string | null;
   recoveryKind?: "manual_send" | "verify_result" | null;
+  cancellable?: boolean;
+  retryable?: boolean;
   documentId?: string | null;
   progressStep?: string | null;
+  progressDetail?: string | null;
+  lastErrorCode?: string | null;
   attempts?: number;
   nextAttemptAt?: string;
   startedAt?: string | null;
@@ -63,12 +58,12 @@ export interface ContractDocumentJob {
   updatedAt?: string;
 }
 
-export interface ContractDocumentJobsSummary {
+export interface ContractDocumentJobsSummary extends InitialDocumentRecoveryProjections {
   activeCount: number;
   requiresAttentionCount: number;
 }
 
-export interface ContractDocumentJobsData {
+export interface ContractDocumentJobsData extends InitialDocumentRecoveryProjections {
   active: readonly ContractDocumentJob[];
   requiresAttention: readonly ContractDocumentJob[];
   recent: readonly ContractDocumentJob[];
@@ -88,221 +83,8 @@ export interface ContractDocumentJobsPopoverProps {
   jobsError?: unknown;
   onRetry?: () => void;
   onRetryJobs?: () => void;
-  "data-component"?: string;
+  "data-component": string;
   className?: string;
-}
-
-interface SectionProps {
-  base?: string;
-  title: string;
-  icon: typeof Clock3;
-  items: readonly ContractDocumentJob[];
-  isLoading: boolean;
-  error: unknown;
-  onRetry?: () => void;
-  emptyMessage: string;
-  onNavigate: () => void;
-}
-
-const STATUS_COPY: Record<ContractDocumentJobStatus, { label: string; variant: "neutral" | "info" | "success" | "warning" | "danger" }> = {
-  queued: { label: "대기", variant: "neutral" },
-  processing: { label: "처리 중", variant: "info" },
-  reconciling: { label: "확인 중", variant: "warning" },
-  completed: { label: "완료", variant: "success" },
-  failed: { label: "실패", variant: "danger" },
-  requires_attention: { label: "수동 확인", variant: "danger" },
-};
-
-function getStatusCopy(status: ContractDocumentJobStatus) {
-  return STATUS_COPY[status] ?? { label: "처리 중", variant: "info" as const };
-}
-
-function getJobTitle(job: ContractDocumentJob): string {
-  const who = job.clientName?.trim() || "고객";
-  return `${who} · ${job.jobType === "create_document" ? "계약서 생성" : "검토완료"}`;
-}
-
-/** Machine steps written by the backend; staff see words, never the step name. */
-const PROGRESS_STEP_COPY: Readonly<Record<string, string>> = {
-  queued: "대기 중",
-  processing: "처리 중",
-  "client-started": "전자문서 연결 중",
-  "info-inserted": "이용자 정보 입력 완료",
-  creating: "전자문서 생성 중",
-  sent: "전송 완료",
-  failed: "실패",
-  reconciling: "결과 확인 중",
-  dispatch_authorized: "전송 준비 중",
-  manual_resolved: "처리됨으로 표시",
-  manual_in_progress: "처리 중",
-};
-
-/** A manual claim may be stored as `manual_in_progress:<userId>:<expiry>`; only the prefix is meaningful. */
-const MANUAL_CLAIM_STEP_PREFIX = "manual_in_progress:";
-
-function getProgressStepCopy(progressStep: string | null | undefined): string | undefined {
-  if (!progressStep) return undefined;
-  if (progressStep.startsWith(MANUAL_CLAIM_STEP_PREFIX)) return PROGRESS_STEP_COPY.manual_in_progress;
-  return Object.prototype.hasOwnProperty.call(PROGRESS_STEP_COPY, progressStep)
-    ? PROGRESS_STEP_COPY[progressStep]
-    : undefined;
-}
-
-function getJobSubtitle(job: ContractDocumentJob): string {
-  const stepCopy = getProgressStepCopy(job.progressStep);
-  if (stepCopy) return stepCopy;
-  if (job.documentId) return `문서 ID ${job.documentId}`;
-  return "문서 연결 정보 없음";
-}
-
-function getJobMeta(job: ContractDocumentJob): string {
-  if (job.source === "auto_finalize") return "자동 최종화";
-  if (job.attempts && job.attempts > 1) return `${job.attempts}회 시도`;
-  // Failed jobs also carry completedAt (the failure time), so only a completed job is "done".
-  if (job.completedAt && job.status === "completed") return "최근 완료";
-  return "전자문서 작업";
-}
-
-function getJobIcon(job: ContractDocumentJob) {
-  if (job.status === "completed") return CheckCircle2;
-  if (job.status === "failed" || job.status === "requires_attention") return AlertCircle;
-  if (job.jobType === "create_document") return FileSignature;
-  return LoaderCircle;
-}
-
-function JobRow({
-  job,
-  dataComponent,
-  onNavigate,
-}: {
-  job: ContractDocumentJob;
-  dataComponent?: string;
-  onNavigate: () => void;
-}) {
-  const Icon = getJobIcon(job);
-  const statusCopy = getStatusCopy(job.status);
-  const sub = (suffix: string) => (dataComponent ? `${dataComponent}_${suffix}` : undefined);
-  const content = (
-    <AnimatedSlotListItemContent
-      data-component={sub("content")}
-      icon={Icon}
-      title={getJobTitle(job)}
-      subtitle={getJobSubtitle(job)}
-      meta={getJobMeta(job)}
-      status={<StatusBadge variant={statusCopy.variant}>{statusCopy.label}</StatusBadge>}
-      iconContainerClassName="bg-v3-dim-white"
-    />
-  );
-
-  const isTerminal =
-    job.status === "failed" || job.status === "requires_attention" || job.status === "completed";
-  const isCompleted = job.status === "completed";
-  const documentHref = job.documentId
-    ? `/contracts?documentId=${encodeURIComponent(job.documentId)}`
-    : null;
-  const href =
-    (job.status === "failed" || job.status === "requires_attention") && isRecoverableJob(job)
-      ? recoverJobHref(job.jobId)
-      : isTerminal
-        ? documentHref
-        : null;
-
-  if (!href) {
-    return (
-      <div
-        data-component={sub("static")}
-        className="flex min-w-0 items-center gap-[calc(12px*var(--glint-ui-scale,1))] rounded-[16px] px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(10px*var(--glint-ui-scale,1))]"
-        title={isCompleted ? "연결된 계약서가 없어 이동할 수 없어요." : undefined}
-      >
-        {content}
-      </div>
-    );
-  }
-
-  return (
-    <Link
-      href={href}
-      data-component={sub("link")}
-      className="flex min-w-0 items-center rounded-[16px] px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(10px*var(--glint-ui-scale,1))] text-left transition-colors hover:bg-v3-dim-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-v3-primary focus-visible:ring-offset-2"
-      onClick={onNavigate}
-    >
-      {content}
-    </Link>
-  );
-}
-
-function JobSection({
-  base,
-  title,
-  icon: SectionIcon,
-  items,
-  isLoading,
-  error,
-  onRetry,
-  emptyMessage,
-  onNavigate,
-}: SectionProps) {
-  return (
-    <section data-component={base} data-slot="job-section" className="space-y-[calc(8px*var(--glint-ui-scale,1))]">
-      <div data-component={base ? `${base}_heading` : undefined} className="flex items-center gap-2 px-[calc(4px*var(--glint-ui-scale,1))]">
-        <SectionIcon className="h-4 w-4 text-v3-text-muted" aria-hidden="true" />
-        <h3 className="text-[calc(11.2px*var(--glint-ui-scale,1))] font-bold text-v3-text-muted">{title}</h3>
-      </div>
-
-      {error ? (
-        <div
-          data-component={base ? `${base}_error` : undefined}
-          className="flex flex-col items-center gap-2 rounded-[16px] px-4 py-5 text-center"
-        >
-          <AlertCircle className="h-5 w-5 text-v3-burgundy" aria-hidden="true" />
-          <p className="text-[calc(11.2px*var(--glint-ui-scale,1))] text-v3-text-muted">
-            전자문서 작업을 불러오지 못했습니다.
-          </p>
-          {onRetry ? (
-            <Button type="button" variant="outline" size="sm" onClick={onRetry}>
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-              다시 시도
-            </Button>
-          ) : null}
-        </div>
-      ) : isLoading ? (
-        <div
-          data-component={base ? `${base}_loading` : undefined}
-          className="flex min-h-24 items-center justify-center rounded-[16px] px-4 py-5"
-          aria-label={`${title} 불러오는 중`}
-        >
-          <Spinner size="sm" />
-        </div>
-      ) : items.length === 0 ? (
-        <EmptyState
-          icon={History}
-          message={emptyMessage}
-          className="min-h-20 rounded-[16px]"
-        />
-      ) : (
-        <AnimatedSlotList
-          data-component={base ? `${base}_list` : undefined}
-          items={items}
-          isLoading={false}
-          itemVariant="unstyled"
-          itemDataComponent={base ? `${base}_list_slot` : undefined}
-          getItemKey={(item) => item.jobId}
-          slotClassName="min-w-0"
-          render={({ item, index }) => {
-            if (!item) return null;
-            const itemBase = base ? `${base}_list_slot-${item.jobId || index}` : undefined;
-            return (
-              <JobRow
-                job={item}
-                dataComponent={itemBase}
-                onNavigate={onNavigate}
-              />
-            );
-          }}
-        />
-      )}
-    </section>
-  );
 }
 
 export function ContractDocumentJobsPopover({
@@ -323,18 +105,131 @@ export function ContractDocumentJobsPopover({
   className,
 }: ContractDocumentJobsPopoverProps) {
   const [internalOpen, setInternalOpen] = useState(defaultOpen);
+  const panes = useRef<ContractDocumentJobsPanesHandle>(null);
+  const anchorRef = useRef<HTMLButtonElement>(null);
+  const recoveryTrigger = useRef<HTMLButtonElement | null>(null);
+  const [recoveryJobId, setRecoveryJobId] = useState<string | null>(null);
+  const [recoveryOpening, setRecoveryOpening] = useState(0);
+  const restoreRecoveryFocus = useRef<{ opening: number; scope: string; isOpen: boolean } | null>(null);
+  const [cancelRequest, setCancelRequest] = useState<{ jobId: string; branchId: string | null; job?: ContractDocumentJob; onCancelled?: () => void } | null>(null);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const restoreCancelFocus = useRef(false);
+  const cancelTrigger = useRef<HTMLButtonElement | null>(null);
+  const cancelSucceeded = useRef(false);
+  const [retryRequest, setRetryRequest] = useState<{ jobId: string; branchId: string | null; job?: ContractDocumentJob; onRetried?: () => void } | null>(null);
+  const [retryOpen, setRetryOpen] = useState(false);
+  const restoreRetryFocus = useRef(false);
+  const retryTrigger = useRef<HTMLButtonElement | null>(null);
+  const retrySucceeded = useRef(false);
+  const [initialAction, setInitialAction] = useState<InitialDocumentAction | null>(null);
+  const [initialActionOpen, setInitialActionOpen] = useState(false);
+  const initialActionTrigger = useRef<HTMLButtonElement | null>(null);
+  const restoreInitialActionFocus = useRef(false);
+  const interactionPaused = initialAction !== null || retryRequest !== null || recoveryJobId !== null || cancelRequest !== null;
+  const pathname = usePathname(), router = useRouter();
   const isOpen = open ?? internalOpen;
   const resolvedJobs = documentJobs ?? jobs ?? null;
   const resolvedLoading = loading || isJobsLoading;
   const resolvedError = error ?? jobsError ?? null;
   const resolvedRetry = onRetry ?? onRetryJobs;
-  const sub = (suffix: string) => (dataComponent ? `${dataComponent}_${suffix}` : undefined);
+  const sub = (suffix: string) => `${dataComponent}_${suffix}`;
   // Below lg the list is a bottom sheet. A Radix popper wrapper is a transformed, fixed box sized
   // to its content, so a `fixed inset-x-0` child inside it collapses to a sliver; the sheet is a
   // Dialog portal with no such wrapper.
   const isMobile = useIsMobile();
+  // Use the same identity source as DocumentJobsProvider and its branch-keyed queries.
+  const branchId = useActiveBranchId();
+  const scope = JSON.stringify([pathname, isMobile, branchId]);
+  const committedRecovery = useRef<{ jobId: string | null; opening: number; scope: string; isOpen: boolean }>({ jobId: null, opening: recoveryOpening, scope, isOpen });
+  const [recoveryScope, setRecoveryScope] = useState(scope);
+  if (recoveryScope !== scope) {
+    setRecoveryScope(scope);
+    setRecoveryJobId(null);
+    setRecoveryOpening(opening => opening + 1);
+    setCancelRequest(null);
+    setCancelOpen(false);
+    setRetryRequest(null);
+    setRetryOpen(false);
+    setInitialAction(null);
+    setInitialActionOpen(false);
+  }
+  const [recoveryIsOpen, setRecoveryIsOpen] = useState(isOpen);
+  if (recoveryIsOpen !== isOpen) {
+    setRecoveryIsOpen(isOpen);
+    setRecoveryOpening(opening => opening + 1);
+  }
+
+  const focusAfterRecovery = useCallback(() => {
+    const trigger = recoveryTrigger.current;
+    if (trigger?.isConnected && !trigger.closest("[inert]")) trigger.focus({ preventScroll: true });
+    else if (isOpen) panes.current?.focusCurrentPane();
+    else anchorRef.current?.focus({ preventScroll: true });
+  }, [isOpen]);
+
+  useLayoutEffect(() => {
+    committedRecovery.current = { jobId: recoveryJobId, opening: recoveryOpening, scope, isOpen };
+  }, [recoveryJobId, recoveryOpening, scope, isOpen]);
+
+  useEffect(() => {
+    const pending = restoreRecoveryFocus.current;
+    if (!pending) return;
+    if (pending.opening !== recoveryOpening || pending.scope !== scope || pending.isOpen !== isOpen) {
+      restoreRecoveryFocus.current = null;
+      return;
+    }
+    if (recoveryJobId !== null) return;
+    restoreRecoveryFocus.current = null;
+    focusAfterRecovery();
+  }, [recoveryJobId, recoveryOpening, scope, isOpen, focusAfterRecovery]);
+
+  useEffect(() => {
+    if (cancelRequest !== null || !restoreCancelFocus.current) return;
+    restoreCancelFocus.current = false;
+    const trigger = cancelTrigger.current;
+    if (!isOpen) anchorRef.current?.focus({ preventScroll: true });
+    else if (trigger?.isConnected && !trigger.closest("[inert]")) trigger.focus({ preventScroll: true });
+    else panes.current?.focusCurrentPane();
+  }, [cancelRequest, isOpen]);
+
+  useEffect(() => {
+    if (retryRequest !== null || !restoreRetryFocus.current) return;
+    restoreRetryFocus.current = false;
+    const trigger = retryTrigger.current;
+    if (!isOpen) anchorRef.current?.focus({ preventScroll: true });
+    else if (trigger?.isConnected && !trigger.closest("[inert]")) trigger.focus({ preventScroll: true });
+    else panes.current?.focusCurrentPane();
+  }, [retryRequest, isOpen]);
+
+  useEffect(() => {
+    if (initialAction !== null || !restoreInitialActionFocus.current) return;
+    restoreInitialActionFocus.current = false;
+    const trigger = initialActionTrigger.current;
+    if (!isOpen) anchorRef.current?.focus({ preventScroll: true });
+    else if (trigger?.isConnected && !trigger.closest("[inert]")) trigger.focus({ preventScroll: true });
+    else panes.current?.focusCurrentPane();
+  }, [initialAction, isOpen]);
+
+  const onInitialAction: InitialDocumentActionHandler = (action, trigger) => {
+    initialActionTrigger.current = trigger;
+    setInitialAction(action);
+    setInitialActionOpen(true);
+  };
+  const projections = resolvedJobs ?? _summary;
+  const isInitialActionOffered = initialAction?.kind === "regenerate"
+    ? projections?.initialRegenerations?.some(item => item.ready && matchesInitialDocument(item, initialAction.target))
+    : initialAction && projections?.noProviderDocumentConfirmable?.some(item => matchesInitialDocument(item, initialAction.target));
+  const initialActionDialog = initialAction ? <InitialDocumentRecoveryDialog
+    action={initialAction} audience="staff" branchId={branchId} open={initialActionOpen}
+    isOffered={Boolean(isInitialActionOffered && !resolvedError)} data-component={sub("initial-document-action")}
+    onClose={() => setInitialActionOpen(false)} onCloseAutoFocus={event => {
+      event.preventDefault();
+      restoreInitialActionFocus.current = true;
+      setInitialAction(null);
+    }}
+  /> : null;
 
   const handleOpenChange = (nextOpen: boolean) => {
+    if (interactionPaused && !nextOpen) return;
     setInternalOpen(nextOpen);
     onOpenChange?.(nextOpen);
   };
@@ -345,66 +240,65 @@ export function ContractDocumentJobsPopover({
     </Button>
   );
 
-  const panelBody = (
-    <>
-      <div data-component={sub("body")} className="max-h-[min(560px,calc(100vh-148px))] min-h-0 space-y-5 overflow-y-auto px-5 py-4 flex-1">
-        <JobSection
-          base={sub("processing")}
-          title="처리 중"
-          icon={Clock3}
-          items={resolvedJobs?.active ?? []}
-          isLoading={resolvedLoading}
-          error={resolvedError}
-          onRetry={resolvedRetry}
-          emptyMessage="처리 중인 전자문서가 없습니다."
-          onNavigate={() => handleOpenChange(false)}
-        />
-        <JobSection
-          base={sub("attention")}
-          title="확인 필요"
-          icon={AlertCircle}
-          items={resolvedJobs?.requiresAttention ?? []}
-          isLoading={resolvedLoading}
-          error={resolvedError}
-          onRetry={resolvedRetry}
-          emptyMessage="확인이 필요한 전자문서가 없습니다."
-          onNavigate={() => handleOpenChange(false)}
-        />
-        <JobSection
-          base={sub("recent")}
-          title="최근 처리"
-          icon={CheckCircle2}
-          items={resolvedJobs?.recent ?? []}
-          isLoading={resolvedLoading}
-          error={resolvedError}
-          onRetry={resolvedRetry}
-          emptyMessage="최근 처리한 전자문서가 없습니다."
-          onNavigate={() => handleOpenChange(false)}
-        />
-      </div>
-    </>
-  );
-
-  const panelHeader = (mobile: boolean) => {
-    const title = <p className="text-[calc(14px*var(--glint-ui-scale,1))] font-bold text-v3-dark">전자문서 작업</p>;
-    const description = <p className="mt-1 text-[calc(10.4px*var(--glint-ui-scale,1))] text-v3-text-muted">읽기 전용 처리 현황</p>;
-    return (
-      <div data-component={sub("header")} className="flex items-center justify-between border-b border-v3-border px-5 py-4">
-        <div>
-          {mobile ? <SheetTitle asChild>{title}</SheetTitle> : title}
-          {mobile ? <SheetDescription asChild>{description}</SheetDescription> : description}
-        </div>
-        <span className="text-[calc(10.4px*var(--glint-ui-scale,1))] text-v3-text-muted">
-          {(_summary?.activeCount ?? 0) + (_summary?.requiresAttentionCount ?? 0)}건
-        </span>
-      </div>
-    );
+  const findJob = (jobId?: string) => [...(resolvedJobs?.active ?? []), ...(resolvedJobs?.requiresAttention ?? []), ...(resolvedJobs?.recent ?? [])].find(job => job.jobId === jobId);
+  const onRecover = (jobId: string, triggerButton: HTMLButtonElement) => {
+    const job = findJob(jobId);
+    if (pathname === "/contracts" && documentJobRecoveryPresentation(job) === "iframe") { recoveryTrigger.current = triggerButton; setRecoveryOpening(opening => opening + 1); setRecoveryJobId(jobId); }
+    else { handleOpenChange(false); router.push(recoverJobHref(jobId)); }
   };
+  const onCancel: DocumentJobCancelHandler = (jobId, trigger, onCancelled) => {
+    cancelTrigger.current = trigger;
+    cancelSucceeded.current = false;
+    setCancelRequest({ jobId, branchId, job: findJob(jobId), onCancelled });
+    setCancelOpen(true);
+  };
+  const cancelJobOffered = !resolvedJobs || [...resolvedJobs.active, ...resolvedJobs.requiresAttention, ...resolvedJobs.recent].some(job => job.jobId === cancelRequest?.jobId && job.cancellable === true);
+  const cancelJob = findJob(cancelRequest?.jobId) ?? cancelRequest?.job;
+  const cancelDialog = cancelRequest ? <ContractDocumentJobCancelDialog key={cancelRequest.jobId} jobId={cancelRequest.jobId} documentKind={cancelJob?.documentKind} progressStep={cancelJob?.progressStep} progressDetail={cancelJob?.progressDetail} isJobOffered={cancelJobOffered} branchId={cancelRequest.branchId} open={cancelOpen} data-component={sub("cancel")}
+    onClose={() => setCancelOpen(false)} onCancelled={() => {
+      cancelSucceeded.current = true;
+      setCancelOpen(false);
+    }} onCloseAutoFocus={event => {
+      event.preventDefault();
+      // Keep panes inert until Radix releases the confirmation's focus trap.
+      // Panes.back() then restores list focus and scroll after removing inert.
+      if (cancelSucceeded.current) cancelRequest.onCancelled?.();
+      else restoreCancelFocus.current = true;
+      setCancelRequest(null);
+    }} /> : null;
+  const onRetryJob: DocumentJobRetryHandler = (jobId, trigger, onRetried) => {
+    retryTrigger.current = trigger;
+    retrySucceeded.current = false;
+    setRetryRequest({ jobId, branchId, job: findJob(jobId), onRetried });
+    setRetryOpen(true);
+  };
+  const retryJobOffered = !resolvedJobs || resolvedJobs.requiresAttention.some(job => job.jobId === retryRequest?.jobId && job.retryable === true);
+  const retryJob = findJob(retryRequest?.jobId) ?? retryRequest?.job;
+  const retryDialog = retryRequest ? <ContractDocumentJobRetryDialog key={retryRequest.jobId} jobId={retryRequest.jobId} documentKind={retryJob?.documentKind} progressStep={retryJob?.progressStep} progressDetail={retryJob?.progressDetail} isJobOffered={retryJobOffered} branchId={retryRequest.branchId} open={retryOpen} data-component={sub("retry")}
+    onClose={() => setRetryOpen(false)} onRetried={() => {
+      retrySucceeded.current = true;
+      setRetryOpen(false);
+    }} onCloseAutoFocus={event => {
+      event.preventDefault();
+      if (retrySucceeded.current) retryRequest.onRetried?.();
+      else restoreRetryFocus.current = true;
+      setRetryRequest(null);
+    }} /> : null;
+  const recoveryDialog = recoveryJobId !== null ? <DocumentJobRecoveryDialog presentation="iframe" jobId={recoveryJobId} data-component={sub("recovery")}
+    onClose={() => setRecoveryJobId(null)} onCloseAutoFocus={event => {
+      event.preventDefault();
+      const committed = committedRecovery.current;
+      if (committed.opening !== recoveryOpening || committed.scope !== scope || committed.isOpen !== isOpen) return;
+      // The no-editor close callback can arrive before React removes inert from the panes.
+      if (committed.jobId !== null) restoreRecoveryFocus.current = { opening: recoveryOpening, scope, isOpen };
+      else focusAfterRecovery();
+    }} /> : null;
 
   if (isMobile) {
     return (
+      <>
       <Sheet open={isOpen} onOpenChange={handleOpenChange}>
-        <SheetTrigger asChild>{resolvedTrigger}</SheetTrigger>
+        <SheetTrigger ref={anchorRef} asChild data-slot="document-jobs-trigger">{resolvedTrigger}</SheetTrigger>
         <SheetContent
           side="bottom"
           data-component={dataComponent}
@@ -414,33 +308,46 @@ export function ContractDocumentJobsPopover({
             "!z-[60] max-h-[85dvh] gap-0 overflow-hidden rounded-t-[28px] border-b-0 p-0 pb-[env(safe-area-inset-bottom)]",
             className,
           )}
+          onEscapeKeyDown={event => { if (interactionPaused) event.preventDefault(); else panes.current?.onEscapeKeyDown(event); }}
+          onInteractOutside={event => { if (interactionPaused) event.preventDefault(); }}
         >
-          {panelHeader(true)}
-          {panelBody}
+          <div data-component={sub("body")} data-slot="document-jobs-mobile-body" className="flex h-[85dvh] min-h-0 flex-col">
+            <SheetTitle className="sr-only">전자문서 작업</SheetTitle>
+            <SheetDescription className="sr-only">전자문서 처리 현황</SheetDescription>
+            <div data-component={sub("body_handle")} data-slot="document-jobs-sheet-handle" aria-hidden="true" className="mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-v3-border" />
+            <ContractDocumentJobsPanes key={scope} ref={panes} inset="compact" open={isOpen} jobs={resolvedJobs} recoveryProjections={projections} isLoading={resolvedLoading} error={resolvedError} onRetry={resolvedRetry}
+              onClose={() => handleOpenChange(false)} onRecover={onRecover} onCancel={onCancel} onRetryJob={onRetryJob} onInitialAction={onInitialAction} interactionPaused={interactionPaused} data-component={sub("body_panes")} />
+          </div>
         </SheetContent>
       </Sheet>
+      {recoveryDialog}
+      {cancelDialog}
+      {retryDialog}
+      {initialActionDialog}
+      </>
     );
   }
 
   return (
     <Popover open={isOpen} onOpenChange={handleOpenChange}>
-      <PopoverTrigger asChild>{resolvedTrigger}</PopoverTrigger>
-      <PopoverContent
+      <PopoverTrigger ref={anchorRef} asChild aria-controls={undefined} data-slot="document-jobs-trigger">{resolvedTrigger}</PopoverTrigger>
+      <ContractDocumentJobsModal
+        ref={panes}
+        key={scope}
+        open={isOpen}
+        onClose={() => handleOpenChange(false)}
+        anchorRef={anchorRef}
+        summary={_summary}
+        jobs={resolvedJobs}
+        isLoading={resolvedLoading}
+        error={resolvedError}
+        onRetry={resolvedRetry}
+        interactionPaused={interactionPaused}
+        onRecover={onRecover}
+        onCancel={onCancel} onRetryJob={onRetryJob} onInitialAction={onInitialAction}
+        recoveryDialog={<>{recoveryDialog}{cancelDialog}{retryDialog}{initialActionDialog}</>}
         data-component={dataComponent}
-        data-slot="document-jobs-popover"
-        data-source-component={SOURCE_COMPONENT}
-        side="bottom"
-        align="end"
-        sideOffset={12}
-        avoidCollisions
-        className={cn(
-          "!z-[60] !w-[min(420px,calc(100vw-32px))] max-h-[min(640px,calc(100vh-64px))] overflow-hidden p-0",
-          className,
-        )}
-      >
-        {panelHeader(false)}
-        {panelBody}
-      </PopoverContent>
+      />
     </Popover>
   );
 }

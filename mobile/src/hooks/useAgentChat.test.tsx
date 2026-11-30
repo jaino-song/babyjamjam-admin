@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { TextDecoder as NodeTextDecoder } from "node:util";
 import { AgentTaskSchema, type AgentTask } from "@babyjamjam/shared/agent";
 
-import { useAgentChat, useAgentShellEnabled } from "./useAgentChat";
+import { useAgentChat, useAgentCapabilities } from "./useAgentChat";
 
 const TASK_IDS = {
     task: "11111111-1111-4111-8111-111111111111",
@@ -75,6 +75,34 @@ describe("mobile useAgentChat", () => {
     beforeEach(() => {
         window.sessionStorage.clear();
         jest.resetAllMocks();
+    });
+
+    it.each(["approve", "reject"] as const)("retains resolved proposal parts after %s refresh and reload", async (operation) => {
+        window.sessionStorage.setItem("agent_session_id", "session-card");
+        let resolved = false;
+        const messages = [{ id: "agent-action-result:action-card", role: "assistant", parts: [
+            { type: "data-action-proposal", data: { actionId: "action-card", capability: "clients.update", title: "수정 제안", summary: "변경 확인", expiresAt: "2099-01-01T00:00:00.000Z", expectedRevision: "r1", changes: { phone: "••••5678" } } },
+            { type: "data-action-result", data: { actionId: "action-card", status: operation === "approve" ? "succeeded" : "rejected", summary: "처리됨" } },
+        ] }];
+
+        global.fetch = jest.fn().mockImplementation(async (input: string | URL | Request) => {
+            const url = String(input);
+            if (url.endsWith(`/${operation}`)) { resolved = true; return { ok: true, json: async () => ({ status: "ok" }) } as Response; }
+            if (url.endsWith("/sessions/session-card")) return { ok: true, json: async () => ({ id: "session-card", messages: resolved ? messages : [] }) } as Response;
+            return { ok: true, json: async () => [] } as Response;
+        });
+        const { result, unmount } = renderHook(() => useAgentChat());
+        await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining("/sessions/session-card"), expect.anything()));
+        await act(async () => {
+            if (operation === "approve") await result.current.approveAction("action-card", "r1");
+            else await result.current.rejectAction("action-card");
+        });
+        expect(result.current.messages).toEqual(messages);
+        unmount();
+
+        const restored = renderHook(() => useAgentChat());
+        await waitFor(() => expect(restored.result.current.messages).toEqual(messages));
+        restored.unmount();
     });
 
     it("restores messages for the persisted owned session", async () => {
@@ -1102,7 +1130,7 @@ describe("mobile useAgentChat", () => {
     });
 });
 
-describe("mobile useAgentShellEnabled capability discovery", () => {
+describe("mobile useAgentCapabilities capability discovery", () => {
     const originalFlag = process.env.NEXT_PUBLIC_AGENT_SHELL_ENABLED;
 
     beforeEach(() => {
@@ -1117,7 +1145,7 @@ describe("mobile useAgentShellEnabled capability discovery", () => {
     it.each([403, 503])("fails closed for an HTTP %s capability response", async (status) => {
         global.fetch = jest.fn().mockResolvedValue({ ok: false, status } as Response);
 
-        const { result } = renderHook(() => useAgentShellEnabled());
+        const { result } = renderHook(() => useAgentCapabilities());
 
         expect(result.current).toBe("loading");
         await waitFor(() => expect(result.current).toBe("discovery-error"));
@@ -1126,7 +1154,7 @@ describe("mobile useAgentShellEnabled capability discovery", () => {
     it("fails closed when capability discovery rejects", async () => {
         global.fetch = jest.fn().mockRejectedValue(new Error("sensitive provider response"));
 
-        const { result } = renderHook(() => useAgentShellEnabled());
+        const { result } = renderHook(() => useAgentCapabilities());
 
         await waitFor(() => expect(result.current).toBe("discovery-error"));
         expect(result.current).not.toBe(false);
@@ -1138,7 +1166,7 @@ describe("mobile useAgentShellEnabled capability discovery", () => {
             json: jest.fn().mockRejectedValue(new Error("raw response details")),
         } as unknown as Response);
 
-        const { result } = renderHook(() => useAgentShellEnabled());
+        const { result } = renderHook(() => useAgentCapabilities());
 
         await waitFor(() => expect(result.current).toBe("discovery-error"));
     });
@@ -1152,7 +1180,7 @@ describe("mobile useAgentShellEnabled capability discovery", () => {
             json: async () => catalog,
         } as unknown as Response);
 
-        const { result } = renderHook(() => useAgentShellEnabled());
+        const { result } = renderHook(() => useAgentCapabilities());
 
         await waitFor(() => expect(result.current).toBe("discovery-error"));
     });
@@ -1173,18 +1201,19 @@ describe("mobile useAgentShellEnabled capability discovery", () => {
             }],
         } as unknown as Response);
 
-        const { result } = renderHook(() => useAgentShellEnabled());
+        const { result } = renderHook(() => useAgentCapabilities());
 
         await waitFor(() => expect(result.current).toBe("enabled"));
     });
 
-    it("keeps explicit compatibility-off mode out of discovery and on legacy chat", () => {
+    it("still discovers capabilities when the retired UI flag is off", async () => {
         process.env.NEXT_PUBLIC_AGENT_SHELL_ENABLED = "false";
-        global.fetch = jest.fn();
+        global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 503 });
 
-        const { result } = renderHook(() => useAgentShellEnabled());
+        const { result } = renderHook(() => useAgentCapabilities());
 
-        expect(result.current).toBe("compatibility-off");
-        expect(global.fetch).not.toHaveBeenCalled();
+        expect(result.current).toBe("loading");
+        expect(global.fetch).toHaveBeenCalledWith("/api/ai/agent/capabilities", expect.anything());
+        await waitFor(() => expect(result.current).toBe("discovery-error"));
     });
 });

@@ -1,8 +1,11 @@
 import { ConflictException, HttpException, Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { PROBLEM_CATALOG } from "@babyjamjam/shared/errors/problem-details";
 import type { ProblemCode, ProblemOutcome, ProblemRecovery } from "@babyjamjam/shared/errors/problem-details";
+import { assertEformsignPhone } from "infrastructure/config/eformsign-recipient-policy";
+import { OutboundRecipientBlockedError } from "infrastructure/config/outbound-recipient-policy";
 import { createHash } from "node:crypto";
 import { ContractDataDto } from "application/dto/contract.dto";
+import { parseContractCopaymentReceivedDate } from "application/utils/contract-copayment-date";
 import { EformsignService } from "application/services/eformsign.service";
 import {
     EformsignTemplateWorkflowError,
@@ -37,6 +40,8 @@ import { ContractClientAssignmentGuardService } from "application/services/contr
 import { EformsignDispatchBoundaryService } from "application/services/eformsign-dispatch-boundary.service";
 import { eformsignExpiryDateFromRemainingDays } from "domain/utils/eformsign-expiry-date";
 import { sanitizeEformsignErrorMessage } from "application/utils/eformsign-error-message";
+import { ContractRecoveryError, type ContractWorkerContext } from "domain/repositories/eformsign-contract-recovery.repository.interface";
+import { codeOnlyProblemBody } from "application/utils/problem-bodies";
 import { assertRequiredPhone, InvalidPhoneError } from "application/utils/normalize-phone";
 import {
     EformsignOperationAlreadyRunningError,
@@ -145,6 +150,8 @@ export interface DispatchHeadlessParams {
     clientId: number;
     progressId?: string;
     force?: boolean;
+    /** Set only by the synchronous creation controller. */
+    saveCopaymentReceivedDate?: boolean;
     onProgress?: (step: EformsignHeadlessProgressStep) => void | Promise<void>;
 }
 
@@ -218,7 +225,11 @@ export class DispatchDocumentHeadlessUsecase {
         branchId: string,
         params: DispatchHeadlessParams,
         principal: EformsignProviderPrincipal,
+        worker?: ContractWorkerContext,
     ): Promise<DispatchHeadlessResult> {
+        const explicitDate = parseContractCopaymentReceivedDate(params.contractData);
+        const dateToSave = params.saveCopaymentReceivedDate && !worker ? explicitDate : undefined;
+        if (dateToSave && !this.dispatchBoundary) throw new ContractRecoveryError("RECOVERY_UNAVAILABLE", 503);
         const invalidPhoneField = invalidContractPhoneField(params.contractData);
         if (invalidPhoneField) {
             const invalidPhoneReason = invalidPhoneField === "customerContact"
@@ -233,13 +244,13 @@ export class DispatchDocumentHeadlessUsecase {
             };
         }
         if (!this.operationLock) {
-            return this.executeUnlocked(branchId, params, principal);
+            return this.executeUnlocked(branchId, params, principal, undefined, worker, dateToSave);
         }
         const start = Date.now();
         try {
             return await this.operationLock.runExclusive(
                 `create:${branchId}:${params.clientId}`,
-                (lease) => this.executeUnlocked(branchId, params, principal, lease),
+                (lease) => this.executeUnlocked(branchId, params, principal, lease, worker, dateToSave),
             );
         } catch (error) {
             if (error instanceof EformsignOperationAlreadyRunningError) {
@@ -270,16 +281,21 @@ export class DispatchDocumentHeadlessUsecase {
         params: DispatchHeadlessParams,
         principal: EformsignProviderPrincipal,
         lease?: EformsignOperationLease,
+        worker?: ContractWorkerContext,
+        dateToSave?: Date,
     ): Promise<DispatchHeadlessResult> {
         const start = Date.now();
         let latestProgressStep: EformsignHeadlessProgressStep | undefined;
         let dispatchIntent: Awaited<ReturnType<EformsignDispatchBoundaryService["claim"]>>["intent"] | undefined;
+        let sdkStarted = false;
         try {
+            if (!this.dispatchBoundary || (worker && (principal.source !== "worker" || principal.branchId !== branchId))) throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
             const assignment = await this.assignmentGuard.assertLiveAssignedProvider(
                 branchId,
                 params.clientId,
                 params.contractData.caretaker1Contact,
             );
+            assertEformsignPhone(params.contractData.customerContact);
             return await this.credentialBoundary.withCredentials(
                 principal,
                 "contract.dispatch",
@@ -337,7 +353,7 @@ export class DispatchDocumentHeadlessUsecase {
                     .digest("hex");
                 let claim: Awaited<ReturnType<EformsignDispatchBoundaryService["claim"]>>;
                 try {
-                    claim = await this.dispatchBoundary.claim({
+                    claim = await this.dispatchBoundary.claimContract({
                         branchId,
                         clientId: params.clientId,
                         localDocumentId: latestLocalDocument?.id ?? null,
@@ -346,6 +362,9 @@ export class DispatchDocumentHeadlessUsecase {
                         action: "create",
                         generation,
                         fingerprint,
+                    }, worker, {
+                        contractData: params.contractData, force: params.force, workflow,
+                        ...(dateToSave ? { copaymentReceivedDateToSave: dateToSave } : {}),
                     });
                 } catch (error) {
                     if (error instanceof ConflictException) {
@@ -391,7 +410,7 @@ export class DispatchDocumentHeadlessUsecase {
                 dispatchIntent = claim.intent;
             }
 
-            const documentOption = this.eformsignService.generateDocumentOptions(
+            const documentOption = this.eformsignService.generateDispatchOptions(
                 params.contractData,
                 accessToken,
                 refreshToken,
@@ -419,6 +438,7 @@ export class DispatchDocumentHeadlessUsecase {
                 };
             }
 
+            sdkStarted = true;
             const result = await this.headlessService.dispatchCreation({
                 documentOption,
                 onProgress: async (step) => {
@@ -438,6 +458,12 @@ export class DispatchDocumentHeadlessUsecase {
             // is safe to retry in the iframe.
             const sendWasAttempted = latestProgressStep === "creating" || latestProgressStep === "sent";
             const resultReason = result.ok ? undefined : sanitizeEformsignErrorMessage(result.reason);
+
+            if (worker && (!result.ok || !result.documentId)) {
+                if (dispatchIntent) await this.dispatchBoundary?.markUncertain(dispatchIntent, "contract_creation_unverified", result.documentId).catch(() => undefined);
+                return { ok: false, reason: "remote_unconfirmed", remoteDocumentId: result.documentId, fallbackHint: "manual_check",
+                    dispatchIntentId: dispatchIntent?.id, durationMs: result.durationMs, ...dispatchProblemFields("remote_unconfirmed") };
+            }
 
             if (!result.ok && !sendWasAttempted) {
                 if (dispatchIntent) {
@@ -486,7 +512,7 @@ export class DispatchDocumentHeadlessUsecase {
             // the primary source of the new document id — mode:"01" payloads
             // don't carry one. If it is missing, reconcile against the vendor
             // list before deciding whether any retry is safe.
-            const reconciliation = result.documentId ? undefined : await this.reconcileCreatedDocument(
+            const reconciliation = result.documentId || worker ? undefined : await this.reconcileCreatedDocument(
                 accessToken,
                 params.contractData.customerName,
                 templateId,
@@ -527,7 +553,7 @@ export class DispatchDocumentHeadlessUsecase {
                 });
             }
 
-            if (params.clientId && documentId) {
+            if (params.clientId && documentId && !worker) {
                 const client = await this.clientRepository.findById(branchId, params.clientId).catch(() => null);
                 const createdDocumentStatus = await this.resolveCreatedDocumentStatus(
                     accessToken,
@@ -595,7 +621,8 @@ export class DispatchDocumentHeadlessUsecase {
             const reason = registeredProblemCode(error)
                 ?? sanitizeEformsignErrorMessage(error || "unknown headless dispatch error");
             if (dispatchIntent) {
-                if (latestProgressStep === "creating" || latestProgressStep === "sent") {
+                if (!(error instanceof OutboundRecipientBlockedError)
+                    && ((worker && sdkStarted) || latestProgressStep === "creating" || latestProgressStep === "sent")) {
                     await this.dispatchBoundary?.markUncertain(dispatchIntent, reason).catch((persistError) => {
                         this.logger.error(`Failed to persist uncertain eformsign dispatch outcome: ${sanitizeEformsignErrorMessage(persistError)}`);
                     });
@@ -608,7 +635,7 @@ export class DispatchDocumentHeadlessUsecase {
             return {
                 ok: false,
                 reason,
-                fallbackHint: "iframe",
+                fallbackHint: error instanceof OutboundRecipientBlockedError ? "manual_check" : "iframe",
                 dispatchIntentId: dispatchIntent?.id,
                 durationMs: Date.now() - start,
                 failedStep: latestProgressStep,

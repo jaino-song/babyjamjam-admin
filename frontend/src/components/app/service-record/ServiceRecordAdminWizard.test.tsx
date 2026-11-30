@@ -131,6 +131,12 @@ const overview = {
     ],
 } as unknown as AdminServiceRecordEditorOverview;
 
+const windowOverview = (sessions: Record<string, unknown>[]) => ({
+    ...overview,
+    record: { ...overview.record, totalSessions: 5, sessions },
+    assignments: [],
+}) as unknown as AdminServiceRecordEditorOverview;
+
 const plannedDates = [
     "2026-07-01",
     "2026-07-02",
@@ -350,6 +356,102 @@ describe("ServiceRecordAdminWizard", () => {
         expect(container).toHaveTextContent("2026.07.20");
     });
 
+    it("keeps a submitted case session at end + 7 in the lifecycle window", () => {
+        const view = buildAdminServiceRecordView(windowOverview([
+            makeSession(4, {
+                serviceDate: "2026-07-21",
+                locked: true,
+                submittedAt: "2026-07-21T01:00:00.000Z",
+            }),
+        ]));
+
+        expect(view.context.sessions).toEqual(expect.arrayContaining([
+            expect.objectContaining({ sessionIndex: 4, serviceDate: "2026-07-21" }),
+        ]));
+        expect(view.supplementalSessions.some((item) => item.sessionIndex === 4)).toBe(false);
+    });
+
+    it("archives a case session at end + 8 outside the lifecycle window", () => {
+        const view = buildAdminServiceRecordView(windowOverview([
+            makeSession(4, {
+                serviceDate: "2026-07-22",
+                locked: true,
+                submittedAt: "2026-07-22T01:00:00.000Z",
+            }),
+        ]));
+
+        expect(view.context.sessions.some((session) => session.sessionIndex === 4)).toBe(false);
+        expect(view.supplementalSessions).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+                sessionIndex: 4,
+                session: expect.objectContaining({ serviceDate: "2026-07-22" }),
+                sourceLabel: expect.stringContaining("기간 밖 보관회차"),
+            }),
+        ]));
+    });
+
+    it("keeps a case session at start - 7 in the lifecycle window", () => {
+        const view = buildAdminServiceRecordView(windowOverview([
+            makeSession(1, { serviceDate: "2026-07-03" }),
+        ]));
+
+        expect(view.context.sessions).toEqual(expect.arrayContaining([
+            expect.objectContaining({ sessionIndex: 1, serviceDate: "2026-07-03" }),
+        ]));
+        expect(view.supplementalSessions.some((item) => item.sessionIndex === 1)).toBe(false);
+    });
+
+    it("archives a case session at start - 8 outside the lifecycle window", () => {
+        const view = buildAdminServiceRecordView(windowOverview([
+            makeSession(1, { serviceDate: "2026-07-02" }),
+        ]));
+
+        expect(view.context.sessions.some((session) => session.sessionIndex === 1)).toBe(false);
+        expect(view.supplementalSessions).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+                sessionIndex: 1,
+                session: expect.objectContaining({ serviceDate: "2026-07-02" }),
+                sourceLabel: expect.stringContaining("기간 밖 보관회차"),
+            }),
+        ]));
+    });
+
+    it("keeps an assignment-only session inside the lifecycle window", () => {
+        const view = buildAdminServiceRecordView({
+            ...overview,
+            record: null,
+            assignments: [assignment(7, [makeSession(2, { serviceDate: "2026-07-16" })])],
+        } as unknown as AdminServiceRecordEditorOverview);
+
+        expect(view.context.sessions).toEqual(expect.arrayContaining([
+            expect.objectContaining({ sessionIndex: 2, serviceDate: "2026-07-16" }),
+        ]));
+        expect(view.supplementalSessions).toEqual([]);
+    });
+
+    it("renders a submitted lifecycle window session with its signature in editing mode", () => {
+        const { container } = render(
+            <ServiceRecordAdminWizard clientId="42" initialDraftState={makeDraftState()} overview={windowOverview([
+                makeSession(4, {
+                    serviceDate: "2026-07-21",
+                    locked: true,
+                    submittedAt: "2026-07-21T01:00:00.000Z",
+                    clientSignature: "data:image/png;base64,window-signature",
+                    clientSignedAt: "2026-07-21T01:00:00.000Z",
+                }),
+            ])} />,
+        );
+
+        const dayCard = container.querySelectorAll('[data-slot="day"]')[3];
+        expect(dayCard).toHaveTextContent("제출완료");
+        expect(dayCard).not.toHaveTextContent("편집 가능");
+        expect([...container.querySelectorAll('[data-slot="supplemental"] button')]
+            .some((button) => /4회차/.test(button.textContent ?? ""))).toBe(false);
+        fireEvent.click(dayCard);
+        expect(screen.getByRole("img", { name: "산모 서명" }))
+            .toHaveAttribute("src", "data:image/png;base64,window-signature");
+    });
+
     it("renders all sessions as navigable read-only days and preserves out-of-period dates", () => {
         const { container } = render(<ServiceRecordAdminWizard clientId="42" overview={overview} />);
 
@@ -367,6 +469,8 @@ describe("ServiceRecordAdminWizard", () => {
         const supplemental = screen.getByRole("button", { name: /1회차 · 배정 #7/ });
         fireEvent.click(supplemental);
         expect(container).toHaveTextContent("2026.07.12");
+        expect(container.querySelector('[data-slot="old-value"]')).toBeNull();
+        expect(container.querySelector('[data-component$="_body_submitted-badge"]')).not.toHaveTextContent("수정중");
         expect(screen.getByRole("img", { name: "산모 서명" })).toHaveAttribute("src", "data:image/png;base64,supplemental-signature");
 
         fireEvent.click(container.querySelector('[data-component="desktop_service-record-admin_wizard_body_day-back"]')!);
@@ -392,11 +496,12 @@ describe("ServiceRecordAdminWizard", () => {
         expect(container.querySelectorAll('[data-component$="_body_date-edit"]')).toHaveLength(1);
         const dateEdit = container.querySelector('[data-component$="_body_date-edit"]');
         const dateChip = container.querySelector('[data-component$="_body_date-chip"]');
-        expect(dateChip).not.toContainElement(dateEdit as HTMLElement);
-        expect(dateEdit?.parentElement).toBe(dateChip?.parentElement);
-        expect(dateEdit?.parentElement).toHaveClass("date-row");
+        expect(dateChip).toBeNull();
+        expect(screen.getByRole("region", { name: "서비스 제공일" })).toContainElement(dateEdit as HTMLElement);
+        expect(container.querySelector('[data-slot="review"]')).not.toContainElement(dateEdit as HTMLElement);
         expect(dateEdit).toHaveAttribute("data-slot", "sec-edit");
         expect(dateEdit).toHaveAttribute("type", "button");
+        expect(dateEdit).toHaveClass("h-[calc(32px*var(--glint-ui-scale,1))]", "text-v3-primary");
     });
 });
 
@@ -406,6 +511,22 @@ describe("ServiceRecordAdminViewer", () => {
     afterEach(() => {
         global.fetch = originalFetch;
         jest.restoreAllMocks();
+    });
+
+    it("renders an indeterminate header and an accessible six-skeleton loading body", () => {
+        global.fetch = jest.fn(() => new Promise(() => undefined));
+        const { container } = render(<ServiceRecordAdminViewer clientId="42" />);
+        const loading = screen.getByRole("status", { name: "불러오는 중…" });
+        expect(loading).toHaveAttribute("data-component", "desktop_service-record-admin_loading_state-loading");
+        expect(loading.parentElement).toHaveAttribute("data-component", "desktop_service-record-admin_loading");
+        expect(loading.parentElement).toHaveAttribute("data-slot", "loading-shell");
+        expect(loading).toHaveTextContent("불러오는 중…");
+        expect(loading.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(6);
+        expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("산모·신생아 건강관리 서비스 제공기록지");
+        expect(screen.getByText("관리자 편집")).toBeInTheDocument();
+        expect(screen.getByRole("progressbar")).toHaveAttribute("aria-busy", "true");
+        expect(screen.getByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
+        expect(container.querySelector('[data-indeterminate="true"]')).toHaveClass("w-2/5", "animate-indeterminate-bar");
     });
 
     it("does not render customer data for denied responses", async () => {
@@ -493,16 +614,16 @@ describe("per-session administrator editing", () => {
     /** Pick a day-of-month in the date dialog of the open session and apply it. */
     function pickDate(container: HTMLElement, sessionLabel: string, option: string, follow?: "변경하기" | "그대로 두기") {
         fireEvent.click(container.querySelector('[data-component$="_body_date-edit"]')!);
-        fireEvent.click(screen.getAllByRole("combobox")[2]);
-        fireEvent.click(screen.getByRole("option", { name: option }));
-        fireEvent.click(within(screen.getByRole("dialog", { name: `${sessionLabel} 서비스 제공일 수정` })).getByRole("button", { name: "수정" }));
+        fireEvent.click(screen.getByRole("button", { name: new RegExp(`^2026\\.09\\.${option.replace("일", "").padStart(2, "0")}\\(`) }));
+        fireEvent.click(within(screen.getByRole("dialog", { name: `${sessionLabel} 서비스 제공일 수정` })).getByRole("button", { name: "선택" }));
         if (follow) fireEvent.click(within(screen.getByRole("dialog", { name: "뒷 회차들도 변경할까요?" })).getByRole("button", { name: follow }));
     }
-    const previewDialog = () => screen.getByRole("dialog", { name: "초안 변경 미리보기" });
+    const previewDialog = () => screen.getByRole("dialog", { name: "수정 내용 확인" });
     /** 수정 확정 on the overview, waiting for the preview dialog. */
     async function startCommit() {
         fireEvent.click(screen.getByRole("button", { name: "수정 확정" }));
-        await screen.findByRole("dialog", { name: "초안 변경 미리보기" });
+        await screen.findByRole("dialog", { name: "수정 내용 확인" });
+        await waitFor(() => expect(within(previewDialog()).queryByRole("status")).not.toBeInTheDocument());
     }
     function confirmInPreview() {
         fireEvent.click(within(previewDialog()).getByRole("button", { name: "수정 확정" }));
@@ -544,7 +665,7 @@ describe("per-session administrator editing", () => {
 
     it("opens the review immediately without a draft toolbar or any write", () => {
         const { container } = open();
-        expect(screen.getByText("기록 내용 확인")).toBeInTheDocument();
+        expect(screen.getByText("1회차 기록")).toBeInTheDocument();
         expect(container.querySelector('[data-slot="admin-toolbar"]')).toBeNull();
         expect(screen.queryByText("초안 저장")).not.toBeInTheDocument();
         expect(container.querySelector('[data-component$="_body_date-edit"]')).toBeEnabled();
@@ -552,6 +673,97 @@ describe("per-session administrator editing", () => {
         expect(container.querySelectorAll('[data-slot="day"]')).toHaveLength(3);
         expect(adminServiceRecordEditApi.startDraft).not.toHaveBeenCalled();
         expect(adminServiceRecordEditApi.confirmDraft).not.toHaveBeenCalled();
+    });
+
+    it("compares unsaved and staged review answers with the confirmed base", async () => {
+        const { container } = open();
+        const badge = () => container.querySelector('[data-component$="_body_submitted-badge"]');
+        expect(badge()).toHaveTextContent("제출완료");
+        expect(container.querySelector('[data-slot="old-value"]')).toBeNull();
+        editNote(container);
+        const row = () => screen.getByRole("group", { name: /기타 서비스/ });
+        expect(row().querySelector('[data-slot="old-value"]')).toHaveTextContent("입력 없음");
+        expect(row().querySelector('[data-slot="new-value"]')).toHaveTextContent("수정된 서비스");
+        expect(badge()).toHaveTextContent("수정중");
+        acceptEdit();
+        await screen.findByRole("button", { name: "수정 확정" });
+        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[0]);
+        expect(row().querySelector('[data-slot="old-value"]')).toHaveTextContent("입력 없음");
+        expect(row().querySelector('[data-slot="new-value"]')).toHaveTextContent("수정된 서비스");
+        expect(badge()).toHaveTextContent("수정중");
+    });
+
+    it("shows an unrecorded planned day as editable with a single date and no differences", () => {
+        const unrecorded = {
+            ...sessionOverview,
+            record: { ...sessionOverview.record!, sessions: sessionOverview.record!.sessions.filter((session) => session.sessionIndex !== 1) },
+        };
+        const { container } = render(<ServiceRecordAdminWizard clientId="42" overview={unrecorded} initialDraftState={{ ...makeDraftState(), draft: null }} />);
+        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[0]);
+
+        expect(container.querySelector('[data-component$="_body_submitted-badge"]')).toHaveTextContent("편집 가능");
+        expect(container.querySelector('[data-slot="old-value"]')).toBeNull();
+        expect(within(screen.getByRole("group", { name: "서비스 제공일" })).getAllByText("2026.09.07(월)")).toHaveLength(1);
+    });
+
+    it("compares a staged date move on an unrecorded day with its base planned date", async () => {
+        const unrecorded = {
+            ...sessionOverview,
+            record: { ...sessionOverview.record!, sessions: sessionOverview.record!.sessions.filter((session) => session.sessionIndex !== 1) },
+        };
+        const { container } = render(<ServiceRecordAdminWizard clientId="42" overview={unrecorded} initialDraftState={{ ...makeDraftState(), draft: null }} />);
+        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[0]);
+        pickDate(container, "1회차", "4일", "그대로 두기");
+        acceptEdit();
+        await screen.findByRole("button", { name: "수정 확정" });
+        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[0]);
+
+        const row = screen.getByRole("group", { name: "서비스 제공일" });
+        expect(row.querySelector('[data-slot="old-value"]')).toHaveTextContent(/^2026.09.07\(월\)$/);
+        expect(row.querySelector('[data-slot="old-value"]')).toHaveClass("line-through");
+        expect(row.querySelector('[data-slot="new-value"]')).toHaveTextContent(/^2026.09.04\(금\)$/);
+        expect(container.querySelector('[data-component$="_body_submitted-badge"]')).toHaveTextContent("수정중");
+    });
+
+    it("shows only the served date on the overview card and day-page date chip when the planned original date differs", () => {
+        const shifted = {
+            ...sessionOverview,
+            scheduleProjection: { ...sessionOverview.scheduleProjection!, entries: sessionOverview.scheduleProjection!.entries.map((entry) =>
+                entry.sessionIndex === 1 ? { ...entry, originalDate: "2026-09-03" } : entry) },
+        };
+        const { container } = render(<ServiceRecordAdminWizard clientId="42" overview={shifted} initialDraftState={{ ...makeDraftState(), draft: null }} />);
+        const card = container.querySelectorAll('[data-slot="day"]')[0];
+        expect(card).toHaveTextContent("2026.09.07");
+
+        fireEvent.click(card);
+        fireEvent.click(container.querySelectorAll('[data-slot="review"] [data-slot="sec-edit"]')[0]);
+        const chip = container.querySelector('[data-component$="_body_date-chip"]')!;
+        expect(chip).toHaveTextContent("2026.09.07");
+        expect({
+            card: card.querySelector('[data-slot="original-date"]'),
+            chip: chip.querySelector('[data-slot="original-date"]'),
+        }).toEqual({ card: null, chip: null });
+        expect({ card: card.textContent, chip: chip.textContent }).toEqual({
+            card: expect.not.stringContaining("원본"),
+            chip: expect.not.stringContaining("원본"),
+        });
+    });
+
+    it("compares a pending date move with the saved date instead of the planned original date", () => {
+        const shifted = {
+            ...sessionOverview,
+            scheduleProjection: { ...sessionOverview.scheduleProjection!, entries: sessionOverview.scheduleProjection!.entries.map((entry) =>
+                entry.sessionIndex === 1 ? { ...entry, originalDate: "2026-09-03" } : entry) },
+        };
+        const { container } = render(<ServiceRecordAdminWizard clientId="42" overview={shifted} initialDraftState={{ ...makeDraftState(), draft: null }} />);
+        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[0]);
+        expect(container.querySelector('[data-component$="_body_service-date_row"]')).toHaveTextContent("2026.09.07(월)");
+        pickDate(container, "1회차", "4일", "그대로 두기");
+        const row = screen.getByRole("group", { name: "서비스 제공일" });
+        expect(row.querySelector('[data-slot="old-value"]')).toHaveTextContent(/^2026.09.07\(월\)$/);
+        expect(row.querySelector('[data-slot="new-value"]')).toHaveTextContent(/^2026.09.04\(금\)$/);
+        expect(row).not.toHaveTextContent("2026.09.03");
+        expect(container.querySelector('[data-component$="_body_submitted-badge"]')).toHaveTextContent("수정중");
     });
 
     it("disables the administrator final confirmation for invalid numeric answers without mutating the draft", () => {
@@ -582,6 +794,59 @@ describe("per-session administrator editing", () => {
         expect(container).toHaveTextContent("식사 -1회");
     });
 
+    it.each(["정상변", "이상변"])("blocks a changed 81-character stool colour under %s until corrected to 80", async (stool) => {
+        const { container } = open();
+        fireEvent.click(container.querySelectorAll('[data-slot="review"] [data-slot="sec-edit"]')[1]);
+        fireEvent.click(screen.getByRole("button", { name: "이상변" }));
+        const color = screen.getByRole("textbox", { name: "이상변의 색깔과 상태" });
+        fireEvent.change(color, { target: { value: "가".repeat(81) } });
+        fireEvent.click(screen.getByRole("button", { name: stool }));
+        expect(color).toHaveValue("가".repeat(81));
+        expect(screen.getByText("80자 이내로 줄여 주세요")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "다음" }));
+        const confirm = screen.getByRole("button", { name: "수정 확인" });
+        expect(confirm).toBeDisabled();
+        fireEvent.click(confirm);
+        expect(adminServiceRecordEditApi.startDraft).not.toHaveBeenCalled();
+        expect(adminServiceRecordEditApi.confirmDraft).not.toHaveBeenCalled();
+
+        fireEvent.click(container.querySelectorAll('[data-slot="review"] [data-slot="sec-edit"]')[1]);
+        fireEvent.change(screen.getByRole("textbox", { name: "이상변의 색깔과 상태" }), { target: { value: "가".repeat(80) } });
+        expect(screen.queryByText("80자 이내로 줄여 주세요")).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "다음" }));
+        expect(screen.getByRole("button", { name: "수정 확인" })).toBeEnabled();
+        acceptEdit();
+        await startCommit();
+        expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", {
+            sessions: [{ sessionIndex: 1, answers: { ...(stool === "이상변" ? { stool } : {}), stool_color: "가".repeat(80) } }],
+        });
+    });
+
+    it.each(["정상변", "이상변"])("allows other edits with an untouched historic 81-character colour under %s and omits it from answers", async (stool) => {
+        const historicOverview = {
+            ...sessionOverview,
+            record: { ...sessionOverview.record, sessions: (sessionOverview.record?.sessions ?? []).map((session, index) => index === 0
+                ? { ...session, answers: { ...session.answers, stool, stool_color: "가".repeat(81) } }
+                : session) },
+        } as unknown as AdminServiceRecordEditorOverview;
+        const { container } = render(<ServiceRecordAdminWizard clientId="42" overview={historicOverview} initialDraftState={{ ...makeDraftState(), draft: null }} />);
+        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[0]);
+        fireEvent.click(container.querySelectorAll('[data-slot="review"] [data-slot="sec-edit"]')[0]);
+        fireEvent.change(screen.getAllByRole("spinbutton")[0], { target: { value: "4" } });
+        fireEvent.click(screen.getByRole("button", { name: "다음" }));
+        fireEvent.click(container.querySelectorAll('[data-slot="review"] [data-slot="sec-edit"]')[1]);
+        const color = screen.getByRole("textbox", { name: "이상변의 색깔과 상태" });
+        expect(color).toHaveValue("가".repeat(81));
+        expect(color).toHaveAttribute("aria-invalid", "true");
+        fireEvent.click(screen.getByRole("button", { name: "다음" }));
+        expect(screen.getByRole("button", { name: "수정 확인" })).toBeEnabled();
+        acceptEdit();
+        await startCommit();
+        expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", {
+            sessions: [{ sessionIndex: 1, answers: { meals_meal: "4" } }],
+        });
+    });
+
     it("keeps 수정 확인 in this tab: no draft call, back on the overview, 수정 확정 and 수정 취소 appear, no ribbon", async () => {
         const { container } = open();
         editNote(container);
@@ -594,20 +859,19 @@ describe("per-session administrator editing", () => {
         }
         const commit = screen.getByRole("button", { name: "수정 확정" });
         const cancel = screen.getByRole("button", { name: "수정 취소" });
-        const headerEdit = screen.getByRole("button", { name: "기본정보 수정" });
+        expect(screen.queryByRole("button", { name: "기본정보 수정" })).not.toBeInTheDocument();
         expect(commit).toBeEnabled();
         expect(cancel).toBeEnabled();
         expect(cancel).toHaveClass("text-v3-burgundy");
-        // Both sit in their own wrapper after the 기본정보 수정 actions, in one sticky bar.
+        // Pending edits replace the basic-information/history actions in the sticky bar.
         const wrapper = container.querySelector('[data-slot="overview-commit"]')!;
         expect(wrapper).toHaveAttribute("data-component", "desktop_service-record-admin_wizard_body_overview-commit");
         expect(wrapper).toContainElement(commit);
         expect(wrapper).toContainElement(cancel);
-        const actions = container.querySelector('[data-slot="overview-actions"]')!;
-        expect(actions).toContainElement(headerEdit);
-        expect(actions.compareDocumentPosition(wrapper) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-        expect(wrapper.closest('[data-source-component="StickyActionBar"]')).toBe(actions.closest('[data-source-component="StickyActionBar"]'));
-        expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정됨");
+        expect(container.querySelector('[data-slot="overview-actions"]')).toBeNull();
+        expect(screen.queryByRole("button", { name: "수정 이력 보기" })).not.toBeInTheDocument();
+        expect(wrapper.closest('[data-source-component="StickyActionBar"]')).toBeInTheDocument();
+        expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정중");
         expect(container.querySelector('[data-component$="_save-error"]')).toBeNull();
         expect(container).not.toHaveTextContent("이전 수정사항이 있습니다");
     });
@@ -622,12 +886,80 @@ describe("per-session administrator editing", () => {
         expect(container.querySelectorAll('[data-slot="review"] [data-slot="sec-edit"]')[2]).toBeEnabled();
     });
 
-    it("keeps 수정 이력 보기 enabled while edits are pending: it only reads", async () => {
-        const { container } = open();
+    it("shows only basic-information and positive history actions without pending edits, and restores them after discard", async () => {
+        const { container } = render(<ServiceRecordAdminWizard clientId="42" overview={sessionOverview} initialDraftState={{ ...makeDraftState(), draft: null }} />);
+        const actions = () => container.querySelector('[data-slot="overview-actions"]') as HTMLElement;
+        expect(within(actions()).getAllByRole("button").map((button) => button.textContent)).toEqual(["기본정보 수정", "수정 이력 보기"]);
+        expect(screen.getByRole("button", { name: "기본정보 수정" })).toHaveAttribute("data-variant", "positive-outline");
+        expect(screen.getByRole("button", { name: "기본정보 수정" })).toHaveClass("border-[hsl(214,100%,34%)]!");
+        expect(screen.getByRole("button", { name: "수정 이력 보기" })).toHaveAttribute("data-variant", "positive");
+        expect(container.querySelector('[data-slot="overview-commit"]')).toBeNull();
+        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[0]);
         editNote(container);
         acceptEdit();
         await screen.findByRole("button", { name: "수정 확정" });
-        expect(screen.getByRole("button", { name: "수정 이력 보기" })).toBeEnabled();
+        expect(screen.queryByRole("button", { name: "수정 이력 보기" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "기본정보 수정" })).not.toBeInTheDocument();
+        const commit = container.querySelector('[data-slot="overview-commit"]') as HTMLElement;
+        expect(within(commit).getAllByRole("button").map((button) => button.textContent)).toEqual(["수정 취소", "수정 확정"]);
+        fireEvent.click(screen.getByRole("button", { name: "수정 취소" }));
+        fireEvent.click(within(screen.getByRole("dialog", { name: "모든 수정사항을 취소할까요?" })).getByRole("button", { name: "수정 취소" }));
+        await waitFor(() => expect(screen.getByRole("button", { name: "수정 이력 보기" })).toBeEnabled());
+        expect(within(actions()).getAllByRole("button").map((button) => button.textContent)).toEqual(["기본정보 수정", "수정 이력 보기"]);
+        expect(container.querySelector('[data-slot="overview-commit"]')).toBeNull();
+    });
+
+    it("sends three staged date moves in order with one PATCH and at most four API calls", async () => {
+        movedDates = { 3: "2026-09-10", 1: "2026-09-04", 2: "2026-09-07" };
+        jest.mocked(adminServiceRecordEditApi.previewDraft).mockResolvedValue({ ...confirmPreviewResponse, draftVersion: 2 } as Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>);
+        const { container } = render(<ServiceRecordAdminWizard clientId="42" overview={sessionOverview} initialDraftState={{ ...makeDraftState(), draft: null }} />);
+        for (const [sessionIndex, dayOption] of [[3, "10일"], [1, "4일"], [2, "7일"]] as const) {
+            fireEvent.click(container.querySelectorAll('[data-slot="day"]')[sessionIndex - 1]);
+            pickDate(container, `${sessionIndex}회차`, dayOption, sessionIndex === 3 ? undefined : "그대로 두기");
+            acceptEdit();
+            await screen.findByRole("button", { name: "수정 확정" });
+        }
+        fireEvent.click(screen.getByRole("button", { name: "수정 확정" }));
+        await waitFor(() => expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledTimes(1));
+        expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledTimes(1);
+        expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledWith("draft-1", 1, {}, undefined, undefined, [
+            { sessionIndex: 3, toDate: "2026-09-10", shiftFollowing: false },
+            { sessionIndex: 1, toDate: "2026-09-04", shiftFollowing: false },
+            { sessionIndex: 2, toDate: "2026-09-07", shiftFollowing: false },
+        ]);
+        const requestCount = [adminServiceRecordEditApi.getDraft, adminServiceRecordEditApi.startDraft,
+            adminServiceRecordEditApi.updateDraft, adminServiceRecordEditApi.previewDraft,
+            adminServiceRecordEditApi.discardDraft, adminServiceRecordEditApi.confirmDraft]
+            .reduce((count, method) => count + jest.mocked(method).mock.calls.length, 0);
+        expect(requestCount).toBeLessThanOrEqual(4);
+        expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 2);
+    });
+
+    it("opens a loading preview immediately and marks only preparation as busy on the commit button", async () => {
+        let resolvePreview!: (result: Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>) => void;
+        jest.mocked(adminServiceRecordEditApi.previewDraft).mockReturnValue(new Promise((resolve) => { resolvePreview = resolve; }));
+        let resolveConfirm!: (result: Awaited<ReturnType<typeof adminServiceRecordEditApi.confirmDraft>>) => void;
+        jest.mocked(adminServiceRecordEditApi.confirmDraft).mockReturnValue(new Promise((resolve) => { resolveConfirm = resolve; }));
+        const { container } = open();
+        editNote(container);
+        acceptEdit();
+        const button = await screen.findByRole("button", { name: "수정 확정" });
+        fireEvent.click(button);
+        expect(within(previewDialog()).getByRole("status")).toHaveTextContent("수정사항 정리하는 중...");
+        expect(button).toHaveTextContent("확인 중…");
+        expect(button).toHaveAttribute("aria-busy", "true");
+        expect(button.querySelector('[data-slot="spinner"]')).toBeInTheDocument();
+        await waitFor(() => expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledTimes(1));
+        await act(async () => { resolvePreview(confirmPreviewResponse as Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>); });
+        expect(button).toHaveTextContent("수정 확정");
+        expect(button).not.toHaveAttribute("aria-busy", "true");
+        expect(button.querySelector('[data-slot="spinner"]')).not.toBeInTheDocument();
+        confirmInPreview();
+        await waitFor(() => expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledTimes(1));
+        expect(button).toHaveTextContent("수정 확정");
+        expect(button).not.toHaveAttribute("aria-busy", "true");
+        expect(within(previewDialog()).queryByText("수정사항 정리하는 중...")).not.toBeInTheDocument();
+        await act(async () => { resolveConfirm(confirmResult as Awaited<ReturnType<typeof adminServiceRecordEditApi.confirmDraft>>); });
     });
 
     it("batches two sessions, a header edit and a date move into one 수정 확정 with one confirm", async () => {
@@ -636,18 +968,19 @@ describe("per-session administrator editing", () => {
             ...confirmPreviewResponse, draftVersion: 2,
             contentChanges: { headerChanged: true, changedSessionIndexes: [1, 2, 3] },
         } as Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>);
-        const { container } = open();
+        const { container } = render(<ServiceRecordAdminWizard clientId="42" overview={sessionOverview} initialDraftState={{ ...makeDraftState(), draft: null }} />);
+        fireEvent.click(screen.getByRole("button", { name: "기본정보 수정" }));
+        fireEvent.change(screen.getByLabelText("산모 성명"), { target: { value: "이예지" } });
+        acceptEdit();
+        await screen.findByRole("button", { name: "수정 확정" });
+
+        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[0]);
         editNoteOn(container, "첫 회차 메모");
         acceptEdit();
         await screen.findByRole("button", { name: "수정 확정" });
 
         fireEvent.click(container.querySelectorAll('[data-slot="day"]')[1]);
         editNoteOn(container, "둘째 회차 메모");
-        acceptEdit();
-        await screen.findByRole("button", { name: "수정 확정" });
-
-        fireEvent.click(screen.getByRole("button", { name: "기본정보 수정" }));
-        fireEvent.change(screen.getByLabelText("산모 성명"), { target: { value: "이예지" } });
         acceptEdit();
         await screen.findByRole("button", { name: "수정 확정" });
 
@@ -668,7 +1001,7 @@ describe("per-session administrator editing", () => {
             ],
         });
         expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledTimes(1);
-        expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledWith("draft-1", 1, {}, { sessionIndex: 3, toDate: "2026-09-10", shiftFollowing: false });
+        expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledWith("draft-1", 1, {}, undefined, undefined, [{ sessionIndex: 3, toDate: "2026-09-10", shiftFollowing: false }]);
         expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 2);
         expect(adminServiceRecordEditApi.confirmDraft).not.toHaveBeenCalled();
 
@@ -686,13 +1019,13 @@ describe("per-session administrator editing", () => {
         await screen.findByRole("button", { name: "수정 확정" });
         await startCommit();
 
-        fireEvent.click(within(previewDialog()).getByRole("button", { name: "닫기" }));
+        fireEvent.click(previewDialog().querySelector('[data-component$="_commit-preview_actions_close"]')!);
 
         await waitFor(() => expect(adminServiceRecordEditApi.discardDraft).toHaveBeenCalledWith("draft-1", 1));
         expect(adminServiceRecordEditApi.confirmDraft).not.toHaveBeenCalled();
-        await waitFor(() => expect(screen.queryByRole("dialog", { name: "초안 변경 미리보기" })).not.toBeInTheDocument());
+        await waitFor(() => expect(screen.queryByRole("dialog", { name: "수정 내용 확인" })).not.toBeInTheDocument());
         expect(screen.getByRole("button", { name: "수정 확정" })).toBeEnabled();
-        expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정됨");
+        expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정중");
     });
 
     it("reports a failed discard on preview close and lets it be retried, keeping the local edits", async () => {
@@ -703,14 +1036,14 @@ describe("per-session administrator editing", () => {
         await screen.findByRole("button", { name: "수정 확정" });
         await startCommit();
 
-        fireEvent.click(within(previewDialog()).getByRole("button", { name: "닫기" }));
+        fireEvent.click(previewDialog().querySelector('[data-component$="_commit-preview_actions_close"]')!);
 
         const alert = await screen.findByRole("alert");
         expect(alert).toHaveTextContent("수정 초안을 정리하지 못했어요");
         expect(screen.getByRole("button", { name: "다시 시도" })).toBeEnabled();
         expect(screen.getByRole("button", { name: "최신 기록 불러오기" })).toBeEnabled();
         expect(screen.getByRole("button", { name: "수정 확정" })).toBeEnabled();
-        expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정됨");
+        expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정중");
         expect(adminServiceRecordEditApi.discardDraft).toHaveBeenCalledTimes(1);
 
         // The retry reads the draft's current version and discards only this tab's draft.
@@ -783,7 +1116,9 @@ describe("per-session administrator editing", () => {
             global.fetch = jest.fn().mockImplementation(async () => {
                 await editorLoaded;
                 if (refreshOutcome === "reject") throw new Error("network");
-                return { ok: true, json: async () => sessionOverview };
+                return { ok: true, json: async () => ({ ...sessionOverview,
+                    adminEditConfirmedAtBySession: [{ sessionIndex: 1, confirmedAt: "2026-11-11T00:00:00Z" }],
+                }) };
             });
             const result = open();
             editNote(result.container);
@@ -813,7 +1148,7 @@ describe("per-session administrator editing", () => {
             expect(container.querySelector('[data-slot="commit-error"]')).toBeNull();
             expect(screen.queryByRole("button", { name: "최신 기록 불러오기" })).not.toBeInTheDocument();
             expect(container).not.toHaveTextContent("조회 가능");
-            expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("제출완료");
+            expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정 완료");
         });
 
         it("tells the user the edit was saved and offers the reload when the refresh fails", async () => {
@@ -825,6 +1160,120 @@ describe("per-session administrator editing", () => {
             expect(await screen.findByText("수정은 저장되었습니다. 최신 기록을 다시 불러와 주세요.")).toBeInTheDocument();
             expect(screen.getByRole("button", { name: "최신 기록 불러오기" })).toBeEnabled();
         });
+    });
+
+    it("derives confirmed statuses from the server overview and lets a local edit take precedence", async () => {
+        const { container } = render(<ServiceRecordAdminWizard clientId="42" overview={{
+            ...sessionOverview,
+            adminEditConfirmedAtBySession: [{ sessionIndex: 1, confirmedAt: "2026-11-11T00:00:00Z" }],
+        }} initialDraftState={{ ...makeDraftState(), draft: null }} />);
+        expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정 완료");
+        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[0]);
+        editNote(container);
+        acceptEdit();
+        await screen.findByRole("button", { name: "수정 확정" });
+        expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정중");
+    });
+
+    it.each(["confirmed", "no_changes"] as const)("marks only a confirmed batch as 수정 완료 after refresh failure (status=%s)", async (status) => {
+        global.fetch = jest.fn().mockRejectedValue(new Error("refresh failed"));
+        jest.mocked(adminServiceRecordEditApi.confirmDraft).mockResolvedValue({ ...confirmResult, status } as Awaited<ReturnType<typeof adminServiceRecordEditApi.confirmDraft>>);
+        jest.mocked(adminServiceRecordEditApi.previewDraft).mockResolvedValue({
+            ...confirmPreviewResponse,
+            contentChanges: { headerChanged: false, changedSessionIndexes: [2] },
+        } as Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>);
+        const { container } = open();
+        editNote(container);
+        acceptEdit();
+        await screen.findByRole("button", { name: "수정 확정" });
+        await startCommit();
+        confirmInPreview();
+        await screen.findByText("수정은 저장되었습니다. 최신 기록을 다시 불러와 주세요.");
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        const cards = container.querySelectorAll('[data-slot="day"]');
+        expect(cards[0]).toHaveTextContent("제출완료");
+        expect(cards[0]).not.toHaveTextContent("수정중");
+        expect(cards[1]).toHaveTextContent(status === "confirmed" ? "수정 완료" : "제출완료");
+        expect(cards[1]).not.toHaveTextContent("수정중");
+        expect(cards[2]).toHaveTextContent("제출완료");
+        expect(screen.queryByRole("button", { name: "수정 확정" })).not.toBeInTheDocument();
+    });
+
+    it("keeps a reverted session submitted when the post-confirm refresh fails", async () => {
+        global.fetch = jest.fn().mockRejectedValue(new Error("refresh failed"));
+        jest.mocked(adminServiceRecordEditApi.previewDraft).mockResolvedValue({
+            ...confirmPreviewResponse,
+            contentChanges: { headerChanged: false, changedSessionIndexes: [1] },
+        } as Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>);
+        const { container } = open();
+        editNote(container);
+        acceptEdit();
+        await screen.findByRole("button", { name: "수정 확정" });
+        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[1]);
+        editNoteOn(container, "임시 수정");
+        acceptEdit();
+        await screen.findByRole("button", { name: "수정 확정" });
+        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[1]);
+        editNoteOn(container, "");
+        acceptEdit();
+        await screen.findByRole("button", { name: "수정 확정" });
+        expect(container.querySelectorAll('[data-slot="day"]')[1]).toHaveTextContent("수정중");
+        await startCommit();
+        expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", {
+            sessions: [{ sessionIndex: 1, etcService: "수정된 서비스" }, { sessionIndex: 2, etcService: "" }],
+        });
+        confirmInPreview();
+        await screen.findByText("수정은 저장되었습니다. 최신 기록을 다시 불러와 주세요.");
+        const cards = container.querySelectorAll('[data-slot="day"]');
+        expect(cards[0]).toHaveTextContent("수정 완료");
+        expect(cards[1]).toHaveTextContent("제출완료");
+        expect(cards[1]).not.toHaveTextContent("수정중");
+    });
+
+    it("uses the refreshed server confirmation list instead of the preview list", async () => {
+        global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ ...sessionOverview,
+            adminEditConfirmedAtBySession: [{ sessionIndex: 1, confirmedAt: "2026-11-11T00:00:00Z" }],
+        }) });
+        jest.mocked(adminServiceRecordEditApi.previewDraft).mockResolvedValue({
+            ...confirmPreviewResponse,
+            contentChanges: { headerChanged: false, changedSessionIndexes: [1, 2] },
+        } as Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>);
+        const { container } = open();
+        editNote(container);
+        acceptEdit();
+        await screen.findByRole("button", { name: "수정 확정" });
+        await startCommit();
+        confirmInPreview();
+        await waitFor(() => expect(screen.getByRole("button", { name: "기본정보 수정" })).toBeEnabled());
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        const cards = container.querySelectorAll('[data-slot="day"]');
+        expect(cards[0]).toHaveTextContent("수정 완료");
+        expect(cards[1]).toHaveTextContent("제출완료");
+        expect(cards[1]).not.toHaveTextContent("수정 완료");
+    });
+
+    it("replaces interim confirmations after a failed refresh and successful manual reload", async () => {
+        global.fetch = jest.fn().mockRejectedValueOnce(new Error("refresh failed"))
+            .mockResolvedValue({ ok: true, json: async () => ({ ...sessionOverview,
+                adminEditConfirmedAtBySession: [{ sessionIndex: 1, confirmedAt: "2026-11-11T00:00:00Z" }],
+            }) });
+        jest.mocked(adminServiceRecordEditApi.previewDraft).mockResolvedValue({
+            ...confirmPreviewResponse,
+            contentChanges: { headerChanged: false, changedSessionIndexes: [1, 2] },
+        } as Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>);
+        const { container } = open();
+        editNote(container);
+        acceptEdit();
+        await screen.findByRole("button", { name: "수정 확정" });
+        await startCommit();
+        confirmInPreview();
+        await screen.findByText("수정은 저장되었습니다. 최신 기록을 다시 불러와 주세요.");
+        expect(container.querySelectorAll('[data-slot="day"]')[1]).toHaveTextContent("수정 완료");
+        fireEvent.click(screen.getByRole("button", { name: "최신 기록 불러오기" }));
+        await waitFor(() => expect(screen.queryByRole("button", { name: "최신 기록 불러오기" })).not.toBeInTheDocument());
+        const cards = container.querySelectorAll('[data-slot="day"]');
+        expect(cards[0]).toHaveTextContent("수정 완료");
+        expect(cards[1]).toHaveTextContent("제출완료");
     });
 
     it("asks before 수정 취소 and clears only the local edits without a server call", async () => {
@@ -842,7 +1291,7 @@ describe("per-session administrator editing", () => {
         fireEvent.click(screen.getByRole("button", { name: "수정 취소" }));
         fireEvent.click(within(screen.getByRole("dialog", { name: "모든 수정사항을 취소할까요?" })).getByRole("button", { name: "수정 취소" }));
         await waitFor(() => expect(screen.queryByRole("button", { name: "수정 확정" })).not.toBeInTheDocument());
-        expect(container.querySelectorAll('[data-slot="day"]')[0]).not.toHaveTextContent("수정됨");
+        expect(container.querySelectorAll('[data-slot="day"]')[0]).not.toHaveTextContent("수정중");
         for (const call of [adminServiceRecordEditApi.getDraft, adminServiceRecordEditApi.startDraft, adminServiceRecordEditApi.updateDraft,
             adminServiceRecordEditApi.previewDraft, adminServiceRecordEditApi.confirmDraft, adminServiceRecordEditApi.discardDraft]) {
             expect(call).not.toHaveBeenCalled();
@@ -864,7 +1313,7 @@ describe("per-session administrator editing", () => {
         expect(adminServiceRecordEditApi.previewDraft).not.toHaveBeenCalled();
         expect(adminServiceRecordEditApi.confirmDraft).not.toHaveBeenCalled();
         expect(adminServiceRecordEditApi.discardDraft).toHaveBeenCalledWith("draft-1", 1);
-        expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정됨");
+        expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정중");
     });
 
     it("fails closed when the displayed source has no verified identity", async () => {
@@ -886,7 +1335,7 @@ describe("per-session administrator editing", () => {
         expect(screen.queryByRole("button", { name: "수정 확정" })).not.toBeInTheDocument();
         expect(screen.getByRole("button", { name: "기본정보 수정" })).toBeEnabled();
         expect(screen.queryByRole("button", { name: "기본정보 확인" })).not.toBeInTheDocument();
-        expect(container.querySelectorAll('[data-slot="day"]')[1]).not.toHaveTextContent("수정됨");
+        expect(container.querySelectorAll('[data-slot="day"]')[1]).not.toHaveTextContent("수정중");
         fireEvent.click(container.querySelectorAll('[data-slot="day"]')[1]);
         expect(container).not.toHaveTextContent("이전 수정 내용");
         expect(container.querySelector('[data-component$="_body_date-edit"]')).toBeEnabled();
@@ -896,7 +1345,7 @@ describe("per-session administrator editing", () => {
         expect(adminServiceRecordEditApi.discardDraft).not.toHaveBeenCalled();
 
         fireEvent.click(screen.getByRole("button", { name: "수정 확정" }));
-        await screen.findByRole("dialog", { name: "초안 변경 미리보기" });
+        await screen.findByRole("dialog", { name: "수정 내용 확인" });
 
         expect(adminServiceRecordEditApi.discardDraft).toHaveBeenCalledWith("draft-1", 2);
         expect(jest.mocked(adminServiceRecordEditApi.discardDraft).mock.invocationCallOrder[0])
@@ -915,7 +1364,7 @@ describe("per-session administrator editing", () => {
         expect(adminServiceRecordEditApi.startDraft).not.toHaveBeenCalled();
         acceptEdit();
         await screen.findByRole("button", { name: "수정 확정" });
-        expect(screen.getByRole("button", { name: "기본정보 수정" })).toBeEnabled();
+        expect(screen.queryByRole("button", { name: "기본정보 수정" })).not.toBeInTheDocument();
         expect(adminServiceRecordEditApi.startDraft).not.toHaveBeenCalled();
         await startCommit();
         expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", { header: { momName: "이예지" } });
@@ -1060,25 +1509,56 @@ describe("per-session administrator editing", () => {
         expect(screen.getByRole("button", { name: "확인" })).toBeInTheDocument();
     });
 
-    it("cancels a date collision without changing dates or writing, then stages an approved move", async () => {
+    it("picking the next session date opens the follow prompt with only the suffix move enabled, then stages it", async () => {
         const { container } = open();
         fireEvent.click(container.querySelector('[data-component$="_body_date-edit"]')!);
-        fireEvent.click(screen.getAllByRole("combobox")[2]);
-        fireEvent.click(screen.getByRole("option", { name: "8일" }));
-        fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "수정" }));
+        fireEvent.click(screen.getByRole("button", { name: /^2026\.09\.08\(/ }));
+        fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "선택" }));
         const modal = screen.getByRole("dialog", { name: "뒷 회차들도 변경할까요?" });
         expect(modal).toHaveTextContent("1회차의 서비스 제공일을 1영업일만큼 변경합니다. 뒷 회차들도 동일하게 변경할까요?");
         expect(modal).toHaveTextContent("다음 회차와 날짜가 겹쳐 뒷 회차들을 그대로 둘 수 없어요.");
         expect(within(modal).getByRole("button", { name: "그대로 두기" })).toBeDisabled();
+        expect(within(modal).getByRole("button", { name: "변경하기" })).toBeEnabled();
         fireEvent.keyDown(modal, { key: "Escape" });
         expect(adminServiceRecordEditApi.updateDraft).not.toHaveBeenCalled();
-        fireEvent.click(screen.getAllByRole("combobox")[2]);
-        fireEvent.click(screen.getByRole("option", { name: "8일" }));
-        fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "수정" }));
+        fireEvent.click(screen.getByRole("button", { name: /^2026\.09\.08\(/ }));
+        fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "선택" }));
         fireEvent.click(within(screen.getByRole("dialog", { name: "뒷 회차들도 변경할까요?" })).getByRole("button", { name: "변경하기" }));
-        expect(container.querySelector('[data-slot="datechip"]')).toHaveTextContent("2026.09.08");
+        expect(container.querySelector('[data-component$="_body_service-date_row"]')).toHaveTextContent("2026.09.08");
         expect(screen.getByRole("button", { name: "수정 확인" })).toBeInTheDocument();
+        acceptEdit();
+        await screen.findByRole("button", { name: "수정 확정" });
+        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[0]);
+        fireEvent.click(container.querySelector('[data-component$="_body_date-edit"]')!);
+        expect(screen.getByRole("button", { name: "2026.09.09(수) 2회차" })).toBeEnabled();
+        expect(screen.getByRole("button", { name: "2026.09.10(목) 3회차" })).toBeEnabled();
+        fireEvent.click(screen.getByRole("button", { name: "취소" }));
         expect(adminServiceRecordEditApi.updateDraft).not.toHaveBeenCalled();
+    });
+
+    it("keeps an earlier session selectable and reports the existing session-order error on apply", () => {
+        const { container } = render(<ServiceRecordAdminWizard clientId="42" overview={sessionOverview} initialDraftState={{ ...makeDraftState(), draft: null }} />);
+        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[1]);
+        fireEvent.click(container.querySelector('[data-component$="_body_date-edit"]')!);
+        const earlier = screen.getByRole("button", { name: "2026.09.07(월) 1회차" });
+        expect(earlier).toBeEnabled();
+        fireEvent.click(earlier);
+        fireEvent.click(within(screen.getByRole("dialog", { name: "2회차 서비스 제공일 수정" })).getByRole("button", { name: "선택" }));
+        expect(screen.getByRole("alert")).toHaveTextContent("회차 순서와 제공일을 확인해 주세요.");
+        expect(screen.queryByRole("dialog", { name: "뒷 회차들도 변경할까요?" })).not.toBeInTheDocument();
+        expect(adminServiceRecordEditApi.updateDraft).not.toHaveBeenCalled();
+    });
+
+    it("labels a planned session from the vector even when it has no stored row", () => {
+        const plannedOverview = { ...sessionOverview, record: { ...sessionOverview.record!,
+            sessions: sessionOverview.record!.sessions.filter((session) => session.sessionIndex !== 2),
+        } };
+        const { container } = render(<ServiceRecordAdminWizard clientId="42" overview={plannedOverview} initialDraftState={{ ...makeDraftState(), draft: null }} />);
+        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[0]);
+        fireEvent.click(container.querySelector('[data-component$="_body_date-edit"]')!);
+        expect(screen.getByRole("button", { name: "2026.09.08(화) 2회차" })).toBeEnabled();
+        expect(screen.getByRole("button", { name: "2026.09.07(월) 현재" })).toBeInTheDocument();
+        expect(screen.getByText("서비스 기간: 09.07(월) ~ 09.09(수)")).toBeVisible();
     });
 
     describe("branch calendar", () => {
@@ -1107,9 +1587,8 @@ describe("per-session administrator editing", () => {
             mockCalendarResult({ calendar: KR_BUILTIN_CALENDAR_FOR_TEST, refreshForSave });
             const { container } = open();
             fireEvent.click(container.querySelector('[data-component$="_body_date-edit"]')!);
-            fireEvent.click(screen.getAllByRole("combobox")[2]);
-            fireEvent.click(screen.getByRole("option", { name: "8일" }));
-            fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "수정" }));
+            fireEvent.click(screen.getByRole("button", { name: /^2026\.09\.08\(/ }));
+            fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "선택" }));
             fireEvent.click(within(screen.getByRole("dialog", { name: "뒷 회차들도 변경할까요?" })).getByRole("button", { name: "변경하기" }));
             fireEvent.click(screen.getByRole("button", { name: "수정 확인" }));
             await screen.findByText("공휴일 정보가 바뀌어 날짜를 다시 계산했어요. 수정 확인을 다시 눌러 주세요.");
@@ -1123,9 +1602,8 @@ describe("per-session administrator editing", () => {
             mockCalendarResult({ refreshForSave: async () => ({ ok: false }) });
             const { container } = open();
             fireEvent.click(container.querySelector('[data-component$="_body_date-edit"]')!);
-            fireEvent.click(screen.getAllByRole("combobox")[2]);
-            fireEvent.click(screen.getByRole("option", { name: "8일" }));
-            fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "수정" }));
+            fireEvent.click(screen.getByRole("button", { name: /^2026\.09\.08\(/ }));
+            fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "선택" }));
             fireEvent.click(within(screen.getByRole("dialog", { name: "뒷 회차들도 변경할까요?" })).getByRole("button", { name: "변경하기" }));
             fireEvent.click(screen.getByRole("button", { name: "수정 확인" }));
             await screen.findByText("공휴일 정보를 불러오지 못했어요.");
@@ -1138,10 +1616,9 @@ describe("per-session administrator editing", () => {
             mockCalendarResult({});
             const { container } = open();
             fireEvent.click(container.querySelector('[data-component$="_body_date-edit"]')!);
-            fireEvent.click(screen.getAllByRole("combobox")[2]);
-            expect(screen.queryByRole("option", { name: "10일" })).not.toBeInTheDocument();
-            fireEvent.click(screen.getByRole("option", { name: "11일" }));
-            fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "수정" }));
+            expect(screen.getByRole("button", { name: /^2026\.09\.10\(/ })).toBeDisabled();
+            fireEvent.click(screen.getByRole("button", { name: /^2026\.09\.11\(/ }));
+            fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "선택" }));
             // 09-07 -> 09-11 skips the 09-10 branch holiday: 3 business days (4 with the built-in list).
             expect(screen.getByRole("dialog", { name: "뒷 회차들도 변경할까요?" })).toHaveTextContent("1회차의 서비스 제공일을 3영업일만큼 변경합니다.");
         });
@@ -1188,6 +1665,67 @@ describe("per-session administrator editing", () => {
         expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+        ["2026-09-07", /^2026\.09\.16\(/, /^2026\.09\.17\(/],
+        ["2026-08-31", /^2026\.08\.31\(/, /^2026\.08\.28\(/],
+    ] as const)("uses the case window's inclusive edges in the date dialog (current %s)", (firstDate, edge, outside) => {
+        const record = sessionOverview.record!;
+        const projection = sessionOverview.scheduleProjection!;
+        const boundedOverview = {
+            ...sessionOverview,
+            record: { ...record, sessions: record.sessions.map((session) => session.sessionIndex === 1
+                ? { ...session, serviceDate: firstDate } : session) },
+            scheduleProjection: { ...projection, entries: projection.entries.map((entry) => entry.sessionIndex === 1
+                ? { ...entry, serviceDate: firstDate, originalDate: firstDate } : entry) },
+        };
+        const { container } = render(<ServiceRecordAdminWizard clientId="42" overview={boundedOverview} initialDraftState={{ ...makeDraftState(), draft: null }} />);
+        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[0]);
+        fireEvent.click(container.querySelector('[data-component$="_body_date-edit"]')!);
+        // Case 09-07 .. 09-09 allows 08-31 .. 09-16, regardless of the current session date.
+        expect(screen.getByRole("button", { name: edge })).toBeEnabled();
+        expect(screen.getByRole("button", { name: outside })).toBeDisabled();
+        fireEvent.click(screen.getByRole("button", { name: edge }));
+    });
+
+    it.each([
+        [400, "SERVICE_DATE_OUT_OF_RANGE", "고를 수 있는 기간이 아니에요 (3회차)"],
+        [400, "SCHEDULE_WITH_DATE_MOVE", "저장 결과를 확인하지 못했습니다. 수정사항은 이 화면에 남아 있어요."],
+        [400, "REALIGNMENT_REQUIRES_MANUAL_SCHEDULE", "저장 결과를 확인하지 못했습니다. 수정사항은 이 화면에 남아 있어요."],
+        [400, "UNKNOWN_SCHEDULE_CODE", "저장 결과를 확인하지 못했습니다. 수정사항은 이 화면에 남아 있어요."],
+        [500, "SERVICE_DATE_OUT_OF_RANGE", "저장 결과를 확인하지 못했습니다. 수정사항은 이 화면에 남아 있어요."],
+    ])("explains a refused date move safely (status %s, code %s)", async (status, scheduleCode, label) => {
+        jest.mocked(adminServiceRecordEditApi.updateDraft).mockRejectedValueOnce(new AdminServiceRecordEditApiError(status, {
+            code: "VALIDATION_FAILED", scheduleCode, sessionIndex: 3,
+        }));
+        const { container } = render(<ServiceRecordAdminWizard clientId="42" overview={sessionOverview} initialDraftState={{ ...makeDraftState(), draft: null }} />);
+        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[2]);
+        pickDate(container, "3회차", "10일");
+        acceptEdit();
+        await screen.findByRole("button", { name: "수정 확정" });
+        fireEvent.click(screen.getByRole("button", { name: "수정 확정" }));
+        await screen.findByText(label);
+        expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledWith("draft-1", 1, {}, undefined, undefined, [{
+            sessionIndex: 3, toDate: "2026-09-10", shiftFollowing: false,
+        }]);
+        expect(adminServiceRecordEditApi.previewDraft).not.toHaveBeenCalled();
+        expect(container.querySelectorAll('[data-slot="day"]')[2]).toHaveTextContent("수정중");
+    });
+
+    it("shows the Korean out-of-window preview reason and prevents confirm", async () => {
+        jest.mocked(adminServiceRecordEditApi.previewDraft).mockResolvedValue({
+            ...confirmPreviewResponse,
+            blockingReasons: [{ code: "SERVICE_DATE_OUT_OF_RANGE", message: "고를 수 있는 기간이 아니에요.", sessionIndex: 1 }],
+        } as Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>);
+        const { container } = open();
+        editNote(container);
+        acceptEdit();
+        await screen.findByRole("button", { name: "수정 확정" });
+        await startCommit();
+        expect(within(previewDialog()).getByText("고를 수 있는 기간이 아니에요 (1회차)")).toBeInTheDocument();
+        expect(within(previewDialog()).queryByRole("button", { name: "수정 확정" })).not.toBeInTheDocument();
+        expect(adminServiceRecordEditApi.confirmDraft).not.toHaveBeenCalled();
+    });
+
     it("stages an approved collision shift and sends it with the explicit suffix flag on 수정 확정", async () => {
         const after = sessionOverview.scheduleProjection!.entries.map((entry, index) => ({ ...entry, serviceDate: ["2026-09-08", "2026-09-09", "2026-09-10"][index] }));
         movedDates = { 1: "2026-09-08", 2: "2026-09-09", 3: "2026-09-10" };
@@ -1207,7 +1745,7 @@ describe("per-session administrator editing", () => {
         expect(adminServiceRecordEditApi.updateDraft).not.toHaveBeenCalled();
         await startCommit();
         expect(adminServiceRecordEditApi.startDraft).toHaveBeenCalledWith("42", undefined);
-        expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledWith("draft-1", 1, {}, { sessionIndex: 1, toDate: "2026-09-08", shiftFollowing: true });
+        expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledWith("draft-1", 1, {}, undefined, undefined, [{ sessionIndex: 1, toDate: "2026-09-08", shiftFollowing: true }]);
         confirmInPreview();
         await waitFor(() => expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledTimes(1));
     });
@@ -1226,19 +1764,18 @@ describe("per-session administrator editing", () => {
         } as Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>);
         const { container } = open();
         fireEvent.click(container.querySelector('[data-component$="_body_date-edit"]')!);
-        fireEvent.click(screen.getAllByRole("combobox")[2]);
-        fireEvent.click(screen.getByRole("option", { name: "4일" }));
-        fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "수정" }));
+        fireEvent.click(screen.getByRole("button", { name: /^2026\.09\.04\(/ }));
+        fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "선택" }));
         const modal = screen.getByRole("dialog", { name: "뒷 회차들도 변경할까요?" });
         expect(modal).toHaveTextContent("1회차의 서비스 제공일을 1영업일만큼 변경합니다. 뒷 회차들도 동일하게 변경할까요?");
         expect(within(modal).getByRole("button", { name: "그대로 두기" })).toBeEnabled();
         fireEvent.click(within(modal).getByRole("button", { name: label }));
-        expect(container.querySelector('[data-slot="datechip"]')).toHaveTextContent("2026.09.04");
+        expect(container.querySelector('[data-component$="_body_service-date_row"]')).toHaveTextContent("2026.09.04");
         acceptEdit();
         await screen.findByRole("button", { name: "수정 확정" });
         expect(adminServiceRecordEditApi.updateDraft).not.toHaveBeenCalled();
         await startCommit();
-        expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledWith("draft-1", 1, {}, { sessionIndex: 1, toDate: "2026-09-04", shiftFollowing });
+        expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledWith("draft-1", 1, {}, undefined, undefined, [{ sessionIndex: 1, toDate: "2026-09-04", shiftFollowing }]);
         confirmInPreview();
         await waitFor(() => expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledTimes(1));
     });
@@ -1253,14 +1790,13 @@ describe("per-session administrator editing", () => {
         try {
             const { container } = open();
             fireEvent.click(container.querySelector('[data-component$="_body_date-edit"]')!);
-            fireEvent.click(screen.getAllByRole("combobox")[2]);
-            fireEvent.click(screen.getByRole("option", { name: "4일" }));
-            fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "수정" }));
+            fireEvent.click(screen.getByRole("button", { name: /^2026\.09\.04\(/ }));
+            fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "선택" }));
             const modal = screen.getByRole("dialog", { name: "뒷 회차들도 변경할까요?" });
             expect(within(modal).getByRole("button", { name: "변경하기" })).toBeDisabled();
             expect(modal).toHaveTextContent("뒷 회차들의 제공일을 계산할 수 없어 함께 변경할 수 없어요.");
             fireEvent.click(within(modal).getByRole("button", { name: "그대로 두기" }));
-            expect(container.querySelector('[data-slot="datechip"]')).toHaveTextContent("2026.09.04");
+            expect(container.querySelector('[data-component$="_body_service-date_row"]')).toHaveTextContent("2026.09.04");
         } finally {
             jest.mocked(schedule.moveServiceRecordSessionDate).mockImplementation(actual.moveServiceRecordSessionDate);
         }
@@ -1269,13 +1805,15 @@ describe("per-session administrator editing", () => {
     it("closing the follow prompt returns to the date picker without moving anything", () => {
         const { container } = open();
         fireEvent.click(container.querySelector('[data-component$="_body_date-edit"]')!);
-        fireEvent.click(screen.getAllByRole("combobox")[2]);
-        fireEvent.click(screen.getByRole("option", { name: "4일" }));
-        fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "수정" }));
+        fireEvent.click(screen.getByRole("button", { name: /^2026\.09\.04\(/ }));
+        fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "선택" }));
         fireEvent.keyDown(screen.getByRole("dialog", { name: "뒷 회차들도 변경할까요?" }), { key: "Escape" });
         expect(screen.queryByRole("dialog", { name: "뒷 회차들도 변경할까요?" })).not.toBeInTheDocument();
         expect(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).toBeInTheDocument();
-        expect(container.querySelector('[data-slot="datechip"]')).toHaveTextContent("2026.09.07");
+        const row = container.querySelector('[data-component$="_body_service-date_row"]')!;
+        expect(row).toHaveTextContent("2026.09.07");
+        expect(row.querySelector('[data-slot="old-value"]')).toBeNull();
+        expect(row).not.toHaveTextContent("2026.09.04");
     });
 
     describe("client service days", () => {
@@ -1298,7 +1836,6 @@ describe("per-session administrator editing", () => {
             const result = render(<ServiceRecordAdminWizard clientId="42" overview={overviewProp} initialDraftState={{ ...makeDraftState(), draft: null }} />);
             fireEvent.click(result.container.querySelectorAll('[data-slot="day"]')[0]);
             fireEvent.click(result.container.querySelector('[data-component$="_body_date-edit"]')!);
-            fireEvent.click(screen.getAllByRole("combobox")[2]);
             return result;
         }
         const lastShiftedEntries = () => {
@@ -1309,8 +1846,8 @@ describe("per-session administrator editing", () => {
 
         it("accepts a Saturday for a Saturday-enabled client and shifts the later sessions onto service days", () => {
             openDayPicker(withServiceDays({ saturday: true, sunday: false, holiday: false }));
-            fireEvent.click(screen.getByRole("option", { name: "19일" }));
-            fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "수정" }));
+            fireEvent.click(screen.getByRole("button", { name: /^2026\.12\.19\(/ }));
+            fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "선택" }));
             // 12-16 -> 12-19 is three service days (17, 18, 19) once Saturday counts.
             const modal = screen.getByRole("dialog", { name: "뒷 회차들도 변경할까요?" });
             expect(modal).toHaveTextContent("1회차의 서비스 제공일을 3영업일만큼 변경합니다.");
@@ -1320,9 +1857,10 @@ describe("per-session administrator editing", () => {
 
         it("does not offer Saturday without the client's Saturday service", () => {
             openDayPicker(withServiceDays());
-            expect(screen.queryByRole("option", { name: "19일" })).not.toBeInTheDocument();
-            expect(screen.queryByRole("option", { name: "20일" })).not.toBeInTheDocument();
-            fireEvent.click(screen.getByRole("option", { name: "21일" }));
+            expect(screen.getByRole("button", { name: /^2026\.12\.19\(/ })).toBeDisabled();
+            expect(screen.getByRole("button", { name: /^2026\.12\.20\(/ })).toBeDisabled();
+            expect(screen.getByRole("button", { name: /^2026\.12\.21\(/ })).toBeEnabled();
+            fireEvent.click(screen.getByRole("button", { name: /^2026\.12\.21\(/ }));
         });
 
         it("validates the save-time calendar with the same service days", async () => {
@@ -1347,17 +1885,17 @@ describe("per-session administrator editing", () => {
                     contentChanges: { headerChanged: false, changedSessionIndexes: [1, 2, 3] },
                 } as Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>);
                 const { container } = openDayPicker(saturdayOverview);
-                fireEvent.click(screen.getByRole("option", { name: "19일" }));
-                fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "수정" }));
+                fireEvent.click(screen.getByRole("button", { name: /^2026\.12\.19\(/ }));
+                fireEvent.click(within(screen.getByRole("dialog", { name: "1회차 서비스 제공일 수정" })).getByRole("button", { name: "선택" }));
                 fireEvent.click(within(screen.getByRole("dialog", { name: "뒷 회차들도 변경할까요?" })).getByRole("button", { name: "변경하기" }));
-                expect(container.querySelector('[data-slot="datechip"]')).toHaveTextContent("2026.12.19");
+                expect(container.querySelector('[data-component$="_body_service-date_row"]')).toHaveTextContent("2026.12.19");
                 acceptEdit();
                 await screen.findByRole("button", { name: "수정 확정" });
                 await startCommit();
                 // A plain calendar would refuse Saturday 12-19 on the save-time refresh and block the commit.
                 expect(refreshForSave).toHaveBeenCalled();
                 expect(screen.queryByText("공휴일 정보를 불러오지 못했어요.")).not.toBeInTheDocument();
-                expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledWith("draft-1", 1, {}, { sessionIndex: 1, toDate: "2026-12-19", shiftFollowing: true });
+                expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledWith("draft-1", 1, {}, undefined, undefined, [{ sessionIndex: 1, toDate: "2026-12-19", shiftFollowing: true }]);
             } finally {
                 jest.mocked(useBusinessDayCalendar).mockImplementation(() => ({
                     calendar: KR_BUILTIN_CALENDAR_FOR_TEST,
@@ -1400,7 +1938,7 @@ describe("per-session administrator editing", () => {
             await waitFor(() => expect(screen.queryByRole("dialog", { name: refreshModalTitle })).not.toBeInTheDocument());
             expect(global.fetch).toHaveBeenCalledWith("/api/admin/service-records/client/42/editor", expect.objectContaining({ cache: "no-store" }));
             expect(screen.queryByRole("button", { name: "수정 확정" })).not.toBeInTheDocument();
-            expect(container.querySelectorAll('[data-slot="day"]')[0]).not.toHaveTextContent("수정됨");
+            expect(container.querySelectorAll('[data-slot="day"]')[0]).not.toHaveTextContent("수정중");
         });
 
         it("stays blocked when a newer change is announced while an older refresh is loading", async () => {
@@ -1593,7 +2131,7 @@ describe("per-session administrator editing", () => {
             fireEvent.click(screen.getByRole("button", { name: "수정 확정" }));
             await screen.findByRole("dialog", { name: refreshModalTitle });
             expect(adminServiceRecordEditApi.confirmDraft).not.toHaveBeenCalled();
-            expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정됨");
+            expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정중");
         });
 
         it("opens the modal when the confirm itself conflicts without a blockingOperation and the source changed", async () => {
@@ -1620,10 +2158,10 @@ describe("per-session administrator editing", () => {
             await startCommit();
             confirmInPreview();
 
-            await waitFor(() => expect(screen.queryByRole("dialog", { name: "초안 변경 미리보기" })).not.toBeInTheDocument());
+            await waitFor(() => expect(screen.queryByRole("dialog", { name: "수정 내용 확인" })).not.toBeInTheDocument());
             expect(screen.queryByRole("dialog", { name: refreshModalTitle })).not.toBeInTheDocument();
             expect(screen.getByRole("alert")).toHaveTextContent(closedDraftMessage);
-            expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정됨");
+            expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정중");
             expect(screen.getByRole("button", { name: "수정 확정" })).toBeEnabled();
             expect(global.fetch).not.toHaveBeenCalled();
         });
@@ -1638,8 +2176,8 @@ describe("per-session administrator editing", () => {
 
             await screen.findByText(closedDraftMessage);
             expect(screen.queryByRole("dialog", { name: refreshModalTitle })).not.toBeInTheDocument();
-            expect(screen.queryByRole("dialog", { name: "초안 변경 미리보기" })).not.toBeInTheDocument();
-            expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정됨");
+            expect(screen.queryByRole("dialog", { name: "수정 내용 확인" })).not.toBeInTheDocument();
+            expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정중");
             await waitFor(() => expect(screen.getByRole("button", { name: "수정 확정" })).toBeEnabled());
             expect(global.fetch).not.toHaveBeenCalled();
         });
@@ -1665,8 +2203,8 @@ describe("per-session administrator editing", () => {
             expect(screen.queryByRole("dialog", { name: refreshModalTitle })).not.toBeInTheDocument();
 
             // Closing the preview leaves the line under 수정 취소, and the edits stay.
-            fireEvent.click(within(previewDialog()).getByRole("button", { name: "닫기" }));
-            await waitFor(() => expect(screen.queryByRole("dialog", { name: "초안 변경 미리보기" })).not.toBeInTheDocument());
+            fireEvent.click(previewDialog().querySelector('[data-component$="_commit-preview_actions_close"]')!);
+            await waitFor(() => expect(screen.queryByRole("dialog", { name: "수정 내용 확인" })).not.toBeInTheDocument());
             expect(screen.getByRole("alert")).toHaveTextContent(message);
             expect(screen.getByRole("button", { name: "수정 확정" })).toBeEnabled();
         });
@@ -1699,8 +2237,9 @@ describe("per-session administrator editing", () => {
 
             await screen.findByRole("dialog", { name: refreshModalTitle });
             expectNothingPreviewedOrDiscarded();
+            expect(screen.queryByRole("dialog", { name: "수정 내용 확인" })).not.toBeInTheDocument();
             expect(adminServiceRecordEditApi.updateDraft).not.toHaveBeenCalled();
-            expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정됨");
+            expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정중");
         });
 
         it("rejects a draft whose date overrides do not match the applied moves", async () => {
@@ -1747,6 +2286,22 @@ describe("per-session administrator editing", () => {
         });
         afterEach(() => { link.remove(); });
 
+        it("prevents unloading while preparing and while the preview stays open", async () => {
+            let resolvePreview!: (result: Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>) => void;
+            jest.mocked(adminServiceRecordEditApi.previewDraft).mockReturnValue(new Promise((resolve) => { resolvePreview = resolve; }));
+            const { container } = open();
+            editNote(container);
+            acceptEdit();
+            fireEvent.click(await screen.findByRole("button", { name: "수정 확정" }));
+            expect(beforeUnload().defaultPrevented).toBe(true);
+            await waitFor(() => expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledTimes(1));
+            expect(within(previewDialog()).getByRole("status")).toHaveTextContent("수정사항 정리하는 중...");
+            expect(beforeUnload().defaultPrevented).toBe(true);
+            await act(async () => { resolvePreview(confirmPreviewResponse as Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>); });
+            expect(within(previewDialog()).getByRole("button", { name: "수정 확정" })).toBeEnabled();
+            expect(beforeUnload().defaultPrevented).toBe(true);
+        });
+
         it("prevents unloading only while edits are pending", async () => {
             const { container } = open();
             expect(beforeUnload().defaultPrevented).toBe(false);
@@ -1789,7 +2344,7 @@ describe("per-session administrator editing", () => {
             await waitFor(() => expect(screen.queryByRole("dialog", { name: "페이지를 나가시겠어요?" })).not.toBeInTheDocument());
             expect(navigated).not.toHaveBeenCalledWith(expect.objectContaining({ target: link }));
             expect(screen.getByRole("button", { name: "수정 확정" })).toBeInTheDocument();
-            expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정됨");
+            expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정중");
 
             fireEvent.click(link);
             fireEvent.click(within(await screen.findByRole("dialog", { name: "페이지를 나가시겠어요?" })).getByRole("button", { name: "나가기" }));
@@ -1819,10 +2374,10 @@ describe("administrator mode never flags a cleared answer", () => {
         context: { totalSessions: 5, startDate: "2026-09-21", header: null, sessions: [] },
         header: wizardHeader, day: 1, pageIdx: 0, draft: {}, editing: true, clientSignature: null,
         busy: false, isRecordFinalized: false, lockedDays: new Set<number>(), nextOpenDay: () => 1,
-        scheduleChangeBusy: false, hasServiceDateMismatch: false, defaultDate: () => "2026-09-21",
+        hasServiceDateMismatch: false, defaultDate: () => "2026-09-21",
         onPhoneChange: jest.fn(), onSubmitPhone: jest.fn(), onBack: jest.fn(), onHeaderChange: jest.fn(),
         onDeliveryTypeChange: jest.fn(), onSaveHeader: jest.fn(), onOpenDay: jest.fn(),
-        onOpenScheduleChangePreview: jest.fn(), onServiceDateChange: jest.fn(), onFieldChange: jest.fn(),
+        onServiceDateChange: jest.fn(), onFieldChange: jest.fn(),
         onToggleMulti: jest.fn(), onSignatureChange: jest.fn(), onNextPage: jest.fn(),
         onOpenSubmitModal: jest.fn(), onEditSection: jest.fn(), ...overrides,
     });
@@ -1867,6 +2422,38 @@ describe("administrator mode never flags a cleared answer", () => {
 
         rerender(<ServiceRecordWizard {...overviewProps} adminMode={false} />);
         expect(container.querySelector('[data-slot="overview-commit"]')).toBeNull();
+    });
+
+    it.each(["정상변", "이상변"])("shares the 80/81 colour limit in compatibility inputs and provider gates with %s", (stool) => {
+        const draft = { ...DEFAULT_DAILY_ANSWERS, temperature_temp: "36.5", breastFeeding_count: "3", formulaFeeding_count: "2", formulaFeeding_ml: "80", stool, stool_color: "가".repeat(81) };
+        const props = wizardProps({ screen: "day", pageIdx: 1, editing: false, draft, clientSignature: "data:image/png;base64,signature" });
+        const { rerender } = render(<ServiceRecordWizard {...props} />);
+        const input = screen.getByRole("textbox", { name: "이상변의 색깔과 상태" });
+        expect(input).toHaveValue("가".repeat(81));
+        expect(input).toHaveAttribute("maxlength", "80");
+        expect(input).toHaveAttribute("aria-required", String(stool === "이상변"));
+        expect(input).toHaveAttribute("aria-invalid", "true");
+        expect(screen.getByText("80자 이내로 줄여 주세요")).toBeInTheDocument();
+        expect(props.onFieldChange).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole("button", { name: "다음" }));
+        expect(props.onNextPage).not.toHaveBeenCalled();
+        expect(input).toHaveFocus();
+
+        rerender(<ServiceRecordWizard {...props} pageIdx={3} />);
+        const submit = screen.getByRole("button", { name: "확인" });
+        expect(submit).toBeDisabled();
+        fireEvent.click(submit);
+        expect(props.onOpenSubmitModal).not.toHaveBeenCalled();
+
+        const corrected = { ...draft, stool_color: "가".repeat(80) };
+        rerender(<ServiceRecordWizard {...props} pageIdx={3} draft={corrected} />);
+        expect(screen.getByRole("button", { name: "확인" })).toBeEnabled();
+        fireEvent.click(screen.getByRole("button", { name: "확인" }));
+        expect(props.onOpenSubmitModal).toHaveBeenCalledTimes(1);
+        rerender(<ServiceRecordWizard {...props} draft={corrected} />);
+        expect(screen.queryByText("80자 이내로 줄여 주세요")).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "다음" }));
+        expect(props.onNextPage).toHaveBeenCalledTimes(1);
     });
 
     it("leaves the message slot empty when a radio answer is cleared", () => {

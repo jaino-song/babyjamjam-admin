@@ -1,4 +1,6 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { TextDecoder } from "node:util";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render as renderComponent, screen, waitFor } from "@testing-library/react";
 
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
 import { useSystemTemplate } from "@/features/system-templates/hooks";
@@ -117,15 +119,20 @@ jest.mock("@/components/app/clients/ClientAutocomplete", () => ({
 jest.mock("../../templates/AutoFillMsgCard", () => ({
   AutoFillMsgCard: ({
     message,
+    metaItems,
     variableItems,
   }: {
     message: string;
-    variableItems: Array<{ token: string }>;
+    metaItems: Array<{ label: string; value: React.ReactNode }>;
+    variableItems: Array<{ token: string; value: React.ReactNode }>;
   }) => (
     <div>
       <output data-testid="generated-message">{message}</output>
-      {variableItems.map(({ token }) => (
-        <span key={token}>{token}</span>
+      {metaItems.map(({ label, value }) => (
+        <div key={label} data-testid={`meta-${label}`}>{value}</div>
+      ))}
+      {variableItems.map(({ token, value }) => (
+        <span key={token}>{token}<span data-testid={`variable-${token}`}>{value}</span></span>
       ))}
     </div>
   ),
@@ -161,6 +168,11 @@ jest.mock("../form-components/TemplateMessageFormLayout", () => ({
     ),
 }));
 
+function render(element: React.ReactElement) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return renderComponent(<QueryClientProvider client={client}>{element}</QueryClientProvider>);
+}
+
 const serviceRecordLinkTemplate = `[사회서비스 제공자 품질평가 A등급]
 안녕하세요, 인천 아이미래로 입니다 :)
 
@@ -174,6 +186,12 @@ const serviceRecordLinkTemplate = `[사회서비스 제공자 품질평가 A등�
 
 제공기록지 링크
 {{serviceRecordUrl}}`;
+
+const originalTextDecoder = globalThis.TextDecoder;
+beforeAll(() => {
+  globalThis.TextDecoder = TextDecoder as typeof globalThis.TextDecoder;
+});
+afterAll(() => { globalThis.TextDecoder = originalTextDecoder; });
 
 describe("ServiceRecordLinkMessageForm", () => {
   beforeEach(() => {
@@ -215,6 +233,76 @@ describe("ServiceRecordLinkMessageForm", () => {
       },
     } as ReturnType<typeof useSystemTemplate>);
   });
+
+  it.each(["service-feedback-link", "receipt-link"] as const)(
+    "shows inline spinners in link metadata and variables until %s preparation finishes",
+    async (mode) => {
+      let releasePreparation = () => {};
+      const pendingPreparation = new Promise<void>((resolve) => {
+        releasePreparation = resolve;
+      });
+      if (mode === "service-feedback-link") {
+        jest.mocked(serviceRecordsApi.prepareLink).mockImplementationOnce(async () => {
+          await pendingPreparation;
+          return {
+            data: {
+              serviceRecordUrl: "https://mobile.test/service-record/efl_prepared",
+              preparedLinkToken: "efl_prepared",
+              expiresAt: "2026-07-20T00:00:00.000Z",
+            },
+          } as never;
+        });
+      } else {
+        jest.mocked(eformsignApi.prepareReceiptLink).mockImplementationOnce(async () => {
+          await pendingPreparation;
+          return {
+            clientId: 20,
+            clientName: "김산모",
+            recipientPhone: "01012345678",
+            documentId: "doc-receipt-1",
+            receiptUrl: "https://mobile.test/receipt/efr_prepared",
+            expiresAt: "2026-07-20T00:00:00.000Z",
+          };
+        });
+      }
+
+      render(<ServiceRecordLinkMessageForm mode={mode} />);
+      expect(screen.queryByRole("status", { name: "링크 준비 중" })).not.toBeInTheDocument();
+      if (mode === "service-feedback-link") {
+        fireEvent.click(screen.getByRole("combobox", { name: "관리사님 성함" }));
+      }
+      fireEvent.click(screen.getByRole("combobox", { name: "산모님 성함" }));
+
+      const statuses = await screen.findAllByRole("status", { name: "링크 준비 중" });
+      expect(statuses).toHaveLength(2);
+      for (const status of statuses) {
+        expect(status.tagName).toBe("SPAN");
+        expect(status).toHaveClass("inline-flex", "items-center");
+        expect(status).toHaveAttribute("data-slot", "loading-state");
+        expect(status).toHaveAttribute("data-source-component", "LoadingState");
+        expect(status.querySelector('[data-slot="spinner"]')).toHaveAttribute("aria-hidden", "true");
+        expect(status.querySelector('[data-slot="spinner"]')).toHaveClass("h-4", "w-4");
+        expect(status.querySelector(".sr-only")).toHaveTextContent("링크 준비 중");
+      }
+
+      await act(async () => {
+        releasePreparation();
+        await pendingPreparation;
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByRole("status", { name: "링크 준비 중" })).not.toBeInTheDocument();
+      });
+      const isReceipt = mode === "receipt-link";
+      const preparedUrl = isReceipt
+        ? "https://mobile.test/receipt/efr_prepared"
+        : "https://mobile.test/service-record/efl_prepared";
+      expect(screen.getByTestId(`meta-${isReceipt ? "영수증 링크" : "제공기록지 링크"}`))
+        .toHaveTextContent(preparedUrl);
+      expect(screen.getByTestId(`variable-${isReceipt ? "{{receiptUrl}}" : "{{serviceRecordUrl}}"}`))
+        .toHaveTextContent(preparedUrl);
+    },
+  );
 
   it("uses name autocompletes and auto-fills the selected employee phone", async () => {
     const onPreviewMessageChange = jest.fn();
@@ -289,7 +377,7 @@ describe("ServiceRecordLinkMessageForm", () => {
     expect(screen.getByText("{{serviceRecordUrl}}")).toBeInTheDocument();
   });
 
-  it("keeps a manually overridden phone and prepares the link for that exact number", async () => {
+  it("uses the registered phone for a selected legacy record", async () => {
     jest.mocked(serviceRecordsApi.getClientOverview).mockResolvedValue({
       data: {
         assignments: [{
@@ -313,22 +401,13 @@ describe("ServiceRecordLinkMessageForm", () => {
     const employeePhoneInput = screen.getByRole("textbox", { name: /관리사님 전화번호/ });
     await waitFor(() => {
       expect(serviceRecordsApi.prepareLink).toHaveBeenCalledWith(11, {
-        recipientPhone: "01011112222",
+        recipientPhone: "01099998888",
       });
     });
 
-    expect(employeePhoneInput).not.toBeDisabled();
-    fireEvent.change(employeePhoneInput, {
-      target: { value: "01066211878" },
-    });
-
-    await waitFor(() => {
-      expect(employeePhoneInput).toHaveValue("010-6621-1878");
-      expect(serviceRecordsApi.prepareLink).toHaveBeenLastCalledWith(11, {
-        recipientPhone: "01066211878",
-      });
-    });
-    expect(useFormStore.getState().employeePhone).toBe("010-6621-1878");
+    expect(employeePhoneInput).toBeDisabled();
+    expect(employeePhoneInput).toHaveValue("010-9999-8888");
+    expect(serviceRecordsApi.prepareLink).toHaveBeenCalledTimes(1);
   });
 
   it("keeps manually entered employee and client names with a formatted phone", async () => {
@@ -367,7 +446,7 @@ describe("ServiceRecordLinkMessageForm", () => {
             {messageCard}
             <output data-testid="prepared-link-state">
               {serviceRecordLinkPreparation
-                ? `${serviceRecordLinkPreparation.preparedLinkToken}|${serviceRecordLinkPreparation.serviceStartDate}`
+                ? `${serviceRecordLinkPreparation.kind === "group" ? "" : serviceRecordLinkPreparation.preparedLinkToken}|${serviceRecordLinkPreparation.serviceStartDate}`
                 : ""}
             </output>
           </div>

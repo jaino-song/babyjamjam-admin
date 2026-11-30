@@ -3,12 +3,14 @@
 import React, { useRef, useEffect } from "react";
 import { Loader2 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
+import { SelectableItemFrame } from "@/components/ui/selectable-item";
 import { cn } from "@/lib/utils";
 
 type SlotClassNameArgs<T> = { index: number; item: T | null; isLoading: boolean };
-type SlotVariant = "unstyled" | "card";
+type SlotVariant = "unstyled" | "card" | "job";
 type SlotState = {
   isActive?: boolean;
+  isEmphasized?: boolean;
   isInteractive?: boolean;
 };
 
@@ -25,13 +27,17 @@ export interface AnimatedSlotListProps<T> {
   className?: string;
   itemDataComponent?: string;
   itemVariant?: SlotVariant;
+  size?: "full" | "compact";
+  getSlotProps?: (args: SlotClassNameArgs<T>) => { "aria-label"?: string; "data-slot"?: string; "data-component"?: string };
   /** Delay step in seconds (e.g. 0.04) */
   delayStepSeconds?: number;
   hideEmptySlots?: boolean;
   getSlotState?: (args: SlotClassNameArgs<T>) => SlotState;
   slotClassName?: string | ((args: SlotClassNameArgs<T>) => string);
-  onSlotClick?: (item: T, index: number) => void;
+  onSlotClick?: (item: T, index: number, element: HTMLElement) => void;
   getItemKey?: (item: T, index: number) => string;
+  /** Optional server-owned section header; absent metadata keeps a flat list. */
+  getItemGroup?: (item: T) => { id: string; label: string } | undefined;
   render: (args: { index: number; item: T | null; isLoading: boolean }) => React.ReactNode;
 
   /** Whether there are more items to load */
@@ -52,12 +58,15 @@ export function AnimatedSlotList<T>({
   className,
   itemDataComponent,
   itemVariant = "card",
+  size = "full",
+  getSlotProps,
   delayStepSeconds = 0.04,
   hideEmptySlots = true,
   getSlotState,
   slotClassName,
   onSlotClick,
   getItemKey,
+  getItemGroup,
   render,
   hasMore = false,
   onLoadMore,
@@ -129,14 +138,15 @@ export function AnimatedSlotList<T>({
         const isInteractive =
           slotState.isInteractive ?? Boolean(!isSlotLoading && item && onSlotClick);
         const variantClassName =
-          itemVariant === "card"
+          itemVariant !== "unstyled"
             ? cn(
-                "flex h-[calc(94px*var(--glint-ui-scale,1))] items-center gap-[calc(12px*var(--glint-ui-scale,1))] overflow-hidden rounded-[18px] border-2 border-transparent bg-white p-[calc(16px*var(--glint-ui-scale,1))] text-left transition-all duration-200 [&>*:only-child]:w-full",
-                isInteractive &&
-                  "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-v3-primary focus-visible:ring-offset-2",
-                slotState.isActive
-                  ? "border-v3-primary bg-v3-primary-light"
-                  : isInteractive && "hover:border-v3-primary/30 hover:bg-v3-primary-light/50"
+                "flex items-center gap-[calc(12px*var(--glint-ui-scale,1))] overflow-hidden text-left duration-200 [&>*:only-child]:w-full",
+                size === "compact"
+                  ? "h-auto rounded-[calc(16px*var(--glint-ui-scale,1))] px-[calc(14px*var(--glint-ui-scale,1))] py-[calc(10px*var(--glint-ui-scale,1))]"
+                  : "h-[calc(94px*var(--glint-ui-scale,1))] rounded-[18px] p-[calc(16px*var(--glint-ui-scale,1))]",
+                itemVariant === "job" && "hover:bg-v3-primary-light/55",
+                itemVariant === "job" && slotState.isEmphasized && "bg-v3-primary-light/20",
+                isInteractive && "cursor-pointer"
               )
             : "";
 
@@ -151,19 +161,25 @@ export function AnimatedSlotList<T>({
             ? getItemKey(item, index)
             : `slot-${index}`;
 
-        if (isSlotLoading && itemVariant === "card") {
+        if (isSlotLoading && itemVariant !== "unstyled") {
           return (
-            <div
+            <SelectableItemFrame
               key={slotKey}
+              isSelected={false}
               data-component={itemDataComponent}
+              data-slot="animated-slot-list-item"
+              data-state="loading"
               className={cn(
                 shouldAnimateSlot && "animate-v3-pop-up",
                 // Mirror the real card chrome so a mid-load mix of skeleton and
                 // rendered rows reads as one list, not broken cards.
-                "flex h-[calc(94px*var(--glint-ui-scale,1))] items-center gap-[calc(12px*var(--glint-ui-scale,1))] overflow-hidden rounded-[18px] border-2 border-transparent bg-white p-[calc(16px*var(--glint-ui-scale,1))] text-left",
+                variantClassName,
                 computedSlotClassName
               )}
-              style={shouldAnimateSlot ? { animationDelay } : undefined}
+              style={{
+                ...(shouldAnimateSlot ? { animationDelay } : {}),
+                ...(itemVariant === "job" ? { "--v3-selectable-border": "214 20% 92%" } : {}),
+              } as React.CSSProperties}
             >
               <div
                 data-component={
@@ -174,25 +190,45 @@ export function AnimatedSlotList<T>({
                 <Skeleton className="h-[calc(16px*var(--glint-ui-scale,1))] w-[calc(112px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
                 <Skeleton className="h-[calc(12px*var(--glint-ui-scale,1))] w-full bg-v3-dim-white" />
               </div>
-            </div>
+            </SelectableItemFrame>
           );
         }
 
         const handleClick =
-          !isSlotLoading && item && onSlotClick ? () => onSlotClick(item, index) : undefined;
+          isInteractive && !isSlotLoading && item && onSlotClick
+            ? (element: HTMLDivElement, event?: React.MouseEvent<HTMLDivElement>) => {
+                if (event?.defaultPrevented) return;
+                if (event && event.target instanceof Element) {
+                  const interactiveAncestor = event.target.closest(
+                    'button, input, select, textarea, a[href], label, summary, [role="button"], [role="link"], [role="switch"], [role="checkbox"], [role="radio"], [role="textbox"], [role="combobox"], [contenteditable="true"], [contenteditable=""]'
+                  );
+                  if (
+                    interactiveAncestor &&
+                    interactiveAncestor !== event.currentTarget &&
+                    event.currentTarget.contains(interactiveAncestor)
+                  ) return;
+                }
+                onSlotClick(item, index, element);
+              }
+            : undefined;
 
-        return (
+        const slot = (
           <div
-            key={slotKey}
             data-component={itemDataComponent}
+            data-slot="animated-slot-list-item"
+            data-selected={slotState.isActive}
             className={cn(
               shouldAnimateSlot && "animate-v3-pop-up",
               variantClassName,
               computedSlotClassName,
               shouldHide && "hidden"
             )}
-            style={shouldAnimateSlot ? { animationDelay } : undefined}
-            onClick={handleClick}
+            style={{
+              ...(shouldAnimateSlot ? { animationDelay } : {}),
+              ...(itemVariant === "job" ? { "--v3-selectable-border": "214 20% 92%" } : {}),
+            } as React.CSSProperties}
+            {...getSlotProps?.(slotArgs)}
+            onClick={handleClick ? event => handleClick(event.currentTarget, event) : undefined}
             {...(isInteractive && handleClick
               ? {
                   role: "button" as const,
@@ -200,9 +236,10 @@ export function AnimatedSlotList<T>({
                   "aria-pressed":
                     slotState.isActive === undefined ? undefined : Boolean(slotState.isActive),
                   onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => {
+                    if (event.defaultPrevented || event.target !== event.currentTarget) return;
                     if (event.key === "Enter" || event.key === " ") {
                       if (event.key === " ") event.preventDefault();
-                      handleClick();
+                      handleClick(event.currentTarget);
                     }
                   },
                 }
@@ -210,6 +247,33 @@ export function AnimatedSlotList<T>({
           >
             {render({ index, item, isLoading: isSlotLoading })}
           </div>
+        );
+
+        const group = item ? getItemGroup?.(item) : undefined;
+        const previousItem = index > 0 ? items?.[index - 1] : undefined;
+        const previousGroup = previousItem ? getItemGroup?.(previousItem) : undefined;
+
+        return (
+          <React.Fragment key={slotKey}>
+            {group && group.id !== previousGroup?.id && !shouldHide ? (
+              <h3
+                data-component={dataComponent ? `${dataComponent}_group-${group.id}_heading` : undefined}
+                data-slot="group-heading"
+                className="px-2 pt-3 pb-1 text-sm font-semibold text-v3-text-muted"
+              >
+                {group.label}
+              </h3>
+            ) : null}
+            {itemVariant !== "unstyled" ? (
+              <SelectableItemFrame
+                asChild
+                isSelected={Boolean(slotState.isActive)}
+                isInteractive={isInteractive}
+              >
+                {slot}
+              </SelectableItemFrame>
+            ) : slot}
+          </React.Fragment>
         );
       })}
 

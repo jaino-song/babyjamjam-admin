@@ -1,9 +1,27 @@
+import { isRecordLinkGroup } from "application/services/service-record-link-group-source";
+import { RECEIPT_RECOVERY_REASONS, RECEIPT_RECOVERY_REFUSED } from "domain/constants/receipt-job-recovery";
+import { OCCURRENCE_ALREADY_ACCEPTED, SMS_OCCURRENCE_HOLD_FIELD } from "domain/entities/message-occurrence";
+import { hasAcceptedJobOccurrence } from "./message-occurrence-ledger";
+import { protectedReceiptOriginalSql, receiptRecoveryChildSql } from "./receipt-job-recovery.repository";
+import { fenceRecordLinkAttempt, lockRecordLinkSchedule } from "./record-link-recovery.repository";
+import { isManualMessageTriggerJob } from "domain/constants/message-trigger-job-ownership";
+import { agentBindingHash } from "domain/repositories/agent-linked-action.types";
+import { agentAutomationSourcePayload } from "application/services/agent-automation-job-binding";
+import { buildSmsProviderAcceptanceKey } from "application/services/sms-provider-acceptance.service";
+import { MANUAL_SMS_TEMPLATE_KEY, MANUAL_SMS_RULE_PREFIX } from "domain/constants/message-trigger-catalog";
+import { parseMessageQuietHold, messageQuietHoldVariables, type MessageQuietHold, type MessageQuietHoursDecision } from "domain/message-policy-evaluator";
+import type { MessageQuietHeldJob } from "domain/repositories/message-trigger-job.repository.interface";
+import type { MessageTriggerRuleBranchOverride } from "domain/repositories/message-trigger-rule-branch-override.repository.interface";
+import type { MessagePolicyPreviewCandidate } from "domain/message-policy-evaluator";
 import { Injectable, Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { createHash } from "node:crypto";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import {
     IMessageTriggerJobRepository,
+    MessageDispatchBranchEligibility,
+    MessageDispatchSelectedJob,
+    MessageTriggerClaimSnapshot,
     CancelPendingJobsResult,
     MessageTriggerJobCancellationScope,
     MessageTriggerJobReviewSnapshot,
@@ -29,14 +47,17 @@ import {
     MessageTriggerRecipientType,
     MessageTriggerTemplateKey,
 } from "domain/constants/message-trigger-catalog";
-import { MESSAGE_AUTOMATION_INTENT_RULE_ID } from "domain/constants/message-automation-intent";
-import { MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON, PAST_OCCURRENCE_GRACE_MS } from "domain/constants/message-automation-policy";
+import { MESSAGE_AUTOMATION_INTENT_RULE_ID, MESSAGE_AUTOMATION_INTENT_RETRY_REASON,
+    getClientAutomationIntentDedupeKey, getScheduleAutomationIntentDedupeKey } from "domain/constants/message-automation-intent";
+import { isSenderApprovalCancellation, MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON, PAST_OCCURRENCE_GRACE_MS } from "domain/constants/message-automation-policy";
+import { clientMessageOriginalSlot } from "application/services/message-trigger-recipes";
 import {
     SERVICE_RECORD_LINK_BRANCH_DISABLED_REASON,
     SERVICE_RECORD_LINK_RESCHEDULED_REASON,
     SERVICE_RECORD_LINK_ENDED_REASON,
     SERVICE_RECORD_LINK_PRE_BOOKING_REASON,
     SERVICE_RECORD_LINK_RULE_ID,
+    serviceRecordAutomaticJobKey,
     SERVICE_RECORD_LINK_SCHEDULING_RETRY_REASON,
 } from "domain/constants/service-record-link-message";
 import { manualMessageTriggerJobPredicate } from "application/utils/message-trigger-job-ownership-sql";
@@ -64,6 +85,8 @@ type MessageTriggerJobPrismaRow = {
     createdAt: Date;
     updatedAt: Date;
     claimToken: string | null;
+    processingDeadlineAt: Date | null;
+    standaloneRequestId?: string | null;
 };
 
 type MessageTriggerJobRawRow = {
@@ -87,6 +110,8 @@ type MessageTriggerJobRawRow = {
     created_at: Date | string;
     updated_at: Date | string;
     claim_token: string | null;
+    processing_deadline_at: Date | string | null;
+    standalone_request_id?: string | null;
 };
 
 type ClientUpcomingMessageTriggerJobRawRow = {
@@ -133,12 +158,14 @@ async function activeLinkTokenExists(
     client: Prisma.TransactionClient,
     linkToken: string,
     employeeScheduleId: number,
+    branchId?: string,
 ): Promise<boolean> {
     const rows = await client.$queryRaw<Array<{ id: string }>>(Prisma.sql`
         SELECT id
         FROM "service_record_token"
         WHERE "link_token_hash" = ${linkToken}
           AND "schedule_id" = ${employeeScheduleId}
+          ${branchId ? Prisma.sql`AND "branch_id" = ${branchId}::uuid` : Prisma.empty}
           AND "active" = true
           AND "revoked_at" IS NULL
     `);
@@ -156,8 +183,14 @@ export function serviceRecordScheduleBlockerSql(columns: {
     status: Prisma.Sql;
     cancelReason: Prisma.Sql;
     canceledByUser: Prisma.Sql;
+    payload?: Prisma.Sql;
+    employeeId?: number | null;
 }): Prisma.Sql {
-    return Prisma.sql`(
+    const sameRecipient = columns.payload && columns.employeeId != null
+        ? Prisma.sql`AND (jsonb_typeof(${columns.payload}->'employeeId') IS DISTINCT FROM 'number'
+            OR ${columns.payload}->>'employeeId' = ${String(columns.employeeId)})`
+        : Prisma.empty;
+    return Prisma.sql`((
         ${columns.status} IN ('pending', 'processing', 'dispatching', 'sent', 'needs_setup')
         OR (
             ${columns.status} = 'failed'
@@ -171,13 +204,15 @@ export function serviceRecordScheduleBlockerSql(columns: {
                 OR ${columns.cancelReason} NOT IN (
                     ${SERVICE_RECORD_LINK_RESCHEDULED_REASON},
                     ${SERVICE_RECORD_LINK_ENDED_REASON},
-                    ${SERVICE_RECORD_LINK_BRANCH_DISABLED_REASON},
-                    ${SERVICE_RECORD_LINK_PRE_BOOKING_REASON},
-                    ${MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON}
+                    ${SERVICE_RECORD_LINK_BRANCH_DISABLED_REASON}
                 )
             )
         )
-    )`;
+    ) ${sameRecipient})`;
+}
+
+function senderApprovalCancellationSql(status: Prisma.Sql, reason: Prisma.Sql): Prisma.Sql {
+    return Prisma.sql`(${status} = 'canceled' AND ${reason} IS NOT DISTINCT FROM ${MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON})`;
 }
 
 function stableJson(value: unknown): string {
@@ -240,6 +275,9 @@ function jobTargetVersion(job: MessageTriggerJobEntity, snapshotHash: string): s
 @Injectable()
 export class SbMessageTriggerJobRepository implements IMessageTriggerJobRepository {
     private readonly logger = new Logger(SbMessageTriggerJobRepository.name);
+    // JS Date loses PostgreSQL microseconds. Preserve the exact observed clock
+    // for reclaim CAS, including claims created by older app versions.
+    private readonly reclaimClocks = new WeakMap<MessageTriggerJobEntity, { updatedAt: string; deadline: string | null }>();
 
     constructor(private readonly prisma: PrismaService) {}
 
@@ -257,8 +295,143 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
         return { branchId: job.branchId };
     }
 
+    async createManualSmsJob(job: MessageTriggerJobEntity, existingMessageLogId: number, transaction: Prisma.TransactionClient): Promise<MessageTriggerJobEntity> {
+        if (!job.branchId || job.ruleId !== MANUAL_SMS_RULE_PREFIX + job.branchId || job.templateKey !== MANUAL_SMS_TEMPLATE_KEY
+            || job.payload.origin !== "ADMIN_DIRECT" || job.payload.existingMessageLogId !== existingMessageLogId
+            || job.payload.agentAutomationSeal || job.payload.taskAutomationReference
+            || !job.recipientPhone || job.recipientPhone !== job.payload.recipientPhone || job.employeeScheduleId !== null
+            || !job.dedupeKey.startsWith(`manual-sms:${job.branchId}:`) || job.attempts !== 0 || job.claimToken !== null) throw new Error("Invalid manual SMS holder job");
+        const log = await transaction.message_log.findFirst({ where: { id: existingMessageLogId, branchId: job.branchId,
+            provider: "aligo_sms", providerAcceptanceState: "prepared", providerCallStartedAt: null, triggerJobId: null } });
+        if (!log || log.recipientPhone !== job.recipientPhone || log.messageBody !== job.payload.messageBody
+            || !log.providerAcceptanceKey || !log.providerAcceptanceFingerprint) throw new Error("Invalid manual SMS acceptance");
+        const holder = await transaction.message_trigger_rule.upsert({
+            where: { id: job.ruleId }, update: {}, create: { id: job.ruleId, branchId: job.branchId,
+                name: "수동 문자 예약", isActive: false, eventType: "CLIENT_CREATED", offsetType: "IMMEDIATE", offsetDays: 0,
+                recipientType: "CLIENT", templateKey: MANUAL_SMS_TEMPLATE_KEY, isDefault: false, groupId: null, retryOnFailure: false },
+        });
+        if (holder.branchId !== job.branchId || holder.templateKey !== MANUAL_SMS_TEMPLATE_KEY || holder.groupId !== null
+            || holder.isActive !== false || holder.retryOnFailure !== false || holder.deletedAt !== null || holder.jobsStale) throw new Error("Manual SMS holder changed");
+        const persisted = await transaction.message_trigger_job.create({ data: this.toCreate(job) });
+        const linked = await transaction.message_log.updateMany({ where: { id: log.id, branchId: job.branchId,
+            triggerJobId: null, providerAcceptanceState: "prepared", providerCallStartedAt: null,
+            providerAcceptanceKey: log.providerAcceptanceKey, providerAcceptanceFingerprint: log.providerAcceptanceFingerprint },
+            data: { triggerJobId: persisted.id } });
+        if (linked.count !== 1) throw new Error("Manual SMS acceptance link changed");
+        return this.toDomain(persisted);
+    }
+
+    async readQuietHold(job: MessageTriggerJobEntity, transaction?: Prisma.TransactionClient): Promise<MessageQuietHold | null> {
+        const rows = await (transaction ?? this.prisma).message_log.findMany({
+            where: { branchId: job.branchId, triggerJobId: job.id, provider: "aligo_sms" }, orderBy: { id: "desc" },
+        });
+        if (!rows.length) return null;
+        let latest: MessageQuietHold | null = null;
+        for (const log of rows) {
+            const variables = log.variables && typeof log.variables === "object" && !Array.isArray(log.variables) ? log.variables : {};
+            const hasHold = Object.keys(variables).some(key => key.startsWith("quietHours"));
+            if (!hasHold) {
+                const occurrenceHold = variables[SMS_OCCURRENCE_HOLD_FIELD];
+                if (typeof occurrenceHold === "string" && /^[a-f0-9]{64}$/.test(occurrenceHold)) continue;
+                if (job.attempts === 0 && job.nextAttemptAt !== null && log.providerAcceptanceState === "prepared" && log.providerCallStartedAt === null) throw new Error("Quiet hold metadata is missing");
+                continue;
+            }
+            const hold = parseMessageQuietHold(log.variables);
+            if (!hold || !log.providerAcceptanceKey || !log.providerAcceptanceFingerprint
+                || hold.originalScheduledFor.getTime() !== job.scheduledFor.getTime()
+                || (job.payload.existingMessageLogId !== undefined && job.payload.existingMessageLogId !== log.id)) {
+                throw new Error("Invalid quiet hold association");
+            }
+            if (!latest || hold.releaseAt > latest.releaseAt) latest = hold;
+        }
+        return latest;
+    }
+
+    async findQuietHeldJobs(branchId: string, transaction?: Prisma.TransactionClient): Promise<MessageQuietHeldJob[]> {
+        const rows = await (transaction ?? this.prisma).message_trigger_job.findMany({
+            where: { branchId, status: "pending", attempts: 0, claimToken: null, processingDeadlineAt: null,
+                logs: { some: { branchId, provider: "aligo_sms", providerAcceptanceState: "prepared", providerCallStartedAt: null,
+                    variables: { path: ["quietHoursDisposition"], equals: "DEFER" } } } },
+            include: { logs: { where: { branchId, provider: "aligo_sms", providerAcceptanceState: "prepared", providerCallStartedAt: null,
+                variables: { path: ["quietHoursDisposition"], equals: "DEFER" } } } },
+            orderBy: [{ nextAttemptAt: "asc" }, { id: "asc" }],
+        });
+        return rows.map(row => {
+            const job = this.toDomain(row);
+            const log = row.logs[0];
+            const hold = parseMessageQuietHold(log?.variables);
+            if (row.logs.length !== 1 || !log || !hold || !log.providerAcceptanceKey || !log.providerAcceptanceFingerprint
+                || hold.originalScheduledFor.getTime() !== job.scheduledFor.getTime()
+                || !job.nextAttemptAt || job.nextAttemptAt < hold.releaseAt
+                || (job.payload.existingMessageLogId !== undefined && job.payload.existingMessageLogId !== log.id)) {
+                throw new Error("Invalid quiet hold association");
+            }
+            job.quietHold = hold;
+            return { job, logId: log.id, acceptanceKey: log.providerAcceptanceKey, fingerprint: log.providerAcceptanceFingerprint, hold };
+        });
+    }
+
+    /** Caller owns the existing branch transaction. No entity mutation before commit. */
+    async transitionQuietHold(job: MessageTriggerJobEntity, logId: number, acceptanceKey: string, fingerprint: string,
+        decision: Exclude<MessageQuietHoursDecision, { action: "ALLOW" }>, revision: string,
+        transaction: Prisma.TransactionClient, cancellationReason?: "duplicate_at_release" | "expired_after_quiet"): Promise<MessageQuietHold | null> {
+        const current = await transaction.message_trigger_job.findFirst({ where: { id: job.id, branchId: job.branchId } });
+        const log = await transaction.message_log.findFirst({ where: { id: logId, branchId: job.branchId, triggerJobId: job.id,
+            provider: "aligo_sms", providerAcceptanceKey: acceptanceKey, providerAcceptanceFingerprint: fingerprint,
+            providerAcceptanceState: "prepared", providerCallStartedAt: null } });
+        if (!current || !log || !job.branchId || log.status !== "pending" || log.attempts !== 0
+            || log.providerAcceptedAt != null || log.aligoMid != null || current.status !== job.status
+            || current.claimToken !== job.claimToken || current.processingDeadlineAt?.getTime() !== job.processingDeadlineAt?.getTime()
+            || current.attempts !== 0 || current.ruleId !== job.ruleId || current.dedupeKey !== job.dedupeKey
+            || current.templateKey !== job.templateKey || current.recipientPhone !== job.recipientPhone
+            || current.clientId !== job.clientId || current.employeeScheduleId !== job.employeeScheduleId || current.recipientType !== job.recipientType
+            || current.scheduledFor.getTime() !== job.scheduledFor.getTime() || stableJson(current.payload) !== stableJson(job.payload)
+            || (current.status !== "pending" && current.status !== "dispatching" && current.status !== "processing")
+            || (current.status !== "pending" && !job.claimToken)
+            || (current.status === "pending" && (current.claimToken !== null || current.processingDeadlineAt !== null))) {
+            throw new Error("Quiet hold claim changed");
+        }
+        const variables = log.variables && typeof log.variables === "object" && !Array.isArray(log.variables) ? { ...log.variables } : {};
+        const oldHold = parseMessageQuietHold(variables);
+        if (variables["quietHoursDisposition"] === "CANCEL"
+            || (variables["quietHoursDisposition"] === "DEFER" && !oldHold)
+            || (oldHold && oldHold.originalScheduledFor.getTime() !== job.scheduledFor.getTime())) throw new Error("Quiet hold metadata changed");
+        delete variables[SMS_OCCURRENCE_HOLD_FIELD];
+        const hold: MessageQuietHold | null = decision.action === "DEFER" ? {
+            releaseAt: new Date(Math.max(oldHold?.releaseAt.getTime() ?? 0, decision.reevaluateAt.getTime(), job.scheduledFor.getTime())),
+            originalScheduledFor: oldHold?.originalScheduledFor ?? job.scheduledFor,
+            policyRevision: oldHold && decision.reevaluateAt <= oldHold.releaseAt ? oldHold.policyRevision : revision, reason: "message_quiet_hours:DEFER",
+        } : null;
+        const reason = cancellationReason ?? `message_quiet_hours:${decision.action}`;
+        const jobWrite = await transaction.message_trigger_job.updateMany({
+            where: { id: job.id, branchId: job.branchId, status: current.status, claimToken: current.claimToken,
+                processingDeadlineAt: current.processingDeadlineAt, updatedAt: current.updatedAt, attempts: 0,
+                payload: { equals: current.payload as Prisma.InputJsonValue }, scheduledFor: current.scheduledFor,
+                ruleId: current.ruleId, dedupeKey: current.dedupeKey, templateKey: current.templateKey,
+                recipientPhone: current.recipientPhone, recipientType: current.recipientType,
+                clientId: current.clientId, employeeScheduleId: current.employeeScheduleId },
+            data: { status: hold ? "pending" : "canceled", nextAttemptAt: hold?.releaseAt ?? null,
+                claimToken: null, processingDeadlineAt: null, cancelReason: hold ? null : reason,
+                canceledAt: hold ? null : new Date(Date.now()) },
+        });
+        if (jobWrite.count !== 1) throw new Error("Quiet hold job CAS lost");
+        const logWrite = await transaction.message_log.updateMany({
+            where: { id: log.id, branchId: job.branchId, triggerJobId: job.id, updatedAt: log.updatedAt,
+                providerAcceptanceKey: acceptanceKey, providerAcceptanceFingerprint: fingerprint,
+                providerAcceptanceState: "prepared", providerCallStartedAt: null,
+                variables: { equals: log.variables as Prisma.InputJsonValue } },
+            data: { status: hold ? "pending" : "failed", nextRetryAt: null, errorMessage: hold ? null : reason,
+                variables: { ...variables, ...(hold ? messageQuietHoldVariables(hold) : { quietHoursDisposition: "CANCEL" }),
+                    ...(job.templateKey === MANUAL_SMS_TEMPLATE_KEY ? hold ? { manualQueueStatus: "deferred", manualQueueScheduledAt: hold.releaseAt.toISOString() } : { manualQueueStatus: "canceled", manualQueueReason: reason } : {}) } },
+        });
+        if (logWrite.count !== 1) throw new Error("Quiet hold log CAS lost");
+        return hold;
+    }
+
     async create(job: MessageTriggerJobEntity): Promise<MessageTriggerJobEntity> {
         this.assertOrdinaryJob(job);
+        const accepted = job.status === "pending" && await this.hasAcceptedOccurrence(job);
+        if (accepted) job.cancel(OCCURRENCE_ALREADY_ACCEPTED);
         const row = await this.prisma.message_trigger_job.create({
             data: this.toCreate(job),
         });
@@ -270,7 +443,12 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
         const branchWhere = this.branchWhereFragment(job);
         if (job.claimToken) {
             const result = await this.prisma.message_trigger_job.updateMany({
-                where: { id: job.id, claimToken: job.claimToken, ...branchWhere, ...ordinaryAutomationJobWhere() },
+                where: {
+                    id: job.id, claimToken: job.claimToken,
+                    status: { in: ["processing", "dispatching"] },
+                    processingDeadlineAt: job.processingDeadlineAt,
+                    ...branchWhere, ...ordinaryAutomationJobWhere(),
+                },
                 data: this.toUpdate(job),
             });
             if (result.count !== 1) {
@@ -303,8 +481,8 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
         return this.toDomain(row);
     }
 
-    async findByIdInBranch(branchId: string, id: string): Promise<MessageTriggerJobEntity | null> {
-        const row = await this.prisma.message_trigger_job.findFirst({ where: { id, branchId, ...ordinaryAutomationJobWhere() } });
+    async findByIdInBranch(branchId: string, id: string, transaction?: Prisma.TransactionClient): Promise<MessageTriggerJobEntity | null> {
+        const row = await (transaction ?? this.prisma).message_trigger_job.findFirst({ where: { id, branchId, ...ordinaryAutomationJobWhere() } });
         return row && !isReservedAutomationJob(row) ? this.toDomain(row) : null;
     }
 
@@ -312,8 +490,9 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
         id: string,
         branchId: string | null,
         transaction?: Prisma.TransactionClient,
+        processingDeadlineAt?: Date,
     ): Promise<string | null> {
-        return this.claimWithRuleFence("pending", id, branchId, transaction);
+        return this.claimWithRuleFence("pending", id, branchId, transaction, processingDeadlineAt);
     }
 
     /**
@@ -327,8 +506,9 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
         id: string,
         branchId: string | null,
         transaction?: Prisma.TransactionClient,
+        processingDeadlineAt?: Date,
     ): Promise<string | null> {
-        return this.claimWithRuleFence("needs_setup", id, branchId, transaction);
+        return this.claimWithRuleFence("needs_setup", id, branchId, transaction, processingDeadlineAt);
     }
 
     private async claimWithRuleFence(
@@ -336,6 +516,7 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
         id: string,
         branchId: string | null,
         transaction?: Prisma.TransactionClient,
+        processingDeadlineAt?: Date,
     ): Promise<string | null> {
         const statusPredicate = expectedStatus === "pending"
             ? Prisma.sql`job.status = 'pending'`
@@ -418,7 +599,8 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
                 FOR UPDATE OF rule
             )
             UPDATE "message_trigger_job" AS job
-            SET status = 'processing', claim_token = gen_random_uuid()::text, updated_at = now()${claimedReasonAssignment}
+            SET status = 'processing', claim_token = gen_random_uuid()::text, updated_at = date_trunc('milliseconds', now()),
+                processing_deadline_at = ${processingDeadlineAt ?? new Date(Date.now() + 600_000)}${claimedReasonAssignment}
             FROM locked_rule AS rule
             WHERE job.id = ${id}
               AND job.rule_id = rule.id
@@ -428,6 +610,250 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
             RETURNING job.id, job.claim_token
         `);
         return claimed[0]?.claim_token ?? null;
+    }
+
+    async findDueDispatchBranchIds(now: Date): Promise<string[]> {
+        const rows = await this.prisma.$queryRaw<Array<{ branch_id: string }>>(Prisma.sql`
+            SELECT DISTINCT job.branch_id
+            FROM message_trigger_job job
+            WHERE job.status = 'pending' AND job.branch_id IS NOT NULL
+              AND job.scheduled_for <= ${now} AND (job.next_attempt_at IS NULL OR job.next_attempt_at <= ${now})
+              AND ${ordinaryAutomationJobSql({ ruleId: Prisma.sql`job.rule_id`, dedupeKey: Prisma.sql`job.dedupe_key`, payload: Prisma.sql`job.payload` })}
+        `);
+        return rows.map(row => row.branch_id);
+    }
+
+    fenceServiceRecordLinkAttempt(
+        transaction: Prisma.TransactionClient, job: MessageTriggerJobEntity, now: Date,
+        stage: "pending" | "processing", senderOnly?: boolean,
+    ) {
+        return fenceRecordLinkAttempt(transaction, job, now, stage, senderOnly);
+    }
+
+    async findDueRecordLinkJobsForSenderCheck(branchIds: string[], now: Date): Promise<MessageTriggerJobEntity[]> {
+        if (branchIds.length === 0) return [];
+        const rows = await this.prisma.message_trigger_job.findMany({
+            where: { ...ordinaryAutomationJobWhere(), branchId: { in: branchIds },
+                ruleId: SERVICE_RECORD_LINK_RULE_ID, status: "pending", scheduledFor: { lte: now },
+                AND: [
+                    { OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }] },
+                    { NOT: [{ dedupeKey: { contains: ":manual:" } }, { dedupeKey: { startsWith: "agent-sms-retry:" } }] },
+                ] },
+            orderBy: [{ scheduledFor: "asc" }, { id: "asc" }],
+            take: 100,
+        });
+        return rows.map(row => this.toDomain(row));
+    }
+
+    async findReceiptRecoveryCandidates(now: Date, client?: { branchId: string; clientId: number }) {
+        // A bounded index range per reason preserves next-check ordering even
+        // when one reason has a large backlog of due rows.
+        const bounds = client
+            ? Prisma.sql`branch_id = ${client.branchId}::uuid AND client_id = ${client.clientId}`
+            : Prisma.sql`next_check_at <= ${now}`;
+        const scans = RECEIPT_RECOVERY_REASONS.map(reason => Prisma.sql`
+            (SELECT id, branch_id AS "branchId", next_check_at
+             FROM message_trigger_job
+             WHERE recovery_reason = ${reason} AND recovery_state = 'eligible'
+                AND recovery_epoch IS NOT NULL AND next_check_at IS NOT NULL AND ${bounds}
+             ORDER BY next_check_at, id LIMIT 100)
+        `);
+        return this.prisma.$queryRaw<Array<{ id: string; branchId: string }>>(Prisma.sql`
+            SELECT id, "branchId" FROM (${Prisma.join(scans, " UNION ALL ")}) AS recovery
+            ORDER BY next_check_at, id LIMIT 100
+        `);
+    }
+
+    async cancelDueReceiptJobsForDeniedSender(branchId: string, now: Date, transaction: Prisma.TransactionClient,
+        jobId?: string): Promise<void> {
+        const ownership = { ruleId: Prisma.sql`rule_id`, dedupeKey: Prisma.sql`dedupe_key`, templateKey: Prisma.sql`template_key`,
+            payload: Prisma.sql`payload` };
+        await transaction.$executeRaw(Prisma.sql`
+            UPDATE message_trigger_job SET status = 'canceled', canceled_at = ${now},
+                cancel_reason = ${MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON}, next_attempt_at = NULL,
+                updated_at = date_trunc('milliseconds', clock_timestamp())
+            WHERE branch_id = ${branchId}::uuid AND status = 'pending' AND scheduled_for <= ${now}
+              AND (next_attempt_at IS NULL OR next_attempt_at <= ${now})
+              AND template_key = 'SERVICE_END_NOTICE' AND recipient_type = 'CLIENT'
+              AND rule_id <> 'system:service_end_notice' AND NOT canceled_by_user
+              AND ${ordinaryAutomationJobSql(ownership)} AND NOT ${manualMessageTriggerJobPredicate(ownership)}
+              ${jobId ? Prisma.sql`AND id = ${jobId}` : Prisma.empty}
+        `);
+    }
+
+    private quietReleaseSql(): Prisma.Sql {
+        return Prisma.sql`(SELECT MAX((quiet.variables->>'quietHoursReleaseAt')::timestamptz)
+            FROM message_log quiet
+            WHERE quiet.branch_id = job.branch_id AND quiet.trigger_job_id = job.id AND quiet.provider = 'aligo_sms'
+              AND quiet.provider_acceptance_key IS NOT NULL AND quiet.provider_acceptance_fingerprint IS NOT NULL
+              AND quiet.variables->>'quietHoursDisposition' = 'DEFER'
+              AND quiet.variables->>'quietHoursReason' = 'message_quiet_hours:DEFER'
+              AND length(quiet.variables->>'quietHoursPolicyRevision') > 0
+              AND quiet.variables->>'quietHoursReleaseAt' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}.[0-9]{3}Z$'
+              AND quiet.variables->>'quietHoursOriginalScheduledFor' = to_char(job.scheduled_for AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))`;
+    }
+
+    async findDueQuietQueueJobs(eligibility: MessageDispatchBranchEligibility[], now: Date, limit = 100): Promise<MessageDispatchSelectedJob[]> {
+        if (eligibility.length === 0 || limit <= 0) return [];
+        const eligibleValues = Prisma.join(eligibility.map(branch => Prisma.sql`(
+            ${branch.branchId}::uuid, ${branch.automaticEnabled}::boolean
+        )`));
+        const manualJob = manualMessageTriggerJobPredicate({
+            templateKey: Prisma.sql`job.template_key`, ruleId: Prisma.sql`job.rule_id`, dedupeKey: Prisma.sql`job.dedupe_key`,
+        });
+        const rows = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+            WITH policy(branch_id, automatic_enabled) AS (VALUES ${eligibleValues}),
+            ranked AS (
+                SELECT job.id, job.branch_id, COALESCE(job.next_attempt_at, job.scheduled_for) AS due,
+                    row_number() OVER (PARTITION BY job.branch_id ORDER BY COALESCE(job.next_attempt_at, job.scheduled_for), job.id) AS ordinal
+                FROM message_trigger_job job
+                INNER JOIN policy ON policy.branch_id = job.branch_id
+                WHERE job.status = 'pending' AND job.attempts = 0 AND job.branch_id IS NOT NULL
+                  AND (policy.automatic_enabled OR ${manualJob})
+                  AND job.claim_token IS NULL AND job.processing_deadline_at IS NULL
+                  AND job.scheduled_for <= ${now} AND (job.next_attempt_at IS NULL OR job.next_attempt_at <= ${now})
+                  AND ((job.template_key = 'MANUAL_SMS' AND job.rule_id = 'system:manual-sms:' || job.branch_id::text
+                        AND job.payload->>'origin' = 'ADMIN_DIRECT')
+                    OR (${this.quietReleaseSql()} IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM message_log quiet WHERE quiet.trigger_job_id = job.id AND quiet.branch_id = job.branch_id
+                        AND quiet.provider_acceptance_state = 'prepared' AND quiet.provider_call_started_at IS NULL
+                        AND quiet.variables->>'quietHoursDisposition' = 'DEFER')))
+                  AND ${ordinaryAutomationJobSql({ ruleId: Prisma.sql`job.rule_id`, dedupeKey: Prisma.sql`job.dedupe_key`, payload: Prisma.sql`job.payload` })}
+            ) SELECT id FROM ranked ORDER BY ordinal, due, branch_id, id LIMIT ${limit}
+        `);
+        if (!rows.length) return [];
+        const jobs = await this.prisma.message_trigger_job.findMany({ where: { id: { in: rows.map(row => row.id) }, status: "pending" } });
+        const byId = new Map(jobs.map(row => [row.id, this.toDomain(row)]));
+        return rows.flatMap(row => byId.get(row.id) ?? []);
+    }
+
+    async consumeDispatchSlotsAndFindDueJobs(
+        eligibility: MessageDispatchBranchEligibility[], now: Date, limit = 100,
+        excludedJobIds: readonly string[] = [],
+    ): Promise<MessageDispatchSelectedJob[]> {
+        if (eligibility.length === 0 || limit <= 0) return [];
+        const eligibleValues = Prisma.join(eligibility.map((branch) => Prisma.sql`(
+            ${branch.branchId}::uuid, ${branch.automaticEnabled}::boolean,
+            ${branch.retryEnabled}::boolean, ${branch.intervalMinutes}::integer,
+            ${branch.pastExpiryHours ?? 24}::integer
+        )`));
+        const manualJob = manualMessageTriggerJobPredicate({
+            templateKey: Prisma.sql`job.template_key`, ruleId: Prisma.sql`job.rule_id`, dedupeKey: Prisma.sql`job.dedupe_key`,
+        });
+        const excludedJobs = excludedJobIds.length > 0
+            ? Prisma.sql`AND job.id NOT IN (${Prisma.join(excludedJobIds)})`
+            : Prisma.empty;
+        // Eligibility is applied before both branch selection and the job limit.
+        // Selected quiet jobs must not rank or consume an ordinary cadence slot.
+        // Rank one job per branch first, then the second per branch, etc. Oldest
+        // consumed cadence slots lead so >100 active branches rotate across ticks.
+        // The INSERT conflict predicate is the cross-process cadence CAS.
+        const selected = await this.prisma.$queryRaw<Array<{
+            id: string; expired: boolean; expiry_anchor: Date; past_expiry_hours: number; selected_at: Date;
+        }>>(Prisma.sql`
+            WITH policy(branch_id, automatic_enabled, retry_enabled, interval_minutes, past_expiry_hours) AS (VALUES ${eligibleValues}),
+            eligible AS MATERIALIZED (
+                SELECT job.id, job.branch_id, job.scheduled_for, GREATEST(job.scheduled_for, ${this.quietReleaseSql()}) AS expiry_anchor, job.created_at, policy.interval_minutes,
+                    GREATEST(job.scheduled_for, ${this.quietReleaseSql()}) <= ${now}::timestamptz - policy.past_expiry_hours * interval '1 hour' AS expired,
+                    policy.past_expiry_hours,
+                    row_number() OVER (PARTITION BY job.branch_id ORDER BY job.scheduled_for, job.created_at, job.id) AS ordinal
+                FROM "message_trigger_job" AS job
+                INNER JOIN policy ON policy.branch_id = job.branch_id
+                WHERE job.status = 'pending' AND job.scheduled_for <= ${now}
+                  ${excludedJobs}
+                  AND (job.next_attempt_at IS NULL OR job.next_attempt_at <= ${now})
+                  AND (policy.automatic_enabled OR ${manualJob})
+                  AND (policy.retry_enabled OR (job.attempts = 0 AND (
+                      job.next_attempt_at IS NULL OR (
+                          -- Unattempted CARE predecessor waits are operational eligibility, not failure retries.
+                          -- The trim character set matches JavaScript String.trim at the consumer.
+                          (job.template_key IN (${MessageTriggerTemplateKey.CAREGIVER_SERVICE_START_NOTICE}, ${MessageTriggerTemplateKey.CAREGIVER_SERVICE_END_NOTICE})
+                           OR (job.recipient_type = 'CLIENT' AND job.employee_schedule_id IS NULL AND job.client_id IS NOT NULL
+                               AND jsonb_typeof(job.payload #> '{catchUp,batchId}') = 'string'
+                               AND length(btrim(job.payload #>> '{catchUp,batchId}', ${" \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"})) > 0
+                               AND EXISTS (
+                                   SELECT 1 FROM "message_trigger_job" AS mixed_care
+                                   WHERE mixed_care.branch_id = job.branch_id AND mixed_care.client_id = job.client_id
+                                     AND mixed_care.employee_schedule_id IS NOT NULL
+                                     AND mixed_care.recipient_type IN ('PRIMARY_EMPLOYEE', 'SECONDARY_EMPLOYEE')
+                                     AND mixed_care.template_key IN (${MessageTriggerTemplateKey.CAREGIVER_SERVICE_START_NOTICE}, ${MessageTriggerTemplateKey.CAREGIVER_SERVICE_END_NOTICE})
+                                     AND mixed_care.payload #> '{catchUp,batchId}' = job.payload #> '{catchUp,batchId}'
+                                     AND mixed_care.payload #> '{caregiverSourceSnapshot,version}' = '1'::jsonb
+                               )))
+                          AND jsonb_typeof(job.payload #> '{catchUp,predecessorDedupeKey}') = 'string'
+                          AND length(btrim(job.payload #>> '{catchUp,predecessorDedupeKey}', ${" \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"})) > 0
+                      )
+                  )))
+                  AND ${ordinaryAutomationJobSql({ ruleId: Prisma.sql`job.rule_id`, dedupeKey: Prisma.sql`job.dedupe_key`, payload: Prisma.sql`job.payload` })}
+            ),
+            branches AS MATERIALIZED (
+                SELECT eligible.branch_id, eligible.interval_minutes, setting.value AS last_dispatch_at
+                FROM eligible
+                LEFT JOIN "system_setting" AS setting
+                  ON setting.key = 'branch:' || eligible.branch_id::text || ':message_automation:last_dispatch_at'
+                WHERE eligible.ordinal = 1
+                  AND (setting.value IS NULL OR setting.value::timestamptz <= ${now} - eligible.interval_minutes * interval '1 minute')
+                ORDER BY setting.value::timestamptz ASC NULLS FIRST, eligible.scheduled_for, eligible.branch_id
+                LIMIT ${limit}
+            ),
+            consumed AS (
+                INSERT INTO "system_setting" AS setting (key, value, updated_at)
+                SELECT 'branch:' || branch_id::text || ':message_automation:last_dispatch_at', ${now.toISOString()}, ${now}
+                FROM branches
+                ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
+                WHERE setting.value::timestamptz <= ${now} - (
+                    SELECT interval_minutes FROM policy
+                    WHERE setting.key = 'branch:' || policy.branch_id::text || ':message_automation:last_dispatch_at'
+                ) * interval '1 minute'
+                RETURNING key
+            )
+            SELECT eligible.id, eligible.expired, eligible.expiry_anchor,
+                eligible.past_expiry_hours, ${now}::timestamptz AS selected_at
+            FROM eligible
+            INNER JOIN branches ON branches.branch_id = eligible.branch_id
+            INNER JOIN consumed ON consumed.key = 'branch:' || eligible.branch_id::text || ':message_automation:last_dispatch_at'
+            ORDER BY eligible.ordinal, branches.last_dispatch_at::timestamptz ASC NULLS FIRST,
+                eligible.scheduled_for, eligible.created_at, eligible.id
+            LIMIT ${limit}
+        `);
+        if (selected.length === 0) return [];
+        const rows = await this.prisma.message_trigger_job.findMany({
+            where: { id: { in: selected.map((row) => row.id) }, status: "pending", ...ordinaryAutomationJobWhere() },
+        });
+        const byId = new Map(rows.map((row) => [row.id, this.toDomain(row)]));
+        return selected.flatMap((selection) => {
+            const job = byId.get(selection.id);
+            if (!job) return [];
+            // Use SQL facts from the selection, not the later materialization read:
+            // a reschedule in between must invalidate this optimization at claim time.
+            Object.defineProperty(job, "dispatchSelection", { value: Object.freeze({
+                expired: selection.expired,
+                anchor: selection.expiry_anchor,
+                pastExpiryHours: selection.past_expiry_hours,
+                selectedAt: selection.selected_at,
+            }), enumerable: false });
+            return [job];
+        });
+    }
+
+    async reclaimWithClaimFence(job: MessageTriggerJobEntity, snapshot: MessageTriggerClaimSnapshot): Promise<boolean> {
+        this.assertOrdinaryJob(job);
+        if (snapshot.status !== "processing" && snapshot.status !== "dispatching") return false;
+        const clock = this.reclaimClocks.get(job);
+        const branch = job.branchId === null ? Prisma.sql`job.branch_id IS NULL` : Prisma.sql`job.branch_id = ${job.branchId}::uuid`;
+        const changed = await this.prisma.$executeRaw(Prisma.sql`
+            UPDATE "message_trigger_job" AS job
+            SET status = ${job.status}, sent_at = ${job.sentAt}, canceled_at = ${job.canceledAt},
+                cancel_reason = ${job.cancelReason}, attempts = ${job.attempts}, next_attempt_at = ${job.nextAttemptAt},
+                updated_at = ${job.updatedAt}, claim_token = NULL, processing_deadline_at = NULL
+            WHERE job.id = ${job.id} AND ${branch}
+              AND job.status = ${snapshot.status}
+              AND job.claim_token IS NOT DISTINCT FROM ${snapshot.claimToken}::text
+              AND job.updated_at = ${clock?.updatedAt ?? snapshot.updatedAt}::timestamptz
+              AND job.processing_deadline_at IS NOT DISTINCT FROM ${clock ? clock.deadline : snapshot.processingDeadlineAt}::timestamptz
+              AND ${ordinaryAutomationJobSql({ ruleId: Prisma.sql`job.rule_id`, dedupeKey: Prisma.sql`job.dedupe_key`, payload: Prisma.sql`job.payload` })}
+        `);
+        return changed === 1;
     }
 
     async findDuePendingSystemScope(limit = 100): Promise<MessageTriggerJobEntity[]> {
@@ -448,19 +874,54 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
     }
 
     async findStaleProcessingSystemScope(cutoff: Date, limit = 50): Promise<MessageTriggerJobEntity[]> {
-        const rows = await this.prisma.message_trigger_job.findMany({
-            where: { ...ordinaryAutomationJobWhere(),
-                // `dispatching` is an irreversible provider authorization
-                // state. It is reclaimed for reconciliation, never for a
-                // fresh provider attempt, so a crash after authorization
-                // cannot duplicate delivery.
-                status: { in: ["processing", "dispatching"] },
-                updatedAt: { lt: cutoff },
-            },
-            orderBy: { updatedAt: "asc" },
-            take: limit,
+        const now = new Date(cutoff.getTime() + 600_000);
+        const rows = await this.prisma.$queryRaw<Array<MessageTriggerJobRawRow & { exact_updated_at: string; exact_deadline: string | null }>>(Prisma.sql`
+            SELECT job.id, job.branch_id, job.rule_id, job.status, job.scheduled_for, job.attempts,
+                job.next_attempt_at, job.sent_at, job.canceled_at, job.cancel_reason, job.client_id,
+                job.employee_schedule_id, job.recipient_type, job.recipient_phone, job.template_key,
+                job.dedupe_key, job.payload, job.created_at, job.updated_at, job.claim_token, job.processing_deadline_at,
+                job.standalone_request_id,
+                job.updated_at::text AS exact_updated_at, job.processing_deadline_at::text AS exact_deadline
+            FROM "message_trigger_job" AS job
+            WHERE job.status IN ('processing', 'dispatching')
+              AND (job.processing_deadline_at <= ${now}
+                OR (job.processing_deadline_at IS NULL AND job.updated_at <= ${cutoff}))
+              AND ${ordinaryAutomationJobSql({ ruleId: Prisma.sql`job.rule_id`, dedupeKey: Prisma.sql`job.dedupe_key`, payload: Prisma.sql`job.payload` })}
+            ORDER BY COALESCE(job.processing_deadline_at, job.updated_at + interval '10 minutes'), job.id
+            LIMIT ${limit}
+        `);
+        return rows.map((row) => {
+            const job = this.rawRowToDomain(row);
+            this.reclaimClocks.set(job, { updatedAt: row.exact_updated_at, deadline: row.exact_deadline });
+            return job;
         });
-        return rows.map((row) => this.toDomain(row));
+    }
+
+    async findPolicyRuleBranchOverrides(
+        branchId: string,
+        transaction?: Prisma.TransactionClient,
+    ): Promise<MessageTriggerRuleBranchOverride[]> {
+        // Same persisted three-column read as ClientAutomationSourceReader. An
+        // existing branch-lock transaction must never fall back to the pool.
+        return (transaction ?? this.prisma).message_trigger_rule_branch_override.findMany({
+            where: { branchId }, select: { branchId: true, ruleId: true, isActive: true },
+        });
+    }
+
+    async findPolicyPreviewCandidates(branchId: string, transaction?: Prisma.TransactionClient): Promise<MessagePolicyPreviewCandidate[]> {
+        const rows = await (transaction ?? this.prisma).message_trigger_job.findMany({
+            where: { branchId, status: { in: ["pending", "processing", "dispatching"] } },
+        });
+        return Promise.all(rows.map(async row => {
+            const job = this.toDomain(row);
+            const quietHold = await this.readQuietHold(job, transaction) ?? undefined;
+            return {
+                dueAt: new Date(Math.max(row.scheduledFor.getTime(), row.nextAttemptAt?.getTime() ?? 0)),
+                recipientGroups: row.recipientType === "CLIENT" ? ["CLIENT" as const]
+                    : ["PRIMARY_EMPLOYEE", "SECONDARY_EMPLOYEE"].includes(row.recipientType) ? ["CAREGIVER" as const] : [],
+                recipientPhone: row.recipientPhone, quietHold,
+            };
+        }));
     }
 
     async findUpcomingPendingByBranch(
@@ -822,6 +1283,54 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
         return rows.map((row) => Object.assign(this.toDomain(row), { canceledByUser: row.canceledByUser }));
     }
 
+    async findOutstandingDateIntents(branchId: string, clientId: number, transaction: Prisma.TransactionClient): Promise<Array<Pick<MessageTriggerJobEntity,
+        "dedupeKey" | "employeeScheduleId" | "payload">>> {
+        // A worker lease changes nextAttemptAt, not whether the source edit is outstanding.
+        const rows = await transaction.message_trigger_job.findMany({
+            where: { branchId, clientId, ruleId: MESSAGE_AUTOMATION_INTENT_RULE_ID, status: "failed",
+                cancelReason: MESSAGE_AUTOMATION_INTENT_RETRY_REASON, canceledByUser: false,
+                OR: [
+                    { dedupeKey: { startsWith: `${getClientAutomationIntentDedupeKey(branchId, clientId)}:dates:` },
+                        payload: { path: ["templateVariables", "intentKind"], equals: "client_dates" } },
+                    { payload: { path: ["templateVariables", "refreshServiceRecordLink"], equals: "true" } },
+                ] },
+            select: { dedupeKey: true, employeeScheduleId: true, payload: true },
+        });
+        return rows.filter((row) => row.employeeScheduleId === null || row.dedupeKey.startsWith(
+            `${getScheduleAutomationIntentDedupeKey(branchId, row.employeeScheduleId)}:dates:`,
+        )).map((row) => ({ ...row, payload: row.payload as unknown as MessageTriggerJobPayload }));
+    }
+
+    async releaseProcessingForDateRefresh(job: MessageTriggerJobEntity, transaction: Prisma.TransactionClient): Promise<boolean> {
+        if (!job.branchId || job.clientId === null || !job.claimToken) return false;
+        // Match stale-claim recovery: only a needs_setup claim retains its
+        // persisted setup reason. Ordinary claims clear it at claim time.
+        const rows = await transaction.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+            UPDATE "message_trigger_job" AS job
+            SET status = CASE WHEN job.cancel_reason IS NOT NULL THEN 'needs_setup' ELSE 'pending' END,
+                claim_token = NULL, processing_deadline_at = NULL,
+                updated_at = date_trunc('milliseconds', clock_timestamp())
+            WHERE job.id = ${job.id} AND job.branch_id = ${job.branchId}::uuid AND job.client_id = ${job.clientId}
+              AND job.rule_id = ${job.ruleId} AND job.dedupe_key = ${job.dedupeKey}
+              AND job.employee_schedule_id IS NOT DISTINCT FROM ${job.employeeScheduleId}::integer
+              AND job.recipient_type = ${job.recipientType} AND job.template_key = ${job.templateKey}
+              AND job.status = 'processing' AND job.claim_token = ${job.claimToken} AND job.canceled_by_user = false
+              AND ${ordinaryAutomationJobSql({ ruleId: Prisma.sql`job.rule_id`, dedupeKey: Prisma.sql`job.dedupe_key`, payload: Prisma.sql`job.payload` })}
+              AND NOT (${manualMessageTriggerJobPredicate({ ruleId: Prisma.sql`job.rule_id`, dedupeKey: Prisma.sql`job.dedupe_key`, templateKey: Prisma.sql`job.template_key` })})
+              AND NOT (job.payload ? 'taskAutomationReference')
+              AND NOT EXISTS (SELECT 1 FROM "message_log" AS log
+                  WHERE log.branch_id = job.branch_id AND log.trigger_job_id = job.id
+                    AND (log.status = 'sent'
+                        OR (log.provider_call_started_at IS NOT NULL
+                            AND log.provider_acceptance_state NOT IN ('rejected', 'reconciled_not_delivered'))
+                        OR log.provider_accepted_at IS NOT NULL OR log.aligo_mid IS NOT NULL
+                        OR log.provider_acceptance_state IN ('started', 'accepted', 'uncertain', 'reconciled_delivered')
+                        OR log.variables->>'retrySafety' IN ('uncertain', 'partial')))
+            RETURNING job.id
+        `);
+        return rows.length === 1;
+    }
+
     async findPendingByRuleIdsAndEmployeeScheduleId(
         ruleIds: string[],
         employeeScheduleId: number,
@@ -994,7 +1503,10 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
                 status: { in: ["pending", "processing", "needs_setup"] },
                 clientId: null,
                 employeeScheduleId: null,
-                NOT: { ruleId: { startsWith: AGENT_SMS_RULE_ID_PREFIX } },
+                NOT: [
+                    { ruleId: { startsWith: AGENT_SMS_RULE_ID_PREFIX } },
+                    { ruleId: { startsWith: MANUAL_SMS_RULE_PREFIX } },
+                ],
             },
             data: {
                 status: "canceled",
@@ -1084,18 +1596,39 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
     }
 
     async cancelPendingByUser(id: string, branchId: string, reason: string): Promise<boolean> {
-        const result = await this.prisma.message_trigger_job.updateMany({
-            where: { ...ordinaryAutomationJobWhere(), id, branchId, status: { in: ["pending", "processing"] } },
-            data: {
-                status: "canceled",
-                canceledAt: new Date(),
-                cancelReason: reason,
-                canceledByUser: true,
-                nextAttemptAt: null,
-                claimToken: null,
-            },
+        return this.prisma.$transaction(async transaction => {
+            const target = await transaction.message_trigger_job.findFirst({
+                where: { id, branchId, ruleId: SERVICE_RECORD_LINK_RULE_ID },
+                select: { employeeScheduleId: true, dedupeKey: true, recipientEmployeeId: true, payload: true },
+            });
+            if (target?.employeeScheduleId && isRecordLinkGroup(target)) {
+                await lockRecordLinkSchedule(transaction, target.employeeScheduleId);
+            }
+            const result = await transaction.message_trigger_job.updateMany({
+                where: { ...ordinaryAutomationJobWhere(), id, branchId, status: { in: ["pending", "processing"] } },
+                data: { status: "canceled", canceledAt: new Date(), cancelReason: reason, canceledByUser: true,
+                    nextAttemptAt: null, claimToken: null },
+            });
+            if (result.count !== 1) return false;
+            const current = await transaction.message_trigger_job.findFirst({ where: { id, branchId, status: "canceled", canceledByUser: true } });
+            if (current?.templateKey === MANUAL_SMS_TEMPLATE_KEY) {
+                const payload = this.toPayload(current.payload);
+                const cleared = await transaction.message_trigger_job.updateMany({ where: { id, branchId, status: "canceled", claimToken: null,
+                    processingDeadlineAt: current.processingDeadlineAt, updatedAt: current.updatedAt }, data: { processingDeadlineAt: null } });
+                if (cleared.count !== 1) throw new Error("Manual cancellation claim changed");
+                const log = await transaction.message_log.findFirst({ where: { id: payload.existingMessageLogId,
+                    triggerJobId: id, branchId, provider: "aligo_sms", providerAcceptanceState: "prepared", providerCallStartedAt: null } });
+                if (!log || !payload.existingMessageLogId) throw new Error("Manual cancellation acceptance changed");
+                const variables = log.variables && typeof log.variables === "object" && !Array.isArray(log.variables) ? log.variables : {};
+                const written = await transaction.message_log.updateMany({ where: { id: log.id, branchId, triggerJobId: id,
+                    providerAcceptanceState: "prepared", providerCallStartedAt: null, updatedAt: log.updatedAt,
+                    providerAcceptanceKey: log.providerAcceptanceKey, providerAcceptanceFingerprint: log.providerAcceptanceFingerprint },
+                    data: { status: "failed", nextRetryAt: null, errorMessage: reason,
+                        variables: { ...variables, quietHoursDisposition: "CANCEL", manualQueueStatus: "canceled", manualQueueReason: reason } } });
+                if (written.count !== 1) throw new Error("Manual cancellation log CAS lost");
+            }
+            return true;
         });
-        return result.count === 1;
     }
 
     async cancelFailedServiceRecordLinkJobForPreBooking(id: string, branchId: string): Promise<boolean> {
@@ -1110,6 +1643,7 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
             data: {
                 status: "canceled",
                 cancelReason: SERVICE_RECORD_LINK_PRE_BOOKING_REASON,
+                // Provider-attempt rows have no originating recovery observation.
                 canceledByUser: false,
                 canceledAt: new Date(),
                 nextAttemptAt: null,
@@ -1170,6 +1704,7 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
                     templateKey: Prisma.sql`template_key`, ruleId: Prisma.sql`rule_id`, dedupeKey: Prisma.sql`dedupe_key`,
                 })}`,
             ];
+            if (scope.preserveReceiptRecoveryChild) predicates.push(Prisma.sql`NOT ${receiptRecoveryChildSql()}`);
             if (scope.clientId !== undefined) {
                 predicates.push(Prisma.sql`client_id = ${scope.clientId}`);
             }
@@ -1196,6 +1731,9 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
     }
 
     async upsertPending(job: MessageTriggerJobEntity): Promise<MessageTriggerJobEntity> {
+        this.assertOrdinaryJob(job);
+        const previous = await this.findPermissionDeniedPredecessor(this.prisma, job);
+        if (previous) return this.toDomain(previous);
         return this.upsertPendingWithClient(this.prisma, job);
     }
 
@@ -1212,7 +1750,7 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
         }
 
         try {
-            return await this.prisma.$transaction(async (transaction): Promise<ReplacePendingJobsResult> => {
+            const run = async (transaction: Prisma.TransactionClient): Promise<ReplacePendingJobsResult> => {
                 // Never wait on another transaction's lock for longer than this: past
                 // it the request is answered as a conflict instead of running into the
                 // interactive transaction's own timeout (a bare P2028, an HTTP 500).
@@ -1248,9 +1786,161 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
                     FROM "message_trigger_rule"
                     WHERE id = ${ruleId}
                       AND deleted_at IS NULL
+                      ${options.automaticOnly ? Prisma.sql`AND branch_id IS NULL AND is_active = true` : Prisma.empty}
                     FOR UPDATE
                 `);
-                if (rules.length !== 1) throw new Error(`Message trigger rule not found: ${ruleId}`);
+                if (rules.length !== 1) {
+                    if (options.automaticOnly) return { kind: "protected" };
+                    throw new Error(`Message trigger rule not found: ${ruleId}`);
+                }
+                if (await this.findProtectedReceiptPredecessor(transaction, replacement)) return { kind: "protected" };
+
+                if (options.automaticOnly) {
+                    if (!replacement.branchId || ruleId !== SERVICE_RECORD_LINK_RULE_ID
+                        || (replacement.dedupeKey !== serviceRecordAutomaticJobKey(employeeScheduleId)
+                            && (!replacement.payload.employeeId
+                                || replacement.dedupeKey !== serviceRecordAutomaticJobKey(employeeScheduleId, replacement.payload.employeeId)))) {
+                        throw new Error("Automatic replacement requires the canonical service-record link key");
+                    }
+                    const rows = await transaction.$queryRaw<Array<{ id: string; status: string; canceled_by_user: boolean; cancel_reason: string | null; payload: unknown; scheduled_for: Date; recipient_phone: string | null;
+                        attempts: number; next_attempt_at: Date | null; claim_token: string | null; processing_deadline_at: Date | null }>>(Prisma.sql`
+                        SELECT id, status, canceled_by_user, cancel_reason, payload, scheduled_for, recipient_phone,
+                            attempts, next_attempt_at, claim_token, processing_deadline_at FROM "message_trigger_job"
+                        WHERE branch_id = ${replacement.branchId}::uuid AND client_id = ${replacement.clientId}
+                          AND rule_id = ${ruleId} AND employee_schedule_id = ${employeeScheduleId}
+                          AND dedupe_key = ${replacement.dedupeKey} FOR UPDATE
+                    `);
+                    const existing = rows[0];
+                    if (!existing || existing.canceled_by_user || isReservedAutomationJob({ payload: existing.payload })
+                        || (existing.payload && typeof existing.payload === "object" && "taskAutomationReference" in existing.payload)) return { kind: "protected" };
+                    if (["processing", "dispatching"].includes(existing.status)) return { kind: "in_flight", inFlightJobIds: [existing.id] };
+                    // Match the base automatic claim's explicit system-cancellation allow-list.
+                    // Operator revocations and historical revision cancellations stay protected.
+                    const reclaimableCancellation = existing.status === "canceled" && existing.cancel_reason !== null
+                        && [SERVICE_RECORD_LINK_RESCHEDULED_REASON, SERVICE_RECORD_LINK_ENDED_REASON,
+                            SERVICE_RECORD_LINK_BRANCH_DISABLED_REASON].includes(existing.cancel_reason);
+                    if (!["pending", "needs_setup"].includes(existing.status) && !reclaimableCancellation) return { kind: "protected" };
+                    if (reclaimableCancellation) {
+                        // Reclaiming must honor the base scheduler's schedule-wide blockers:
+                        // a manual send may have committed while this automatic row was canceled.
+                        const blockers = await transaction.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+                            SELECT blocker.id
+                            FROM "message_trigger_job" AS blocker
+                            WHERE blocker.branch_id = ${replacement.branchId}::uuid
+                              AND blocker.rule_id = ${ruleId}
+                              AND blocker.employee_schedule_id = ${employeeScheduleId}
+                              AND blocker.id <> ${existing.id}
+                              AND ${serviceRecordScheduleBlockerSql({
+                                  status: Prisma.sql`blocker."status"`,
+                                  cancelReason: Prisma.sql`blocker."cancel_reason"`,
+                                  canceledByUser: Prisma.sql`blocker."canceled_by_user"`,
+                                  payload: Prisma.sql`blocker.payload`, employeeId: replacement.payload.employeeId,
+                              })}
+                            ORDER BY blocker.id
+                            FOR UPDATE
+                        `);
+                        if (blockers.length > 0) return { kind: "protected" };
+                    }
+                    if (options.requireActiveLinkToken !== undefined
+                        && !(await activeLinkTokenExists(transaction, options.requireActiveLinkToken, employeeScheduleId, replacement.branchId))) return { kind: "link_revoked" };
+                    const sameTime = new Date(existing.scheduled_for).getTime() === replacement.scheduledFor.getTime();
+                    if (!reclaimableCancellation && sameTime && existing.recipient_phone === replacement.recipientPhone
+                        && agentBindingHash(agentAutomationSourcePayload(existing.payload, replacement.templateKey))
+                            === agentBindingHash(agentAutomationSourcePayload(replacement.payload, replacement.templateKey))) {
+                        return { kind: "protected" };
+                    }
+                    // Lock exactly bound attempts. Unbound schedule logs and manual attempts never enter this set.
+                    const logs = await transaction.$queryRaw<Array<{ id: number; safe: boolean; status: string; variables: Prisma.JsonValue;
+                        attempts: number; nextRetryAt: Date | null; providerAcceptanceKey: string | null; providerAcceptanceFingerprint: string | null;
+                        providerAcceptanceState: string; providerCallStartedAt: Date | null; providerAcceptedAt: Date | null; aligoMid: string | null;
+                        updatedAt: Date }>>(Prisma.sql`
+                        SELECT id, status, variables, attempts, next_retry_at AS "nextRetryAt",
+                            provider_acceptance_key AS "providerAcceptanceKey", provider_acceptance_fingerprint AS "providerAcceptanceFingerprint",
+                            provider_acceptance_state AS "providerAcceptanceState", provider_call_started_at AS "providerCallStartedAt",
+                            provider_accepted_at AS "providerAcceptedAt", aligo_mid AS "aligoMid", updated_at AS "updatedAt", (
+                            status IN ('pending', 'failed') AND next_retry_at IS NOT NULL
+                            AND provider_accepted_at IS NULL AND aligo_mid IS NULL
+                            AND COALESCE(variables->>'retrySafety', '') NOT IN ('partial', 'uncertain', 'delivered', 'manual-provider-rejected')
+                            AND (provider_acceptance_state IN ('rejected', 'reconciled_not_delivered')
+                                OR (provider_acceptance_state = 'prepared' AND provider_call_started_at IS NULL)
+                                OR (provider_acceptance_state = 'legacy' AND variables->>'retrySafety' IN ('provider-rejected', 'reconciled-not-delivered')))
+                        ) AS safe FROM "message_log"
+                        WHERE branch_id = ${replacement.branchId}::uuid AND trigger_job_id = ${existing.id}
+                          AND provider = 'aligo_sms' ORDER BY id FOR UPDATE
+                    `);
+                    const quietLogs = logs.filter((log) => {
+                        const hold = parseMessageQuietHold(log.variables);
+                        const variables = log.variables as Record<string, unknown> | null;
+                        // A trigger-side DEFER can land before any provider call, so a deferred
+                        // hold may carry nonzero job attempts. The new date supersedes it like a retry.
+                        return hold && (existing.status === "pending" || reclaimableCancellation)
+                            && existing.claim_token === null && existing.processing_deadline_at === null
+                            && existing.next_attempt_at !== null && existing.next_attempt_at >= hold.releaseAt
+                            && hold.originalScheduledFor.getTime() === new Date(existing.scheduled_for).getTime()
+                            && (!(existing.payload && typeof existing.payload === "object" && "existingMessageLogId" in existing.payload)
+                                || existing.payload.existingMessageLogId === log.id)
+                            && log.status === "pending" && log.attempts === 0 && log.nextRetryAt === null
+                            && log.providerAcceptanceState === "prepared" && log.providerCallStartedAt === null
+                            && log.providerAcceptedAt === null && log.aligoMid === null
+                            && log.providerAcceptanceKey === buildSmsProviderAcceptanceKey("automation", `${replacement.branchId}:${existing.id}`)
+                            && !!log.providerAcceptanceFingerprint?.trim()
+                            && !["partial", "uncertain", "delivered", "manual-provider-rejected"].includes(String(variables?.["retrySafety"] ?? ""));
+                    });
+                    if (quietLogs.length > 1 || logs.some((log) => !log.safe && !quietLogs.includes(log))) return { kind: "protected" };
+                    // Snapshot before the cancel/upsert below rewrite the row.
+                    const setup = existing.status === "needs_setup"
+                        ? { cancelReason: existing.cancel_reason, attempts: existing.attempts } : null;
+                    // Both the reservation and its proven retry attempts change in this transaction.
+                    const canceled = await transaction.message_trigger_job.updateMany({
+                        where: { id: existing.id, branchId: replacement.branchId, employeeScheduleId,
+                            dedupeKey: replacement.dedupeKey, status: existing.status, canceledByUser: false,
+                            ...(reclaimableCancellation ? { cancelReason: existing.cancel_reason } : {}) },
+                        data: { status: "canceled", canceledAt: new Date(), cancelReason: reason, claimToken: null },
+                    });
+                    if (canceled.count !== 1) throw new Error("Automatic reservation changed while locked");
+                    // Like the base link scheduler, catch up while the service is still eligible.
+                    // The caller rechecks the current service window under its source locks.
+                    for (const log of quietLogs) {
+                        // The upsert keeps the job id. Retire both live associations so
+                        // readQuietHold and acceptance preparation cannot reuse this old snapshot.
+                        const retired = await transaction.message_log.updateMany({
+                            where: { id: log.id, branchId: replacement.branchId, triggerJobId: existing.id, provider: "aligo_sms",
+                                status: "pending", attempts: 0, nextRetryAt: null, providerAcceptanceState: "prepared",
+                                providerCallStartedAt: null, providerAcceptedAt: null, aligoMid: null, updatedAt: log.updatedAt,
+                                providerAcceptanceKey: log.providerAcceptanceKey, providerAcceptanceFingerprint: log.providerAcceptanceFingerprint,
+                                variables: { equals: log.variables as Prisma.JsonObject } },
+                            data: { status: "failed", errorMessage: reason, nextRetryAt: null, triggerJobId: null,
+                                providerAcceptanceKey: null, providerAcceptanceFingerprint: null,
+                                variables: { ...(log.variables as Prisma.JsonObject), supersededTriggerJobId: existing.id,
+                                    supersededProviderAcceptanceKey: log.providerAcceptanceKey,
+                                    supersededProviderAcceptanceFingerprint: log.providerAcceptanceFingerprint } },
+                        });
+                        if (retired.count !== 1) throw new Error("Automatic quiet hold changed while locked");
+                    }
+                    const job = await this.upsertPendingWithClient(transaction, replacement);
+                    if (setup) {
+                        // needs_setup is operator-only (claimed only through resend). Refresh the
+                        // dates and payload but keep the row out of the automatic claim.
+                        const restored = await transaction.message_trigger_job.updateMany({
+                            where: { id: job.id, branchId: replacement.branchId, dedupeKey: replacement.dedupeKey,
+                                status: "pending", attempts: 0, nextAttemptAt: null, claimToken: null },
+                            data: { status: "needs_setup", cancelReason: setup.cancelReason, attempts: setup.attempts },
+                        });
+                        if (restored.count !== 1) throw new Error("Automatic needs_setup reservation changed while locked");
+                        job.status = "needs_setup";
+                        job.cancelReason = setup.cancelReason;
+                        job.attempts = setup.attempts;
+                    }
+                    const retries = logs.filter((log) => !quietLogs.includes(log));
+                    if (retries.length) {
+                        const superseded = await transaction.message_log.updateMany({
+                            where: { branchId: replacement.branchId, triggerJobId: existing.id, id: { in: retries.map((log) => log.id) } },
+                            data: { status: "failed", errorMessage: reason, nextRetryAt: null },
+                        });
+                        if (superseded.count !== retries.length) throw new Error("Automatic retry attempts changed while locked");
+                    }
+                    return { kind: "replaced", job, canceledJobIds: [existing.id] };
+                }
                 // Row-lock every live job. A claim that already committed is seen here
                 // as processing (refuse); none can start while the rule lock is held.
                 const live = await transaction.$queryRaw<Array<{ id: string; status: string }>>(Prisma.sql`
@@ -1259,7 +1949,9 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
                     WHERE ${ordinaryAutomationJobSql({ ruleId: Prisma.sql`rule_id`, dedupeKey: Prisma.sql`dedupe_key`, payload: Prisma.sql`payload` })}
                       AND rule_id = ${ruleId}
                       AND employee_schedule_id = ${employeeScheduleId}
-                      AND status IN ('pending', 'processing', 'dispatching', 'needs_setup')
+                      AND (status IN ('pending', 'processing', 'dispatching', 'needs_setup')
+                          OR (dedupe_key = ${replacement.dedupeKey}
+                              AND ${senderApprovalCancellationSql(Prisma.sql`status`, Prisma.sql`cancel_reason`)}))
                     ORDER BY id
                     FOR UPDATE
                 `);
@@ -1267,6 +1959,8 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
                 if (inFlightJobIds.length > 0) {
                     return { kind: "in_flight", inFlightJobIds };
                 }
+                if (live.some((row) => row.status === "canceled")
+                    || await this.findPermissionDeniedPredecessor(transaction, replacement, false)) return { kind: "protected" };
 
                 // A revoke that committed while the link was being prepared has
                 // already cancelled every job; enqueueing now would queue a send
@@ -1300,13 +1994,15 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
                 }
 
                 const job = await this.upsertPendingWithClient(transaction, replacement);
+                if (isSenderApprovalCancellation(job)) return { kind: "protected" };
                 // Last statement of the transaction, after the schedule advisory
                 // lock, the rule row and the job rows: the caller's follow-up
                 // (retry-log supersession) can only fail by rolling this whole
                 // replacement back, never after it committed.
                 await afterReplace?.(transaction);
                 return { kind: "replaced", job, canceledJobIds: pendingIds };
-            }, { timeout: 10_000 });
+            };
+            return options.transaction ? await run(options.transaction) : await this.prisma.$transaction(run, { timeout: 10_000 });
         } catch (error) {
             if (isLockNotAvailable(error)) return { kind: "lock_timeout" };
             throw error;
@@ -1355,12 +2051,14 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
                 SELECT blocker.id
                 FROM "message_trigger_job" AS blocker
                 WHERE blocker.rule_id = ${ruleId}
+                  AND blocker.branch_id = ${branchId}::uuid
                   AND blocker.employee_schedule_id = ${employeeScheduleId}
                   AND blocker.id <> ${markerId}
                   AND ${serviceRecordScheduleBlockerSql({
                       status: Prisma.sql`blocker."status"`,
                       cancelReason: Prisma.sql`blocker."cancel_reason"`,
                       canceledByUser: Prisma.sql`blocker."canceled_by_user"`,
+                      payload: Prisma.sql`blocker.payload`, employeeId: job.payload.employeeId,
                   })}
                 ORDER BY blocker.id
                 FOR UPDATE
@@ -1422,6 +2120,7 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
         expectedJobsStale: boolean,
         preserveExisting = false,
         transaction?: Prisma.TransactionClient,
+        pendingOccurrence?: MessageTriggerJobReviewSnapshot,
     ): Promise<MessageTriggerJobEntity | null> {
         if (isReservedAutomationJob(job)) return null;
         const branchPredicate = job.branchId === null
@@ -1456,7 +2155,41 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
                 return null;
             }
 
-            return this.upsertPendingWithClient(transactionClient, job, preserveExisting);
+            if (pendingOccurrence) {
+                const protectedReceipt = await this.findProtectedReceiptPredecessor(transactionClient, job);
+                if (protectedReceipt) return protectedReceipt;
+                const old = pendingOccurrence;
+                if (!transaction || preserveExisting || old.status !== "pending" || old.canceledByUser
+                    || old.claimToken !== null || old.processingDeadlineAt !== null
+                    || isManualMessageTriggerJob(old) || isManualMessageTriggerJob(job)
+                    || isReservedAutomationJob(old) || old.payload.taskAutomationReference || job.payload.taskAutomationReference
+                    || old.branchId !== job.branchId || old.ruleId !== job.ruleId || old.clientId !== job.clientId
+                    || old.employeeScheduleId !== job.employeeScheduleId || old.recipientType !== job.recipientType
+                    || old.templateKey !== job.templateKey || old.dedupeKey !== job.dedupeKey
+                    || old.scheduledFor.getTime() !== job.scheduledFor.getTime()) return null;
+                this.assertOrdinaryJob(job);
+                // UPDATE, never INSERT/revive. Source/branch locks belong to the date reconciler;
+                // this generation and exact reviewed-row CAS also fence claims and source drift.
+                const rows = await transactionClient.$queryRaw<MessageTriggerJobRawRow[]>(Prisma.sql`
+                    UPDATE "message_trigger_job" AS job
+                    SET recipient_phone = ${job.recipientPhone}, payload = ${JSON.stringify(job.payload)}::jsonb,
+                        updated_at = date_trunc('milliseconds', clock_timestamp())
+                    WHERE job.id = ${old.id} AND job.branch_id = ${job.branchId}::uuid
+                      AND job.rule_id = ${job.ruleId} AND job.client_id IS NOT DISTINCT FROM ${job.clientId}
+                      AND job.employee_schedule_id IS NOT DISTINCT FROM ${job.employeeScheduleId}
+                      AND job.recipient_type = ${job.recipientType} AND job.template_key = ${job.templateKey}
+                      AND job.dedupe_key = ${job.dedupeKey} AND job.scheduled_for = ${job.scheduledFor}
+                      AND NOT ${receiptRecoveryChildSql("job")}
+                      AND job.status = 'pending' AND job.canceled_by_user = false
+                      AND job.claim_token IS NULL AND job.processing_deadline_at IS NULL
+                      AND job.updated_at = ${old.updatedAt} AND job.payload = ${JSON.stringify(old.payload)}::jsonb
+                      AND ${ordinaryAutomationJobSql({ ruleId: Prisma.sql`job.rule_id`, dedupeKey: Prisma.sql`job.dedupe_key`, payload: Prisma.sql`job.payload` })}
+                    RETURNING job.*
+                `);
+                return rows[0] ? this.rawRowToDomain(rows[0]) : null;
+            }
+            const previous = await this.findPermissionDeniedPredecessor(transactionClient, job);
+            return previous ? this.toDomain(previous) : this.upsertPendingWithClient(transactionClient, job, preserveExisting);
         };
         return transaction ? run(transaction) : this.prisma.$transaction(run);
     }
@@ -1467,36 +2200,22 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
         preserveExisting = false,
     ): Promise<MessageTriggerJobEntity> {
         this.assertOrdinaryJob(job);
+        const protectedReceipt = await this.findProtectedReceiptPredecessor(client, job);
+        if (protectedReceipt) return protectedReceipt;
+        const accepted = job.status === "pending" && await this.hasAcceptedOccurrence(job, client);
         const ordinaryConflict = ordinaryAutomationJobSql({ ruleId: Prisma.sql`"message_trigger_job"."rule_id"`,
             dedupeKey: Prisma.sql`"message_trigger_job"."dedupe_key"`, payload: Prisma.sql`"message_trigger_job"."payload"` });
-        const conflictAction = preserveExisting
-            ? Prisma.sql`DO UPDATE SET
-                status = 'pending',
-                scheduled_for = EXCLUDED.scheduled_for,
-                sent_at = NULL,
-                canceled_at = NULL,
-                cancel_reason = NULL,
-                recipient_type = EXCLUDED.recipient_type,
-                recipient_phone = EXCLUDED.recipient_phone,
-                template_key = EXCLUDED.template_key,
-                payload = CASE
-                    WHEN "message_trigger_job"."payload" ? 'taskAutomationReference'
-                      AND NOT (EXCLUDED.payload ? 'taskAutomationReference')
-                    THEN jsonb_set(
-                        EXCLUDED.payload,
-                        '{taskAutomationReference}',
-                        "message_trigger_job"."payload"->'taskAutomationReference',
-                        true
-                    )
-                    ELSE EXCLUDED.payload
-                END,
-                attempts = 0,
-                next_attempt_at = NULL,
-                claim_token = NULL,
+        const terminalCancellation = senderApprovalCancellationSql(Prisma.sql`"message_trigger_job"."status"`, Prisma.sql`"message_trigger_job"."cancel_reason"`);
+        const protectedConflict = Prisma.sql`NOT ${protectedReceiptOriginalSql('"message_trigger_job"')}
+            AND NOT ${receiptRecoveryChildSql('"message_trigger_job"')}`;
+        const conflictAction = accepted
+            ? Prisma.sql`DO UPDATE SET status = 'canceled', canceled_at = EXCLUDED.canceled_at,
+                cancel_reason = EXCLUDED.cancel_reason, next_attempt_at = NULL,
                 updated_at = date_trunc('milliseconds', clock_timestamp())
-            WHERE ${ordinaryConflict} AND "message_trigger_job"."status" = 'canceled'
-              AND "message_trigger_job"."canceled_by_user" = false
-              AND "message_trigger_job"."cancel_reason" = ${MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON}`
+              WHERE ${ordinaryConflict} AND ${protectedConflict} AND "message_trigger_job"."status" = 'pending'
+                AND "message_trigger_job"."claim_token" IS NULL`
+            : preserveExisting
+            ? Prisma.sql`DO NOTHING`
             : Prisma.sql`DO UPDATE SET
                 status = 'pending',
                 scheduled_for = EXCLUDED.scheduled_for,
@@ -1521,8 +2240,12 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
                 next_attempt_at = NULL,
                 claim_token = NULL,
                 updated_at = date_trunc('milliseconds', clock_timestamp())
-            WHERE ${ordinaryConflict} AND "message_trigger_job"."status" IN ('pending', 'canceled')
-              AND NOT ("message_trigger_job"."status" = 'canceled' AND "message_trigger_job"."canceled_by_user" = true)`;
+            WHERE ${ordinaryConflict} AND ${protectedConflict} AND "message_trigger_job"."status" IN ('pending', 'canceled')
+              AND NOT ("message_trigger_job"."status" = 'canceled' AND "message_trigger_job"."canceled_by_user" = true)
+              AND NOT ${terminalCancellation}
+              AND NOT ("message_trigger_job"."rule_id" = ${SERVICE_RECORD_LINK_RULE_ID}
+                AND "message_trigger_job"."status" = 'canceled'
+                AND "message_trigger_job"."cancel_reason" IS NOT DISTINCT FROM ${SERVICE_RECORD_LINK_PRE_BOOKING_REASON})`;
         const rows = await client.$queryRaw<MessageTriggerJobRawRow[]>(Prisma.sql`
             INSERT INTO "message_trigger_job" (
                 branch_id,
@@ -1547,11 +2270,11 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
             VALUES (
                 ${job.branchId}::uuid,
                 ${job.ruleId},
-                'pending',
+                ${accepted ? Prisma.sql`'canceled'` : Prisma.sql`'pending'`},
                 ${job.scheduledFor},
                 NULL,
-                NULL,
-                NULL,
+                ${accepted ? Prisma.sql`clock_timestamp()` : Prisma.sql`NULL`},
+                ${accepted ? Prisma.sql`${OCCURRENCE_ALREADY_ACCEPTED}` : Prisma.sql`NULL`},
                 ${job.clientId},
                 ${job.employeeScheduleId},
                 ${job.recipientType},
@@ -1581,6 +2304,103 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
         }
 
         return this.toDomain(existing);
+    }
+
+    async hasAcceptedOccurrence(job: MessageTriggerJobEntity, transaction?: Prisma.TransactionClient): Promise<boolean> {
+        const tx = transaction ?? this.prisma;
+        if (!tx.message_occurrence_claim) return false;
+        return hasAcceptedJobOccurrence(tx, { ...job, payload: job.payload as unknown as Prisma.JsonValue });
+    }
+
+    async fenceOrdinaryReceiptPending(transaction: Prisma.TransactionClient, job: MessageTriggerJobEntity, now: Date): Promise<boolean> {
+        const current = await transaction.message_trigger_job.findFirst({
+            where: { id: job.id, branchId: job.branchId, clientId: job.clientId, status: "pending",
+                originalJobId: null, canceledByUser: false, scheduledFor: { lte: now },
+                OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }] },
+            select: { updatedAt: true, scheduledFor: true },
+        });
+        if (!current || current.scheduledFor.getTime() !== job.scheduledFor.getTime()) return false;
+        const previous = await this.findProtectedReceiptPredecessor(transaction, job);
+        if (!previous) return true;
+        await transaction.message_trigger_job.updateMany({
+            where: { id: job.id, branchId: job.branchId, status: "pending", updatedAt: current.updatedAt, canceledByUser: false },
+            data: { status: "canceled", canceledAt: now, cancelReason: RECEIPT_RECOVERY_REFUSED, nextAttemptAt: null },
+        });
+        return false;
+    }
+
+    private async findProtectedReceiptPredecessor(
+        transaction: Prisma.TransactionClient, job: MessageTriggerJobEntity,
+    ): Promise<MessageTriggerJobEntity | null> {
+        if (job.templateKey !== MessageTriggerTemplateKey.SERVICE_END_NOTICE
+            || job.recipientType !== MessageTriggerRecipientType.CLIENT || !job.branchId || job.clientId === null
+            || job.ruleId === "system:service_end_notice" || isManualMessageTriggerJob(job) || isReservedAutomationJob(job)) return null;
+        const [row] = await transaction.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+            SELECT predecessor.id
+            FROM message_trigger_job AS predecessor
+            JOIN message_trigger_rule AS previous_rule ON previous_rule.id = predecessor.rule_id
+            JOIN message_trigger_rule AS next_rule ON next_rule.id = ${job.ruleId}
+            WHERE predecessor.branch_id = ${job.branchId}::uuid AND predecessor.client_id = ${job.clientId}
+              AND predecessor.employee_schedule_id IS NOT DISTINCT FROM ${job.employeeScheduleId}
+              AND ${protectedReceiptOriginalSql("predecessor")}
+              AND COALESCE(predecessor.payload->'receiptRecovery'->>'event', previous_rule.event_type) = next_rule.event_type
+              AND COALESCE(predecessor.payload->'receiptRecovery'->>'slot',
+                  CASE WHEN previous_rule.group_id IS NULL THEN 'rule:' || previous_rule.id ELSE 'group:' || previous_rule.group_id::text END)
+                = CASE WHEN next_rule.group_id IS NULL THEN 'rule:' || next_rule.id ELSE 'group:' || next_rule.group_id::text END
+            ORDER BY predecessor.canceled_at, predecessor.id
+            LIMIT 1
+            FOR UPDATE OF predecessor
+        `);
+        return row ? this.findByIdInBranch(job.branchId, row.id, transaction) : null;
+    }
+
+    private async findPermissionDeniedPredecessor(
+        client: PrismaService | Prisma.TransactionClient, job: MessageTriggerJobEntity, checkRecordLinkOccurrence = true,
+    ) {
+        if (checkRecordLinkOccurrence && job.ruleId === SERVICE_RECORD_LINK_RULE_ID && job.employeeScheduleId !== null && !isManualMessageTriggerJob(job)) {
+            return client.message_trigger_job.findFirst({
+                where: { ...ordinaryAutomationJobWhere(), branchId: job.branchId, ruleId: job.ruleId, clientId: job.clientId,
+                    employeeScheduleId: job.employeeScheduleId, recipientType: job.recipientType,
+                    status: "canceled", cancelReason: { in: [MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON, SERVICE_RECORD_LINK_PRE_BOOKING_REASON] },
+                    NOT: { dedupeKey: { contains: ":manual:" } } },
+                orderBy: [{ canceledAt: "asc" }, { id: "asc" }],
+            });
+        }
+        const original = clientMessageOriginalSlot(job);
+        const employeeId = job.payload.employeeId;
+        let alternateKeys: Prisma.message_trigger_jobWhereInput[];
+        if (original) {
+            alternateKeys = [
+                { payload: { path: ["catchUp", "originalScheduledFor"], equals: original.time } },
+                { dedupeKey: original.key, payload: { path: ["catchUp", "originalScheduledFor"], equals: Prisma.AnyNull } },
+            ];
+            // A committed task has one client occurrence per rule even when
+            // retrying an immediate recipe computes a new original timestamp.
+            const commitDigest = job.payload.taskAutomationReference?.commitDigest;
+            if (typeof commitDigest === "string" && /^[a-f0-9]{64}$/.test(commitDigest)) {
+                alternateKeys.push({ payload: { path: ["taskAutomationReference", "commitDigest"], equals: commitDigest } });
+            }
+        } else if (job.clientId !== null && job.employeeScheduleId !== null && typeof employeeId === "number"
+            && job.dedupeKey === `${job.ruleId}:schedule:${job.employeeScheduleId}:employee:${employeeId}:${job.recipientType}`) {
+            // Older date reconciliation could turn an assignment key into a client catch-up key.
+            alternateKeys = [{ dedupeKey: { startsWith: `${job.ruleId}:client:${job.clientId}:${job.recipientType}:` },
+                payload: { path: ["employeeId"], equals: employeeId } }];
+        } else {
+            return null;
+        }
+
+        // Generation-aware callers hold the rule lock. The same-key conflict
+        // action handles ordinary replays independently of source metadata.
+        return client.message_trigger_job.findFirst({
+            where: {
+                ...ordinaryAutomationJobWhere(), branchId: job.branchId, ruleId: job.ruleId, clientId: job.clientId,
+                employeeScheduleId: job.employeeScheduleId, recipientType: job.recipientType,
+                status: "canceled", cancelReason: MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON,
+                dedupeKey: { not: job.dedupeKey },
+                OR: alternateKeys,
+            },
+            orderBy: { id: "asc" },
+        });
     }
 
     async claimProviderRejectedForRetry(
@@ -1700,6 +2520,7 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
               AND branch_id = ${branchId}::uuid
               AND status = 'pending'
               AND scheduled_for > clock_timestamp() + interval '1 minute'
+              AND NOT ${receiptRecoveryChildSql()}
               AND ${ordinaryAutomationJobSql({ ruleId: Prisma.sql`rule_id`, dedupeKey: Prisma.sql`dedupe_key`, payload: Prisma.sql`payload` })}
               AND NOT (payload ? ${AGENT_AUTOMATION_JOB_SEAL_PAYLOAD_KEY})
               AND NOT ${manualMessageTriggerJobPredicate({
@@ -1729,6 +2550,7 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
             attempts: job.attempts,
             nextAttemptAt: job.nextAttemptAt,
             claimToken: job.claimToken,
+            processingDeadlineAt: job.processingDeadlineAt,
         };
     }
 
@@ -1746,6 +2568,7 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
             attempts: job.attempts,
             nextAttemptAt: job.nextAttemptAt,
             claimToken: job.claimToken,
+            processingDeadlineAt: job.processingDeadlineAt,
         };
     }
 
@@ -1777,6 +2600,8 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
             row.attempts,
             row.nextAttemptAt,
             row.claimToken,
+            row.processingDeadlineAt ?? null,
+            row.standaloneRequestId ?? null,
         );
     }
 
@@ -1803,6 +2628,8 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
             row.attempts,
             this.toNullableDate(row.next_attempt_at),
             row.claim_token,
+            this.toNullableDate(row.processing_deadline_at),
+            row.standalone_request_id ?? null,
         );
     }
 

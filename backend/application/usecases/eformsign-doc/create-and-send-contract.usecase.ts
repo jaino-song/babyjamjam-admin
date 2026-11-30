@@ -1,3 +1,4 @@
+import { OutboundRecipientBlockedError } from "infrastructure/config/outbound-recipient-policy";
 import { Injectable, Inject, Logger, Optional, HttpException } from "@nestjs/common";
 import { PROBLEM_CATALOG } from "@babyjamjam/shared/errors/problem-details";
 import type { ProblemCode, ProblemOutcome, ProblemRecovery } from "@babyjamjam/shared/errors/problem-details";
@@ -184,6 +185,7 @@ export class CreateAndSendContractUsecase {
         let providerAttempted = false;
         let dispatchIntent: Awaited<ReturnType<EformsignDispatchBoundaryService["claim"]>>["intent"] | undefined;
         try {
+            if (!this.dispatchBoundary) throw new Error("Contract dispatch boundary unavailable");
             const assignment = await this.assignmentGuard.assertLiveAssignedClient(branchid, clientId);
             if (this.dispatchBoundary) {
                 // Approval-bound agent calls supply an immutable target version; direct callers
@@ -232,7 +234,7 @@ export class CreateAndSendContractUsecase {
                         generation,
                     }))
                     .digest("hex");
-                const claim = await this.dispatchBoundary.claim({
+                const claim = await this.dispatchBoundary.claimContract({
                     branchId: branchid,
                     clientId,
                     assignmentId: assignment?.scheduleId ?? null,
@@ -437,6 +439,7 @@ export class CreateAndSendContractUsecase {
                 },
             );
         } catch (error) {
+            if (error instanceof OutboundRecipientBlockedError) providerAttempted = false;
             const safeError = sanitizeEformsignErrorMessage(error);
             this.logger.error(`Failed to create contract: ${safeError}`);
             const certainProviderRejection = error instanceof EformsignApiError

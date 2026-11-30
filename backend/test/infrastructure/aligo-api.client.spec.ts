@@ -44,6 +44,19 @@ describe("AligoApiClient SMS", () => {
         expect(error).not.toHaveBeenCalled();
     });
 
+    it.each([
+        { receiver: "01000000001,01000000002" },
+        { receiver: "01000000001", destination: "01000000002|QA" },
+    ])("blocks an SMS addressed outside the allowlist before calling Aligo", async (addresses) => {
+        jest.replaceProperty(process, "env", { ...process.env, SMS_RECIPIENT_ALLOWLIST: "01000000001" });
+        const { client } = createClient({ ALIGO_API_KEY: "test-key", ALIGO_USER_ID: "test-user" });
+        const fetchMock = jest.spyOn(global, "fetch").mockRejectedValue(new Error("unexpected provider call"));
+
+        await expect(client.sendSms({ ...addresses, message: "test" }))
+            .rejects.toThrow(/^Blocked by staging recipient allowlist/);
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it("sends SMS without Alimtalk-only environment variables", async () => {
         const { client } = createClient({
             ALIGO_API_KEY: "api-key",
@@ -78,7 +91,7 @@ describe("AligoApiClient SMS", () => {
         });
     });
 
-    it("logs the plain receiver number when sending an SMS", async () => {
+    it("masks the receiver number when sending an SMS", async () => {
         const debugSpy = jest.spyOn(Logger.prototype, "debug").mockImplementation(() => undefined);
         const { client } = createClient({
             ALIGO_API_KEY: "api-key",
@@ -90,7 +103,43 @@ describe("AligoApiClient SMS", () => {
 
         await client.sendSms({ receiver: "01033334444", message: "테스트" });
 
-        expect(debugSpy).toHaveBeenCalledWith("[Aligo] Sending sms to 01033334444");
+        expect(debugSpy).toHaveBeenCalledWith("[Aligo] Sending sms to ***4444");
+        expect(JSON.stringify(debugSpy.mock.calls)).not.toContain("01033334444");
+    });
+
+    it.each([true, false])("handles the rejected HTTP response with confidential=%s", async confidential => {
+        const { client } = createClient({
+            ALIGO_SMS_API_URL: "https://provider.invalid", ALIGO_API_KEY: "fake-key",
+            ALIGO_USER_ID: "fake-user", ALIGO_SENDER_PHONE: "01000005431",
+        });
+        const receiver = "01000005432";
+        const url = "https://receipt.invalid/receipt/efr_synthetic_bearer";
+        const reflected = "synthetic HTTP rejection";
+        const response = new Response([receiver, url, reflected].join(" "), { status: 503 });
+        const readBody = jest.spyOn(response, "text");
+        jest.spyOn(global, "fetch").mockResolvedValue(response);
+        const debug = jest.spyOn(Logger.prototype, "debug").mockImplementation(() => undefined);
+        const errorLog = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+        const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+        const log = jest.spyOn(Logger.prototype, "log").mockImplementation(() => undefined);
+
+        const error: Error & { cause?: unknown } = await client.sendSms({
+            receiver, message: url, confidential,
+        }).then(() => { throw new Error("Expected HTTP rejection"); }, reason => reason);
+        if (confidential) {
+            expect(error.message).toBe("Aligo confidential SMS API error (503)");
+            expect(readBody).not.toHaveBeenCalled();
+            expect(debug).not.toHaveBeenCalled();
+            const diagnostic = JSON.stringify([error.stack, error.cause, ...[debug, errorLog, warn, log].map(spy => spy.mock.calls)]);
+            for (const sentinel of [receiver, url, reflected]) expect(diagnostic).not.toContain(sentinel);
+        } else {
+            expect(readBody).toHaveBeenCalledTimes(1);
+            expect(debug).toHaveBeenCalledWith("[Aligo] Sending sms to ***5432");
+            expect(error.message).toContain(reflected);
+            expect(error.message).not.toContain(receiver);
+            expect(errorLog).toHaveBeenCalledWith(expect.stringContaining("503"));
+            expect(JSON.stringify(errorLog.mock.calls)).not.toContain(receiver);
+        }
     });
 
     it("uses the default sender phone when no override is configured", async () => {
@@ -110,10 +159,12 @@ describe("AligoApiClient SMS", () => {
 
     it("rejects SMS when required SMS credentials are missing", async () => {
         const { client } = createClient();
+        const fetchMock = jest.spyOn(global, "fetch").mockRejectedValue(new Error("unexpected provider call"));
 
         await expect(
             client.sendSms({ receiver: "01033334444", message: "테스트" }),
         ).rejects.toThrow("Aligo SMS integration is not configured.");
+        expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it("reads the actual normalized default sender and endpoint as an opaque policy without calling the provider", () => {

@@ -1,3 +1,7 @@
+import { allowsLegacyServiceRecordLink } from "./service-record-legacy-link-target";
+import { RECEIPT_RECOVERY_PREFIX, isReceiptRecoveryReason, readReceiptObservation, receiptRuleSlot } from "domain/constants/receipt-job-recovery";
+import { MessageTriggerRecipientResolverService, describeCaregiverMessageEffect } from "./message-trigger-recipient-resolver.service";
+import { isCaregiverTriggerTemplate } from "domain/constants/message-trigger-catalog";
 import { Injectable, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import type { Prisma } from "@prisma/client";
@@ -53,6 +57,7 @@ export class AgentAutomationJobAuthorityService {
         private readonly sender: AligoDefaultSenderPolicyService,
         @Optional()
         private readonly configService?: ConfigService,
+        private readonly caregiverRecipients?: MessageTriggerRecipientResolverService,
     ) {}
 
     async checkAutomaticJob(
@@ -70,7 +75,7 @@ export class AgentAutomationJobAuthorityService {
                     : job.recipientType === MessageTriggerRecipientType.SECONDARY_EMPLOYEE ? "secondary-employee" : null;
             if (!recipientType) return refuse();
             const kind = job.ruleId === SERVICE_RECORD_LINK_RULE_ID ? "service-record-link"
-                : job.employeeScheduleId === null ? "client-rule" : "employee-assignment";
+                : isCaregiverTriggerTemplate(job.templateKey) ? "caregiver-service" : job.employeeScheduleId === null ? "client-rule" : "employee-assignment";
             const payload = job.payload as unknown as Record<string, unknown>;
             const seal = Object.prototype.hasOwnProperty.call(payload, AGENT_AUTOMATION_JOB_SEAL_PAYLOAD_KEY)
                 ? payload[AGENT_AUTOMATION_JOB_SEAL_PAYLOAD_KEY] : undefined;
@@ -80,6 +85,7 @@ export class AgentAutomationJobAuthorityService {
                 : undefined;
             if (hasTaskReference && !parsedTaskReference) return refuse();
             const taskReference: AgentAutomationTaskCommitReference | undefined = parsedTaskReference ?? undefined;
+            if (kind === "caregiver-service" && !await this.currentCaregiverRecipe(transaction, job, render, preparedSnapshotHash)) return refuse();
             const concreteJobDigest = agentAutomationConcreteJobDigest(job);
             // A transient/copied object cannot authorize another row. Materializers
             // insert/upsert, validate, then stamp within their existing transaction.
@@ -95,6 +101,44 @@ export class AgentAutomationJobAuthorityService {
         }
     }
 
+    private async currentCaregiverRecipe(transaction: Prisma.TransactionClient, job: MessageTriggerJobEntity, render: CanonicalAutomationRenderer, preparedSnapshotHash?: string) {
+        if (!this.caregiverRecipients || !job.branchId || !job.clientId || job.payload.caregiverSourceSnapshot?.version !== 1) return null;
+        const settings = await this.sources.readClientAutomationSettings(job.branchId, transaction);
+        if (settings.status !== "available") return null;
+        const rule = settings.rules.find((entry) => entry.id === job.ruleId && entry.branchId === job.branchId && entry.isActive);
+        if (!rule || !rule.groupId || rule.templateKey !== job.templateKey || rule.recipientType !== job.recipientType) return null;
+        const set = await this.caregiverRecipients.resolve(job.branchId, job.clientId,
+            settings.rules.filter((entry) => entry.isActive && entry.groupId === rule.groupId), transaction);
+        const row = set.recipients.find((entry) => entry.ruleId === job.ruleId && entry.employeeScheduleId === job.employeeScheduleId && entry.recipe?.dedupeKey === job.dedupeKey);
+        if (!set.complete || row?.outcome !== "ready" || !row.recipe) return null;
+        const recipe = row.recipe;
+        const catchUp = job.payload.catchUp === undefined ? undefined : catchUpSchema.parse(job.payload.catchUp);
+        if (catchUp) {
+            const client = await this.sources.readClientAutomationSource(job.branchId, job.clientId, transaction);
+            if (!client) return null;
+            const prefix = `client:${client.id}:`;
+            const batchTime = catchUp.batchId.startsWith(prefix) ? new Date(catchUp.batchId.slice(prefix.length)) : new Date(NaN);
+            if (!settings.pastTriggerEnabled || Number.isNaN(batchTime.getTime())
+                || catchUp.batchId !== `${prefix}${batchTime.toISOString()}`
+                || catchUp.intervalMinutes !== settings.pastTriggerConfig.sendIntervalMinutes
+                || catchUp.originalScheduledFor !== recipe.scheduledFor.toISOString()
+                || (catchUp.sequence === 1) !== (catchUp.predecessorDedupeKey === null)
+                || catchUp.sequence > MAX_CATCH_UP_PREDECESSOR_CHAIN
+                // Predecessor waits use nextAttemptAt, an operational eligibility
+                // field. The source-bound slot and its seal must stay exact.
+                || job.scheduledFor.getTime() !== batchTime.getTime() + (catchUp.sequence - 1) * catchUp.intervalMinutes * 60_000) return null;
+            if (catchUp.sequence > 1 && !await this.hasCanonicalCatchUpPredecessorChain(transaction, job, catchUp, settings.rules,
+                client, batchTime, job.payload.taskAutomationReference, settings.pastTriggerConfig.ruleOrder)) return null;
+        }
+        const payload = { ...recipe.payload, ...(catchUp ? { catchUp } : {}),
+            ...(job.payload.taskAutomationReference ? { taskAutomationReference: job.payload.taskAutomationReference } : {}) };
+        if ((!catchUp && job.scheduledFor.getTime() !== recipe.scheduledFor.getTime()) || job.recipientPhone !== recipe.recipientPhone
+            || agentBindingHash(agentAutomationSourcePayload(job.payload, job.templateKey)) !== agentBindingHash(payload)) return null;
+        const snapshot = await render(job, transaction);
+        if (snapshot.message !== row.body || snapshot.receiver !== recipe.recipientPhone || preparedSnapshotHash !== undefined && snapshot.snapshotHash !== preparedSnapshotHash) return null;
+        return { rule, recipe, snapshot, settings };
+    }
+
     private async describeCurrentClientEffect(
         transaction: Prisma.TransactionClient,
         job: MessageTriggerJobEntity,
@@ -105,6 +149,18 @@ export class AgentAutomationJobAuthorityService {
     ) {
         // Dedicated schedule/link owners require their bounded recipe adapters;
         // a known task scope cannot acquire authority from a generic substitute.
+        if (input.scope.kind === "caregiver-service") {
+            const current = await this.currentCaregiverRecipe(transaction, job, render, preparedSnapshotHash);
+            if (!current) return null;
+            const sender = this.sender.read();
+            return describeCaregiverMessageEffect({ branchId: input.scope.branchId, subject: input.subject, rule: current.rule,
+                recipe: current.recipe, snapshot: current.snapshot, change: input.change, policy: {
+                    dispatchEnabled: current.settings.dispatchEnabled, senderApproved: current.settings.senderApproved,
+                    senderIdentityDigest: sender.availability === "available" ? sender.identityDigest : null,
+                    senderApprovedAt: current.settings.senderApprovedAt?.toISOString() ?? null,
+                    pastTriggerEnabled: current.settings.pastTriggerEnabled, pastTriggerConfig: current.settings.pastTriggerConfig,
+                } });
+        }
         if (input.scope.kind === "employee-assignment") {
             return this.describeCurrentEmployeeAssignmentEffect(transaction, job, input, render, preparedSnapshotHash, taskReference);
         }
@@ -122,7 +178,10 @@ export class AgentAutomationJobAuthorityService {
         // schedule. Neither is rebuilt from the dispatch wall clock.
         const source = agentAutomationSourcePayload(job.payload, job.templateKey);
         const catchUp = source["catchUp"] === undefined ? undefined : catchUpSchema.parse(source["catchUp"]);
-        const recipeTime = new Date(catchUp?.originalScheduledFor ?? job.scheduledFor);
+        const recovered = job.dedupeKey.startsWith(RECEIPT_RECOVERY_PREFIX)
+            ? await this.readReceiptRecoveryBinding(transaction, job, rule) : undefined;
+        if (recovered === null) return null;
+        const recipeTime = new Date(recovered?.originalDue ?? catchUp?.originalScheduledFor ?? job.scheduledFor);
         const concrete = buildClientMessageRecipe(rule, client, recipeTime);
         if (!concrete) return null;
         if (catchUp) {
@@ -137,10 +196,15 @@ export class AgentAutomationJobAuthorityService {
                 || job.scheduledFor.getTime() !== batchTime.getTime() + (catchUp.sequence - 1) * catchUp.intervalMinutes * 60_000) return null;
             if (catchUp.sequence > 1 && !await this.hasCanonicalCatchUpPredecessorChain(
                 transaction, job, catchUp, settings.rules, client, batchTime, taskReference,
+                settings.pastTriggerConfig.ruleOrder,
             )) return null;
             concrete.scheduledFor = job.scheduledFor;
             concrete.dedupeKey = buildMessageRecipeDedupeKey(rule.id, `client:${client.id}`, job.scheduledFor, rule.recipientType);
             concrete.payload = { ...concrete.payload, catchUp };
+        }
+        if (recovered) {
+            concrete.scheduledFor = new Date(Math.max(recovered.originalDue.getTime(), recovered.admittedAt.getTime(), concrete.scheduledFor.getTime()));
+            concrete.dedupeKey = RECEIPT_RECOVERY_PREFIX + recovered.parentId;
         }
         if (taskReference) {
             concrete.payload = { ...concrete.payload, taskAutomationReference: taskReference };
@@ -149,7 +213,7 @@ export class AgentAutomationJobAuthorityService {
             || job.recipientPhone !== concrete.recipientPhone || agentBindingHash(source) !== agentBindingHash(concrete.payload)) return null;
         const sender = this.sender.read();
         const described = await describeClientMessageEffect({ branchId: input.scope.branchId, subject: input.subject,
-            rule, client, change: input.change, now: new Date(), policy: {
+            rule, client, change: input.change, now: recovered?.originalDue ?? new Date(), policy: {
                 dispatchEnabled: settings.dispatchEnabled, senderApproved: settings.senderApproved,
                 senderIdentityDigest: sender.availability === "available" ? sender.identityDigest : null,
                 senderApprovedAt: settings.senderApprovedAt?.toISOString() ?? null,
@@ -191,6 +255,26 @@ export class AgentAutomationJobAuthorityService {
                 return current;
             } } });
         return described.status === "effect" ? described.effect : null;
+    }
+
+    private async readReceiptRecoveryBinding(transaction: Prisma.TransactionClient, job: MessageTriggerJobEntity,
+        rule: { id: string; groupId: string | null; eventType: string }) {
+        const child = await transaction.message_trigger_job.findFirst({
+            where: { id: job.id, branchId: job.branchId, clientId: job.clientId, ruleId: job.ruleId,
+                recipientType: MessageTriggerRecipientType.CLIENT, templateKey: MessageTriggerTemplateKey.SERVICE_END_NOTICE },
+            include: { originalJob: true },
+        });
+        const parent = child?.originalJob;
+        const proof = parent && readReceiptObservation(parent.payload);
+        if (!child || !parent || parent.originalJobId !== null || parent.status !== "canceled" || parent.canceledByUser
+            || parent.recoveryState !== "admitted" || !isReceiptRecoveryReason(parent.recoveryReason)
+            || child.recoveryReason !== parent.recoveryReason || !child.recoveryEpoch || !parent.recoveryEpoch
+            || child.recoveryEpoch.getTime() !== parent.recoveryEpoch.getTime()
+            || parent.branchId !== child.branchId || parent.clientId !== child.clientId || parent.ruleId !== child.ruleId
+            || parent.recipientType !== child.recipientType || parent.templateKey !== child.templateKey
+            || job.dedupeKey !== RECEIPT_RECOVERY_PREFIX + parent.id || proof?.event !== rule.eventType
+            || proof.slot !== receiptRuleSlot(rule)) return null;
+        return { parentId: parent.id, originalDue: parent.scheduledFor, admittedAt: child.createdAt };
     }
 
     /**
@@ -308,6 +392,7 @@ export class AgentAutomationJobAuthorityService {
                         branchId: true,
                         createdAt: true,
                         serviceStatus: true,
+                        fetalConfirmation: true,
                     },
                 },
                 primaryEmployee: {
@@ -321,7 +406,8 @@ export class AgentAutomationJobAuthorityService {
                 },
             },
         });
-        if (!schedule || !schedule.primaryEmployee || !schedule.client) return null;
+        if (!schedule || !schedule.primaryEmployee || !schedule.client
+            || !await allowsLegacyServiceRecordLink(transaction, schedule)) return null;
 
         // ServiceRecordTokenService.currentProvider selects the latest active
         // assignment for the client. Mirror that check inside this transaction
@@ -333,7 +419,7 @@ export class AgentAutomationJobAuthorityService {
         });
         if (!latestSchedule || latestSchedule.id !== schedule.id) return null;
 
-        const serviceRecordCase = await transaction.service_record_case.findFirst({
+        const cases = await transaction.service_record_case.findMany({
             where: { branchId: input.scope.branchId, clientId: input.scope.clientId },
             select: {
                 id: true,
@@ -348,7 +434,10 @@ export class AgentAutomationJobAuthorityService {
                 finalizedAt: true,
                 updatedAt: true,
             },
+            take: 2,
         });
+        if (cases.length > 1) return null;
+        const [serviceRecordCase = null] = cases;
 
         const payload = agentAutomationSourcePayload(job.payload, job.templateKey);
         const variables = payload["templateVariables"];
@@ -461,6 +550,7 @@ export class AgentAutomationJobAuthorityService {
         client: Parameters<typeof buildClientMessageRecipe>[1],
         batchTime: Date,
         taskReference?: AgentAutomationTaskCommitReference,
+        ruleOrder: readonly string[] = [],
     ): Promise<boolean> {
         if (catchUp.sequence <= 1 || !catchUp.predecessorDedupeKey) return false;
 
@@ -468,6 +558,17 @@ export class AgentAutomationJobAuthorityService {
         let expectedSequence = catchUp.sequence - 1;
         let expectedDedupeKey: string | null = catchUp.predecessorDedupeKey;
         const clientScope = `client:${client.id}`;
+        // The existing canonical chain also spans CARE and CLIENT children in
+        // a single client batch. Resolve schedule recipes from current facts;
+        // a stored predecessor payload never supplies its own source authority.
+        const caregiverRules = rules.filter((rule) => rule.isActive && isCaregiverTriggerTemplate(rule.templateKey));
+        const caregivers = caregiverRules.length && this.caregiverRecipients
+            ? await this.caregiverRecipients.resolve(job.branchId!, client.id, [...caregiverRules], transaction)
+            : undefined;
+        if (caregiverRules.length && !caregivers?.complete) return false;
+        let successorRule = rules.find((rule) => rule.id === job.ruleId);
+        let successorRawTime = new Date(catchUp.originalScheduledFor).getTime();
+        const orderMap = new Map(ruleOrder.map((id, index) => [id, index]));
 
         while (expectedSequence >= 1 && expectedDedupeKey) {
             const predecessor = await transaction.message_trigger_job.findUnique({
@@ -495,7 +596,6 @@ export class AgentAutomationJobAuthorityService {
                 || !CATCH_UP_PREDECESSOR_STATUSES.has(predecessor.status)
                 || predecessor.branchId !== job.branchId
                 || predecessor.clientId !== job.clientId
-                || predecessor.employeeScheduleId !== job.employeeScheduleId
                 || (predecessor.status === "sent" && predecessor.sentAt === null)
                 || (predecessor.status === "canceled" && predecessor.canceledAt === null)
                 || (["pending", "processing", "dispatching"].includes(predecessor.status)
@@ -509,21 +609,35 @@ export class AgentAutomationJobAuthorityService {
             if (!predecessorRule || predecessor.recipientType !== predecessorRule.recipientType
                 || predecessor.templateKey !== predecessorRule.templateKey) return false;
             const predecessorRecipeTime = new Date(predecessorCatchUp.originalScheduledFor);
-            const predecessorConcrete = buildClientMessageRecipe(predecessorRule, client, predecessorRecipeTime);
-            if (!predecessorConcrete) return false;
+            const caregiver = isCaregiverTriggerTemplate(predecessor.templateKey);
+            const predecessorRow = caregiver ? caregivers?.recipients.find((row) => row.ruleId === predecessor.ruleId
+                && row.employeeScheduleId === predecessor.employeeScheduleId && row.recipe?.dedupeKey === predecessor.dedupeKey) : undefined;
+            const predecessorConcrete = caregiver
+                ? predecessorRow?.outcome === "ready" ? predecessorRow.recipe : null
+                : predecessor.employeeScheduleId === null ? buildClientMessageRecipe(predecessorRule, client, predecessorRecipeTime) : null;
+            if (!predecessorConcrete || !successorRule) return false;
+            const predecessorOrder = orderMap.get(predecessorRule.id);
+            const successorOrder = orderMap.get(successorRule.id);
+            const ordering = predecessorOrder !== undefined && successorOrder !== undefined ? predecessorOrder - successorOrder
+                : predecessorOrder !== undefined ? -1 : successorOrder !== undefined ? 1
+                    : predecessorConcrete.scheduledFor.getTime() - successorRawTime || predecessorRule.createdAt.getTime() - successorRule.createdAt.getTime();
+            if (ordering > 0) return false;
             const expectedScheduledFor = new Date(batchTime.getTime() + (expectedSequence - 1) * intervalMs);
             if (predecessorCatchUp.batchId !== catchUp.batchId
                 || predecessorCatchUp.sequence !== expectedSequence
                 || predecessorCatchUp.intervalMinutes !== catchUp.intervalMinutes
                 || predecessorCatchUp.originalScheduledFor !== predecessorConcrete.scheduledFor.toISOString()
                 || predecessor.scheduledFor.getTime() !== expectedScheduledFor.getTime()
-                || predecessor.dedupeKey !== buildMessageRecipeDedupeKey(predecessorRule.id, clientScope, expectedScheduledFor, predecessorRule.recipientType)
+                || predecessor.dedupeKey !== (caregiver ? predecessorConcrete.dedupeKey
+                    : buildMessageRecipeDedupeKey(predecessorRule.id, clientScope, expectedScheduledFor, predecessorRule.recipientType))
                 || predecessor.recipientPhone !== predecessorConcrete.recipientPhone
                 || agentBindingHash(predecessorSource) !== agentBindingHash({ ...predecessorConcrete.payload, catchUp: predecessorCatchUp,
                     ...(taskReference ? { taskAutomationReference: taskReference } : {}) })) return false;
 
             if (expectedSequence === 1) return predecessorCatchUp.predecessorDedupeKey === null;
             if (!predecessorCatchUp.predecessorDedupeKey) return false;
+            successorRule = predecessorRule;
+            successorRawTime = predecessorConcrete.scheduledFor.getTime();
             expectedDedupeKey = predecessorCatchUp.predecessorDedupeKey;
             expectedSequence -= 1;
         }

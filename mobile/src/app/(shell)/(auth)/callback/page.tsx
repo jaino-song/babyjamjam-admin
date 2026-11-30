@@ -3,8 +3,8 @@
 
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { normalizeApiError } from "@babyjamjam/shared";
-import { Spinner } from "@/components/ui/spinner";
+import { summarizeErrorForLog, normalizeApiError } from "@babyjamjam/shared";
+import { LoadingState } from "@/components/app/ui/LoadingState";
 import { exchangeToken } from "./actions";
 import { getSafeCallbackError } from "@/lib/auth/auth-errors";
 import { resetAuthorityState } from "@/lib/auth/authority-state";
@@ -73,8 +73,8 @@ export default function AuthCallbackPage() {
                 }
             }
             catch (err) {
-                console.error("[Auth Callback] Token Exchange Error:", err);
-                console.error("[Auth Callback] Error message:", err instanceof Error ? err.message : String(err));
+                console.error("[Auth Callback] Token Exchange Error:", summarizeErrorForLog(err));
+                console.error("[Auth Callback] Error message:", summarizeErrorForLog(err));
                 // Shared problem contract resolution — upstream internals are
                 // never rendered; the normalized message is already safe copy.
                 setError(normalizeApiError(err, { locale: "ko-KR", operation: "mutation" }).message);
@@ -100,8 +100,7 @@ export default function AuthCallbackPage() {
 
     return (
         <div data-component={CALLBACK_BASE} data-slot="auth-callback-page" className="flex min-h-[100dvh] flex-col items-center justify-center gap-4 px-6 text-center">
-            <Spinner size="lg" />
-            <p className="text-foreground">로그인 중...</p>
+            <LoadingState label="로그인 중" size="lg" data-component={`${CALLBACK_BASE}_loading`} />
         </div>
     );
 }

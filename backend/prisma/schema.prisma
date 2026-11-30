@@ -250,10 +250,14 @@ model client {
   suppressGreetingSms    Boolean                   @default(false) @map("suppress_greeting_sms")
   smsAutomationEnabled   Boolean                   @default(true) @map("sms_automation_enabled")
   type                   String?
+  fetalType              FetalType?                @map("fetal_type")
+  /// Legacy null is read as UNCONFIRMED.
+  fetalConfirmation      FetalConfirmation?        @map("fetal_confirmation")
   duration               Int?                      @db.SmallInt
   fullPrice              String?                   @map("full_price")
   grant                  String?
   actualPrice            String?                   @map("actual_price")
+  copaymentReceivedDate  DateTime?                 @map("copayment_received_date") @db.Date
   startDate              DateTime?                 @map("start_date") @db.Date
   endDate                DateTime?                 @map("end_date") @db.Date
   careCenter             Boolean?                  @map("care_center")
@@ -277,6 +281,7 @@ model client {
   branch                 branch?                   @relation(fields: [branchId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   area                   area?                     @relation(fields: [areaId], references: [id], onDelete: SetNull, onUpdate: NoAction)
   eformsignDocs          eformsign_doc[]           @relation("eformsign_doc_client_idToclient")
+  eformsignContractAuthorities eformsign_contract_authority[]
   eformsignDocumentJobs  eformsign_document_job[]
   employeeSchedules      employee_schedule[]
   callRecords            call_record[]
@@ -284,11 +289,15 @@ model client {
   scheduleChangeRequests schedule_change_request[]
   messageLogs                   message_log[]
   messageTriggerJobs     message_trigger_job[]
-  serviceRecordCase      service_record_case?
+  serviceRecordCases     service_record_case[]
   receiptLinkTokens      receipt_link_token[]
   endDateReviewItems     end_date_review_item[]
   serviceRecordRevisionDocumentStates service_record_revision_document_state[]
 
+  babies                 client_baby[]             @relation("ClientBabies")
+  recordTeamSlots        service_record_team_slot[] @relation("RecordSlotClient")
+
+  @@unique([branchId, id], map: "uq_client_baby_owner")
   @@unique([branchId, phoneNormalized], map: "client_branch_phone_normalized_key")
   @@index([areaId], map: "idx_client_area")
   @@index([branchId], map: "idx_client_branch")
@@ -417,6 +426,40 @@ model eformsign_doc {
   @@index([permanentPurgeRequestedAt], map: "idx_eformsign_doc_permanent_purge_requested_at")
 }
 
+/// Current contract generation and its durable provider/human handoff evidence.
+model eformsign_contract_authority {
+  branchId           String   @map("branch_id") @db.Uuid
+  clientId           Int      @map("client_id")
+  generation         String   @unique @db.Uuid
+  creationJobId      String   @unique @map("creation_job_id") @db.Uuid
+  fingerprint        String   @db.Char(64)
+  priorDocumentId    String?  @map("prior_document_id")
+  providerDocumentId String?  @unique @map("provider_document_id")
+  creationIntentId   String?  @map("creation_intent_id") @db.Uuid
+  draftIntentId      String?  @map("draft_intent_id") @db.Uuid
+  humanIntentId      String?  @map("human_intent_id") @db.Uuid
+  phase              String   @db.VarChar(24)
+  claimEpoch         BigInt   @default(0) @map("claim_epoch")
+  claimUserId        String?  @map("claim_user_id") @db.Uuid
+  claimExpiresAt     DateTime? @map("claim_expires_at") @db.Timestamptz(6)
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  branch             branch   @relation(fields: [branchId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  client             client   @relation(fields: [clientId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  claimUser          user?    @relation(fields: [claimUserId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  creationJob        eformsign_document_job @relation(fields: [creationJobId, branchId, clientId, generation], references: [id, branchId, clientId, contractGeneration], onDelete: NoAction, onUpdate: NoAction, map: "authority_creation_job_scope_fkey")
+  creationIntent     eformsign_dispatch_intent? @relation("AuthorityCreationIntent", fields: [creationIntentId, branchId, clientId], references: [id, branchId, clientId], onDelete: NoAction, onUpdate: NoAction, map: "authority_creation_intent_scope_fkey")
+  draftIntent        eformsign_dispatch_intent? @relation("AuthorityDraftIntent", fields: [draftIntentId, branchId, clientId], references: [id, branchId, clientId], onDelete: NoAction, onUpdate: NoAction, map: "authority_draft_intent_scope_fkey")
+  humanIntent        eformsign_dispatch_intent? @relation("AuthorityHumanIntent", fields: [humanIntentId, branchId, clientId], references: [id, branchId, clientId], onDelete: NoAction, onUpdate: NoAction, map: "authority_human_intent_scope_fkey")
+
+  @@id([branchId, clientId])
+  @@index([creationIntentId])
+  @@index([draftIntentId])
+  @@index([humanIntentId])
+  @@index([claimUserId])
+  @@index([claimExpiresAt])
+}
+
 /// Durable provider-operation state. PostgreSQL permits multiple NULL values in
 /// a unique index, so activeKey releases terminal jobs while still matching the
 /// Prisma unique definition. Value checks are authoritative in the SQL patch.
@@ -433,6 +476,7 @@ model eformsign_document_job {
   payload                       Json?     @db.JsonB
   payloadFingerprint            String?   @map("payload_fingerprint") @db.Char(64)
   progressStep                  String?   @map("progress_step") @db.VarChar(80)
+  progressDetail                String?   @map("progress_detail") @db.VarChar(24)
   attempts                      Int       @default(0)
   nextAttemptAt                 DateTime  @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
   heartbeatAt                   DateTime? @map("heartbeat_at") @db.Timestamptz(6)
@@ -448,6 +492,11 @@ model eformsign_document_job {
   client                        client?   @relation(fields: [clientId], references: [id], onDelete: SetNull, onUpdate: NoAction)
   createdByUser                 user?     @relation(fields: [createdByUserId], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
+  contractGeneration            String?   @map("contract_generation") @db.Uuid
+  contractAuthorities           eformsign_contract_authority[]
+
+  @@unique([id, branchId, clientId, contractGeneration], map: "eformsign_document_job_scope_generation_key")
+  @@index([branchId, clientId, contractGeneration], map: "idx_eformsign_document_job_scope_generation")
   @@unique([requestKey], map: "eformsign_document_job_request_key_key")
   @@unique([activeKey], map: "eformsign_document_job_active_key_key")
   @@index([status, nextAttemptAt, createdAt], map: "idx_eformsign_document_job_status_next_attempt_created")
@@ -486,6 +535,11 @@ model eformsign_dispatch_intent {
   updatedAt            DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   branch               branch    @relation(fields: [branchId], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
+  creationAuthorities  eformsign_contract_authority[] @relation("AuthorityCreationIntent")
+  draftAuthorities     eformsign_contract_authority[] @relation("AuthorityDraftIntent")
+  humanAuthorities     eformsign_contract_authority[] @relation("AuthorityHumanIntent")
+
+  @@unique([id, branchId, clientId], map: "eformsign_dispatch_intent_scope_key")
   @@unique([businessKey], map: "eformsign_dispatch_intent_business_key")
   @@index([branchId, status], map: "idx_eformsign_dispatch_intent_branch_status")
   @@index([branchId, localDocumentId], map: "idx_eformsign_dispatch_intent_branch_document")
@@ -530,6 +584,11 @@ model employee {
   serviceRecordAssignments   service_record_assignment[]
   serviceRecordDays          service_record_day[]
 
+  recordTeamSlots            service_record_team_slot[]       @relation("RecordSlotEmployee")
+  recordBabyAssignments      service_record_baby_assignment[] @relation("RecordAssignmentEmployee")
+  recordRecipientJobs        message_trigger_job[]      @relation("RecordJobRecipient")
+
+  @@unique([branchId, id], map: "uq_employee_record_owner")
   @@unique([branchId, phoneNormalized], map: "employee_branch_id_phone_normalized_key")
   @@index([branchId], map: "idx_employee_branch")
 }
@@ -555,13 +614,17 @@ model employee_schedule {
   primaryEmployee         employee                   @relation("employee_schedule_primary_employee_idToemployee", fields: [primaryEmployeeId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   secondaryEmployee       employee?                  @relation("employee_schedule_secondary_employee_idToemployee", fields: [secondaryEmployeeId], references: [id], onDelete: SetNull, onUpdate: NoAction)
   serviceRecordTokens     service_record_token[]
-  serviceRecord           service_record?
+  serviceRecords          service_record[]
   serviceRecordDays       service_record_day[]
   scheduleChangeRequests  schedule_change_request[]
   eformsignDocs           eformsign_doc[]
   messageTriggerJobs      message_trigger_job[]
-  serviceRecordAssignment service_record_assignment?
+  serviceRecordAssignments service_record_assignment[]
 
+  recordTeamSlots         service_record_team_slot[]       @relation("RecordSlotSchedule")
+  recordBabyAssignments  service_record_baby_assignment[] @relation("RecordAssignmentSchedule")
+
+  @@unique([branchId, clientId, id], map: "uq_schedule_record_owner")
   @@index([branchId], map: "idx_employee_schedule_branch")
 }
 
@@ -643,9 +706,11 @@ model branch {
   messageTemplates              message_template[]
   messageLogs                   message_log[]
   messageTriggerRules           message_trigger_rule[]
+  messageTriggerRuleGroups      message_trigger_rule_group[]
   messageTriggerRuleBranchOverrides message_trigger_rule_branch_override[]
   messageTriggerJobs            message_trigger_job[]
   notifications                 notification[]
+  eformsignContractAuthorities  eformsign_contract_authority[]
   eformsignDocumentJobs         eformsign_document_job[]
   eformsignDispatchIntents      eformsign_dispatch_intent[]
   consultationInquiries         consultation_inquiry[]
@@ -678,6 +743,8 @@ model branch {
   holidayOverrides              branch_holiday_override[]
   holidayChangeEvents           holiday_change_event[]
   endDateReviewItems            end_date_review_item[]
+
+  messageOccurrenceClaims message_occurrence_claim[]
 
   @@index([isActive], map: "idx_branch_is_active")
   @@index([adminId], map: "idx_branch_admin")
@@ -856,6 +923,7 @@ model user {
   authSessions                  auth_session[]
   authEmailOutbox               auth_email_outbox[]
   reviewedClientDrafts          client_draft[]
+  eformsignContractAuthorities  eformsign_contract_authority[]
   eformsignDocumentJobs         eformsign_document_job[]
 }
 
@@ -1044,6 +1112,25 @@ model auth_flow_state {
   @@index([kind, expiresAt], map: "idx_auth_flow_state_kind_expires_at")
 }
 
+model auth_phone_challenge {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  purpose      String    @db.VarChar(32)
+  tokenHash    String    @unique @map("token_hash")
+  phone        String    @db.VarChar(20)
+  codeHash     String?   @map("code_hash")
+  attemptCount Int       @default(0) @map("attempt_count")
+  userId       String?   @map("user_id") @db.Uuid
+  kakaoId      String?   @map("kakao_id") @db.VarChar
+  email        String?   @db.VarChar
+  passwordHash String?   @map("password_hash") @db.VarChar
+  name         String?   @db.VarChar
+  expiresAt    DateTime  @map("expires_at") @db.Timestamptz(6)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  consumedAt   DateTime? @map("consumed_at") @db.Timestamptz(6)
+
+  @@index([phone, createdAt])
+}
+
 /// Database note: partial index `idx_message_log_carrier_check_due` on
 /// (carrier_check_due_at) WHERE carrier_check_due_at IS NOT NULL exists in the
 /// database but cannot be expressed in Prisma (created via migration SQL).
@@ -1087,6 +1174,10 @@ model message_log {
   client         client?              @relation(fields: [clientId], references: [id], onDelete: SetNull, onUpdate: NoAction)
   triggerJob     message_trigger_job? @relation(fields: [triggerJobId], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
+  occurrenceClaimsHeld     message_occurrence_claim[] @relation("OccurrenceHolder")
+  occurrenceClaimsAccepted message_occurrence_claim[] @relation("OccurrenceAcceptance")
+  occurrenceManualAttempts message_occurrence_manual_attempt[]
+
   @@index([branchId], map: "idx_message_log_branch")
   @@index([triggerJobId], map: "idx_message_log_trigger_job_id")
   @@index([status], map: "idx_message_log_status")
@@ -1097,9 +1188,66 @@ model message_log {
   @@index([providerAcceptanceState, nextRetryAt], map: "idx_message_log_provider_acceptance_state_retry")
 }
 
+model message_occurrence_claim {
+  branchId       String @map("branch_id") @db.Uuid
+  occurrenceKey  String @map("occurrence_key") @db.Char(64)
+  templateKey    String @map("template_key")
+  eventType      String? @map("event_type")
+  lifecycleId    Int @map("lifecycle_id")
+  recipientKind  String @map("recipient_kind")
+  recipientId    Int @map("recipient_id")
+  slot           String?
+  state          String @default("released")
+  holderLogId    Int? @map("holder_log_id")
+  acceptedVia    String? @map("accepted_via")
+  acceptedLogId  Int? @map("accepted_log_id")
+  proofSource    String? @map("proof_source")
+  epoch          Int @default(0)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+  branch         branch @relation(fields: [branchId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  holder         message_log? @relation("OccurrenceHolder", fields: [holderLogId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  acceptance     message_log? @relation("OccurrenceAcceptance", fields: [acceptedLogId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  manualAttempts message_occurrence_manual_attempt[]
+
+  @@id([branchId, occurrenceKey])
+  @@index([holderLogId], map: "message_occurrence_claim_holder_idx")
+  @@index([acceptedLogId], map: "message_occurrence_claim_accepted_idx")
+}
+
+model message_occurrence_manual_attempt {
+  branchId      String @map("branch_id") @db.Uuid
+  occurrenceKey String @map("occurrence_key") @db.Char(64)
+  logId         Int @map("log_id")
+  state         String
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+  claim         message_occurrence_claim @relation(fields: [branchId, occurrenceKey], references: [branchId, occurrenceKey], onDelete: Restrict, onUpdate: NoAction)
+  log           message_log @relation(fields: [logId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([branchId, occurrenceKey, logId])
+  @@index([logId], map: "message_occurrence_manual_attempt_log_idx")
+}
+
 /// Database note: partial unique index `uniq_message_trigger_rule_default` on
 /// (branch_id, template_key) WHERE is_default = true AND deleted_at IS NULL.
 /// It exists in the database but cannot be expressed in Prisma (migration/patch SQL).
+model message_trigger_rule_group {
+  id            String                 @id @default(dbgenerated("(gen_random_uuid())::text"))
+  branchId      String                 @map("branch_id") @db.Uuid
+  name          String
+  recipientMode String                 @map("recipient_mode") @db.VarChar(32)
+  version       Int                    @default(1)
+  createdAt     DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt     DateTime?              @map("deleted_at") @db.Timestamptz(6)
+  branch        branch                 @relation(fields: [branchId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  rules         message_trigger_rule[]
+
+  @@unique([id, branchId], map: "message_trigger_rule_group_id_branch_id_key")
+  @@index([branchId, deletedAt], map: "idx_message_trigger_rule_group_branch_deleted")
+}
+
 model message_trigger_rule {
   id            String                @id @default(dbgenerated("(gen_random_uuid())::text"))
   branchId      String?               @map("branch_id") @db.Uuid
@@ -1118,21 +1266,29 @@ model message_trigger_rule {
   targetClientStatus String           @default("all") @map("target_client_status") @db.VarChar(20)
   /// 실패 시 재전송 (규칙 메시지-04): false면 일시 실패를 자동으로 다시 보내지 않는다.
   retryOnFailure Boolean              @default(true) @map("retry_on_failure")
+  canceledRetryEnabledAt DateTime?    @map("canceled_retry_enabled_at") @db.Timestamptz(3)
+  canceledRetryLastEnabledAt DateTime? @map("canceled_retry_last_enabled_at") @db.Timestamptz(3)
   createdAt     DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
   branch        branch?               @relation(fields: [branchId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  groupId       String?               @map("group_id")
+  group         message_trigger_rule_group? @relation(fields: [groupId, branchId], references: [id, branchId], onDelete: NoAction, onUpdate: NoAction)
   jobs          message_trigger_job[]
   branchOverrides message_trigger_rule_branch_override[]
 
   @@index([branchId], map: "idx_message_trigger_rule_branch")
   @@index([branchId, isActive], map: "idx_message_trigger_rule_active")
   @@index([eventType], map: "idx_message_trigger_rule_event_type")
+  @@index([groupId], map: "idx_message_trigger_rule_group")
+  @@unique([groupId, recipientType], map: "message_trigger_rule_group_id_recipient_type_key")
 }
 
 model message_trigger_rule_branch_override {
   branchId  String   @map("branch_id") @db.Uuid
   ruleId    String   @map("rule_id")
   isActive  Boolean  @map("is_active")
+  canceledRetryEnabledAt DateTime? @map("canceled_retry_enabled_at") @db.Timestamptz(3)
+  canceledRetryLastEnabledAt DateTime? @map("canceled_retry_last_enabled_at") @db.Timestamptz(3)
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
   branch    branch               @relation(fields: [branchId], references: [id], onDelete: Cascade)
@@ -1151,13 +1307,29 @@ model message_trigger_job {
   attempts           Int                  @default(0)
   nextAttemptAt      DateTime?            @map("next_attempt_at") @db.Timestamptz(6)
   claimToken         String?              @map("claim_token")
+  processingDeadlineAt DateTime?            @map("processing_deadline_at") @db.Timestamptz(6)
   sentAt             DateTime?            @map("sent_at") @db.Timestamptz(6)
   canceledAt         DateTime?            @map("canceled_at") @db.Timestamptz(6)
   cancelReason       String?              @map("cancel_reason")
   canceledByUser     Boolean              @default(false) @map("canceled_by_user") // Distinguishes a user-pressed cancel from an internal re-sync cancel; the re-sync upsert must not resurrect the former.
+  recoveryReason     String?              @map("recovery_reason")
+  recoveryEpoch      DateTime?            @map("recovery_epoch") @db.Timestamptz(3)
+  firstBlockedAt     DateTime?            @map("first_blocked_at") @db.Timestamptz(3)
+  recoveryState      String?              @map("recovery_state")
+  recoveryTransitionStatus String?       @map("recovery_transition_status")
+  nextCheckAt        DateTime?            @map("next_check_at") @db.Timestamptz(6)
+  /// Branch-scoped replay key. Its partial unique index is defined in SQL.
+  standaloneRequestId String?             @map("standalone_request_id") @db.Uuid
+  /// Durable proof that a token was issued. Intentionally survives token cleanup.
+  standaloneIssuedTokenId String?         @map("standalone_issued_token_id") @db.Uuid
+  originalJobId      String?              @unique(map: "uq_message_trigger_job_original_job_id") @map("original_job_id")
   clientId           Int?                 @map("client_id")
   employeeScheduleId Int?                 @map("employee_schedule_id")
   recipientType      String               @map("recipient_type")
+  /// Set on per-baby record jobs. Employee identity distinguishes recipients who share a phone.
+  recipientEmployeeId Int?                @map("recipient_employee_id") @db.SmallInt
+  recordRecipient    employee?            @relation("RecordJobRecipient", fields: [branchId, recipientEmployeeId], references: [branchId, id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_job_recipient")
+  recordMembers      service_record_job_member[] @relation("RecordJobMembership")
   recipientPhone     String?              @map("recipient_phone")
   templateKey        String               @map("template_key")
   dedupeKey          String               @unique @map("dedupe_key")
@@ -1168,11 +1340,16 @@ model message_trigger_job {
   rule               message_trigger_rule @relation(fields: [ruleId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   client             client?              @relation(fields: [clientId], references: [id], onDelete: SetNull, onUpdate: NoAction)
   employeeSchedule   employee_schedule?   @relation(fields: [employeeScheduleId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  originalJob        message_trigger_job? @relation("CanceledJobRecovery", fields: [originalJobId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  recoveryJob        message_trigger_job? @relation("CanceledJobRecovery")
   logs               message_log[]
 
+  @@unique([branchId, clientId, employeeScheduleId, recipientEmployeeId, id], map: "uq_record_job_member_scope")
+  @@index([branchId, recipientEmployeeId], map: "idx_record_job_recipient")
   @@index([branchId], map: "idx_message_trigger_job_branch")
   @@index([ruleId], map: "idx_message_trigger_job_rule_id")
   @@index([status, scheduledFor], map: "idx_message_trigger_job_status_scheduled_for")
+  @@index([status, processingDeadlineAt], map: "idx_message_trigger_job_status_processing_deadline")
   @@index([clientId], map: "idx_message_trigger_job_client_id")
   @@index([employeeScheduleId], map: "idx_message_trigger_job_employee_schedule_id")
 }
@@ -1221,11 +1398,12 @@ model service_record_token {
   @@index([active, lockedAt, expiresAt], map: "idx_service_record_token_challenge_state")
 }
 
-/// One-time service header per assignment (top of the 제공기록지).
+/// One-time service header per schedule and case (top of the 제공기록지).
+/// The case-key migration also limits each schedule to one unbound legacy header.
 model service_record {
   id                  String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   branchId            String               @map("branch_id") @db.Uuid
-  scheduleId          Int                  @unique @map("schedule_id")
+  scheduleId          Int                  @map("schedule_id")
   serviceRecordCaseId String?              @map("service_record_case_id") @db.Uuid
   momName             String?              @map("mom_name")
   momBirth            String?              @map("mom_birth") @db.VarChar(10)
@@ -1239,11 +1417,13 @@ model service_record {
   schedule            employee_schedule    @relation(fields: [scheduleId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   serviceRecordCase   service_record_case? @relation(fields: [serviceRecordCaseId], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
+  @@unique([scheduleId, serviceRecordCaseId], map: "uq_record_hdr_sched_case")
   @@index([branchId], map: "idx_service_record_branch")
   @@index([serviceRecordCaseId], map: "idx_service_record_service_record_case_id")
 }
 
-/// One row per service session (제공 회차). Locked once submitted (edit-block guardrail).
+/// One row per case and service session (제공 회차). Locked once submitted.
+/// The case-key migration retains schedule/session uniqueness for unbound legacy rows.
 model service_record_day {
   id                   String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   branchId             String               @map("branch_id") @db.Uuid
@@ -1261,6 +1441,7 @@ model service_record_day {
   paymentConfirmed     Boolean              @default(false) @map("payment_confirmed")
   momApproval          String?              @map("mom_approval")
   clientSignature      String?              @map("client_signature")
+  periodMismatchKeptAt DateTime?            @map("period_mismatch_kept_at") @db.Timestamptz(6)
   clientSignedAt       DateTime?            @map("client_signed_at") @db.Timestamptz(6)
   locked               Boolean              @default(false)
   submittedAt          DateTime?            @map("submitted_at") @db.Timestamptz(6)
@@ -1271,18 +1452,144 @@ model service_record_day {
   serviceRecordCase    service_record_case? @relation(fields: [serviceRecordCaseId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   employee             employee?            @relation(fields: [employeeId], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
-  @@unique([scheduleId, sessionIndex])
+  @@unique([scheduleId, serviceRecordCaseId, sessionIndex], map: "uq_record_day_sched_case_session")
   @@unique([serviceRecordCaseId, caseSessionIndex], map: "uniq_service_record_day_case_session")
   @@index([branchId], map: "idx_service_record_day_branch")
   @@index([serviceRecordCaseId], map: "idx_service_record_day_case")
   @@index([employeeId], map: "idx_service_record_day_employee")
 }
 
-/// Client-owned service record lifecycle. Assignment changes never replace this aggregate.
+enum FetalType {
+  SINGLETON
+  SEVERE_SINGLETON
+  TWINS
+  SEVERE_TWINS
+  TRIPLETS
+  SEVERE_TRIPLETS_PLUS
+  QUADRUPLETS_PLUS
+
+  @@map("client_fetal_type")
+}
+
+enum FetalConfirmation {
+  UNCONFIRMED
+  CONFIRMED
+
+  @@map("client_fetal_confirmation")
+}
+
+/// Ordinals are unique across active and inactive babies of a registration.
+/// Retire a row in place and allocate a new ordinal for a different child.
+model client_baby {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  branchId         String   @map("branch_id") @db.Uuid
+  clientId         Int      @map("client_id")
+  ordinal          Int
+  active           Boolean  @default(true)
+  legacyBackfilled Boolean  @default(false) @map("legacy_backfilled")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  client              client                            @relation("ClientBabies", fields: [branchId, clientId], references: [branchId, id], onDelete: Restrict, onUpdate: NoAction, map: "fk_client_baby_owner")
+  recordCase          service_record_case?              @relation("BabyRecordCase")
+  assignments         service_record_baby_assignment[]  @relation("RecordAssignmentBaby")
+  currentAssignments  service_record_baby_assignment[]  @relation("RecordAssignmentActiveBaby")
+
+  @@unique([branchId, clientId, ordinal], map: "uq_client_baby_ordinal")
+  @@unique([branchId, clientId, id], map: "uq_client_baby_scope")
+  @@unique([id, active], map: "uq_client_baby_active")
+}
+
+/// Slot 0 is primary and slots 1–3 are assistants. Replacing staff retires
+/// the old row and inserts a new one on the same underlying schedule.
+/// Partial unique indexes in SQL reserve slots and staff among active rows.
+model service_record_team_slot {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  branchId         String   @map("branch_id") @db.Uuid
+  clientId         Int      @map("client_id")
+  scheduleId       Int      @map("schedule_id")
+  employeeId       Int      @map("employee_id") @db.SmallInt
+  slot             Int      @db.SmallInt
+  active           Boolean  @default(true)
+  legacyBackfilled Boolean  @default(false) @map("legacy_backfilled")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  client              client                           @relation("RecordSlotClient", fields: [branchId, clientId], references: [branchId, id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_slot_client")
+  schedule            employee_schedule                @relation("RecordSlotSchedule", fields: [branchId, clientId, scheduleId], references: [branchId, clientId, id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_slot_schedule")
+  employee            employee                         @relation("RecordSlotEmployee", fields: [branchId, employeeId], references: [branchId, id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_slot_employee")
+  assignments         service_record_baby_assignment[] @relation("RecordAssignmentSlot")
+  currentAssignments  service_record_baby_assignment[] @relation("RecordAssignmentActiveSlot")
+
+  @@unique([branchId, clientId, scheduleId, employeeId, id], map: "uq_record_slot_scope")
+  @@unique([id, active], map: "uq_record_slot_active")
+  @@index([branchId, employeeId], map: "idx_record_slot_employee")
+}
+
+/// One open version per baby and schedule (partial unique index in SQL).
+/// Close once by setting endedAt and clearing activeOwner in the same update.
+/// Historical rows retain the staff and slot that actually owned that version.
+model service_record_baby_assignment {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  branchId         String    @map("branch_id") @db.Uuid
+  clientId         Int       @map("client_id")
+  babyId           String    @map("baby_id") @db.Uuid
+  scheduleId       Int       @map("schedule_id")
+  teamSlotId       String    @map("team_slot_id") @db.Uuid
+  employeeId       Int       @map("employee_id") @db.SmallInt
+  version          Int       @default(1)
+  effectiveFrom    DateTime  @default(now()) @map("effective_from") @db.Timestamptz(6)
+  endedAt          DateTime? @map("ended_at") @db.Timestamptz(6)
+  activeOwner      Boolean?  @default(true) @map("active_owner")
+  legacyBackfilled Boolean   @default(false) @map("legacy_backfilled")
+
+  baby       client_baby              @relation("RecordAssignmentBaby", fields: [branchId, clientId, babyId], references: [branchId, clientId, id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_assignment_baby")
+  teamSlot   service_record_team_slot @relation("RecordAssignmentSlot", fields: [branchId, clientId, scheduleId, employeeId, teamSlotId], references: [branchId, clientId, scheduleId, employeeId, id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_assignment_slot")
+  schedule   employee_schedule        @relation("RecordAssignmentSchedule", fields: [branchId, clientId, scheduleId], references: [branchId, clientId, id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_assignment_schedule")
+  employee   employee                 @relation("RecordAssignmentEmployee", fields: [branchId, employeeId], references: [branchId, id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_assignment_employee")
+  /// Conditional FKs enforce active ownership even when retirement and assignment race.
+  activeBaby client_baby?              @relation("RecordAssignmentActiveBaby", fields: [babyId, activeOwner], references: [id, active], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_assignment_active_baby")
+  activeSlot service_record_team_slot? @relation("RecordAssignmentActiveSlot", fields: [teamSlotId, activeOwner], references: [id, active], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_assignment_active_slot")
+  jobMembers service_record_job_member[] @relation("RecordJobMemberAssignment")
+
+  @@unique([scheduleId, babyId, version], map: "uq_record_assignment_version")
+  @@unique([branchId, clientId, scheduleId, babyId, employeeId, version], map: "uq_record_assignment_member_scope")
+  @@index([babyId, activeOwner], map: "idx_record_assignment_active_baby")
+  @@index([teamSlotId, activeOwner], map: "idx_record_assignment_active_slot")
+  @@index([branchId, employeeId], map: "idx_record_assignment_employee")
+}
+
+/// Immutable recipient-job composition. The shared scope columns prove that
+/// the case, exact assignment version, and job belong to the same recipient.
+/// An assignment can close without erasing what the job originally contained.
+model service_record_job_member {
+  jobId               String   @map("job_id")
+  serviceRecordCaseId String   @map("service_record_case_id") @db.Uuid
+  branchId            String   @map("branch_id") @db.Uuid
+  clientId            Int      @map("client_id")
+  scheduleId          Int      @map("schedule_id")
+  babyId              String   @map("baby_id") @db.Uuid
+  employeeId          Int      @map("employee_id") @db.SmallInt
+  assignmentVersion   Int      @map("assignment_version")
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  job        message_trigger_job           @relation("RecordJobMembership", fields: [branchId, clientId, scheduleId, employeeId, jobId], references: [branchId, clientId, employeeScheduleId, recipientEmployeeId, id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_member_job")
+  recordCase service_record_case           @relation("RecordJobMemberCase", fields: [branchId, clientId, babyId, serviceRecordCaseId], references: [branchId, clientId, babyId, id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_member_case")
+  assignment service_record_baby_assignment @relation("RecordJobMemberAssignment", fields: [branchId, clientId, scheduleId, babyId, employeeId, assignmentVersion], references: [branchId, clientId, scheduleId, babyId, employeeId, version], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_member_assignment")
+
+  @@id([jobId, serviceRecordCaseId])
+  @@index([branchId, clientId, babyId, serviceRecordCaseId], map: "idx_record_member_case")
+  @@index([branchId, clientId, scheduleId, babyId, employeeId, assignmentVersion], map: "idx_record_member_assignment")
+}
+
+/// Legacy cases remain client-owned until a baby is identified. Assignment
+/// changes never replace this aggregate.
+/// The case-key migration limits each client to one unbound legacy case.
 model service_record_case {
   id                    String                          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   branchId              String                          @map("branch_id") @db.Uuid
-  clientId              Int?                            @unique @map("client_id")
+  clientId              Int?                            @map("client_id")
+  babyId                String?                         @unique(map: "uq_service_record_case_baby") @map("baby_id") @db.Uuid
+  baby                  client_baby?                    @relation("BabyRecordCase", fields: [branchId, clientId, babyId], references: [branchId, clientId, id], onDelete: Restrict, onUpdate: NoAction, map: "fk_record_case_baby")
+  recipientJobMembers   service_record_job_member[]     @relation("RecordJobMemberCase")
   status                String                          @default("WAITING_FOR_DETAILS")
   startDate             DateTime?                       @map("start_date") @db.Date
   endDate               DateTime?                       @map("end_date") @db.Date
@@ -1327,8 +1634,11 @@ model service_record_case {
   currentRevision                 service_record_revision? @relation("service_record_case_current_revision", fields: [branchId, id, currentRevisionId], references: [branchId, serviceRecordCaseId, id], onDelete: NoAction, onUpdate: NoAction, map: "service_record_case_current_revision_fkey")
   currentUsableRevision           service_record_revision? @relation("service_record_case_current_usable_revision", fields: [branchId, id, currentUsableRevisionId], references: [branchId, serviceRecordCaseId, id], onDelete: NoAction, onUpdate: NoAction, map: "service_record_case_current_usable_revision_fkey")
 
+  @@unique([branchId, clientId, babyId], map: "uq_record_case_baby_scope")
+  @@unique([branchId, clientId, babyId, id], map: "uq_record_case_member_scope")
   @@unique([branchId, id], map: "uniq_service_record_case_branch_id")
   @@unique([branchId, clientId, id], map: "uniq_service_record_case_branch_client_id")
+  @@index([clientId], map: "idx_record_case_client")
   @@index([branchId, status], map: "idx_service_record_case_branch_status")
   @@index([status, finalizationDueAt], map: "idx_service_record_case_finalization_due")
 }
@@ -1418,6 +1728,30 @@ model service_record_day_edit_log {
   @@index([branchId, serviceRecordCaseId, editedAt], map: "idx_service_record_day_edit_log_branch_case_edited")
 }
 
+/// Append-only copy of service_record_day rows taken right before an admin start-date change
+/// re-dates (MOVE) or removes (RESTART) them, or confirms a started change (CONFIRM_STARTED).
+/// `payload` is the complete original row as JSON. Deliberately no FK to service_record_day:
+/// the archived row may be deleted and this copy must survive. Recovery is manual.
+model service_record_day_archive {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  branchId            String    @map("branch_id") @db.Uuid
+  serviceRecordCaseId String    @map("service_record_case_id") @db.Uuid
+  clientId            Int       @map("client_id")
+  batchId             String    @map("batch_id") @db.Uuid
+  reason              String    @db.VarChar(32)
+  originalDayId       String    @map("original_day_id") @db.Uuid
+  caseSessionIndex    Int?      @map("case_session_index")
+  serviceDate         DateTime  @map("service_date") @db.Date
+  previousStartDate   DateTime? @map("previous_start_date") @db.Date
+  newStartDate        DateTime  @map("new_start_date") @db.Date
+  archivedByUserId    String?   @map("archived_by_user_id") @db.Uuid
+  payload             Json      @db.JsonB
+  archivedAt          DateTime  @default(now()) @map("archived_at") @db.Timestamptz(6)
+
+  @@index([branchId, serviceRecordCaseId, archivedAt], map: "idx_service_record_day_archive_branch_case_archived")
+  @@index([batchId], map: "idx_service_record_day_archive_batch")
+}
+
 /// Mutable per-operation state for one immutable service-record revision.
 /// This is separate from the append-only revision payload and reuses the
 /// existing eformsign_document_job system for provider work.
@@ -1464,7 +1798,7 @@ model service_record_assignment {
   id                    String                          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   branchId              String                          @map("branch_id") @db.Uuid
   serviceRecordCaseId   String                          @map("service_record_case_id") @db.Uuid
-  scheduleId            Int?                            @unique @map("schedule_id")
+  scheduleId            Int?                            @map("schedule_id")
   employeeId            Int?                            @map("employee_id") @db.SmallInt
   employeeNameSnapshot  String                          @map("employee_name_snapshot")
   employeePhoneSnapshot String?                         @map("employee_phone_snapshot")
@@ -1478,6 +1812,7 @@ model service_record_assignment {
   employee              employee?                       @relation(fields: [employeeId], references: [id], onDelete: SetNull, onUpdate: NoAction)
   snapshotChunks        service_record_snapshot_chunk[]
 
+  @@unique([scheduleId, serviceRecordCaseId], map: "uq_record_asn_sched_case")
   @@index([branchId], map: "idx_service_record_assignment_branch")
   @@index([serviceRecordCaseId], map: "idx_service_record_assignment_case")
   @@index([employeeId], map: "idx_service_record_assignment_employee")
@@ -1601,7 +1936,9 @@ model receipt_link_token {
   id                   String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   branchId             String        @map("branch_id") @db.Uuid
   clientId             Int?          @map("client_id")
-  eformsignDocId       Int           @map("eformsign_doc_id")
+  eformsignDocId       Int?          @map("eformsign_doc_id")
+  kind                 String        @default("contract")
+  frozenClientName     String?       @map("frozen_client_name")
   jobId                String?       @map("job_id")
   linkTokenHash        String        @unique @map("link_token_hash")
   accessTokenHash      String?       @unique @map("access_token_hash")
@@ -1620,7 +1957,7 @@ model receipt_link_token {
   createdAt            DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
   branch               branch        @relation(fields: [branchId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   client               client?       @relation(fields: [clientId], references: [id], onDelete: SetNull, onUpdate: NoAction)
-  eformsignDoc         eformsign_doc @relation(fields: [eformsignDocId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  eformsignDoc         eformsign_doc? @relation(fields: [eformsignDocId], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
   @@index([eformsignDocId, active], map: "idx_receipt_link_token_doc_active")
   @@index([jobId], map: "idx_receipt_link_token_job")
@@ -1758,99 +2095,20 @@ model end_date_review_item {
   @@index([branchId, status], map: "idx_end_date_review_item_branch_status")
 }
 
-// Inactive Phase 1B draft. Global evidence, independent of mutable documents.
-model eformsign_backup_collection_run {
-  id                  String @id @db.Uuid
-  configuredCompanyId String? @map("configured_company_id") @db.VarChar(256)
-  trigger             String @db.VarChar(24)
-  lockMode            String @map("lock_mode") @db.VarChar(24)
-  outcome             String @db.VarChar(16)
-  receiptVersion      Int @default(1) @map("receipt_version")
-  scanSummary         Json @map("scan_summary") @db.JsonB
-  failureCode         String? @map("failure_code") @db.VarChar(40)
-  revision            Int @default(0)
-  startedAt           DateTime @map("started_at") @db.Timestamptz(6)
-  finishedAt          DateTime? @map("finished_at") @db.Timestamptz(6)
-  pages               eformsign_backup_collection_page[]
+model eformsign_backup_daily_run {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  startedAt    DateTime @map("started_at") @db.Timestamptz(6)
+  finishedAt   DateTime @map("finished_at") @db.Timestamptz(6)
+  status       String
+  limited      Boolean  @default(false)
+  totalDocs    Int      @map("total_docs")
+  savedFiles   Int      @map("saved_files")
+  skippedFiles Int      @map("skipped_files")
+  failedFiles  Int      @map("failed_files")
+  driveStatus  String   @map("drive_status")
+  failures     Json     @default("[]") @db.JsonB
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  @@index([outcome, startedAt], map: "idx_eformsign_backup_collection_run_outcome_started")
-}
-
-model eformsign_backup_collection_page {
-  id             String @id @default(uuid()) @db.Uuid
-  runId          String @map("run_id") @db.Uuid
-  documentType   String @map("document_type") @db.VarChar(2)
-  pass           Int
-  ordinal        Int
-  startOffset    Int @map("start_offset")
-  requestedLimit Int @map("requested_limit")
-  returnedCount  Int? @map("returned_count")
-  totalCount     Int? @map("total_count")
-  terminal       Boolean?
-  outcome        String @db.VarChar(16)
-  failureCode    String? @map("failure_code") @db.VarChar(40)
-  observedAt     DateTime @default(now()) @map("observed_at") @db.Timestamptz(6)
-  run            eformsign_backup_collection_run @relation(fields: [runId], references: [id], onDelete: Restrict)
-
-  @@unique([runId, documentType, pass, ordinal], map: "uq_eformsign_backup_collection_page_run_scan_ordinal")
-}
-
-// BJJ-454 machine export. Credentials, fixed snapshots and their candidate rows
-// are export-owned evidence; they carry no branchId and are not tenant models.
-model eformsign_backup_export_credential {
-  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  principalId String    @map("principal_id") @db.VarChar(64)
-  label       String    @db.VarChar(80)
-  tokenHash   String    @map("token_hash") @db.Char(64)
-  companyIds  String[]  @map("company_ids")
-  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  revokedAt   DateTime? @map("revoked_at") @db.Timestamptz(6)
-  lastUsedAt  DateTime? @map("last_used_at") @db.Timestamptz(6)
-
-  @@unique([tokenHash], map: "uq_eformsign_backup_export_credential_token_hash")
-  @@index([principalId], map: "idx_eformsign_backup_export_credential_principal")
-}
-
-model eformsign_backup_export_snapshot {
-  id             String                              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  principalId    String                              @map("principal_id") @db.VarChar(64)
-  companyId      String                              @map("company_id") @db.VarChar(256)
-  scopeRevision  String                              @map("scope_revision") @db.VarChar(64)
-  policyRevision String                              @map("policy_revision") @db.VarChar(64)
-  idempotencyKey String                              @map("idempotency_key") @db.VarChar(128)
-  requestHash    String                              @map("request_hash") @db.Char(64)
-  status         String                              @db.VarChar(16)
-  counts         Json?                               @db.JsonB
-  failureCode    String?                             @map("failure_code") @db.VarChar(40)
-  createdAt      DateTime                            @default(now()) @map("created_at") @db.Timestamptz(6)
-  readyAt        DateTime?                           @map("ready_at") @db.Timestamptz(6)
-  expiresAt      DateTime?                           @map("expires_at") @db.Timestamptz(6)
-  candidates     eformsign_backup_export_candidate[]
-
-  @@unique([principalId, idempotencyKey], map: "uq_eformsign_backup_export_snapshot_principal_idempotency")
-}
-
-// No relation to eformsign_doc: a snapshot stays immutable after the document is
-// deleted or purged, and that absence is what the artifact route reports as 410.
-model eformsign_backup_export_candidate {
-  snapshotId                 String                           @map("snapshot_id") @db.Uuid
-  ordinal                    Int
-  documentId                 String                           @map("document_id")
-  classification             String                           @db.VarChar(24)
-  reasons                    String[]
-  statusType                 String                           @map("status_type")
-  documentKind               String?                          @map("document_kind") @db.VarChar(32)
-  metadataRevision           String                           @map("metadata_revision") @db.Char(64)
-  documentSha256             String?                          @map("document_sha256") @db.Char(64)
-  documentByteSize           Int?                             @map("document_byte_size")
-  documentArtifactIdentity   String?                          @map("document_artifact_identity") @db.Char(64)
-  auditTrailSha256           String?                          @map("audit_trail_sha256") @db.Char(64)
-  auditTrailByteSize         Int?                             @map("audit_trail_byte_size")
-  auditTrailArtifactIdentity String?                          @map("audit_trail_artifact_identity") @db.Char(64)
-  snapshot                   eformsign_backup_export_snapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade, map: "eformsign_backup_export_candidate_snapshot_id_fkey")
-
-  @@id([snapshotId, ordinal], map: "eformsign_backup_export_candidate_pkey")
-  @@unique([snapshotId, documentId], map: "uq_eformsign_backup_export_candidate_snapshot_document")
-  @@index([snapshotId, documentArtifactIdentity], map: "idx_eformsign_backup_export_candidate_document_artifact")
-  @@index([snapshotId, auditTrailArtifactIdentity], map: "idx_eformsign_backup_export_candidate_audit_trail_artifact")
+  @@index([startedAt(sort: Desc)], map: "idx_eformsign_backup_daily_run_started_at")
+  @@map("eformsign_backup_daily_run")
 }

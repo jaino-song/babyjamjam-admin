@@ -1,18 +1,23 @@
 "use client";
 
-import { LoaderCircle } from "lucide-react";
+import { FileText, LoaderCircle, TriangleAlert } from "lucide-react";
 import { useEffect, useId } from "react";
 
 import { ContractDocumentJobsPopover } from "@/components/app/contracts/ContractDocumentJobsPopover";
 import { StatMini, type StatMiniDensity } from "@/components/app/v3/StatMini";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { initialDocumentRecoveryItems } from "@/features/document-jobs/initial-document-recovery";
 import { useDocumentJobs } from "@/features/document-jobs/DocumentJobsProvider";
+
+function SpinningLoader({ className }: { className?: string }) {
+  return <LoaderCircle aria-hidden="true" className={`animate-spin motion-reduce:animate-none ${className ?? ""}`} />;
+}
 
 export type DocumentJobsStatMode = "always" | "whenActive";
 
 export interface DocumentJobsStatMiniProps {
-  /** "always" keeps the card at 0; "whenActive" shows it only while there is something to see. */
+  /** "always" keeps the card at 0; "whenActive" also keeps it mounted while its list is open. */
   mode: DocumentJobsStatMode;
   density?: StatMiniDensity;
   /** The stats bar's name; data-component values derive from `${name}_stats`. */
@@ -26,9 +31,9 @@ export interface DocumentJobsStatMiniProps {
  * avoid drawing an empty row.
  */
 export function useDocumentJobsStatVisible(mode: DocumentJobsStatMode | undefined): boolean {
-  const { summary, total } = useDocumentJobs();
+  const { summary, total, isPopoverOpen } = useDocumentJobs();
   if (mode === "always") return true;
-  if (mode === "whenActive") return summary !== undefined && total > 0;
+  if (mode === "whenActive") return isPopoverOpen || (summary !== undefined && (total > 0 || initialDocumentRecoveryItems(summary).length > 0));
   return false;
 }
 
@@ -50,7 +55,6 @@ export function DocumentJobsStatMini({
     jobsError,
     isJobsLoading,
     refetchJobs,
-    total,
     unresolvedCount,
     isPopoverOpen,
     setPopoverOpen,
@@ -68,6 +72,9 @@ export function DocumentJobsStatMini({
 
   const base = `${name}_stats_document-jobs`;
   const hasSummary = summary !== undefined;
+  const recoveryCount = initialDocumentRecoveryItems(summary).length;
+  const attentionCount = unresolvedCount + recoveryCount;
+  const label = unresolvedCount > 0 ? "문서 처리 실패" : recoveryCount > 0 ? "전자문서 확인 필요" : "전자문서 처리중";
   const hasSummaryError = summaryError !== undefined && summaryError !== null;
   const isOpen = isPopoverOpen && primaryCardId === cardId;
   const handleOpenChange = (open: boolean) => {
@@ -80,9 +87,7 @@ export function DocumentJobsStatMini({
       <ContractDocumentJobsPopover
         open={isOpen}
         onOpenChange={handleOpenChange}
-        // The popover header adds activeCount and requiresAttentionCount; feed it the
-        // card's unresolved figure so its count matches the number on the card.
-        summary={summary ? { activeCount: summary.activeCount, requiresAttentionCount: summary.unresolvedCount } : null}
+        summary={summary ? { ...summary, requiresAttentionCount: summary.unresolvedCount } : null}
         documentJobs={jobs ?? null}
         isJobsLoading={isJobsLoading}
         jobsError={jobsError}
@@ -92,17 +97,16 @@ export function DocumentJobsStatMini({
         trigger={
           <StatMini
             data-component={`${base}-popover_trigger`}
-            icon={LoaderCircle}
-            value={hasSummary ? total : "—"}
-            label="전자문서 처리중"
+            icon={attentionCount > 0 ? TriangleAlert : (summary?.activeCount ?? 0) > 0 ? SpinningLoader : FileText}
+            value={hasSummary ? (attentionCount > 0 ? attentionCount : summary.activeCount) : "—"}
+            label={label}
             counter="건"
-            marker={hasSummary && unresolvedCount > 0 ? `실패 ${unresolvedCount}` : undefined}
-            colorIndex={2}
+            colorIndex={attentionCount > 0 ? 3 : 2}
             animationDelay="0s"
             isLoading={isSummaryLoading}
             density={density}
             interactive
-            aria-label="전자문서 처리중 작업 보기"
+            aria-label={`${label} 작업 보기`}
           />
         }
       />
@@ -125,6 +129,8 @@ export function DocumentJobsStatMini({
                 : "처리 중인 전자문서 수를 확인할 수 없어요. 다시 시도해 주세요."}
             </p>
             <Button
+              loading={isSummaryFetching}
+              loadingLabel="다시 시도 중"
               type="button"
               size="sm"
               variant="outline"
@@ -132,9 +138,9 @@ export function DocumentJobsStatMini({
               className="mt-3"
               onClick={refetchSummary}
               disabled={isSummaryFetching}
-              aria-label="전자문서 처리 현황 다시 시도"
+              aria-label={isSummaryFetching ? undefined : "전자문서 처리 현황 다시 시도"}
             >
-              {isSummaryFetching ? "다시 시도 중…" : "다시 시도"}
+              다시 시도
             </Button>
           </AlertDescription>
         </Alert>

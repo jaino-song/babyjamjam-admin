@@ -85,6 +85,13 @@ function transactionalPrisma<T extends Record<string, unknown>>(transactionClien
     };
 }
 
+function automationDelegates() {
+    return {
+        message_trigger_rule: { findUnique: jest.fn().mockResolvedValue({ id: "marker" }) },
+        message_trigger_job: { upsert: jest.fn(), updateMany: jest.fn() },
+    };
+}
+
 function futureSource(): ServiceRecordEditSource {
     const assignmentId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     return {
@@ -216,6 +223,59 @@ describe("ServiceRecordEditRepository", () => {
         expect(service_record_edit_draft.create).toHaveBeenCalledTimes(1);
     });
 
+    describe("createDraftIfNoneActive", () => {
+        const input = {
+            branchId,
+            serviceRecordCaseId: caseId,
+            actorUserId: actorId,
+            sourceCaseVersion: 7,
+            sourceFingerprint: "source-fingerprint",
+            sourceSnapshot: { status: "IN_PROGRESS" },
+        };
+        function repositoryOver(draftTable: Record<string, jest.Mock>) {
+            const tx = { $queryRaw: jest.fn().mockResolvedValue([{ id: caseId }]), service_record_edit_draft: draftTable };
+            return {
+                tx,
+                repository: new ServiceRecordEditRepository({
+                    ...transactionalPrisma(tx),
+                    service_record_edit_draft: draftTable,
+                } as never),
+            };
+        }
+
+        it("creates the draft, under the case lock, when none is active", async () => {
+            const table = { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue(draftRow()) };
+            const { repository, tx } = repositoryOver(table);
+            await expect(repository.createDraftIfNoneActive(input)).resolves.toMatchObject({ id: draftId, draftVersion: 1, status: "ACTIVE" });
+            expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+            expect(table.create).toHaveBeenCalledTimes(1);
+        });
+
+        it("returns null and creates nothing when a draft is already active, even the caller's own", async () => {
+            const table = { findFirst: jest.fn().mockResolvedValue(draftRow()), create: jest.fn() };
+            const { repository } = repositoryOver(table);
+            await expect(repository.createDraftIfNoneActive(input)).resolves.toBeNull();
+            expect(table.create).not.toHaveBeenCalled();
+        });
+
+        it("returns null, never the winner's draft, on a concurrent unique violation", async () => {
+            const table = {
+                findFirst: jest.fn().mockResolvedValue(null),
+                create: jest.fn().mockRejectedValue(uniqueError()),
+            };
+            const { repository } = repositoryOver(table);
+            await expect(repository.createDraftIfNoneActive(input)).resolves.toBeNull();
+            // It did not go looking for the winner either: findFirst ran once, before the create.
+            expect(table.findFirst).toHaveBeenCalledTimes(1);
+        });
+
+        it("rethrows any other failure", async () => {
+            const table = { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn().mockRejectedValue(new Error("boom")) };
+            const { repository } = repositoryOver(table);
+            await expect(repository.createDraftIfNoneActive(input)).rejects.toThrow("boom");
+        });
+    });
+
     it("returns the winner after a concurrent active-draft unique-index race", async () => {
         const winner = draftRow({ changes: { header: { momName: "Winner" } } });
         const service_record_edit_draft = {
@@ -286,9 +346,10 @@ describe("ServiceRecordEditRepository", () => {
                 }),
         };
         const service_record_case = {
+            findMany: jest.fn().mockResolvedValue([{ id: caseId, babyId: null }]),
             findFirst: jest.fn().mockResolvedValue({
                 id: caseId,
-                clientId: 101,
+                clientId: 101, babyId: null,
                 version: 4,
                 formVersion: 3,
                 status: "IN_PROGRESS",
@@ -321,10 +382,9 @@ describe("ServiceRecordEditRepository", () => {
                 primaryEmployeeId: 9,
                 secondaryEmployeeId: null,
                 primaryEmployee: { name: "제공자" },
-                serviceRecordAssignment: null,
             }]),
         };
-        const tx = { client, service_record_case, employee_schedule };
+        const tx = { client, service_record_case, employee_schedule, client_baby: { findMany: jest.fn().mockResolvedValue([]) }, service_record_assignment: { findMany: jest.fn().mockResolvedValue([]) } };
         const prisma = transactionalPrisma(tx);
         const repository = new ServiceRecordEditRepository(prisma as never);
 
@@ -366,9 +426,10 @@ describe("ServiceRecordEditRepository", () => {
             findFirst: jest.fn().mockResolvedValue(draftRow()),
         };
         const service_record_case = {
+            findMany: jest.fn().mockResolvedValue([{ id: caseId, babyId: null }]),
             findFirst: jest.fn().mockResolvedValue({
                 id: caseId,
-                clientId: 101,
+                clientId: 101, babyId: null,
                 version: 8,
                 formVersion: 4,
                 status: "COMPLETED",
@@ -458,6 +519,7 @@ describe("ServiceRecordEditRepository", () => {
             employee_schedule,
             eformsign_doc,
             service_record_revision,
+            client_baby: { findMany: jest.fn().mockResolvedValue([]) }, service_record_assignment: { findMany: jest.fn().mockResolvedValue([]) },
         };
         const prisma = transactionalPrisma(tx);
         const repository = new ServiceRecordEditRepository(prisma as never);
@@ -599,6 +661,13 @@ describe("ServiceRecordEditRepository", () => {
                 serviceRecordCaseId: caseId,
                 status: "ACTIVE",
                 draftVersion: 1,
+                serviceRecordCase: {
+                    branchId,
+                    AND: [
+                        { OR: [{ clientId: null }, { client: { branchId, deletedAt: null } }] },
+                        { OR: [{ babyId: null }, { baby: { active: true } }] },
+                    ],
+                },
             },
             data: {
                 changes: { sessions: [{ sessionIndex: 1, notes: "After" }] },
@@ -836,7 +905,7 @@ describe("ServiceRecordEditRepository", () => {
                 update: jest.fn().mockResolvedValue({ version: source.caseVersion + 1 }),
             },
             client: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-            service_record_day: { updateMany: jest.fn(), create: jest.fn() },
+            service_record_day: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), create: jest.fn() },
             service_record_token: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
             service_record_assignment,
             employee_schedule,
@@ -911,7 +980,9 @@ describe("ServiceRecordEditRepository", () => {
             const activeDraft = draftRow({ sourceCaseVersion: source.caseVersion });
             const order: string[] = [];
             const tx = {
+                ...automationDelegates(),
                 $queryRaw: jest.fn().mockResolvedValue([]),
+                $executeRaw: jest.fn().mockResolvedValue(1),
                 service_record_edit_draft: {
                     findFirst: jest.fn().mockResolvedValue(activeDraft),
                     updateMany: jest.fn().mockImplementation(async () => {
@@ -931,7 +1002,7 @@ describe("ServiceRecordEditRepository", () => {
                         return { count: 1 };
                     }),
                 },
-                service_record_day: { updateMany: jest.fn(), create: jest.fn() },
+                service_record_day: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), create: jest.fn() },
                 service_record_token: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
                 service_record_assignment: { updateMany: jest.fn() },
                 employee_schedule: { updateMany: jest.fn() },
@@ -977,6 +1048,57 @@ describe("ServiceRecordEditRepository", () => {
             return { tx, prisma, order, response, source };
         }
 
+        it.each(["2026-09-01", "2026-09-02"])("clears confirmation only when the admin-confirm date changes to %s", async (serviceDate) => {
+            const session = futureSource().sessions[0]!;
+            const { tx } = await confirmWith({ sessions: [{ ...session, serviceDate }] });
+            const data = tx.service_record_day.updateMany.mock.calls[0]![0].data;
+            if (serviceDate !== session.serviceDate) {
+                expect(data.periodMismatchKeptAt).toBeNull();
+            } else {
+                expect(data).not.toHaveProperty("periodMismatchKeptAt");
+            }
+        });
+
+        it("confirms a note-only edit with document supersession and no message writes or intents", async () => {
+            const source = futureSource();
+            const { tx, response } = await confirmWith({
+                sessions: [{ ...source.sessions[0]!, notes: "updated note" }],
+                assignments: [{ assignmentId: source.assignments[0]!.id, scheduleId: 55,
+                    startDate: "2026-09-01", endDate: "2026-09-02", datesChanged: false }],
+                documentJob: { requestKey: "service-record-revision:note", activeKey: "note",
+                    payload: { kind: "service_record_revision", periodChanged: false }, payloadFingerprint: "c".repeat(64) },
+            });
+            expect(response.status).toBe("confirmed");
+            expect(tx.service_record_day.updateMany).toHaveBeenCalledWith({
+                where: { id: source.sessions[0]!.sourceRowId, branchId, serviceRecordCaseId: caseId },
+                data: expect.objectContaining({ notes: "updated note" }),
+            });
+            expect(tx.message_trigger_job.upsert).not.toHaveBeenCalled();
+            expect(tx.message_trigger_job.updateMany).not.toHaveBeenCalled();
+            const statements = [...tx.$queryRaw.mock.calls, ...tx.$executeRaw.mock.calls].map(([sql]) => sqlText(sql));
+            expect(statements.some((sql) => sql.includes('UPDATE "eformsign_document_job"'))).toBe(true);
+            expect(statements.some((sql) => sql.includes('"message_trigger_job"'))).toBe(false);
+        });
+
+        it("does not create reevaluation work for token expiry alone", async () => {
+            const { tx } = await confirmWith({ status: "no_changes", tokenExpiryMode: "raise_only" });
+            expect(tx.message_trigger_job.upsert).not.toHaveBeenCalled();
+        });
+
+        it("writes only changed schedule scopes and immutable client work for a real schedule date change", async () => {
+            const source = futureSource();
+            const { tx } = await confirmWith({ assignments: [{ assignmentId: source.assignments[0]!.id, scheduleId: 55,
+                startDate: "2026-09-01", endDate: "2026-09-03", datesChanged: true }] });
+            expect(tx.message_trigger_job.upsert).toHaveBeenCalledTimes(2);
+            const calls = tx.message_trigger_job.upsert.mock.calls.map(([call]) => call);
+            expect(calls[0]).toMatchObject({ update: {}, create: { branchId, clientId: source.client.id,
+                dedupeKey: expect.stringContaining(":dates:"), payload: { templateVariables: {
+                    intentKind: "client_dates", dateScope: JSON.stringify({ startDate: false, endDate: false, scheduleIds: [55] }),
+                } } } });
+            expect(calls[1]).toMatchObject({ update: {}, create: { employeeScheduleId: 55,
+                dedupeKey: expect.stringContaining(":schedule:55:dates:"), payload: { templateVariables: { refreshServiceRecordLink: "true" } } } });
+        });
+
         const toggles = { saturday: true, sunday: false, holiday: true };
         const flagWrite = (source: ServiceRecordEditSource) => ({
             where: { id: source.client.id, branchId },
@@ -1021,10 +1143,12 @@ describe("ServiceRecordEditRepository", () => {
         ];
         const toggles = { saturday: true, sunday: false, holiday: false };
 
-        async function confirmMaterialized(materialize: { plannedSessions: unknown; endDate: string | null }) {
+        async function confirmMaterialized(materialize: { plannedSessions: unknown; endDate: string | null }, finalizationDueAt?: string, projectedCaseEnd?: string) {
             const source = futureSource();
+            if (projectedCaseEnd) source.endDate = projectedCaseEnd;
             const activeDraft = draftRow({ sourceCaseVersion: source.caseVersion });
             const tx = {
+                ...automationDelegates(),
                 $queryRaw: jest.fn().mockResolvedValue([]),
                 service_record_edit_draft: {
                     findFirst: jest.fn().mockResolvedValue(activeDraft),
@@ -1034,7 +1158,7 @@ describe("ServiceRecordEditRepository", () => {
                     update: jest.fn().mockResolvedValue({ version: source.caseVersion + 1 }),
                 },
                 client: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-                service_record_day: { updateMany: jest.fn(), create: jest.fn() },
+                service_record_day: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), create: jest.fn() },
                 service_record_token: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
                 service_record_assignment: { updateMany: jest.fn() },
                 employee_schedule: { updateMany: jest.fn() },
@@ -1065,6 +1189,7 @@ describe("ServiceRecordEditRepository", () => {
                 documentJob: null,
                 clientServiceDays: toggles,
                 materializedPlannedSessions: materialize as never,
+                ...(finalizationDueAt ? { finalizationDueAt } : {}),
             };
             const response = await repository.confirmDraft({
                 branchId,
@@ -1078,6 +1203,21 @@ describe("ServiceRecordEditRepository", () => {
             });
             return { tx, response, source };
         }
+
+        it("materialization reevaluates the stored client end date when the case already projects the new date", async () => {
+            const { tx } = await confirmMaterialized({ plannedSessions: vector, endDate: "2026-09-05" }, undefined, "2026-09-05");
+            expect(tx.message_trigger_job.upsert).toHaveBeenCalledTimes(1);
+            expect(tx.message_trigger_job.upsert).toHaveBeenCalledWith(expect.objectContaining({
+                update: {}, create: expect.objectContaining({ payload: expect.objectContaining({ templateVariables: expect.objectContaining({
+                    intentKind: "client_dates", dateScope: JSON.stringify({ startDate: false, endDate: true, scheduleIds: [] }),
+                }) }) }),
+            }));
+        });
+
+        it("flags/vector materialization retaining the stored dates creates no automation work", async () => {
+            const { tx } = await confirmMaterialized({ plannedSessions: vector, endDate: "2026-09-02" });
+            expect(tx.message_trigger_job.upsert).not.toHaveBeenCalled();
+        });
 
         it("stores the vector, the version bump and the new end date without a revision, document or start date", async () => {
             const { tx, response, source } = await confirmMaterialized({ plannedSessions: vector, endDate: "2026-09-05" });
@@ -1120,6 +1260,17 @@ describe("ServiceRecordEditRepository", () => {
             expect(tx.service_record_document_job.create).not.toHaveBeenCalled();
         });
 
+        it("writes the deadline with a materialized end date without a revision", async () => {
+            const { tx } = await confirmMaterialized({ plannedSessions: vector, endDate: "2026-09-05" }, "2026-09-05T11:00:00.000Z");
+            expect(tx.service_record_case.update).toHaveBeenCalledWith(expect.objectContaining({
+                data: expect.objectContaining({
+                    endDate: new Date("2026-09-05T00:00:00.000Z"),
+                    finalizationDueAt: new Date("2026-09-05T11:00:00.000Z"),
+                }),
+            }));
+            expect(tx.service_record_revision.create).not.toHaveBeenCalled();
+        });
+
         it("leaves the end dates alone where they already match", async () => {
             const { tx, source } = await confirmMaterialized({ plannedSessions: vector, endDate: futureSource().endDate });
             expect(tx.service_record_case.update).toHaveBeenCalledWith({
@@ -1132,7 +1283,261 @@ describe("ServiceRecordEditRepository", () => {
                 where: { id: source.client.id, branchId },
                 data: { allowSaturdayService: true, allowSundayService: false, allowHolidayService: false },
             });
+            // No end date moves, so no link is reset (a later-reissued link must not be clawed back).
+            expect(tx.service_record_token.updateMany).not.toHaveBeenCalled();
         });
+    });
+
+    describe("resume replan plan", () => {
+        type FakeToken = { id: string; active: boolean; revokedAt: Date | null; expiresAt: Date };
+        const GOLDEN_NEW_EXPIRY = new Date("2026-11-09T15:00:00.000Z");
+
+        async function confirmWith(
+            planOverrides: Partial<ServiceRecordEditConfirmPlan>,
+            options: { tokens?: FakeToken[]; failOn?: "token" | "assignment" | "schedule" } = {},
+        ) {
+            const source = futureSource();
+            const activeDraft = draftRow({ sourceCaseVersion: source.caseVersion });
+            const tokens = options.tokens ?? [];
+            const fail = (name: "token" | "assignment" | "schedule") => (options.failOn === name
+                ? jest.fn().mockRejectedValue(new Error(`${name} write failed`))
+                : null);
+            const tx = {
+                $queryRaw: jest.fn().mockResolvedValue([]),
+                service_record_edit_draft: {
+                    findFirst: jest.fn().mockResolvedValue(activeDraft),
+                    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+                },
+                service_record_case: { update: jest.fn().mockResolvedValue({ version: source.caseVersion + 1 }) },
+                client: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+                service_record_day: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), create: jest.fn() },
+                service_record_token: {
+                    // Applies the where clause like the database would, so a raise-only filter is observable.
+                    updateMany: fail("token") ?? jest.fn().mockImplementation(async (args: {
+                        where: { active: boolean; revokedAt: null; expiresAt?: { lt: Date } };
+                        data: { expiresAt: Date };
+                    }) => {
+                        let count = 0;
+                        for (const token of tokens) {
+                            if (token.active !== args.where.active || token.revokedAt !== args.where.revokedAt) continue;
+                            if (args.where.expiresAt && !(token.expiresAt < args.where.expiresAt.lt)) continue;
+                            token.expiresAt = args.data.expiresAt;
+                            count += 1;
+                        }
+                        return { count };
+                    }),
+                },
+                service_record_assignment: { updateMany: fail("assignment") ?? jest.fn().mockResolvedValue({ count: 1 }) },
+                employee_schedule: { updateMany: fail("schedule") ?? jest.fn().mockResolvedValue({ count: 1 }) },
+            };
+            const prisma = transactionalPrisma(tx);
+            const repository = new ServiceRecordEditRepository(prisma as never);
+            const internals = repository as unknown as {
+                findDraftByIdWithClient: jest.Mock;
+                loadSourceWithClient: jest.Mock;
+            };
+            jest.spyOn(internals, "findDraftByIdWithClient").mockResolvedValue(activeDraft);
+            jest.spyOn(internals, "loadSourceWithClient").mockResolvedValue(source);
+            const plan: ServiceRecordEditConfirmPlan = {
+                status: "confirmed",
+                sourceFingerprint: "a".repeat(64),
+                caseId,
+                clientId: source.client.id,
+                formVersion: source.formVersion,
+                requiredSessionCount: source.requiredSessionCount,
+                startDate: "2026-10-01",
+                endDate: "2026-11-02",
+                header: source.header,
+                plannedSessions: source.plannedSessions,
+                sessions: [],
+                newSessions: [],
+                assignments: [
+                    { assignmentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", scheduleId: 55, startDate: "2026-10-01", endDate: "2026-10-01", datesChanged: true },
+                    { assignmentId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", scheduleId: 56, startDate: "2026-10-14", endDate: "2026-11-02", datesChanged: true },
+                ],
+                revision: null,
+                dispatchContext: null,
+                documentStatus: "capability_unverified",
+                documentJob: null,
+                ...planOverrides,
+            };
+            const confirmed = repository.confirmDraft({
+                branchId,
+                draftId,
+                expectedDraftVersion: activeDraft.draftVersion,
+                previewId: `srp_${"a".repeat(64)}`,
+                idempotencyKey: "66666666-6666-4666-8666-666666666666",
+                requestFingerprint: "b".repeat(64),
+                actorUserId: actorId,
+                prepare: () => plan,
+            });
+            return { tx, prisma, tokens, confirmed };
+        }
+
+        const resumePlan = { finalizationDueAt: "2026-11-02T11:00:00.000Z", tokenExpiryMode: "raise_only" as const };
+
+        it("writes finalizationDueAt with the case update only when the plan carries it", async () => {
+            const withDue = await confirmWith(resumePlan);
+            await withDue.confirmed;
+            expect(withDue.tx.service_record_case.update).toHaveBeenCalledWith(expect.objectContaining({
+                data: expect.objectContaining({
+                    endDate: new Date("2026-11-02T00:00:00.000Z"),
+                    finalizationDueAt: new Date("2026-11-02T11:00:00.000Z"),
+                }),
+            }));
+            const without = await confirmWith({});
+            await without.confirmed;
+            const data = without.tx.service_record_case.update.mock.calls[0]![0].data as Record<string, unknown>;
+            expect("finalizationDueAt" in data).toBe(false);
+        });
+
+        it("writes the boundary to the assignment and its schedule inside the one transaction", async () => {
+            const { tx, prisma, confirmed } = await confirmWith(resumePlan);
+            await confirmed;
+            expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+            expect(tx.service_record_assignment.updateMany.mock.calls.map(([call]) => [call.where.id, call.data])).toEqual([
+                ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", {
+                    startDate: new Date("2026-10-01T00:00:00.000Z"),
+                    endDate: new Date("2026-10-01T00:00:00.000Z"),
+                }],
+                ["bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", {
+                    startDate: new Date("2026-10-14T00:00:00.000Z"),
+                    endDate: new Date("2026-11-02T00:00:00.000Z"),
+                }],
+            ]);
+            expect(tx.employee_schedule.updateMany.mock.calls.map(([call]) => [call.where.id, call.data.endDate])).toEqual([
+                [55, new Date("2026-10-01T00:00:00.000Z")],
+                [56, new Date("2026-11-02T00:00:00.000Z")],
+            ]);
+        });
+
+        it("raises an active token to the new end and leaves a revoked one alone", async () => {
+            const tokens: FakeToken[] = [
+                { id: "b-active", active: true, revokedAt: null, expiresAt: new Date("2026-10-23T15:00:00.000Z") },
+                { id: "a-revoked", active: true, revokedAt: new Date("2026-10-14T00:00:00.000Z"), expiresAt: new Date("2026-10-13T15:00:00.000Z") },
+                { id: "a-inactive", active: false, revokedAt: null, expiresAt: new Date("2026-10-13T15:00:00.000Z") },
+            ];
+            const { tx, confirmed } = await confirmWith(resumePlan, { tokens });
+            await confirmed;
+            expect(tx.service_record_token.updateMany).toHaveBeenCalledWith({
+                where: {
+                    branchId,
+                    serviceRecordCaseId: caseId,
+                    active: true,
+                    revokedAt: null,
+                    expiresAt: { lt: GOLDEN_NEW_EXPIRY },
+                },
+                data: { expiresAt: GOLDEN_NEW_EXPIRY },
+            });
+            expect(tokens.map(({ id, expiresAt }) => [id, expiresAt.toISOString()])).toEqual([
+                ["b-active", "2026-11-09T15:00:00.000Z"],
+                ["a-revoked", "2026-10-13T15:00:00.000Z"],
+                ["a-inactive", "2026-10-13T15:00:00.000Z"],
+            ]);
+        });
+
+        it("never lowers a token whose stored expiry is later than the recomputed one", async () => {
+            const later = new Date("2026-12-01T15:00:00.000Z");
+            const tokens: FakeToken[] = [{ id: "later", active: true, revokedAt: null, expiresAt: later }];
+            const { confirmed } = await confirmWith(resumePlan, { tokens });
+            await confirmed;
+            expect(tokens[0]!.expiresAt).toEqual(later);
+        });
+
+        it("writes a non-resume deadline while retaining the unconditional token expiry write", async () => {
+            const tokens: FakeToken[] = [{ id: "later", active: true, revokedAt: null, expiresAt: new Date("2026-12-01T15:00:00.000Z") }];
+            const { tx, confirmed } = await confirmWith({ finalizationDueAt: "2026-11-02T11:00:00.000Z" }, { tokens });
+            await confirmed;
+            expect(tx.service_record_case.update).toHaveBeenCalledWith(expect.objectContaining({
+                data: expect.objectContaining({ finalizationDueAt: new Date("2026-11-02T11:00:00.000Z") }),
+            }));
+            expect(tx.service_record_token.updateMany).toHaveBeenCalledWith({
+                where: { branchId, serviceRecordCaseId: caseId, active: true, revokedAt: null },
+                data: { expiresAt: GOLDEN_NEW_EXPIRY },
+            });
+            expect(tokens[0]!.expiresAt).toEqual(GOLDEN_NEW_EXPIRY);
+        });
+
+        it("keeps the unconditional token write for every other plan", async () => {
+            const tokens: FakeToken[] = [{ id: "later", active: true, revokedAt: null, expiresAt: new Date("2026-12-01T15:00:00.000Z") }];
+            const { tx, confirmed } = await confirmWith({}, { tokens });
+            await confirmed;
+            const where = tx.service_record_token.updateMany.mock.calls[0]![0].where as Record<string, unknown>;
+            expect("expiresAt" in where).toBe(false);
+            expect(tokens[0]!.expiresAt).toEqual(GOLDEN_NEW_EXPIRY);
+        });
+
+        describe("a no_changes plan", () => {
+            // Every date, owner and due time already matches; only the token can still be behind.
+            const noChanges = { status: "no_changes" as const, assignments: [], documentStatus: "not_required" as const };
+            const behindToken = (): FakeToken[] => [
+                { id: "b-active", active: true, revokedAt: null, expiresAt: new Date("2026-10-23T15:00:00.000Z") },
+                { id: "a-revoked", active: true, revokedAt: new Date("2026-10-14T00:00:00.000Z"), expiresAt: new Date("2026-10-13T15:00:00.000Z") },
+            ];
+
+            it("still raises an active token when the marker plan asks for raise_only, and closes the draft", async () => {
+                const tokens = behindToken();
+                const { tx, confirmed } = await confirmWith({ ...noChanges, ...resumePlan }, { tokens });
+                const response = await confirmed;
+                expect(tx.service_record_token.updateMany).toHaveBeenCalledTimes(1);
+                expect(tx.service_record_token.updateMany).toHaveBeenCalledWith({
+                    where: {
+                        branchId,
+                        serviceRecordCaseId: caseId,
+                        active: true,
+                        revokedAt: null,
+                        expiresAt: { lt: GOLDEN_NEW_EXPIRY },
+                    },
+                    data: { expiresAt: GOLDEN_NEW_EXPIRY },
+                });
+                expect(tokens.map(({ id, expiresAt }) => [id, expiresAt.toISOString()])).toEqual([
+                    ["b-active", "2026-11-09T15:00:00.000Z"],
+                    ["a-revoked", "2026-10-13T15:00:00.000Z"],
+                ]);
+                // A token raise is not a business change: no case write, no revision, no document.
+                expect(tx.service_record_case.update).not.toHaveBeenCalled();
+                expect(tx.service_record_assignment.updateMany).not.toHaveBeenCalled();
+                expect(response).toMatchObject({ status: "no_changes", revisionId: null, documentStatus: "not_required" });
+                expect(tx.service_record_edit_draft.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+                    data: expect.objectContaining({ status: "CONFIRMED" }),
+                }));
+            });
+
+            it("never lowers a token whose stored expiry is later", async () => {
+                const later = new Date("2026-12-01T15:00:00.000Z");
+                const tokens: FakeToken[] = [{ id: "later", active: true, revokedAt: null, expiresAt: later }];
+                const { confirmed } = await confirmWith({ ...noChanges, ...resumePlan }, { tokens });
+                await confirmed;
+                expect(tokens[0]!.expiresAt).toEqual(later);
+            });
+
+            it("writes no token for a non-marker plan, and still closes the draft", async () => {
+                const tokens = behindToken();
+                const { tx, confirmed } = await confirmWith(noChanges, { tokens });
+                await confirmed;
+                expect(tx.service_record_token.updateMany).not.toHaveBeenCalled();
+                expect(tokens[0]!.expiresAt).toEqual(new Date("2026-10-23T15:00:00.000Z"));
+                expect(tx.service_record_edit_draft.updateMany).toHaveBeenCalledTimes(1);
+            });
+
+            it("fails the whole transaction when the token write rejects, so the draft stays open", async () => {
+                const { tx, prisma, confirmed } = await confirmWith({ ...noChanges, ...resumePlan }, { failOn: "token" });
+                await expect(confirmed).rejects.toThrow("token write failed");
+                expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+                expect(tx.service_record_edit_draft.updateMany).not.toHaveBeenCalled();
+            });
+        });
+
+        it.each(["token", "assignment", "schedule"] as const)(
+            "fails the whole transaction when the %s write rejects, so nothing commits",
+            async (failOn) => {
+                const { tx, prisma, confirmed } = await confirmWith(resumePlan, { failOn });
+                await expect(confirmed).rejects.toThrow(`${failOn} write failed`);
+                expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+                // The draft is only marked CONFIRMED after every business write succeeded.
+                expect(tx.service_record_edit_draft.updateMany).not.toHaveBeenCalled();
+            },
+        );
     });
 
     it("reads the client's service-day toggles into the source, defaulting a missing flag to false", async () => {
@@ -1161,9 +1566,10 @@ describe("ServiceRecordEditRepository", () => {
                     }),
             };
             const service_record_case = {
+                findMany: jest.fn().mockResolvedValue([{ id: caseId, babyId: null }]),
                 findFirst: jest.fn().mockResolvedValue({
                     id: caseId,
-                    clientId: 101,
+                    clientId: 101, babyId: null,
                     version: 4,
                     formVersion: 3,
                     status: "IN_PROGRESS",
@@ -1187,7 +1593,7 @@ describe("ServiceRecordEditRepository", () => {
             };
             const employee_schedule = { findMany: jest.fn().mockResolvedValue([]) };
             const repository = new ServiceRecordEditRepository(
-                transactionalPrisma({ client, service_record_case, employee_schedule }) as never,
+                transactionalPrisma({ client, service_record_case, employee_schedule, client_baby: { findMany: jest.fn().mockResolvedValue([]) }, service_record_assignment: { findMany: jest.fn().mockResolvedValue([]) } }) as never,
             );
             const snapshot = await repository.loadSource(branchId, { clientId: 101 });
             sources.push(snapshot!);
@@ -1288,6 +1694,65 @@ describe("ServiceRecordEditRepository", () => {
         expect(findFirst).not.toHaveBeenCalled();
         findFirst.mockResolvedValue(null);
         expect(await repository.findRevisionForChanges(branchId, 42, id)).toBeNull();
+    });
+
+    it("lists revision changes in one query scoped by revision branch and case branch/client", async () => {
+        const row = {
+            id: revisionRow().id, revisionNumber: 1, confirmedAt: revisionRow().confirmedAt,
+            formVersionAtConfirm: 1,
+            payload: { startDate: null, endDate: null, header: { nested: [true, 1, "value"] }, sessions: [{ sessionIndex: 1, clientSignatureFingerprint: "fingerprint" }] },
+            plannedSessions: [{ sessionIndex: 2, serviceDate: "2026-09-09" }],
+            beforeSnapshot: { sessions: [] },
+        };
+        const rows = [row, { ...row, revisionNumber: 2 }];
+        const $queryRaw = jest.fn().mockResolvedValue(rows);
+        const repository = new ServiceRecordEditRepository({ $queryRaw } as never);
+
+        const result = await repository.listRevisionsForChanges(branchId, 42);
+        expect(result).toEqual(rows);
+        expect(result[0]?.confirmedAt).toBe(row.confirmedAt);
+        // JSON fields are recursively mapped through toDomainJson.
+        expect(result[0]?.payload).not.toBe(row.payload);
+        expect(result[0]?.plannedSessions).not.toBe(row.plannedSessions);
+        expect(result[0]?.beforeSnapshot).not.toBe(row.beforeSnapshot);
+        expect($queryRaw).toHaveBeenCalledTimes(1);
+        const sql = $queryRaw.mock.calls[0]![0] as Prisma.Sql;
+        expect(sql.text).toMatch(/FROM "service_record_revision" AS r/);
+        expect(sql.text).toMatch(/INNER JOIN "service_record_case" AS c/);
+        expect(sql.text).toMatch(/c\.branch_id = r\.branch_id/);
+        expect(sql.text).toMatch(/c\.id = r\.service_record_case_id/);
+        expect(sql.text).toMatch(/r\.branch_id = \$\d+::uuid/);
+        expect(sql.text).toMatch(/c\.branch_id = \$\d+::uuid/);
+        expect(sql.text).toMatch(/c\.client_id = \$\d+/);
+        expect(sql.values).toEqual([branchId, branchId, 42]);
+        expect(sql.text).toMatch(/- 'clientSignature'/);
+        expect(sql.text).toMatch(/jsonb_typeof\(e\.s->'clientSignature'\) = 'string'/);
+        expect(sql.text).toContain("encode(sha256(convert_to(e.s->>'clientSignature', 'UTF8')), 'hex')");
+        expect(sql.text.match(/\br\.payload\b(?!\s*->)/g)).toBeNull();
+        expect(sql.text).toMatch(/before_snapshot IS NOT NULL/);
+        expect(sql.text).toMatch(/ORDER BY r\.revision_number ASC/);
+        for (const alias of ["id", "revisionNumber", "confirmedAt", "formVersionAtConfirm", "payload", "plannedSessions", "beforeSnapshot"]) {
+            expect(sql.text).toContain(`AS "${alias}"`);
+        }
+        expect(sql.text).toContain("jsonb_typeof(r.payload->'sessions') = 'array'");
+        expect(sql.text).toContain("jsonb_typeof(e.s) = 'object'");
+        expect(sql.text).toContain("WITH ORDINALITY AS e(s, ord)");
+        expect(sql.text).toContain("ORDER BY e.ord");
+        expect(sql.text).toContain("), '[]'::jsonb)");
+        $queryRaw.mockResolvedValue([]);
+        expect(await repository.listRevisionsForChanges(branchId, 42)).toEqual([]);
+    });
+
+    it("rejects malformed branches and invalid clients before querying revision changes", async () => {
+        const $queryRaw = jest.fn();
+        const repository = new ServiceRecordEditRepository({ $queryRaw } as never);
+        for (const invalidBranch of ["", "not-a-uuid", "x".repeat(256)]) {
+            await expect(repository.listRevisionsForChanges(invalidBranch, 42)).rejects.toBeInstanceOf(ServiceRecordEditConflictError);
+        }
+        for (const invalidClient of [0, -1, 1.5, NaN, Infinity]) {
+            await expect(repository.listRevisionsForChanges(branchId, invalidClient)).rejects.toBeInstanceOf(ServiceRecordEditConflictError);
+        }
+        expect($queryRaw).not.toHaveBeenCalled();
     });
 
     it("reads a caregiver edit scoped by branch AND client (never by id alone) and rejects malformed IDs before querying", async () => {
@@ -1460,23 +1925,20 @@ describe("ServiceRecordEditRepository", () => {
         }));
     });
 
-    it("does not cancel a message job after it enters dispatching", async () => {
+    it("allows unrelated message dispatching during document supersession", async () => {
         const tx = {
-            $queryRaw: jest.fn()
-                .mockResolvedValueOnce([])
-                .mockResolvedValueOnce([{ id: "message-job-1" }]),
+            $queryRaw: jest.fn().mockResolvedValue([]),
+            $executeRaw: jest.fn().mockResolvedValue(1),
         };
         const repository = new ServiceRecordEditRepository({} as never);
-
         await expect((repository as unknown as {
             invalidateSupersededJobs: (client: unknown, branch: string, serviceCase: string, clientId: number) => Promise<void>;
-        }).invalidateSupersededJobs(tx, branchId, caseId, 101)).rejects.toThrow(
-            "A service-record message dispatch is already irreversible",
-        );
-        expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
+        }).invalidateSupersededJobs(tx, branchId, caseId, 101)).resolves.toBeUndefined();
+        const statements = [...tx.$queryRaw.mock.calls, ...tx.$executeRaw.mock.calls].map(([sql]) => sqlText(sql));
+        expect(statements.every((sql) => !sql.includes('"message_trigger_job"'))).toBe(true);
     });
 
-    it("fences legacy client-owned eform jobs without payload case metadata and clears message claims", async () => {
+    it("fences legacy client-owned eform jobs without touching message claims", async () => {
         // The two in-flight probes are row-returning selects; the supersession updates have no
         // rows to read, so they go through `$executeRaw` (the affected count drives the hint).
         const tx = {
@@ -1491,13 +1953,12 @@ describe("ServiceRecordEditRepository", () => {
             invalidateSupersededJobs: (client: unknown, branch: string, serviceCase: string, clientId: number) => Promise<void>;
         }).invalidateSupersededJobs(tx, branchId, caseId, 101)).resolves.toBeUndefined();
 
-        expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
-        expect(tx.$executeRaw).toHaveBeenCalledTimes(2);
+        expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+        expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
         const documentUpdate = sqlText(tx.$executeRaw.mock.calls[0]?.[0]);
         expect(documentUpdate).toContain("job_type IN ('create_document', 'finalize_document')");
         expect(documentUpdate).not.toContain("payload->'context'");
-        const messageUpdate = sqlText(tx.$executeRaw.mock.calls[1]?.[0]);
-        expect(messageUpdate).toContain("claim_token = NULL");
+        expect(documentUpdate).not.toContain("message_trigger_job");
     });
 
     it("preserves revision generation payloads while superseding queued document jobs", async () => {
@@ -1697,6 +2158,95 @@ describe("ServiceRecordEditRepository", () => {
     });
 });
 
+describe("ServiceRecordEditRepository.loadConfirmSnapshot", () => {
+    it("reads the draft, the branch-owned source and the revision facts, scoped to the branch, and writes nothing", async () => {
+        const activeDraft = draftRow();
+        const source = futureSource();
+        const writes = { create: jest.fn(), update: jest.fn(), updateMany: jest.fn(), delete: jest.fn(), upsert: jest.fn() };
+        const draftTable = { findFirst: jest.fn().mockResolvedValue(activeDraft), ...writes };
+        const tx = { service_record_edit_draft: draftTable, $queryRaw: jest.fn(), $executeRaw: jest.fn(), $executeRawUnsafe: jest.fn() };
+        const prisma = { $transaction: jest.fn(async (run: (client: unknown) => unknown) => run(tx)) };
+        const repository = new ServiceRecordEditRepository(prisma as never);
+        const internals = repository as unknown as { loadSourceWithClient: jest.Mock };
+        jest.spyOn(internals, "loadSourceWithClient").mockResolvedValue(source);
+
+        const snapshot = await repository.loadConfirmSnapshot(branchId, draftId, []);
+
+        expect(snapshot).toMatchObject({ draft: { id: draftId }, source: { caseId: source.caseId }, revisionFactsSource: { document: null } });
+        expect(draftTable.findFirst).toHaveBeenCalledWith({ where: { id: draftId, branchId } });
+        expect(internals.loadSourceWithClient).toHaveBeenCalledWith(tx, branchId, { caseId, writable: true });
+        for (const write of Object.values(writes)) expect(write).not.toHaveBeenCalled();
+        expect(tx.$executeRaw).not.toHaveBeenCalled();
+        expect(tx.$executeRawUnsafe).not.toHaveBeenCalled();
+        // No lock either: the confirm's FOR UPDATE queries ($queryRaw) are not issued.
+        expect(tx.$queryRaw).not.toHaveBeenCalled();
+    });
+
+    it("finds nothing for a draft of another branch or without a source", async () => {
+        const draftTable = { findFirst: jest.fn().mockResolvedValue(null) };
+        const prisma = { $transaction: jest.fn(async (run: (client: unknown) => unknown) => run({ service_record_edit_draft: draftTable })) };
+        const repository = new ServiceRecordEditRepository(prisma as never);
+        await expect(repository.loadConfirmSnapshot("99999999-9999-4999-8999-999999999999", draftId, [])).resolves.toBeNull();
+        expect(draftTable.findFirst).toHaveBeenCalledWith({ where: { id: draftId, branchId: "99999999-9999-4999-8999-999999999999" } });
+
+        const found = { findFirst: jest.fn().mockResolvedValue(draftRow()) };
+        const second = new ServiceRecordEditRepository({ $transaction: jest.fn(async (run: (client: unknown) => unknown) => run({ service_record_edit_draft: found })) } as never);
+        jest.spyOn(second as unknown as { loadSourceWithClient: jest.Mock }, "loadSourceWithClient").mockResolvedValue(null);
+        await expect(second.loadConfirmSnapshot(branchId, draftId, [])).resolves.toBeNull();
+    });
+});
+
+describe("ServiceRecordEditRepository.findConfirmedDraftByIdempotencyKey", () => {
+    const idempotencyKey = "66666666-6666-4666-8666-666666666666";
+    const otherBranchId = "99999999-9999-4999-8999-999999999999";
+    const response = { status: "confirmed", caseId, clientId: 101 };
+
+    /** A findFirst that really applies `where`, so a wrong scope shows up as a wrong answer. */
+    function repositoryWith(rows: Array<Record<string, unknown>>) {
+        const findFirst = jest.fn(async ({ where }: { where: Record<string, unknown> }) => (
+            rows.find((row) => Object.entries(where).every(([key, value]) => row[key] === value)) ?? null
+        ));
+        return { findFirst, repository: new ServiceRecordEditRepository({ service_record_edit_draft: { findFirst } } as never) };
+    }
+
+    const confirmedRow = (overrides: Record<string, unknown> = {}) => ({
+        branchId,
+        confirmedByUserId: actorId,
+        confirmationIdempotencyKey: idempotencyKey,
+        status: "CONFIRMED",
+        confirmationResponse: response,
+        ...overrides,
+    });
+
+    it("returns the stored response of the draft this user confirmed with the key, reading only", async () => {
+        const { repository, findFirst } = repositoryWith([confirmedRow()]);
+        await expect(repository.findConfirmedDraftByIdempotencyKey(branchId, actorId, idempotencyKey))
+            .resolves.toEqual({ confirmationResponse: response });
+        expect(findFirst).toHaveBeenCalledWith({
+            where: { branchId, confirmedByUserId: actorId, confirmationIdempotencyKey: idempotencyKey, status: "CONFIRMED" },
+            select: { confirmationResponse: true },
+        });
+    });
+
+    it("finds nothing for an unknown key, another user, an unconfirmed draft, or another branch", async () => {
+        const { repository } = repositoryWith([
+            confirmedRow(),
+            confirmedRow({ confirmationIdempotencyKey: "other-key", branchId: otherBranchId }),
+            confirmedRow({ status: "ACTIVE", confirmationIdempotencyKey: "active-key" }),
+        ]);
+        expect(await repository.findConfirmedDraftByIdempotencyKey(branchId, actorId, "unknown")).toBeNull();
+        expect(await repository.findConfirmedDraftByIdempotencyKey(branchId, "55555555-5555-4555-8555-555555555555", idempotencyKey)).toBeNull();
+        expect(await repository.findConfirmedDraftByIdempotencyKey(branchId, actorId, "active-key")).toBeNull();
+        expect(await repository.findConfirmedDraftByIdempotencyKey(otherBranchId, actorId, idempotencyKey)).toBeNull();
+    });
+
+    it("keeps a missing stored response as null rather than inventing one", async () => {
+        const { repository } = repositoryWith([confirmedRow({ confirmationResponse: null })]);
+        await expect(repository.findConfirmedDraftByIdempotencyKey(branchId, actorId, idempotencyKey))
+            .resolves.toEqual({ confirmationResponse: null });
+    });
+});
+
 describe("assertNoBlockingRevisionDocumentStates", () => {
     const input = { branchId, clientId: 126, serviceRecordCaseId: caseId };
 
@@ -1707,7 +2257,8 @@ describe("assertNoBlockingRevisionDocumentStates", () => {
 
         const statement = sqlTextWithValues(tx.$queryRaw.mock.calls[0]?.[0]);
         const normalized = statement.replace(/\s+/g, " ");
-        expect(normalized).toContain("state.status IN ('not_required', 'completed')");
+        expect(normalized).toContain("state.status = 'completed'");
+        expect(normalized).toContain("state.status = 'not_required'");
         expect(normalized).toContain("state.operation = 'record_snapshot' AND state.status = 'waiting_for_completion'");
         expect(normalized).toMatch(
             /state\.status = 'manual_review' AND COALESCE\(state\.last_error_code IN \(.*SERVICE_RECORD_CONTRACT_FACTS_UNAVAILABLE.*SERVICE_RECORD_RECEIPT_FACTS_UNAVAILABLE.*\), FALSE\) AND state\.target_document_id IS NULL/,
@@ -1716,6 +2267,27 @@ describe("assertNoBlockingRevisionDocumentStates", () => {
         expect(normalized).not.toContain("'processing'");
         expect(normalized).not.toContain("'failed'");
         expect(normalized).not.toContain("PROVIDER_STATE_CHANGED");
+    });
+
+    it.each([true, false])("uses INITIAL readiness to unblock confirm or expose the sibling reason (ready: %s)", async ready => {
+        const initial = { id: "initial", operation: "record_snapshot", status: "failed", step: "failed", revisionId: "revision-1",
+            workflowScope: { generationKind: "INITIAL_FINALIZATION", requestKey: "service-record-initial-finalization:revision-1" },
+            lastErrorCode: "SERVICE_RECORD_REVISION_DOCUMENT_REJECTED" };
+        const tx = { $queryRaw: jest.fn().mockResolvedValueOnce([initial])
+            .mockResolvedValueOnce([{ id: caseId, branchId, clientId: 126 }])
+            .mockResolvedValueOnce([{ ...initial, branchId, clientId: 126, generation: "gen2", documentVersion: 2 }])
+            .mockResolvedValueOnce([{ documentId: "doc", chunkIndex: 1, chunkCount: 1 }])
+            .mockResolvedValueOnce([{ documentId: "doc", statusType: ready ? "049" : "070",
+                voided: false, purgePending: false, tombstoneEvaluated: ready }])
+            .mockResolvedValueOnce([]), $executeRaw: jest.fn().mockResolvedValue(1) };
+        if (ready) {
+            await expect(assertNoBlockingRevisionDocumentStates(tx as never, input)).resolves.toBeUndefined();
+            expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+        } else {
+            await expect(assertNoBlockingRevisionDocumentStates(tx as never, input)).rejects.toMatchObject({ lastErrorCode: "SERVICE_RECORD_INITIAL_SIBLING_IN_PROGRESS" });
+            expect(tx.$executeRaw).not.toHaveBeenCalled();
+        }
+        expect(sqlTextWithValues(tx.$queryRaw.mock.calls[0]![0])).toContain("newer_initial.created_at");
     });
 
     it("still refuses a selected in-flight operation and reports it on the error", async () => {

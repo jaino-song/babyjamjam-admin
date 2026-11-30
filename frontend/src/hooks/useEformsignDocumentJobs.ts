@@ -4,6 +4,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
     eformsignApi,
+    type CancelEformsignDocumentJobResponse,
+    type RetryEformsignDocumentJobResponse,
     type CreateEformsignDocumentJobRequest,
     type EformsignDocumentJobList,
     type EformsignDocumentJobSummary,
@@ -150,8 +152,13 @@ export function useEnqueueEformsignDocumentCreation() {
         CreateEformsignDocumentJobRequest
     >({
         mutationFn: (params) => eformsignApi.enqueueDocumentCreation(params),
-        onSuccess: async (_response, params) => {
-            await invalidateDocumentJobQueries(queryClient, undefined, params.clientId);
+        onSuccess: async (response, params) => {
+            await Promise.all([
+                invalidateDocumentJobQueries(queryClient, undefined, params.clientId),
+                ...(params.contractData.copaymentReceivedDate && !response.existing
+                    ? [queryClient.invalidateQueries({ queryKey: clientKeys.all })]
+                    : []),
+            ]);
         },
     });
 }
@@ -168,6 +175,29 @@ export function useEnqueueEformsignDocumentFinalization() {
         onSuccess: async (_response, params) => {
             await invalidateDocumentJobQueries(queryClient, params.documentId);
             await queryClient.invalidateQueries({ queryKey: clientKeys.all });
+        },
+    });
+}
+
+export function useCancelDocumentJob() {
+    const queryClient = useQueryClient();
+
+    return useMutation<CancelEformsignDocumentJobResponse, Error, string>({
+        networkMode: "always",
+        mutationFn: (jobId) => eformsignApi.cancelDocumentJob(jobId),
+        onSuccess: async () => {
+            await invalidateDocumentJobQueries(queryClient);
+        },
+    });
+}
+
+export function useRetryDocumentJob() {
+    const queryClient = useQueryClient();
+    return useMutation<RetryEformsignDocumentJobResponse, Error, string>({
+        networkMode: "always",
+        mutationFn: (jobId) => eformsignApi.retryDocumentJob(jobId),
+        onSuccess: async () => {
+            await invalidateDocumentJobQueries(queryClient);
         },
     });
 }

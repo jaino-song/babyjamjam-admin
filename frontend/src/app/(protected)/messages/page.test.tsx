@@ -1,10 +1,12 @@
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 
 import { fireEvent, render as renderView, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, createContext, useContext, type ReactElement, type ReactNode } from "react";
 import { AxiosError, AxiosHeaders } from "axios";
 import { MESSAGE_JOB_RESEND_COPY, createProblemDetails } from "@babyjamjam/shared";
+import { messageDeliveryApi } from "@/services/api";
 
 import MessagesPage from "./page";
 
@@ -33,6 +35,7 @@ function replaceContent(value: string) {
 }
 
 const source = fs.readFileSync(require.resolve("./page"), "utf8");
+const navigationSource = fs.readFileSync(require.resolve("@/components/app/messages/useMessageSections"), "utf8");
 
 function render(ui: ReactElement) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -52,7 +55,7 @@ describe("MessagesPage template type labels", () => {
 
 describe("MessagesPage trigger section gating", () => {
   it("uses the active branch-management role for trigger rules", () => {
-    const unreleasedIds = source
+    const unreleasedIds = navigationSource
       .split("const UNRELEASED_SECTION_IDS = new Set<MessageSectionId>([")[1]
       ?.split("]);")[0];
 
@@ -64,21 +67,21 @@ describe("MessagesPage trigger section gating", () => {
     expect(unreleasedIds).not.toContain('"scheduled"');
     expect(unreleasedIds).not.toContain('"history"');
     expect(unreleasedIds).toContain('"triggers"');
-    expect(source).toContain("const canManageBranchMessages = canManageBranchFromAuthQuery(authUserQuery)");
-    expect(source).toContain("UNRELEASED_SECTION_IDS.has(section.id) && !canManageBranchMessages");
-    expect(source).not.toContain("ROLES.owner");
+    expect(navigationSource).toContain("const canManageBranchMessages = canManageBranchFromAuthQuery(authUserQuery)");
+    expect(navigationSource).toContain("UNRELEASED_SECTION_IDS.has(section.id) && !canManageBranchMessages");
+    expect(navigationSource).not.toContain("ROLES.owner");
   });
 });
 
 describe("MessagesPage sender approval gating", () => {
   it("keeps send, settings, and template editing available while sender approval is pending", () => {
-    expect(source).toContain(
+    expect(navigationSource).toContain(
       'const SENDER_APPROVAL_EXEMPT_SECTION_IDS = new Set<MessageSectionId>(["send", "settings", "templates"]);',
     );
-    expect(source).toContain(
+    expect(navigationSource).toContain(
       "const isSenderApprovalRequired = senderApproval?.isApproved === false",
     );
-    expect(source).toContain(
+    expect(navigationSource).toContain(
       "!SENDER_APPROVAL_EXEMPT_SECTION_IDS.has(section.id)",
     );
   });
@@ -93,6 +96,7 @@ import {
 import type { MessageLogRecord, UpcomingMessageTriggerJob } from "@/features/message-triggers/types";
 
 const mockToast = jest.fn();
+const mockUseMessageTemplates = jest.fn();
 let mockDocumentJobsActive = false;
 
 jest.mock("@/features/document-jobs/DocumentJobsProvider", () => {
@@ -130,11 +134,13 @@ function mockAuthUser(data: Record<string, unknown> | null) {
   });
 }
 
+const mockRouterPush = jest.fn();
 let mockSearchParams = new URLSearchParams();
-jest.mock("next/navigation", () => ({
-  ...jest.requireActual("next/navigation"),
-  useSearchParams: () => mockSearchParams,
-}));
+jest.mock("next/navigation", () => {
+  const router = { push: (...args: unknown[]) => mockRouterPush(...args), replace: jest.fn(), refresh: jest.fn(), back: jest.fn(), forward: jest.fn(), prefetch: jest.fn() };
+  return { ...jest.requireActual("next/navigation"), useSearchParams: () => mockSearchParams,
+    usePathname: () => "/messages", useRouter: () => router };
+});
 
 // Radix Popper (the hover card) measures with ResizeObserver, which jsdom lacks.
 if (!("ResizeObserver" in globalThis)) {
@@ -186,7 +192,12 @@ jest.mock("@/components/app/messages/MessageApprovalGate", () => ({
 }));
 
 jest.mock("@/features/message-templates/hooks/use-message-templates", () => ({
-  useMessageTemplates: () => ({ data: [], isLoading: false }),
+  useMessageTemplates: () => mockUseMessageTemplates(),
+}));
+
+jest.mock("@/services/api", () => ({
+  ...jest.requireActual("@/services/api"),
+  messageDeliveryApi: { checkSmsDuplicate: jest.fn(), sendSms: jest.fn() },
 }));
 
 jest.mock("@/features/clients/hooks/use-clients", () => ({
@@ -453,6 +464,18 @@ function goToHistorySection() {
   fireEvent.click(navButtons[0]);
 }
 
+it("offers template creation above settings without selecting it on the messages page", () => {
+  mockData();
+  const { container } = render(<MessagesPage />);
+  const nav = container.querySelector('[data-slot="section-nav-desktop"]') as HTMLElement;
+  const buttons = within(nav).getAllByRole("button");
+  const create = within(nav).getByRole("button", { name: "템플릿 만들기" });
+  expect(create).toHaveAttribute("aria-pressed", "false");
+  expect(buttons[buttons.indexOf(create) + 1]).toHaveTextContent("설정");
+  fireEvent.click(create);
+  expect(mockRouterPush).toHaveBeenCalledWith("/messages/templates/new");
+});
+
 function getZoneContainer(zone: "upcoming" | "past") {
   const suffix = zone === "upcoming" ? "zone-upcoming" : "zone-past";
   return document.querySelector(
@@ -502,6 +525,7 @@ beforeEach(() => {
     isLoading: false,
   });
   mockUseAllClients.mockReturnValue({ data: [], isLoading: false });
+  mockUseMessageTemplates.mockReturnValue({ data: [], isLoading: false });
   mockUseSystemTemplates.mockReturnValue({ data: [], isLoading: false, isError: false });
   mockUseSystemTemplate.mockReturnValue({ data: undefined, isLoading: false, isError: false });
 
@@ -519,6 +543,109 @@ beforeEach(() => {
   } as unknown as ReturnType<typeof useResendMessageTriggerJob>);
 
   mockData();
+});
+
+describe("MessagesPage template identity on SMS send", () => {
+  const originalRandomUUID = Object.getOwnPropertyDescriptor(globalThis.crypto, "randomUUID");
+  beforeAll(() => Object.defineProperty(globalThis.crypto, "randomUUID", { configurable: true, value: randomUUID }));
+  afterAll(() => {
+    if (originalRandomUUID) Object.defineProperty(globalThis.crypto, "randomUUID", originalRandomUUID);
+    else Reflect.deleteProperty(globalThis.crypto, "randomUUID");
+  });
+
+  it.each([
+    ["system", { kind: "system", key: "GREETING" }],
+    ["branch", { kind: "branch", id: "branch-greeting" }],
+  ] as const)("uses the selected %s reference in the duplicate check and send", async (kind, templateRef) => {
+    const message = "안녕하세요.";
+    const template = buildSystemTemplate({ name: "같은 인사", content: message });
+    mockUseSystemTemplates.mockReturnValue({ data: [template], isLoading: false, isError: false });
+    mockUseSystemTemplate.mockReturnValue({ data: template, isLoading: false, isError: false });
+    mockUseMessageTemplates.mockReturnValue({ data: [{ id: "branch-greeting", name: "같은 인사", content: message, variables: [] }] });
+    const check = jest.mocked(messageDeliveryApi.checkSmsDuplicate);
+    const send = jest.mocked(messageDeliveryApi.sendSms);
+    check.mockReset().mockResolvedValue({ checkedAt: "2026-11-06T12:00:00.000Z", matchIds: [], latestSentAt: null, payloadHash: "a".repeat(64) });
+    send.mockReset().mockResolvedValue({
+      provider: "aligo_sms", triggerType: "immediate", request: { receiver: "", msgType: "SMS", testMode: false },
+      result: { resultCode: 1, message: "accepted", successCount: 1, errorCount: 0 },
+    });
+    render(<MessagesPage />);
+    if (kind === "branch") fireEvent.click(screen.getByRole("button", { name: "지점 템플릿" }));
+    fireEvent.click(screen.getByRole("button", { name: /같은 인사/ }));
+    fireEvent.click(screen.getByRole("combobox", { name: "휴대 전화번호" }));
+    const phone = await screen.findByLabelText("휴대 전화번호 검색");
+    fireEvent.change(phone, { target: { value: "01011112222" } });
+    fireEvent.keyDown(phone, { key: "Enter" });
+    const submit = screen.getByRole("button", { name: "즉시 발송" });
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    const sent = send.mock.calls[0]?.[0];
+    expect(sent).toMatchObject({ receiver: "010-1111-2222", message, templateRef });
+    expect(check).toHaveBeenCalledWith(sent, "branch-test");
+  });
+});
+
+describe("MessagesPage template send responsive layout", () => {
+  function selectSendTemplate() {
+    const template = buildSystemTemplate({
+      templateKey: "CONTRACT_REMINDER",
+      name: "계약서 작성 요청",
+      content: "{{name}}님 계약서를 작성해 주세요.",
+    });
+    mockUseSystemTemplates.mockReturnValue({ data: [template], isLoading: false, isError: false });
+    mockUseSystemTemplate.mockReturnValue({ data: template, isLoading: false, isError: false });
+    render(<MessagesPage />);
+    fireEvent.click(screen.getByRole("button", { name: /계약서 작성 요청/ }));
+  }
+
+  function tabElements() {
+    const root = document.querySelector('[data-component="desktop_messages_sections_template-detail-tabpanes"]')!;
+    const track = root.firstElementChild!;
+    const details = track.querySelector('[data-panel="details"]')!;
+    return { root, track, details };
+  }
+
+  it("stacks shrinkable columns at natural height below xl and keeps the xl layout", () => {
+    selectSendTemplate();
+    const layout = document.querySelector('[data-component="desktop_messages_sections_template-send-layout"]');
+    const form = document.querySelector('[data-component="desktop_messages_sections_template-send-form"]');
+    expect(layout).toHaveClass("grid-cols-[minmax(0,1fr)]", "xl:h-full", "xl:min-h-0", "xl:grid-cols-[minmax(14rem,0.85fr)_minmax(0,1.45fr)]");
+    expect(layout).not.toHaveClass("h-full");
+    expect(layout).not.toHaveClass("min-h-0");
+    expect(form).toHaveClass("max-xl:min-w-0", "xl:h-full");
+    expect(form).not.toHaveClass("h-full");
+
+    const { root, track, details } = tabElements();
+    expect(root).toHaveClass("overflow-hidden", "flex", "max-xl:flex-none", "xl:min-h-0", "xl:flex-1");
+    expect(track).toHaveClass("min-w-0", "flex-1", "xl:min-h-0");
+    expect(details).toHaveClass("min-w-0", "xl:h-full", "xl:min-h-0");
+    for (const element of [root, track, details]) {
+      for (const className of ["h-full", "min-h-0"]) {
+        expect(element).not.toHaveClass(className);
+      }
+    }
+  });
+
+  it.each(["send", "templates"])("keeps preview height constrained in the %s section", (section) => {
+    selectSendTemplate();
+    if (section === "templates") {
+      fireEvent.click(screen.getAllByRole("button", { name: "템플릿" })[0]);
+      fireEvent.click(screen.getByRole("button", { name: /계약서 작성 요청/ }));
+      const { root, track, details } = tabElements();
+      expect(root).toHaveClass("min-h-0", "shrink-0");
+      expect(root).not.toHaveClass("max-xl:flex-none");
+      expect(track).toHaveClass("min-h-0");
+      expect(details).toHaveClass("min-h-0");
+    }
+    fireEvent.click(screen.getByRole("tab", { name: "미리보기" }));
+    const { root, track, details } = tabElements();
+    expect(root).toHaveClass("overflow-hidden", "flex", "min-h-0", "flex-1");
+    expect(root).not.toHaveClass("max-xl:flex-none");
+    expect(track).toHaveClass("min-h-0", "flex-1");
+    expect(details).toHaveClass("h-full", "min-h-0");
+    expect(track.querySelector('[data-panel="preview"]')).toHaveClass("h-full", "min-h-0", "overflow-y-auto");
+  });
 });
 
 describe("messages status StatMinis", () => {
@@ -624,6 +751,36 @@ describe("messages page — narrow viewport layout (below md)", () => {
 });
 
 describe("messages page — server system-template catalog", () => {
+  it("wires both server recipient groups into the real template list in catalog order", () => {
+    const entries = [
+      ["GREETING", "첫 인사"],
+      ["SERVICE_INFO", "서비스 내용 안내"],
+      ["PRICE_INFO", "서비스 비용 안내"],
+      ["REMINDER", "리마인드"],
+      ["THANKS", "입금 확인 및 예약 완료 안내"],
+      ["INFO", "산모 정보 요청"],
+      ["CONTRACT_GUIDE", "계약서 작성 안내"],
+      ["CONTRACT_REMINDER", "계약서 작성 요청"],
+      ["MATERNAL_NOTICE", "산모님 안내문"],
+      ["SERVICE_END_NOTICE", "서비스 종료 안내"],
+      ["SURVEY", "모니터링 설문"],
+      ["PROVIDER_NOTICE", "제공인력 안내문"],
+      ["SERVICE_RECORD_LINK", "제공기록지 작성 요청"],
+      ["SERVICE_RECORD_REMINDER", "제공기록지 미작성 알림"],
+    ];
+    const templates = entries.map(([templateKey, name], index) => buildSystemTemplate({
+      templateKey, name, group: index < 11 ? "mother" : "provider", groupLabel: index < 11 ? "산모 대상" : "제공인력 대상",
+    }));
+    mockUseSystemTemplates.mockReturnValue({ data: templates, isLoading: false, isError: false });
+    const { container } = render(<MessagesPage />);
+    fireEvent.click(screen.getAllByRole("button", { name: "템플릿" })[0]);
+    const list = container.querySelector('[data-component="desktop_messages_sections_split-layout_list-panel-4_templates-list_slots"]') as HTMLElement;
+    expect(within(list).getAllByRole("heading").map((heading) => heading.textContent)).toEqual(["산모 대상", "제공인력 대상"]);
+    const rows = within(list).getAllByRole("button");
+    expect(rows).toHaveLength(14);
+    rows.forEach((row, index) => expect(within(row).getByText(entries[index][1])).toBeInTheDocument());
+  });
+
   it("saves only the newly selected template's content and variables after switching editors", async () => {
     mockAuthUser({ id: "owner-1", role: "owner" });
     const secondVariables = [{ key: "second", label: "두 번째 변수", required: true }];
@@ -820,7 +977,7 @@ describe("messages page — server system-template catalog", () => {
 
     const { container } = render(<MessagesPage />);
     const badge = container.querySelector(
-      '[data-component="desktop_messages_sections_template-item_status_badge"]',
+      '[data-component="desktop_messages_sections_split-layout_list-panel-4_templates-list_slots_template-item_status_badge"]',
     );
 
     expect(badge).toHaveTextContent("직접 발송 불가");

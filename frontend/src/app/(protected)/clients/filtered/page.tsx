@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { X } from "lucide-react";
-import { normalizeApiError } from "@babyjamjam/shared";
+import { summarizeErrorForLog, normalizeApiError } from "@babyjamjam/shared";
 import { getClientDocumentStatusMeta } from "@babyjamjam/shared/constants/client-document-status";
 import type { StatusBadgeVariant } from "@babyjamjam/shared/tokens/status-badge";
 import { useFilteredClients, useDeleteClient } from "@/hooks/useClients";
@@ -128,7 +128,7 @@ export default function FilteredClientsPage() {
             setDetailModalOpen(false);
             setDeleteTargetClientId(null);
         } catch (err) {
-            console.error("Failed to delete client:", err);
+            console.error("Failed to delete client:", summarizeErrorForLog(err));
             setDeleteTargetClientId(null);
             // Registered problem message (verified) or locally authored copy —
             // upstream body messages are never rendered.
@@ -244,7 +244,7 @@ export default function FilteredClientsPage() {
                 title="고객을 삭제하시겠습니까?"
                 description="삭제한 고객은 목록에서 사라지고 복구할 수 없어요."
                 approvalLabel="삭제"
-                pendingLabel="삭제 중..."
+                pendingLabel="삭제 중"
                 approvalVariant="destructive"
                 isPending={deleteClient.isPending}
                 onApprove={() => void handleDeleteConfirm()}

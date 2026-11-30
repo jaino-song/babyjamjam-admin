@@ -23,7 +23,7 @@ LOCAL_AUTO_LOGIN_BRANCH_NAME=
 E2E_DEV_EMAIL=
 E2E_DEV_PASSWORD=
 E2E_DEV_BRANCH_NAME=
-# Preview uses the PRODUCTION database: use a test account limited to the test branch.
+# Preview uses the shared dev database. Use a test account limited to the test branch.
 E2E_PREVIEW_EMAIL=
 E2E_PREVIEW_PASSWORD=
 E2E_PREVIEW_BRANCH_NAME=
@@ -31,3 +31,6 @@ E2E_PREVIEW_BRANCH_NAME=
 # QA post-merge contact runs: the developer's own email/phone (secret, keep blank here)
 QA_DEVELOPER_EMAIL=
 QA_DEVELOPER_PHONE=
+# QA test provider (제공인력) account: the developer's second email/phone (keep blank here)
+QA_PROVIDER_EMAIL=
+QA_PROVIDER_PHONE=

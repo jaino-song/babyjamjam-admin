@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { ClientDetailPanel } from "../ClientDetailPanel";
@@ -8,14 +8,14 @@ import { eformsignApi } from "@/services/api";
 
 const mockUseClientServiceRecordRevisionHistory = jest.fn();
 const mockClientServiceRecordsTab = jest.fn();
+const mockUseClientServiceRecords = jest.fn();
 
 jest.mock("@/providers/LocaleProvider", () => ({
     useLocale: () => "ko",
 }));
 
 jest.mock("@/features/clients/hooks/use-clients", () => ({
-    useApproveScheduleChange: () => ({ isPending: false, mutateAsync: jest.fn() }),
-    useRejectScheduleChange: () => ({ isPending: false, mutateAsync: jest.fn() }),
+    useClient: () => ({}),
     useConfirmBooking: () => ({ isPending: false, mutateAsync: jest.fn() }),
 }));
 
@@ -42,7 +42,7 @@ jest.mock("@/features/message-triggers/hooks/use-message-triggers", () => ({
 }));
 
 jest.mock("@/features/service-records/hooks/use-service-records", () => ({
-    useClientServiceRecords: () => ({ data: undefined, isError: false, isLoading: false }),
+    useClientServiceRecords: () => mockUseClientServiceRecords(),
     useClientServiceRecordRevisionHistory: () => mockUseClientServiceRecordRevisionHistory(),
     useRetryServiceRecordDocument: () => ({
         isPending: false,
@@ -153,6 +153,7 @@ const client: Client = {
 describe("ClientDetailPanel employee phones", () => {
     beforeEach(() => {
         mockGetDocumentsByClientId.mockReset().mockResolvedValue([]);
+        mockUseClientServiceRecords.mockReset().mockReturnValue({ data: undefined, isError: false, isLoading: false });
         mockUseClientServiceRecordRevisionHistory.mockReset().mockReturnValue({
             data: undefined,
             error: undefined,
@@ -163,6 +164,8 @@ describe("ClientDetailPanel employee phones", () => {
         });
         mockClientServiceRecordsTab.mockReset();
     });
+
+    afterEach(() => { document.cookie = "selected_branch_id=; max-age=0; path=/"; });
 
     function renderPanel(detailClient: Client = client) {
         const queryClient = new QueryClient({
@@ -178,6 +181,26 @@ describe("ClientDetailPanel employee phones", () => {
             queryClient,
         };
     }
+
+    it("keeps the basic tab selected and the four regular tabs for a legacy pending request", () => {
+        const legacyClient = {
+            ...client,
+            pendingScheduleChange: {
+                id: "legacy-request",
+                sessionIndex: 3,
+                fromDate: "2026-07-20",
+                toDate: "2026-07-21",
+                oldEndDate: "2026-08-01",
+                newEndDate: "2026-08-02",
+            },
+        };
+        renderPanel(legacyClient);
+
+        expect(within(screen.getByRole("navigation")).getAllByRole("button").map((button) => button.textContent)).toEqual([
+            "기본 정보", "계약서 정보", "알림 발송", "제공기록지",
+        ]);
+        expect(screen.getByText("주 담당 인력 연락처")).toBeInTheDocument();
+    });
 
     it("should render both currently assigned employee phone numbers", () => {
         renderPanel();
@@ -208,6 +231,8 @@ describe("ClientDetailPanel employee phones", () => {
     });
 
     it("passes the revision history response status through to the service-record tab", async () => {
+        document.cookie = "selected_branch_id=branch-a; path=/";
+        mockUseClientServiceRecords.mockReturnValue({ data: { cases: [], record: null, assignments: [] } });
         mockUseClientServiceRecordRevisionHistory.mockReturnValue({
             data: undefined,
             error: { response: { status: 404 } },

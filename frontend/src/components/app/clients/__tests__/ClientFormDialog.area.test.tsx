@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { render } from "@/test-utils/render-client-form";
 
 import { api } from "@/lib/api/client";
 import type { Client } from "@/lib/client/types";
@@ -77,7 +78,7 @@ const existingClient: Client = {
   dueDate: null,
   birthDate: null,
   address: "인천광역시 남동구",
-  phone: "010-6621-1878",
+  phone: "010-0000-6621",
   primaryEmployee: null,
   secondaryEmployee: null,
   type: null,

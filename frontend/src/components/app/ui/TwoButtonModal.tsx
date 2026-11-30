@@ -35,7 +35,11 @@ export interface TwoButtonModalProps {
   approvalVariant?: ApprovalButtonVariant;
   isDescriptionVisuallyHidden?: boolean;
   size?: ApprovalModalSize;
+  layer?: "default" | "nested";
+  onCloseAutoFocus?: (event: Event) => void;
   "data-component"?: string;
+  /** @internal Zero-DOM wrapper ownership only. */
+  sourceComponent?: typeof SOURCE_COMPONENT | "InitialDocumentRecoveryDialog";
   dataComponent?: string;
   headerDataComponent?: string;
   titleDataComponent?: string;
@@ -62,7 +66,10 @@ export function TwoButtonModal({
   approvalVariant = "positive",
   isDescriptionVisuallyHidden = true,
   size = "compact",
+  layer = "default",
+  onCloseAutoFocus,
   "data-component": canonicalDataComponent,
+  sourceComponent = SOURCE_COMPONENT,
   dataComponent: legacyDataComponent,
   headerDataComponent,
   titleDataComponent,
@@ -89,9 +96,12 @@ export function TwoButtonModal({
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
         data-component={dataComponent}
-        data-source-component={SOURCE_COMPONENT}
+        data-source-component={sourceComponent}
+        onCloseAutoFocus={onCloseAutoFocus}
+        overlayClassName={layer === "nested" ? "z-[1009]" : undefined}
         className={cn(
           "flex flex-col",
+          layer === "nested" && "z-[1010]",
           size === "compact" && "aspect-[5/3] sm:max-w-[300px]",
           size === "detail" && "min-h-0 sm:max-w-[420px]",
         )}
@@ -152,10 +162,12 @@ export function TwoButtonModal({
             className="w-1/2"
             data-component={approvalButtonDataComponent ?? sub("approve")}
             disabled={isPending || approvalDisabled}
+            loading={isPending}
+            loadingLabel={pendingLabel ?? "처리 중"}
             aria-busy={isPending || undefined}
             onClick={onApprove}
           >
-            {isPending ? (pendingLabel ?? approvalLabel) : approvalLabel}
+            {approvalLabel}
           </Button>
         </DialogFooter>
       </DialogContent>

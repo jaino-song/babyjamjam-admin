@@ -9,7 +9,7 @@ jest.mock("react", () => ({ ...jest.requireActual("react"), use: () => ({ templa
 jest.mock("next/navigation", () => ({ useRouter: () => ({ back: jest.fn(), push: jest.fn() }) }));
 jest.mock("@/features/system-templates/hooks", () => ({ useSystemTemplate: jest.fn() }));
 jest.mock("@/components/app/mobile-redesign/mobile-detail-slideup", () => ({
-  MobileDetailSlideUp: ({ children }: { children: ReactNode }) => <>{children}</>,
+  MobileDetailSlideUp: ({ children, primaryAction }: { children: ReactNode; primaryAction?: { disabled?: boolean; onClick: () => void } }) => <>{children}{primaryAction ? <button disabled={primaryAction.disabled} onClick={primaryAction.onClick}>이 템플릿으로 보내기</button> : null}</>,
 }));
 
 const mockUseSystemTemplate = useSystemTemplate as jest.Mock;
@@ -57,12 +57,23 @@ describe("system template failed loads", () => {
     const content = screen.getByText("저장된 메시지 내용");
     expect(alert.compareDocumentPosition(content) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByText("템플릿을 찾을 수 없습니다.")).not.toBeInTheDocument();
-    const retry = screen.getByRole("button", { name: "다시 시도" });
+    const retry = screen.getByRole("button", { name: isFetching ? "다시 시도 중" : "다시 시도" });
     if (isFetching) expect(retry).toBeDisabled();
     else {
       fireEvent.click(retry);
       expect(refetch).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it.each(["CONTRACT_GUIDE", "MATERNAL_NOTICE", "PROVIDER_NOTICE", "SERVICE_RECORD_REMINDER"])("blocks blank %s at the detail send action", (key) => {
+    mockUseSystemTemplate.mockReturnValue({ data: { ...template, templateKey: key, content: "  \n " }, branchId: "branch-1", isLoading: false });
+    render(<EditSystemTemplatePage params={params} />);
+    expect(screen.getByRole("button", { name: "이 템플릿으로 보내기" })).toBeDisabled();
+  });
+
+  it("keeps a meaningful existing template send action enabled", () => {
+    render(<EditSystemTemplatePage params={params} />);
+    expect(screen.getByRole("button", { name: "이 템플릿으로 보내기" })).toBeEnabled();
   });
 
   it("shows successful template content without an alert", () => {

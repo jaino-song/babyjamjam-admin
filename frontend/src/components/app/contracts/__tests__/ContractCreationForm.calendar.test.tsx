@@ -93,15 +93,15 @@ function hookResult(overrides: Partial<UseBusinessDayCalendarResult> = {}): UseB
 function seedStore(overrides: { startDate: string; endDate?: string; voucherDuration: string }): void {
   useFormStore.setState({
     clientId: 42,
-    name: "송진호",
-    phone: "010-6621-1878",
+    name: "정다라",
+    phone: "010-0000-6621",
     birthday: "960414",
     dueDate: "",
     birthDate: "",
     address: "인천시",
     employeeId: 7,
-    employeeName: "김정인",
-    employeePhone: "01057871878",
+    employeeName: "최가나",
+    employeePhone: "01000005787",
     showEmployee2: false,
     employee2Id: null,
     startDate: overrides.startDate,
@@ -226,13 +226,13 @@ describe("ContractCreationForm — branch business-day calendar", () => {
     const { rerender } = render(buildUi());
 
     expect(screen.getByTestId("contract-creation-submit")).toBeDisabled();
-    expect(screen.getByText("공휴일 정보를 불러오는 중이에요…")).toBeInTheDocument();
+    expect(screen.getByText("공휴일 정보를 불러오는 중이에요")).toBeInTheDocument();
 
     mockedHook.mockImplementation(() => hookResult());
     rerender(buildUi());
 
     expect(screen.getByTestId("contract-creation-submit")).not.toBeDisabled();
-    expect(screen.queryByText("공휴일 정보를 불러오는 중이에요…")).not.toBeInTheDocument();
+    expect(screen.queryByText("공휴일 정보를 불러오는 중이에요")).not.toBeInTheDocument();
   });
 
   it("shows the retry notice when the calendar fails to load and retries on click", () => {

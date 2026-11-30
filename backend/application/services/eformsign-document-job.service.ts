@@ -5,6 +5,7 @@ import type { Prisma } from "@prisma/client";
 import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
 
 import { ContractDataDto } from "application/dto/contract.dto";
+import { parseContractCopaymentReceivedDate } from "application/utils/contract-copayment-date";
 import type { StaffCompletionPrefillAmounts } from "application/services/eformsign.service";
 import {
     EformsignDocumentJobPayload,
@@ -13,6 +14,8 @@ import {
 import {
     EFORMSIGN_DOCUMENT_JOB_REPOSITORY,
     ClaimRecoveryResult,
+    CancelDocumentJobResult,
+    RetryDocumentJobResult,
     EformsignDocumentJobList,
     EformsignDocumentJobSummary,
     AuthorizeEformsignDocumentJobForDispatchInput,
@@ -103,7 +106,7 @@ export function parsePrefillAmounts(raw: unknown): StaffCompletionPrefillAmounts
     };
 }
 
-function assertContractDataPhones(contractData: ContractDataDto): void {
+export function assertContractDataPhones(contractData: ContractDataDto): void {
     const fields: Array<[string, unknown, boolean]> = [
         ["customerContact", contractData.customerContact, true],
         ["caretaker1Contact", contractData.caretaker1Contact, true],
@@ -155,6 +158,7 @@ export class EformsignDocumentJobService {
         // also called by internal retry/repair paths and must not persist an
         // identity value that cannot be canonicalized.
         assertContractDataPhones(params.contractData);
+        const copaymentReceivedDate = parseContractCopaymentReceivedDate(params.contractData);
         const payload: EformsignDocumentJobPayload = {
             clientId: params.clientId,
             contractData: params.contractData,
@@ -173,6 +177,7 @@ export class EformsignDocumentJobService {
             payload,
             payloadFingerprint: sha256CanonicalJson(payload),
             createdByUserId: params.createdByUserId,
+            ...(copaymentReceivedDate ? { copaymentReceivedDate } : {}),
         });
     }
 
@@ -274,6 +279,16 @@ export class EformsignDocumentJobService {
         terminalLimit?: number,
     ): Promise<EformsignDocumentJobList> {
         return this.repository.listForBranch(branchId, terminalSince, terminalLimit);
+    }
+
+    /** Enqueue a new contract-creation job from the failed job's stored contract data only when its locked proof rules out provider effects. */
+    async retry(input: ManualRecoveryInput): Promise<RetryDocumentJobResult> {
+        return this.repository.retry(input);
+    }
+
+    /** Cancel a generation only when its locked proof rules out provider effects. */
+    async cancel(input: ManualRecoveryInput): Promise<CancelDocumentJobResult> {
+        return this.repository.cancel(input);
     }
 
     /** Take the manual-recovery claim on a failed/requires_attention staff contract job. */

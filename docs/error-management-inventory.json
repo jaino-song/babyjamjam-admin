@@ -347,7 +347,7 @@
       "status": "migrated",
       "implementation_task_id": "4a-1",
       "path": "backend/application/utils/problem-bodies.ts",
-      "symbol": "problemBody / codeOnlyProblemBody",
+      "symbol": "problemBody / codeOnlyProblemBody / codeOnlyProblemException / isConflictException",
       "spec_ids": [],
       "public_codes": [
         "EMPLOYEE_PHONE_ALREADY_REGISTERED",
@@ -565,95 +565,6 @@
       "outcome_evidence": "Schedule range/overlap/not-found/conflict/retention rejections now carry registered codes and structured field errors; conflictScheduleId removed (no consumer); service-record overlap path now shows the catalog copy (recorded)."
     },
     {
-      "id": "schedule-change-contract",
-      "status": "migrated",
-      "implementation_task_id": "4c-2",
-      "path": "backend/application/services/schedule-change.service.ts",
-      "symbol": "schedule-change service throws (preview/createRequest/apply/approve/reject)",
-      "spec_ids": [
-        "EM-CAT-01",
-        "EM-CAT-02",
-        "EM-CHANGE-03",
-        "EM-STATE-01",
-        "EM-RETRY-06"
-      ],
-      "public_codes": [
-        "SERVICE_RECORD_PLANNED_DATE_UNAVAILABLE",
-        "INVALID_SCHEDULE_DATE",
-        "ALL_SESSIONS_SUBMITTED",
-        "REQUEST_ALREADY_PENDING",
-        "REQUEST_NOT_PENDING",
-        "SCHEDULE_DATE_NOT_POSTPONED",
-        "REQUEST_STALE",
-        "SCHEDULE_CHANGE_UNCOMPUTABLE",
-        "SERVICE_RECORD_WRITE_TARGET_CHANGED",
-        "RESOURCE_NOT_FOUND"
-      ],
-      "implementation_sha": "83dc3bcdb",
-      "basis_sha": "fa608b1c0",
-      "review_scope": "schedule-change.service.ts payload-only conversion (43 throws). Statuses preserved except 5 SCHEDULE_CHANGE_UNCOMPUTABLE sites (400→409). BFF/UI deferred to 4c-3; write-lock policy untouched.",
-      "test_paths": [
-        "backend/test/unit/schedule-change.service.spec.ts",
-        "backend/test/integration/schedule-change.controller.integration.spec.ts",
-        "backend/test/e2e/service-record-mirror-request-races.e2e.spec.ts"
-      ],
-      "test_evidence": {
-        "suites": 356,
-        "passed": 5058,
-        "result": "backend 356/5058 pass; shared 369 jest + 86 node; mobile 1630; frontend 1550",
-        "checks": [
-          "four typechecks",
-          "UI gates",
-          "vendor determinism",
-          "red-first 18 failed→41/41"
-        ],
-        "audit": "SHIP/MEDIUM at 83dc3bcdb (base fa608b1c0)"
-      },
-      "outcome_evidence": "All schedule-change rejections carry registered codes with factual NOT_APPLIED; computation preconditions now report SCHEDULE_CHANGE_UNCOMPUTABLE instead of raw English; UI dict copy for the new codes lands in 4c-3."
-    },
-    {
-      "id": "schedule-bff-ui-alignment",
-      "status": "migrated",
-      "implementation_task_id": "4c-3",
-      "path": "frontend/src/app/api/schedule-change-requests/**",
-      "symbol": "8 BFF routes + schedule-change-route-utils + UI dictionaries",
-      "spec_ids": [
-        "EM-API-01",
-        "EM-API-04",
-        "EM-VAL-02",
-        "EM-VAL-03",
-        "EM-I18N-01"
-      ],
-      "public_codes": [
-        "SCHEDULE_CHANGE_UNCOMPUTABLE",
-        "REQUEST_NOT_PENDING",
-        "SERVICE_RECORD_PLANNED_DATE_UNAVAILABLE",
-        "REQUEST_STALE"
-      ],
-      "implementation_sha": "4ec3297e8eef86d1826928b734acf66b4a514d82",
-      "basis_sha": "36af62790",
-      "review_scope": "Web 4 routes aligned to shared helpers (401/error/success); mobile 4 routes local 400s → problem helper; per-platform helper modeled on private localValidationResponse (contract duplicated 3x — carried); dicts completed to the 8-code set.",
-      "test_paths": [
-        "frontend/src/app/api/schedule-change-requests/__tests__/decision-routes.test.ts",
-        "frontend/src/app/api/schedule-change-requests/schedules/__tests__/schedule-routes.test.ts",
-        "mobile/src/app/api/schedule-change-requests/__tests__/schedule-change-route-utils.test.ts",
-        "mobile/src/lib/service-records/schedule-change-error.test.ts"
-      ],
-      "test_evidence": {
-        "suites": 488,
-        "passed": 8901,
-        "result": "frontend 238/1580 + mobile 250/1656 + backend 356/5058 + shared 369 jest/86 node pass",
-        "checks": [
-          "three typechecks",
-          "UI gates baseline unchanged",
-          "scripts/ci 31",
-          "red-first web 8F→40/40, mobile 6F→38/38"
-        ],
-        "audit": "SHIP/HIGH at 4ec3297e8 (base 36af62790)"
-      },
-      "outcome_evidence": "Schedule-change problem codes/body/status now reach the browser through every BFF route; local invalid id/date responses are problem+json with path/body pointers; both UI dictionaries cover all 8 codes with catalog-consistent Korean copy."
-    },
-    {
       "id": "contract-guard-codes",
       "status": "migrated",
       "implementation_task_id": "5-1",
@@ -676,9 +587,7 @@
       "review_scope": "Guard 3 causes coded; dispatch reason maps registered codes; web/mobile headless failure copy maps the 3 codes. Envelopes ({ok:false}/{success:false}) and finalize swallow unchanged (5-4 slot).",
       "test_paths": [
         "backend/test/services/contract-client-assignment-guard.service.spec.ts",
-        "backend/test/usecases/eformsign-doc/dispatch-document-headless.usecase.spec.ts",
-        "frontend/src/components/app/contracts/__tests__/ContractCreationForm.test.tsx",
-        "mobile/src/lib/eformsign/headless-progress.test.ts"
+        "backend/test/usecases/eformsign-doc/dispatch-document-headless.usecase.spec.ts"
       ],
       "test_evidence": {
         "suites": 357,
@@ -912,11 +821,9 @@
       "implementation_sha": "3bec2e441",
       "basis_sha": "17e439226",
       "review_scope": "4 consumers adopt outcome-first (UNKNOWN/PARTIALLY_APPLIED) with legacy branches intact; dead useContractCreationFlow chain (8 files) removed; readHeadlessOutcome helpers; UI baseline re-anchored anchors-only.",
-      "test_paths_note": "test_paths[0] originally read frontend/src/components/app/contracts/__tests__/contract-creation.headless.spec.ts, a path that never existed; at 3bec2e441 the spec was frontend/tests/contract-creation.headless.spec.ts. That spec was retired in ci-gate-fixes (2026-10-30) with the headless browser flows; queue-flow coverage is frontend/tests/contract-creation.spec.ts and contract-document-jobs.spec.ts.",
+      "test_paths_note": "test_paths[0] originally pointed into the contracts component test directory, where the headless spec never existed; at 3bec2e441 the spec was in the frontend tests directory. That spec was retired in ci-gate-fixes (2026-10-30) with the headless browser flows; queue-flow coverage is frontend/tests/contract-creation.spec.ts and frontend/tests/contract-document-jobs.spec.ts.",
       "test_paths": [
-        "frontend/tests/contract-creation.headless.spec.ts",
-        "mobile/src/app/(shell)/contracts/new/page.test.ts",
-        "mobile/src/components/app/contracts/contract-operation-guard.test.ts"
+        "mobile/src/app/(shell)/contracts/new/page.test.ts"
       ],
       "test_evidence": {
         "suites": 240,
@@ -955,7 +862,6 @@
       "review_scope": "Additive code/outcome/recovery on creation failures; consumers prefer outcome UNKNOWN; B1 correction updated call-inbox e2e assertions (run locally 22/22).",
       "test_paths": [
         "backend/test/usecases/eformsign-doc/create-and-send-contract.usecase.spec.ts",
-        "backend/test/ai-chat/tool-executor.service.spec.ts",
         "backend/test/e2e/call-inbox-contract-readiness.e2e.spec.ts"
       ],
       "test_evidence": {
@@ -993,11 +899,7 @@
       "implementation_sha": "157bbc29d",
       "basis_sha": "c80fa1d53",
       "review_scope": "7 product files, 49+ throw sites; tool-executor additive code/outcome (legacy keys byte-identical); no new codes; confirmation-mismatch bodies unified (anti-probing, no leak).",
-      "test_paths": [
-        "backend/test/services/agent-session.service.spec.ts",
-        "backend/test/ai-chat/tool-executor.service.spec.ts",
-        "backend/test/services/agent-feedback.service.spec.ts"
-      ],
+      "test_paths": [],
       "test_evidence": {
         "suites": 358,
         "passed": 5115,
@@ -2151,6 +2053,14 @@
       "discovery_task_id": "1.1.01"
     },
     {
+      "path": "backend/application/services/admin-service-record-target.ts",
+      "root": "backend/application/",
+      "kind": "runtime",
+      "candidate_count": 1,
+      "review_status": "reviewed",
+      "discovery_task_id": "baby-records-3-3-case-admin"
+    },
+    {
       "path": "backend/application/services/admin-service-record.service.ts",
       "root": "backend/application/",
       "kind": "runtime",
@@ -2691,14 +2601,6 @@
       "root": "backend/application/",
       "kind": "runtime",
       "candidate_count": 5,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.01"
-    },
-    {
-      "path": "backend/application/services/schedule-change.service.ts",
-      "root": "backend/application/",
-      "kind": "runtime",
-      "candidate_count": 57,
       "review_status": "reviewed",
       "discovery_task_id": "1.1.01"
     },
@@ -3439,14 +3341,6 @@
       "discovery_task_id": "1.1.01"
     },
     {
-      "path": "backend/application/usecases/eformsign-doc/update-client-contract-status.usecase.ts",
-      "root": "backend/application/",
-      "kind": "runtime",
-      "candidate_count": 3,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.01"
-    },
-    {
       "path": "backend/application/usecases/eformsign-doc/update-eformsign-doc-status.usecase.ts",
       "root": "backend/application/",
       "kind": "runtime",
@@ -3911,6 +3805,14 @@
       "discovery_task_id": "1.1.01"
     },
     {
+      "path": "backend/application/usecases/service-record/service-record-edit-agent-capabilities.provider.ts",
+      "root": "backend/application/",
+      "kind": "runtime",
+      "candidate_count": 52,
+      "review_status": "reviewed",
+      "discovery_task_id": "bjj-494-error-intake"
+    },
+    {
       "path": "backend/application/usecases/system-setting/get-setting.usecase.ts",
       "root": "backend/application/",
       "kind": "runtime",
@@ -4248,14 +4150,6 @@
     },
     {
       "path": "backend/application/utils/kst-schedule.ts",
-      "root": "backend/application/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.01"
-    },
-    {
-      "path": "backend/application/utils/mask.ts",
       "root": "backend/application/",
       "kind": "runtime",
       "candidate_count": 0,
@@ -6623,14 +6517,6 @@
       "discovery_task_id": "1.1.04"
     },
     {
-      "path": "backend/interface/controllers/schedule-change.controller.ts",
-      "root": "backend/interface/",
-      "kind": "runtime",
-      "candidate_count": 4,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.04"
-    },
-    {
       "path": "backend/interface/controllers/service-record-entry.controller.ts",
       "root": "backend/interface/",
       "kind": "runtime",
@@ -6944,14 +6830,6 @@
     },
     {
       "path": "backend/interface/dto/refresh-token.dto.ts",
-      "root": "backend/interface/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.04"
-    },
-    {
-      "path": "backend/interface/dto/schedule-change.dto.ts",
       "root": "backend/interface/",
       "kind": "runtime",
       "candidate_count": 0,
@@ -8231,14 +8109,6 @@
       "discovery_task_id": "1.1.07"
     },
     {
-      "path": "backend/test/application/utils/mask.spec.ts",
-      "root": "backend/test/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.07"
-    },
-    {
       "path": "backend/test/auth-e2e/auth-lifecycle.spec.ts",
       "root": "backend/test/",
       "kind": "test",
@@ -9267,14 +9137,6 @@
       "root": "backend/test/",
       "kind": "test",
       "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.07"
-    },
-    {
-      "path": "backend/test/integration/schedule-change.controller.integration.spec.ts",
-      "root": "backend/test/",
-      "kind": "test",
-      "candidate_count": 7,
       "review_status": "unverified",
       "discovery_task_id": "1.1.07"
     },
@@ -10487,14 +10349,6 @@
       "discovery_task_id": "1.1.07"
     },
     {
-      "path": "backend/test/unit/schedule-change.service.spec.ts",
-      "root": "backend/test/",
-      "kind": "test",
-      "candidate_count": 7,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.07"
-    },
-    {
       "path": "backend/test/unit/scheduler-lease.e2e-graphs.spec.ts",
       "root": "backend/test/",
       "kind": "test",
@@ -10704,14 +10558,6 @@
     },
     {
       "path": "backend/test/usecases/eformsign-doc/sync-client-end-date.usecase.spec.ts",
-      "root": "backend/test/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.07"
-    },
-    {
-      "path": "backend/test/usecases/eformsign-doc/update-client-contract-status.usecase.spec.ts",
       "root": "backend/test/",
       "kind": "test",
       "candidate_count": 0,
@@ -11247,14 +11093,6 @@
       "discovery_task_id": "1.1.08"
     },
     {
-      "path": "frontend/src/app/(protected)/admin/agent/page.tsx",
-      "root": "frontend/src/",
-      "kind": "runtime",
-      "candidate_count": 1,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.08"
-    },
-    {
       "path": "frontend/src/app/(protected)/admin/feedback/[id]/page.tsx",
       "root": "frontend/src/",
       "kind": "runtime",
@@ -11296,14 +11134,6 @@
     },
     {
       "path": "frontend/src/app/(protected)/all/page.tsx",
-      "root": "frontend/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.08"
-    },
-    {
-      "path": "frontend/src/app/(protected)/chat/layout.tsx",
       "root": "frontend/src/",
       "kind": "runtime",
       "candidate_count": 0,
@@ -11786,14 +11616,6 @@
       "path": "frontend/src/app/(protected)/system-admin/page.tsx",
       "root": "frontend/src/",
       "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.08"
-    },
-    {
-      "path": "frontend/src/app/(protected)/test/page.tsx",
-      "root": "frontend/src/",
-      "kind": "test",
       "candidate_count": 0,
       "review_status": "unverified",
       "discovery_task_id": "1.1.08"
@@ -13111,46 +12933,6 @@
       "discovery_task_id": "1.1.08"
     },
     {
-      "path": "frontend/src/app/api/schedule-change-requests/[id]/approve/route.ts",
-      "root": "frontend/src/",
-      "kind": "runtime",
-      "candidate_count": 2,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.08"
-    },
-    {
-      "path": "frontend/src/app/api/schedule-change-requests/[id]/reject/route.ts",
-      "root": "frontend/src/",
-      "kind": "runtime",
-      "candidate_count": 3,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.08"
-    },
-    {
-      "path": "frontend/src/app/api/schedule-change-requests/schedules/[scheduleId]/apply/route.ts",
-      "root": "frontend/src/",
-      "kind": "runtime",
-      "candidate_count": 3,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.08"
-    },
-    {
-      "path": "frontend/src/app/api/schedule-change-requests/schedules/[scheduleId]/preview/route.ts",
-      "root": "frontend/src/",
-      "kind": "runtime",
-      "candidate_count": 2,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.08"
-    },
-    {
-      "path": "frontend/src/app/api/schedule-change-requests/schedules/__tests__/schedule-change-routes.test.ts",
-      "root": "frontend/src/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.08"
-    },
-    {
       "path": "frontend/src/app/api/settings/client-registration-policy/route.ts",
       "root": "frontend/src/",
       "kind": "runtime",
@@ -13599,23 +13381,7 @@
       "discovery_task_id": "1.1.08"
     },
     {
-      "path": "frontend/src/components/app/chat/ChatFullscreen.tsx",
-      "root": "frontend/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.08"
-    },
-    {
       "path": "frontend/src/components/app/chat/ChatInput.tsx",
-      "root": "frontend/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.08"
-    },
-    {
-      "path": "frontend/src/components/app/chat/ChatWidget.tsx",
       "root": "frontend/src/",
       "kind": "runtime",
       "candidate_count": 0,
@@ -13666,14 +13432,6 @@
       "path": "frontend/src/components/app/chat/MarkdownContent.tsx",
       "root": "frontend/src/",
       "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.08"
-    },
-    {
-      "path": "frontend/src/components/app/chat/__tests__/ChatFullscreen.shortcuts.test.tsx",
-      "root": "frontend/src/",
-      "kind": "test",
       "candidate_count": 0,
       "review_status": "unverified",
       "discovery_task_id": "1.1.08"
@@ -13839,14 +13597,6 @@
       "discovery_task_id": "1.1.08"
     },
     {
-      "path": "frontend/src/components/app/clients/ServiceScheduleChangeModal.tsx",
-      "root": "frontend/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.08"
-    },
-    {
       "path": "frontend/src/components/app/clients/__tests__/ClientAutocomplete.test.tsx",
       "root": "frontend/src/",
       "kind": "test",
@@ -13968,14 +13718,6 @@
     },
     {
       "path": "frontend/src/components/app/clients/__tests__/ServiceRecordLinkResetResultModal.test.tsx",
-      "root": "frontend/src/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.08"
-    },
-    {
-      "path": "frontend/src/components/app/clients/__tests__/ServiceScheduleChangeModal.test.tsx",
       "root": "frontend/src/",
       "kind": "test",
       "candidate_count": 0,
@@ -14111,14 +13853,6 @@
       "discovery_task_id": "1.1.08"
     },
     {
-      "path": "frontend/src/components/app/contracts/StaffCompletionIframeModal.tsx",
-      "root": "frontend/src/",
-      "kind": "runtime",
-      "candidate_count": 4,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.08"
-    },
-    {
       "path": "frontend/src/components/app/contracts/__tests__/ContractAutomationsManager.test.tsx",
       "root": "frontend/src/",
       "kind": "test",
@@ -14131,14 +13865,6 @@
       "root": "frontend/src/",
       "kind": "test",
       "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.08"
-    },
-    {
-      "path": "frontend/src/components/app/contracts/__tests__/ContractCreationForm.iframe-fallback.test.tsx",
-      "root": "frontend/src/",
-      "kind": "test",
-      "candidate_count": 1,
       "review_status": "unverified",
       "discovery_task_id": "1.1.08"
     },
@@ -15035,22 +14761,6 @@
       "root": "frontend/src/",
       "kind": "runtime",
       "candidate_count": 11,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.08"
-    },
-    {
-      "path": "frontend/src/components/app/service-record/ServiceRecordDateSelectionDialog.test.tsx",
-      "root": "frontend/src/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.08"
-    },
-    {
-      "path": "frontend/src/components/app/service-record/ServiceRecordDateSelectionDialog.tsx",
-      "root": "frontend/src/",
-      "kind": "runtime",
-      "candidate_count": 3,
       "review_status": "reviewed",
       "discovery_task_id": "1.1.08"
     },
@@ -16935,22 +16645,6 @@
       "discovery_task_id": "1.1.08"
     },
     {
-      "path": "frontend/src/features/service-records/utils/schedule-change-error.test.ts",
-      "root": "frontend/src/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.08"
-    },
-    {
-      "path": "frontend/src/features/service-records/utils/schedule-change-error.ts",
-      "root": "frontend/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.08"
-    },
-    {
       "path": "frontend/src/features/system-templates/catalog.test.ts",
       "root": "frontend/src/",
       "kind": "test",
@@ -16980,14 +16674,6 @@
       "kind": "runtime",
       "candidate_count": 1,
       "review_status": "reviewed",
-      "discovery_task_id": "1.1.08"
-    },
-    {
-      "path": "frontend/src/features/system-templates/components/index.ts",
-      "root": "frontend/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
       "discovery_task_id": "1.1.08"
     },
     {
@@ -17306,7 +16992,7 @@
       "path": "frontend/src/hooks/useDashboardStats.ts",
       "root": "frontend/src/",
       "kind": "runtime",
-      "candidate_count": 1,
+      "candidate_count": 2,
       "review_status": "reviewed",
       "discovery_task_id": "1.1.08"
     },
@@ -18511,14 +18197,6 @@
       "discovery_task_id": "1.1.09"
     },
     {
-      "path": "frontend/tests/admin-nav.spec.ts",
-      "root": "frontend/tests/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.09"
-    },
-    {
       "path": "frontend/tests/admin-service-record-editor.spec.ts",
       "root": "frontend/tests/",
       "kind": "test",
@@ -18607,14 +18285,6 @@
       "discovery_task_id": "1.1.09"
     },
     {
-      "path": "frontend/tests/clients-service-schedule-change.spec.ts",
-      "root": "frontend/tests/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.09"
-    },
-    {
       "path": "frontend/tests/contract-creation.smoke.spec.ts",
       "root": "frontend/tests/",
       "kind": "test",
@@ -18648,22 +18318,6 @@
     },
     {
       "path": "frontend/tests/contracts-skeleton-loading.spec.ts",
-      "root": "frontend/tests/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.09"
-    },
-    {
-      "path": "frontend/tests/custom-template-variables.spec.ts",
-      "root": "frontend/tests/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.09"
-    },
-    {
-      "path": "frontend/tests/dashboard-activities-animation.spec.ts",
       "root": "frontend/tests/",
       "kind": "test",
       "candidate_count": 0,
@@ -18744,38 +18398,6 @@
     },
     {
       "path": "frontend/tests/staff-finalize.spec.ts",
-      "root": "frontend/tests/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.09"
-    },
-    {
-      "path": "frontend/tests/system-template-editor.spec.ts",
-      "root": "frontend/tests/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.09"
-    },
-    {
-      "path": "frontend/tests/system-template-preview.spec.ts",
-      "root": "frontend/tests/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.09"
-    },
-    {
-      "path": "frontend/tests/system-template-versions.spec.ts",
-      "root": "frontend/tests/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.09"
-    },
-    {
-      "path": "frontend/tests/system-templates-list.spec.ts",
       "root": "frontend/tests/",
       "kind": "test",
       "candidate_count": 0,
@@ -19103,14 +18725,6 @@
       "discovery_task_id": "1.1.10"
     },
     {
-      "path": "mobile/src/app/(shell)/chat/layout.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
       "path": "mobile/src/app/(shell)/chat/page.test.tsx",
       "root": "mobile/src/",
       "kind": "test",
@@ -19362,14 +18976,6 @@
       "path": "mobile/src/app/(shell)/dashboard/__tests__/dashboard-due.test.ts",
       "root": "mobile/src/",
       "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/app/(shell)/dashboard/analytics/page.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
       "candidate_count": 0,
       "review_status": "unverified",
       "discovery_task_id": "1.1.10"
@@ -19871,14 +19477,6 @@
       "discovery_task_id": "1.1.10"
     },
     {
-      "path": "mobile/src/app/(shell)/test/page.tsx",
-      "root": "mobile/src/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
       "path": "mobile/src/app/actions/locale.ts",
       "root": "mobile/src/",
       "kind": "runtime",
@@ -20023,59 +19621,11 @@
       "discovery_task_id": "1.1.10"
     },
     {
-      "path": "mobile/src/app/api/ai/chat/__tests__/route.test.ts",
+      "path": "mobile/src/app/api/ai/chat/stream/route.test.ts",
       "root": "mobile/src/",
       "kind": "test",
       "candidate_count": 0,
       "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/app/api/ai/chat/confirm/route.test.ts",
-      "root": "mobile/src/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/app/api/ai/chat/confirm/route.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 3,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/app/api/ai/chat/feedback/route.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 2,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/app/api/ai/chat/history/route.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 3,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/app/api/ai/chat/persist/route.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 3,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/app/api/ai/chat/sessions/[id]/route.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 6,
-      "review_status": "reviewed",
       "discovery_task_id": "1.1.10"
     },
     {
@@ -21135,46 +20685,6 @@
       "discovery_task_id": "1.1.10"
     },
     {
-      "path": "mobile/src/app/api/schedule-change-requests/[id]/approve/route.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 3,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/app/api/schedule-change-requests/[id]/reject/route.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 4,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/app/api/schedule-change-requests/__tests__/schedule-change-routes.test.ts",
-      "root": "mobile/src/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/app/api/schedule-change-requests/schedules/[scheduleId]/apply/route.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 4,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/app/api/schedule-change-requests/schedules/[scheduleId]/preview/route.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 3,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.10"
-    },
-    {
       "path": "mobile/src/app/api/service-record/[token]/__tests__/auth-routes.test.ts",
       "root": "mobile/src/",
       "kind": "test",
@@ -21208,22 +20718,6 @@
     },
     {
       "path": "mobile/src/app/api/service-record/[token]/link/route.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 3,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/app/api/service-record/[token]/schedule-change/preview/route.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 3,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/app/api/service-record/[token]/schedule-change/route.ts",
       "root": "mobile/src/",
       "kind": "runtime",
       "candidate_count": 3,
@@ -21575,22 +21069,6 @@
       "discovery_task_id": "1.1.10"
     },
     {
-      "path": "mobile/src/components/app/chat/AssistantMessage.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/components/app/chat/ChatFullscreen.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
       "path": "mobile/src/components/app/chat/ChatInput.tsx",
       "root": "mobile/src/",
       "kind": "runtime",
@@ -21615,63 +21093,7 @@
       "discovery_task_id": "1.1.10"
     },
     {
-      "path": "mobile/src/components/app/chat/ClientRegistrationWizard.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 5,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/components/app/chat/CodeBlock.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/components/app/chat/ContractSendWizard.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/components/app/chat/ContractStatusWizard.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/components/app/chat/LegacyChatPage.test.tsx",
-      "root": "mobile/src/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/components/app/chat/LegacyChatPage.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
       "path": "mobile/src/components/app/chat/LegacyTypingIndicator.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/components/app/chat/MarkdownContent.tsx",
       "root": "mobile/src/",
       "kind": "runtime",
       "candidate_count": 0,
@@ -21688,46 +21110,6 @@
     },
     {
       "path": "mobile/src/components/app/chat/MobileAgentPartRegistry.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/components/app/chat/__tests__/ChatFullscreen.shortcuts.test.tsx",
-      "root": "mobile/src/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/components/app/chat/__tests__/ClientRegistrationWizard.test.tsx",
-      "root": "mobile/src/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/components/app/chat/feedback-modal.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/components/app/chat/message-feedback.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/components/app/chat/tool-indicator.tsx",
       "root": "mobile/src/",
       "kind": "runtime",
       "candidate_count": 0,
@@ -21783,14 +21165,6 @@
       "discovery_task_id": "1.1.10"
     },
     {
-      "path": "mobile/src/components/app/clients/ServiceScheduleChangeModal.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
       "path": "mobile/src/components/app/clients/__tests__/ClientAutocomplete.test.tsx",
       "root": "mobile/src/",
       "kind": "test",
@@ -21816,14 +21190,6 @@
     },
     {
       "path": "mobile/src/components/app/clients/__tests__/ServiceRecordLinkResetResultModal.test.tsx",
-      "root": "mobile/src/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/components/app/clients/__tests__/ServiceScheduleChangeModal.test.tsx",
       "root": "mobile/src/",
       "kind": "test",
       "candidate_count": 0,
@@ -21871,54 +21237,6 @@
       "discovery_task_id": "1.1.10"
     },
     {
-      "path": "mobile/src/components/app/contracts/ContractCreationClientStep.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/components/app/contracts/ContractCreationEmployeeStep.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/components/app/contracts/ContractCreationReviewStep.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/components/app/contracts/ContractCreationScreen.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/components/app/contracts/ContractCreationSigningModal.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/components/app/contracts/ContractCreationVoucherStep.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
       "path": "mobile/src/components/app/contracts/__tests__/contract-pdf-viewer.test.tsx",
       "root": "mobile/src/",
       "kind": "test",
@@ -21940,14 +21258,6 @@
       "kind": "runtime",
       "candidate_count": 1,
       "review_status": "reviewed",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/components/app/contracts/index.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
       "discovery_task_id": "1.1.10"
     },
     {
@@ -23727,14 +23037,6 @@
       "discovery_task_id": "1.1.10"
     },
     {
-      "path": "mobile/src/components/ui/stepper.tsx",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
       "path": "mobile/src/components/ui/switch.test.tsx",
       "root": "mobile/src/",
       "kind": "test",
@@ -24103,30 +23405,6 @@
       "discovery_task_id": "1.1.10"
     },
     {
-      "path": "mobile/src/hooks/__tests__/useChatStream.confirmation.test.tsx",
-      "root": "mobile/src/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/hooks/__tests__/useChatStream.intercept.test.tsx",
-      "root": "mobile/src/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/hooks/__tests__/useChatStream.sse.test.tsx",
-      "root": "mobile/src/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
       "path": "mobile/src/hooks/__tests__/useClients.delete-concurrency.test.tsx",
       "root": "mobile/src/",
       "kind": "test",
@@ -24231,14 +23509,6 @@
       "discovery_task_id": "1.1.10"
     },
     {
-      "path": "mobile/src/hooks/contracts/useContractCreationFlow.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 7,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.10"
-    },
-    {
       "path": "mobile/src/hooks/index.ts",
       "root": "mobile/src/",
       "kind": "runtime",
@@ -24324,14 +23594,6 @@
       "kind": "runtime",
       "candidate_count": 0,
       "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/hooks/useChatStream.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 37,
-      "review_status": "reviewed",
       "discovery_task_id": "1.1.10"
     },
     {
@@ -24571,14 +23833,6 @@
       "root": "mobile/src/",
       "kind": "runtime",
       "candidate_count": 9,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/lib/api/feedback.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 1,
       "review_status": "reviewed",
       "discovery_task_id": "1.1.10"
     },
@@ -25255,22 +24509,6 @@
       "discovery_task_id": "1.1.10"
     },
     {
-      "path": "mobile/src/lib/service-records/schedule-change-error.test.ts",
-      "root": "mobile/src/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/lib/service-records/schedule-change-error.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
       "path": "mobile/src/lib/template-utils.ts",
       "root": "mobile/src/",
       "kind": "runtime",
@@ -25499,14 +24737,6 @@
       "root": "mobile/tests/",
       "kind": "test",
       "candidate_count": 1,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.11"
-    },
-    {
-      "path": "mobile/tests/chat-feedback.spec.ts",
-      "root": "mobile/tests/",
-      "kind": "test",
-      "candidate_count": 0,
       "review_status": "unverified",
       "discovery_task_id": "1.1.11"
     },
@@ -28743,6 +27973,27 @@
       "spec_mapping_note": "Non-catalog codes and plain strings; codes must split by business meaning, transport-free"
     },
     {
+      "id": "owner-fc9d7d1f172c",
+      "path": "backend/application/services/admin-service-record-target.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "Selected-case misses use NotFoundException with the registered RESOURCE_NOT_FOUND problem body. Ambiguity and retired-case writes use the registered problem exception helper.",
+      "seams": [
+        {
+          "line": 19,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        }
+      ],
+      "related_tests": [
+        "backend/test/e2e/baby-case-admin.e2e.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": "baby-records-3-3-case-admin",
+      "spec_mapping_status": "mapped-em-v1"
+    },
+    {
       "id": "owner-2697491355fe",
       "path": "backend/application/services/admin-service-record.service.ts",
       "root": "backend/application/",
@@ -31013,7 +30264,7 @@
       "public_codes": [],
       "outcome_evidence": null,
       "consumer_paths": [
-        "CLI scripts/remediate-document-storage-path-duplicates.ts"
+        "CLI backend/scripts/remediate-document-storage-path-duplicates.ts"
       ],
       "test_evidence": [
         "backend/test/services/document-storage-duplicate-remediator.spec.ts"
@@ -33656,422 +32907,6 @@
       "spec_mapping_note": "issue() generic Errors remapped to INTERNAL_ERROR; status/verify use result unions"
     },
     {
-      "id": "owner-ae01a698138b",
-      "path": "backend/application/services/schedule-change.service.ts",
-      "root": "backend/application/",
-      "classification": "migrated",
-      "reason": "Converted in 4c-2 (83dc3bcdb): all throws → codeOnlyProblemBody — 7 codes registered verbatim (PLANNED_DATE_UNAVAILABLE/INVALID_SCHEDULE_DATE/ALL_SESSIONS_SUBMITTED/REQUEST_ALREADY_PENDING/REQUEST_NOT_PENDING/SCHEDULE_DATE_NOT_POSTPONED/REQUEST_STALE), new SCHEDULE_CHANGE_UNCOMPUTABLE(409) for missing duration/date preconditions, 16 NFs → RESOURCE_NOT_FOUND, 7 lock conflicts → SERVICE_RECORD_WRITE_TARGET_CHANGED. Payload-only change; control flow identical.",
-      "seams": [
-        {
-          "line": 2,
-          "kinds": [
-            "raw_http_exception"
-          ]
-        },
-        {
-          "line": 3,
-          "kinds": [
-            "raw_http_exception"
-          ]
-        },
-        {
-          "line": 6,
-          "kinds": [
-            "raw_http_exception"
-          ]
-        },
-        {
-          "line": 103,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 121,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 125,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 126,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 192,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 196,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 202,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 210,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 223,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 260,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 261,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 288,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 289,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 295,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 308,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 332,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 334,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 336,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 348,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 353,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 384,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 396,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 398,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 404,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 430,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 449,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 459,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 597,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 602,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 622,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 624,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 631,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 633,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 648,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 653,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 655,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 662,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 679,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 694,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 823,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 833,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 835,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 840,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 845,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 859,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 861,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 879,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 881,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 909,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 920,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 935,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 940,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 942,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 949,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.01",
-      "spec_ids": [
-        "EM-CAT-01",
-        "EM-CORE-01",
-        "EM-ARCH-01",
-        "EM-MAP-03"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "HTTP schedule-change.controller + service-record-entry.controller"
-      ],
-      "test_evidence": [
-        "backend/test/unit/schedule-change.service.spec.ts",
-        "backend/test/e2e/service-record-mirror-request-races.e2e.spec.ts",
-        "backend/test/integration/schedule-change.controller.integration.spec.ts",
-        "backend/test/integration/service-record.schedule-change.integration.spec.ts"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-b",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "Non-catalog codes incl REQUEST_STALE and raw strings; concurrency-safe constraint handling"
-    },
-    {
       "id": "owner-1d1eaa6caa6e",
       "path": "backend/application/services/scheduler-lease.service.ts",
       "root": "backend/application/",
@@ -35267,8 +34102,7 @@
         "backend/test/e2e/service-record-confirm-provider-races.e2e.spec.ts",
         "backend/test/e2e/service-record-mirror-request-races.e2e.spec.ts",
         "backend/test/e2e/service-record-write-lock-races-lifecycle-client.e2e.spec.ts",
-        "backend/test/services/service-record-entry.service.spec.ts",
-        "backend/test/unit/schedule-change.service.spec.ts"
+        "backend/test/services/service-record-entry.service.spec.ts"
       ],
       "followup_task": null,
       "review_task": "1.1-batch-b",
@@ -39141,52 +37975,6 @@
       "spec_mapping_note": "logs and returns undefined; do not mask failure, structured logging"
     },
     {
-      "id": "owner-7dcf422bb365",
-      "path": "backend/application/usecases/eformsign-doc/update-client-contract-status.usecase.ts",
-      "root": "backend/application/",
-      "classification": "no-direct-error-boundary",
-      "reason": "Deprecated and unreferenced; raw NotFound L43/L52 unreachable.",
-      "seams": [
-        {
-          "line": 1,
-          "kinds": [
-            "raw_http_exception"
-          ]
-        },
-        {
-          "line": 43,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 52,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.01",
-      "spec_ids": [
-        "EM-ARCH-01",
-        "EM-CAT-01"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "none (dead code)"
-      ],
-      "test_evidence": [
-        "backend/test/usecases/eformsign-doc/update-client-contract-status.usecase.spec.ts"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-b",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "deprecated unreferenced raw NotFound; needs registered code if retained"
-    },
-    {
       "id": "owner-a8c5e53dd20c",
       "path": "backend/application/usecases/eformsign-doc/update-eformsign-doc-status.usecase.ts",
       "root": "backend/application/",
@@ -41101,7 +39889,7 @@
       "public_codes": [],
       "outcome_evidence": null,
       "consumer_paths": [
-        "CLI scripts/backfill-eformsign-docs.ts"
+        "CLI backend/scripts/backfill-eformsign-docs.ts"
       ],
       "test_evidence": [
         "backend/test/application/utils/eformsign-backfill-safety.spec.ts"
@@ -50290,58 +49078,6 @@
       "spec_mapping_note": "raw NotFound/Gone/Unauthorized; expiry raw 410 should be REQUEST_EXPIRED"
     },
     {
-      "id": "owner-f48eaee777e7",
-      "path": "backend/interface/controllers/schedule-change.controller.ts",
-      "root": "backend/interface/",
-      "classification": "migrated",
-      "reason": "Converted in 6.1c (eae8a9849, audit SHIP 61cb, merge b4d08fea2): controller bodies -> registered problem codes; statuses preserved; tombstone 410s kept; receipts-lockout 423 + OAuth ?authError= redirect gaps carried.",
-      "seams": [
-        {
-          "line": 13,
-          "kinds": [
-            "http_endpoint"
-          ]
-        },
-        {
-          "line": 21,
-          "kinds": [
-            "http_endpoint"
-          ]
-        },
-        {
-          "line": 31,
-          "kinds": [
-            "http_endpoint"
-          ]
-        },
-        {
-          "line": 37,
-          "kinds": [
-            "http_endpoint"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.04",
-      "spec_ids": [
-        "EM-API-01",
-        "EM-CAT-01",
-        "EM-VAL-04",
-        "EM-API-02"
-      ],
-      "public_codes": [],
-      "outcome_evidence": "Raw 400 and {code} bodies; no registered code/outcome.",
-      "consumer_paths": [
-        "/schedule-change-requests/*; web/mobile schedule UI"
-      ],
-      "test_evidence": [
-        "backend/test/integration/schedule-change.controller.integration.spec.ts"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-a",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "ParseIntPipe raw and delegated raw strings/{code}; register codes in problem body 4c-2 서비스 throw는 전환됨; 컨트롤러 ParseIntPipe raw 400은 별도 단위(carried)."
-    },
-    {
       "id": "owner-2eed8aeecd0a",
       "path": "backend/interface/controllers/service-record-entry.controller.ts",
       "root": "backend/interface/",
@@ -50469,77 +49205,114 @@
       "id": "owner-acef1a31c99d",
       "path": "backend/interface/controllers/system-setting.controller.ts",
       "root": "backend/interface/",
-      "classification": "no-direct-error-boundary",
-      "reason": "No error construction in this file; SystemSettingService/MessageSenderApprovalService produce the raw 4xx (batch B).",
+      "classification": "approved-exception",
+      "reason": "Reviewed user-approved PR #923 approved04 branch-context guard (56e2da219520d9aa188b6bc45672ea73b1baf141): requireExpectedBranch rejects an explicitly supplied expectedBranchId that differs from the authenticated tenant branch before calling the service. The intentional structured ConflictException response is HTTP 409 with local-only code BRANCH_CONTEXT_CHANGED and fixed Korean message “지점이 변경됐어요. 화면을 새로고침한 뒤 다시 시도해 주세요.”; it includes no supplied/actual branch IDs, input values or internal diagnostic text. This specific guard retains the existing local-code compatibility convention documented in docs/error-management.md (호환성 경계 and Task 9.1 carried BRANCH_CONTEXT_CHANGED gap). The intake gate matches the exception-class import/throw even for this structured body. Registration approves only this reviewed guard; it does not reclassify downstream legacy errors, exempt a root or change any scanner, suppression or debt cap. SystemSettingService/MessageSenderApprovalService continue to own their separate error construction; this controller now directly owns the branch guard.",
       "seams": [
         {
-          "line": 51,
+          "line": 1,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 55,
           "kinds": [
             "http_endpoint"
           ]
         },
         {
-          "line": 61,
+          "line": 65,
           "kinds": [
             "http_endpoint"
           ]
         },
         {
-          "line": 81,
+          "line": 85,
           "kinds": [
             "http_endpoint"
           ]
         },
         {
-          "line": 95,
+          "line": 99,
           "kinds": [
             "http_endpoint"
           ]
         },
         {
-          "line": 106,
+          "line": 125,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 133,
           "kinds": [
             "http_endpoint"
           ]
         },
         {
-          "line": 126,
+          "line": 143,
           "kinds": [
             "http_endpoint"
           ]
         },
         {
-          "line": 135,
+          "line": 156,
           "kinds": [
             "http_endpoint"
           ]
         },
         {
-          "line": 152,
+          "line": 167,
           "kinds": [
             "http_endpoint"
           ]
         },
         {
-          "line": 175,
+          "line": 192,
           "kinds": [
             "http_endpoint"
           ]
         },
         {
-          "line": 217,
+          "line": 218,
           "kinds": [
             "http_endpoint"
           ]
         },
         {
-          "line": 240,
+          "line": 227,
           "kinds": [
             "http_endpoint"
           ]
         },
         {
-          "line": 262,
+          "line": 244,
+          "kinds": [
+            "http_endpoint"
+          ]
+        },
+        {
+          "line": 267,
+          "kinds": [
+            "http_endpoint"
+          ]
+        },
+        {
+          "line": 309,
+          "kinds": [
+            "http_endpoint"
+          ]
+        },
+        {
+          "line": 332,
+          "kinds": [
+            "http_endpoint"
+          ]
+        },
+        {
+          "line": 354,
           "kinds": [
             "http_endpoint"
           ]
@@ -50547,20 +49320,25 @@
       ],
       "discovery_task_id": "1.1.04",
       "spec_ids": [
-        "EM-API-01"
+        "EM-API-01",
+        "EM-CAT-03",
+        "EM-CHANGE-01",
+        "EM-ARCH-01"
       ],
-      "public_codes": [],
-      "outcome_evidence": "No user-facing error emitted in this file.",
+      "public_codes": [
+        "BRANCH_CONTEXT_CHANGED"
+      ],
+      "outcome_evidence": "The existing parameterized HTTP regression covers policy summary/config reads, config update/preview, policy activation update and past-trigger update: captured branch A against authenticated branch B returns 409 with BRANCH_CONTEXT_CHANGED and all mocked SystemSettingService calls remain 0. A matching branch B reaches the selected service once with branch B. Refusal therefore precedes policy reads/writes (NOT_APPLIED semantics); the body is code/message only, without a serialized operationOutcome.",
       "consumer_paths": [
         "/settings/* (notification preferences, sender approval, automation policies, ribbon)"
       ],
       "test_evidence": [
-        "backend/test/integration/system-setting.controller.integration.spec.ts"
+        "backend/test/integration/system-setting.controller.integration.spec.ts (it.each: fences captured branch A before %s %s on authenticated branch B; six policy routes)"
       ],
-      "followup_task": null,
-      "review_task": "1.1-batch-a",
+      "followup_task": "BRANCH_CONTEXT_CHANGED remains outside the shared catalog; the existing Task 9.1 gap-report/catalog decision remains carried. This registration does not approve a new catalog code.",
+      "review_task": "1.1-batch-a; pr923-approved04-error-intake (independent review pending)",
       "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "no error construction; settings/approval services produce raw 4xx"
+      "spec_mapping_note": "Specific approved04 structured 409 compatibility exception, not a registered Problem Details contract. NOT_APPLIED describes pre-service semantics, not a serialized outcome field. Existing regression paths are evidence pointers; this inventory update does not claim those integration tests were executed or an independent review passed."
     },
     {
       "id": "owner-83d5e4e8b988",
@@ -51209,39 +49987,6 @@
       "review_task": "1.1-batch-c",
       "spec_mapping_status": "mapped-em-v1",
       "spec_mapping_note": "Server action returns raw strings and axios message with no shared problem code."
-    },
-    {
-      "id": "owner-8ffaa381edaa",
-      "path": "frontend/src/app/(protected)/admin/agent/page.tsx",
-      "root": "frontend/src/",
-      "classification": "migrated",
-      "reason": "Converted in 6.1f (002e86782, audit SHIP 61fb, merge pending): client error policy — code-based comparisons, authored Korean outcomes (no raw upstream internals), mutation failures surfaced; jest 307/1812, tsc 0, eslint 0e; +2 adjacent-file deviations.",
-      "seams": [
-        {
-          "line": 46,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.08",
-      "spec_ids": [
-        "EM-ARCH-05",
-        "EM-CORE-01",
-        "EM-CAT-01",
-        "EM-CHANGE-03",
-        "EM-OBS-04"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "어드민 에이전트 진단 화면"
-      ],
-      "test_evidence": [],
-      "followup_task": null,
-      "review_task": "1.1-batch-c",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "Local error InfoCard, plain Error thrown, emergency-disable failures silently ignored."
     },
     {
       "id": "owner-a8dfacb40536",
@@ -52885,9 +51630,7 @@
       ],
       "public_codes": [],
       "outcome_evidence": "Delegates every error response to ai/agent/_proxy.ts; no local error handling.",
-      "consumer_paths": [
-        "frontend/src/app/(protected)/admin/agent/page.tsx (diagnostics actions)"
-      ],
+      "consumer_paths": [],
       "test_evidence": [
         "frontend/src/app/api/ai/agent/__tests__/proxy.test.ts"
       ],
@@ -52918,9 +51661,7 @@
       ],
       "public_codes": [],
       "outcome_evidence": "Delegates every error response to ai/agent/_proxy.ts; no local error handling.",
-      "consumer_paths": [
-        "frontend/src/app/(protected)/admin/agent/page.tsx (diagnostics)"
-      ],
+      "consumer_paths": [],
       "test_evidence": [
         "frontend/src/app/api/ai/agent/__tests__/proxy.test.ts"
       ],
@@ -52951,9 +51692,7 @@
       ],
       "public_codes": [],
       "outcome_evidence": "Delegates every error response to ai/agent/_proxy.ts; no local error handling.",
-      "consumer_paths": [
-        "frontend/src/app/(protected)/admin/agent/page.tsx (emergency disable)"
-      ],
+      "consumer_paths": [],
       "test_evidence": [
         "frontend/src/app/api/ai/agent/__tests__/proxy.test.ts"
       ],
@@ -57465,178 +56204,6 @@
       "spec_mapping_note": "410 tombstone emits non-catalog EFORMSIGN_CREDENTIALS_SERVER_ONLY with raw English body"
     },
     {
-      "id": "owner-aa0104d3eb83",
-      "path": "frontend/src/app/api/schedule-change-requests/[id]/approve/route.ts",
-      "root": "frontend/src/",
-      "classification": "migrated",
-      "reason": "Converted in 4c-3 (4ec3297e8): raw 401 → unauthorizedResponse, upstream/raw-500 catch → errorResponse problem passthrough, success → backendJsonResponse+withNoStore.",
-      "seams": [
-        {
-          "line": 11,
-          "kinds": [
-            "http_endpoint"
-          ]
-        },
-        {
-          "line": 25,
-          "kinds": [
-            "catch_boundary"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.08",
-      "spec_ids": [
-        "EM-API-01",
-        "EM-API-02",
-        "EM-API-04",
-        "EM-API-05",
-        "EM-CAT-01"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "frontend/src/features/clients/api/clients.api.ts"
-      ],
-      "test_evidence": [],
-      "followup_task": null,
-      "review_task": "1.1-batch-c",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "Raw 401 and upstream body passthrough or raw 500; ignores problem contract"
-    },
-    {
-      "id": "owner-13a9a980c377",
-      "path": "frontend/src/app/api/schedule-change-requests/[id]/reject/route.ts",
-      "root": "frontend/src/",
-      "classification": "migrated",
-      "reason": "Converted in 4c-3 (4ec3297e8): raw 401 → unauthorizedResponse, upstream/raw-500 catch → errorResponse problem passthrough, success → backendJsonResponse+withNoStore.",
-      "seams": [
-        {
-          "line": 11,
-          "kinds": [
-            "http_endpoint"
-          ]
-        },
-        {
-          "line": 18,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 26,
-          "kinds": [
-            "catch_boundary"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.08",
-      "spec_ids": [
-        "EM-API-01",
-        "EM-API-02",
-        "EM-API-04",
-        "EM-API-05",
-        "EM-CAT-01"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "frontend/src/features/clients/api/clients.api.ts"
-      ],
-      "test_evidence": [],
-      "followup_task": null,
-      "review_task": "1.1-batch-c",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "Raw 401 and upstream passthrough or raw 500"
-    },
-    {
-      "id": "owner-114e6f1d3549",
-      "path": "frontend/src/app/api/schedule-change-requests/schedules/[scheduleId]/apply/route.ts",
-      "root": "frontend/src/",
-      "classification": "migrated",
-      "reason": "Converted in 4c-3 (4ec3297e8): raw 401 → unauthorizedResponse, upstream/raw-500 catch → errorResponse problem passthrough, success → backendJsonResponse+withNoStore.",
-      "seams": [
-        {
-          "line": 15,
-          "kinds": [
-            "http_endpoint"
-          ]
-        },
-        {
-          "line": 21,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 40,
-          "kinds": [
-            "catch_boundary"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.08",
-      "spec_ids": [
-        "EM-API-01",
-        "EM-API-02",
-        "EM-API-04",
-        "EM-API-05",
-        "EM-CAT-01"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "frontend/src/features/service-records/api/service-records.api.ts"
-      ],
-      "test_evidence": [
-        "frontend/src/app/api/schedule-change-requests/schedules/__tests__/schedule-change-routes.test.ts"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-c",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "Raw 401/400/500 plus upstream passthrough; no shared helper"
-    },
-    {
-      "id": "owner-c3f4352ee375",
-      "path": "frontend/src/app/api/schedule-change-requests/schedules/[scheduleId]/preview/route.ts",
-      "root": "frontend/src/",
-      "classification": "migrated",
-      "reason": "Converted in 4c-3 (4ec3297e8): raw 401 → unauthorizedResponse, upstream/raw-500 catch → errorResponse problem passthrough, success → backendJsonResponse+withNoStore.",
-      "seams": [
-        {
-          "line": 8,
-          "kinds": [
-            "http_endpoint"
-          ]
-        },
-        {
-          "line": 24,
-          "kinds": [
-            "catch_boundary"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.08",
-      "spec_ids": [
-        "EM-API-01",
-        "EM-API-02",
-        "EM-API-04",
-        "EM-API-05",
-        "EM-CAT-01"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "frontend/src/features/service-records/api/service-records.api.ts"
-      ],
-      "test_evidence": [
-        "frontend/src/app/api/schedule-change-requests/schedules/__tests__/schedule-change-routes.test.ts"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-c",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "Raw 401, upstream passthrough and raw 500 instead of shared contract"
-    },
-    {
       "id": "owner-8d8fc45ea99e",
       "path": "frontend/src/app/api/settings/client-registration-policy/route.ts",
       "root": "frontend/src/",
@@ -59458,65 +58025,12 @@
       ],
       "test_evidence": [
         "frontend/src/components/app/contracts/ContractCreationForm.test.tsx",
-        "frontend/src/components/app/contracts/__tests__/ContractCreationForm.iframe-fallback.test.tsx",
         "frontend/src/components/app/contracts/__tests__/ContractCreationForm.initial-client.test.tsx"
       ],
       "followup_task": null,
       "review_task": "1.1-batch-c",
       "spec_mapping_status": "mapped-em-v1",
       "spec_mapping_note": "Extensive legacy getUserErrorMessage/getApiErrorMessage for eformsign and contracts"
-    },
-    {
-      "id": "owner-e67a9ca797bb",
-      "path": "frontend/src/components/app/contracts/StaffCompletionIframeModal.tsx",
-      "root": "frontend/src/",
-      "classification": "migrated",
-      "reason": "Converted in 6.1f (002e86782, audit SHIP 61fb, merge pending): client error policy — code-based comparisons, authored Korean outcomes (no raw upstream internals), mutation failures surfaced; jest 307/1812, tsc 0, eslint 0e; +2 adjacent-file deviations.",
-      "seams": [
-        {
-          "line": 25,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 52,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 74,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 76,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.08",
-      "spec_ids": [
-        "EM-CORE-01",
-        "EM-FE-04",
-        "EM-MAP-04",
-        "EM-CHANGE-03"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "contracts/page.tsx"
-      ],
-      "test_evidence": [
-        "frontend/src/components/app/contracts/__tests__/ContractCreationForm.iframe-fallback.test.tsx"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-c",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "Relays raw eformsign/sdk messages with Korean fallback; no structured contract"
     },
     {
       "id": "owner-b5bd6d63fa41",
@@ -60431,51 +58945,6 @@
       "review_task": "1.1-batch-c",
       "spec_mapping_status": "mapped-em-v1",
       "spec_mapping_note": "status-keyed raw Korean strings (470-500,1339-47); no registered codes or problem-details"
-    },
-    {
-      "id": "owner-f1b400311ef5",
-      "path": "frontend/src/components/app/service-record/ServiceRecordDateSelectionDialog.tsx",
-      "root": "frontend/src/",
-      "classification": "no-direct-error-boundary",
-      "reason": "Only local Korean-business-day validation (getBlockedMessage lines 197-206, applyError line 282) and a presentational render of the caller-supplied error string at line 466; the component performs no API error logic.",
-      "seams": [
-        {
-          "line": 107,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 162,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 178,
-          "kinds": [
-            "catch_boundary"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.08",
-      "spec_ids": [
-        "EM-VAL-01",
-        "EM-VAL-02",
-        "EM-UI-02"
-      ],
-      "public_codes": [],
-      "outcome_evidence": "Owns no API error behavior; validation is local and request errors are shown as a passed-in string.",
-      "consumer_paths": [
-        "frontend/src/components/app/service-record/ServiceRecordAdminWizard.tsx"
-      ],
-      "test_evidence": [
-        "frontend/src/components/app/service-record/ServiceRecordDateSelectionDialog.test.tsx"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-c",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "local business-day validation and presentational caller error; performs no API error logic"
     },
     {
       "id": "owner-b6dcf43ac31b",
@@ -62130,7 +60599,6 @@
       "public_codes": [],
       "outcome_evidence": null,
       "consumer_paths": [
-        "ChatFullscreen.tsx",
         "LegacyChatPage.tsx",
         "AssistantMessage.tsx"
       ],
@@ -62182,10 +60650,16 @@
       "path": "frontend/src/hooks/useDashboardStats.ts",
       "root": "frontend/src/",
       "classification": "no-direct-error-boundary",
-      "reason": "Query hooks; fetchDashboardStats throws a status-only Error at line 31 and no error state or copy is authored here.",
+      "reason": "Query hooks; fetchDashboardStats throws a status-only Error and the optional scoped query rejects requests when auth enablement or captured branch alignment is unavailable. User-facing error state and retry copy are owned by ChatWorkspaceStats.",
       "seams": [
         {
-          "line": 31,
+          "line": 35,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 47,
           "kinds": [
             "throw_or_reject"
           ]
@@ -62197,15 +60671,19 @@
         "EM-FE-02"
       ],
       "public_codes": [],
-      "outcome_evidence": "Error handling is delegated to the dashboard page.",
+      "outcome_evidence": "Error handling is delegated to consumers. ChatWorkspaceStats displays unavailable counts as an em dash and source-specific retry alerts; the scoped query guard performs no API call when unavailable.",
       "consumer_paths": [
-        "app/(protected)/dashboard/page.tsx"
+        "app/(protected)/dashboard/page.tsx",
+        "frontend/src/components/app/chat/ChatWorkspaceStats.tsx"
       ],
-      "test_evidence": [],
+      "test_evidence": [
+        "frontend/src/hooks/useDashboardStats.test.tsx",
+        "frontend/src/components/app/chat/ChatWorkspaceStats.test.tsx"
+      ],
       "followup_task": null,
       "review_task": "1.1-batch-c",
       "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "fetchDashboardStats throws status-only Error (31); no copy authored"
+      "spec_mapping_note": "fetchDashboardStats status-only Error (35) and optional scoped query enablement/alignment guard (47); no raw upstream error copy is authored"
     },
     {
       "id": "owner-349e7cd710d8",
@@ -62242,8 +60720,7 @@
       "public_codes": [],
       "outcome_evidence": null,
       "consumer_paths": [
-        "ContractCreationForm.tsx",
-        "StaffCompletionIframeModal.tsx"
+        "ContractCreationForm.tsx"
       ],
       "test_evidence": [],
       "followup_task": null,
@@ -63194,7 +61671,7 @@
       "public_codes": [],
       "outcome_evidence": "Privacy sanitization only; no user-facing copy.",
       "consumer_paths": [
-        "frontend/src/sentry.client.config.ts",
+        "frontend/src/instrumentation-client.ts",
         "frontend/src/sentry.server.config.ts",
         "frontend/src/sentry.edge.config.ts",
         "frontend/src/lib/observability/capture-api-error.ts"
@@ -65588,152 +64065,14 @@
       "spec_mapping_note": "Forwards raw Unauthorized 401 and raw Upstream unavailable 502."
     },
     {
-      "id": "owner-9df6fe6ea814",
-      "path": "mobile/src/app/api/ai/chat/confirm/route.ts",
+      "id": "owner-aa33b21bf336",
+      "path": "mobile/src/app/api/ai/chat/stream/route.ts",
       "root": "mobile/src/",
       "classification": "migrated",
       "reason": "Converted in 6h1 (efb566de0, corr fdd2dad1a): raw bodies → mobile problem-responses helpers; check-email false-success 제거; refresh cookie-clearing 유지.",
       "seams": [
         {
-          "line": 18,
-          "kinds": [
-            "http_endpoint"
-          ]
-        },
-        {
-          "line": 40,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 49,
-          "kinds": [
-            "catch_boundary"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.10",
-      "spec_ids": [
-        "EM-API-01",
-        "EM-API-02",
-        "EM-CAT-01",
-        "EM-VAL-04",
-        "EM-MAP-04"
-      ],
-      "public_codes": [
-        "VALIDATION_FAILED"
-      ],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "mobile/src/hooks/useChatStream.ts:308"
-      ],
-      "test_evidence": [
-        "mobile/src/app/api/ai/chat/confirm/route.test.ts"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-d",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "Shared parseBody but raw 401 and legacy non-catalog UPSTREAM_ERROR response."
-    },
-    {
-      "id": "owner-df00f968a405",
-      "path": "mobile/src/app/api/ai/chat/feedback/route.ts",
-      "root": "mobile/src/",
-      "classification": "migrated",
-      "reason": "Converted in 6h1 (efb566de0, corr fdd2dad1a): raw bodies → mobile problem-responses helpers; check-email false-success 제거; refresh cookie-clearing 유지.",
-      "seams": [
-        {
-          "line": 22,
-          "kinds": [
-            "http_endpoint"
-          ]
-        },
-        {
-          "line": 44,
-          "kinds": [
-            "catch_boundary"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.10",
-      "spec_ids": [
-        "EM-API-01",
-        "EM-API-02",
-        "EM-CAT-01",
-        "EM-VAL-04"
-      ],
-      "public_codes": [
-        "VALIDATION_FAILED"
-      ],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "mobile/src/lib/api/feedback.ts:9",
-        "mobile/src/components/app/chat/ChatFullscreen.tsx:118"
-      ],
-      "test_evidence": [
-        "mobile/src/app/api/ai/chat/__tests__/route.test.ts"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-d",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "Shared parseBody but raw 401 and raw English 500 body."
-    },
-    {
-      "id": "owner-f5c080929fb5",
-      "path": "mobile/src/app/api/ai/chat/history/route.ts",
-      "root": "mobile/src/",
-      "classification": "migrated",
-      "reason": "Converted in 6h1 (efb566de0, corr fdd2dad1a): raw bodies → mobile problem-responses helpers; check-email false-success 제거; refresh cookie-clearing 유지.",
-      "seams": [
-        {
-          "line": 44,
-          "kinds": [
-            "http_endpoint"
-          ]
-        },
-        {
-          "line": 86,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 91,
-          "kinds": [
-            "catch_boundary"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.10",
-      "spec_ids": [
-        "EM-API-01",
-        "EM-API-02",
-        "EM-CAT-01",
-        "EM-MAP-04"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "mobile/src/hooks/useChatStream.ts:369"
-      ],
-      "test_evidence": [
-        "mobile/src/app/api/ai/chat/__tests__/route.test.ts"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-d",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "Raw 401, raw English param 400, legacy upstreamJsonErrorResponse."
-    },
-    {
-      "id": "owner-368d29aced35",
-      "path": "mobile/src/app/api/ai/chat/persist/route.ts",
-      "root": "mobile/src/",
-      "classification": "migrated",
-      "reason": "Converted in 6h1 (efb566de0, corr fdd2dad1a): raw bodies → mobile problem-responses helpers; check-email false-success 제거; refresh cookie-clearing 유지.",
-      "seams": [
-        {
-          "line": 22,
+          "line": 25,
           "kinds": [
             "http_endpoint"
           ]
@@ -65745,120 +64084,7 @@
           ]
         },
         {
-          "line": 56,
-          "kinds": [
-            "catch_boundary"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.10",
-      "spec_ids": [
-        "EM-API-01",
-        "EM-API-02",
-        "EM-CAT-01",
-        "EM-VAL-04",
-        "EM-MAP-04"
-      ],
-      "public_codes": [
-        "VALIDATION_FAILED"
-      ],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "mobile/src/hooks/useChatStream.ts:233"
-      ],
-      "test_evidence": [
-        "mobile/src/app/api/ai/chat/__tests__/route.test.ts"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-d",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "Shared parseBody but raw 401 and legacy upstreamJsonErrorResponse."
-    },
-    {
-      "id": "owner-3506fa97d624",
-      "path": "mobile/src/app/api/ai/chat/sessions/[id]/route.ts",
-      "root": "mobile/src/",
-      "classification": "migrated",
-      "reason": "Converted in 6h1 (efb566de0, corr fdd2dad1a): raw bodies → mobile problem-responses helpers; check-email false-success 제거; refresh cookie-clearing 유지.",
-      "seams": [
-        {
-          "line": 28,
-          "kinds": [
-            "http_endpoint"
-          ]
-        },
-        {
-          "line": 53,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
           "line": 58,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 67,
-          "kinds": [
-            "http_endpoint"
-          ]
-        },
-        {
-          "line": 92,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 101,
-          "kinds": [
-            "catch_boundary"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.10",
-      "spec_ids": [
-        "EM-API-01",
-        "EM-API-02",
-        "EM-CAT-01",
-        "EM-MAP-04"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "mobile/src/hooks/useChatStream.ts:973"
-      ],
-      "test_evidence": [
-        "mobile/src/app/api/ai/chat/__tests__/route.test.ts"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-d",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "Raw 401/session-id 400 and legacy upstreamJsonErrorResponse in GET/DELETE."
-    },
-    {
-      "id": "owner-aa33b21bf336",
-      "path": "mobile/src/app/api/ai/chat/stream/route.ts",
-      "root": "mobile/src/",
-      "classification": "migrated",
-      "reason": "Converted in 6h1 (efb566de0, corr fdd2dad1a): raw bodies → mobile problem-responses helpers; check-email false-success 제거; refresh cookie-clearing 유지.",
-      "seams": [
-        {
-          "line": 20,
-          "kinds": [
-            "http_endpoint"
-          ]
-        },
-        {
-          "line": 45,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 56,
           "kinds": [
             "catch_boundary"
           ]
@@ -65875,17 +64101,14 @@
         "VALIDATION_FAILED"
       ],
       "outcome_evidence": null,
-      "consumer_paths": [
-        "mobile/src/hooks/useChatStream.ts:512",
-        "mobile/src/components/app/chat/ChatFullscreen.tsx"
-      ],
+      "consumer_paths": [],
       "test_evidence": [
-        "mobile/src/app/api/ai/chat/__tests__/route.test.ts"
+        "mobile/src/app/api/ai/chat/stream/route.test.ts"
       ],
       "followup_task": null,
       "review_task": "1.1-batch-d",
       "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "Shared parseBody but raw 401 and legacy upstreamSseErrorResponse on SSE."
+      "spec_mapping_note": "Retained unchanged as a D13 cutover sentinel until legacy removal is authorized; uses shared parseBody and problem-response helpers. Direct route tests cover auth refusal, body validation, successful stream forwarding and sanitized upstream/transport SSE errors."
     },
     {
       "id": "owner-e3a601cb213a",
@@ -66033,8 +64256,7 @@
       "public_codes": [],
       "outcome_evidence": null,
       "consumer_paths": [
-        "mobile/src/services/api.ts:262",
-        "mobile/middleware.ts:202"
+        "mobile/src/services/api.ts:262"
       ],
       "test_evidence": [],
       "followup_task": null,
@@ -67592,7 +65814,6 @@
       "public_codes": [],
       "outcome_evidence": null,
       "consumer_paths": [
-        "mobile/src/hooks/contracts/useContractCreationFlow.ts:889",
         "mobile/src/app/(shell)/contracts/new/page.tsx:892"
       ],
       "test_evidence": [
@@ -70152,202 +68373,6 @@
       "spec_mapping_note": "tombstone raw body with non-catalog EFORMSIGN_CREDENTIALS_SERVER_ONLY and English error"
     },
     {
-      "id": "owner-0e8c77fa0adc",
-      "path": "mobile/src/app/api/schedule-change-requests/[id]/approve/route.ts",
-      "root": "mobile/src/",
-      "classification": "migrated",
-      "reason": "Converted in 4c-3 (4ec3297e8): raw English 400s → local problem helper (VALIDATION_FAILED, path/body pointers); shared-helper flow unchanged.",
-      "seams": [
-        {
-          "line": 19,
-          "kinds": [
-            "http_endpoint"
-          ]
-        },
-        {
-          "line": 35,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 36,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.10",
-      "spec_ids": [
-        "EM-API-01",
-        "EM-API-02",
-        "EM-CAT-01",
-        "EM-VAL-03"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "mobile/src/hooks/useClients.ts:46"
-      ],
-      "test_evidence": [
-        "mobile/src/app/api/schedule-change-requests/__tests__/schedule-change-routes.test.ts"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-d",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "raw English {error} 400 for invalid request id; shared helpers otherwise"
-    },
-    {
-      "id": "owner-912f7e71d61c",
-      "path": "mobile/src/app/api/schedule-change-requests/[id]/reject/route.ts",
-      "root": "mobile/src/",
-      "classification": "migrated",
-      "reason": "Converted in 4c-3 (4ec3297e8): raw English 400s → local problem helper (VALIDATION_FAILED, path/body pointers); shared-helper flow unchanged.",
-      "seams": [
-        {
-          "line": 25,
-          "kinds": [
-            "http_endpoint"
-          ]
-        },
-        {
-          "line": 35,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 42,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 43,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.10",
-      "spec_ids": [
-        "EM-API-01",
-        "EM-API-02",
-        "EM-CAT-01",
-        "EM-VAL-03"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "mobile/src/hooks/useClients.ts:50"
-      ],
-      "test_evidence": [
-        "mobile/src/app/api/schedule-change-requests/__tests__/schedule-change-routes.test.ts"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-d",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "raw English {error} 400 for invalid request id; shared helpers otherwise"
-    },
-    {
-      "id": "owner-ca6f0bc8cd97",
-      "path": "mobile/src/app/api/schedule-change-requests/schedules/[scheduleId]/apply/route.ts",
-      "root": "mobile/src/",
-      "classification": "migrated",
-      "reason": "Converted in 4c-3 (4ec3297e8): raw English 400s → local problem helper (VALIDATION_FAILED, path/body pointers); shared-helper flow unchanged.",
-      "seams": [
-        {
-          "line": 27,
-          "kinds": [
-            "http_endpoint"
-          ]
-        },
-        {
-          "line": 37,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 51,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 52,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.10",
-      "spec_ids": [
-        "EM-API-01",
-        "EM-API-02",
-        "EM-CAT-01",
-        "EM-VAL-03"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "mobile/src/hooks/useServiceRecords.ts:53"
-      ],
-      "test_evidence": [
-        "mobile/src/app/api/schedule-change-requests/__tests__/schedule-change-routes.test.ts"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-d",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "raw English {error} bodies for invalid schedule id/date instead of validation helpers"
-    },
-    {
-      "id": "owner-39c924ef92ca",
-      "path": "mobile/src/app/api/schedule-change-requests/schedules/[scheduleId]/preview/route.ts",
-      "root": "mobile/src/",
-      "classification": "migrated",
-      "reason": "Converted in 4c-3 (4ec3297e8): raw English 400s → local problem helper (VALIDATION_FAILED, path/body pointers); shared-helper flow unchanged.",
-      "seams": [
-        {
-          "line": 19,
-          "kinds": [
-            "http_endpoint"
-          ]
-        },
-        {
-          "line": 34,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 35,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.10",
-      "spec_ids": [
-        "EM-API-01",
-        "EM-API-02",
-        "EM-CAT-01",
-        "EM-VAL-03"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "mobile/src/hooks/useServiceRecords.ts:43"
-      ],
-      "test_evidence": [
-        "mobile/src/app/api/schedule-change-requests/__tests__/schedule-change-routes.test.ts"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-d",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "raw English {error} 400 invalid schedule id alongside shared helper delegation"
-    },
-    {
       "id": "owner-4d1d47241f4a",
       "path": "mobile/src/app/api/service-record/[token]/context/route.ts",
       "root": "mobile/src/",
@@ -70521,92 +68546,6 @@
       "outcome_evidence": "Owns no error boundary; upstream failures are shaped by shared errorResponse.",
       "consumer_paths": [
         "mobile/src/app/(public)/service-record/[token]/page.tsx:250"
-      ],
-      "test_evidence": [],
-      "followup_task": null,
-      "review_task": "1.1-batch-d",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "catch delegates to shared errorResponse; no authored error body"
-    },
-    {
-      "id": "owner-1346a026c3ed",
-      "path": "mobile/src/app/api/service-record/[token]/schedule-change/preview/route.ts",
-      "root": "mobile/src/",
-      "classification": "no-direct-error-boundary",
-      "reason": "Catch at L14-L16 delegates to shared errorResponse; authors no error body.",
-      "seams": [
-        {
-          "line": 7,
-          "kinds": [
-            "http_endpoint"
-          ]
-        },
-        {
-          "line": 14,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 15,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.10",
-      "spec_ids": [
-        "EM-API-01",
-        "EM-API-02",
-        "EM-CAT-01"
-      ],
-      "public_codes": [],
-      "outcome_evidence": "Owns no error boundary; upstream failures are shaped by shared errorResponse.",
-      "consumer_paths": [
-        "mobile/src/app/(public)/service-record/[token]/page.tsx:492"
-      ],
-      "test_evidence": [],
-      "followup_task": null,
-      "review_task": "1.1-batch-d",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "catch delegates to shared errorResponse; no authored error body"
-    },
-    {
-      "id": "owner-fb65433f38c2",
-      "path": "mobile/src/app/api/service-record/[token]/schedule-change/route.ts",
-      "root": "mobile/src/",
-      "classification": "no-direct-error-boundary",
-      "reason": "Catch at L14-L16 delegates to shared errorResponse; authors no error body.",
-      "seams": [
-        {
-          "line": 7,
-          "kinds": [
-            "http_endpoint"
-          ]
-        },
-        {
-          "line": 14,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 15,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.10",
-      "spec_ids": [
-        "EM-API-01",
-        "EM-API-02",
-        "EM-CAT-01"
-      ],
-      "public_codes": [],
-      "outcome_evidence": "Owns no error boundary; upstream failures are shaped by shared errorResponse.",
-      "consumer_paths": [
-        "mobile/src/app/(public)/service-record/[token]/page.tsx:517"
       ],
       "test_evidence": [],
       "followup_task": null,
@@ -71523,8 +69462,7 @@
       "public_codes": [],
       "outcome_evidence": null,
       "consumer_paths": [
-        "mobile/src/hooks/useVoucherData.ts",
-        "mobile/src/components/app/chat/ClientRegistrationWizard.tsx"
+        "mobile/src/hooks/useVoucherData.ts"
       ],
       "test_evidence": [
         "mobile/src/app/api/voucher-price-infos/__tests__/route.test.ts"
@@ -71570,8 +69508,7 @@
       "public_codes": [],
       "outcome_evidence": null,
       "consumer_paths": [
-        "mobile/src/hooks/useVoucherData.ts",
-        "mobile/src/components/app/chat/ClientRegistrationWizard.tsx"
+        "mobile/src/hooks/useVoucherData.ts"
       ],
       "test_evidence": [
         "mobile/src/app/api/voucher-price-infos/__tests__/route.test.ts"
@@ -71635,66 +69572,6 @@
       "spec_mapping_note": "Mutation errors swallowed; hardcoded ko toasts need normalizer and single display control."
     },
     {
-      "id": "owner-0d6b52848e4d",
-      "path": "mobile/src/components/app/chat/ClientRegistrationWizard.tsx",
-      "root": "mobile/src/",
-      "classification": "migrated",
-      "reason": "Converted in 6.1g (686583ea3+f6af0485c, audit SHIP 61gb): mobile client error policy — authored Korean copy, code-based comparisons, surfaced mutation failures; jest 186/1208+32/172, tsc 0, eslint 0 (2 justified disables); usePushNotification lint residual declared.",
-      "seams": [
-        {
-          "line": 155,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 165,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 202,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 204,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 418,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.10",
-      "spec_ids": [
-        "EM-FE-01",
-        "EM-VAL-01",
-        "EM-VAL-02",
-        "EM-VAL-03",
-        "EM-KO-01"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "mobile/src/components/app/chat/LegacyChatPage.tsx",
-        "mobile/src/components/app/chat/AssistantMessage.tsx"
-      ],
-      "test_evidence": [
-        "mobile/src/components/app/chat/__tests__/ClientRegistrationWizard.test.tsx"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-d",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "Submit/validation via legacy helper; add normalizeApiError and field linking."
-    },
-    {
       "id": "owner-c24010216b94",
       "path": "mobile/src/components/app/clients/ClientAutocomplete.tsx",
       "root": "mobile/src/",
@@ -71718,9 +69595,7 @@
       "outcome_evidence": "Read errors use the shared normalized contract with suppress and refresh handling.",
       "consumer_paths": [
         "mobile/src/app/(shell)/contracts/new/page.tsx",
-        "mobile/src/app/(shell)/messages/new/page.tsx",
-        "mobile/src/components/app/chat/ContractSendWizard.tsx",
-        "mobile/src/components/app/chat/ContractStatusWizard.tsx"
+        "mobile/src/app/(shell)/messages/new/page.tsx"
       ],
       "test_evidence": [
         "mobile/src/components/app/clients/__tests__/ClientAutocomplete.test.tsx"
@@ -73252,76 +71127,6 @@
       "spec_mapping_note": "Toasts local strings via legacy helper and narrows catch to error.message; normalize."
     },
     {
-      "id": "owner-36dcbbc89f0e",
-      "path": "mobile/src/hooks/contracts/useContractCreationFlow.ts",
-      "root": "mobile/src/",
-      "classification": "removed",
-      "reason": "Removed as dead code in 5-4c (3bec2e441): reachable only via an unimported barrel + redirect route; blind iframe fallback hazard eliminated.",
-      "seams": [
-        {
-          "line": 584,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 813,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 823,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 854,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 895,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 956,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 987,
-          "kinds": [
-            "catch_boundary"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.10",
-      "spec_ids": [
-        "EM-FE-01",
-        "EM-FE-02",
-        "EM-KO-01",
-        "EM-COPY-03"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "mobile/src/app/(shell)/contracts/new/page.tsx"
-      ],
-      "test_evidence": [
-        "mobile/src/hooks/__tests__/useContractClientRegistration.test.tsx"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-d",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "showErrorToast wraps legacy helper; raw ko headless failure strings need catalog copy."
-    },
-    {
       "id": "owner-677e67552afd",
       "path": "mobile/src/hooks/use-documents.ts",
       "root": "mobile/src/",
@@ -73543,260 +71348,6 @@
       "spec_mapping_note": "Ad-hoc MobileAgentError codes/messages instead of shared catalog and mapping."
     },
     {
-      "id": "owner-c1cc758a4776",
-      "path": "mobile/src/hooks/useChatStream.ts",
-      "root": "mobile/src/",
-      "classification": "migrated",
-      "reason": "Converted in 6.1g (686583ea3+f6af0485c, audit SHIP 61gb): mobile client error policy — authored Korean copy, code-based comparisons, surfaced mutation failures; jest 186/1208+32/172, tsc 0, eslint 0 (2 justified disables); usePushNotification lint residual declared.",
-      "seams": [
-        {
-          "line": 141,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 242,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 281,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 290,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 298,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 321,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 331,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 342,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 344,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 360,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 389,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 419,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 444,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 469,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 492,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 526,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 533,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 591,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 601,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 655,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 665,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 681,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 722,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 754,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 761,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 819,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 829,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 882,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 892,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 907,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 916,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 925,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 937,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 946,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 965,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        },
-        {
-          "line": 976,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 985,
-          "kinds": [
-            "ui_error_handler"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.10",
-      "spec_ids": [
-        "EM-FE-01",
-        "EM-FE-02",
-        "EM-ASYNC-02",
-        "EM-KO-01",
-        "EM-COPY-04"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "mobile/src/components/app/chat/LegacyChatPage.tsx",
-        "mobile/src/components/app/chat/ChatFullscreen.tsx"
-      ],
-      "test_evidence": [
-        "mobile/src/hooks/__tests__/useChatStream.sse.test.tsx",
-        "mobile/src/hooks/__tests__/useChatStream.confirmation.test.tsx",
-        "mobile/src/hooks/__tests__/useChatStream.intercept.test.tsx"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-d",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "Pervasive legacy helper plus authored raw chat/retry copy; normalize and separate ack from result."
-    },
-    {
       "id": "owner-41656eee7f1d",
       "path": "mobile/src/hooks/useClients.ts",
       "root": "mobile/src/",
@@ -73869,7 +71420,6 @@
       "public_codes": [],
       "outcome_evidence": "No user-facing error behavior in this file.",
       "consumer_paths": [
-        "mobile/src/app/(shell)/dashboard/analytics/page.tsx",
         "mobile/src/components/app/root/contracts-prefetch-coordinator.tsx"
       ],
       "test_evidence": [],
@@ -73914,7 +71464,8 @@
       "public_codes": [],
       "outcome_evidence": null,
       "consumer_paths": [
-        "mobile/src/hooks/contracts/useContractCreationFlow.ts"
+        "mobile/src/app/(shell)/contracts/new/page.tsx",
+        "mobile/src/app/(shell)/contracts/page.tsx"
       ],
       "test_evidence": [],
       "followup_task": null,
@@ -74093,8 +71644,7 @@
       "outcome_evidence": null,
       "consumer_paths": [
         "mobile/src/components/app/employees/EmployeesTable.tsx",
-        "mobile/src/components/app/employees/EmployeeFormDialog.tsx",
-        "mobile/src/hooks/contracts/useContractCreationFlow.ts"
+        "mobile/src/components/app/employees/EmployeeFormDialog.tsx"
       ],
       "test_evidence": [
         "mobile/src/hooks/__tests__/useEmployeeWorkHistory.test.tsx",
@@ -74314,34 +71864,6 @@
       "spec_mapping_note": "Browser transport rejects raw errors and captures Sentry; normalize and define retry/capture ownership."
     },
     {
-      "id": "owner-f2b98bdcf991",
-      "path": "mobile/src/lib/api/feedback.ts",
-      "root": "mobile/src/",
-      "classification": "migrated",
-      "reason": "Converted in 6.1g (686583ea3+f6af0485c, audit SHIP 61gb): mobile client error policy — authored Korean copy, code-based comparisons, surfaced mutation failures; jest 186/1208+32/172, tsc 0, eslint 0 (2 justified disables); usePushNotification lint residual declared.",
-      "seams": [
-        {
-          "line": 17,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.10",
-      "spec_ids": [
-        "EM-FE-01",
-        "EM-CAT-01"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [],
-      "test_evidence": [],
-      "followup_task": null,
-      "review_task": "1.1-batch-d",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "Throws raw English Error outside shared contract; no static runtime consumer found."
-    },
-    {
       "id": "owner-75c141a0a6cf",
       "path": "mobile/src/lib/api/receipt-auth.ts",
       "root": "mobile/src/",
@@ -74377,10 +71899,10 @@
       "public_codes": [],
       "outcome_evidence": null,
       "consumer_paths": [
-        "mobile/src/app/api/receipt/[token]/status route.ts",
-        "mobile/src/app/api/receipt/[token]/verify route.ts",
-        "mobile/src/app/api/receipt/[token]/access route.ts",
-        "mobile/src/app/api/receipt/[token]/image route.ts"
+        "mobile/src/app/api/receipt/[token]/status/route.ts",
+        "mobile/src/app/api/receipt/[token]/verify/route.ts",
+        "mobile/src/app/api/receipt/[token]/access/route.ts",
+        "mobile/src/app/api/receipt/[token]/image/route.ts"
       ],
       "test_evidence": [
         "mobile/src/app/api/__tests__/receipt-routes.test.ts"
@@ -77187,57 +74709,6 @@
       "spec_mapping_note": "problem-contract bodies only; uncertain vendor outcome keeps the uncertainty marker"
     },
     {
-      "id": "owner-26a8e63c0e59",
-      "path": "backend/interface/controllers/eformsign-backup-export.controller.ts",
-      "root": "backend/interface/",
-      "classification": "approved-exception",
-      "reason": "Added by BJJ-454 (machine-only read-only export API, /internal/eformsign-backup/v1); discovered unclassified by the raw-error intake gate. Machine-to-machine compatibility exception like the eformsign webhook: the caller is the backup worker (BJJ-455), not a browser, and the error body is the versioned export contract {code, retryable, requestId, reasonCode?, retryAfterSeconds?} with its own closed code table (BJJ-454 contract §3.6, domain/eformsign-backup/export EXPORT_ERRORS). The file throws no raw exception; HttpException is referenced only at L75 inside the controller-scoped @Catch() filter (L51) to map a Nest 400 to INVALID_REQUEST, and every other error becomes a code-only 500 INTERNAL with no message or stack. Safeguards: unit spec asserts the exact key set per code and uniform 401/404 bodies; real-DB HTTP spec runs behind the global ValidationPipe and filters and sweeps responses and logs for token/PII.",
-      "seams": [
-        {
-          "line": 1,
-          "kinds": [
-            "raw_http_exception"
-          ]
-        },
-        {
-          "line": 51,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 75,
-          "kinds": [
-            "raw_http_exception"
-          ]
-        },
-        {
-          "line": 125,
-          "kinds": [
-            "http_endpoint"
-          ]
-        }
-      ],
-      "discovery_task_id": "bjj-454-intake",
-      "spec_ids": [
-        "EM-GOV-03",
-        "EM-API-01"
-      ],
-      "public_codes": [],
-      "outcome_evidence": "Export error bodies intentionally follow the BJJ-454 machine contract for the backup worker caller.",
-      "consumer_paths": [
-        "internal/eformsign-backup/v1 (L125); backup worker (BJJ-455)"
-      ],
-      "test_evidence": [
-        "backend/test/integration/eformsign-backup-export.controller.spec.ts",
-        "backend/test/prisma/eformsign-backup-export-http.real-db.spec.ts"
-      ],
-      "followup_task": null,
-      "review_task": "bjj-454-phase-audit",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "documented machine-export exception; record scope and safeguard against API-01"
-    },
-    {
       "id": "owner-5cc37a66a047",
       "path": "backend/application/services/contract-supersede.service.ts",
       "root": "backend/application/",
@@ -77365,118 +74836,30 @@
       "path": "backend/application/services/service-record-schedule-realignment.service.ts",
       "root": "backend/application/",
       "classification": "migrated",
-      "reason": "Added by client-service-day-toggles Task 4.1 (re-lay a client's remaining service-record sessions when its service-day flags change, called from ClientService.update and reuse-create); discovered unclassified by the raw-error intake gate. Fully on-contract: every throw is a registered problem body. Client missing on the locked reread or client/case outside the caller branch -> ConflictException(codeOnlyProblemBody SERVICE_RECORD_WRITE_TARGET_CHANGED) 409; stored planned vector unreadable -> ConflictException(codeOnlyProblemBody SERVICE_RECORD_PLANNED_DATE_UNAVAILABLE) 409; re-lay crossing an inner handover boundary, failing the vector validation or the employee-schedule overlap check, or a ServiceRecordEditConflictError from assignmentWrites -> ConflictException(problemBody REQUEST_CONFLICT) 409 with the scheduleCode extension REALIGNMENT_REQUIRES_MANUAL_SCHEDULE; any other error rethrown unchanged. BadRequestException is referenced only in an instanceof check. No new codes.",
+      "reason": "Added by client-service-day-toggles Task 4.1; the realignment class and its specs were removed by locked-day-any-caregiver (client 토·일·공휴일 saves no longer re-lay dates), leaving shared helpers only. Helpers: manualScheduleConflict builds ConflictException(problemBody REQUEST_CONFLICT) 409 with the scheduleCode extension REALIGNMENT_REQUIRES_MANUAL_SCHEDULE (thrown by ClientService.update when a start-date change needs a manual schedule); parsePlannedVector swallows only the vector validation error and returns null so callers map it to their own registered code; refreshTokenExpiry and persistReevaluationIntents do not throw on their own. No new codes.",
       "seams": [
         {
-          "line": 1,
+          "line": 2,
           "kinds": [
             "raw_http_exception"
           ]
         },
         {
-          "line": 78,
+          "line": 23,
           "kinds": [
             "raw_http_exception"
           ]
         },
         {
-          "line": 79,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 160,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 222,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 245,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 251,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 284,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 325,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 326,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 345,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 346,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 347,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 594,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 617,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 618,
+          "line": 24,
           "kinds": [
             "raw_http_exception"
           ]
         },
         {
-          "line": 619,
+          "line": 91,
           "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 621,
-          "kinds": [
-            "throw_or_reject"
+            "catch_boundary"
           ]
         }
       ],
@@ -77489,7 +74872,9 @@
       "public_codes": [],
       "outcome_evidence": null,
       "consumer_paths": [
-        "HTTP client.controller (update, create reuseExistingClient) via ClientService"
+        "HTTP client.controller (update) via ClientService (manualScheduleConflict)",
+        "ServiceRecordStartDateChangeService (parsePlannedVector, persistReevaluationIntents, refreshTokenExpiry)",
+        "ServiceRecordPeriodMismatchService (persistReevaluationIntents, refreshTokenExpiry)"
       ],
       "test_evidence": [
         "backend/test/services/service-record-schedule-realignment.service.spec.ts",
@@ -77499,6 +74884,1840 @@
       "review_task": null,
       "spec_mapping_status": "mapped-em-v1",
       "spec_mapping_note": "Registered codes only; scheduleCode extension re-attached at the HTTP boundary"
+    },
+    {
+      "id": "owner-8ba6174b29fb",
+      "path": "backend/application/services/service-record-start-date-change.service.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "Added by started-client-start-date-change Task 2.1 (archive, move or restart a started client's service-record sessions when the start date changes, called from ClientService.update in the same transaction); discovered unclassified by the raw-error intake gate. Fully on-contract: every throw is a registered problem body. Missing new start date -> BadRequestException(problemBody VALIDATION_FAILED) 400; case or client outside the caller branch on the locked reread -> ConflictException(codeOnlyProblemBody SERVICE_RECORD_WRITE_TARGET_CHANGED) 409; no session count to lay the new window -> ConflictException(codeOnlyProblemBody SERVICE_RECORD_DURATION_REQUIRED) 409; stored planned vector unreadable -> ConflictException(codeOnlyProblemBody SERVICE_RECORD_PLANNED_DATE_UNAVAILABLE) 409. No new codes.",
+      "seams": [
+        {
+          "line": 1,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 65,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "started-client-start-date-change-2.1-intake",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-CORE-01",
+        "EM-ARCH-01"
+      ],
+      "public_codes": [],
+      "outcome_evidence": null,
+      "consumer_paths": [
+        "HTTP client.controller (update) via ClientService"
+      ],
+      "test_evidence": [
+        "backend/test/services/service-record-start-date-change.service.spec.ts",
+        "backend/test/services/client.service.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Registered codes only"
+    },
+    {
+      "id": "owner-a270f4ad0a2a",
+      "path": "backend/application/services/service-record-period-mismatch.service.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "Added by locked-day-any-caregiver (admin [유지]/[변경] out-of-period keep/fit API, called from AdminServiceRecordService.keepPeriodMismatch/fitPeriodMismatch in one transaction); discovered unclassified by the raw-error intake gate. Fully on-contract: every throw is a registered problem body. Case or client missing for the caller branch on the first read -> NotFoundException(codeOnlyProblemBody RESOURCE_NOT_FOUND) 404; case/client gone or replaced on the locked reread -> ConflictException(codeOnlyProblemBody SERVICE_RECORD_WRITE_TARGET_CHANGED) 409; case in an immutable finalization status -> ConflictException(codeOnlyProblemBody SERVICE_RECORD_FINALIZED) 409; keep with empty/duplicate/non-integer/not-out-of-period sessionIndexes -> BadRequestException(problemBody VALIDATION_FAILED, pointer /sessionIndexes, INVALID_VALUE, body) 400. The catch in servicePeriodSessionCount swallows only UnsupportedKoreanHolidayYearError (returns the stored count) and rethrows everything else. No new codes.",
+      "seams": [
+        {
+          "line": 1,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 127,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "locked-day-any-caregiver-period-mismatch-intake",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-CORE-01",
+        "EM-ARCH-01"
+      ],
+      "public_codes": [],
+      "outcome_evidence": null,
+      "consumer_paths": [
+        "HTTP admin-service-record.controller (keepPeriodMismatch, fitPeriodMismatch) via AdminServiceRecordService"
+      ],
+      "test_evidence": [
+        "backend/test/services/service-record-period-mismatch.service.spec.ts",
+        "backend/test/services/admin-service-record.service.spec.ts",
+        "backend/interface/controllers/admin-service-record.controller.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Registered codes only"
+    },
+    {
+      "id": "owner-202b8665a89c",
+      "path": "backend/application/usecases/service-record/service-record-edit-agent-capabilities.provider.ts",
+      "root": "backend/application/",
+      "classification": "no-direct-error-boundary",
+      "reason": "Introduced by 55857d5ea and inherited by BJJ-494; the raw-error intake pattern matches exception-class mentions, not only authored HTTP throws. Nest exception names occur only in the import (L1) and instanceof checks (L622, L625, L639, L849) that translate editor refusals or invalidate stale targets. Authored errors are AgentActionCertainFailureError/AgentActionQuestionError, private CardOverflowError mapped to a certain failure, and the plain Error catalog invariant at L779. Known editor refusals become agent questions/certain failures; unclassified errors propagate unchanged to the action coordinator for uncertainty and reconciliation. This provider is not an HTTP response boundary; registration changes no exception mapping.",
+      "seams": [
+        {
+          "line": 1,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 171,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 415,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 544,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 547,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 622,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 625,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 639,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 676,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 680,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 681,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 693,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 703,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 707,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 714,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 719,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 730,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 744,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 765,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 779,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 787,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 813,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 830,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 831,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 848,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 849,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 850,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 862,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 864,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 868,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 871,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 882,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 883,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 903,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 906,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 932,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 938,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 941,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 943,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 949,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 961,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 975,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 981,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 983,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 986,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1004,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1010,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1012,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1014,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1030,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1033,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1052,
+          "kinds": [
+            "catch_boundary"
+          ]
+        }
+      ],
+      "discovery_task_id": "bjj-494-error-intake",
+      "spec_ids": [
+        "EM-STATE-01",
+        "EM-ARCH-03"
+      ],
+      "public_codes": [],
+      "outcome_evidence": null,
+      "consumer_paths": [
+        "service-records.edit capability inspection, approved execution and reconciliation via the action coordinator"
+      ],
+      "test_evidence": [
+        "backend/application/usecases/service-record/service-record-edit-agent-capabilities.provider.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": "bjj-494-error-inventory",
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Known editor refusals use AgentActionQuestionError/CertainFailureError; unknown failures retain their identity for coordinator uncertainty/reconciliation. Spec-ID references and the existing provider spec are evidence pointers, not a complete coverage or compliance claim."
+    },
+    {
+      "id": "owner-2b2ca7f0441d",
+      "path": "backend/application/services/message-duplicate-check.service.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "Introduced by the message-policy formal plan Task 4.2 / DUP-1; discovered unowned by the raw-error intake gate, which matches exception-class imports and throws independently of body sanitization. On-contract: lookup/configuration failures throw ServiceUnavailableException(codeOnlyProblemBody DEPENDENCY_UNAVAILABLE) 503 with an internal cause; a missing or stale required confirmation throws ConflictException(codeOnlyProblemBody REQUEST_CONFLICT) 409 with fresh checkedAt, matchIds, latestSentAt and payloadHash. The actual HTTP mapHttpProblem path preserves those fresh 409 fields and excludes the private 503 diagnostic. Existing catalog codes only; registration adds no raw-body debt or exception exemption.",
+      "seams": [
+        {
+          "line": 2,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 20,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "message-policy-task4.2-dup-1",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-STATE-01",
+        "EM-ARCH-01"
+      ],
+      "public_codes": [
+        "REQUEST_CONFLICT",
+        "DEPENDENCY_UNAVAILABLE"
+      ],
+      "outcome_evidence": "Both fresh refusals are NOT_APPLIED with recovery action NONE and retry mode NEVER. The service/controller specs cover duplicate-check write/provider counts of 0 and fresh send-gate refusal before acceptance admission (0) or provider transport (0); the controller spec invokes the actual mapHttpProblem serializer. Existing durable replay may report UNKNOWN at the controller boundary and is unchanged by this owner registration.",
+      "consumer_paths": [
+        "backend/interface/controllers/message-delivery.controller.ts"
+      ],
+      "test_evidence": [
+        "backend/test/services/message-duplicate-check.service.spec.ts",
+        "backend/test/interface/controllers/message-delivery.controller.spec.ts"
+      ],
+      "followup_task": "Message-policy Task 10 / Task 11 duplicate-confirmation desktop/mobile wiring remains pending.",
+      "review_task": "message-duplicate-error-owner (independent CODE review pending)",
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Task 4.2 / DUP-1 coded refusal ownership only; inventory is not sanitization proof, consumer completion, review PASS, or a raw-body debt/cap change."
+    },
+    {
+      "id": "owner-7cd3f903482a",
+      "path": "backend/application/services/message-quiet-hours.service.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "Introduced by approved message-policy Task 8.1 / NIGHT-1. The existing intake gate flags the ServiceUnavailableException import and coded refusal class. Policy/recipient read failures and missing mandatory quiet admission fail closed with the existing MESSAGE_SEND_NOT_STARTED problem code, NOT_APPLIED and no automatic retry. The actual mapHttpProblem test excludes internal diagnostic text and phone data. This on-contract owner registration grants no raw-body exception, debt-cap change or release approval.",
+      "seams": [
+        {
+          "line": 1,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 13,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "throw_or_reject",
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 73,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "throw_or_reject",
+            "catch_boundary"
+          ]
+        }
+      ],
+      "discovery_task_id": "message-policy-task8.1-night-1",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-STATE-01",
+        "EM-ARCH-01"
+      ],
+      "public_codes": [
+        "MESSAGE_SEND_NOT_STARTED"
+      ],
+      "outcome_evidence": "Fresh quiet-policy refusal precedes provider-start CAS and provider transport. Actual HTTP mapHttpProblem execution verifies NOT_APPLIED, NONE/NEVER recovery and sanitized public body. CANCEL persists terminal/no-retry disposition. Task8 DEFER is an intermediate refusal only; Task9 owns durable attempt-free deferral and queue responses.",
+      "consumer_paths": [
+        "backend/interface/controllers/message-delivery.controller.ts",
+        "backend/application/services/sms-trigger-delivery.service.ts",
+        "backend/application/services/sms-retry.service.ts"
+      ],
+      "test_evidence": [
+        "backend/test/services/message-quiet-hours.service.spec.ts",
+        "backend/test/interface/controllers/message-delivery.controller.spec.ts"
+      ],
+      "followup_task": "Task9 durable DEFER/queue and Task10/11 UI integration remain pending.",
+      "review_task": "message-policy-phase8-quiet-gate (independent CODE and phase review pending)",
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Task8 coded-refusal ownership only; not independent review PASS, real-provider proof, queue completion or a baseline/debt/scanner change."
+    },
+    {
+      "id": "owner-f385e2618efb",
+      "path": "backend/infrastructure/auth/eformsign-backup-token.guard.ts",
+      "root": "backend/infrastructure/",
+      "classification": "migrated",
+      "reason": "Guard checks the trimmed env on every request before parsing bearer authentication; disabled routes return code-only 404 and invalid credentials return code-only 401. No token is echoed or logged.",
+      "seams": [
+        {
+          "line": 1,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 15,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "backup-v2-api-r1-20261107",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-SEC-02",
+        "EM-SEC-03",
+        "EM-ARCH-01"
+      ],
+      "public_codes": [
+        "RESOURCE_NOT_FOUND",
+        "AUTH_REQUIRED"
+      ],
+      "outcome_evidence": "Pre-read authentication and eligibility rejections; no mutation has started (NOT_APPLIED).",
+      "consumer_paths": [
+        "HTTP /internal/eformsign-backup"
+      ],
+      "test_evidence": [
+        "backend/infrastructure/auth/eformsign-backup-token.guard.spec.ts",
+        "backend/test/contract/eformsign-backup.contract.spec.ts",
+        "backend/test/integration/eformsign-backup.controller.integration.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": "backup-v2-api-review",
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Machine caller authentication and file-read eligibility use existing codeOnlyProblemBody helpers."
+    },
+    {
+      "id": "owner-20fc5c0b5047",
+      "path": "backend/application/services/eformsign-backup.service.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "File eligibility rejection returns code-only 404 when the file is missing or the parent is not completed, is purged, is not ready, or its source date differs. Document reads are otherwise mapped without error payloads.",
+      "seams": [
+        {
+          "line": 1,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "backup-v2-api-r1-20261107",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-SEC-02",
+        "EM-SEC-03",
+        "EM-ARCH-01"
+      ],
+      "public_codes": [
+        "RESOURCE_NOT_FOUND"
+      ],
+      "outcome_evidence": "Pre-read authentication and eligibility rejections; no mutation has started (NOT_APPLIED).",
+      "consumer_paths": [
+        "HTTP /internal/eformsign-backup"
+      ],
+      "test_evidence": [
+        "backend/application/services/eformsign-backup.service.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": "backup-v2-api-review",
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Machine caller authentication and file-read eligibility use existing codeOnlyProblemBody helpers."
+    },
+    {
+      "id": "owner-a847a0269edc",
+      "path": "backend/interface/controllers/message-trigger-rule-group.controller.ts",
+      "root": "backend/interface/",
+      "classification": "approved-exception",
+      "reason": "Reviewed user-approved PR #923 approved04 branch-context guard (56e2da219520d9aa188b6bc45672ea73b1baf141): requireExpectedBranch rejects an explicitly supplied expectedBranchId that differs from the authenticated tenant branch before calling the service. The intentional structured ConflictException response is HTTP 409 with local-only code BRANCH_CONTEXT_CHANGED and fixed Korean message “지점이 변경됐어요. 화면을 새로고침한 뒤 다시 시도해 주세요.”; it includes no supplied/actual branch IDs, input values or internal diagnostic text. This specific guard retains the existing local-code compatibility convention documented in docs/error-management.md (호환성 경계 and Task 9.1 carried BRANCH_CONTEXT_CHANGED gap). The intake gate matches the exception-class import/throw even for this structured body. Registration approves only this reviewed guard; it does not reclassify downstream legacy errors, exempt a root or change any scanner, suppression or debt cap.",
+      "seams": [
+        {
+          "line": 1,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 13,
+          "kinds": [
+            "http_endpoint"
+          ]
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "http_endpoint"
+          ]
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "http_endpoint"
+          ]
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "http_endpoint"
+          ]
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "http_endpoint"
+          ]
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "http_endpoint"
+          ]
+        },
+        {
+          "line": 73,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "pr923-approved04-error-intake",
+      "spec_ids": [
+        "EM-CAT-03",
+        "EM-CHANGE-01",
+        "EM-ARCH-01"
+      ],
+      "public_codes": [
+        "BRANCH_CONTEXT_CHANGED"
+      ],
+      "outcome_evidence": "The existing parameterized HTTP regression covers group list/get/preview/create/update/delete: captured branch A against authenticated branch B returns 409 with BRANCH_CONTEXT_CHANGED and all mocked group-service calls remain 0. A matching branch B reaches the selected service once with branch B. Refusal therefore precedes reads, preview and mutation (NOT_APPLIED semantics); the body is code/message only, without a serialized operationOutcome.",
+      "consumer_paths": [
+        "/message-trigger-rule-groups (list/create)",
+        "/message-trigger-rule-groups/:id (get/update/delete)",
+        "/message-trigger-rule-groups/preview"
+      ],
+      "test_evidence": [
+        "backend/test/integration/message-trigger.controller.integration.spec.ts (it.each: fences captured branch A before %s %s on authenticated branch B; six group routes)"
+      ],
+      "followup_task": "BRANCH_CONTEXT_CHANGED remains outside the shared catalog; the existing Task 9.1 gap-report/catalog decision remains carried. This registration does not approve a new catalog code.",
+      "review_task": "pr923-approved04-error-intake (independent review pending)",
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Specific approved04 structured 409 compatibility exception, not a registered Problem Details contract. NOT_APPLIED describes pre-service semantics, not a serialized outcome field. Existing regression paths are evidence pointers; this inventory update does not claim those integration tests were executed or an independent review passed."
+    },
+    {
+      "id": "owner-e3c713463bfa",
+      "path": "backend/infrastructure/database/utils/eformsign-contract-authority.ts",
+      "root": "backend/infrastructure/",
+      "classification": "approved-exception",
+      "reason": "Document-jobs manual-recovery landing (jobs-modal wave 1, mac/jobs-manual-iframe-runtime squashed in 87b25eb9b). AuthorityConflictError extends ConflictException with the code-only body { code: \"REQUEST_CONFLICT\" } (catalog code, no message, IDs or input values). It is thrown only by the contract-authority row guards when a reservation, generation, phase, claim epoch or bound document does not match, so a stale or concurrent writer is refused before any write. The intake gate matches the exception-class import/throw even for this structured body. Registration approves only this guard class; it does not reclassify other errors, exempt a root or change any scanner, suppression or debt cap.",
+      "seams": [
+        {
+          "line": 2,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 80,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 110,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 135,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 137,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 160,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 163,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 166,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 177,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "jobs-modal-wave1-error-intake",
+      "spec_ids": [
+        "EM-CAT-03",
+        "EM-CHANGE-01",
+        "EM-ARCH-01"
+      ],
+      "public_codes": [
+        "REQUEST_CONFLICT"
+      ],
+      "outcome_evidence": "Refusal precedes the write: every throw site sits before the guarded UPDATE/INSERT in the same transaction, so a mismatch leaves the authority row unchanged (NOT_APPLIED).",
+      "consumer_paths": [
+        "contract creation / manual recovery authority writes (eformsign document jobs)"
+      ],
+      "test_evidence": [
+        "backend/infrastructure/database/utils/eformsign-contract-authority.spec.ts",
+        "backend/infrastructure/database/utils/eformsign-contract-authority-writers.spec.ts",
+        "backend/infrastructure/database/utils/eformsign-contract-authority.pg.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": "jobs-modal-wave1 integration (claude-reviewer PASS on 87b25eb9b; rows added by Main at integration)",
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Code-only structured body with an existing catalog code; exception class kept for the NestJS status mapping."
+    },
+    {
+      "id": "owner-4595f907d065",
+      "path": "backend/interface/dto/eformsign-document-job-manual-recovery.dto.ts",
+      "root": "backend/interface/",
+      "classification": "approved-exception",
+      "reason": "Document-jobs manual-recovery landing (jobs-modal wave 1, 87b25eb9b). The open/verify body parsers throw BadRequestException with the code-only body { code: \"VALIDATION_FAILED\" } (catalog code, no message or echoed input) when the request body is not empty (open) or not exactly { claimEpoch: <positive int64 string> } (verify). The intake gate matches the exception-class import/throw even for this structured body. Registration approves only these two parsers; it does not exempt a root or change any scanner, suppression or debt cap.",
+      "seams": [
+        {
+          "line": 1,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 11,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 19,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "jobs-modal-wave1-error-intake",
+      "spec_ids": [
+        "EM-CAT-03",
+        "EM-CHANGE-01",
+        "EM-ARCH-01"
+      ],
+      "public_codes": [
+        "VALIDATION_FAILED"
+      ],
+      "outcome_evidence": "Validation runs before the controller calls the manual-recovery service, so a malformed body reaches no service call (NOT_APPLIED).",
+      "consumer_paths": [
+        "/eformsign-docs/jobs/:jobId/recovery/open",
+        "/eformsign-docs/jobs/:jobId/recovery/verify"
+      ],
+      "test_evidence": [
+        "backend/test/integration/eformsign-document-job-manual-recovery.controller.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": "jobs-modal-wave1 integration (claude-reviewer PASS on 87b25eb9b; rows added by Main at integration)",
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Code-only structured body with an existing catalog code; exception class kept for the NestJS status mapping."
+    },
+    {
+      "id": "owner-80b27e5af80c",
+      "path": "backend/application/services/auth-phone-challenge.service.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "Added by the staff-login-linking plan and discovered by the raw-error intake gate. Public refusals use registered problem helpers with catalog statuses: HttpException(codeOnlyProblemBody(\"REQUEST_RATE_LIMITED\"), 429) at line 79 and refusal() returning BadRequestException(problemBody(\"VALIDATION_FAILED\", ...)) at lines 142-143 (400), thrown at lines 95, 98, 104 and 111. The plain Error at line 45 is an internal normalized-phone invariant guard; both issue callers pass DTO-validated, normalized phone numbers, and mapHttpProblem maps a plain Error to INTERNAL_ERROR 500.",
+      "seams": [
+        {
+          "line": 1,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 95,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 111,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 125,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 142,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        }
+      ],
+      "discovery_task_id": "staff-login-linking-u7c",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-CAT-02",
+        "EM-STATE-01",
+        "EM-ARCH-01"
+      ],
+      "public_codes": [
+        "REQUEST_RATE_LIMITED",
+        "VALIDATION_FAILED"
+      ],
+      "outcome_evidence": "Rate limiting rejects before SMS delivery; verification refusals prevent linking or consumption, while a wrong or exhausted code can persist an attempt count. consume() uses the caller transaction and refuses unsuccessful consumption. Cleanup and delivery failures are contained and logged without provider error text; failed delivery attempts invalidate the challenge.",
+      "consumer_paths": [
+        "HTTP auth.controller (POST auth/kakao/complete-signup and auth/register via AuthService issue callers)",
+        "HTTP auth.controller (POST auth/kakao/link/verify and auth/register/link/verify via AuthService verify/consume callers)"
+      ],
+      "test_evidence": [
+        "backend/test/services/auth-phone-challenge.service.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": "staff-login-linking-u7c",
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Phone challenge guards; registered catalog codes with matching 429/400 statuses, internal invariant mapped to INTERNAL_ERROR 500, and verification/consumption outcome boundaries."
+    },
+    {
+      "id": "owner-d5fc9101a704",
+      "path": "backend/interface/controllers/owner-record-json.controller.ts",
+      "root": "backend/interface/",
+      "classification": "migrated",
+      "reason": "Bearer-header and access-token claim checks return AUTH_REQUIRED (401). Unsupported content type returns VALIDATION_FAILED (400).",
+      "seams": [
+        {
+          "line": 2,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 14,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 35,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "http_endpoint"
+          ]
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "owner-record-json",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-API-01"
+      ],
+      "public_codes": [
+        "AUTH_REQUIRED",
+        "VALIDATION_FAILED"
+      ],
+      "outcome_evidence": "Refuses invalid inputs before invoking the service. The existing JWT, tenant and global owner guards protect entry.",
+      "consumer_paths": [
+        "POST /admin/service-records/clients/:clientId/cases/:caseId/owner-json"
+      ],
+      "test_evidence": [
+        "backend/test/services/owner-record-json.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": "owner-record-json merge audit",
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "NestJS exceptions carry registered problem bodies."
+    },
+    {
+      "id": "owner-c8f4b58092ac",
+      "path": "backend/interface/dto/owner-record-json.dto.ts",
+      "root": "backend/interface/",
+      "classification": "migrated",
+      "reason": "Target and payload parsing use the catalog validation problem (400), including duplicate session targets and invalid answers. Unexpected errors are rethrown.",
+      "seams": [
+        {
+          "line": 1,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 71,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "owner-record-json",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-API-01"
+      ],
+      "public_codes": [
+        "VALIDATION_FAILED"
+      ],
+      "outcome_evidence": "Validation completes before draft creation or any session writes.",
+      "consumer_paths": [
+        "POST /admin/service-records/clients/:clientId/cases/:caseId/owner-json"
+      ],
+      "test_evidence": [
+        "backend/test/services/owner-record-json.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": "owner-record-json merge audit",
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "NestJS exceptions carry registered problem bodies."
+    },
+    {
+      "id": "owner-4e0d7c12b44b",
+      "path": "backend/application/services/canceled-automation-retry-settings.service.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "CanceledAutomationRetrySettingsService.update uses codeOnlyProblemBody with registered catalog codes. The branch-scoped rule or group lookup returns RESOURCE_NOT_FOUND (404) when no real routine is visible (L110). An ineligible routine returns REQUEST_CONFLICT (409, L114).",
+      "seams": [
+        {
+          "line": 3,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 110,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "copayment-error-inventory-20261123",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-API-01",
+        "EM-STATE-01",
+        "EM-SEC-03"
+      ],
+      "public_codes": [
+        "RESOURCE_NOT_FOUND",
+        "REQUEST_CONFLICT"
+      ],
+      "outcome_evidence": "Both refusals occur inside the branch lock before updateEpoch. The service tests assert 404 for a group without visible rules and 409 for the unsupported employee group, with no epoch write in either case.",
+      "consumer_paths": [
+        "backend/interface/controllers/canceled-automation-retry-settings.controller.ts (CanceledAutomationRetrySettingsController.update)"
+      ],
+      "test_evidence": [
+        "backend/test/services/canceled-automation-retry-settings.service.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Registered Problem Details codes and statuses for branch-scoped routine lookup and eligibility refusals."
+    },
+    {
+      "id": "owner-ae105a1243e1",
+      "path": "backend/application/services/standalone-receipt-issue.service.ts",
+      "root": "backend/application/",
+      "classification": "approved-exception",
+      "reason": "Boundary-specific compatibility per docs/error-management.md (호환성 경계) and the signed-in receipt request/response contract in backend/application/services/standalone-receipt-issue.service.ts and packages/shared/src/client/standalone-receipt.ts (covered by frontend/src/app/api/receipt-links/standalone/route.test.ts and mobile/src/app/api/receipt-links/standalone/route.test.ts). The standalone receipt admission contract uses fixed, code-only bodies for MISSING_RECEIPT_FIELDS (400, L42), INVALID_RECEIVED_DATE (400, L100) and REQUEST_ID_CONFLICT (409, L145 and L152). These three status/code pairs are explicitly recognized by readStandaloneReceiptRefusal in both app routes and use the unregistered 4xx compatibility path in mapHttpProblem. ACCESS_DENIED (403, L106) and RESOURCE_NOT_FOUND (404, L107) use codeOnlyProblemBody and are registered in the shared catalog.",
+      "seams": [
+        {
+          "line": 2,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 65,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 107,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 113,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 122,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 124,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 133,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 139,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 145,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 152,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 155,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 160,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "copayment-error-inventory-20261123",
+      "spec_ids": [
+        "EM-API-01",
+        "EM-API-04",
+        "EM-API-05",
+        "EM-CAT-03",
+        "EM-STATE-01",
+        "EM-SEC-03",
+        "EM-CHANGE-01"
+      ],
+      "public_codes": [
+        "MISSING_RECEIPT_FIELDS",
+        "INVALID_RECEIVED_DATE",
+        "ACCESS_DENIED",
+        "RESOURCE_NOT_FOUND",
+        "REQUEST_ID_CONFLICT"
+      ],
+      "outcome_evidence": "An invalid date rejects before template lookup or transaction entry. Input and snapshot refusals precede job insertion. The template-unavailable error is handled as catalog ACCESS_DENIED if a replay binding is absent. Unexpected loader errors are rethrown to the HTTP error boundary. The real-DB tests check matching replay returns the same job, changed date or accessible client returns 409 without rewriting the client dates, and a foreign client returns 404. Both route tests assert the three boundary-specific status/code pairs are preserved and upstream diagnostics are excluded from the transport-failure response.",
+      "consumer_paths": [
+        "backend/interface/controllers/receipt-link-admin.controller.ts (ReceiptLinkAdminController.standalone, POST /receipt-links/standalone)",
+        "frontend/src/app/api/receipt-links/standalone/route.ts",
+        "mobile/src/app/api/receipt-links/standalone/route.ts",
+        "packages/shared/src/client/standalone-receipt.ts (readStandaloneReceiptRefusal)"
+      ],
+      "test_evidence": [
+        "backend/test/services/standalone-receipt-issue.service.spec.ts",
+        "backend/test/prisma/standalone-receipt-issue.real-db.spec.ts",
+        "frontend/src/app/api/receipt-links/standalone/route.test.ts",
+        "mobile/src/app/api/receipt-links/standalone/route.test.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "The compatibility exception covers only MISSING_RECEIPT_FIELDS, INVALID_RECEIVED_DATE and REQUEST_ID_CONFLICT. ACCESS_DENIED and RESOURCE_NOT_FOUND use the shared catalog. Provider and storage diagnostics are outside the exception."
+    },
+    {
+      "id": "owner-950efdfe40d2",
+      "path": "backend/application/utils/contract-copayment-date.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "parseContractCopaymentReceivedDate preserves an omitted date and rejects a supplied date that fails calendar validation or disagrees with the contract payment year, month or day. The refusal uses problemBody with catalog VALIDATION_FAILED (400, L21), the body pointer /contractData/copaymentReceivedDate and the field code INVALID_VALUE.",
+      "seams": [
+        {
+          "line": 1,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "copayment-error-inventory-20261123",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-VAL-03",
+        "EM-STATE-01"
+      ],
+      "public_codes": [
+        "VALIDATION_FAILED"
+      ],
+      "outcome_evidence": "The two entry points reject malformed or inconsistent dates before opening a write transaction. The repository regression asserts BadRequestException, zero transaction calls and preservation of the existing client date in both paths.",
+      "consumer_paths": [
+        "backend/application/services/eformsign-document-job.service.ts (EformsignDocumentJobService.enqueueCreateDocument)",
+        "backend/application/usecases/eformsign-doc/dispatch-document-headless.usecase.ts (DispatchDocumentHeadlessUsecase.execute)"
+      ],
+      "test_evidence": [
+        "backend/test/repositories/contract-copayment-date.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Registered validation problem with a request-body JSON Pointer and fixed field detail."
+    },
+    {
+      "id": "owner-910b90c6bc9e",
+      "path": "backend/infrastructure/database/utils/save-contract-copayment-date.ts",
+      "root": "backend/infrastructure/",
+      "classification": "migrated",
+      "reason": "saveContractCopaymentDate updates the non-deleted client selected by client ID and branch ID inside the caller's acceptance transaction. A write count other than one throws ConflictException(codeOnlyProblemBody(\"REQUEST_CONFLICT\")) (409, L17).",
+      "seams": [
+        {
+          "line": 1,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 17,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "copayment-error-inventory-20261123",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-STATE-01",
+        "EM-SEC-02"
+      ],
+      "public_codes": [
+        "REQUEST_CONFLICT"
+      ],
+      "outcome_evidence": "A zero-row update raises ConflictException. The repository regression asserts rollback of the fresh desktop job and authority and the fresh mobile intent, with the previous client date preserved in both paths.",
+      "consumer_paths": [
+        "backend/infrastructure/database/repositories/sb.eformsign-document-job.repository.ts (SbEformsignDocumentJobRepository.enqueueInTransaction)",
+        "backend/infrastructure/database/repositories/sb.eformsign-contract-recovery.repository.ts (SbEformsignContractRecoveryRepository.claimLegacyCreation via startIntent)"
+      ],
+      "test_evidence": [
+        "backend/test/repositories/contract-copayment-date.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Registered conflict problem at the transactional, branch-scoped client date write."
+    },
+    {
+      "id": "owner-2c5968ac249f",
+      "path": "backend/interface/controllers/canceled-automation-retry-settings.controller.ts",
+      "root": "backend/interface/",
+      "classification": "approved-exception",
+      "reason": "requireMatchingBranch uses the existing BRANCH_CONTEXT_CHANGED compatibility convention from system-setting.controller.ts and message-trigger-rule-group.controller.ts, documented in docs/error-management.md (호환성 경계 and Task 9.1). This local 409 (L49–L52) covers a missing or mismatched expectedBranchId or a missing tenant branch. Its fixed code and Korean refresh message expose no branch identifiers or internal diagnostics.",
+      "seams": [
+        {
+          "line": 1,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 19,
+          "kinds": [
+            "http_endpoint"
+          ]
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "http_endpoint"
+          ]
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "copayment-error-inventory-20261123",
+      "spec_ids": [
+        "EM-API-01",
+        "EM-API-05",
+        "EM-CAT-03",
+        "EM-STATE-01",
+        "EM-CHANGE-01"
+      ],
+      "public_codes": [
+        "BRANCH_CONTEXT_CHANGED"
+      ],
+      "outcome_evidence": "The backend HTTP test asserts 409 for stale GET and PUT fences and an absent PUT fence, the local code for stale PUT, and zero settings service calls. The frontend route test asserts that PUT preserves the upstream 409 status.",
+      "consumer_paths": [
+        "frontend/src/app/api/settings/message-automation-policies/canceled-retry/route.ts (GET)",
+        "frontend/src/app/api/settings/message-automation-policies/canceled-retry/[id]/route.ts (PUT)"
+      ],
+      "test_evidence": [
+        "backend/test/integration/canceled-automation-retry-settings.controller.integration.spec.ts",
+        "frontend/src/app/api/settings/message-automation-policies/canceled-retry/route.test.ts"
+      ],
+      "followup_task": "Existing Task 9.1 gap-report/catalog decision for BRANCH_CONTEXT_CHANGED.",
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "The compatibility exception covers the pre-service BRANCH_CONTEXT_CHANGED 409 only. The fence refusal uses the local code/message body."
+    },
+    {
+      "id": "owner-e50973508566",
+      "path": "backend/application/services/client-allocation.service.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "The intake pattern matches the NestJS import and two throws. invalid wraps catalog VALIDATION_FAILED (400) in problemBody for registration and edit input refusals. allocationConflict wraps catalog REQUEST_CONFLICT (409) in problemBody for stale or incompatible allocation changes, including retirement of a baby with an authored record.",
+      "seams": [
+        {
+          "line": 10,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 147,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 153,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "baby-records-2-1-error-inventory",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-API-04",
+        "EM-VAL-03",
+        "EM-STATE-01"
+      ],
+      "public_codes": [
+        "VALIDATION_FAILED",
+        "REQUEST_CONFLICT"
+      ],
+      "outcome_evidence": "Both helpers set NOT_APPLIED through problemBody. The registration HTTP tests assert 400 VALIDATION_FAILED with body pointers and no client created for invalid input. They also assert 409 with /expectedAllocationVersion for a divergent stale edit, /babyCount for authored-baby retirement, and /newPrimaryEmployeeId for a legacy replacement collision that leaves the original schedule in place.",
+      "consumer_paths": [
+        "backend/application/services/client.service.ts (ClientService.create and its syncEmployeeAssignment helper, ClientService.update, ClientService.requestReplacement)",
+        "backend/application/usecases/employee-schedule/create-employee-schedule.usecase.ts (CreateEmployeeScheduleUsecase.execute)",
+        "backend/application/usecases/employee-schedule/update-employee-schedule.usecase.ts (UpdateEmployeeScheduleUsecase.execute)"
+      ],
+      "test_evidence": [
+        "backend/test/e2e/baby-record-registration.e2e.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Both throws use registered Problem Details codes with matching HTTP statuses, fixed field detail and request-body JSON Pointers."
+    },
+    {
+      "id": "owner-4521f5cd1537",
+      "path": "backend/application/services/service-record-link-group.service.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "The intake pattern matches NestJS exception imports, a handled NotFoundException check in employee refresh, and structured refusals. A missing group source or case uses RESOURCE_NOT_FOUND (404). Changed assignments, recipient mismatches or invalidated link credentials use SERVICE_RECORD_WRITE_TARGET_CHANGED (409) via codeOnlyProblemException. Missing registered phone uses INVALID_PROVIDER_PHONE (400). Preview failure uses VALIDATION_FAILED (400) with a fixed renderer reason identifier.",
+      "seams": [
+        {
+          "line": 5,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 147,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 155,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 173,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 174,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 288,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 289,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 294,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 296,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 297,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 326,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 367,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 371,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 384,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "baby-records-closure-error-ownership",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-API-01",
+        "EM-STATE-01",
+        "EM-SEC-03"
+      ],
+      "public_codes": [
+        "RESOURCE_NOT_FOUND",
+        "SERVICE_RECORD_WRITE_TARGET_CHANGED",
+        "INVALID_PROVIDER_PHONE",
+        "VALIDATION_FAILED"
+      ],
+      "outcome_evidence": "The opt-in Nest/PostgreSQL message-group suite requires matching DATABASE_URL and DIRECT_URL for an approved throwaway loopback send clone, NODE_ENV=test, and vendor stubs. It asserts HTTP 409 on grouped prepare or send for stale selections after reassignment, mismatched employees, and mismatched recipient phones.",
+      "consumer_paths": [
+        "backend/interface/controllers/admin-service-record.controller.ts (link-targets, prepare-link, send-link and reset-link via AdminServiceRecordService)",
+        "backend/application/services/admin-service-record.service.ts (targets, prepare and reset)",
+        "backend/application/services/service-record-link.service.ts (manual grouped send and automatic scheduling)",
+        "backend/application/services/message-trigger.service.ts (employee refresh and automatic rescheduling)"
+      ],
+      "test_evidence": [
+        "backend/test/e2e/baby-record-message-groups.e2e.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Catalog bodies carry NOT_APPLIED with recovery action NONE and retry mode NEVER. The HTTP mapper preserves the renderer's bounded reason extension."
     }
   ]
 }

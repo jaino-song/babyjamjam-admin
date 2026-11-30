@@ -1,3 +1,6 @@
+import { randomInt } from "node:crypto";
+
+import { OCCURRENCE_ALREADY_ACCEPTED } from "domain/entities/message-occurrence";
 import { ALIGO_SMS_API_PORT } from "domain/ports/aligo-sms-api.port";
 import {
     MESSAGE_AUTOMATION_INTENT_RETRY_REASON,
@@ -10,7 +13,7 @@ import {
 import { SystemSettingService } from "application/services/system-setting.service";
 import { MessageTriggerService } from "application/services/message-trigger.service";
 import { MESSAGE_AUTOMATION_PARENT_DISABLED_REASON } from "application/services/message-automation-activation.service";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import {
     MESSAGE_CRON_BRANCH_ID,
@@ -85,11 +88,18 @@ describeE2E("message-automation cron dispatch happy path and gates (real DB)", (
     let greetingJobId: string | undefined;
     let greetingRuleId: string | undefined;
 
-    let batchJobIds: string[] = [];
     const batchElapsedMs = { firstTick: 0, secondTick: 0 };
 
     const trackedRuleIds: string[] = [];
     const trackedClientIds: number[] = [];
+    const phoneSequence = randomInt(10_000).toString().padStart(4, "0");
+    let recipientOrdinal = 0;
+
+    const freshRecipientData = (label: string) => {
+        const phone = `0106${phoneSequence}${String(++recipientOrdinal).padStart(3, "0")}`;
+        return { name: `cron-dispatch-${label}-${RUN}-${recipientOrdinal}`, phone, phoneNormalized: phone,
+            branchId: BRANCH_ID, voucherClient: false, smsAutomationEnabled: true };
+    };
 
     /** Disturbed state captured before the policy test, restored in afterAll. */
     let policySettingSnapshot: { value: string } | undefined;
@@ -150,7 +160,7 @@ describeE2E("message-automation cron dispatch happy path and gates (real DB)", (
         if (!trackedRuleIds.includes(greetingRuleId)) trackedRuleIds.push(greetingRuleId);
     });
 
-    afterAll(async () => {
+    async function cleanupFixtures() {
         // Restore the automation parent + rule/override state the fence test
         // disturbed, BEFORE deleting rows so the cleanup itself runs on a
         // normally-configured branch.
@@ -183,15 +193,15 @@ describeE2E("message-automation cron dispatch happy path and gates (real DB)", (
                 console.warn("[10-dispatch.e2e] policy/rule restore failed:", error);
             }
 
-            // Throwaway rows first (logs → jobs → rules → clients; FK-safe).
-            const allJobIds = [greetingJobId, ...batchJobIds].filter(
-                (value): value is string => value !== undefined,
-            );
-            if (allJobIds.length > 0) {
-                await prisma.message_log
-                    .deleteMany({ where: { triggerJobId: { in: allJobIds } } })
-                    .catch(() => undefined);
-            }
+            // The occurrence ledger's manual attempts restrict log deletion.
+            const clientScope = { in: trackedClientIds };
+            await prisma.message_occurrence_manual_attempt.deleteMany({
+                where: { branchId: BRANCH_ID, log: { clientId: clientScope } },
+            });
+            await prisma.message_occurrence_claim.deleteMany({
+                where: { branchId: BRANCH_ID, lifecycleId: clientScope, recipientKind: "client" },
+            });
+            await prisma.message_log.deleteMany({ where: { clientId: clientScope } });
             if (trackedClientIds.length > 0 || trackedRuleIds.length > 0) {
                 await prisma.message_trigger_job
                     .deleteMany({
@@ -219,39 +229,57 @@ describeE2E("message-automation cron dispatch happy path and gates (real DB)", (
                     .catch(() => undefined);
             }
         }
-        // Standby harness first (own module graph), then the main app.
-        await standbyHarness?.close().catch(() => undefined);
-        await harness?.close().catch(() => undefined);
+    }
+
+    afterAll(async () => {
+        try {
+            await cleanupFixtures();
+        } finally {
+            // Standby harness first (own module graph), then the main app.
+            try {
+                await standbyHarness?.close();
+            } finally {
+                await harness?.close();
+            }
+        }
     });
 
-    const insertDuePendingJob = async (
-        label: string,
-        minutesAgo: number,
-    ): Promise<{ id: string; status: string }> => {
-        // Minimal required columns of an automatic CLIENT recipient job on the
-        // provisioned greeting rule; nextAttemptAt null keeps it claimable.
+    const pendingGreeting = (
+        recipient: { id: number; phone: string }, label: string, scheduledFor: Date,
+    ): Prisma.message_trigger_jobCreateManyInput => {
+        if (!greetingRuleId) throw new Error("Missing greeting rule fixture");
+        return {
+            branchId: BRANCH_ID,
+            ruleId: greetingRuleId,
+            status: "pending",
+            scheduledFor,
+            clientId: recipient.id,
+            recipientType: MessageTriggerRecipientType.CLIENT,
+            recipientPhone: recipient.phone,
+            templateKey: GREETING_TEMPLATE,
+            dedupeKey: `cron-dispatch-${label}-${RUN}`,
+            // The legacy automation fixture has no seal or task reference.
+            payload: { templateVariables: {} },
+            nextAttemptAt: null,
+            canceledByUser: false,
+            attempts: 0,
+        };
+    };
+
+    const insertDuePendingJob = async (label: string, minutesAgo: number) => {
+        const data = freshRecipientData(label);
+        const recipient = await prisma.client.create({ data, select: { id: true } });
+        trackedClientIds.push(recipient.id);
         return prisma.message_trigger_job.create({
-            select: { id: true, status: true },
-            data: {
-                branchId: BRANCH_ID,
-                ruleId: greetingRuleId!,
-                status: "pending",
-                scheduledFor: new Date(Date.now() - minutesAgo * 60_000),
-                clientId: clientId!,
-                recipientType: MessageTriggerRecipientType.CLIENT,
-                recipientPhone: clientPhoneDigits,
-                templateKey: GREETING_TEMPLATE,
-                dedupeKey: `cron-dispatch-${label}-${RUN}-${Date.now()}`,
-                // templateVariables must exist for the agent-automation delivery
-                // gate's source-payload binding (agentAutomationSourcePayload);
-                // without a seal and without a task reference the job resolves
-                // as "legacy" authority and dispatches.
-                payload: { templateVariables: {} },
-                nextAttemptAt: null,
-                canceledByUser: false,
-                attempts: 0,
-            },
+            data: pendingGreeting({ id: recipient.id, phone: data.phone }, label, new Date(Date.now() - minutesAgo * 60_000)),
         });
+    };
+
+    const expectAcceptedOnce = async (jobId: string) => {
+        const logs = await prisma.message_log.findMany({ where: { triggerJobId: jobId } });
+        expect(logs).toEqual([expect.objectContaining({
+            status: "sent", providerAcceptanceState: "accepted", providerCallStartedAt: expect.any(Date),
+        })]);
     };
 
     const readJob = async (
@@ -273,6 +301,7 @@ describeE2E("message-automation cron dispatch happy path and gates (real DB)", (
         await harness.backdate(greetingJobId!, new Date(Date.now() - 60 * 60_000));
 
         const callsBefore = stub.sendCalls.length;
+        await harness.prepareFreshDispatchWindow();
         await harness.tick.dispatch();
 
         const job = await readJob(greetingJobId!);
@@ -295,6 +324,7 @@ describeE2E("message-automation cron dispatch happy path and gates (real DB)", (
     });
 
     it("2. a second dispatch tick is idempotent", async () => {
+        await harness.prepareFreshDispatchWindow();
         await harness.tick.dispatch();
 
         const logCount = await prisma.message_log.count({ where: { triggerJobId: greetingJobId! } });
@@ -304,39 +334,25 @@ describeE2E("message-automation cron dispatch happy path and gates (real DB)", (
     });
 
     it("3. orders a >100 due backlog: the 100 oldest leave pending, the 5 newest remain", async () => {
-        // 105 pending rows: distinct scheduledFor spaced by minutes, every
-        // one in the past, same rule/client, distinct dedupe keys. scheduledFor
-        // is strictly distinct so the (scheduledFor, createdAt) due-query
-        // ordering can never interleave. Index 0 = oldest (deepest past).
+        // Each client has a separate canonical greeting occurrence, even though the rule is shared.
+        const backlogSize = 105;
         const base = Date.now() - 3 * 60 * 60_000;
-        const rows: Prisma.message_trigger_jobCreateManyInput[] = [];
-        for (let index = 0; index < 105; index += 1) {
-            rows.push({
-                branchId: BRANCH_ID,
-                ruleId: greetingRuleId!,
-                status: "pending",
-                scheduledFor: new Date(base + index * 60_000), // all < now
-                nextAttemptAt: null,
-                clientId: clientId!,
-                recipientType: MessageTriggerRecipientType.CLIENT,
-                recipientPhone: clientPhoneDigits,
-                templateKey: GREETING_TEMPLATE,
-                dedupeKey: `cron-dispatch-batch-${RUN}-${index}`,
-                payload: { recipientName: `batch-${RUN}-${index}`, templateVariables: {} },
-                canceledByUser: false,
-                attempts: 0,
-            });
-        }
+        const recipients = await prisma.client.createManyAndReturn({
+            data: Array.from({ length: backlogSize }, () => freshRecipientData("backlog")),
+            select: { id: true, phone: true },
+        });
+        trackedClientIds.push(...recipients.map(({ id }) => id));
+        const rows = recipients.map(({ id, phone }, index) => {
+            if (!phone) throw new Error("Backlog recipient lacks a phone");
+            return pendingGreeting({ id, phone }, `backlog-${index}`, new Date(base + index * 60_000));
+        });
         const created = await prisma.message_trigger_job.createManyAndReturn({
             data: rows,
-            select: { id: true, dedupeKey: true },
+            select: { id: true, scheduledFor: true, recipientPhone: true },
         });
-        batchJobIds = created
-            .map((row) => ({ id: row.id, index: Number(row.dedupeKey.split("-").pop()) }))
-            .sort((left, right) => left.index - right.index)
-            .map((row) => row.id);
-        expect(batchJobIds).toHaveLength(105);
-        expect(new Set(batchJobIds).size).toBe(105);
+        const ordered = created.sort((left, right) => left.scheduledFor.getTime() - right.scheduledFor.getTime());
+        const batchJobIds = ordered.map(({ id }) => id);
+        expect(batchJobIds).toHaveLength(backlogSize);
 
         const before = await prisma.message_trigger_job.findMany({
             where: { id: { in: batchJobIds } },
@@ -347,6 +363,7 @@ describeE2E("message-automation cron dispatch happy path and gates (real DB)", (
 
         const callsBefore = stub.sendCalls.length;
         const firstTickStart = Date.now();
+        await harness.prepareFreshDispatchWindow();
         await harness.tick.dispatch();
         batchElapsedMs.firstTick = Date.now() - firstTickStart;
 
@@ -362,8 +379,11 @@ describeE2E("message-automation cron dispatch happy path and gates (real DB)", (
             expect(statusById.get(batchJobIds[index]!)).toBe(index < 100 ? "sent" : "pending");
         }
         expect(stub.sendCalls.length - callsBefore).toBe(100);
+        expect(stub.sendCalls.slice(callsBefore).map(({ receiver }) => toDigits(receiver)).sort())
+            .toEqual(ordered.slice(0, 100).map(({ recipientPhone }) => recipientPhone).sort());
 
         const secondTickStart = Date.now();
+        await harness.prepareFreshDispatchWindow();
         await harness.tick.dispatch();
         batchElapsedMs.secondTick = Date.now() - secondTickStart;
         console.log(
@@ -376,7 +396,16 @@ describeE2E("message-automation cron dispatch happy path and gates (real DB)", (
             select: { status: true },
         });
         expect(after.every((row) => row.status === "sent")).toBe(true);
-        expect(stub.sendCalls.length - callsBefore).toBe(105);
+        expect(stub.sendCalls.slice(callsBefore + 100).map(({ receiver }) => toDigits(receiver)).sort())
+            .toEqual(ordered.slice(100).map(({ recipientPhone }) => recipientPhone).sort());
+        const logs = await prisma.message_log.findMany({
+            where: { triggerJobId: { in: batchJobIds } },
+            select: { triggerJobId: true, providerCallStartedAt: true, providerAcceptanceState: true, status: true },
+        });
+        expect(logs).toHaveLength(backlogSize);
+        expect(logs).toEqual(expect.arrayContaining(batchJobIds.map((triggerJobId) => expect.objectContaining({
+            triggerJobId, status: "sent", providerAcceptanceState: "accepted", providerCallStartedAt: expect.any(Date),
+        }))));
     }, 120_000);
 
     it("4. a standby app holds no lease and dispatches nothing, even with a due job", async () => {
@@ -389,6 +418,7 @@ describeE2E("message-automation cron dispatch happy path and gates (real DB)", (
         expect(standbyHarness.lease.holdsLease()).toBe(false);
 
         const dueJob = await insertDuePendingJob("standby", 91);
+        await standbyHarness.prepareFreshDispatchWindow();
         await standbyHarness.tick.dispatch();
 
         expect((await readJob(dueJob.id)).status).toBe("pending");
@@ -409,11 +439,12 @@ describeE2E("message-automation cron dispatch happy path and gates (real DB)", (
         // instance, hence the same SchedulerExecutionGuard: the second
         // tryStart returns null and its tick becomes a no-op.
         try {
+            await harness.prepareFreshDispatchWindow();
             await Promise.all([harness.tick.dispatch(), harness.tick.dispatch()]);
 
             expect(inner).toHaveBeenCalledTimes(1);
             expect((await readJob(dueJob.id)).status).toBe("sent");
-            expect(await prisma.message_log.count({ where: { triggerJobId: dueJob.id } })).toBe(1);
+            await expectAcceptedOnce(dueJob.id);
             expect(stub.sendCalls.length - callsBefore).toBe(1);
         } finally {
             inner.mockRestore();
@@ -441,11 +472,13 @@ describeE2E("message-automation cron dispatch happy path and gates (real DB)", (
             create: { key: TRIGGER_DISPATCH_POLICY_KEY, value: "false" },
             update: { value: "false" },
         });
+        await harness.prepareFreshDispatchWindow();
         await harness.tick.dispatch();
 
         // Gate: the due automatic job survives the tick still pending, and no
         // provider call happened.
-        expect((await readJob(dueJob.id)).status).toBe("pending");
+        expect(await readJob(dueJob.id)).toMatchObject({ status: "pending", cancelReason: null, sentAt: null });
+        expect(await prisma.message_log.count({ where: { triggerJobId: dueJob.id } })).toBe(0);
         expect(stub.sendCalls.length - callsBefore).toBe(0);
 
         // Re-open dispatch: restore the setting row and the SAME job sends.
@@ -458,11 +491,60 @@ describeE2E("message-automation cron dispatch happy path and gates (real DB)", (
         } else {
             await prisma.system_setting.deleteMany({ where: { key: TRIGGER_DISPATCH_POLICY_KEY } });
         }
+        await harness.prepareFreshDispatchWindow();
         await harness.tick.dispatch();
 
         expect((await readJob(dueJob.id)).status).toBe("sent");
-        expect(await prisma.message_log.count({ where: { triggerJobId: dueJob.id } })).toBe(1);
+        await expectAcceptedOnce(dueJob.id);
         expect(stub.sendCalls.length - callsBefore).toBe(1);
+    });
+
+    it("cancels an automatic repeat for the same lifecycle after a date edit and permits manual sends", async () => {
+        if (clientId === undefined || !greetingJobId) throw new Error("Missing original greeting fixture");
+        await expectAcceptedOnce(greetingJobId);
+        await prisma.client.update({
+            where: { id: clientId },
+            data: { startDate: new Date(Date.now() + 7 * 86_400_000) },
+        });
+        const repeat = await prisma.message_trigger_job.create({
+            data: pendingGreeting({ id: clientId, phone: clientPhoneDigits }, "date-edit-repeat", new Date(Date.now() - 60_000)),
+        });
+        const callsBefore = stub.sendCalls.length;
+        await harness.prepareFreshDispatchWindow();
+        await harness.tick.dispatch();
+
+        expect(await readJob(repeat.id)).toMatchObject({
+            status: "canceled", cancelReason: OCCURRENCE_ALREADY_ACCEPTED, sentAt: null,
+        });
+        expect(await prisma.message_log.count({
+            where: { triggerJobId: repeat.id, providerCallStartedAt: { not: null } },
+        })).toBe(0);
+        expect(stub.sendCalls).toHaveLength(callsBefore);
+
+        const manualMessage = {
+            clientId, receiver: clientPhoneDigits, message: "E2E greeting",
+            templateRef: { kind: "system", key: "GREETING" },
+        };
+        const first = await harness.http().post("/message-deliveries/sms")
+            .set("Idempotency-Key", `cron-dispatch-manual-${RUN}-1`)
+            .send(manualMessage);
+        expect(first.status).toBe(201);
+        expect(first.body.result.resultCode).toBe(1);
+        expect(stub.sendCalls).toHaveLength(callsBefore + 1);
+
+        const check = await harness.http().post("/message-deliveries/sms/duplicate-check").send(manualMessage);
+        expect(check.status).toBe(201);
+        const { checkedAt, matchIds, payloadHash } = check.body;
+        expect(matchIds).toHaveLength(1);
+        const second = await harness.http().post("/message-deliveries/sms")
+            .set("Idempotency-Key", `cron-dispatch-manual-${RUN}-2`)
+            .send({ ...manualMessage, duplicateDecision: { confirmed: true, checkedAt, matchIds, payloadHash } });
+        expect(second.status).toBe(201);
+        expect(second.body.result.resultCode).toBe(1);
+        expect(stub.sendCalls).toHaveLength(callsBefore + 2);
+        expect(await prisma.message_occurrence_manual_attempt.count({
+            where: { branchId: BRANCH_ID, state: "accepted", log: { clientId } },
+        })).toBe(2);
     });
 
     it("7. the SystemSettingService setter fences automation off: pending automatic jobs are canceled on disable, zero sends", async () => {
@@ -502,7 +584,64 @@ describeE2E("message-automation cron dispatch happy path and gates (real DB)", (
         // parent on. Nothing pending exists to send, so the provider count
         // stays flat — the fenced did not resurrect.
         await setting.setMessageSettingsPolicyEnabled(BRANCH_ID, "trigger-dispatch", true, actor);
-        expect((await readJob(dueJob.id)).status).toBe("canceled");
+        await harness.prepareFreshDispatchWindow();
+        await harness.tick.dispatch();
+        expect(await readJob(dueJob.id)).toMatchObject({
+            status: "canceled", cancelReason: MESSAGE_AUTOMATION_PARENT_DISABLED_REASON, sentAt: null,
+        });
+        expect(await prisma.message_log.count({ where: { triggerJobId: dueJob.id } })).toBe(0);
         expect(stub.sendCalls.length - callsBefore).toBe(0);
+    });
+
+    describe("cadence fixture restoration (additional harness checks)", () => {
+        const key = `branch:${BRANCH_ID}:message_automation:last_dispatch_at`;
+        const readCadence = () => prisma.$queryRaw<Array<{ value: string; updated_at: string }>>(Prisma.sql`
+            SELECT value, updated_at::text AS updated_at FROM "system_setting" WHERE key = ${key}
+        `);
+        const restoreCadence = async (rows: Array<{ value: string; updated_at: string }>) => {
+            const row = rows[0];
+            if (row) {
+                await prisma.$executeRaw(Prisma.sql`
+                    INSERT INTO "system_setting" (key, value, updated_at)
+                    VALUES (${key}, ${row.value}, ${row.updated_at}::timestamptz)
+                    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
+                `);
+            } else {
+                await prisma.system_setting.deleteMany({ where: { key } });
+            }
+        };
+
+        it.each(["present", "absent"] as const)("restores the exact initially %s cadence row after multiple explicit windows", async (state) => {
+            const original = await readCadence();
+            let temporary: MessageCronHarness | undefined;
+            try {
+                if (state === "present") {
+                    await prisma.$executeRaw(Prisma.sql`
+                        INSERT INTO "system_setting" (key, value, updated_at)
+                        VALUES (${key}, '2026-01-02T03:04:05.000Z', '2026-01-02T03:04:05.123456Z'::timestamptz)
+                        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
+                    `);
+                } else {
+                    await prisma.system_setting.deleteMany({ where: { key } });
+                }
+                const expected = await readCadence();
+                temporary = await bootMessageCronHarness({ aligo: new ScriptedAligoStub() });
+                await temporary.prepareFreshDispatchWindow();
+                await temporary.prepareFreshDispatchWindow();
+                const prepared = await readCadence();
+                expect(prepared).toHaveLength(1);
+                expect(new Date(prepared[0]!.value).getTime()).toBeLessThanOrEqual(Date.now() - 24 * 60 * 60_000);
+                await temporary.close();
+                // Closing twice must not reopen the disconnected Prisma pool.
+                await temporary.close();
+                expect(await readCadence()).toEqual(expected);
+            } finally {
+                try {
+                    await temporary?.close();
+                } finally {
+                    await restoreCadence(original);
+                }
+            }
+        });
     });
 });

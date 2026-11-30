@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, stat } from "node:fs/promises";
 import { test } from "node:test";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const WORKSPACE_ROOT = resolve(fileURLToPath(new URL(".", import.meta.url)), "../..");
+const BABY_CASE_KEYS_MIGRATION_NAME = "20261126010000_baby_case_keys";
+const MANUAL_BABY_CASE_KEYS_MIGRATION = `prisma/migrations/${BABY_CASE_KEYS_MIGRATION_NAME}/migration.sql`;
+const SERVICE_RECORD_REPLAY = "./scripts/replay-service-record-patch.sh";
+const LEGACY_SCHEDULE_REPAIRS = new Set([
+    "prisma/migrations/20260902000000_repair_replacement_schedule_start_date/migration.sql",
+    "prisma/migrations/20260903000000_add_employee_schedule_terminated_at/migration.sql",
+]);
 
 async function readWorkflow(fileName) {
     return readFile(resolve(WORKSPACE_ROOT, ".github/workflows", fileName), "utf8");
@@ -245,7 +252,7 @@ test("backend pull requests and merge queues cannot receive the protected cutove
     const untrustedCutoverStep = cutoverSteps.find((step) => !step.join("\n").includes("secrets.AGENT_CUTOVER_MANIFEST_JSON"));
     assert.ok(trustedCutoverStep, `${fileName} must retain a protected-evidence cutover guard`);
     assert.ok(untrustedCutoverStep, `${fileName} must retain a secret-free pull-request and merge-queue cutover guard`);
-    assert.match(trustedCutoverStep.join("\n"), /if:\s+github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch'/);
+    assert.match(trustedCutoverStep.join("\n"), /^        if: github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch' \|\| github\.event_name == 'schedule'$/m);
     assert.match(untrustedCutoverStep.join("\n"), /if:\s+github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group'/);
     assert.match(trustedCutoverStep.join("\n"), /secrets\.AGENT_CUTOVER_MANIFEST_JSON/);
     assert.match(untrustedCutoverStep.join("\n"), /AGENT_RELEASE_CANDIDATE_SHA:\s+\$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/);
@@ -255,6 +262,28 @@ test("backend pull requests and merge queues cannot receive the protected cutove
         /^      [A-Z0-9_]+:.*secrets\.AGENT_CUTOVER_MANIFEST_JSON/m,
         `${fileName} must not expose the cutover manifest at job scope`,
     );
+});
+
+test("only environment branches trigger push CI and the backend nightly cannot deploy", async () => {
+    for (const fileName of [
+        "backend-ci.yml", "backend-full-flow-ci.yml", "frontend-ci.yml",
+        "mobile-ci.yml", "mobile-unit-ci.yml", "shared-contracts-ci.yml",
+    ]) {
+        const workflow = await readWorkflow(fileName);
+        assert.match(workflow, /^  push:\n    branches: \[ main, dev, preview \]$/m, fileName);
+    }
+
+    const fileName = "backend-ci.yml";
+    const workflow = await readWorkflow(fileName);
+    assert.match(workflow, /^  schedule:\n    - cron: '17 18 \* \* \*'/m);
+    assert.match(workflow, /^  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$/m);
+    assert.match(workflow, /^  group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}-\$\{\{ github\.event_name == 'pull_request' && 'pr' \|\| github\.run_id \}\}$/m);
+    for (const jobId of ["build-lightsail-image", "wait-database-patches", "resolve-backend-deploy-target", "deploy-cloudrun", "deploy-lightnode"]) {
+        const condition = jobCondition(jobBlock(workflow, jobId, fileName));
+        assert.match(condition, /github\.event_name == 'push' &&/, jobId);
+        assert.match(condition, jobId === "deploy-lightnode" ? /github\.ref_name == 'main'/ : /github\.ref_name == 'preview'/, jobId);
+        assert.doesNotMatch(condition, /github\.event_name == 'schedule'/, jobId);
+    }
 });
 
 test("PR-controlled frontend and mobile lanes use explicit read-only permissions and no persisted checkout token", async () => {
@@ -391,7 +420,7 @@ test("database patch credentials are step-scoped and never reach setup or instal
     for (const jobDefinition of jobs) {
         assertNoJobLevelEnvWithSecrets(workflow, jobDefinition.id, fileName);
         const steps = stepBlocks(jobBlock(workflow, jobDefinition.id, fileName), jobDefinition.id, fileName);
-        const databaseSteps = steps.filter((step) => /(?:prisma db execute|run-prisma-db-execute\.sh)/.test(step.join("\n")));
+        const databaseSteps = steps.filter((step) => /(?:prisma db execute|run-prisma-db-execute\.sh|replay-service-record-patch\.sh)/.test(step.join("\n")));
         assert.ok(databaseSteps.length > 0, `${fileName} ${jobDefinition.id} must contain database operation steps`);
 
         const expectedSecrets = new Set([
@@ -456,6 +485,32 @@ test("database patch jobs apply the call-processing claim lease migration after 
     }
 });
 
+test("manual baby case keys stay outside automatic database patches", async () => {
+    const migration = await stat(resolve(WORKSPACE_ROOT, "backend", MANUAL_BABY_CASE_KEYS_MIGRATION));
+    assert.ok(migration.isFile(), "the canonical baby case keys migration must exist");
+
+    for (const fileName of await workflowFiles()) {
+        const workflow = await readWorkflow(fileName);
+        for (const manualScript of [BABY_CASE_KEYS_MIGRATION_NAME, "stage-baby-case-keys.sql"]) {
+            assert.ok(!workflow.includes(manualScript), `${fileName} must not invoke ${manualScript}`);
+        }
+    }
+});
+
+test("all database patch jobs guard service-record replay and verification", async () => {
+    const fileName = "database-patches.yml";
+    const workflow = await readWorkflow(fileName);
+
+    for (const jobId of ["apply-dev", "apply-preview", "apply-production"]) {
+        const job = jobBlock(workflow, jobId, fileName).join("\n");
+        assert.doesNotMatch(job, /20260629000000|20260713000000|verify-service-record-cases\.sql|verify-replacement-schedule-start-date\.sql/);
+        for (const operation of ["cases", "verify-schedules"]) {
+            const command = `run: ${SERVICE_RECORD_REPLAY} ${operation}`;
+            assert.equal(job.split("\n").filter((line) => line.trim() === command).length, 1, `${jobId} ${operation}`);
+        }
+    }
+});
+
 test("database patch jobs apply every schema migration after the pre-applied baseline", async () => {
     const fileName = "database-patches.yml";
     const workflow = await readWorkflow(fileName);
@@ -471,7 +526,8 @@ test("database patch jobs apply every schema migration after the pre-applied bas
     assert.notEqual(baselineNameIndex, -1, `${fileName} must retain the pre-applied baseline migration directory`);
     const postBaselineMigrations = migrationNames
         .slice(baselineNameIndex + 1)
-        .map((name) => `prisma/migrations/${name}/migration.sql`);
+        .map((name) => `prisma/migrations/${name}/migration.sql`)
+        .filter((migrationPath) => migrationPath !== MANUAL_BABY_CASE_KEYS_MIGRATION);
     assert.ok(postBaselineMigrations.length > 0, `${fileName} must have post-baseline migrations to verify`);
 
     for (const jobId of ["apply-dev", "apply-preview", "apply-production"]) {
@@ -488,12 +544,20 @@ test("database patch jobs apply every schema migration after the pre-applied bas
             const migrationIndex = steps.indexOf(migrationSteps[0]);
             assert.ok(migrationIndex > baselineIndex, `${fileName} ${jobId} must apply ${migrationPath} after the pre-applied baseline`);
             const migrationOffset = jobText.indexOf(migrationPath);
+            assert.equal(jobText.lastIndexOf(migrationPath), migrationOffset, `${fileName} ${jobId} must reference ${migrationPath} exactly once`);
             assert.ok(migrationOffset > previousMigrationOffset, `${fileName} ${jobId} must apply ${migrationPath} in chronological migration order`);
             previousMigrationOffset = migrationOffset;
-            const migrationText = migrationSteps[0].join("\n");
+            const migrationStep = migrationSteps[0];
+            const migrationText = migrationStep.join("\n");
+            const command = LEGACY_SCHEDULE_REPAIRS.has(migrationPath)
+                ? `${SERVICE_RECORD_REPLAY} ${migrationPath}`
+                : `./scripts/run-prisma-db-execute.sh --schema prisma/schema.prisma --file ${migrationPath}`;
             assert.match(migrationText, /working-directory: backend/);
             assert.match(migrationText, /run:\s*(?:\||\.\/scripts\/run-prisma-db-execute\.sh)/);
-            assert.match(migrationText, /run-prisma-db-execute\.sh/);
+            assert.ok(
+                migrationStep.some((line) => line.trim() === command || line.trim() === `run: ${command}`),
+                `${fileName} ${jobId} must execute ${migrationPath} through the safe runner`,
+            );
         }
     }
 });
@@ -517,24 +581,28 @@ function jobDisplayName(job) {
     return nameLine.replace(/^    name:\s*/, "").trim();
 }
 
-test("preview and main pushes patch the production database and the backend gate requires that job (BJJ-484)", async () => {
+test("preview and main pushes patch their backend databases and the deploy gate checks the matching job", async () => {
     const patchesFile = "database-patches.yml";
     const patches = await readWorkflow(patchesFile);
+    const dev = jobBlock(patches, "apply-dev", patchesFile);
     const production = jobBlock(patches, "apply-production", patchesFile);
     const preview = jobBlock(patches, "apply-preview", patchesFile);
+    const devPush = "(github.event_name == 'push' && (github.ref_name == 'dev' || github.ref_name == 'preview'))";
+    const dispatch = (target) => `github.event_name == 'workflow_dispatch' && inputs.target == '${target}'`;
+    const normalize = (value) => value.trim().replace(/\s+/g, " ");
 
-    const productionIf = jobCondition(production);
-    assert.match(productionIf, /always\(\)/, "apply-production must keep always() so a skipped apply-preview does not skip it");
-    assert.match(productionIf, /github\.event_name == 'push' && github\.ref_name == 'preview'/, "apply-production must run on a push to preview (the preview backend uses the production database)");
-    assert.match(productionIf, /github\.event_name == 'push' && github\.ref_name == 'main'/, "apply-production must run on a push to main");
-    assert.match(productionIf, /github\.event_name == 'workflow_dispatch' && inputs\.target == 'production'/, "apply-production must keep the manual production dispatch");
+    assert.equal(normalize(jobCondition(dev)), `if: >- ${devPush} || (${dispatch("dev")})`);
+    assert.equal(
+        normalize(jobCondition(production)),
+        `if: >- always() && ( (github.event_name == 'push' && github.ref_name == 'main') || (${dispatch("production")}) )`,
+        "production must keep always() so a skipped apply-preview does not skip it",
+    );
+    assert.equal(normalize(jobCondition(preview)), `if: ${dispatch("preview")}`);
 
-    const previewIf = jobCondition(preview);
-    assert.doesNotMatch(previewIf, /\bpush\b/, "apply-preview must not run on push: no backend uses PREVIEW_DATABASE_URL");
-    assert.match(previewIf, /github\.event_name == 'workflow_dispatch' && inputs\.target == 'preview'/, "apply-preview must stay available to manual dispatch");
-
-    const requiredJobName = jobDisplayName(production);
-    assert.equal(requiredJobName, "apply production database patches", "the backend gate keys on this exact job name");
+    const devJobName = jobDisplayName(dev);
+    const productionJobName = jobDisplayName(production);
+    assert.equal(devJobName, "apply dev database patches");
+    assert.equal(productionJobName, "apply production database patches");
 
     const concurrencyMatch = patches.match(/^concurrency:\n([\s\S]*?)^jobs:/m);
     assert.ok(concurrencyMatch, `${patchesFile} must define a top-level concurrency block`);
@@ -542,12 +610,11 @@ test("preview and main pushes patch the production database and the backend gate
         .split("\n")
         .filter((line) => !/^\s*#/.test(line))
         .join("\n");
-    assert.match(concurrency, /database-patches-production/, "preview push, main push and production dispatch must share the production group");
-    assert.match(concurrency, /database-patches-dev/);
-    assert.match(concurrency, /database-patches-preview-db/);
-    assert.doesNotMatch(concurrency, /github\.ref_name\s*\}\}/, "the concurrency group must be keyed by target database, not by branch name");
-    assert.doesNotMatch(concurrency, /github\.ref_name == '(?:preview|main)'/, "preview and main pushes must not get their own groups");
-    assert.match(concurrency, /cancel-in-progress: false/);
+    assert.equal(
+        normalize(concurrency),
+        `group: >- \${{ (${devPush} || inputs.target == 'dev') && 'database-patches-dev' || (inputs.target == 'preview' && 'database-patches-preview-db') || 'database-patches-production' }} cancel-in-progress: false`,
+        "each push and manual dispatch must use the concurrency group of the database it writes",
+    );
 
     const ciFile = "backend-ci.yml";
     const ci = await readWorkflow(ciFile);
@@ -555,8 +622,8 @@ test("preview and main pushes patch the production database and the backend gate
     const waitStep = stepBlocks(waitJob, "wait-database-patches", ciFile).find((step) => stepName(step) === "Wait for the Database Patches run of this commit");
     assert.ok(waitStep, `${ciFile} wait-database-patches must have the wait step`);
     assert.ok(
-        waitStep.includes(`          REQUIRED_JOB_NAME: ${requiredJobName}`),
-        `${ciFile} wait step must require the job named "${requiredJobName}" (read from ${patchesFile})`,
+        waitStep.includes(`          REQUIRED_JOB_NAME: \${{ github.ref_name == 'preview' && '${devJobName}' || '${productionJobName}' }}`),
+        `${ciFile} wait step must use the dev patch job for preview and the production patch job for main`,
     );
 
     const cloudRunJob = jobBlock(ci, "deploy-cloudrun", ciFile);
@@ -565,4 +632,5 @@ test("preview and main pushes patch the production database and the backend gate
     const smokeText = smokeStep.join("\n");
     assert.match(smokeText, /\/health\/schema/, "the Cloud Run smoke step must check /health/schema");
     assert.ok(smokeText.includes(".status == \"ok\""), "the Cloud Run smoke step must require status ok from /health/schema");
+    assert.match(smokeText, /run Database Patches with target=dev/);
 });

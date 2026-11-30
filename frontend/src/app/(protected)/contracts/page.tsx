@@ -81,6 +81,9 @@ import {
 import { ContractStatsBar } from "@/components/app/contracts/ContractStatsBar";
 import { ContractLinkConfirmationsNotice } from "@/components/app/contracts/ContractLinkConfirmationsNotice";
 import { ContractAutomationsManager } from "@/components/app/contracts/ContractAutomationsManager";
+import { EformsignBackupHistory } from "@/components/app/contracts/EformsignBackupHistory";
+import { useInitialUser } from "@/providers/UserProvider";
+import { ROLES } from "@/lib/constants/roles";
 import type { StatusType } from "@/components/app/v3";
 import { isBranchContextAligned, useActiveBranchId } from "@/features/system-templates/branch-context";
 import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
@@ -119,7 +122,7 @@ import {
   extractReRequestEvents,
 } from "@/lib/eformsign/document-details";
 import { resolveDocumentCustomerName } from "@/lib/eformsign/display-name";
-import { normalizeApiError } from "@babyjamjam/shared";
+import { summarizeErrorForLog, normalizeApiError } from "@babyjamjam/shared";
 import { describeReceiptLinkError } from "@/lib/receipt-link";
 import { formatIsoDateInput } from "@/lib/date/format-iso-input";
 import { useAllVoucherPriceInfos } from "@/hooks/useVoucherData";
@@ -426,11 +429,13 @@ const NAV_SECTIONS = [
   { id: "documents", label: "전자문서 목록", icon: FileText, disabled: true },
   { id: "notifications", label: "알림 설정", icon: Bell, disabled: true },
   { id: "automations", label: "자동화", icon: Workflow },
+  { id: "backups", label: "전자문서 백업", icon: FileText },
 ] as const;
 
 type SectionId = (typeof NAV_SECTIONS)[number]["id"];
 
 export default function ContractsPage() {
+  const isOwner = useInitialUser()?.role === ROLES.owner;
   const router = useRouter();
   // Display-only (status labels, stat counts): the built-in calendar stands in while it loads.
   const { calendar } = useBusinessDayCalendar();
@@ -643,19 +648,6 @@ export default function ContractsPage() {
     router.replace("/contracts", { scroll: false });
   }, [router, searchParams]);
 
-  // A fresh send for a job that cannot be resent: drop whatever is in the form store and
-  // remount the form so no step, field or request key of an earlier send carries over.
-  const handleStartFreshContractCreation = useCallback(() => {
-    useFormStore.getState().resetAll();
-    setActiveSection("maternity");
-    setSelectedDocId(null);
-    setHasContractCreationSession(false);
-    setContractCreationActiveStep(0);
-    setContractCreationFormKey((key) => key + 1);
-    setHasOpenCreationDraft(true);
-    setIsCreating(true);
-  }, []);
-
   const handleCloseContractCreation = useCallback(() => {
     setIsCreating(false);
     setHasOpenCreationDraft(false);
@@ -702,7 +694,7 @@ export default function ContractsPage() {
         description: "선택한 문서를 목록에서 지웠어요",
       });
     } catch (deleteError) {
-      console.error("Failed to delete contract document:", deleteError);
+      console.error("Failed to delete contract document:", summarizeErrorForLog(deleteError));
       // Registered problem message (verified) or locally authored copy —
       // upstream internals are never rendered.
       const normalized = normalizeApiError(deleteError, { locale: "ko-KR", operation: "mutation" });
@@ -726,10 +718,10 @@ export default function ContractsPage() {
   }
 
   return (
-    <PageSection name="contracts">
+    <PageSection name="desktop_contracts_page">
       {/* TODO: 통계 카운트는 아직 제공기록지 문서를 포함한다. 후속 작업에서 통계 엔드포인트를 분리한다. */}
       <ContractStatsBar
-        name="contracts" density="responsive-square"
+        name="desktop_contracts_page" density="responsive-square"
         showDocumentJobs={true} statsError={statsError} statsHasData={statsHasData} isStatsRefreshing={isStatsRefreshing}
         isLoading={isStatsLoading} onRetryStats={isAuthenticated && isStatsBranchContextReady ? () => void statusCountsQuery.refetch() : undefined}
         items={[
@@ -743,13 +735,13 @@ export default function ContractsPage() {
 
       {activeSection === "maternity" && <ContractLinkConfirmationsNotice />}
       <div
-        data-component="desktop_contracts_sections"
+        data-component="desktop_contracts_page_sections"
         data-slot="contracts-sections"
         className="flex flex-1 min-h-0 flex-col gap-[calc(16px*var(--glint-ui-scale,1))] lg:flex-row"
       >
         <SectionNav
-          data-component="desktop_contracts_sections_section-nav"
-          items={NAV_SECTIONS}
+          data-component="desktop_contracts_page_sections_section-nav"
+          items={NAV_SECTIONS.filter((section) => section.id !== "backups" || isOwner)}
           activeId={activeSection}
           onSelect={(id) => {
             setRegisterClientDocumentId(null);
@@ -758,22 +750,22 @@ export default function ContractsPage() {
         />
 
         <div
-          data-component="desktop_contracts_sections_section-content"
+          data-component="desktop_contracts_page_sections_section-content"
           className="flex-1 min-w-0 min-h-0 flex flex-col"
         >
           {activeSection === "maternity" ? (
             <section
-              data-component="desktop_contracts_sections_section-content_maternity-section"
+              data-component="desktop_contracts_page_sections_section-content_maternity-section"
               className="flex flex-1 min-h-0 flex-col"
             >
-        <SplitLayout data-component="desktop_contracts_sections_section-content_maternity-section_split-layout"
+        <SplitLayout data-component="desktop_contracts_page_sections_section-content_maternity-section_split-layout"
           hasSelection={!!selectedDocument || isCreating || hasContractCreationSession}
           onBack={() => {
             setSelectedDocId(null);
             setIsCreating(false);
           }}
         >
-          <ListPanel data-component="desktop_contracts_sections_section-content_maternity-section_split-layout_list-panel"
+          <ListPanel data-component="desktop_contracts_page_sections_section-content_maternity-section_split-layout_list-panel"
             title="계약 목록"
             tabs={TAB_ITEMS}
             activeTab={activeTab}
@@ -788,7 +780,7 @@ export default function ContractsPage() {
                 onClick={handleStartContractCreation}
                 icon={Send}
                 label="전자문서 발송"
-                data-component="desktop_contracts_sections_section-content_maternity-section_split-layout_list-panel_header_send-contract"
+                data-component="desktop_contracts_page_sections_section-content_maternity-section_split-layout_list-panel_header_send-contract"
                 className={
                   isCreating || hasContractCreationSession
                     ? "bg-v3-primary text-white hover:bg-v3-primary"
@@ -798,7 +790,7 @@ export default function ContractsPage() {
             }
             emptyState={documents.length === 0 && !isInitialLoading && !isContentLoading ? (
               isDocumentsError ? <QueryErrorState
-                dataComponent="desktop_contracts_sections_section-content_maternity-section_split-layout_list-panel_load-error"
+                dataComponent="desktop_contracts_page_sections_section-content_maternity-section_split-layout_list-panel_load-error"
                 size="panel"
                 className="pointer-events-auto"
                 onRetry={retryDocuments}
@@ -810,7 +802,7 @@ export default function ContractsPage() {
           >
             {isDocumentsError && documents.length > 0 ? (
               <QueryErrorState
-                dataComponent="desktop_contracts_sections_section-content_maternity-section_split-layout_list-panel_load-error"
+                dataComponent="desktop_contracts_page_sections_section-content_maternity-section_split-layout_list-panel_load-error"
                 size="inline"
                 title="최신 정보를 불러오지 못했습니다"
                 onRetry={retryDocuments}
@@ -818,14 +810,14 @@ export default function ContractsPage() {
               />
             ) : null}
             <AnimatedSlotList<EformsignDocument>
-                data-component="desktop_contracts_sections_section-content_maternity-section_split-layout_list-panel_list"
+                data-component="desktop_contracts_page_sections_section-content_maternity-section_split-layout_list-panel_list"
                 items={documents}
                 isLoading={isInitialLoading || isContentLoading}
                 loadingCount={3}
                 className="space-y-2"
                 getItemKey={(doc) => doc.id}
                 itemVariant="card"
-                itemDataComponent="desktop_contracts_sections_section-content_maternity-section_split-layout_list-panel_list_item"
+                itemDataComponent="desktop_contracts_page_sections_section-content_maternity-section_split-layout_list-panel_list_item"
                 getSlotState={({ item, isLoading }) => {
                   const isActive = !isLoading && item && selectedDocument?.id === item.id;
                   return {
@@ -847,7 +839,7 @@ export default function ContractsPage() {
 
                   return (
                     <ContractsListItem
-                      data-component="desktop_contracts_sections_section-content_maternity-section_split-layout_list-panel_item"
+                      data-component="desktop_contracts_page_sections_section-content_maternity-section_split-layout_list-panel_item"
                       document={doc}
                       customerName={customerName}
                       isLoading={isLoading}
@@ -864,7 +856,7 @@ export default function ContractsPage() {
           <>
           {(isCreating || hasOpenCreationDraft || hasContractCreationSession) && (
             <div
-              data-component="desktop_contracts_sections_section-content_maternity-section_split-layout_creation-session"
+              data-component="desktop_contracts_page_sections_section-content_maternity-section_split-layout_creation-session"
               className={isCreating ? "contents" : "hidden"}
             >
                 <ContractCreationForm
@@ -874,12 +866,12 @@ export default function ContractsPage() {
                   activeStep={contractCreationActiveStep}
                   onActiveStepChange={setContractCreationActiveStep}
                   renderLayout={({ content, footer, footerClassName }) => (
-                    <DetailPanel data-component="desktop_contracts_sections_section-content_maternity-section_split-layout_creation-session_detail-panel"
+                    <DetailPanel data-component="desktop_contracts_page_sections_section-content_maternity-section_split-layout_creation-session_detail-panel"
                       title="전자계약서 작성"
                       subtitle="고객에게 전자계약서를 발송합니다" stepperPlacement="below-title"
                       avatar={
                         <div
-                          data-component="desktop_contracts_sections_section-content_maternity-section_split-layout_creation-session_detail-panel_avatar"
+                          data-component="desktop_contracts_page_sections_section-content_maternity-section_split-layout_creation-session_detail-panel_avatar"
                           className="flex h-[calc(48px*var(--glint-ui-scale,1))] w-[calc(48px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[16px] bg-v3-primary-light text-v3-primary"
                         >
                           <Send className="h-[calc(20px*var(--glint-ui-scale,1))] w-[calc(20px*var(--glint-ui-scale,1))]" />
@@ -903,7 +895,7 @@ export default function ContractsPage() {
           )}
           {!isCreating && isInitialLoading ? (
             <DetailSkeleton
-              name="desktop_contracts_sections_section-content_maternity-section_split-layout_detail-skeleton"
+              name="desktop_contracts_page_sections_section-content_maternity-section_split-layout_detail-skeleton"
               headerBadge
               headerBanner
               sections={[
@@ -914,7 +906,7 @@ export default function ContractsPage() {
             />
           ) : !isCreating && selectedDocument ? (
             <ContractDetail
-              data-component="desktop_contracts_sections_section-content_maternity-section_split-layout_detail-panel-document"
+              data-component="desktop_contracts_page_sections_section-content_maternity-section_split-layout_detail-panel-document"
               key={selectedDocument.id}
               document={selectedDocument}
               documentClientSummary={documentClientSummaryById.get(selectedDocument.id) ?? null}
@@ -931,14 +923,14 @@ export default function ContractsPage() {
 
           {activeSection === "service-records" ? (
             <section
-              data-component="desktop_contracts_sections_section-content_service-records-section"
+              data-component="desktop_contracts_page_sections_section-content_service-records-section"
               className="flex flex-1 min-h-0 flex-col"
             >
-              <SplitLayout data-component="desktop_contracts_sections_section-content_service-records-section_split-layout"
+              <SplitLayout data-component="desktop_contracts_page_sections_section-content_service-records-section_split-layout"
                 hasSelection={!!selectedServiceRecordDocument}
                 onBack={() => setSelectedServiceRecordDocId(null)}
               >
-                <ListPanel data-component="desktop_contracts_sections_section-content_service-records-section_split-layout_list-panel"
+                <ListPanel data-component="desktop_contracts_page_sections_section-content_service-records-section_split-layout_list-panel"
                   title="제공기록지 목록"
                   tabs={SERVICE_RECORD_TAB_ITEMS}
                   activeTab={serviceRecordActiveTab}
@@ -951,7 +943,7 @@ export default function ContractsPage() {
                   emptyState={
                     serviceRecordDocuments.length === 0 && !isServiceRecordListLoading && !isContentLoading ? (
                       isDocumentsError ? <QueryErrorState
-                        dataComponent="desktop_contracts_sections_section-content_service-records-section_split-layout_list-panel_load-error"
+                        dataComponent="desktop_contracts_page_sections_section-content_service-records-section_split-layout_list-panel_load-error"
                         size="panel"
                         className="pointer-events-auto"
                         onRetry={retryDocuments}
@@ -964,7 +956,7 @@ export default function ContractsPage() {
                 >
                   {isDocumentsError && serviceRecordDocuments.length > 0 ? (
                     <QueryErrorState
-                      dataComponent="desktop_contracts_sections_section-content_service-records-section_split-layout_list-panel_load-error"
+                      dataComponent="desktop_contracts_page_sections_section-content_service-records-section_split-layout_list-panel_load-error"
                       size="inline"
                       title="최신 정보를 불러오지 못했습니다"
                       onRetry={retryDocuments}
@@ -972,14 +964,14 @@ export default function ContractsPage() {
                     />
                   ) : null}
                   <AnimatedSlotList<EformsignDocument>
-                    data-component="desktop_contracts_sections_section-content_service-records-section_split-layout_list-panel_list"
+                    data-component="desktop_contracts_page_sections_section-content_service-records-section_split-layout_list-panel_list"
                     items={serviceRecordDocuments}
                     isLoading={isServiceRecordListLoading || isContentLoading}
                     loadingCount={3}
                     className="space-y-2"
                     getItemKey={(doc) => doc.id}
                     itemVariant="card"
-                    itemDataComponent="desktop_contracts_sections_section-content_service-records-section_split-layout_list-panel_list_item"
+                    itemDataComponent="desktop_contracts_page_sections_section-content_service-records-section_split-layout_list-panel_list_item"
                     getSlotState={({ item, isLoading }) => {
                       const isActive =
                         !isLoading && item && selectedServiceRecordDocument?.id === item.id;
@@ -994,7 +986,7 @@ export default function ContractsPage() {
                     isFetchingMore={isFetchingDocuments}
                     render={({ item: doc, isLoading }) => (
                       <ContractsListItem
-                        data-component="desktop_contracts_sections_section-content_service-records-section_split-layout_list-panel_item"
+                        data-component="desktop_contracts_page_sections_section-content_service-records-section_split-layout_list-panel_item"
                         document={doc}
                         customerName={resolveCustomerName(doc)}
                         subtitle="제공기록지"
@@ -1006,7 +998,7 @@ export default function ContractsPage() {
                 </ListPanel>
                 {isServiceRecordListLoading ? (
                   <DetailSkeleton
-                    name="desktop_contracts_sections_section-content_service-records-section_split-layout_detail-skeleton"
+                    name="desktop_contracts_page_sections_section-content_service-records-section_split-layout_detail-skeleton"
                     headerBadge
                     headerBanner
                     sections={[
@@ -1017,7 +1009,7 @@ export default function ContractsPage() {
                   />
                 ) : selectedServiceRecordDocument ? (
                   <ContractDetail
-                    data-component="desktop_contracts_sections_section-content_service-records-section_split-layout_detail-panel-document"
+                    data-component="desktop_contracts_page_sections_section-content_service-records-section_split-layout_detail-panel-document"
                     key={selectedServiceRecordDocument.id}
                     document={selectedServiceRecordDocument}
                     documentClientSummary={documentClientSummaryById.get(selectedServiceRecordDocument.id) ?? null}
@@ -1033,11 +1025,11 @@ export default function ContractsPage() {
 
           {activeSection === "caregiver" ? (
             <section
-              data-component="desktop_contracts_sections_section-content_caregiver-section"
+              data-component="desktop_contracts_page_sections_section-content_caregiver-section"
               className="flex flex-1 min-h-0 flex-col"
             >
-              <SplitLayout data-component="desktop_contracts_sections_section-content_caregiver-section_split-layout" hasSelection={false}>
-                <ListPanel data-component="desktop_contracts_sections_section-content_caregiver-section_split-layout_list-panel"
+              <SplitLayout data-component="desktop_contracts_page_sections_section-content_caregiver-section_split-layout" hasSelection={false}>
+                <ListPanel data-component="desktop_contracts_page_sections_section-content_caregiver-section_split-layout_list-panel"
                   title="제공인력 계약 목록"
                   subtitle="아직 준비중입니다"
                   avatar={
@@ -1049,7 +1041,7 @@ export default function ContractsPage() {
                 >
                   {null}
                 </ListPanel>
-                <DetailPanel data-component="desktop_contracts_sections_section-content_caregiver-section_split-layout_detail-panel"
+                <DetailPanel data-component="desktop_contracts_page_sections_section-content_caregiver-section_split-layout_detail-panel"
                   title="제공인력 계약서"
                   subtitle="아직 준비중입니다"
                   avatar={
@@ -1066,11 +1058,11 @@ export default function ContractsPage() {
 
           {activeSection === "documents" ? (
             <section
-              data-component="desktop_contracts_sections_section-content_documents-section"
+              data-component="desktop_contracts_page_sections_section-content_documents-section"
               className="flex flex-1 min-h-0 flex-col"
             >
-              <SplitLayout data-component="desktop_contracts_sections_section-content_documents-section_split-layout" hasSelection={false}>
-                <ListPanel data-component="desktop_contracts_sections_section-content_documents-section_split-layout_list-panel"
+              <SplitLayout data-component="desktop_contracts_page_sections_section-content_documents-section_split-layout" hasSelection={false}>
+                <ListPanel data-component="desktop_contracts_page_sections_section-content_documents-section_split-layout_list-panel"
                   title="전자문서 목록"
                   subtitle="아직 준비중입니다"
                   avatar={
@@ -1082,7 +1074,7 @@ export default function ContractsPage() {
                 >
                   {null}
                 </ListPanel>
-                <DetailPanel data-component="desktop_contracts_sections_section-content_documents-section_split-layout_detail-panel"
+                <DetailPanel data-component="desktop_contracts_page_sections_section-content_documents-section_split-layout_detail-panel"
                   title="전자문서"
                   subtitle="아직 준비중입니다"
                   avatar={
@@ -1099,11 +1091,11 @@ export default function ContractsPage() {
 
           {activeSection === "notifications" ? (
             <section
-              data-component="desktop_contracts_sections_section-content_notifications-section"
+              data-component="desktop_contracts_page_sections_section-content_notifications-section"
               className="flex flex-1 min-h-0 flex-col"
             >
-              <SplitLayout data-component="desktop_contracts_sections_section-content_notifications-section_split-layout" hasSelection={false}>
-                <ListPanel data-component="desktop_contracts_sections_section-content_notifications-section_split-layout_list-panel"
+              <SplitLayout data-component="desktop_contracts_page_sections_section-content_notifications-section_split-layout" hasSelection={false}>
+                <ListPanel data-component="desktop_contracts_page_sections_section-content_notifications-section_split-layout_list-panel"
                   title="알림 설정"
                   subtitle="아직 준비중입니다"
                   avatar={
@@ -1115,7 +1107,7 @@ export default function ContractsPage() {
                 >
                   {null}
                 </ListPanel>
-                <DetailPanel data-component="desktop_contracts_sections_section-content_notifications-section_split-layout_detail-panel"
+                <DetailPanel data-component="desktop_contracts_page_sections_section-content_notifications-section_split-layout_detail-panel"
                   title="알림 설정"
                   subtitle="아직 준비중입니다"
                   avatar={
@@ -1131,8 +1123,9 @@ export default function ContractsPage() {
           ) : null}
 
           {activeSection === "automations" ? (
-            <ContractAutomationsManager dataComponent="desktop_contracts_sections_section-content_automations-section" />
+            <ContractAutomationsManager dataComponent="desktop_contracts_page_sections_section-content_automations-section" />
           ) : null}
+          {activeSection === "backups" && isOwner ? (<EformsignBackupHistory data-component="desktop_contracts_page_sections_section-content_backups-section" />) : null}
         </div>
       </div>
 
@@ -1143,11 +1136,11 @@ export default function ContractsPage() {
             setDeleteTargetDocumentId(null);
           }
         }}
-        data-component="desktop_contracts_modals_delete-approval"
+        data-component="desktop_contracts_page_modals_delete-approval"
         title="문서를 삭제하시겠습니까?"
         description="전자문서가 취소되어 수신자가 더 이상 서명할 수 없어요. 복구할 수 없어요."
         approvalLabel="삭제"
-        pendingLabel="삭제 중..."
+        pendingLabel="삭제 중"
         approvalVariant="destructive"
         isPending={deleteDocument.isPending}
         onApprove={() => void handleDeleteConfirm()}
@@ -1155,7 +1148,7 @@ export default function ContractsPage() {
 
       {registerClientDocumentId !== null && (
         <ClientFormDialog
-          data-component="desktop_contracts_modals_register-client"
+          data-component="desktop_contracts_page_modals_register-client"
           open={registerClientOpen}
           onClose={() => setRegisterClientDocumentId(null)}
           prefill={registerClientPrefill}
@@ -1174,16 +1167,25 @@ export default function ContractsPage() {
         <DocumentJobRecoveryDialog
           key={recoverJobId}
           jobId={recoverJobId}
+          presentation="auto"
           hasCreationInProgress={isCreating || hasOpenCreationDraft || hasContractCreationSession}
-          onStartFresh={handleStartFreshContractCreation}
-          onViewDocument={(documentId) => {
+          onStartFresh={() => {
+            useFormStore.getState().resetAll();
+            setContractCreationFormKey(key => key + 1);
+            setContractCreationActiveStep(0);
+            setHasContractCreationSession(false);
             setActiveSection("maternity");
-            // Leaving creation mode only hides the form — it stays mounted (an open draft or a
-            // processing session), so the in-progress input is kept, not discarded.
-            setIsCreating(false);
+            setSelectedDocId(null);
+            setHasOpenCreationDraft(true);
+            setIsCreating(true);
+          }}
+          onViewDocument={documentId => {
+            setActiveSection("maternity");
             setRegisterClientDocumentId(null);
             setSelectedDocId(documentId);
+            setIsCreating(false);
           }}
+          data-component="desktop_contracts_page_document-job-recovery"
           onClose={() => setRecoverJobId(null)}
         />
       )}
@@ -2057,6 +2059,7 @@ export function ContractDetail({
         />
       )}
       <DetailTabPanels
+        insetPanels
         activeTab={activeDetailTab}
         data-component={`${dataComponent}_content`}
         data-panel-component={`${dataComponent}_content_panel`}
@@ -2148,7 +2151,7 @@ export function ContractDetail({
         description="제공기록지를 검토 완료 처리합니다."
         cancelLabel="취소"
         approvalLabel="완료"
-        pendingLabel="처리 중..."
+        pendingLabel="처리 중"
         isPending={isFinalizePending}
         onApprove={handleServiceRecordFinalizeApprove}
       />

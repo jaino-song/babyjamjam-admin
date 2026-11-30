@@ -1,5 +1,6 @@
 import type {
   MessageAutomationPoliciesResponse,
+  MessageAutomationPolicyConfigResponse,
   MessageSenderApprovalResponse,
 } from "@babyjamjam/shared/types/message";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -15,6 +16,11 @@ const mockBack = jest.fn();
 const mockToast = jest.fn();
 const mockUpdateBranchActivation = jest.fn();
 let mockSearchParams = new URLSearchParams();
+
+const CONFIG: MessageAutomationPolicyConfigResponse = {
+  version: "v1", permissions: { canRead: true, canWrite: true }, warnings: [],
+  configuration: { schemaVersion: 1, dispatchCheckIntervalMinutes: 5, defaultRuleSendTime: "09:00", triggerRetryIntervalMinutes: 5, processingReclaimMinutes: 10, smsRetryIntervalMinutes: 5, pastExpiryHours: 72, pastSendIntervalMinutes: 5, pastRuleOrder: [], duplicateWindowHours: 72, quietHours: { enabled: false, start: "21:00", end: "08:00", recipientGroups: ["CLIENT"], action: "DEFER", timezone: "Asia/Seoul" } },
+};
 
 const APPROVED: MessageSenderApprovalResponse = {
   approvalStatus: "approved",
@@ -152,7 +158,7 @@ jest.mock("next/navigation", () => ({
 }));
 
 jest.mock("@/hooks/useGetAuthUser", () => ({
-  useGetAuthUser: () => ({ data: { branchName: "인천점", role: "owner" } }),
+  useGetAuthUser: () => ({ data: { branchId: "branch-1", branchName: "인천점", role: "owner" } }),
 }));
 
 jest.mock("@/providers/UserProvider", () => ({
@@ -175,6 +181,9 @@ jest.mock("@/features/message-triggers/hooks/use-message-triggers", () => ({
 
 jest.mock("@/services/api", () => ({
   settingsApi: {
+    getMessageAutomationConfig: jest.fn(),
+    updateMessageAutomationConfig: jest.fn(),
+    previewMessageAutomationConfig: jest.fn(),
     getMessageSenderApproval: jest.fn(),
     getMessageAutomationPolicies: jest.fn(),
     getClientRegistrationPolicy: jest.fn(),
@@ -214,6 +223,16 @@ function renderPage() {
 
 describe("MessagesSettingsPage", () => {
   beforeEach(() => {
+    mockedSettingsApi.getMessageAutomationConfig.mockReset();
+    mockedSettingsApi.getMessageAutomationConfig.mockResolvedValue(CONFIG);
+    mockedSettingsApi.updateMessageAutomationConfig.mockReset();
+    mockedSettingsApi.updateMessageAutomationConfig.mockImplementation(
+      async ({ configuration }) => ({
+        ...CONFIG,
+        version: "v2",
+        configuration,
+      }),
+    );
     mockSearchParams = new URLSearchParams();
     mockPush.mockReset();
     mockReplace.mockReset();
@@ -242,10 +261,25 @@ describe("MessagesSettingsPage", () => {
     mockedSettingsApi.requestMessageSenderApproval.mockResolvedValue(UNAPPROVED);
   });
 
-  it("shows seven settings without an application item for an approved user", async () => {
+  it("opts out of list bottom padding on the message settings screen", async () => {
+    const { container } = renderPage();
+    expect(await screen.findByText("8개")).toBeInTheDocument();
+    expect(container.querySelector('[data-slot="list-pane"]')).toHaveClass("listPaneNoBottomPadding");
+  });
+
+  it("shows only a spinner while the selected policy configuration loads", async () => {
+    mockedSettingsApi.getMessageAutomationConfig.mockImplementationOnce(() => new Promise(() => undefined));
+    mockSearchParams = new URLSearchParams({ item: "trigger-dispatch" });
+    renderPage();
+    const spinner = await screen.findByRole("status", { name: "메시지 설정을 불러오는 중" });
+    expect(spinner).toHaveAttribute("data-slot", "spinner");
+    expect(screen.queryByText("메시지 설정을 불러오는 중")).not.toBeInTheDocument();
+  });
+
+  it("shows eight settings without an application item for an approved user", async () => {
     renderPage();
 
-    expect(await screen.findByText("7개")).toBeInTheDocument();
+    expect(await screen.findByText("8개")).toBeInTheDocument();
     expect(screen.queryByText("메시지 발송 기능 신청")).not.toBeInTheDocument();
     expect(screen.getByText("자동 전송 실행")).toBeInTheDocument();
     expect(screen.getByText("고객 자동 등록")).toBeInTheDocument();
@@ -265,6 +299,97 @@ describe("MessagesSettingsPage", () => {
         .toHaveBeenCalledWith("trigger-dispatch", false);
     });
     await waitFor(() => expect(triggerDispatchSwitch).toBeEnabled());
+  });
+
+  it.each([false, true])("opens quiet-hours detail with the list toggle draft (initially enabled: %s)", async (enabled) => {
+    mockedSettingsApi.getMessageAutomationConfig.mockResolvedValue({
+      ...CONFIG,
+      configuration: {
+        ...CONFIG.configuration,
+        quietHours: { ...CONFIG.configuration.quietHours, enabled },
+      },
+    });
+    const { container, rerenderPage } = renderPage();
+
+    fireEvent.click(
+      await screen.findByRole("switch", { name: "심야 시간 메세지 전송 금지 활성화" }),
+    );
+
+    expect(mockPush).toHaveBeenCalledWith("?item=quiet-hours", { scroll: false });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(mockedSettingsApi.updateMessageAutomationConfig).not.toHaveBeenCalled();
+
+    mockSearchParams = new URLSearchParams({ item: "quiet-hours" });
+    rerenderPage();
+
+    expect(container.querySelector('[data-slot="detail-pane"]'))
+      .toHaveAttribute("aria-hidden", "false");
+    const saveButton = screen.getByRole("button", { name: "저장" });
+    expect(saveButton).toBeEnabled();
+    fireEvent.click(saveButton);
+
+    await waitFor(() => {
+      expect(mockedSettingsApi.updateMessageAutomationConfig).toHaveBeenCalledWith({
+        expectedVersion: CONFIG.version,
+        configuration: {
+          ...CONFIG.configuration,
+          quietHours: { ...CONFIG.configuration.quietHours, enabled: !enabled },
+        },
+      }, "branch-1");
+    });
+    await waitFor(() => expect(saveButton).toBeDisabled());
+  });
+
+  it("cancels the quiet-hours list toggle draft without saving", async () => {
+    const { rerenderPage } = renderPage();
+
+    fireEvent.click(
+      await screen.findByRole("switch", { name: "심야 시간 메세지 전송 금지 활성화" }),
+    );
+    mockSearchParams = new URLSearchParams({ item: "quiet-hours" });
+    rerenderPage();
+
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "취소" }));
+
+    expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
+    expect(mockedSettingsApi.updateMessageAutomationConfig).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "설정 목록으로 돌아가기" }));
+    expect(mockBack).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    mockSearchParams = new URLSearchParams();
+    rerenderPage();
+    expect(screen.getByRole("switch", { name: "심야 시간 메세지 전송 금지 활성화" }))
+      .not.toBeChecked();
+  });
+
+  it("guards leaving the quiet-hours list toggle draft until discard is confirmed", async () => {
+    const { rerenderPage } = renderPage();
+
+    fireEvent.click(
+      await screen.findByRole("switch", { name: "심야 시간 메세지 전송 금지 활성화" }),
+    );
+    mockSearchParams = new URLSearchParams({ item: "quiet-hours" });
+    rerenderPage();
+
+    fireEvent.click(screen.getByRole("button", { name: "설정 목록으로 돌아가기" }));
+    const dialog = await screen.findByRole("dialog", { name: "변경 내용을 취소할까요?" });
+    expect(mockBack).not.toHaveBeenCalled();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+    expect(mockBack).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "설정 목록으로 돌아가기" }));
+    fireEvent.click(await screen.findByRole("button", { name: "변경 취소" }));
+
+    expect(mockBack).toHaveBeenCalledTimes(1);
+    expect(mockedSettingsApi.updateMessageAutomationConfig).not.toHaveBeenCalled();
+    mockSearchParams = new URLSearchParams();
+    rerenderPage();
+    expect(screen.getByRole("switch", { name: "심야 시간 메세지 전송 금지 활성화" }))
+      .not.toBeChecked();
   });
 
   it("reuses the client registration setting when its list switch is toggled", async () => {

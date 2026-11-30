@@ -1,9 +1,13 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { MessageTriggerRuleGroupView, MessageTriggerRuleGroupPreviewRecipient, MessageTriggerRecipientMode } from "@babyjamjam/shared/types/message";
+import { messageDeliveryApi } from "@/services/message-delivery";
 import type { ReactNode } from "react";
 import { TriggerRulesManager } from "../TriggerRulesManager";
 import {
   useMessageTriggerRules,
+  useMessageTriggerRuleGroups,
+  useMessageTriggerGroupMutations,
   useMessageTriggerTemplates,
   useCreateMessageTriggerRule,
   useDeleteMessageTriggerRule,
@@ -13,6 +17,8 @@ import {
 } from "@/features/message-triggers/hooks/use-message-triggers";
 import { settingsApi, type MessageAutomationPoliciesResponse } from "@/services/api";
 
+jest.mock("@/services/message-delivery", () => ({ messageDeliveryApi: { sendSms: jest.fn() } }));
+jest.mock("@/features/system-templates/branch-context", () => ({ useActiveBranchId: () => "org-1", isBranchContextAligned: () => true }));
 jest.mock("@tanstack/react-query", () => ({
   useMutation: jest.fn(),
   useQuery: jest.fn(),
@@ -81,6 +87,8 @@ jest.mock("@/hooks/use-toast", () => ({
 
 jest.mock("@/features/message-triggers/hooks/use-message-triggers", () => ({
   useMessageTriggerRules: jest.fn(),
+  useMessageTriggerRuleGroups: jest.fn(),
+  useMessageTriggerGroupMutations: jest.fn(),
   useMessageTriggerTemplates: jest.fn(),
   useCreateMessageTriggerRule: jest.fn(),
   useUpdateMessageTriggerRule: jest.fn(),
@@ -147,6 +155,7 @@ interface SettingsQueryState {
     requiredVariables: Array<{ key: string; label: string; required: boolean; type: string }>;
     updatedAt: string;
   };
+  systemTemplates?: Record<string, NonNullable<SettingsQueryState["systemTemplate"]>>;
 }
 
 const allSmsTriggerTemplates = [
@@ -285,10 +294,12 @@ function mockSettingsQueries({
   messageAutomationPoliciesPaused = false,
   messageAutomationPoliciesRefetch = jest.fn(),
   systemTemplate,
+  systemTemplates,
 }: SettingsQueryState = {}) {
   mockedUseQuery.mockImplementation((options: QueryOptions) => {
     const queryKey = options.queryKey ?? [];
 
+    if (queryKey.includes("message-automation-config")) return useQueryResult({ version: null, configuration: { defaultRuleSendTime: "09:00" }, permissions: { canRead: true, canWrite: true } });
     if (queryKey.includes("message-sender-approval")) {
       if (senderApprovalState === "paused") {
         return { ...PAUSED_QUERY_RESULT, refetch: jest.fn() } as unknown as ReturnType<typeof useQuery>;
@@ -345,7 +356,9 @@ function mockSettingsQueries({
     }
 
     if (queryKey.includes("system-templates")) {
-      return useQueryResult(systemTemplate);
+      return useQueryResult(systemTemplates
+        ? systemTemplates[String(queryKey[queryKey.length - 1])]
+        : systemTemplate);
     }
 
     return useQueryResult({
@@ -366,6 +379,25 @@ beforeEach(() => {
   });
 
   mockSettingsQueries();
+  const envelopeCache = new WeakMap<object, object>();
+  jest.mocked(useMessageTriggerRuleGroups).mockImplementation(() => {
+    const legacy = mockedUseMessageTriggerRules();
+    let data: object | undefined;
+    if (legacy.data) {
+      data = envelopeCache.get(legacy.data);
+      if (!data) { data = { groups: [], standaloneRules: legacy.data }; envelopeCache.set(legacy.data, data); }
+    }
+    return { ...legacy, data, refetch: async (...args: unknown[]) => {
+      const result = await (legacy.refetch as (...args: unknown[]) => Promise<{ data?: unknown }> | undefined)?.(...args);
+      return result && { ...result, data: result.data ? { groups: [], standaloneRules: result.data } : undefined };
+    } } as unknown as ReturnType<typeof useMessageTriggerRuleGroups>;
+  });
+  jest.mocked(useMessageTriggerGroupMutations).mockImplementation(() => ({
+    create: mockedUseCreateMessageTriggerRule(),
+    update: mockedUseUpdateMessageTriggerRule(),
+    remove: mockedUseDeleteMessageTriggerRule(),
+    preview: { isPending: false, mutateAsync: jest.fn() },
+  }) as unknown as ReturnType<typeof useMessageTriggerGroupMutations>);
   mockedUseQueryClient.mockReturnValue({
     invalidateQueries: mockInvalidateQueries,
     setQueryData: mockSetQueryData,
@@ -705,8 +737,8 @@ describe("TriggerRulesManager", () => {
       offsetType: "BEFORE_DAYS",
       offsetDays: 7,
       sendTime: "09:00",
-      recipientType: "CLIENT",
-      templateKey: "SERVICE_END_NOTICE",
+      recipientMode: "CLIENT",
+      recipientTemplates: { CLIENT: "SERVICE_END_NOTICE" },
       targetClientStatus: "all",
       retryOnFailure: true,
     });
@@ -824,20 +856,27 @@ describe("TriggerRulesManager", () => {
 
     const recipientTrigger = screen.getByLabelText("수신 대상");
     fireEvent.click(recipientTrigger);
-    fireEvent.click(screen.getByRole("option", { name: "주 담당 제공인력" }));
+    expect(screen.getByRole("option", { name: "고객" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "주제공인력" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("option", { name: "고객" }));
+    fireEvent.click(eventTrigger);
+    fireEvent.click(screen.getByRole("option", { name: "서비스 시작" }));
+    fireEvent.click(recipientTrigger);
+    fireEvent.click(screen.getByRole("option", { name: "주제공인력" }));
 
     const templateTrigger = screen.getByLabelText("발송 템플릿");
     fireEvent.click(templateTrigger);
     const options = screen.getAllByRole("option");
     expect(options).toHaveLength(allSmsTriggerTemplates.length);
-    expect(screen.getByRole("option", { name: "리마인드" })).not.toHaveAttribute("aria-disabled");
-    expect(screen.getByRole("option", { name: "서비스 안내 · 선택한 이벤트·수신 대상과 맞지 않음" }))
+    expect(screen.getByRole("option", { name: "비용 안내" })).not.toHaveAttribute("aria-disabled");
+    expect(screen.getByRole("option", { name: "리마인드 · 선택한 이벤트와 맞지 않음" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("option", { name: "서비스 안내 · 선택한 수신 대상과 맞지 않음" }))
       .toHaveAttribute("aria-disabled", "true");
     expect(screen.getByRole("option", { name: "수동 영수증 안내 · 선택한 이벤트·수신 대상과 맞지 않음" }))
       .toHaveAttribute("aria-disabled", "true");
   });
 
-  it("reconciles an incompatible selected template while keeping the full catalog visible", async () => {
+  it("requires a compatible recipient mapping while keeping the full common catalog visible", () => {
     mockSettingsQueries({ providerEnabled: true, senderApproved: true });
     mockedUseMessageTriggerTemplates.mockReturnValue({
       data: allSmsTriggerTemplates,
@@ -848,15 +887,16 @@ describe("TriggerRulesManager", () => {
 
     const recipientTrigger = screen.getByLabelText("수신 대상");
     fireEvent.click(recipientTrigger);
-    fireEvent.click(screen.getByRole("option", { name: "주 담당 제공인력" }));
+    fireEvent.click(screen.getByRole("option", { name: "주제공인력" }));
 
-    await waitFor(() => {
-      expect(screen.getByLabelText("발송 템플릿")).toHaveTextContent("비용 안내");
-    });
-
+    expect(screen.getByLabelText("주제공인력 템플릿")).not.toHaveTextContent("비용 안내");
+    expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
     fireEvent.click(screen.getByLabelText("발송 템플릿"));
     expect(screen.getAllByRole("option")).toHaveLength(allSmsTriggerTemplates.length);
     expect(screen.getByRole("option", { name: "비용 안내" })).not.toHaveAttribute("aria-disabled");
+    fireEvent.click(screen.getByRole("option", { name: "비용 안내" }));
+    expect(screen.getByLabelText("발송 템플릿")).toHaveTextContent("비용 안내");
+    expect(screen.getByLabelText("주제공인력 템플릿")).toHaveTextContent("비용 안내");
   });
 
   it("keeps a selected dedicated template displayed with its disabled reason while editing", () => {
@@ -923,7 +963,7 @@ describe("TriggerRulesManager", () => {
     expect(screen.queryByLabelText("발송 템플릿")).not.toBeInTheDocument();
     expect(screen.queryAllByRole("option")).toHaveLength(0);
     expect(screen.queryByText("제공기록지 작성 링크")).not.toBeInTheDocument();
-    expect(screen.getByText("템플릿 정보를 불러오는 중이에요.")).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "템플릿 정보를 불러오는 중" })).toBeInTheDocument();
   });
 
   it("shows the client registration greeting condition on the existing CLIENT_GREETING rule", () => {
@@ -1118,7 +1158,7 @@ describe("TriggerRulesManager", () => {
 
     const view = render(<TriggerRulesManager dataComponent="desktop_messages_sections_section-content_triggers-section_trigger-rules" />);
     fireEvent.click(screen.getAllByText("인사 메시지")[0]);
-    expect(screen.getAllByText("고객 자동 등록 설정을 불러오는 중이에요.").length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("status", { name: "고객 자동 등록 설정을 불러오는 중" }).length).toBeGreaterThan(0);
     expect(screen.queryByRole("switch", { name: "전자문서 자동 등록 고객에게도 발송" })).not.toBeInTheDocument();
 
     mockSettingsQueries({
@@ -1374,6 +1414,11 @@ describe("TriggerRulesManager", () => {
 
     render(<TriggerRulesManager dataComponent="desktop_messages_sections_section-content_triggers-section_trigger-rules" />);
     fireEvent.click(screen.getByRole("button", { name: "새 규칙" }));
+    // The legacy form reconciles to PRICE_INFO, but the group still needs an
+    // explicit recipient mapping before its requirements should be displayed.
+    expect(screen.queryByText("산모님 성함")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("고객 템플릿"));
+    fireEvent.click(screen.getByRole("option", { name: "비용 안내" }));
 
     expect(await screen.findByText("필수 자동 입력 정보")).toBeInTheDocument();
     for (const label of [
@@ -1417,14 +1462,14 @@ describe("TriggerRulesManager", () => {
       offsetType: "BEFORE_DAYS",
       offsetDays: 7,
       sendTime: "14:37",
-      recipientType: "CLIENT",
-      templateKey: "SERVICE_INFO",
+      recipientMode: "CLIENT",
+      recipientTemplates: { CLIENT: "SERVICE_INFO" },
       targetClientStatus: "all",
       retryOnFailure: true,
     });
   });
 
-  it("blocks an automation rule when a required custom variable has no automatic source", async () => {
+  it.each(["new", "standalone"])("blocks a %s automation rule when a required custom variable has no automatic source", async (mode) => {
     mockSettingsQueries({
       providerEnabled: true,
       senderApproved: true,
@@ -1439,7 +1484,9 @@ describe("TriggerRulesManager", () => {
     });
 
     render(<TriggerRulesManager dataComponent="desktop_messages_sections_section-content_triggers-section_trigger-rules" />);
-    fireEvent.click(screen.getByRole("button", { name: "새 규칙" }));
+    fireEvent.click(mode === "new"
+      ? screen.getByRole("button", { name: "새 규칙" })
+      : screen.getByText("서비스 시작 안내"));
     fireEvent.change(screen.getByLabelText("규칙 이름"), {
       target: { value: "예약번호가 필요한 규칙" },
     });
@@ -1677,7 +1724,7 @@ describe("TriggerRulesManager", () => {
 
     await waitFor(() => expect(parentMutation).toHaveBeenCalledTimes(1));
     expect(screen.getByRole("button", { name: "취소" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "처리 중..." })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "처리 중" })).toBeDisabled();
     expect(childSwitch).toBeDisabled();
   });
 
@@ -2021,7 +2068,7 @@ describe("TriggerRulesManager unknown loads (BJJ-434)", () => {
 
       render(<TriggerRulesManager dataComponent={DC} />);
 
-      expect(within(screen.getByRole("alert")).getByRole("button", { name: "다시 시도" })).toBeDisabled();
+      expect(within(screen.getByRole("alert")).getByRole("button", { name: "다시 시도 중" })).toBeDisabled();
     });
 
     it("an earlier successful empty load and a failed refetch: the empty text plus the inline notice, not the failure panel", () => {
@@ -2083,7 +2130,7 @@ describe("TriggerRulesManager unknown loads (BJJ-434)", () => {
 
       render(<TriggerRulesManager dataComponent={DC} />);
 
-      expect(screen.getByText("이 지점의 메시지 자동 발송 설정을 불러오는 중이에요.")).toBeInTheDocument();
+      expect(screen.getByRole("status", { name: "이 지점의 메시지 자동 발송 설정을 불러오는 중" })).toBeInTheDocument();
       expect(screen.queryByText("설정 정보를 불러오지 못했어요.")).not.toBeInTheDocument();
       expect(screen.queryByText("이 지점의 메시지 자동 발송 설정을 확인할 수 없어요.")).not.toBeInTheDocument();
     });
@@ -2128,7 +2175,7 @@ describe("TriggerRulesManager unknown loads (BJJ-434)", () => {
       render(<TriggerRulesManager dataComponent={DC} />);
       fireEvent.click(screen.getAllByText("인사 메시지")[0]);
 
-      expect(screen.getAllByText("고객 자동 등록 설정을 불러오는 중이에요.").length).toBeGreaterThan(0);
+      expect(screen.getAllByRole("status", { name: "고객 자동 등록 설정을 불러오는 중" }).length).toBeGreaterThan(0);
       expect(screen.queryByRole("switch", { name: "전자문서 자동 등록 고객에게도 발송" })).not.toBeInTheDocument();
     });
   });
@@ -2136,7 +2183,7 @@ describe("TriggerRulesManager unknown loads (BJJ-434)", () => {
   describe("template catalog", () => {
     const NO_REQUIREMENTS_TEXT = "이 템플릿은 추가 정보 없이 발송할 수 있습니다.";
     const CATALOG_ERROR_TITLE = "템플릿 정보를 불러오지 못했습니다";
-    const CATALOG_LOADING_TEXT = "템플릿 정보를 불러오는 중이에요.";
+    const CATALOG_LOADING_TEXT = "템플릿 정보를 불러오는 중";
     const SERVICE_INFO_TEMPLATE = {
       key: "SERVICE_INFO",
       name: "서비스 안내",
@@ -2199,7 +2246,7 @@ describe("TriggerRulesManager unknown loads (BJJ-434)", () => {
       render(<TriggerRulesManager dataComponent={DC} />);
       openExistingRuleAndEdit();
 
-      expect(screen.getByText(CATALOG_LOADING_TEXT)).toBeInTheDocument();
+      expect(screen.getByRole("status", { name: CATALOG_LOADING_TEXT })).toBeInTheDocument();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       expect(screen.queryByText(CATALOG_ERROR_TITLE)).not.toBeInTheDocument();
       expect(screen.queryByText(NO_REQUIREMENTS_TEXT)).not.toBeInTheDocument();
@@ -2224,7 +2271,7 @@ describe("TriggerRulesManager unknown loads (BJJ-434)", () => {
       render(<TriggerRulesManager dataComponent={DC} />);
       openExistingRuleAndEdit();
 
-      expect(screen.getByText(CATALOG_LOADING_TEXT)).toBeInTheDocument();
+      expect(screen.getByRole("status", { name: CATALOG_LOADING_TEXT })).toBeInTheDocument();
       expect(screen.queryByText(NO_REQUIREMENTS_TEXT)).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
     });
@@ -2244,7 +2291,7 @@ describe("TriggerRulesManager unknown loads (BJJ-434)", () => {
 
       expect(screen.getAllByText(NO_REQUIREMENTS_TEXT).length).toBeGreaterThan(0);
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-      expect(screen.queryByText(CATALOG_LOADING_TEXT)).not.toBeInTheDocument();
+      expect(screen.queryByRole("status", { name: CATALOG_LOADING_TEXT })).not.toBeInTheDocument();
       expect(screen.getByLabelText("발송 템플릿")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
     });
@@ -2600,5 +2647,517 @@ describe("TriggerRulesManager target client status and retry (BJJ-444)", () => {
     const retrySwitch = screen.getByRole("switch", { name: "실패 시 재전송" });
     expect(retrySwitch).toBeDisabled();
     expect(retrySwitch).not.toBeChecked();
+  });
+});
+
+describe("canonical recipient groups and read-only preview", () => {
+  const DC = "desktop_messages_sections_section-content_triggers-section_trigger-rules";
+  const baseGroup: MessageTriggerRuleGroupView = {
+    id: "group-a", branchId: "org-1", name: "배정 시작 안내", recipientMode: "BOTH_EMPLOYEES", version: 4,
+    createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-02T00:00:00.000Z", deletedAt: null,
+    eventType: "SERVICE_START", offsetType: "SAME_DAY", offsetDays: 0, sendTime: "09:20", targetClientStatus: "all", retryOnFailure: true, isActive: true,
+    recipientTemplates: { PRIMARY_EMPLOYEE: "CAREGIVER_SERVICE_START_NOTICE", SECONDARY_EMPLOYEE: "CAREGIVER_SERVICE_START_NOTICE" },
+    rules: [{ id: "child-primary", groupId: "group-a", branchId: "org-1", name: "배정 시작 안내 주", eventType: "SERVICE_START", offsetType: "SAME_DAY", offsetDays: 0, sendTime: "09:20", targetClientStatus: "all", retryOnFailure: true, isActive: true, recipientType: "PRIMARY_EMPLOYEE", templateKey: "CAREGIVER_SERVICE_START_NOTICE", createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-02T00:00:00.000Z" },
+      { id: "child-secondary", groupId: "group-a", branchId: "org-1", name: "배정 시작 안내 보조", eventType: "SERVICE_START", offsetType: "SAME_DAY", offsetDays: 0, sendTime: "09:20", targetClientStatus: "all", retryOnFailure: true, isActive: true, recipientType: "SECONDARY_EMPLOYEE", templateKey: "CAREGIVER_SERVICE_START_NOTICE", createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-02T00:00:00.000Z" }],
+  };
+  const primary: MessageTriggerRuleGroupPreviewRecipient = {
+    ruleId: "child-primary", recipientType: "PRIMARY_EMPLOYEE", employeeId: 41, employeeScheduleId: 301,
+    recipientName: "김주연", recipientPhone: "01011112222", templateKey: "CAREGIVER_SERVICE_START_NOTICE",
+    body: "김주연님, 이고객님 배정은 11월 9일 시작합니다.", count: 1, scheduledFor: "2026-11-09T00:20:00.000Z",
+    anchorSource: "employee_schedule.startDate", anchorDate: "2026-11-09", outcome: "ready", reason: null,
+  };
+  const secondary: MessageTriggerRuleGroupPreviewRecipient = {
+    ruleId: "child-secondary", recipientType: "SECONDARY_EMPLOYEE", employeeId: 42, employeeScheduleId: 301,
+    recipientName: "박보조", recipientPhone: "01033334444", templateKey: "CAREGIVER_SERVICE_START_NOTICE",
+    body: "박보조님, 이고객님 배정은 11월 9일 시작합니다.", count: 1, scheduledFor: "2026-11-09T00:20:00.000Z",
+    anchorSource: "employee_schedule.startDate", anchorDate: "2026-11-09", outcome: "ready", reason: null,
+  };
+  const client: MessageTriggerRuleGroupPreviewRecipient = {
+    ruleId: "child-client", recipientType: "CLIENT", employeeId: null, employeeScheduleId: null,
+    recipientName: "이고객", recipientPhone: "01055556666", templateKey: "SERVICE_INFO", body: "이고객님, 서비스는 11월 8일 시작합니다.", count: 1,
+    scheduledFor: "2026-11-08T00:20:00.000Z", anchorSource: "client.startDate", anchorDate: "2026-11-08", outcome: "ready", reason: null,
+  };
+  function configure(group: MessageTriggerRuleGroupView = baseGroup, recipients: MessageTriggerRuleGroupPreviewRecipient[] = [primary, secondary]) {
+    mockSettingsQueries({ senderApproved: true });
+    jest.mocked(useMessageTriggerRuleGroups).mockReturnValue({ data: { groups: [group], standaloneRules: [] }, isLoading: false, refetch: jest.fn() } as unknown as ReturnType<typeof useMessageTriggerRuleGroups>);
+    mockedUseMessageTriggerTemplates.mockReturnValue({ data: [
+      { key: "SERVICE_INFO", name: "고객 서비스 안내", description: "고객 안내", allowedEventTypes: ["SERVICE_START"], allowedRecipientTypes: ["CLIENT"], requiredVariables: [], providers: { sms: { templateKey: "SERVICE_INFO" } } },
+      { key: "CAREGIVER_SERVICE_START_NOTICE", name: "제공 시작 안내", description: "배정 안내", allowedEventTypes: ["SERVICE_START"], allowedRecipientTypes: ["PRIMARY_EMPLOYEE", "SECONDARY_EMPLOYEE"], requiredVariables: [], providers: { sms: { templateKey: "CAREGIVER_SERVICE_START_NOTICE" } } },
+      { key: "CLIENT_GREETING", name: "고객 인사", description: "등록 인사", allowedEventTypes: ["CLIENT_CREATED"], allowedRecipientTypes: ["CLIENT"], requiredVariables: [], providers: { sms: { templateKey: "CLIENT_GREETING" } } },
+    ] } as unknown as ReturnType<typeof useMessageTriggerTemplates>);
+    const create = jest.fn().mockResolvedValue(group);
+    const update = jest.fn().mockResolvedValue(group);
+    const remove = jest.fn().mockResolvedValue(undefined);
+    const preview = jest.fn().mockResolvedValue({ complete: true, count: recipients.reduce((sum, row) => sum + row.count, 0), recipients });
+    jest.mocked(useMessageTriggerGroupMutations).mockReturnValue({ create: { isPending: false, mutateAsync: create }, update: { isPending: false, mutateAsync: update }, remove: { isPending: false, mutateAsync: remove }, preview: { isPending: false, mutateAsync: preview } } as unknown as ReturnType<typeof useMessageTriggerGroupMutations>);
+    return { create, update, remove, preview };
+  }
+  function openGroup() {
+    render(<TriggerRulesManager dataComponent={DC} />);
+    expect(screen.getAllByText("배정 시작 안내")).toHaveLength(1);
+    expect(screen.queryByText("배정 시작 안내 주")).not.toBeInTheDocument();
+    expect(screen.queryByText("배정 시작 안내 보조")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("배정 시작 안내"));
+  }
+  async function previewGroup() {
+    fireEvent.click(screen.getByRole("tab", { name: "미리보기" }));
+    fireEvent.click(screen.getByRole("button", { name: "수신자 미리보기" }));
+    await waitFor(() => expect(screen.getByText(/미리보기 완료/)).toBeInTheDocument());
+  }
+  it("validates the actual client template after replacing a template with unsupported requirements", async () => {
+    const actions = configure();
+    const catalog = mockedUseMessageTriggerTemplates({}).data!;
+    mockedUseMessageTriggerTemplates.mockReturnValue({ data: catalog.map((template) => template.key === "CLIENT_GREETING"
+      ? { ...template, allowedEventTypes: ["SERVICE_START"], requiredVariables: [{ key: "name", label: "인사 고객명" }] }
+      : template) } as unknown as ReturnType<typeof useMessageTriggerTemplates>);
+    mockSettingsQueries({ senderApproved: true, systemTemplates: {
+      SERVICE_INFO: {
+        id: "service-info", templateKey: "SERVICE_INFO", content: "예약번호 {{reservationCode}}",
+        customVariables: [{ key: "reservationCode", label: "예약번호", required: true }],
+        requiredVariables: [], updatedAt: "2026-11-01T00:00:00.000Z",
+      },
+      CLIENT_GREETING: {
+        id: "client-greeting", templateKey: "CLIENT_GREETING", content: "안녕하세요",
+        customVariables: [], requiredVariables: [], updatedAt: "2026-11-01T00:00:00.000Z",
+      },
+    } });
+    render(<TriggerRulesManager dataComponent={DC} />);
+    fireEvent.click(screen.getByRole("button", { name: "새 규칙" }));
+    fireEvent.change(screen.getByLabelText("규칙 이름"), { target: { value: "고객 인사 규칙" } });
+    expect(screen.getByText(/자동 입력 출처가 없는 필수 변수/)).toHaveTextContent("예약번호");
+    expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
+
+    fireEvent.click(screen.getByLabelText("고객 템플릿"));
+    fireEvent.click(screen.getByRole("option", { name: "고객 인사" }));
+    expect(screen.queryByText(/자동 입력 출처가 없는 필수 변수/)).not.toBeInTheDocument();
+    expect(screen.getByText("인사 고객명")).toBeInTheDocument();
+    expect(screen.queryByText("예약번호")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(actions.create).toHaveBeenCalledWith(expect.objectContaining({
+      recipientMode: "CLIENT", recipientTemplates: { CLIENT: "CLIENT_GREETING" },
+    })));
+  });
+  it.each([
+    ["PRIMARY_EMPLOYEE", "주제공인력 템플릿"],
+    ["SECONDARY_EMPLOYEE", "보조제공인력 템플릿"],
+  ] as const)("checks requirements for the actual %s template in a mixed group", async (role, label) => {
+    const actions = configure();
+    const catalog = mockedUseMessageTriggerTemplates({}).data!;
+    mockedUseMessageTriggerTemplates.mockReturnValue({ data: catalog.map((template) => template.key === "SERVICE_INFO"
+      ? { ...template, allowedRecipientTypes: ["PRIMARY_EMPLOYEE", "SECONDARY_EMPLOYEE"], requiredVariables: [{ key: "name", label: "안내 고객명" }] }
+      : template.key === "CAREGIVER_SERVICE_START_NOTICE"
+        ? { ...template, requiredVariables: [{ key: "employeeName", label: "제공인력 이름" }] }
+        : template) } as unknown as ReturnType<typeof useMessageTriggerTemplates>);
+    mockSettingsQueries({ senderApproved: true, systemTemplates: {
+      SERVICE_INFO: {
+        id: "service-info", templateKey: "SERVICE_INFO", content: "예약번호 {{reservationCode}}",
+        customVariables: [{ key: "reservationCode", label: "예약번호", required: true }],
+        requiredVariables: [], updatedAt: "2026-11-01T00:00:00.000Z",
+      },
+      CAREGIVER_SERVICE_START_NOTICE: {
+        id: "caregiver-start", templateKey: "CAREGIVER_SERVICE_START_NOTICE", content: "배정 안내",
+        customVariables: [], requiredVariables: [], updatedAt: "2026-11-01T00:00:00.000Z",
+      },
+    } });
+    openGroup();
+    fireEvent.change(screen.getByLabelText("규칙 이름"), { target: { value: "혼합 템플릿 규칙" } });
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+    fireEvent.click(screen.getByLabelText(label));
+    fireEvent.click(screen.getByRole("option", { name: "고객 서비스 안내" }));
+    expect(screen.getByText(/자동 입력 출처가 없는 필수 변수/)).toHaveTextContent("예약번호");
+    expect(screen.getByText("안내 고객명")).toBeInTheDocument();
+    expect(screen.getByText("제공인력 이름")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    expect(actions.update).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByLabelText(label));
+    fireEvent.click(screen.getByRole("option", { name: "제공 시작 안내" }));
+    expect(screen.queryByText(/자동 입력 출처가 없는 필수 변수/)).not.toBeInTheDocument();
+    expect(screen.queryByText("안내 고객명")).not.toBeInTheDocument();
+    expect(screen.getAllByText("제공인력 이름")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(actions.update).toHaveBeenCalledWith({ id: baseGroup.id, draft: expect.objectContaining({
+      recipientMode: "BOTH_EMPLOYEES", recipientTemplates: { ...baseGroup.recipientTemplates, [role]: "CAREGIVER_SERVICE_START_NOTICE" },
+    }) }));
+  });
+  it.each([
+    ["PRIMARY_EMPLOYEE", "주제공인력 템플릿"],
+    ["SECONDARY_EMPLOYEE", "보조제공인력 템플릿"],
+  ] as const)("validates the retained %s draft mapping across status refetches and 409", async (role, label) => {
+    const actions = configure();
+    actions.update.mockRejectedValue({ response: { status: 409 } });
+    const catalog = mockedUseMessageTriggerTemplates({}).data!;
+    mockedUseMessageTriggerTemplates.mockReturnValue({ data: catalog.map((template) => template.key === "SERVICE_INFO"
+      ? { ...template, allowedRecipientTypes: ["CLIENT", "PRIMARY_EMPLOYEE", "SECONDARY_EMPLOYEE"], requiredVariables: [{ key: "name", label: "안내 고객명" }] }
+      : template) } as unknown as ReturnType<typeof useMessageTriggerTemplates>);
+    mockSettingsQueries({ senderApproved: true, systemTemplates: {
+      SERVICE_INFO: {
+        id: "service-info", templateKey: "SERVICE_INFO", content: "예약번호 {{reservationCode}}",
+        customVariables: [{ key: "reservationCode", label: "예약번호", required: true }],
+        requiredVariables: [], updatedAt: "2026-11-01T00:00:00.000Z",
+      },
+      CAREGIVER_SERVICE_START_NOTICE: {
+        id: "caregiver-start", templateKey: "CAREGIVER_SERVICE_START_NOTICE", content: "배정 안내",
+        customVariables: [], requiredVariables: [], updatedAt: "2026-11-01T00:00:00.000Z",
+      },
+    } });
+    const view = render(<TriggerRulesManager dataComponent={DC} />);
+    fireEvent.click(screen.getByText(baseGroup.name));
+    fireEvent.change(screen.getByLabelText("규칙 이름"), { target: { value: "남길 혼합 초안" } });
+    fireEvent.click(screen.getByLabelText(label));
+    fireEvent.click(screen.getByRole("option", { name: "고객 서비스 안내" }));
+
+    const remote: MessageTriggerRuleGroupView = {
+      ...baseGroup, version: 5, name: "원격 비활성 규칙", isActive: false,
+      recipientMode: "CLIENT", recipientTemplates: { CLIENT: "SERVICE_INFO" },
+      rules: baseGroup.rules.map((rule) => ({ ...rule, isActive: false })),
+    };
+    jest.mocked(useMessageTriggerRuleGroups).mockReturnValue({ data: { groups: [remote], standaloneRules: [] }, isLoading: false, refetch: jest.fn() } as unknown as ReturnType<typeof useMessageTriggerRuleGroups>);
+    view.rerender(<TriggerRulesManager dataComponent={DC} />);
+    expect(screen.getByLabelText("규칙 이름")).toHaveValue("남길 혼합 초안");
+    expect(screen.getByLabelText("수신 대상")).toHaveTextContent("주보조 모두");
+    expect(screen.getByLabelText(label)).toHaveTextContent("고객 서비스 안내");
+    expect(screen.getByText("안내 고객명")).toBeInTheDocument();
+    expect(screen.getByText(/자동 입력 출처가 없는 필수 변수/)).toHaveTextContent("예약번호");
+    expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    expect(actions.update).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByLabelText(label));
+    fireEvent.click(screen.getByRole("option", { name: "제공 시작 안내" }));
+    expect(screen.queryByText("안내 고객명")).not.toBeInTheDocument();
+    expect(screen.queryByText(/자동 입력 출처가 없는 필수 변수/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("초안을 보존"));
+
+    jest.mocked(useMessageTriggerRuleGroups).mockReturnValue({ data: { groups: [{ ...remote, version: 6 }], standaloneRules: [] }, isLoading: false, refetch: jest.fn() } as unknown as ReturnType<typeof useMessageTriggerRuleGroups>);
+    view.rerender(<TriggerRulesManager dataComponent={DC} />);
+    expect(screen.getByLabelText("규칙 이름")).toHaveValue("남길 혼합 초안");
+    expect(screen.getByLabelText(label)).toHaveTextContent("제공 시작 안내");
+    expect(screen.getByRole("alert")).toHaveTextContent("초안을 보존");
+    expect(screen.queryByText(/자동 입력 출처가 없는 필수 변수/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(actions.update).toHaveBeenCalledTimes(2));
+    expect(actions.update).toHaveBeenNthCalledWith(1, { id: baseGroup.id, draft: expect.objectContaining({
+      expectedVersion: 4, name: "남길 혼합 초안", isActive: true, recipientMode: "BOTH_EMPLOYEES",
+      recipientTemplates: baseGroup.recipientTemplates,
+    }) });
+    expect(actions.update).toHaveBeenNthCalledWith(2, { id: baseGroup.id, draft: expect.objectContaining({
+      expectedVersion: 4, recipientTemplates: baseGroup.recipientTemplates,
+    }) });
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("초안을 보존"));
+  });
+  it("shows all four catalog modes, requires per-role templates and fills common compatible templates", () => {
+    const actions = configure(); openGroup();
+    expect(screen.getByText("제공인력 발송은 배정 일정 기준입니다.")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("수신 대상"));
+    for (const label of ["고객", "주제공인력", "보조제공인력", "주보조 모두"]) expect(screen.getByRole("option", { name: label })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("option", { name: "고객" }));
+    expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
+    expect(actions.update).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText("발송 템플릿"));
+    fireEvent.click(screen.getByRole("option", { name: "고객 서비스 안내" }));
+    expect(screen.getByLabelText("고객 템플릿")).toHaveTextContent("고객 서비스 안내");
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+    fireEvent.click(screen.getByLabelText("이벤트 기준"));
+    fireEvent.click(screen.getByRole("option", { name: "고객 등록" }));
+    fireEvent.click(screen.getByLabelText("수신 대상"));
+    expect(screen.getByRole("option", { name: "고객" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "주보조 모두" })).not.toBeInTheDocument();
+    expect(actions.preview).not.toHaveBeenCalled();
+  });
+  it("updates the parent with its literal version and all required role mappings", async () => {
+    const actions = configure(); openGroup();
+    fireEvent.change(screen.getByLabelText("규칙 이름"), { target: { value: "배정 시작 변경" } });
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(actions.update).toHaveBeenCalledWith({ id: "group-a", draft: {
+      expectedVersion: 4, name: "배정 시작 변경", recipientMode: "BOTH_EMPLOYEES", recipientTemplates: { PRIMARY_EMPLOYEE: "CAREGIVER_SERVICE_START_NOTICE", SECONDARY_EMPLOYEE: "CAREGIVER_SERVICE_START_NOTICE" },
+      eventType: "SERVICE_START", offsetType: "SAME_DAY", offsetDays: 0, sendTime: "09:20", targetClientStatus: "all", retryOnFailure: true, isActive: true,
+    } }));
+  });
+  it.each([
+    ["CLIENT", [client], ["이고객님, 서비스는 11월 8일 시작합니다."], 1],
+    ["PRIMARY_EMPLOYEE", [primary], ["김주연님, 이고객님 배정은 11월 9일 시작합니다."], 1],
+    ["SECONDARY_EMPLOYEE", [secondary], ["박보조님, 이고객님 배정은 11월 9일 시작합니다."], 1],
+    ["BOTH_EMPLOYEES", [primary, secondary], ["김주연님, 이고객님 배정은 11월 9일 시작합니다.", "박보조님, 이고객님 배정은 11월 9일 시작합니다."], 2],
+  ] as const)("renders literal %s identities/bodies/counts from the server", async (mode, recipients, bodies, count) => {
+    const role = mode === "BOTH_EMPLOYEES" ? "PRIMARY_EMPLOYEE" : mode;
+    const group = { ...baseGroup, recipientMode: mode as MessageTriggerRecipientMode, recipientTemplates: mode === "BOTH_EMPLOYEES" ? baseGroup.recipientTemplates : { [role]: mode === "CLIENT" ? "SERVICE_INFO" : "CAREGIVER_SERVICE_START_NOTICE" } };
+    const actions = configure(group, [...recipients]); openGroup(); await previewGroup();
+    expect(screen.getByText(`미리보기 완료 · 발송 가능 ${count}건`)).toBeInTheDocument();
+    for (const body of bodies) expect(screen.getByText(body)).toBeInTheDocument();
+    const result = document.querySelector(`[data-component="${DC}_trigger-rules-server-preview_result"]`)!;
+    expect(result.querySelectorAll('[data-source-component="InfoCard"]')).toHaveLength(count);
+    expect(result).toHaveTextContent(mode === "CLIENT" ? "고객 서비스 시작일 · 2026-11-08" : "배정 시작일 · 2026-11-09");
+    expect(result).toHaveTextContent(mode === "CLIENT" ? "01055556666" : mode === "SECONDARY_EMPLOYEE" ? "01033334444" : "01011112222");
+    expect(result).toHaveTextContent(mode === "CLIENT" ? "2026. 11. 08. 09:20 (한국 시간)" : "2026. 11. 09. 09:20 (한국 시간)");
+    expect(actions.preview).toHaveBeenCalledWith({ draft: { name: "배정 시작 안내", recipientMode: mode, recipientTemplates: group.recipientTemplates, eventType: "SERVICE_START", offsetType: "SAME_DAY", offsetDays: 0, sendTime: "09:20", targetClientStatus: "all", retryOnFailure: true, isActive: true } });
+    expect(actions.create).not.toHaveBeenCalled(); expect(actions.update).not.toHaveBeenCalled();
+    expect(messageDeliveryApi.sendSms).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["보조 없음", [primary, { ...secondary, employeeId: null, recipientName: null, recipientPhone: null, body: null, count: 0, outcome: "skip", reason: "배정 없음" }], 1, "배정 없음"],
+    ["같은 직원", [primary, { ...secondary, employeeId: 41, recipientName: "김주연", recipientPhone: "01011112222", body: null, count: 0, outcome: "skip", reason: "동일 제공인력 중복 제외" }], 1, "같은 제공인력이므로 중복 대상에서 제외합니다."],
+    ["같은 번호 다른 본문", [{ ...primary, recipientPhone: "01099990000", count: 0, outcome: "needs_setup", reason: "recipient_phone_conflict" }, { ...secondary, recipientPhone: "01099990000", count: 0, outcome: "needs_setup", reason: "recipient_phone_conflict" }], 0, "recipient_phone_conflict"],
+  ] as const)("preserves the server outcome for %s without a send", async (_label, recipients, count, reason) => {
+    configure(baseGroup, recipients as unknown as MessageTriggerRuleGroupPreviewRecipient[]); openGroup(); await previewGroup();
+    const result = document.querySelector(`[data-component="${DC}_trigger-rules-server-preview_result"]`)!;
+    expect(result).toHaveTextContent(`발송 가능 ${count}건`); expect(result).toHaveTextContent(reason === "recipient_phone_conflict" ? "같은 전화번호에 서로 다른 본문이 있어 확인이 필요합니다." : reason === "배정 없음" ? "배정 일정이 없습니다." : reason);
+    expect(result.querySelectorAll('[data-source-component="InfoCard"]')).toHaveLength(recipients.length);
+    expect(messageDeliveryApi.sendSms).not.toHaveBeenCalled();
+  });
+  it("blocks save and read-only preview with an empty required mapping", () => {
+    const actions = configure(); openGroup();
+    fireEvent.click(screen.getByLabelText("수신 대상"));
+    fireEvent.click(screen.getByRole("option", { name: "주제공인력" }));
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    expect(actions.update).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("tab", { name: "미리보기" }));
+    expect(screen.getByRole("button", { name: "수신자 미리보기" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "수신자 미리보기" }));
+    expect(actions.preview).not.toHaveBeenCalled();
+    expect(messageDeliveryApi.sendSms).not.toHaveBeenCalled();
+  });
+  it.each(["create", "update"] as const)("locks every group editor control while %s is pending and unlocks after settlement", async (operation) => {
+    const group: MessageTriggerRuleGroupView = { ...baseGroup, offsetType: "BEFORE_DAYS", offsetDays: 2, rules: baseGroup.rules.map((rule) => ({ ...rule, offsetType: "BEFORE_DAYS", offsetDays: 2 })) };
+    const actions = configure(group);
+    const mutationState = {
+      create: { isPending: false, mutateAsync: actions.create }, update: { isPending: false, mutateAsync: actions.update },
+      remove: { isPending: false, mutateAsync: actions.remove }, preview: { isPending: false, mutateAsync: actions.preview },
+    };
+    let settle!: (value: MessageTriggerRuleGroupView) => void;
+    actions[operation].mockImplementation(() => {
+      mutationState[operation].isPending = true;
+      return new Promise((resolve) => { settle = resolve; });
+    });
+    jest.mocked(useMessageTriggerGroupMutations).mockReturnValue(mutationState as unknown as ReturnType<typeof useMessageTriggerGroupMutations>);
+    const view = render(<TriggerRulesManager dataComponent={DC} />);
+    if (operation === "create") fireEvent.click(screen.getByRole("button", { name: "새 규칙" }));
+    else fireEvent.click(screen.getByText("배정 시작 안내"));
+    fireEvent.change(screen.getByLabelText("규칙 이름"), { target: { value: "저장할 초안" } });
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    expect(actions[operation]).toHaveBeenCalledTimes(1);
+    view.rerender(<TriggerRulesManager dataComponent={DC} />);
+    const labels = ["규칙 이름", "이벤트 기준", "발송 시점", "발송 시각 (한국 시간)", "수신 대상", "대상 고객 상태", "기준 일수", "발송 템플릿", ...(operation === "create" ? ["고객 템플릿"] : ["주제공인력 템플릿", "보조제공인력 템플릿"])];
+    for (const label of labels) expect(screen.getByLabelText(label)).toBeDisabled();
+    expect(screen.getByRole("switch", { name: "실패 시 재전송" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "저장 중" })).toBeDisabled();
+    const saved: MessageTriggerRuleGroupView = operation === "create"
+      ? { ...group, id: "group-created", name: "저장할 초안", version: 1, recipientMode: "CLIENT", recipientTemplates: { CLIENT: "SERVICE_INFO" }, offsetDays: 7, sendTime: "09:00", rules: [{ ...group.rules[0], id: "created-child", groupId: "group-created", recipientType: "CLIENT", templateKey: "SERVICE_INFO", offsetDays: 7, sendTime: "09:00" }] }
+      : { ...group, name: "저장할 초안", version: 5 };
+    jest.mocked(useMessageTriggerRuleGroups).mockReturnValue({ data: { groups: [saved], standaloneRules: [] }, isLoading: false, refetch: jest.fn() } as unknown as ReturnType<typeof useMessageTriggerRuleGroups>);
+    await act(async () => { mutationState[operation].isPending = false; settle(saved); });
+    view.rerender(<TriggerRulesManager dataComponent={DC} />);
+    for (const label of labels) expect(screen.getByLabelText(label)).toBeEnabled();
+    expect(screen.getByRole("switch", { name: "실패 시 재전송" })).toBeEnabled();
+    expect(screen.getByLabelText("규칙 이름")).toHaveValue("저장할 초안");
+  });
+  it("preserves idle local edits when an unrelated group list refetch replaces the selected object", () => {
+    const actions = configure();
+    const view = render(<TriggerRulesManager dataComponent={DC} />);
+    fireEvent.click(screen.getByText("배정 시작 안내"));
+    fireEvent.change(screen.getByLabelText("규칙 이름"), { target: { value: "아직 저장하지 않은 이름" } });
+    fireEvent.click(screen.getByLabelText("수신 대상"));
+    fireEvent.click(screen.getByRole("option", { name: "보조제공인력" }));
+    fireEvent.click(screen.getByLabelText("보조제공인력 템플릿"));
+    fireEvent.click(screen.getByRole("option", { name: "제공 시작 안내" }));
+    jest.mocked(useMessageTriggerRuleGroups).mockReturnValue({ data: { groups: [{ ...baseGroup, recipientTemplates: { ...baseGroup.recipientTemplates }, rules: [...baseGroup.rules] }, { ...baseGroup, id: "unrelated-group", name: "다른 규칙" }], standaloneRules: [] }, isLoading: false, refetch: jest.fn() } as unknown as ReturnType<typeof useMessageTriggerRuleGroups>);
+    view.rerender(<TriggerRulesManager dataComponent={DC} />);
+    expect(screen.getByLabelText("규칙 이름")).toHaveValue("아직 저장하지 않은 이름");
+    expect(screen.getByLabelText("수신 대상")).toHaveTextContent("보조제공인력");
+    expect(screen.getByLabelText("보조제공인력 템플릿")).toHaveTextContent("제공 시작 안내");
+    expect(screen.queryByLabelText("주제공인력 템플릿")).not.toBeInTheDocument();
+    expect(actions.update).not.toHaveBeenCalled();
+    expect(actions.create).not.toHaveBeenCalled();
+  });
+  it("keeps the group draft after stale409 and never retries an overwrite", async () => {
+    const actions = configure(); actions.update.mockRejectedValue({ response: { status: 409 } }); openGroup();
+    fireEvent.change(screen.getByLabelText("규칙 이름"), { target: { value: "남길 초안" } });
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("새로고침"));
+    expect(screen.getByLabelText("규칙 이름")).toHaveValue("남길 초안"); expect(actions.update).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    ["name edits", true, false, false],
+    ["recipient mapping edits", false, true, false],
+    ["name and mapping edits", true, true, false],
+    ["a draft retained after 409", true, true, true],
+  ] as const)("preserves %s and the original expected version across a newer group refetch", async (_label, editName, editMapping, conflict) => {
+    const actions = configure();
+    actions.update.mockRejectedValue({ response: { status: 409 } });
+    const view = render(<TriggerRulesManager dataComponent={DC} />);
+    fireEvent.click(screen.getByText(baseGroup.name));
+    if (editName) fireEvent.change(screen.getByLabelText("규칙 이름"), { target: { value: "남길 초안" } });
+    if (editMapping) {
+      fireEvent.click(screen.getByLabelText("수신 대상"));
+      fireEvent.click(screen.getByRole("option", { name: "보조제공인력" }));
+      fireEvent.click(screen.getByLabelText("보조제공인력 템플릿"));
+      fireEvent.click(screen.getByRole("option", { name: "제공 시작 안내" }));
+    }
+    if (conflict) {
+      fireEvent.click(screen.getByRole("button", { name: "저장" }));
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("초안을 보존"));
+    }
+    const remote: MessageTriggerRuleGroupView = { ...baseGroup, version: 5, name: "원격 변경", recipientMode: "CLIENT", recipientTemplates: { CLIENT: "SERVICE_INFO" } };
+    jest.mocked(useMessageTriggerRuleGroups).mockReturnValue({ data: { groups: [remote], standaloneRules: [] }, isLoading: false, refetch: jest.fn() } as unknown as ReturnType<typeof useMessageTriggerRuleGroups>);
+    view.rerender(<TriggerRulesManager dataComponent={DC} />);
+    expect(screen.getByLabelText("규칙 이름")).toHaveValue(editName ? "남길 초안" : baseGroup.name);
+    expect(screen.getByLabelText("수신 대상")).toHaveTextContent(editMapping ? "보조제공인력" : "주보조 모두");
+    expect(screen.getByLabelText("보조제공인력 템플릿")).toHaveTextContent("제공 시작 안내");
+    if (conflict) expect(screen.getByRole("alert")).toHaveTextContent("초안을 보존");
+    expect(actions.update).toHaveBeenCalledTimes(conflict ? 1 : 0);
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(actions.update).toHaveBeenCalledTimes(conflict ? 2 : 1));
+    expect(actions.update).toHaveBeenLastCalledWith({ id: baseGroup.id, draft: expect.objectContaining({
+      expectedVersion: 4, name: editName ? "남길 초안" : baseGroup.name,
+      recipientMode: editMapping ? "SECONDARY_EMPLOYEE" : "BOTH_EMPLOYEES",
+      recipientTemplates: editMapping ? { SECONDARY_EMPLOYEE: "CAREGIVER_SERVICE_START_NOTICE" } : baseGroup.recipientTemplates,
+    }) });
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("초안을 보존"));
+
+    // Leaving the editor and reopening explicitly discards the retained draft.
+    fireEvent.click(screen.getByRole("button", { name: "목록으로 돌아가기" }));
+    fireEvent.click(screen.getByText(remote.name));
+    expect(screen.getByLabelText("규칙 이름")).toHaveValue(remote.name);
+    expect(screen.getByLabelText("수신 대상")).toHaveTextContent("고객");
+    expect(screen.getByLabelText("고객 템플릿")).toHaveTextContent("고객 서비스 안내");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("규칙 이름"), { target: { value: "다시 편집" } });
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(actions.update).toHaveBeenLastCalledWith({ id: baseGroup.id, draft: expect.objectContaining({ expectedVersion: 5 }) }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("초안을 보존"));
+  });
+  it("refreshes a pristine group and starts the next edit from the refreshed version", async () => {
+    const actions = configure();
+    actions.update.mockRejectedValue({ response: { status: 409 } });
+    const view = render(<TriggerRulesManager dataComponent={DC} />);
+    fireEvent.click(screen.getByText(baseGroup.name));
+    const remote: MessageTriggerRuleGroupView = { ...baseGroup, version: 5, name: "원격 변경", recipientMode: "CLIENT", recipientTemplates: { CLIENT: "SERVICE_INFO" }, sendTime: "10:30" };
+    jest.mocked(useMessageTriggerRuleGroups).mockReturnValue({ data: { groups: [remote], standaloneRules: [] }, isLoading: false, refetch: jest.fn() } as unknown as ReturnType<typeof useMessageTriggerRuleGroups>);
+    view.rerender(<TriggerRulesManager dataComponent={DC} />);
+    expect(screen.getByLabelText("규칙 이름")).toHaveValue(remote.name);
+    expect(screen.getByLabelText("발송 시각 (한국 시간)")).toHaveValue("10:30");
+    expect(screen.getByLabelText("수신 대상")).toHaveTextContent("고객");
+    expect(screen.getByLabelText("고객 템플릿")).toHaveTextContent("고객 서비스 안내");
+    expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("규칙 이름"), { target: { value: "새 편집" } });
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(actions.update).toHaveBeenCalledWith({ id: baseGroup.id, draft: expect.objectContaining({ expectedVersion: 5, name: "새 편집" }) }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("초안을 보존"));
+  });
+  it("preserves a per-role template edit without a name or recipient-mode change", async () => {
+    const actions = configure();
+    const catalog = mockedUseMessageTriggerTemplates({}).data!;
+    mockedUseMessageTriggerTemplates.mockReturnValue({ data: catalog.map((template) => template.key === "SERVICE_INFO"
+      ? { ...template, allowedRecipientTypes: ["CLIENT", "SECONDARY_EMPLOYEE"] }
+      : template) } as unknown as ReturnType<typeof useMessageTriggerTemplates>);
+    actions.update.mockRejectedValue({ response: { status: 409 } });
+    const view = render(<TriggerRulesManager dataComponent={DC} />);
+    fireEvent.click(screen.getByText(baseGroup.name));
+    fireEvent.click(screen.getByLabelText("보조제공인력 템플릿"));
+    fireEvent.click(screen.getByRole("option", { name: "고객 서비스 안내" }));
+    jest.mocked(useMessageTriggerRuleGroups).mockReturnValue({ data: { groups: [{ ...baseGroup, version: 5 }], standaloneRules: [] }, isLoading: false, refetch: jest.fn() } as unknown as ReturnType<typeof useMessageTriggerRuleGroups>);
+    view.rerender(<TriggerRulesManager dataComponent={DC} />);
+    expect(screen.getByLabelText("규칙 이름")).toHaveValue(baseGroup.name);
+    expect(screen.getByLabelText("수신 대상")).toHaveTextContent("주보조 모두");
+    expect(screen.getByLabelText("보조제공인력 템플릿")).toHaveTextContent("고객 서비스 안내");
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(actions.update).toHaveBeenCalledWith({ id: baseGroup.id, draft: expect.objectContaining({
+      expectedVersion: 4, recipientTemplates: { PRIMARY_EMPLOYEE: "CAREGIVER_SERVICE_START_NOTICE", SECONDARY_EMPLOYEE: "SERVICE_INFO" },
+    }) }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("초안을 보존"));
+  });
+  it("reconciles its own successful save and uses that revision for the next draft", async () => {
+    const actions = configure();
+    const saved: MessageTriggerRuleGroupView = { ...baseGroup, version: 5, name: "저장된 이름", sendTime: "10:30" };
+    actions.update.mockResolvedValueOnce(saved).mockRejectedValue({ response: { status: 409 } });
+    const view = render(<TriggerRulesManager dataComponent={DC} />);
+    fireEvent.click(screen.getByText(baseGroup.name));
+    fireEvent.change(screen.getByLabelText("규칙 이름"), { target: { value: "저장할 이름" } });
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(screen.getByLabelText("규칙 이름")).toHaveValue(saved.name));
+    expect(screen.getByLabelText("발송 시각 (한국 시간)")).toHaveValue("10:30");
+    expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
+    // A lagging list response must not restore the revision from before this save.
+    view.rerender(<TriggerRulesManager dataComponent={DC} />);
+    expect(screen.getByLabelText("규칙 이름")).toHaveValue(saved.name);
+    fireEvent.change(screen.getByLabelText("규칙 이름"), { target: { value: "다음 초안" } });
+    jest.mocked(useMessageTriggerRuleGroups).mockReturnValue({ data: { groups: [{ ...saved, version: 6, name: "다른 곳의 변경" }], standaloneRules: [] }, isLoading: false, refetch: jest.fn() } as unknown as ReturnType<typeof useMessageTriggerRuleGroups>);
+    view.rerender(<TriggerRulesManager dataComponent={DC} />);
+    expect(screen.getByLabelText("규칙 이름")).toHaveValue("다음 초안");
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(actions.update).toHaveBeenLastCalledWith({ id: baseGroup.id, draft: expect.objectContaining({ expectedVersion: 5, name: "다음 초안" }) }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("초안을 보존"));
+  });
+  it.each([false, true])("retains a dirty selection excluded by a status-changing refetch (409: %s)", async (conflict) => {
+    const actions = configure();
+    actions.update.mockRejectedValue({ response: { status: 409 } });
+    const view = render(<TriggerRulesManager dataComponent={DC} />);
+    fireEvent.click(screen.getByText(baseGroup.name));
+    fireEvent.change(screen.getByLabelText("규칙 이름"), { target: { value: "남길 초안" } });
+    fireEvent.click(screen.getByLabelText("수신 대상"));
+    fireEvent.click(screen.getByRole("option", { name: "보조제공인력" }));
+    fireEvent.click(screen.getByLabelText("보조제공인력 템플릿"));
+    fireEvent.click(screen.getByRole("option", { name: "제공 시작 안내" }));
+    if (conflict) {
+      fireEvent.click(screen.getByRole("button", { name: "저장" }));
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("초안을 보존"));
+    }
+    const remote: MessageTriggerRuleGroupView = {
+      ...baseGroup, version: 5, name: "원격 비활성 규칙", isActive: false,
+      recipientMode: "CLIENT", recipientTemplates: { CLIENT: "SERVICE_INFO" },
+      rules: baseGroup.rules.map((rule) => ({ ...rule, isActive: false })),
+    };
+    jest.mocked(useMessageTriggerRuleGroups).mockReturnValue({ data: { groups: [remote], standaloneRules: [] }, isLoading: false, refetch: jest.fn() } as unknown as ReturnType<typeof useMessageTriggerRuleGroups>);
+    view.rerender(<TriggerRulesManager dataComponent={DC} />);
+    expect(screen.getByLabelText("규칙 이름")).toHaveValue("남길 초안");
+    expect(screen.getByLabelText("수신 대상")).toHaveTextContent("보조제공인력");
+    expect(screen.getByLabelText("보조제공인력 템플릿")).toHaveTextContent("제공 시작 안내");
+    if (conflict) expect(screen.getByRole("alert")).toHaveTextContent("초안을 보존");
+    expect(actions.update).toHaveBeenCalledTimes(conflict ? 1 : 0);
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(actions.update).toHaveBeenLastCalledWith({ id: baseGroup.id, draft: expect.objectContaining({
+      expectedVersion: 4, name: "남길 초안", isActive: true, recipientMode: "SECONDARY_EMPLOYEE",
+      recipientTemplates: { SECONDARY_EMPLOYEE: "CAREGIVER_SERVICE_START_NOTICE" },
+    }) }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("초안을 보존"));
+
+    fireEvent.click(screen.getByRole("button", { name: "목록으로 돌아가기" }));
+    fireEvent.click(screen.getByRole("button", { name: "비활성화" }));
+    fireEvent.click(screen.getByText(remote.name));
+    expect(screen.getByLabelText("규칙 이름")).toHaveValue(remote.name);
+    expect(screen.getByLabelText("수신 대상")).toHaveTextContent("고객");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("규칙 이름"), { target: { value: "새 편집" } });
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(actions.update).toHaveBeenLastCalledWith({ id: baseGroup.id, draft: expect.objectContaining({ expectedVersion: 5, isActive: false }) }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("초안을 보존"));
+  });
+  it("clears a pristine selection excluded by a status-changing refetch and reopens the refreshed revision", async () => {
+    const actions = configure();
+    actions.update.mockRejectedValue({ response: { status: 409 } });
+    const view = render(<TriggerRulesManager dataComponent={DC} />);
+    fireEvent.click(screen.getByText(baseGroup.name));
+    const remote: MessageTriggerRuleGroupView = {
+      ...baseGroup, version: 5, name: "원격 비활성 규칙", isActive: false,
+      rules: baseGroup.rules.map((rule) => ({ ...rule, isActive: false })),
+    };
+    jest.mocked(useMessageTriggerRuleGroups).mockReturnValue({ data: { groups: [remote], standaloneRules: [] }, isLoading: false, refetch: jest.fn() } as unknown as ReturnType<typeof useMessageTriggerRuleGroups>);
+    view.rerender(<TriggerRulesManager dataComponent={DC} />);
+    expect(screen.queryByLabelText("규칙 이름")).not.toBeInTheDocument();
+    expect(actions.update).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "비활성화" }));
+    fireEvent.click(screen.getByText(remote.name));
+    expect(screen.getByLabelText("규칙 이름")).toHaveValue(remote.name);
+    expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("규칙 이름"), { target: { value: "새 편집" } });
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(actions.update).toHaveBeenCalledWith({ id: baseGroup.id, draft: expect.objectContaining({ expectedVersion: 5, isActive: false }) }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("초안을 보존"));
   });
 });

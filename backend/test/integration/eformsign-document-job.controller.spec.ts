@@ -1,23 +1,32 @@
-import { ExecutionContext, INestApplication, ValidationPipe } from "@nestjs/common";
-import { Test, TestingModule } from "@nestjs/testing";
-import request from "supertest";
+import { ConflictException, ExecutionContext, INestApplication, ValidationPipe } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import { Test, TestingModule } from "@nestjs/testing";
+import type { Prisma } from "@prisma/client";
+import request from "supertest";
+
 import { EformsignDocService } from "application/services/eformsign-doc.service";
 import { EformsignDocsEventBus } from "application/services/eformsign-docs-event-bus.service";
 import { EformsignHeadlessProgressService } from "application/services/eformsign-headless-progress.service";
 import { EformsignDocumentJobService } from "application/services/eformsign-document-job.service";
+import { ServiceRecordFinalizationService } from "application/services/service-record-finalization.service";
 import { DispatchDocumentHeadlessUsecase } from "application/usecases/eformsign-doc/dispatch-document-headless.usecase";
 import { FinalizeDocumentHeadlessUsecase } from "application/usecases/eformsign-doc/finalize-document-headless.usecase";
 import { AdoptEformsignDocUsecase } from "application/usecases/eformsign-doc/adopt-eformsign-doc.usecase";
 import { ListClientNamesByBranchUsecase } from "application/usecases/eformsign-doc/list-client-names-by-branch.usecase";
 import { ListReviewStageContractsUsecase } from "application/usecases/eformsign-doc/list-review-stage-contracts.usecase";
 import { ListEformsignLinkConfirmationsUsecase } from "application/usecases/eformsign-doc/list-eformsign-link-confirmations.usecase";
+import { SERVICE_RECORD_INITIAL_NO_DOC_REASONS as NO_DOC_REASON } from "domain/constants/service-record-initial-no-provider-document";
 import { JwtGuard } from "infrastructure/auth/jwt.guard";
 import { TenantGuard } from "infrastructure/tenant";
+import { ServiceRecordEditRepository } from "infrastructure/database/repositories/service-record-edit.repository";
+import { ServiceRecordInitialNoProviderDocumentService } from "infrastructure/eformsign/service-record-initial-no-provider-document.service";
 import { EformsignDocController } from "interface/controllers/eformsign-doc.controller";
 import type { EformsignDocumentJobEntity } from "domain/entities/eformsign-document-job.entity";
 import { EformsignDispatchBoundaryService } from "application/services/eformsign-dispatch-boundary.service";
 import { ContractSupersedeService } from "application/services/contract-supersede.service";
+
+import { setup as initialRecoveryFixture, input as initialRecoveryInput } from "../utils/service-record-initial-recovery.fixture";
+import { attestationReplayInBranch } from "../utils/service-record-attestation-branch.fixture";
 
 const validContractData = {
     customerName: "산모",
@@ -58,7 +67,7 @@ const job = (overrides: Partial<EformsignDocumentJobEntity> = {}): EformsignDocu
     activeKey: "active-1",
     payload: { accessToken: "provider-secret", customerName: "산모" },
     payloadFingerprint: "fingerprint-secret",
-    progressStep: "provider_submit",
+    progressDetail: null, progressStep: "provider_submit",
     attempts: 1,
     nextAttemptAt: new Date("2026-08-13T00:00:00.000Z"),
     heartbeatAt: new Date("2026-08-13T00:00:00.000Z"),
@@ -89,6 +98,7 @@ const failedJob = (overrides: Partial<EformsignDocumentJobEntity> = {}) =>
 
 let authRole = "admin";
 let authUserId: string | undefined = "user-a";
+let authBranchId = "branch-a";
 let acceptingEnabled = "true";
 
 describe("EformsignDocumentJobController (Integration)", () => {
@@ -100,17 +110,21 @@ describe("EformsignDocumentJobController (Integration)", () => {
         listForBranch: jest.Mock;
         claimRecovery: jest.Mock;
         resolveManually: jest.Mock;
+        cancel: jest.Mock;
+        retry: jest.Mock;
     };
+    let finalization: { regenerateInitialFinalization: jest.Mock };
+    let confirmNoProviderDocument: jest.Mock;
     let supersedeService: { isDocumentVisibleToBranch: jest.Mock } | undefined;
     let dispatchBoundary: { reconcile: jest.Mock; findById?: jest.Mock };
 
     const authGuard = {
         canActivate: (context: ExecutionContext) => {
             const req = context.switchToHttp().getRequest();
-            req.user = { userId: authUserId, branchId: "branch-a", role: authRole, branchRole: authRole };
+            req.user = { userId: authUserId, branchId: authBranchId, role: authRole, branchRole: authRole };
             req.tenant = {
                 userId: authUserId,
-                branchId: "branch-a",
+                branchId: authBranchId,
                 globalRole: authRole,
                 branchRole: authRole,
             };
@@ -121,8 +135,11 @@ describe("EformsignDocumentJobController (Integration)", () => {
     beforeEach(async () => {
         authRole = "admin";
         authUserId = "user-a";
+        authBranchId = "branch-a";
         acceptingEnabled = "true";
         supersedeService = { isDocumentVisibleToBranch: jest.fn().mockResolvedValue(true) };
+        finalization = { regenerateInitialFinalization: jest.fn() };
+        confirmNoProviderDocument = jest.fn();
         documentJobService = {
             enqueueCreateDocument: jest.fn(),
             enqueueFinalizeDocument: jest.fn(),
@@ -130,6 +147,8 @@ describe("EformsignDocumentJobController (Integration)", () => {
             listForBranch: jest.fn(),
             claimRecovery: jest.fn(),
             resolveManually: jest.fn(),
+            cancel: jest.fn(),
+            retry: jest.fn(),
         };
         dispatchBoundary = {
             reconcile: jest.fn().mockResolvedValue({
@@ -141,6 +160,162 @@ describe("EformsignDocumentJobController (Integration)", () => {
         };
 
         await buildApp();
+    });
+
+    it.each(["retry", "cancel"] as const)("POST %s refuses malformed stored INITIAL dates with 409", async action => {
+        const f = initialRecoveryFixture();
+        f.job.payload.context = { ...f.job.payload.context, plannedSessionDates: [null] } as never;
+        authBranchId = initialRecoveryInput.branchId;
+        documentJobService[action].mockImplementation(input => f.repo[action](input));
+
+        const response = await request(app.getHttpServer())
+            .post(`/eformsign-docs/jobs/${initialRecoveryInput.jobId}/${action}`);
+
+        expect(response.status).toBe(409);
+        expect(response.body).toEqual({ code: action === "retry" ? "JOB_NOT_RETRYABLE" : "JOB_NOT_CANCELLABLE" });
+        expect(f.tx.$executeRaw).not.toHaveBeenCalled();
+        expect(f.job.status).toBe("failed");
+    });
+
+    it("retries into the new queued job", async () => {
+        documentJobService.retry.mockResolvedValue({ kind: "retried", jobId: "new-job", status: "queued" });
+        const response = await request(app.getHttpServer()).post(`/eformsign-docs/jobs/${JOB_ID}/retry`).expect(200);
+        expect(response.body).toEqual({ jobId: "new-job", status: "queued" });
+        expect(documentJobService.retry).toHaveBeenCalledWith({ jobId: JOB_ID, branchId: "branch-a", userId: "user-a", now: expect.any(Date) });
+    });
+    it.each([["not_retryable", 409, "JOB_NOT_RETRYABLE"], ["not_found", 404, "RESOURCE_NOT_FOUND"]] as const)("rejects retry %s", async (kind, status, code) => {
+        documentJobService.retry.mockResolvedValue({ kind });
+        const response = await request(app.getHttpServer()).post(`/eformsign-docs/jobs/${JOB_ID}/retry`).expect(status);
+        expect(response.body.code).toBe(code);
+    });
+    it("refuses retry without dispatch capability", async () => {
+        authRole = "staff";
+        await request(app.getHttpServer()).post(`/eformsign-docs/jobs/${JOB_ID}/retry`).expect(403);
+        expect(documentJobService.retry).not.toHaveBeenCalled();
+    });
+    it("checks the accepting gate before retry creates work", async () => {
+        acceptingEnabled = "false";
+        await request(app.getHttpServer()).post(`/eformsign-docs/jobs/${JOB_ID}/retry`).expect(503);
+        expect(documentJobService.retry).not.toHaveBeenCalled();
+    });
+
+    const regenerateBody = { revisionId: "22222222-2222-4222-8222-222222222221",
+        documentStateId: "22222222-2222-4222-8222-222222222223", expectedGeneration: "gen-1" };
+    it("returns the same state projection in summary and list independently of job buckets", async () => {
+        const initialRegenerations = [{ stateId: regenerateBody.documentStateId, revisionId: regenerateBody.revisionId,
+            generation: "gen-1", clientId: 7, ready: false, reasonCode: "SERVICE_RECORD_INITIAL_SIBLING_IN_PROGRESS" }];
+        const noProviderDocumentConfirmable = [{ stateId: regenerateBody.documentStateId, revisionId: regenerateBody.revisionId,
+            generation: "gen-1", suffix: "[SR-12345678-r1-v3]", unlinkedChunkOrdinals: ["(2/2)"] }];
+        documentJobService.getSummary.mockResolvedValue({ activeCount: 0, requiresAttentionCount: 0, failedCount: 0,
+            unresolvedCount: 0, unresolvedJobIds: [], initialRegenerations, noProviderDocumentConfirmable });
+        documentJobService.listForBranch.mockResolvedValue({ active: [], requiresAttention: [], recent: [], initialRegenerations, noProviderDocumentConfirmable });
+        const summary = await request(app.getHttpServer()).get("/eformsign-docs/jobs/summary").expect(200);
+        const list = await request(app.getHttpServer()).get("/eformsign-docs/jobs").expect(200);
+        expect(summary.body.initialRegenerations).toEqual(initialRegenerations);
+        expect(list.body.initialRegenerations).toEqual(initialRegenerations);
+        expect(summary.body.noProviderDocumentConfirmable).toEqual(noProviderDocumentConfirmable);
+        expect(list.body.noProviderDocumentConfirmable).toEqual(noProviderDocumentConfirmable);
+    });
+    const confirmPath = "/eformsign-docs/jobs/confirm-no-provider-document";
+    it("attests for the verified staff actor and branch and keeps the service's 409 reason", async () => {
+        confirmNoProviderDocument.mockResolvedValueOnce({ id: regenerateBody.documentStateId, status: "failed" })
+            .mockRejectedValueOnce(new ConflictException({ code: "REQUEST_CONFLICT", reason: NO_DOC_REASON.VENDOR_CHECK_INCOMPLETE }));
+        await request(app.getHttpServer()).post(confirmPath).send(regenerateBody).expect(200);
+        expect(confirmNoProviderDocument).toHaveBeenCalledWith({ ...regenerateBody, branchId: "branch-a", actorUserId: "user-a" });
+        const conflict = await request(app.getHttpServer()).post(confirmPath).send(regenerateBody).expect(409);
+        expect(conflict.body.reason).toBe(NO_DOC_REASON.VENDOR_CHECK_INCOMPLETE);
+    });
+
+    it("rejects a caller-supplied branch or actor", async () => {
+        await request(app.getHttpServer()).post(confirmPath).send({ ...regenerateBody, branchId: "branch-z", actorUserId: "other-user" }).expect(400);
+        expect(confirmNoProviderDocument).not.toHaveBeenCalled();
+    });
+
+    it("scopes the staff attestation state read to the verified tenant branch", async () => {
+        confirmNoProviderDocument.mockImplementation(attestationReplayInBranch("branch-a", regenerateBody));
+        await request(app.getHttpServer()).post(confirmPath).send(regenerateBody).expect(200);
+
+        authBranchId = "branch-z";
+        await request(app.getHttpServer()).post(confirmPath).send(regenerateBody).expect(404);
+        expect(confirmNoProviderDocument).toHaveBeenLastCalledWith({ ...regenerateBody, branchId: "branch-z", actorUserId: "user-a" });
+    });
+
+    it("requires staff dispatch capability and actor identity before starting an attestation", async () => {
+        authRole = "staff";
+        await request(app.getHttpServer()).post(confirmPath).send(regenerateBody).expect(403);
+        authRole = "admin";
+        authUserId = undefined;
+        await request(app.getHttpServer()).post(confirmPath).send(regenerateBody).expect(401);
+        expect(confirmNoProviderDocument).not.toHaveBeenCalled();
+    });
+
+    it("regenerates by document state in the authenticated branch and returns safe ids", async () => {
+        finalization.regenerateInitialFinalization.mockResolvedValue({ state: { id: "state-2", revisionId: regenerateBody.revisionId,
+            generation: "gen-2", immutableInput: { private: "hidden" } }, jobId: "job-2", status: "queued" });
+        const response = await request(app.getHttpServer()).post("/eformsign-docs/jobs/regenerate-initial").send(regenerateBody).expect(200);
+        expect(finalization.regenerateInitialFinalization).toHaveBeenCalledWith("branch-a", regenerateBody);
+        expect(response.body).toEqual({ stateId: "state-2", revisionId: regenerateBody.revisionId,
+            generation: "gen-2", jobId: "job-2", status: "queued" });
+    });
+    it.each([
+        {}, { ...regenerateBody, revisionId: "invalid" }, { ...regenerateBody, documentStateId: "invalid" },
+        { ...regenerateBody, expectedGeneration: "" }, { ...regenerateBody, expectedGeneration: "a b" },
+        { ...regenerateBody, jobId: JOB_ID },
+    ])("validates regeneration body %j", async body => {
+        await request(app.getHttpServer()).post("/eformsign-docs/jobs/regenerate-initial").send(body).expect(400);
+        expect(finalization.regenerateInitialFinalization).not.toHaveBeenCalled();
+    });
+    it.each(["SERVICE_RECORD_INITIAL_SIBLING_IN_PROGRESS", "SERVICE_RECORD_INITIAL_SIBLING_COMPLETED",
+        "SERVICE_RECORD_INITIAL_REVISION_CHANGED", "SERVICE_RECORD_INITIAL_GENERATION_CHANGED", "SERVICE_RECORD_INITIAL_ACTIVE_KEY_CONFLICT"])(
+        "preserves the 409 readiness/conflict body %s", async code => {
+            finalization.regenerateInitialFinalization.mockRejectedValue(new ConflictException({ code }));
+            const response = await request(app.getHttpServer()).post("/eformsign-docs/jobs/regenerate-initial").send(regenerateBody).expect(409);
+            expect(response.body).toEqual({ code });
+        });
+    it("scopes the staff regeneration repository lookup to the verified tenant branch", async () => {
+        authBranchId = "33333333-3333-4333-8333-333333333333";
+        const $queryRaw = jest.fn<Promise<never[]>, [Prisma.Sql]>().mockResolvedValue([]);
+        const prisma = { $queryRaw };
+        const editRepository = new ServiceRecordEditRepository(prisma as never);
+        const service = new ServiceRecordFinalizationService(
+            prisma as never, {} as never, {} as never, {} as never, {} as never, editRepository,
+        );
+        finalization.regenerateInitialFinalization.mockImplementation(service.regenerateInitialFinalization.bind(service));
+
+        await request(app.getHttpServer()).post("/eformsign-docs/jobs/regenerate-initial").send(regenerateBody).expect(404);
+        expect(finalization.regenerateInitialFinalization).toHaveBeenCalledWith(authBranchId, regenerateBody);
+        expect($queryRaw).toHaveBeenCalledTimes(1);
+        const [lookup] = $queryRaw.mock.calls[0]!;
+        expect(lookup.text).toMatch(/WHERE state\.branch_id = \$1::uuid/);
+        expect(lookup.values).toEqual([authBranchId, regenerateBody.revisionId, regenerateBody.documentStateId]);
+    });
+    it("applies dispatch capability and accepting gates to regeneration", async () => {
+        authRole = "staff";
+        await request(app.getHttpServer()).post("/eformsign-docs/jobs/regenerate-initial").send(regenerateBody).expect(403);
+        authRole = "admin"; acceptingEnabled = "false";
+        await request(app.getHttpServer()).post("/eformsign-docs/jobs/regenerate-initial").send(regenerateBody).expect(503);
+        expect(finalization.regenerateInitialFinalization).not.toHaveBeenCalled();
+    });
+
+    it.each(["cancelled", "already_cancelled"])("cancels idempotently: %s", async kind => {
+        documentJobService.cancel.mockResolvedValue({ kind });
+        const response = await request(app.getHttpServer()).post(`/eformsign-docs/jobs/${JOB_ID}/cancel`).expect(200);
+        expect(response.body).toEqual({ jobId: JOB_ID, outcome: kind });
+        expect(documentJobService.cancel).toHaveBeenCalledWith({ jobId: JOB_ID, branchId: "branch-a", userId: "user-a", now: expect.any(Date) });
+    });
+    it.each([["not_cancellable", 409, "JOB_NOT_CANCELLABLE"], ["not_found", 404, "RESOURCE_NOT_FOUND"]] as const)("rejects %s safely", async (kind, status, code) => {
+        documentJobService.cancel.mockResolvedValue({ kind, reason: "private-proof" });
+        const response = await request(app.getHttpServer()).post(`/eformsign-docs/jobs/${JOB_ID}/cancel`).expect(status);
+        expect(response.body).toMatchObject({ code }); expect(JSON.stringify(response.body)).not.toContain("private-proof");
+    });
+    it("refuses cancellation without dispatch capability", async () => {
+        authRole = "staff";
+        await request(app.getHttpServer()).post(`/eformsign-docs/jobs/${JOB_ID}/cancel`).expect(403);
+        expect(documentJobService.cancel).not.toHaveBeenCalled();
+    });
+    it("validates the cancellation job UUID", async () => {
+        await request(app.getHttpServer()).post("/eformsign-docs/jobs/not-uuid/cancel").expect(400);
+        expect(documentJobService.cancel).not.toHaveBeenCalled();
     });
 
     const buildApp = async (): Promise<void> => {
@@ -165,6 +340,9 @@ describe("EformsignDocumentJobController (Integration)", () => {
                     },
                 },
                 { provide: EformsignDocumentJobService, useValue: documentJobService },
+                { provide: ServiceRecordFinalizationService, useValue: finalization },
+                { provide: ServiceRecordInitialNoProviderDocumentService,
+                    useValue: { confirmInitialNoProviderDocument: confirmNoProviderDocument } },
                 { provide: EformsignDispatchBoundaryService, useValue: dispatchBoundary },
                 ...(supersedeService
                     ? [{ provide: ContractSupersedeService, useValue: supersedeService }]
@@ -226,6 +404,24 @@ describe("EformsignDocumentJobController (Integration)", () => {
         expect(response.status).toBe(202);
         expect(response.body).toEqual({ jobId: "job-1", status: "processing", existing: true });
         expect(documentJobService.enqueueCreateDocument).toHaveBeenCalledTimes(1);
+    });
+
+    it("accepts an explicit copayment date on the nested creation DTO", async () => {
+        documentJobService.enqueueCreateDocument.mockResolvedValue({
+            job: job({ status: "queued" }),
+            existing: false,
+        });
+        const contractData = {
+            ...validContractData, paymentYear: "26", paymentMonth: "11", paymentDay: "21",
+            copaymentReceivedDate: "2026-11-21",
+        };
+        const response = await request(app.getHttpServer())
+            .post("/eformsign-docs/jobs/creation")
+            .send({ requestKey: "request-dated", clientId: 42, contractData });
+
+        expect(response.status).toBe(202);
+        expect(response.body).toEqual({ jobId: "job-1", status: "queued", existing: false });
+        expect(documentJobService.enqueueCreateDocument).toHaveBeenCalledWith(expect.objectContaining({ contractData }));
     });
 
     it("queues finalization with the authenticated branch and staff source", async () => {
@@ -387,6 +583,8 @@ describe("EformsignDocumentJobController (Integration)", () => {
 
         expect(summary.status).toBe(200);
         expect(summary.body).toEqual({
+            initialRegenerations: [],
+            noProviderDocumentConfirmable: [],
             activeCount: 2,
             requiresAttentionCount: 1,
             failedCount: 3,
@@ -540,6 +738,20 @@ describe("EformsignDocumentJobController (Integration)", () => {
     describe("POST /eformsign-docs/jobs/:jobId/recovery", () => {
         const claim = () => request(app.getHttpServer()).post(`/eformsign-docs/jobs/${JOB_ID}/recovery`);
         const originalPayload = { clientId: 42, contractData: validContractData };
+
+        it("never returns a generation-bound manual_send payload through legacy recovery", async () => {
+            documentJobService.claimRecovery.mockResolvedValue({
+                kind: "claimed",
+                job: failedJob({ status: "requires_attention", contractGeneration: "generation", cancellable: true, payload: originalPayload }),
+            });
+
+            const response = await claim();
+
+            expect(response.status).toBe(409);
+            expect(response.body.code).toBe("JOB_NOT_RECOVERABLE");
+            expect(response.body).not.toHaveProperty("payload");
+            expect(JSON.stringify(response.body)).not.toContain("customerContact");
+        });
 
         it("returns the prefill payload and claim expiry for a failed (manual_send) job", async () => {
             documentJobService.claimRecovery.mockResolvedValue({

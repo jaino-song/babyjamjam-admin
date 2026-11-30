@@ -1,7 +1,7 @@
 "use client";
 
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import dynamic from "next/dynamic";
@@ -19,24 +19,24 @@ import {
     MESSAGE_RECORD_REASON_LABEL,
     MESSAGE_RECIPIENT_LABELS,
     getMessageTemplateLabel,
-    normalizeApiError,
 } from "@babyjamjam/shared";
 import { formatBirthdayYYMMDD } from "@babyjamjam/shared/utils/birthday";
+import { isRealIsoDate } from "@babyjamjam/shared/utils/field-validation-message";
 
 import { Button } from "@/components/ui/button";
+import { SelectableItemFrame } from "@/components/ui/selectable-item";
 import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
 import { StatusBadge as MessageStatusBadge } from "@/components/app/ui/status-badge";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
-import {
-    useApproveScheduleChange,
-    useRejectScheduleChange,
-    useConfirmBooking,
-} from "@/features/clients/hooks/use-clients";
+import { useClient, useConfirmBooking } from "@/features/clients/hooks/use-clients";
 import type { Client } from "@/lib/client/types";
+import { formatVoucherDurationLabel } from "@/lib/client/voucher-duration-label";
 import { getClientBadgeAvatarClassName, getClientBadges, getPrimaryClientBadge } from "@/lib/client/badges";
 import { useToast } from "@/hooks/use-toast";
 import { useGetAuthUser } from "@/hooks/useGetAuthUser";
+import { useVoucherPriceInfos, useVoucherYears } from "@/hooks/useVoucherData";
 import { canManageBranchFromAuthQuery } from "@/lib/auth/branch-role-policy";
+import { isBranchContextAligned, useActiveBranchId } from "@/features/system-templates/branch-context";
 import { canRetryFailedHistory, canResendSetupJob, resendMessageTriggerJob, retryMessageHistory } from "@/features/message-triggers/retry-history";
 import {
     useClientMessageHistory,
@@ -89,6 +89,7 @@ import { mapDocStatusLabel, type DocumentStatusLabel } from "@/lib/eformsign/sta
 import type { EformsignDocument } from "@/lib/eformsign/types";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { eformsignApi, type EformsignLinkConfirmation, type LocalEformsignDocRecord } from "@/services/api";
+import { ServiceRecordLinkResetDialog, type ServiceRecordLinkResetSelection } from "@/components/app/clients/ServiceRecordLinkResetDialog";
 import { ContractLinkConfirmDialog } from "@/components/app/clients/ContractLinkConfirmDialog";
 import {
     clientContractDocsQueryKey,
@@ -115,11 +116,7 @@ const CLIENT_DETAIL_TABS = [
     { key: "service-records", label: "제공기록지" },
 ] as const;
 
-const SCHEDULE_CHANGE_DETAIL_TAB = { key: "schedule-change", label: "일정 변경" } as const;
-
-type ClientDetailTabKey =
-    | (typeof CLIENT_DETAIL_TABS)[number]["key"]
-    | typeof SCHEDULE_CHANGE_DETAIL_TAB["key"];
+export type ClientDetailTabKey = (typeof CLIENT_DETAIL_TABS)[number]["key"];
 
 const CLIENT_MESSAGE_HISTORY_PAGE_SIZE = 50;
 const CLIENT_UPCOMING_MESSAGE_LIMIT = 50;
@@ -176,28 +173,6 @@ const toPreviewDocument = (doc: LocalEformsignDocRecord): EformsignDocument => {
         created_date: Number.isNaN(createdAt) ? 0 : createdAt,
         template: doc.templateName ? { name: doc.templateName } : undefined,
     } as EformsignDocument;
-};
-
-const formatScheduleChangeMonthDay = (dateStr: string): string => {
-    return formatDateForDisplay(dateStr, dateStr);
-};
-
-const getScheduleChangeErrorCode = (error: unknown): string | null => {
-    if (!error || typeof error !== "object" || !("response" in error)) {
-        return null;
-    }
-
-    const response = error.response;
-    if (!response || typeof response !== "object" || !("data" in response)) {
-        return null;
-    }
-
-    const data = response.data;
-    if (!data || typeof data !== "object" || !("code" in data)) {
-        return null;
-    }
-
-    return typeof data.code === "string" ? data.code : null;
 };
 
 const getErrorResponseStatus = (error: unknown): number | undefined => {
@@ -301,9 +276,13 @@ function ClientMessageHistoryList({
                 aria-label="메시지 발송 내역을 불러오는 중"
                 className="w-full min-w-0 max-w-full"
             >
-                <div
+                <SelectableItemFrame
+                    isSelected={false}
                     data-component={`${dataComponentPrefix}_history-list_skeleton-item`}
-                    className="flex h-[calc(94px*var(--glint-ui-scale,1))] min-w-0 max-w-full items-center gap-[calc(12px*var(--glint-ui-scale,1))] overflow-hidden rounded-[18px] border-2 border-transparent bg-white p-[calc(16px*var(--glint-ui-scale,1))]"
+                    data-slot="message-history-skeleton-item"
+                    className={cn(
+                        "flex h-[calc(94px*var(--glint-ui-scale,1))] min-w-0 max-w-full items-center gap-[calc(12px*var(--glint-ui-scale,1))] overflow-hidden rounded-[18px] p-[calc(16px*var(--glint-ui-scale,1))]"
+                    )}
                 >
                     <Skeleton
                         data-component={`${dataComponentPrefix}_history-list_skeleton-icon`}
@@ -339,7 +318,7 @@ function ClientMessageHistoryList({
                             className="h-[calc(12px*var(--glint-ui-scale,1))] w-[calc(80px*var(--glint-ui-scale,1))] bg-v3-dim-white"
                         />
                     </div>
-                </div>
+                </SelectableItemFrame>
             </div>
         );
     }
@@ -467,9 +446,11 @@ function ClientMessageHistoryList({
                         size="sm"
                         className="w-full"
                         disabled={isFetchingNextPage}
+                        loading={isFetchingNextPage}
+                        loadingLabel="불러오는 중"
                         onClick={onLoadMore}
                     >
-                        {isFetchingNextPage ? "불러오는 중..." : "이전 발송 기록 더 불러오기"}
+                        이전 발송 기록 더 불러오기
                     </Button>
                 </div>
             ) : null}
@@ -685,9 +666,11 @@ function ClientUpcomingMessageList({
                     size="sm"
                     className="w-full"
                     disabled={isFetchingNextPage}
+                    loading={isFetchingNextPage}
+                    loadingLabel="불러오는 중"
                     onClick={onLoadMore}
                 >
-                    {isFetchingNextPage ? "불러오는 중..." : "더 불러오기"}
+                    더 불러오기
                 </Button>
             ) : null}
         </div>
@@ -1014,7 +997,7 @@ function ClientContractsList({
                 cancelLabel={CONTRACT_VOID_COPY.cancel}
                 approvalLabel={CONTRACT_VOID_COPY.confirm}
                 approvalVariant="destructive"
-                pendingLabel={CONTRACT_VOID_COPY.pending}
+                pendingLabel={CONTRACT_VOID_COPY.pending.replace(/[.…]+$/u, "")}
                 isPending={voidMutation.isPending}
                 onApprove={() => {
                     if (voidTargetId !== null && !voidMutation.isPending) {
@@ -1121,14 +1104,13 @@ function ClientMessageDetailSlide({
 export interface ClientDetailPanelProps {
     /** The currently selected client to render detail for. */
     client: Client;
+    tabRequest?: { clientId: number; tab: ClientDetailTabKey; nonce: number; caseId?: string } | null;
     /** Page-specific trailing action (e.g. edit/delete menu, or a link-only menu). */
     trailing: ReactNode;
     /** Stack basic information when embedded in a narrow detail pane. */
     basicInfoColumns?: 1 | 2;
     /** Mobile presentation for an embedded sliding detail pane. */
     layout?: "desktop" | "mobile";
-    /** Called after a schedule-change request is approved/rejected so the caller can clear its own local client state. */
-    onScheduleChangeDecided?: (clientId: number) => void;
     /** Patch only booking fields into the caller's locally held client snapshot. */
     onBookingConfirmed?: (client: Pick<Client, "id" | "bookingConfirmedAt" | "serviceStatus">) => void;
     /** When set, the empty contracts tab offers a button that runs this (same action as the menu's contract item). */
@@ -1153,10 +1135,10 @@ export interface ClientDetailPanelProps {
 
 function ClientDetailPanelBody({
     client: selectedClient,
+    tabRequest,
     trailing,
     layout = "desktop",
     basicInfoColumns = layout === "mobile" ? 1 : 2,
-    onScheduleChangeDecided,
     onBookingConfirmed,
     onCreateContract,
     dataComponentPrefix = "desktop_clients-detail_panel",
@@ -1172,14 +1154,45 @@ function ClientDetailPanelBody({
 }: ClientDetailPanelProps) {
     const locale = useLocale();
     const queryClient = useQueryClient();
+    const recordBranchId = useActiveBranchId();
     const { toast } = useToast();
-    const approveScheduleChange = useApproveScheduleChange();
-    const rejectScheduleChange = useRejectScheduleChange();
     const confirmBooking = useConfirmBooking();
     const [confirmedBooking, setConfirmedBooking] = useState<Pick<Client, "id" | "bookingConfirmedAt" | "serviceStatus"> | null>(null);
     const client = useMemo(() => confirmedBooking && selectedClient.bookingConfirmedAt == null
         ? { ...selectedClient, bookingConfirmedAt: confirmedBooking.bookingConfirmedAt, serviceStatus: confirmedBooking.serviceStatus }
         : selectedClient, [selectedClient, confirmedBooking]);
+    const { data: voucherYears = [] } = useVoucherYears();
+    const resolvedVoucherYear = useMemo(() => {
+        let endDate = client?.endDate ?? "";
+        if (!isRealIsoDate(endDate)) {
+            // Validate the original calendar date before parsing can normalize a rollover.
+            const isIsoTimestamp = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?$/.test(endDate)
+                && isRealIsoDate(endDate.slice(0, 10));
+            const parsedDate = isIsoTimestamp ? new Date(endDate) : null;
+            endDate = parsedDate && !Number.isNaN(parsedDate.getTime())
+                ? parsedDate.toISOString().slice(0, 10)
+                : "";
+        }
+        const endDateYear = isRealIsoDate(endDate)
+            ? Number.parseInt(endDate.slice(0, 4), 10)
+            : NaN;
+        if (Number.isFinite(endDateYear) && (voucherYears.length === 0 || voucherYears.includes(endDateYear))) {
+            return endDateYear;
+        }
+        const currentYear = new Date().getFullYear();
+        if (voucherYears.length === 0 || voucherYears.includes(currentYear)) return currentYear;
+        return Math.max(...voucherYears);
+    }, [client?.endDate, voucherYears]);
+    const voucherType = client?.voucherClient ? client.type || "" : "";
+    const {
+        data: voucherPriceInfos,
+        isLoading: isVoucherPriceLoading,
+        isError: isVoucherPriceError,
+    } = useVoucherPriceInfos(voucherType, resolvedVoucherYear);
+    const availableVoucherDurations = useMemo(() => {
+        if (!voucherType || isVoucherPriceLoading || isVoucherPriceError) return [];
+        return (voucherPriceInfos ?? []).map((info) => Number(info.duration));
+    }, [voucherType, voucherPriceInfos, isVoucherPriceLoading, isVoucherPriceError]);
     const [isBookingConfirmationOpen, setIsBookingConfirmationOpen] = useState(false);
     const [isConfirmingBooking, setIsConfirmingBooking] = useState(false);
     const bookingConfirmationInFlightRef = useRef(false);
@@ -1188,10 +1201,7 @@ function ClientDetailPanelBody({
         && (client.serviceStatus ?? "pre_booking") === "pre_booking";
     const bookingDatesHelpId = `${dataComponentPrefix}_header_confirm-booking_help`;
 
-    const [detailTabState, setDetailTabState] = useState<{ key: ClientDetailTabKey; clientId: number | null }>({
-        key: "basic",
-        clientId: null,
-    });
+    const [activeDetailTab, setActiveDetailTab] = useState<ClientDetailTabKey>(tabRequest?.clientId === selectedClient.id ? tabRequest.tab : "basic");
     const [selectedMessageHistoryId, setSelectedMessageHistoryId] = useState<number | string | null>(null);
     const [isMessageHistoryDetailVisible, setIsMessageHistoryDetailVisible] = useState(false);
     const clearMessageHistorySelectionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1202,29 +1212,6 @@ function ClientDetailPanelBody({
         [client.phone]
     );
     const clientId = client.id;
-
-    const activeScheduleChange = client.pendingScheduleChange ?? null;
-    const hasActiveScheduleChange = Boolean(activeScheduleChange);
-    const activeClientDetailTabs = useMemo(
-        () => hasActiveScheduleChange ? [SCHEDULE_CHANGE_DETAIL_TAB, ...CLIENT_DETAIL_TABS] : [...CLIENT_DETAIL_TABS],
-        [hasActiveScheduleChange]
-    );
-
-    const activeDetailTab = useMemo<ClientDetailTabKey>(() => {
-        if (detailTabState.clientId !== clientId) {
-            if (activeScheduleChange) {
-                return "schedule-change";
-            }
-
-            return detailTabState.key === "schedule-change" ? "basic" : detailTabState.key;
-        }
-
-        if (detailTabState.key === "schedule-change" && !hasActiveScheduleChange) {
-            return "basic";
-        }
-
-        return detailTabState.key;
-    }, [activeScheduleChange, clientId, detailTabState, hasActiveScheduleChange]);
 
     // Read this client's history by client id from the server. The branch-wide
     // `/message-logs` window holds only the branch's newest rows, so filtering it
@@ -1241,34 +1228,111 @@ function ClientDetailPanelBody({
         limit: CLIENT_UPCOMING_MESSAGE_LIMIT,
     });
 
-    const setActiveDetailTab = (key: ClientDetailTabKey, nextClientId: number | null = clientId) => {
-        setDetailTabState({ key, clientId: nextClientId });
-    };
-
-    const isScheduleChangeActionPending = approveScheduleChange.isPending || rejectScheduleChange.isPending;
-    const serviceRecordsQuery = useClientServiceRecords(clientId, {
-        enabled: activeDetailTab === "service-records",
+    const [resetLinkSelection, setResetLinkSelection] = useState<ServiceRecordLinkResetSelection | null>(null);
+    const [recordSelection, setRecordSelection] = useState<{ clientId: number; caseId: string; branchId: string | null } | undefined>(
+        () => tabRequest?.caseId
+            ? { clientId: tabRequest.clientId, caseId: tabRequest.caseId, branchId: recordBranchId }
+            : undefined,
+    );
+    const selectedRecordCaseId = recordSelection?.clientId === clientId && recordSelection.branchId === recordBranchId
+        ? recordSelection.caseId : undefined;
+    const recordsActive = activeDetailTab === "service-records" && isBranchContextAligned(recordBranchId);
+    const recordClientQuery = useClient(recordsActive && layout === "desktop" ? clientId : 0);
+    const recordClient = recordClientQuery.data;
+    const recordClientConfirmed = recordClientQuery.isBranchContextReady && recordClientQuery.isSuccess
+        && !recordClientQuery.isFetching && !recordClientQuery.isPaused && !recordClientQuery.isPlaceholderData;
+    const householdQuery = useClientServiceRecords(clientId, {
+        enabled: recordsActive,
+        branchId: recordBranchId,
+        refreshOnFocus: true,
     });
+    const selectedRecordQuery = useClientServiceRecords(clientId, {
+        enabled: recordsActive && selectedRecordCaseId !== undefined,
+        caseId: selectedRecordCaseId,
+        branchId: recordBranchId,
+    });
+    const serviceRecordsQuery = selectedRecordCaseId ? selectedRecordQuery : householdQuery;
+    const householdOverview = isBranchContextAligned(recordBranchId) && !householdQuery.isPlaceholderData
+        ? householdQuery.data : undefined;
+    const knownCaseList = householdOverview?.cases;
+    // 예약 전 사례가 없으면 고객 정보에서 확정된 아기 수를 확인한다.
+    const householdClient = recordClient?.fetalConfirmation == null ? client : recordClient;
+    const confirmedBabyCount = householdClient.fetalConfirmation === "CONFIRMED"
+        ? householdClient.babyCount ?? householdClient.babies?.length ?? 0
+        : 0;
+    const needsCustomerCount = knownCaseList?.length === 0 && layout === "desktop";
+    const customerCountUnknown = needsCustomerCount
+        && (recordClientQuery.isPending || recordClientQuery.isError || recordClientQuery.isPlaceholderData);
+    const revisionHistoryKnown = recordsActive && knownCaseList !== undefined && !householdQuery.isError
+        && (selectedRecordCaseId
+            ? knownCaseList.some(({ caseId }) => caseId === selectedRecordCaseId)
+            : knownCaseList.length <= 1 && confirmedBabyCount <= 1 && !customerCountUnknown
+                && (knownCaseList[0]?.babyCount ?? 0) <= 1);
+    const revisionHistoryEnabled = revisionHistoryKnown
+        && (selectedRecordCaseId !== undefined || (!householdQuery.isFetching && !householdQuery.isPaused
+            && (!needsCustomerCount || (!recordClientQuery.isFetching && !recordClientQuery.isPaused))));
     const revisionHistoryQuery = useClientServiceRecordRevisionHistory(clientId, {
-        enabled: activeDetailTab === "service-records",
+        enabled: revisionHistoryEnabled,
+        caseId: selectedRecordCaseId,
+        branchId: recordBranchId,
     });
     const retryRevisionDocumentMutation = useRetryServiceRecordDocument();
     const knownServiceRecordCaseId = serviceRecordsQuery.data?.record?.id
-        ?? revisionHistoryQuery.data?.caseId
-        ?? null;
+        ?? (revisionHistoryKnown ? revisionHistoryQuery.data?.caseId : undefined);
+    const selectRecordCase = (caseId: string) => setRecordSelection({ clientId, caseId, branchId: recordBranchId });
+    const refreshRecords = async () => {
+        if (!isBranchContextAligned(recordBranchId)) return;
+        await Promise.all([
+            householdQuery.refetch(),
+            ...(selectedRecordCaseId ? [selectedRecordQuery.refetch()] : []),
+        ]);
+    };
+    const refreshAfterReconciliation = async (adoptedCaseId?: string) => {
+        if (!isBranchContextAligned(recordBranchId)) return;
+        if (adoptedCaseId) selectRecordCase(adoptedCaseId);
+        await Promise.all([
+            refreshRecords(),
+            ...(adoptedCaseId && adoptedCaseId !== selectedRecordCaseId ? [queryClient.invalidateQueries({
+                queryKey: serviceRecordKeys.clientOverview(clientId, adoptedCaseId, recordBranchId),
+                exact: true,
+            })] : []),
+            queryClient.invalidateQueries({ queryKey: clientKeys.detail(clientId, recordBranchId) }),
+            queryClient.invalidateQueries({ queryKey: clientKeys.lists() }),
+        ]);
+    };
+    const canReconcileNow = () => {
+        if (!recordsActive || !isBranchContextAligned(recordBranchId) || !recordClientConfirmed) return false;
+        // A refetch or subscription can change the cache before React renders the new controls.
+        const household = queryClient.getQueryState(serviceRecordKeys.clientOverview(clientId, undefined, recordBranchId));
+        const customer = queryClient.getQueryState(clientKeys.detail(clientId, recordBranchId));
+        const selected = selectedRecordCaseId
+            ? queryClient.getQueryState(serviceRecordKeys.clientOverview(clientId, selectedRecordCaseId, recordBranchId))
+            : undefined;
+        return household?.status === "success" && household.fetchStatus === "idle"
+            && !household.isInvalidated && household.data === householdOverview
+            && customer?.status === "success" && customer.fetchStatus === "idle"
+            && !customer.isInvalidated && customer.data === recordClient
+            && (!selected || (selected.status !== "error" && selected.fetchStatus !== "paused"
+                && (selected.status === "pending" || (selected.fetchStatus === "idle" && !selected.isInvalidated
+                    && selected.data === serviceRecordsQuery.data))));
+    };
 
     useEffect(() => {
         if (clientId === null) return undefined;
 
         return subscribeServiceRecordRevisionSync((event) => {
-            if (knownServiceRecordCaseId && event.caseId !== knownServiceRecordCaseId) return;
+            const known = knownCaseList?.some(({ caseId }) => caseId === event.caseId)
+                || knownServiceRecordCaseId === event.caseId;
+            if ((knownCaseList?.length || knownServiceRecordCaseId) && !known) return;
             void queryClient.invalidateQueries({ queryKey: serviceRecordKeys.clientOverview(clientId) });
-            void queryClient.invalidateQueries({ queryKey: serviceRecordKeys.revisionHistory(clientId) });
+            void queryClient.invalidateQueries({ queryKey: serviceRecordKeys.revisionHistory(clientId, event.caseId) });
+            void queryClient.invalidateQueries({ queryKey: serviceRecordKeys.revisionHistory(clientId), exact: true });
+            void queryClient.invalidateQueries({ queryKey: serviceRecordKeys.revisionHistory(clientId, undefined, recordBranchId), exact: true });
             void queryClient.invalidateQueries({ queryKey: clientKeys.all });
             void queryClient.invalidateQueries({ queryKey: clientKeys.detail(clientId) });
             void queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.overviewAll() });
         });
-    }, [clientId, knownServiceRecordCaseId, queryClient]);
+    }, [clientId, knownCaseList, knownServiceRecordCaseId, queryClient, recordBranchId]);
 
     useEffect(() => {
         if (clientId === null) return undefined;
@@ -1401,7 +1465,7 @@ function ClientDetailPanelBody({
         };
     }, []);
 
-    const clearClientMessageHistoryDetail = () => {
+    const clearClientMessageHistoryDetail = useCallback(() => {
         if (clearMessageHistorySelectionTimeoutRef.current) {
             clearTimeout(clearMessageHistorySelectionTimeoutRef.current);
             clearMessageHistorySelectionTimeoutRef.current = null;
@@ -1409,7 +1473,7 @@ function ClientDetailPanelBody({
 
         setIsMessageHistoryDetailVisible(false);
         setSelectedMessageHistoryId(null);
-    };
+    }, []);
 
     const handleSelectClientMessageHistoryRecord = (record: MessageLogRecord) => {
         if (clearMessageHistorySelectionTimeoutRef.current) {
@@ -1433,8 +1497,8 @@ function ClientDetailPanelBody({
         }, CLIENT_MESSAGE_DETAIL_SLIDE_DURATION_MS);
     };
 
-    const handleDetailTabChange = (nextTab: string) => {
-        const nextDetailTab = activeClientDetailTabs.find((tab) => tab.key === nextTab)?.key;
+    const handleDetailTabChange = useCallback((nextTab: string) => {
+        const nextDetailTab = CLIENT_DETAIL_TABS.find((tab) => tab.key === nextTab)?.key;
 
         if (!nextDetailTab) return;
         if (nextDetailTab === activeDetailTab) return;
@@ -1443,59 +1507,18 @@ function ClientDetailPanelBody({
         if (nextDetailTab !== "messages") {
             clearClientMessageHistoryDetail();
         }
-    };
+    }, [activeDetailTab, clearClientMessageHistoryDetail]);
 
-    const showScheduleChangeErrorToast = (error: unknown, fallbackMessage: string) => {
-        // Registered-code copy first, then the problem contract, then locally
-        // authored copy — upstream internals are never rendered.
-        const stale = getScheduleChangeErrorCode(error) === "REQUEST_STALE";
-        const normalized = normalizeApiError(error, { locale: "ko-KR", operation: "mutation" });
-        toast({
-            variant: "destructive",
-            description: stale
-                ? "요청이 최신 상태와 달라 만료됐어요"
-                : (normalized.verified ? normalized.message : fallbackMessage),
-        });
-    };
-
-    const handleApproveScheduleChange = async () => {
-        const pendingScheduleChange = client.pendingScheduleChange;
-        if (!pendingScheduleChange) return;
-
-        try {
-            await approveScheduleChange.mutateAsync({
-                requestId: pendingScheduleChange.id,
-                clientId: client.id,
-            });
-            // The dashboard overview cache uses its own key namespace, and its list row
-            // wins over the locally cleared client (clients.find(...) ?? selectedClient),
-            // so the decision must invalidate it directly for the badge/tab to clear.
-            void queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.overviewAll() });
-            onScheduleChangeDecided?.(client.id);
-            setActiveDetailTab("basic");
-            toast({ variant: "success", description: "일정 변경 요청을 승인했어요" });
-        } catch (error) {
-            showScheduleChangeErrorToast(error, "일정 변경 요청을 승인하지 못했어요");
-        }
-    };
-
-    const handleRejectScheduleChange = async () => {
-        const pendingScheduleChange = client.pendingScheduleChange;
-        if (!pendingScheduleChange) return;
-
-        try {
-            await rejectScheduleChange.mutateAsync({
-                requestId: pendingScheduleChange.id,
-                clientId: client.id,
-            });
-            void queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.overviewAll() });
-            onScheduleChangeDecided?.(client.id);
-            setActiveDetailTab("basic");
-            toast({ variant: "success", description: "일정 변경 요청을 거부했어요" });
-        } catch (error) {
-            showScheduleChangeErrorToast(error, "일정 변경 요청을 거부하지 못했어요");
-        }
-    };
+    const appliedTabRequest = useRef<number | undefined>(undefined);
+    useEffect(() => {
+        if (!tabRequest || tabRequest.clientId !== selectedClient.id || appliedTabRequest.current === tabRequest.nonce) return;
+        if (tabRequest.caseId && !recordBranchId) return;
+        appliedTabRequest.current = tabRequest.nonce;
+        setRecordSelection(tabRequest.caseId
+            ? { clientId: tabRequest.clientId, caseId: tabRequest.caseId, branchId: recordBranchId }
+            : undefined);
+        handleDetailTabChange(tabRequest.tab);
+    }, [tabRequest, selectedClient.id, handleDetailTabChange, recordBranchId]);
 
     const handleConfirmBooking = async () => {
         if (bookingConfirmationInFlightRef.current || !canConfirmBooking || !hasBookingDates) return;
@@ -1605,7 +1628,7 @@ function ClientDetailPanelBody({
                 trailing={confirmButton || trailing ? <>{confirmButton}{trailing}</> : undefined}
                 tabs={
                     <DetailTabs
-                        tabs={activeClientDetailTabs}
+                        tabs={[...CLIENT_DETAIL_TABS]}
                         activeTab={activeDetailTab}
                         onTabChange={handleDetailTabChange}
                         ariaLabel={tabsAriaLabel}
@@ -1614,6 +1637,7 @@ function ClientDetailPanelBody({
                 }
             >
                 <DetailTabPanels
+                    insetPanels
                     activeTab={activeDetailTab}
                     durationMs={layout === "mobile" ? 0 : undefined}
                     dataComponent={`${dataComponentPrefix}_content`}
@@ -1623,65 +1647,6 @@ function ClientDetailPanelBody({
                     trackClassName={cn(tabPanelsTrackClassName, layout === "mobile" && "flex-auto")}
                     panelClassName={cn(tabPanelsPanelClassName, layout === "mobile" && "flex flex-col [&[aria-hidden=false]]:self-stretch")}
                     panels={[
-                        ...(activeScheduleChange
-                            ? [
-                                {
-                                    key: "schedule-change",
-                                    children: (
-                                        <InfoCard
-                                            title="서비스 일정 변경 요청이 있습니다."
-                                            data-component={`${dataComponentPrefix}_content_schedule-change_info-card`}
-                                        >
-                                            <InfoRow
-                                                label="기존 날짜"
-                                                value={formatScheduleChangeMonthDay(activeScheduleChange.fromDate)}
-                                                size="compact"
-                                            />
-                                            <InfoRow
-                                                label="변경 날짜"
-                                                value={formatScheduleChangeMonthDay(activeScheduleChange.toDate)}
-                                                size="compact"
-                                            />
-                                            <InfoRow
-                                                label="회차"
-                                                value={`${activeScheduleChange.sessionIndex}회차`}
-                                                size="compact"
-                                            />
-                                            <InfoRow
-                                                label="종료일"
-                                                value={`${activeScheduleChange.oldEndDate} → ${activeScheduleChange.newEndDate}`}
-                                                size="compact"
-                                            />
-                                            <div
-                                                data-component={`${dataComponentPrefix}_content_schedule-change_info-card_actions`}
-                                                className="mt-[calc(14px*var(--glint-ui-scale,1))] flex flex-wrap items-center justify-end gap-[calc(12px*var(--glint-ui-scale,1))]"
-                                            >
-                                                <Button
-                                                    type="button"
-                                                    variant="outline"
-                                                    size="sm"
-                                                    width="sm"
-                                                    disabled={isScheduleChangeActionPending}
-                                                    onClick={() => void handleRejectScheduleChange()}
-                                                >
-                                                    거부
-                                                </Button>
-                                                <Button
-                                                    type="button"
-                                                    variant="positive"
-                                                    size="sm"
-                                                    width="sm"
-                                                    disabled={isScheduleChangeActionPending}
-                                                    onClick={() => void handleApproveScheduleChange()}
-                                                >
-                                                    승인
-                                                </Button>
-                                            </div>
-                                        </InfoCard>
-                                    ),
-                                },
-                            ]
-                            : []),
                         {
                             key: "basic",
                             children: (
@@ -1753,7 +1718,9 @@ function ClientDetailPanelBody({
                                             label={t(locale, "clients.form.duration")}
                                             value={
                                                 client.duration
-                                                    ? `${client.duration}일`
+                                                    ? client.voucherClient
+                                                        ? formatVoucherDurationLabel(client.duration, availableVoucherDurations)
+                                                        : `${client.duration}일`
                                                     : "-"
                                             }
                                         />
@@ -1900,7 +1867,17 @@ function ClientDetailPanelBody({
                                 <ClientServiceRecordsTab
                                     data-component={`${dataComponentPrefix}_service-records`}
                                     layout={layout}
-                                    overview={serviceRecordsQuery.data}
+                                    key={JSON.stringify([recordBranchId, clientId, selectedRecordCaseId])}
+                                    overview={isBranchContextAligned(recordBranchId) ? serviceRecordsQuery.data : undefined}
+                                    householdOverview={householdOverview}
+                                    client={recordClient}
+                                    reconciliationConfirmed={recordsActive && recordClientConfirmed && householdQuery.isSuccess
+                                        && !householdQuery.isFetching && !householdQuery.isPaused && !householdQuery.isPlaceholderData}
+                                    canReconcileNow={canReconcileNow}
+                                    onReconcileRefresh={refreshAfterReconciliation}
+                                    selectedCaseId={selectedRecordCaseId}
+                                    onResetServiceRecordLink={setResetLinkSelection}
+                                    onSelectCase={selectRecordCase}
                                     clientId={clientId}
                                     serviceDays={serviceDayPolicyOfClient(client)}
                                     isLoading={isQueryLoadPending(serviceRecordsQuery)}
@@ -1910,13 +1887,14 @@ function ClientDetailPanelBody({
                                         && !isQueryLoadPending(serviceRecordsQuery)
                                     }
                                     isTextRefreshing={serviceRecordsQuery.isRefetching}
-                                    onRefresh={() => void serviceRecordsQuery.refetch()}
-                                    revisionHistory={revisionHistoryQuery.data}
-                                    isRevisionHistoryLoading={isQueryLoadPending(revisionHistoryQuery)}
-                                    isRevisionHistoryError={revisionHistoryQuery.isError}
+                                    onRefresh={() => void refreshRecords()}
+                                    revisionHistory={revisionHistoryKnown ? revisionHistoryQuery.data : undefined}
+                                    isRevisionHistoryLoading={isQueryLoadPending(serviceRecordsQuery)
+                                        || (revisionHistoryEnabled && isQueryLoadPending(revisionHistoryQuery))}
+                                    isRevisionHistoryError={revisionHistoryKnown && revisionHistoryQuery.isError}
                                     revisionHistoryErrorStatus={getErrorResponseStatus(revisionHistoryQuery.error)}
-                                    isRevisionHistoryRefreshing={revisionHistoryQuery.isFetching && !isQueryLoadPending(revisionHistoryQuery)}
-                                    onRefreshRevisionHistory={() => void revisionHistoryQuery.refetch()}
+                                    isRevisionHistoryRefreshing={revisionHistoryEnabled && revisionHistoryQuery.isFetching && !isQueryLoadPending(revisionHistoryQuery)}
+                                    onRefreshRevisionHistory={revisionHistoryEnabled ? () => void revisionHistoryQuery.refetch() : undefined}
                                     onRetryRevisionDocument={(revisionId, documentStateId, expectedGeneration) =>
                                         retryRevisionDocumentMutation.mutateAsync({
                                             revisionId,
@@ -1932,6 +1910,11 @@ function ClientDetailPanelBody({
                     ]}
                 />
             </DetailPanel>
+            <ServiceRecordLinkResetDialog
+                target={resetLinkSelection ? { clientId: client.id, ...resetLinkSelection } : null}
+                onClose={() => setResetLinkSelection(null)}
+                dataComponent={`${dataComponentPrefix}_reset-service-record-link`}
+            />
             <TwoButtonModal
                 data-component={`${dataComponentPrefix}_confirm-booking-modal`}
                 open={isBookingConfirmationOpen}
@@ -1942,7 +1925,7 @@ function ClientDetailPanelBody({
                 size="detail"
                 cancelLabel="취소"
                 approvalLabel="예약 확정"
-                pendingLabel="확정 중…"
+                pendingLabel="확정 중"
                 isPending={isConfirmingBooking || confirmBooking.isPending}
                 onApprove={() => void handleConfirmBooking()}
             />

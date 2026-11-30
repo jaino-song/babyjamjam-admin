@@ -1,3 +1,12 @@
+// These business regressions model the explicit legacy/no-authority dependency.
+// Real authority SQL and paired writer denials run in eformsign-contract-authority-writers.spec.ts.
+jest.mock("infrastructure/database/utils/eformsign-contract-authority", () => ({
+    ...jest.requireActual("infrastructure/database/utils/eformsign-contract-authority"),
+    discoverAuthorityClientIds: jest.fn().mockResolvedValue([]),
+    assertAuthorityPointerWrite: jest.fn().mockResolvedValue(undefined),
+    assertNoUnresolvedAuthorityForDocuments: jest.fn().mockResolvedValue(undefined),
+}));
+
 import { SbEformsignDocRepository } from "infrastructure/database/repositories/sb.eformsign-doc.repository";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import {
@@ -37,8 +46,8 @@ describe("SbEformsignDocRepository", () => {
         stepIndex: "1",
         stepName: "이용자",
         stepRecipientType: "05",
-        stepRecipientName: "송진호",
-        stepRecipientSms: "01066211878",
+        stepRecipientName: "정다라",
+        stepRecipientSms: "01000006621",
         expiredDate: new Date("2026-08-01T00:00:00.000Z"),
         expired: false,
         clientId: 55,
@@ -446,7 +455,8 @@ describe("SbEformsignDocRepository", () => {
         });
 
         it("reads the same row set as the client summary: no branch, purge or sync-state filter", async () => {
-            const rows = [{ id: 3, documentId: "doc-3", permanentPurgeRequestedAt: new Date("2026-07-01T00:00:00Z") }];
+            const rows = [{ id: 3, documentId: "doc-3", branchId: null, clientId: 55, expired: false,
+                permanentPurgeRequestedAt: new Date("2026-07-01T00:00:00Z") }];
             eformsignDocModel.findMany.mockResolvedValueOnce(rows);
 
             const result = await repository.findContractCandidatesByClientId(55);
@@ -470,6 +480,9 @@ describe("SbEformsignDocRepository", () => {
                 select: {
                     id: true,
                     documentId: true,
+                    branchId: true,
+                    clientId: true,
+                    expired: true,
                     documentKind: true,
                     serviceRecordCaseId: true,
                     templateId: true,
@@ -858,7 +871,7 @@ describe("SbEformsignDocRepository", () => {
         eformsignDocModel.findMany.mockResolvedValue([
             {
                 documentId: "doc-1",
-                stepRecipientName: "  송진호  ",
+                stepRecipientName: "  정다라  ",
             },
             {
                 documentId: "doc-2",
@@ -884,7 +897,7 @@ describe("SbEformsignDocRepository", () => {
             },
         });
         expect(result).toEqual([
-            { documentId: "doc-1", customerName: "송진호" },
+            { documentId: "doc-1", customerName: "정다라" },
             { documentId: "doc-2", customerName: null },
         ]);
     });
@@ -967,8 +980,8 @@ describe("SbEformsignDocRepository", () => {
             },
             data: expect.objectContaining({
                 clientId: 55,
-                stepRecipientName: "송진호",
-                stepRecipientSms: "01066211878",
+                stepRecipientName: "정다라",
+                stepRecipientSms: "01000006621",
             }),
         });
         expect(eformsignDocModel.findFirst).not.toHaveBeenCalled();
@@ -1234,7 +1247,7 @@ describe("SbEformsignDocRepository", () => {
         const branchId = "44444444-4444-4444-4444-444444444444";
         const transaction = {
             $queryRaw: jest.fn()
-                .mockResolvedValueOnce([{ clientId: 55 }])
+                .mockResolvedValueOnce([{ clientId: 55, targetDocumentId: "doc-new", pointerClientIds: [] }])
                 .mockResolvedValueOnce([{
                     id: 55,
                     eDocId: "doc-new",
@@ -1354,7 +1367,7 @@ describe("SbEformsignDocRepository", () => {
             const $queryRaw = jest.fn().mockImplementation(async (query: { strings: string[] }) => {
                 const sql = query.strings.join(" ");
                 queries.push(sql);
-                if (sql.includes("FROM eformsign_doc") && !sql.includes("FOR UPDATE")) return [{ clientId: 55 }];
+                if (sql.includes("FROM eformsign_doc") && !sql.includes("FOR UPDATE")) return [{ clientId: 55, targetDocumentId: options.pointer, pointerClientIds: [] }];
                 if (sql.includes("FROM client")) {
                     return [{ id: 55, eDocId: options.pointer, branchId }];
                 }
@@ -2905,7 +2918,7 @@ describe("SbEformsignDocRepository", () => {
 
     it("uses the service record mom name for snapshot document client summaries", async () => {
         const clientFindMany = jest.fn().mockResolvedValue([
-            { id: 55, name: "고객 원본명", phone: "01066211878" },
+            { id: 55, name: "고객 원본명", phone: "01000006621" },
         ]);
         const scheduleFindMany = jest.fn().mockResolvedValue([]);
         eformsignDocModel.findMany.mockResolvedValue([
@@ -2914,7 +2927,7 @@ describe("SbEformsignDocRepository", () => {
                 clientId: 55,
                 stepRecipientName: "인천 아이미래로",
                 documentKind: "service_record_snapshot",
-                serviceRecordCase: { momName: "송진호" },
+                serviceRecordCase: { momName: "정다라" },
             },
         ]);
         repository = new SbEformsignDocRepository({
@@ -2942,8 +2955,8 @@ describe("SbEformsignDocRepository", () => {
             {
                 documentId: "service-record-doc-1",
                 clientId: 55,
-                clientName: "송진호",
-                clientPhone: "01066211878",
+                clientName: "정다라",
+                clientPhone: "01000006621",
                 providerName: null,
             },
         ]);

@@ -10,6 +10,14 @@
       "types": "./agent/index.d.ts",
       "require": "./agent/index.js"
     },
+    "./client/baby-record-allocation": {
+      "types": "./client/baby-record-allocation.d.ts",
+      "require": "./client/baby-record-allocation.js"
+    },
+    "./message/service-record-links": {
+      "types": "./message/service-record-links.d.ts",
+      "require": "./message/service-record-links.js"
+    },
     "./utils/business-days": {
       "types": "./utils/business-days.d.ts",
       "require": "./utils/business-days.js"
@@ -33,6 +41,10 @@
     "./types/service-record": {
       "types": "./types/service-record.d.ts",
       "require": "./types/service-record.js"
+    },
+    "./types/start-date-change": {
+      "types": "./types/start-date-change.d.ts",
+      "require": "./types/start-date-change.js"
     },
     "./types/system-template": {
       "types": "./types/system-template.d.ts",

@@ -1,7 +1,16 @@
+import { hasReconciledLegacyLinkRetry } from "application/services/service-record-legacy-link-occurrence";
+import {
+    admitOccurrence, occurrenceVariables, resolveLogOccurrence, settleOccurrence, storedOccurrence, transferReleasedOccurrenceHolder,
+} from "./message-occurrence-ledger";
+import { OCCURRENCE_ALREADY_ACCEPTED, occurrenceLevels, SMS_OCCURRENCE_HOLD_FIELD } from "domain/entities/message-occurrence";
+import { parseMessageQuietHold, messageQuietHoldVariables, type MessageQuietHold, type MessagePolicyPreviewCandidate } from "domain/message-policy-evaluator";
+import type { MessagePolicyRecipientGroup } from "domain/entities/system-setting.entity";
 import { Injectable, Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 
 import {
+    SmsDuplicateHistoryQuery,
+    SmsDuplicateHistoryMatch,
     ClientHistoryScope,
     IMessageLogRepository,
     MessageHistoryPageQuery,
@@ -15,6 +24,7 @@ import { MessageLogMapper } from "infrastructure/database/mapper/message-log.map
 import { PrismaService } from "infrastructure/database/prisma.service";
 import {
     koreanPhoneStoredDigitCandidates,
+    normalizeKoreanPhoneLookupKey,
     storedPhoneMatchesSql,
 } from "./stored-phone-lookup";
 import {
@@ -22,7 +32,6 @@ import {
     SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY,
 } from "domain/constants/service-record-link-message";
 import {
-    SERVICE_END_NOTICE_ALREADY_SENT_CANCEL_REASON,
     SERVICE_END_NOTICE_SMS_LOG_TEMPLATE_KEY,
 } from "domain/constants/service-end-notice-message";
 
@@ -31,6 +40,77 @@ export class SbMessageLogRepository implements IMessageLogRepository {
     private readonly logger = new Logger(SbMessageLogRepository.name);
 
     constructor(private readonly prisma: PrismaService) {}
+
+    async findQuietHeldRetries(branchId: string, transaction?: Prisma.TransactionClient): Promise<MessageLogEntity[]> {
+        const client = transaction ?? this.prisma;
+        const rows = await client.message_log.findMany({ where: { branchId, provider: "aligo_sms", status: "pending",
+            providerAcceptanceState: "prepared", providerCallStartedAt: null, nextRetryAt: { not: null },
+            variables: { path: ["quietHoursDisposition"], equals: "DEFER" } } });
+        const held: MessageLogEntity[] = [];
+        for (const row of rows) {
+            const log = MessageLogMapper.toDomain(row);
+            const sourceId = Number(log.variables["retryOfLogId"]);
+            const hold = parseMessageQuietHold(log.variables);
+            if (!Number.isSafeInteger(sourceId) || sourceId <= 0 || !["manual", "automatic"].includes(log.variables["retryInvocation"] ?? "")) continue;
+            const source = await client.message_log.findFirst({ where: { id: sourceId, branchId, provider: "aligo_sms" } });
+            if (!hold || !source || source.triggerJobId !== log.triggerJobId || source.receiver !== log.receiver
+                || source.messageBody !== log.messageBody || !log.providerAcceptanceKey || !log.providerAcceptanceFingerprint) throw new Error("Invalid quiet retry association");
+            held.push(log);
+        }
+        return held;
+    }
+
+    async transitionQuietRetry(log: MessageLogEntity, hold: MessageQuietHold, cancel: boolean, transaction: Prisma.TransactionClient, reason?: "expired_after_quiet" | "stale_link" | "duplicate_at_release", invocation?: MessageRetryInvocation, senderIdentity?: string): Promise<void> {
+        const current = await transaction.message_log.findFirst({ where: { id: log.id, branchId: log.branchId,
+            triggerJobId: log.triggerJobId, provider: "aligo_sms", providerAcceptanceKey: log.providerAcceptanceKey,
+            providerAcceptanceFingerprint: log.providerAcceptanceFingerprint, providerAcceptanceState: "prepared", providerCallStartedAt: null } });
+        const variables = current?.variables && typeof current.variables === "object" && !Array.isArray(current.variables) ? current.variables : null;
+        if (!current || !variables || current.status !== "pending" || current.providerAcceptedAt !== null || current.aligoMid !== null
+            || current.receiver !== log.receiver || current.messageBody !== log.messageBody
+            || current.attempts !== log.attempts || !current.providerAcceptanceKey || !current.providerAcceptanceFingerprint
+            || variables["retryOfLogId"] !== log.variables["retryOfLogId"]
+            || (variables["quietHoursDisposition"] === "DEFER" && !parseMessageQuietHold(variables))) throw new Error("Quiet retry acceptance changed");
+        const quietVariables = { ...variables };
+        delete quietVariables[SMS_OCCURRENCE_HOLD_FIELD];
+        const changed = await transaction.message_log.updateMany({ where: { id: current.id, branchId: current.branchId,
+            triggerJobId: current.triggerJobId, providerAcceptanceKey: current.providerAcceptanceKey,
+            providerAcceptanceFingerprint: current.providerAcceptanceFingerprint, providerAcceptanceState: "prepared", providerCallStartedAt: null,
+            updatedAt: current.updatedAt, variables: { equals: current.variables as Prisma.InputJsonValue }, attempts: current.attempts },
+            data: { status: cancel ? "failed" : "pending", nextRetryAt: cancel ? null : hold.releaseAt,
+                errorMessage: cancel ? reason ?? "message_quiet_hours:CANCEL" : null,
+                variables: { ...quietVariables, ...messageQuietHoldVariables(hold), quietHoursDisposition: cancel ? "CANCEL" : "DEFER",
+                    // This CAS proves the provider has never started. A quiet
+                    // wait is safe to resume, unlike an uncertain submission.
+                    ...(!cancel ? { retrySafety: "quiet-deferred" } : {}),
+                    ...(invocation ? { retryInvocation: invocation } : {}), ...(senderIdentity ? { retrySenderIdentity: senderIdentity } : {}) } } });
+        if (changed.count !== 1) throw new Error("Quiet retry CAS lost");
+    }
+
+    async findSmsDuplicateMatches(query: SmsDuplicateHistoryQuery, transaction?: Prisma.TransactionClient): Promise<SmsDuplicateHistoryMatch[]> {
+        if (!query.receivers.length) return [];
+        // PostgreSQL's whitespace regexp differs from ECMAScript trim (NBSP/BOM).
+        // Bind the exact trim character set alongside the CRLF replacement.
+        const trimCharacters = "\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
+        // Split historical manual batches before normalization. Never concatenate
+        // multiple recipients into a single digit string; EXISTS returns each log once.
+        return (transaction ?? this.prisma).$queryRaw<SmsDuplicateHistoryMatch[]>(Prisma.sql`
+            SELECT ml.id, COALESCE(ml.provider_call_started_at, ml.created_at) AS "sentAt"
+            FROM message_log ml
+            WHERE ml.branch_id = ${query.branchId}::uuid
+              AND ml.provider = 'aligo_sms'
+              AND ml.status = 'sent'
+              AND COALESCE(ml.provider_call_started_at, ml.created_at) >= ${query.from}
+              AND COALESCE(ml.provider_call_started_at, ml.created_at) <= ${query.to}
+              AND btrim(replace(ml.message_body, ${"\r\n"}, ${"\n"}), ${trimCharacters}) = ${query.messageBody}
+              AND EXISTS (
+                SELECT 1 FROM regexp_split_to_table(COALESCE(ml.recipient_phone, ml.receiver), ',') AS recipient(phone)
+                CROSS JOIN LATERAL (SELECT regexp_replace(recipient.phone, '[^0-9]', '', 'g') AS digits) raw
+                CROSS JOIN LATERAL (SELECT CASE WHEN raw.digits LIKE '82%' THEN '0' || substring(raw.digits FROM 3) ELSE raw.digits END AS phone) normalized
+                WHERE normalized.phone IN (${Prisma.join(query.receivers)})
+              )
+            ORDER BY ml.id ASC
+        `);
+    }
 
     /**
      * Build the branch-pinning fragment for a bare-id where clause. `message_log.branchId`
@@ -46,6 +126,82 @@ export class SbMessageLogRepository implements IMessageLogRepository {
         return { branchId: log.branchId };
     }
 
+    async countFutureProviderReservations(branchId: string, now: Date, transaction?: Prisma.TransactionClient): Promise<number> {
+        // Aligo schedule fields are persisted in provider format YYYYMMDD/HHmm.
+        // Their fixed width permits a KST lexical cutoff without parsing malformed
+        // historical JSON as a PostgreSQL timestamp (which could abort the TX).
+        const kst = new Date(now.getTime() + 9 * 60 * 60 * 1000).toISOString();
+        const cutoff = kst.slice(0, 10).replace(/-/g, "") + kst.slice(11, 16).replace(":", "");
+        const rows = await (transaction ?? this.prisma).$queryRaw<Array<{ count: bigint }>>(Prisma.sql`
+            SELECT COUNT(*) AS count FROM message_log
+            WHERE branch_id = ${branchId}::uuid AND provider = 'aligo_sms'
+              AND provider_acceptance_state IN ('started', 'uncertain', 'accepted', 'reconciled_delivered', 'legacy')
+              AND (provider_acceptance_state <> 'legacy' OR status = 'sent')
+              AND variables->>'scheduledDate' ~ '^[0-9]{8}$'
+              AND variables->>'scheduledTime' ~ '^([01][0-9]|2[0-3])[0-5][0-9]$'
+              AND ((variables->>'scheduledDate') || (variables->>'scheduledTime')) > ${cutoff}
+              AND variables->>'testMode' IS DISTINCT FROM 'true'
+        `);
+        return Number(rows[0]?.count ?? 0);
+    }
+
+    async findPolicyPreviewCandidates(branchId: string, transaction?: Prisma.TransactionClient): Promise<MessagePolicyPreviewCandidate[]> {
+        const rows = await (transaction ?? this.prisma).message_log.findMany({
+            where: { branchId, provider: "aligo_sms", status: { in: ["pending", "failed"] }, attempts: { lt: 3 }, nextRetryAt: { not: null },
+                providerAcceptanceState: { in: ["legacy", "rejected", "reconciled_not_delivered"] } },
+            select: { nextRetryAt: true, recipientPhone: true, receiver: true, clientId: true, variables: true,
+                triggerJob: { select: { branchId: true, recipientType: true } } },
+        });
+        const held = await this.findQuietHeldRetries(branchId, transaction);
+        return [...rows.map(row => {
+            const variables = row.variables && typeof row.variables === "object" && !Array.isArray(row.variables)
+                ? row.variables as Record<string, unknown> : {};
+            const recipientType = row.triggerJob?.branchId === branchId ? row.triggerJob.recipientType : variables["recipientType"];
+            // A linked client's ID can be context for a caregiver's retry. Prefer
+            // the recipient type; retain ID-based inference for legacy unknowns.
+            const recipientGroup: MessagePolicyRecipientGroup | null = recipientType === "CLIENT" ? "CLIENT"
+                : ["PRIMARY_EMPLOYEE", "SECONDARY_EMPLOYEE"].includes(String(recipientType)) ? "CAREGIVER"
+                    : row.clientId != null ? "CLIENT" : variables["employeeId"] != null ? "CAREGIVER" : null;
+            return { dueAt: row.nextRetryAt!, recipientPhone: /[,;\n]/.test(row.receiver) ? row.receiver : row.recipientPhone ?? row.receiver,
+                recipientGroups: recipientGroup ? [recipientGroup] : [] };
+        }), ...held.map(log => ({ dueAt: log.nextRetryAt!, recipientGroups: [],
+            recipientPhone: /[,;\n]/.test(log.receiver) ? log.receiver : log.recipientPhone ?? log.receiver,
+            quietHold: parseMessageQuietHold(log.variables)! }))];
+    }
+
+    async resolvePolicyRecipientGroups(branchId: string, candidates: MessagePolicyPreviewCandidate[], transaction?: Prisma.TransactionClient): Promise<MessagePolicyPreviewCandidate[]> {
+        const candidatePhones = candidates.map(candidate => [...new Set((candidate.recipientPhone ?? "").split(/[,;\n]/)
+            .map(phone => phone.trim()).filter(Boolean).map(normalizeKoreanPhoneLookupKey).filter(Boolean))]);
+        const lookupKeys = [...new Set(candidatePhones.flat())];
+        const numbers = [...new Set(lookupKeys.flatMap(koreanPhoneStoredDigitCandidates))];
+        if (!numbers.length) return candidates;
+        // A single exact-number batch, branch fenced, with no arbitrary 500-user
+        // scan. Union STAFF even when a customer/caregiver identity already exists.
+        const rows = await (transaction ?? this.prisma).$queryRaw<Array<{ phone: string; group_name: MessagePolicyRecipientGroup }>>(Prisma.sql`
+            SELECT u.phone, 'STAFF'::text AS group_name FROM "user" u
+            JOIN user_branch ub ON ub.user_id = u.id
+            WHERE ub.branch_id = ${branchId}::uuid AND ${storedPhoneMatchesSql(Prisma.sql`u.phone`, numbers)}
+            UNION ALL
+            SELECT c.phone, 'CLIENT'::text FROM client c
+            WHERE c.branch_id = ${branchId}::uuid AND c.deleted_at IS NULL AND ${storedPhoneMatchesSql(Prisma.sql`c.phone`, numbers)}
+            UNION ALL
+            SELECT e.phone, 'CAREGIVER'::text FROM employee e
+            WHERE e.branch_id = ${branchId}::uuid AND e.deleted_at IS NULL AND ${storedPhoneMatchesSql(Prisma.sql`e.phone`, numbers)}
+        `);
+        const groups = new Map<string, Set<MessagePolicyRecipientGroup>>();
+        for (const row of rows) {
+            const phone = normalizeKoreanPhoneLookupKey(row.phone);
+            const current = groups.get(phone) ?? new Set<MessagePolicyRecipientGroup>();
+            current.add(row.group_name);
+            groups.set(phone, current);
+        }
+        // candidatePhones is mapped from candidates in the same order; neither array is mutated.
+        return candidates.map((candidate, index) => ({ ...candidate,
+            recipientGroups: [...new Set([...candidate.recipientGroups,
+                ...candidatePhones[index]!.flatMap(phone => [...(groups.get(phone) ?? [])])])],
+        }));
+    }
+
     async save(log: MessageLogEntity): Promise<MessageLogEntity> {
         const row = await this.prisma.message_log.create({
             data: MessageLogMapper.toPrismaCreate(log),
@@ -55,20 +211,25 @@ export class SbMessageLogRepository implements IMessageLogRepository {
     }
 
     async update(log: MessageLogEntity, transaction?: Prisma.TransactionClient): Promise<MessageLogEntity> {
+        const target = storedOccurrence(log);
         const run = async (client: Prisma.TransactionClient): Promise<MessageLogEntity> => {
             const row = await client.message_log.update({
-                where: { id: log.id, ...this.branchWhereFragment(log) },
+                where: {
+                    id: log.id, ...this.branchWhereFragment(log),
+                    ...(target ? { providerAcceptanceState: { in: ["started", "uncertain", log.providerAcceptanceState] } } : {}),
+                },
                 data: MessageLogMapper.toPrismaUpdate(log),
             });
             if (this.isDeliveredServiceEndNotice(log)) {
                 await this.stampServiceEndNoticeSent(client, log);
             }
+            await settleOccurrence(client, row);
             return MessageLogMapper.toDomain(row);
         };
         // With a caller-owned transaction the commit is not ours to observe, so the
         // scheduled flag stays set (a rollback must not lose the schedule).
         if (transaction) return run(transaction);
-        const persisted = this.isDeliveredServiceEndNotice(log)
+        const persisted = this.isDeliveredServiceEndNotice(log) || target
             ? await this.prisma.$transaction(run)
             : await run(this.prisma);
         log.markCarrierCheckPersisted();
@@ -100,28 +261,30 @@ export class SbMessageLogRepository implements IMessageLogRepository {
         });
     }
 
-    async prepareProviderAttempt(log: MessageLogEntity): Promise<MessageLogEntity> {
+    async prepareProviderAttempt(log: MessageLogEntity, transaction?: Prisma.TransactionClient): Promise<MessageLogEntity> {
         if (!log.providerAcceptanceKey || !log.providerAcceptanceFingerprint) {
             throw new Error("SMS provider acceptance key and fingerprint are required before dispatch");
         }
 
-        try {
-            return await this.prisma.$transaction(async (transaction) => {
-                const existing = await transaction.message_log.findUnique({
-                    where: { providerAcceptanceKey: log.providerAcceptanceKey! },
-                });
-                if (existing) {
-                    if (existing.providerAcceptanceFingerprint !== log.providerAcceptanceFingerprint) {
-                        throw new Error("SMS provider acceptance fingerprint mismatch");
-                    }
-                    return MessageLogMapper.toDomain(existing);
-                }
-
-                const row = await transaction.message_log.create({
-                    data: MessageLogMapper.toPrismaCreate(log),
-                });
-                return MessageLogMapper.toDomain(row);
+        const prepare = async (tx: Prisma.TransactionClient) => {
+            const existing = await tx.message_log.findUnique({
+                where: { providerAcceptanceKey: log.providerAcceptanceKey! },
             });
+            if (existing) {
+                if (existing.providerAcceptanceFingerprint !== log.providerAcceptanceFingerprint) {
+                    throw new Error("SMS provider acceptance fingerprint mismatch");
+                }
+                return MessageLogMapper.toDomain(existing);
+            }
+
+            const row = await tx.message_log.create({
+                data: MessageLogMapper.toPrismaCreate(log),
+            });
+            return MessageLogMapper.toDomain(row);
+        };
+        if (transaction) return prepare(transaction);
+        try {
+            return await this.prisma.$transaction(prepare);
         } catch (error) {
             // A concurrent request may win the unique-key race after the
             // transaction's read. Re-read that one key and converge on it.
@@ -138,33 +301,54 @@ export class SbMessageLogRepository implements IMessageLogRepository {
         }
     }
 
-    async claimProviderAttempt(log: MessageLogEntity, transaction?: Prisma.TransactionClient): Promise<MessageLogEntity | null> {
-        if (!log.providerAcceptanceKey || !log.providerAcceptanceFingerprint) {
+    async claimProviderAttempt(log: MessageLogEntity, transaction?: Prisma.TransactionClient): Promise<MessageLogEntity | "accepted" | "held" | null> {
+        const { providerAcceptanceKey, providerAcceptanceFingerprint } = log;
+        if (!providerAcceptanceKey || !providerAcceptanceFingerprint) {
             throw new Error("SMS provider acceptance key and fingerprint are required before dispatch");
         }
-
-        const branchWhere = this.branchWhereFragment(log);
-        const client = transaction ?? this.prisma;
-
-        const claimed = await client.message_log.updateMany({
-            where: {
+        const run = async (client: Prisma.TransactionClient) => {
+            const where = {
                 id: log.id,
-                ...branchWhere,
-                providerAcceptanceKey: log.providerAcceptanceKey,
-                providerAcceptanceFingerprint: log.providerAcceptanceFingerprint,
-                providerAcceptanceState: "prepared",
-            },
-            data: {
-                providerAcceptanceState: "started",
-                providerCallStartedAt: new Date(Date.now()),
-            },
-        });
-        if (claimed.count !== 1) return null;
+                ...this.branchWhereFragment(log),
+                providerAcceptanceKey,
+                providerAcceptanceFingerprint,
+            };
+            const claimed = await client.message_log.updateMany({
+                where: { ...where, providerAcceptanceState: "prepared" },
+                data: { providerAcceptanceState: "started", providerCallStartedAt: new Date(Date.now()) },
+            });
+            if (claimed.count !== 1) return null;
 
-        const row = await client.message_log.findUnique({
-            where: { id: log.id, ...branchWhere },
-        });
-        return row ? MessageLogMapper.toDomain(row) : null;
+            const row = await client.message_log.findUnique({ where });
+            if (!row) throw new Error("Claimed SMS log was not found");
+            const target = await resolveLogOccurrence(client, row);
+            const started = MessageLogMapper.toDomain(row);
+            const hadHold = SMS_OCCURRENCE_HOLD_FIELD in started.variables;
+            delete started.variables[SMS_OCCURRENCE_HOLD_FIELD];
+            if (!target) {
+                if (!hadHold) return started;
+                return MessageLogMapper.toDomain(await client.message_log.update({ where, data: { variables: started.variables } }));
+            }
+            const admission = await admitOccurrence(client, row.id, target, row.templateKey);
+            if (admission !== "admitted") {
+                if (admission === "held") {
+                    started.variables[SMS_OCCURRENCE_HOLD_FIELD] = occurrenceLevels(target.occurrence).at(-1)!.occurrenceKey;
+                }
+                await client.message_log.update({
+                    where,
+                    data: {
+                        providerAcceptanceState: "prepared", providerCallStartedAt: null,
+                        variables: started.variables,
+                        ...(admission === "accepted" ? { status: "failed", errorMessage: OCCURRENCE_ALREADY_ACCEPTED, nextRetryAt: null } : {}),
+                    },
+                });
+                return admission;
+            }
+            started.variables = { ...started.variables, ...occurrenceVariables(target) };
+            const persisted = await client.message_log.update({ where, data: { variables: started.variables } });
+            return MessageLogMapper.toDomain(persisted);
+        };
+        return transaction ? run(transaction) : this.prisma.$transaction(run);
     }
 
     async reconcileProviderAttempt(
@@ -217,6 +401,7 @@ export class SbMessageLogRepository implements IMessageLogRepository {
             const updated = await transaction.message_log.findUnique({
                 where: { id: log.id, ...branchWhere },
             });
+            if (updated) await settleOccurrence(transaction, updated);
             return updated ? MessageLogMapper.toDomain(updated) : null;
         });
     }
@@ -267,6 +452,7 @@ export class SbMessageLogRepository implements IMessageLogRepository {
             });
             if (claimed.count !== 1) return null;
             const row = await transaction.message_log.findUnique({ where: { id: log.id, ...branchWhere } });
+            if (row && expectedState === "started") await settleOccurrence(transaction, row);
             return row ? MessageLogMapper.toDomain(row) : null;
         });
     }
@@ -337,7 +523,7 @@ export class SbMessageLogRepository implements IMessageLogRepository {
                     log.status !== "failed"
                     || log.isPartialProviderOutcome()
                     || log.isProviderOutcomeUncertain()
-                    || log.variables["retrySafety"] === "uncertain"
+                    || (log.variables["retrySafety"] === "uncertain" && !hasReconciledLegacyLinkRetry(log, family))
                     || log.providerAcceptanceState === "reconciled_delivered"
                 ))) return { kind: "lost" };
                 if (
@@ -346,49 +532,6 @@ export class SbMessageLogRepository implements IMessageLogRepository {
                 ) return { kind: "lost" };
             }
             const claimedAt = new Date(Date.now());
-            if (
-                invocation === "automatic"
-                && sourceLog.templateKey === SERVICE_END_NOTICE_SMS_LOG_TEMPLATE_KEY
-                && sourceLog.branchId !== null
-                && sourceLog.clientId !== null
-            ) {
-                const clients = await transaction.$queryRaw<Array<{
-                    service_end_notice_sent_at: Date | null;
-                }>>(Prisma.sql`
-                    SELECT service_end_notice_sent_at
-                    FROM "client"
-                    WHERE id = ${sourceLog.clientId}
-                      AND branch_id = ${sourceLog.branchId}::uuid
-                    FOR UPDATE
-                `);
-                const client = clients[0];
-                if (!client) return { kind: "lost" };
-                if (client.service_end_notice_sent_at !== null) {
-                    const suppressed = await transaction.message_log.updateMany({
-                        where: {
-                            id: sourceLog.id,
-                            branchId: sourceLog.branchId,
-                            status: sourceLog.status,
-                            nextRetryAt: sourceLog.nextRetryAt,
-                            updatedAt: sourceLog.updatedAt,
-                        },
-                        data: {
-                            status: "failed",
-                            errorMessage: SERVICE_END_NOTICE_ALREADY_SENT_CANCEL_REASON,
-                            nextRetryAt: null,
-                            updatedAt: claimedAt,
-                        },
-                    });
-                    if (suppressed.count !== 1) return { kind: "lost" };
-
-                    sourceLog.status = "failed";
-                    sourceLog.errorMessage = SERVICE_END_NOTICE_ALREADY_SENT_CANCEL_REASON;
-                    sourceLog.nextRetryAt = null;
-                    sourceLog.updatedAt = claimedAt;
-                    return { kind: "suppressed", log: sourceLog };
-                }
-            }
-
             const claimed = await transaction.message_log.updateMany({
                 where: {
                     id: sourceLog.id,
@@ -407,16 +550,26 @@ export class SbMessageLogRepository implements IMessageLogRepository {
                 return { kind: "lost" };
             }
 
+            // The child inherits the exact source identity. Changing the
+            // invocation to manual changes attribution, never the scope.
+            const target = storedOccurrence(sourceLog);
+            retryLog.variables = {
+                ...retryLog.variables, retryInvocation: invocation,
+                ...(target ? occurrenceVariables({ ...target, manual: target.manual || invocation === "manual" }) : {}),
+            };
             const row = await transaction.message_log.create({
                 data: MessageLogMapper.toPrismaCreate(retryLog),
             });
+            if (target && invocation === "automatic") {
+                await transferReleasedOccurrenceHolder(transaction, target, sourceLog.id, row.id);
+            }
             return { kind: "started", log: MessageLogMapper.toDomain(row) };
         };
         return transaction ? run(transaction) : this.prisma.$transaction(run);
     }
 
-    async findByIdInBranch(branchId: string, id: number): Promise<MessageLogEntity | null> {
-        const row = await this.prisma.message_log.findFirst({
+    async findByIdInBranch(branchId: string, id: number, transaction?: Prisma.TransactionClient): Promise<MessageLogEntity | null> {
+        const row = await (transaction ?? this.prisma).message_log.findFirst({
             where: { id, branchId },
         });
         return row ? MessageLogMapper.toDomain(row) : null;
@@ -463,15 +616,19 @@ export class SbMessageLogRepository implements IMessageLogRepository {
     }
 
     async findPendingRetriesSystemScope(): Promise<MessageLogEntity[]> {
+        const eligible = await this.prisma.$queryRaw<Array<{ id: number }>>(Prisma.sql`
+            SELECT log.id
+            FROM message_log log
+            WHERE log.status IN ('pending', 'failed') AND log.next_retry_at <= ${new Date()}
+            ORDER BY log.next_retry_at, log.id
+            LIMIT 50
+        `);
+        if (!eligible.length) return [];
         const rows = await this.prisma.message_log.findMany({
-            where: {
-                status: { in: ["pending", "failed"] },
-                nextRetryAt: { lte: new Date() },
-            },
-            orderBy: { nextRetryAt: "asc" },
-            take: 50,
+            where: { id: { in: eligible.map(({ id }) => id) } },
         });
-        return rows.map(MessageLogMapper.toDomain);
+        const byId = new Map(rows.map(row => [row.id, MessageLogMapper.toDomain(row)]));
+        return eligible.flatMap(({ id }) => byId.get(id) ?? []);
     }
 
     async findCarrierChecksDueSystemScope(limit: number, now: Date = new Date()): Promise<MessageLogEntity[]> {
@@ -608,8 +765,12 @@ export class SbMessageLogRepository implements IMessageLogRepository {
         // Compare stored timestamps, not JS Dates which truncate sub-millisecond precision.
         const [result] = await client.$queryRaw<Array<{ exists: boolean }>>(Prisma.sql`
             WITH source AS (
-                SELECT log.id, log.created_at,
-                    COALESCE(NULLIF(log.variables->>'scheduleId', ''), job.employee_schedule_id::text) AS schedule_id
+                SELECT log.id, log.created_at, log.branch_id, job.id AS job_id, job.recipient_employee_id,
+                    COALESCE(NULLIF(log.variables->>'scheduleId', ''), job.employee_schedule_id::text) AS schedule_id,
+                    COALESCE(job.client_id, log.client_id) AS client_id,
+                    COALESCE(job.payload->>'employeeId', log.variables->>'employeeId') AS employee_id,
+                    COALESCE(job.payload->>'scheduleIncarnationId', log.variables->>'scheduleIncarnationId') AS incarnation_id,
+                    regexp_replace(log.receiver, '[^0-9]', '', 'g') AS phone
                 FROM message_log AS log
                 LEFT JOIN message_trigger_job AS job
                     ON job.id = log.trigger_job_id AND job.branch_id = ${branchId}::uuid
@@ -622,14 +783,33 @@ export class SbMessageLogRepository implements IMessageLogRepository {
                   AND newer.provider = 'aligo_sms'
                   AND newer.template_key = ${SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY}
                   AND newer.status <> 'failed'
+                  AND regexp_replace(newer.receiver, '[^0-9]', '', 'g') = source.phone
+                  AND (source.recipient_employee_id IS NULL OR EXISTS (
+                      SELECT 1 FROM service_record_job_member original
+                      JOIN service_record_job_member replacement
+                        ON replacement.branch_id = original.branch_id
+                       AND replacement.service_record_case_id = original.service_record_case_id
+                       AND replacement.assignment_version = original.assignment_version
+                       AND replacement.employee_id = original.employee_id
+                      WHERE original.branch_id = source.branch_id AND original.job_id = source.job_id
+                        AND replacement.job_id = newer.trigger_job_id
+                  ))
                   AND (
-                      newer.variables->>'scheduleId' = source.schedule_id
+                      (newer.trigger_job_id IS NULL AND newer.variables->>'scheduleId' = source.schedule_id
+                       AND newer.client_id IS NOT DISTINCT FROM source.client_id
+                       AND (source.employee_id IS NULL OR COALESCE(newer.variables->>'employeeId', source.employee_id) = source.employee_id)
+                       AND (source.incarnation_id IS NULL OR newer.variables->>'scheduleIncarnationId' IS NULL
+                            OR newer.variables->>'scheduleIncarnationId' = source.incarnation_id))
                       OR EXISTS (
                           SELECT 1 FROM message_trigger_job AS job
                           WHERE job.id = newer.trigger_job_id
                             AND job.branch_id = ${branchId}::uuid
                             AND job.rule_id = ${SERVICE_RECORD_LINK_RULE_ID}
                             AND job.employee_schedule_id::text = source.schedule_id
+                            AND job.client_id IS NOT DISTINCT FROM source.client_id
+                            AND (source.employee_id IS NULL OR COALESCE(job.payload->>'employeeId', source.employee_id) = source.employee_id)
+                            AND (source.incarnation_id IS NULL OR job.payload->>'scheduleIncarnationId' IS NULL
+                                OR job.payload->>'scheduleIncarnationId' = source.incarnation_id)
                       )
                   )
             ) AS exists

@@ -1,4 +1,11 @@
+import { ServiceRecordInitialNoProviderDocumentService } from "infrastructure/eformsign/service-record-initial-no-provider-document.service";
+import { INITIAL_PROVIDER_RECOVERY } from "domain/repositories/service-record-initial-provider-recovery.interface";
+import { ServiceRecordInitialProviderRecoveryService } from "infrastructure/eformsign/service-record-initial-provider-recovery.service";
+import { ServiceRecordFinalizationService } from "application/services/service-record-finalization.service";
 import { Module } from "@nestjs/common";
+import { EformsignDocumentJobManualRecoveryService } from "application/services/eformsign-document-job-manual-recovery.service";
+import { SbEformsignContractRecoveryRepository } from "infrastructure/database/repositories/sb.eformsign-contract-recovery.repository";
+import { EFORMSIGN_CONTRACT_RECOVERY_REPOSITORY, EFORMSIGN_CONTRACT_DRAFT_DISPATCH } from "domain/repositories/eformsign-contract-recovery.repository.interface";
 import { VoidContractDocumentUsecase } from "application/usecases/eformsign-doc/void-contract-document.usecase";
 import { ConfigService } from "@nestjs/config";
 import { ListEformsignLinkConfirmationsUsecase } from "application/usecases/eformsign-doc/list-eformsign-link-confirmations.usecase";
@@ -129,6 +136,9 @@ import { HolidayModule } from "./holiday.module";
     ],
     controllers: [EformsignDocController],
     providers: [
+        EformsignDocumentJobManualRecoveryService,
+        { provide: EFORMSIGN_CONTRACT_RECOVERY_REPOSITORY, useClass: SbEformsignContractRecoveryRepository },
+        { provide: EFORMSIGN_CONTRACT_DRAFT_DISPATCH, useExisting: EformsignHeadlessService },
         VoidContractDocumentUsecase,
         BranchManagerGuard,
         CreateEmployeeUsecase,
@@ -155,6 +165,7 @@ import { HolidayModule } from "./holiday.module";
         CreateAndSendContractUsecase,
         // Use case - Service record snapshot (BJJ-247)
         CreateAndSendServiceRecordSnapshotUsecase,
+        { provide: INITIAL_PROVIDER_RECOVERY, useClass: ServiceRecordInitialProviderRecoveryService },
         // Use cases - Headless dispatch (BJJ-90)
         DispatchDocumentHeadlessUsecase,
         FinalizeDocumentHeadlessUsecase,
@@ -186,6 +197,8 @@ import { HolidayModule } from "./holiday.module";
         ContractAutoFinalizeSchedulerService,
         EformsignDocumentMirrorService,
         ServiceRecordLifecycleService,
+        ServiceRecordFinalizationService,
+        ServiceRecordInitialNoProviderDocumentService,
         EformsignMirrorReadinessService,
         EformsignAgentCapabilitiesProvider,
         ContractExternalAgentCapabilitiesProvider,
@@ -294,6 +307,8 @@ import { HolidayModule } from "./holiday.module";
         },
     ],
     exports: [
+        ServiceRecordFinalizationService,
+        ServiceRecordInitialNoProviderDocumentService,
         VoidContractDocumentUsecase,
         EformsignDocService,
         EformsignCredentialBoundary,

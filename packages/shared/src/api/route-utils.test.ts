@@ -34,6 +34,42 @@ describe("deleted employee problem passthrough", () => {
     });
 });
 
+describe("start-date lock problem passthrough", () => {
+    it("forwards the bounded extension only for the start-date lock code", () => {
+        const problem = createProblemDetails({ code: "SERVICE_RECORD_START_DATE_LOCKED", requestId: "req-start-date" });
+        const startDateLock = { serviceStarted: true, recordedSessionCount: 3 };
+        expect(sanitizeUpstreamClientError({ ...problem, startDateLock: { ...startDateLock, secret: "dropped" } }, "fallback", 409))
+            .toEqual({ ...problem, startDateLock, error: problem.detail });
+        expect(sanitizeUpstreamClientError({ ...problem, startDateLock: { ...startDateLock, recordedSessionCount: -1 } }, "fallback", 409))
+            .toEqual({ ...problem, error: problem.detail });
+        const finalized = createProblemDetails({ code: "SERVICE_RECORD_FINALIZED", requestId: "req-start-date" });
+        expect(sanitizeUpstreamClientError({ ...finalized, startDateLock }, "fallback", 409))
+            .toEqual({ ...finalized, error: finalized.detail });
+    });
+});
+
+describe("service-date reason problem passthrough", () => {
+    it.each(["OUT_OF_RANGE", "NOT_SERVICE_DAY", "TAKEN", "BEFORE_PREVIOUS", "AFTER_NEXT", "NO_ROOM_FOR_GAP"])(
+        "forwards the validated reason %s on VALIDATION_FAILED", (serviceDateReason) => {
+            const problem = createProblemDetails({ code: "VALIDATION_FAILED", requestId: "req-service-date" });
+            expect(sanitizeUpstreamClientError({ ...problem, serviceDateReason }, "fallback", 400))
+                .toEqual({ ...problem, serviceDateReason, error: problem.detail });
+        },
+    );
+
+    it("drops an unknown service-date reason", () => {
+        const problem = createProblemDetails({ code: "VALIDATION_FAILED", requestId: "req-service-date" });
+        expect(sanitizeUpstreamClientError({ ...problem, serviceDateReason: "UNKNOWN_REASON" }, "fallback", 400))
+            .toEqual({ ...problem, error: problem.detail });
+    });
+
+    it("drops the service-date reason on another problem code", () => {
+        const problem = createProblemDetails({ code: "REQUEST_CONFLICT", requestId: "req-service-date" });
+        expect(sanitizeUpstreamClientError({ ...problem, serviceDateReason: "BEFORE_PREVIOUS" }, "fallback", 409))
+            .toEqual({ ...problem, error: problem.detail });
+    });
+});
+
 describe("logUpstreamError", () => {
     afterEach(() => {
         jest.restoreAllMocks();

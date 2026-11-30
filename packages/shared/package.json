@@ -23,6 +23,7 @@
         "./types/message": "./src/types/message.ts",
         "./types/service-record": "./src/types/service-record.ts",
         "./types/system-template": "./src/types/system-template.ts",
+        "./message/service-record-links": "./src/message/service-record-links.ts",
         "./client/voucher-duration": "./src/client/voucher-duration.ts",
         "./constants/service-record-form-layout": "./src/constants/service-record-form-layout.ts",
         "./constants/eformsign-status-codes": "./src/constants/eformsign-status-codes.ts",
@@ -64,7 +65,7 @@
         "@types/jest": "^29.5.12",
         "eslint": "^9",
         "jest": "^30.2.0",
-        "next": "16.4.3",
+        "next": "16.4.5",
         "ts-jest": "^29.2.5",
         "typescript": "^5"
     }

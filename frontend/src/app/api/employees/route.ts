@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getConflictPayload } from "@babyjamjam/shared";
+import { matchesRegistrationScope } from "@/features/clients/api/registration-scope.server";
 import { serverAPIClient } from "@/lib/api/server";
 import {
     errorResponse,
     getAuthHeaders,
     getAuthToken,
+    localProblemResponse,
     unauthorizedResponse,
 } from "@/lib/api/route-utils";
 import { invalidEmployeeIdResponse, isValidEmployeeId } from "./employee-route-utils";
@@ -26,6 +28,9 @@ export async function GET(request: NextRequest) {
         if (!token) {
             return unauthorizedResponse("Unauthorized");
         }
+        if (!await matchesRegistrationScope(request, token)) {
+            return localProblemResponse("ACCESS_DENIED");
+        }
 
         const response = await serverAPIClient.get("/employees", {
             headers: getAuthHeaders(token),
@@ -33,7 +38,7 @@ export async function GET(request: NextRequest) {
 
         // Check if backend returned an error status
         if (response.status >= 400) {
-            console.error("[API] Backend error fetching employees:", response.data);
+            console.error("[API] Backend error fetching employees:", { status: response.status });
             return NextResponse.json(
                 { error: response.data?.message || "Failed to fetch employees" },
                 { status: response.status }
@@ -61,7 +66,7 @@ export async function POST(request: NextRequest) {
 
         // Check if backend returned an error status
         if (response.status >= 400) {
-            console.error("[API] Backend error creating employee:", response.data);
+            console.error("[API] Backend error creating employee:", { status: response.status });
             // Pass through the backend response as-is for consistent error structure
             return NextResponse.json(response.data, { status: response.status });
         }
@@ -102,7 +107,7 @@ export async function PATCH(request: NextRequest) {
 
         // Check if backend returned an error status
         if (response.status >= 400) {
-            console.error("[API] Backend error updating employee:", response.data);
+            console.error("[API] Backend error updating employee:", { status: response.status });
             return NextResponse.json(response.data, { status: response.status });
         }
 
@@ -141,7 +146,7 @@ export async function DELETE(request: NextRequest) {
 
         // Check if backend returned an error status
         if (response.status >= 400) {
-            console.error("[API] Backend error deleting employee:", response.data);
+            console.error("[API] Backend error deleting employee:", { status: response.status });
             return NextResponse.json(
                 { error: response.data?.message || "Failed to delete employee" },
                 { status: response.status }
