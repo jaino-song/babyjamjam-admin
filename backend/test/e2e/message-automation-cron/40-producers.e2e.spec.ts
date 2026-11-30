@@ -1,5 +1,6 @@
 import { parseAgentAutomationTaskCommitReference } from "application/agent/agent-automation-storage.schema";
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { ClientWriteAgentCapabilitiesProvider } from "application/usecases/client/client-write-agent-capabilities.provider";
 import { fulfillClientMessageAutomationIntent } from "application/services/client-message-automation-intent-fulfiller";
 import { persistClientMessageAutomationIntent } from "application/services/message-automation-intent-writer";
@@ -562,6 +563,80 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
 
             expect((await pendingScheduledClientJobs(clientId)).map(scheduledJobState)).toEqual(before.map(scheduledJobState));
         }, 30_000);
+
+        it("cancels an exact match that is processing and clears its claim", async () => {
+            const { clientId, before } = await seedScheduledClient("25");
+            const job = before.find((job) => job.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE);
+            if (!job) throw new Error("Expected a scheduled end notice");
+            const reviewed = reviewedJobState(job);
+            const where = { id: job.id, branchId: MESSAGE_CRON_BRANCH_ID, clientId };
+            await prisma.message_trigger_job.update({
+                where,
+                data: { status: "processing", claimToken: randomUUID(), processingDeadlineAt: new Date(Date.now() + 30_000) },
+            });
+
+            await expect(cancelReviewedJob(clientId, job.ruleId, reviewed)).resolves.toBe(1);
+            await expect(prisma.message_trigger_job.findUniqueOrThrow({ where })).resolves.toMatchObject({
+                ...reviewed, status: "canceled", claimToken: null, cancelReason: "Client data changed",
+            });
+        }, 30_000);
+
+        it("waits for an uncommitted recipient change before canceling the reviewed row", async () => {
+            const { clientId, before } = await seedScheduledClient("26");
+            const job = before.find((job) => job.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE);
+            if (!job) throw new Error("Expected a scheduled end notice");
+            const reviewed = reviewedJobState(job);
+            const where = { id: job.id, branchId: MESSAGE_CRON_BRANCH_ID, clientId };
+            const recipientPhone = clientPhone("27");
+
+            let releaseWriter = () => {};
+            const holdWriter = new Promise<void>((resolve) => { releaseWriter = resolve; });
+            let reportWriterPid: (pid: number) => void = () => {};
+            const writerReady = new Promise<number>((resolve) => { reportWriterPid = resolve; });
+            const writer = prisma.$transaction(async (tx) => {
+                const [connection] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+                if (!connection) throw new Error("Expected the writer connection's PID");
+                await tx.message_trigger_job.update({ where, data: { recipientPhone } });
+                reportWriterPid(connection.pid);
+                await holdWriter;
+            }, { timeout: 30_000 });
+
+            let cancellation: ReturnType<typeof cancelReviewedJob> | undefined;
+            try {
+                const writerPid = await Promise.race([writerReady, writer.then(() => {
+                    throw new Error("Writer finished before its connection was ready");
+                })]);
+                cancellation = cancelReviewedJob(clientId, job.ruleId, reviewed);
+                let completed = false;
+                const markCompleted = () => { completed = true; };
+                void cancellation.then(markCompleted, markCompleted);
+
+                // Observe the writer actually blocking the cancel, even on a slow CI runner.
+                let blocked = false;
+                for (let attempt = 0; attempt < 40 && !completed && !blocked; attempt += 1) {
+                    await delay(50);
+                    const [wait] = await prisma.$queryRaw<Array<{ blocked: boolean }>>`
+                        SELECT EXISTS (
+                            SELECT 1 FROM pg_stat_activity
+                            WHERE datname = current_database() AND wait_event_type = 'Lock'
+                              AND ${writerPid}::int = ANY(pg_blocking_pids(pid))
+                        ) AS blocked
+                    `;
+                    blocked = wait?.blocked === true;
+                }
+                expect(completed).toBe(false);
+                expect(blocked).toBe(true);
+            } finally {
+                releaseWriter();
+                await Promise.allSettled([writer, cancellation]);
+            }
+
+            await writer;
+            await expect(cancellation).resolves.toBe(1);
+            await expect(prisma.message_trigger_job.findUniqueOrThrow({ where })).resolves.toMatchObject({
+                status: "canceled", recipientPhone, cancelReason: "Client data changed",
+            });
+        }, 60_000);
 
         it.each([
             { tag: "20", field: "recipient_phone", change: (clientId: number, job: ScheduledJob) =>

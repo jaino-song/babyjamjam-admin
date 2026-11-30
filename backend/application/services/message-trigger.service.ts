@@ -4331,7 +4331,7 @@ export class MessageTriggerService {
 
         for (const row of existing) {
             const candidate = candidates.get(row.ruleId);
-            if (!candidate || (row.status !== "pending" && row.status !== "processing")) continue;
+            if (!candidate || row.status !== "pending") continue;
 
             try {
                 if (row.dedupeKey !== candidate.dedupeKey

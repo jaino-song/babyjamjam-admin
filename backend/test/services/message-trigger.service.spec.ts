@@ -7053,9 +7053,9 @@ describe("MessageTriggerService", () => {
             ({ id, recipientPhone, scheduledFor, payload });
 
         it.each([
-            { status: "pending", caseId: "A1" },
-            { status: "processing", caseId: "A6" },
-        ] as const)("$status exact match is excepted from tick cancellation ($caseId)", async ({ status }) => {
+            { status: "pending", outcome: "kept", caseId: "A1" },
+            { status: "processing", outcome: "eligible for cancellation", caseId: "A6" },
+        ] as const)("$status exact match is $outcome on the tick ($caseId)", async ({ status }) => {
             const { service, jobRepository, rule, existing } = await setupScheduledRule();
             existing.status = status;
 
@@ -7063,7 +7063,7 @@ describe("MessageTriggerService", () => {
 
             expect(jobRepository.cancelPendingForRuleGeneration).toHaveBeenCalledWith(
                 branchId, rule.id, rule.updatedAt, false, "Client data changed",
-                { ...cancelScope(rule), exceptUnchangedJobs: [reviewedState(existing)] },
+                { ...cancelScope(rule), ...(status === "pending" ? { exceptUnchangedJobs: [reviewedState(existing)] } : {}) },
             );
             expect(jobRepository.findForClientAutomationReview).toHaveBeenCalledWith(branchId, 1, [rule.id]);
             expect(jobRepository.upsertPendingForRuleGeneration).toHaveBeenCalledWith(

@@ -1690,6 +1690,17 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
                 return null;
             }
 
+            const exceptUnchangedJobs = scope.exceptUnchangedJobs ?? [];
+            if (exceptUnchangedJobs.length > 0) {
+                // Wait by id so the following UPDATE sees any committed changes to the reviewed rows.
+                await writeTransaction.$queryRaw(Prisma.sql`
+                    SELECT id FROM "message_trigger_job"
+                    WHERE id IN (${Prisma.join(exceptUnchangedJobs.map((job) => job.id))})
+                    ORDER BY id
+                    FOR UPDATE
+                `);
+            }
+
             const predicates = [
                 ordinaryAutomationJobSql({ ruleId: Prisma.sql`rule_id`, dedupeKey: Prisma.sql`dedupe_key`, payload: Prisma.sql`payload` }),
                 Prisma.sql`branch_id = ${branchId}::uuid`,
@@ -1714,7 +1725,7 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
             if (scope.scheduledBefore !== undefined) {
                 predicates.push(Prisma.sql`scheduled_for < ${scope.scheduledBefore}`);
             }
-            for (const job of scope.exceptUnchangedJobs ?? []) {
+            for (const job of exceptUnchangedJobs) {
                 let payload: string | undefined;
                 try {
                     payload = JSON.stringify(job.payload);
@@ -1725,6 +1736,7 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
                 if (payload === undefined) continue;
 
                 predicates.push(Prisma.sql`NOT (id = ${job.id}
+                    AND status = 'pending'
                     AND recipient_phone IS NOT DISTINCT FROM ${job.recipientPhone}
                     AND scheduled_for = ${job.scheduledFor}
                     AND payload = ${payload}::jsonb)`);
