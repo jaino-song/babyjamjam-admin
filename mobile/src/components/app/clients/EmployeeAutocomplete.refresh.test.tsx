@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 
 import type { Employee } from "@/hooks/useEmployees";
@@ -144,6 +144,18 @@ describe("EmployeeAutocomplete refresh behavior", () => {
     expect(within(secondaryDropdown).queryByText("하나")).not.toBeInTheDocument();
   });
 
+  it("refreshes a loaded list on input focus but not on toggle focus", () => {
+    render(<SingleEmployeeAutocomplete />);
+    const toggle = screen.getByRole("button", { name: "목록 열기" });
+    act(() => toggle.focus());
+
+    expect(toggle).toHaveFocus();
+    expect(mockRefetch).not.toHaveBeenCalled();
+
+    act(() => screen.getByRole("combobox").focus());
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ["+82 10 1111", "하나"],
     ["010-1111", "하나"],
@@ -206,6 +218,25 @@ describe("EmployeeAutocomplete refresh behavior", () => {
     mockRefetch.mockClear();
     fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
     expect(mockRefetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("refetches only on retry activation after focus moves from the input to retry", () => {
+    mockEmployees = undefined;
+    mockIsError = true;
+    render(<SingleEmployeeAutocomplete />);
+    const input = screen.getByRole("combobox");
+    act(() => input.focus());
+    expect(screen.getByText("제공인력 목록을 불러오지 못했어요.")).toBeVisible();
+    const retry = screen.getByRole("button", { name: "다시 시도" });
+    const requestsBeforeRetry = mockRefetch.mock.calls.length;
+
+    act(() => retry.focus());
+    expect(retry).toBeInTheDocument();
+    expect(retry).toHaveFocus();
+    expect(mockRefetch).toHaveBeenCalledTimes(requestsBeforeRetry);
+
+    fireEvent.click(retry);
+    expect(mockRefetch).toHaveBeenCalledTimes(requestsBeforeRetry + 1);
   });
 
   it("keeps cached options after a failed refresh", () => {

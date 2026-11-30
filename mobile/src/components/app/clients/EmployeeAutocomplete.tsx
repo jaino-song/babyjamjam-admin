@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, type MouseEvent } from "react";
+import { useMemo, type FocusEvent, type MouseEvent } from "react";
 import { UserPlus } from "lucide-react";
 
 import { useEmployees, Employee } from "@/hooks/useEmployees";
@@ -77,7 +77,8 @@ export function EmployeeAutocomplete({
         return employees.find((emp) => emp.id === value) || null;
     }, [value, employees]);
 
-    const handleInputFocus = () => {
+    const handleInputFocus = (event: FocusEvent<HTMLDivElement>) => {
+        if (!(event.target instanceof HTMLInputElement) || event.target.dataset.slot !== "autocomplete-input") return;
         void refetch();
     };
 

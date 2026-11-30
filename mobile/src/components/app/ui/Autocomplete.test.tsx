@@ -342,21 +342,27 @@ describe("Autocomplete pick-only search", () => {
   });
 
   it.each([secondItem, null])("toggles the list and never invokes manual entry with selection %p", async (value) => {
-    const user = userEvent.setup();
-    const onSelect = jest.fn();
-    renderAutocomplete({ value, items: availableItems, manualEntry: { label: "직접 입력", onSelect } });
-    const input = screen.getByRole("combobox");
+    jest.useFakeTimers();
+    try {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+      const onSelect = jest.fn();
+      renderAutocomplete({ value, items: availableItems, manualEntry: { label: "직접 입력", onSelect } });
+      const input = screen.getByRole("combobox");
 
-    await user.click(screen.getByRole("button", { name: "목록 열기" }));
-    expect(input).toHaveAttribute("aria-expanded", "true");
-    if (value) expect(screen.getByRole("button", { name: "선택 해제" })).toBeVisible();
-    await user.type(input, "다른 이름");
-    await user.click(screen.getByRole("button", { name: "목록 닫기" }));
+      await user.click(screen.getByRole("button", { name: "목록 열기" }));
+      expect(input).toHaveAttribute("aria-expanded", "true");
+      if (value) expect(screen.getByRole("button", { name: "선택 해제" })).toBeVisible();
+      await user.type(input, "다른 이름");
+      await user.click(screen.getByRole("button", { name: "목록 닫기" }));
+      act(() => jest.advanceTimersByTime(100));
 
-    expect(input).toHaveAttribute("aria-expanded", "false");
-    expect(input).toHaveValue(value?.name ?? "");
-    expect(screen.getByRole("button", { name: "목록 열기" })).toBeVisible();
-    expect(onSelect).not.toHaveBeenCalled();
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(input).toHaveAttribute("aria-expanded", "false");
+      expect(input).toHaveValue(value?.name ?? "");
+      expect(screen.getByRole("button", { name: "목록 열기" })).toBeVisible();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("previews and clears a selection whose label comes from the fallback", () => {
@@ -409,6 +415,26 @@ describe("Autocomplete free-text search", () => {
       />
     );
   }
+
+  it("closes with the toggle without invoking manual entry for free text", async () => {
+    jest.useFakeTimers();
+    try {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+      const onSelect = jest.fn();
+      render(<ControlledAutocomplete onSelect={onSelect} />);
+      const input = screen.getByRole("combobox");
+
+      await user.type(input, "새 이름");
+      await user.click(screen.getByRole("button", { name: "목록 닫기" }));
+      act(() => jest.advanceTimersByTime(100));
+
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(input).toHaveAttribute("aria-expanded", "false");
+      expect(input).toHaveValue("새 이름");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   it("keeps typed text on blur and writes the selected label to the controlled text", () => {
     render(<ControlledAutocomplete />);
