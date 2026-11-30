@@ -124,6 +124,7 @@ export async function fulfillClientMessageAutomationIntent(params: {
                 cancelReason: MESSAGE_AUTOMATION_INTENT_RETRY_REASON,
                 canceledByUser: false,
                 updatedAt: claim.updated_at instanceof Date ? claim.updated_at : new Date(claim.updated_at),
+                attempts: { gt: 0 },
             },
         });
         return true;

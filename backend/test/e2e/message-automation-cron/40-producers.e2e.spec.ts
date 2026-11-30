@@ -699,6 +699,44 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
             await expect(prisma.message_trigger_job.findUnique({ where })).resolves.toBeNull();
             await expect(countPendingJobsForPhone(clientId, oldPhone)).resolves.toBe(0);
         }, 30_000);
+
+        it("keeps an intent re-armed with the claim timestamp until the next tick", async () => {
+            const { clientId } = await seedScheduledClient("24");
+            await writeClientReevaluationIntent(clientId);
+            const intentKey = getClientAutomationIntentDedupeKey(MESSAGE_CRON_BRANCH_ID, clientId);
+            const where = { dedupeKey: intentKey };
+            await markIntentDue(intentKey);
+
+            const sync = triggers.syncClientRulesForClient.bind(triggers);
+            let rearmed = false;
+            let timestampUpdateCount = 0;
+            const spy = jest.spyOn(triggers, "syncClientRulesForClient").mockImplementation(async (...args) => {
+                await sync(...args);
+                if (!rearmed && args[0] === MESSAGE_CRON_BRANCH_ID && args[1] === clientId) {
+                    rearmed = true;
+                    const claim = await prisma.message_trigger_job.findUniqueOrThrow({ where });
+                    await writeClientReevaluationIntent(clientId);
+                    // Force a collision between the database claim clock and the writer's timestamp.
+                    timestampUpdateCount = await prisma.$executeRaw`
+                        UPDATE "message_trigger_job" SET updated_at = ${claim.updatedAt}
+                        WHERE id = ${claim.id} AND branch_id = ${MESSAGE_CRON_BRANCH_ID}::uuid AND client_id = ${clientId}
+                    `;
+                }
+            });
+            try {
+                await harness.tick.intents(new Date());
+                expect(timestampUpdateCount).toBe(1);
+                await expect(prisma.message_trigger_job.findUnique({ where }))
+                    .resolves.toMatchObject({ status: "failed", attempts: 0 });
+            } finally {
+                spy.mockRestore();
+            }
+
+            await markIntentDue(intentKey);
+            await harness.tick.intents(new Date());
+
+            await expect(prisma.message_trigger_job.findUnique({ where })).resolves.toBeNull();
+        }, 30_000);
     });
 
     it("A2 (flow 2) re-claims an expired fulfiller claim and fulfills the intent", async () => {

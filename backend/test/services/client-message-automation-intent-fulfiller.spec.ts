@@ -71,6 +71,7 @@ describe("fulfillClientMessageAutomationIntent realtime hints", () => {
                 cancelReason: MESSAGE_AUTOMATION_INTENT_RETRY_REASON,
                 canceledByUser: false,
                 updatedAt: claimedAt,
+                attempts: { gt: 0 },
             },
         });
     });
