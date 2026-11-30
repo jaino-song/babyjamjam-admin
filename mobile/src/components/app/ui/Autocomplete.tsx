@@ -121,6 +121,7 @@ export function Autocomplete<T>({
     const containerRef = useRef<HTMLDivElement>(null);
     const inputRef = useRef<HTMLInputElement>(null);
     const optionsRef = useRef<HTMLDivElement>(null);
+    const previousHighlightedItem = useRef<{ key: string | number; index: number } | null>(null);
     const manualEntryRef = useRef<HTMLDivElement>(null);
     const interacting = useRef(false);
     const blurredDuringPress = useRef(false);
@@ -258,6 +259,21 @@ export function Autocomplete<T>({
         const selected = options?.children.item(selectedIndex);
         if (options && selected instanceof HTMLElement) revealOption(options, selected);
     }, [selectedIndex, optionsMaxHeight]);
+
+    useEffect(() => {
+        const options = optionsRef.current;
+        if (!isListboxVisible || !options || highlightedItemIndex < 0 || highlight === null || highlight === MANUAL_ENTRY_HIGHLIGHT) {
+            previousHighlightedItem.current = null;
+            return;
+        }
+
+        const previous = previousHighlightedItem.current;
+        previousHighlightedItem.current = { key: highlight, index: highlightedItemIndex };
+        if (previous?.key !== highlight || previous.index === highlightedItemIndex) return;
+
+        const option = options.children.item(highlightedItemIndex);
+        if (option instanceof HTMLElement) revealOption(options, option);
+    }, [highlight, highlightedItemIndex, isListboxVisible]);
 
     const handleSelect = (item: T) => {
         if (disabled) return;

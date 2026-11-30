@@ -317,6 +317,42 @@ describe("Autocomplete pick-only search", () => {
     expect(activeDescendant).toBe(firstOption.id);
   });
 
+  it.each(["keyboard", "mouse"])("reveals the %s-highlighted option when results move it below the viewport", (inputMethod) => {
+    const results = Array.from({ length: 8 }, (_, index) => ({ id: index + 1, name: `산모 ${index + 1}` }));
+    const [firstItem, ...otherItems] = results;
+    const rowHeight = 36;
+    const offsetTop = jest.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+      return this.parentElement ? Array.from(this.parentElement.children).indexOf(this) * rowHeight : 0;
+    });
+    const offsetHeight = jest.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(rowHeight);
+    const clientHeight = jest.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(200);
+    try {
+      const { rerender } = renderAutocomplete({ items: results });
+      const input = screen.getByRole("combobox");
+      fireEvent.focus(input);
+      const listbox = screen.getByRole("listbox");
+      const activeOption = within(listbox).getByRole("option", { name: firstItem.name });
+      if (inputMethod === "keyboard") {
+        fireEvent.keyDown(input, { key: "ArrowDown" });
+      } else {
+        fireEvent.pointerMove(activeOption, { pointerType: "mouse" });
+      }
+      expect(input).toHaveAttribute("aria-activedescendant", activeOption.id);
+      expect(listbox.scrollTop).toBe(0);
+
+      rerender(<TestAutocomplete items={[...otherItems, firstItem]} />);
+
+      const movedOption = within(listbox).getByRole("option", { name: firstItem.name });
+      expect(input).toHaveAttribute("aria-activedescendant", movedOption.id);
+      expect(movedOption.offsetTop).toBeGreaterThan(listbox.clientHeight);
+      expect(listbox.scrollTop).toBe(movedOption.offsetTop + rowHeight - listbox.clientHeight);
+    } finally {
+      offsetTop.mockRestore();
+      offsetHeight.mockRestore();
+      clientHeight.mockRestore();
+    }
+  });
+
   it("selects the first remaining match when the keyboard-highlighted item disappears", () => {
     const onChange = jest.fn();
     const getMatchRank = (item: Item) => item.id;
