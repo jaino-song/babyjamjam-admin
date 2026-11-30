@@ -215,31 +215,31 @@ Resources:
               timeoutSeconds: "600"
               runCommand:
                 - |
-                  # aws:runShellScript runs this with /bin/sh (dash): write the bash body to a file and run it with bash.
-                  upgrade_script="$(/usr/bin/mktemp /var/tmp/babyjamjam-operator-upgrade-script.XXXXXX)" || exit 1
-                  /bin/cat >"$upgrade_script" <<'BJJ_OPERATOR_UPGRADE'
-                  readonly repository_url="https://github.com/jaino-song/babyjamjam-admin.git"
-                  readonly expected_sha="{{ CommitSha }}"
-                  upgrade_root="$(/usr/bin/mktemp -d /var/tmp/babyjamjam-operator-upgrade.XXXXXX)"
-                  trap '/bin/rm -rf "$upgrade_root"' EXIT
-                  /usr/bin/git init --quiet "$upgrade_root/repository"
-                  /usr/bin/git -C "$upgrade_root/repository" remote add origin "$repository_url"
-                  /usr/bin/git -C "$upgrade_root/repository" -c protocol.file.allow=never \
-                    fetch --quiet --depth 1 origin refs/heads/main
-                  fetched_sha="$(/usr/bin/git -C "$upgrade_root/repository" rev-parse FETCH_HEAD)"
-                  [[ "$fetched_sha" == "$expected_sha" ]] || {
-                    echo "origin/main mismatch; refusing operator replacement." >&2
-                    exit 1
+                  # aws:runShellScript runs this with /bin/sh (dash): hand the bash body to bash on file
+                  # descriptor 3 through a quoted heredoc. The body is one function called on its last line, so
+                  # a truncated body never runs a partial upgrade.
+                  /bin/bash -euo pipefail /dev/fd/3 3<<'BJJ_OPERATOR_UPGRADE'
+                  upgrade_shared_operator() {
+                    readonly repository_url="https://github.com/jaino-song/babyjamjam-admin.git"
+                    readonly expected_sha="{{ CommitSha }}"
+                    upgrade_root="$(/usr/bin/mktemp -d /var/tmp/babyjamjam-operator-upgrade.XXXXXX)"
+                    trap '/bin/rm -rf "$upgrade_root"' EXIT
+                    /usr/bin/git init --quiet "$upgrade_root/repository"
+                    /usr/bin/git -C "$upgrade_root/repository" remote add origin "$repository_url"
+                    /usr/bin/git -C "$upgrade_root/repository" -c protocol.file.allow=never \
+                      fetch --quiet --depth 1 origin refs/heads/main
+                    fetched_sha="$(/usr/bin/git -C "$upgrade_root/repository" rev-parse FETCH_HEAD)"
+                    [[ "$fetched_sha" == "$expected_sha" ]] || {
+                      echo "origin/main mismatch; refusing operator replacement." >&2
+                      exit 1
+                    }
+                    /usr/bin/git -C "$upgrade_root/repository" checkout --quiet --detach "$fetched_sha"
+                    "$upgrade_root/repository/backend/deploy/lightsail/install-ci-operator.sh" install --replace
+                    "$upgrade_root/repository/backend/deploy/lightsail/install-ci-operator.sh" check
+                    printf '%s\n' 'operator_upgrade=ok'
                   }
-                  /usr/bin/git -C "$upgrade_root/repository" checkout --quiet --detach "$fetched_sha"
-                  "$upgrade_root/repository/backend/deploy/lightsail/install-ci-operator.sh" install --replace
-                  "$upgrade_root/repository/backend/deploy/lightsail/install-ci-operator.sh" check
-                  printf '%s\n' 'operator_upgrade=ok'
+                  upgrade_shared_operator
                   BJJ_OPERATOR_UPGRADE
-                  /bin/bash -euo pipefail "$upgrade_script"
-                  upgrade_status=$?
-                  /bin/rm -f "$upgrade_script"
-                  exit "$upgrade_status"
 
   ProductionDiagnosticsDocument:
     Type: AWS::SSM::Document
