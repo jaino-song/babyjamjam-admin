@@ -286,7 +286,11 @@ export function Autocomplete<T>({
     const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
         const fromInput = e.target === inputRef.current;
         if (disabled || (fromInput && (e.nativeEvent.isComposing || e.keyCode === 229))) return;
-        if (e.key === "Escape" && isEditing && e.currentTarget.contains(e.target as Node)) {
+        if (
+            e.key === "Escape" &&
+            (fromInput ? isEditing : isDropdownVisible) &&
+            e.currentTarget.contains(e.target as Node)
+        ) {
             e.preventDefault();
             leaveDropdown();
             return;
@@ -373,7 +377,7 @@ export function Autocomplete<T>({
                     ref={inputRef}
                     type="text"
                     role="combobox"
-                    aria-expanded={isDropdownVisible}
+                    aria-expanded={isListboxVisible}
                     aria-controls={isListboxVisible ? optionsId : undefined}
                     aria-autocomplete="list"
                     aria-activedescendant={isListboxVisible && activeIndex >= 0

@@ -453,6 +453,8 @@ describe("Autocomplete pick-only search", () => {
     fireEvent.focus(input);
 
     expect(screen.getByText("목록을 불러오지 못했어요.")).toBeVisible();
+    expect(input).toHaveAttribute("data-state", "open");
+    expect(input).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(input).not.toHaveAttribute("aria-controls");
     expect(input).not.toHaveAttribute("aria-activedescendant");
@@ -503,6 +505,19 @@ describe("Autocomplete free-text search", () => {
     await user.click(closeToggle);
     expect(input).not.toHaveFocus();
     expect(screen.queryByTestId("test_autocomplete_dropdown")).not.toBeInTheDocument();
+  });
+
+  it("lets Escape from the focused toggle propagate uncancelled when the dropdown is hidden", async () => {
+    const user = userEvent.setup();
+    render(<ControlledAutocomplete hideEmptyDropdown manualEntry={undefined} />);
+    const input = screen.getByRole("combobox");
+    await user.type(input, "없는 이름");
+    expect(screen.queryByTestId("test_autocomplete_dropdown")).not.toBeInTheDocument();
+
+    const toggle = screen.getByRole("button", { name: "목록 열기" });
+    await user.tab();
+    expect(toggle).toHaveFocus();
+    expect(fireEvent.keyDown(toggle, { key: "Escape" })).toBe(true);
   });
 
   it("closes with the toggle without invoking manual entry for free text", async () => {
@@ -718,12 +733,15 @@ describe("Autocomplete optional empty-dropdown hiding", () => {
     const input = screen.getByRole("combobox");
     fireEvent.change(input, { target: { value: "김" } });
     const listbox = screen.getByRole("listbox");
+    expect(input).toHaveAttribute("aria-expanded", "true");
     expect(input).toHaveAttribute("aria-controls", listbox.id);
     expect(input).toHaveAttribute("aria-activedescendant", within(listbox).getByRole("option").id);
 
     fireEvent.change(input, { target: { value: "없는 이름" } });
 
     expect(screen.getByText("검색 결과 없음")).toBeVisible();
+    expect(input).toHaveAttribute("data-state", "open");
+    expect(input).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(input).not.toHaveAttribute("aria-controls");
     expect(input).not.toHaveAttribute("aria-activedescendant");
@@ -739,6 +757,7 @@ describe("Autocomplete optional empty-dropdown hiding", () => {
 
       const listbox = screen.getByRole("listbox");
       const manualOption = screen.getByRole("option", { name: "직접 입력" });
+      expect(input).toHaveAttribute("aria-expanded", "true");
       expect(input).toHaveAttribute("aria-controls", listbox.id);
       expect(listbox).toHaveAttribute("aria-owns", manualOption.id);
 

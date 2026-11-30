@@ -52,5 +52,6 @@ it('exposes a busy listbox while loading without manual entry', () => {
 
   const listbox = screen.getByRole('listbox');
   expect(listbox).toHaveAttribute('aria-busy', 'true');
+  expect(input).toHaveAttribute('aria-expanded', 'true');
   expect(input).toHaveAttribute('aria-controls', listbox.id);
 });
