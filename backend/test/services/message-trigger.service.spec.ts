@@ -7049,6 +7049,9 @@ describe("MessageTriggerService", () => {
             needsSetup: "within_window",
         });
 
+        const reviewedState = ({ id, recipientPhone, scheduledFor, payload }: MessageTriggerJobEntity) =>
+            ({ id, recipientPhone, scheduledFor, payload });
+
         it.each([
             { status: "pending", caseId: "A1" },
             { status: "processing", caseId: "A6" },
@@ -7060,12 +7063,26 @@ describe("MessageTriggerService", () => {
 
             expect(jobRepository.cancelPendingForRuleGeneration).toHaveBeenCalledWith(
                 branchId, rule.id, rule.updatedAt, false, "Client data changed",
-                { ...cancelScope(rule), exceptJobIds: [existing.id] },
+                { ...cancelScope(rule), exceptUnchangedJobs: [reviewedState(existing)] },
             );
             expect(jobRepository.findForClientAutomationReview).toHaveBeenCalledWith(branchId, 1, [rule.id]);
             expect(jobRepository.upsertPendingForRuleGeneration).toHaveBeenCalledWith(
                 expect.objectContaining({ dedupeKey: existing.dedupeKey }), rule.updatedAt, false, true, expect.anything(),
             );
+        });
+
+        it("passes the stored payload, recipient and slot in the tick cancellation exception", async () => {
+            const { service, jobRepository, rule, existing } = await setupScheduledRule();
+            existing.payload.templateVariables[SMS_DELIVERY_SNAPSHOT_VARIABLE] = "stored-delivery-snapshot";
+
+            await service.syncClientRulesForClient(branchId, 1, false, true, tickOptions);
+
+            expect(jobRepository.cancelPendingForRuleGeneration).toHaveBeenCalledWith(
+                branchId, rule.id, rule.updatedAt, false, "Client data changed",
+                { ...cancelScope(rule), exceptUnchangedJobs: [reviewedState(existing)] },
+            );
+            const candidate = jobRepository.upsertPendingForRuleGeneration.mock.calls[0][0] as MessageTriggerJobEntity;
+            expect(candidate.payload.templateVariables[SMS_DELIVERY_SNAPSHOT_VARIABLE]).toBeUndefined();
         });
 
         it.each([
@@ -7190,7 +7207,7 @@ describe("MessageTriggerService", () => {
 
             expect(jobRepository.cancelPendingForRuleGeneration).toHaveBeenCalledWith(
                 branchId, rule.id, rule.updatedAt, false, "Client data changed",
-                { ...cancelScope(rule), ...(matches ? { exceptJobIds: [existing.id] } : {}) },
+                { ...cancelScope(rule), ...(matches ? { exceptUnchangedJobs: [reviewedState(existing)] } : {}) },
             );
             expect(jobRepository.upsertPendingForRuleGeneration).not.toHaveBeenCalled();
         });

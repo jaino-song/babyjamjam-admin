@@ -5,8 +5,12 @@ import type { Prisma } from "@prisma/client";
 import type { MessageTriggerRecipientType } from "domain/constants/message-trigger-catalog";
 import type { ClientHistoryScope, MessageHistoryPageQuery } from "domain/repositories/message-log.repository.interface";
 
+export type MessageTriggerJobCancellationException = Pick<MessageTriggerJobEntity, "id" | "recipientPhone" | "scheduledFor"> & {
+    payload: MessageTriggerJobEntity["payload"] | Prisma.JsonValue;
+};
+
 export interface MessageTriggerJobCancellationScope {
-    exceptJobIds?: string[];
+    exceptUnchangedJobs?: MessageTriggerJobCancellationException[];
     preserveReceiptRecoveryChild?: boolean;
     clientId?: number;
     employeeScheduleId?: number;

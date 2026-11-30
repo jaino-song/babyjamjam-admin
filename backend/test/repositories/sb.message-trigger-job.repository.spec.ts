@@ -1682,11 +1682,21 @@ describe("SbMessageTriggerJobRepository", () => {
         }
     });
 
-    it("adds a cancellation exception only for nonempty job id lists", async () => {
+    it("adds a cancellation exception only for jobs that still match the reviewed state", async () => {
         const updatedAt = new Date("2026-07-09T00:00:00.123Z");
         const scope = { clientId: 1, preserveReceiptRecoveryChild: true, needsSetup: "within_window" } as const;
-        const exceptJobIds = ["kept-1", "kept-2"];
-        for (const cancellationScope of [scope, { ...scope, exceptJobIds: [] }, { ...scope, exceptJobIds }]) {
+        const exceptUnchangedJobs = [
+            { id: "kept-1", recipientPhone: "010-0000-0001", scheduledFor: new Date("2026-07-10T00:00:00.000Z"),
+                payload: { recipientName: "Reviewed recipient" } },
+            { id: "kept-2", recipientPhone: null, scheduledFor: new Date("2026-07-11T00:00:00.123Z"),
+                payload: { recipientName: "Other reviewed recipient" } },
+        ] as const;
+        const cyclicPayload: Record<string, Prisma.JsonValue> = {};
+        cyclicPayload["self"] = cyclicPayload;
+        const unserializableJob = { ...exceptUnchangedJobs[0], id: "malformed-job", payload: cyclicPayload };
+        const scopes = [scope, { ...scope, exceptUnchangedJobs: [] },
+            { ...scope, exceptUnchangedJobs: [...exceptUnchangedJobs, unserializableJob] }];
+        for (const cancellationScope of scopes) {
             queryRaw
                 .mockResolvedValueOnce([{ id: "rule-1", branch_id: "branch-1", jobs_stale: false, updated_at: updatedAt }])
                 .mockResolvedValueOnce([{ id: "canceled-job" }]);
@@ -1700,16 +1710,20 @@ describe("SbMessageTriggerJobRepository", () => {
         const withoutExceptions = updateAt(1);
         const withEmptyList = updateAt(3);
         const withExceptions = updateAt(5);
-        const exceptionPredicate = /\s+AND\s+id\s+NOT\s+IN\s*\(\s*,\s*\)/;
+        const exceptionPredicate = /\s+AND\s+NOT\s*\(\s*id\s*=\s*AND\s+recipient_phone\s+IS\s+NOT\s+DISTINCT\s+FROM\s+AND\s+scheduled_for\s*=\s*AND\s+payload\s*=\s*::jsonb\s*\)/g;
         const originalSql = getSqlText(withoutExceptions);
         const exceptionSql = getSqlText(withExceptions);
         const normalizeSql = (sql: string) => sql.replace(/\s+/g, " ").trim();
-        expect(originalSql).not.toMatch(exceptionPredicate);
+        expect(originalSql.match(exceptionPredicate)).toBeNull();
         expect(getSqlText(withEmptyList)).toBe(originalSql);
         expect(withEmptyList.values).toEqual(withoutExceptions.values);
-        expect(exceptionSql).toMatch(exceptionPredicate);
+        expect(exceptionSql.match(exceptionPredicate) ?? []).toHaveLength(exceptUnchangedJobs.length);
         expect(normalizeSql(exceptionSql.replace(exceptionPredicate, " "))).toBe(normalizeSql(originalSql));
-        expect(withExceptions.values).toEqual([...withoutExceptions.values, ...exceptJobIds]);
+        expect(withExceptions.values).toEqual([
+            ...withoutExceptions.values,
+            ...exceptUnchangedJobs.flatMap(({ id, recipientPhone, scheduledFor, payload }) =>
+                [id, recipientPhone, scheduledFor, JSON.stringify(payload)]),
+        ]);
     });
 
     it.each([

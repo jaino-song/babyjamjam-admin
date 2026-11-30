@@ -1714,8 +1714,20 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
             if (scope.scheduledBefore !== undefined) {
                 predicates.push(Prisma.sql`scheduled_for < ${scope.scheduledBefore}`);
             }
-            if (scope.exceptJobIds?.length) {
-                predicates.push(Prisma.sql`id NOT IN (${Prisma.join(scope.exceptJobIds)})`);
+            for (const job of scope.exceptUnchangedJobs ?? []) {
+                let payload: string | undefined;
+                try {
+                    payload = JSON.stringify(job.payload);
+                } catch {
+                    // Without a comparable payload, the row remains eligible for cancellation.
+                    continue;
+                }
+                if (payload === undefined) continue;
+
+                predicates.push(Prisma.sql`NOT (id = ${job.id}
+                    AND recipient_phone IS NOT DISTINCT FROM ${job.recipientPhone}
+                    AND scheduled_for = ${job.scheduledFor}
+                    AND payload = ${payload}::jsonb)`);
             }
 
             const canceled = await writeTransaction.$queryRaw<Array<{ id: string }>>(Prisma.sql`

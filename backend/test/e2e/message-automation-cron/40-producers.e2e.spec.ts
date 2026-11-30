@@ -10,7 +10,13 @@ import { createAgentAutomationQuestion } from "application/agent/agent-automatio
 import { parseTaskAutomationArtifact } from "application/agent/agent-task-automation-artifact";
 import { agentBindingHash } from "domain/repositories/agent-linked-action.types";
 import { MessageTriggerJobEntity } from "domain/entities/message-trigger-job.entity";
+import {
+    MESSAGE_TRIGGER_JOB_REPOSITORY,
+    type IMessageTriggerJobRepository,
+    type MessageTriggerJobCancellationException,
+} from "domain/repositories/message-trigger-job.repository.interface";
 import { SbMessageTriggerJobRepository } from "infrastructure/database/repositories/sb.message-trigger-job.repository";
+import { MessageModule } from "module/message.module";
 import { MESSAGE_CRON_OWNER_USER_ID } from "../helpers/message-automation-cron.helper";
 import type { AgentContext } from "application/agent/agent-context";
 import { Prisma } from "@prisma/client";
@@ -525,9 +531,74 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
             where: { branchId: MESSAGE_CRON_BRANCH_ID, clientId, status: "pending", recipientPhone: phone },
         });
 
-        const scheduledJobState = ({ id, ruleId, status, canceledAt, cancelReason, recipientPhone, updatedAt }:
-            Awaited<ReturnType<typeof pendingScheduledClientJobs>>[number]) =>
+        type ScheduledJob = Awaited<ReturnType<typeof pendingScheduledClientJobs>>[number];
+
+        const scheduledJobState = ({ id, ruleId, status, canceledAt, cancelReason, recipientPhone, updatedAt }: ScheduledJob) =>
             ({ id, ruleId, status, canceledAt, cancelReason, recipientPhone, updatedAt });
+
+        const reviewedJobState = ({ id, recipientPhone, scheduledFor, payload }: ScheduledJob) =>
+            ({ id, recipientPhone, scheduledFor, payload });
+
+        async function cancelReviewedJob(clientId: number, ruleId: string, reviewed: MessageTriggerJobCancellationException) {
+            const repository = harness.app.select(MessageModule)
+                .get<IMessageTriggerJobRepository>(MESSAGE_TRIGGER_JOB_REPOSITORY, { strict: true });
+            const rule = await prisma.message_trigger_rule.findUniqueOrThrow({
+                where: { id: ruleId, branchId: MESSAGE_CRON_BRANCH_ID },
+            });
+            return repository.cancelPendingForRuleGeneration(
+                MESSAGE_CRON_BRANCH_ID, rule.id, rule.updatedAt, false, "Client data changed",
+                { clientId, needsSetup: "within_window",
+                    ...(rule.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE ? { preserveReceiptRecoveryChild: true } : {}),
+                    exceptUnchangedJobs: [reviewed] },
+            );
+        }
+
+        it("keeps scheduled rows when their reviewed state still matches the database", async () => {
+            const { clientId, before } = await seedScheduledClient("19");
+
+            for (const job of before) {
+                await expect(cancelReviewedJob(clientId, job.ruleId, reviewedJobState(job))).resolves.toBe(0);
+            }
+
+            expect((await pendingScheduledClientJobs(clientId)).map(scheduledJobState)).toEqual(before.map(scheduledJobState));
+        }, 30_000);
+
+        it.each([
+            { tag: "20", field: "recipient_phone", change: (clientId: number, job: ScheduledJob) =>
+                prisma.message_trigger_job.update({
+                    where: { id: job.id, branchId: MESSAGE_CRON_BRANCH_ID, clientId },
+                    data: { recipientPhone: clientPhone("23") },
+                }) },
+            { tag: "21", field: "payload", change: (clientId: number, job: ScheduledJob) => {
+                const { payload } = job;
+                if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("Expected a job payload object");
+                return prisma.message_trigger_job.update({
+                    where: { id: job.id, branchId: MESSAGE_CRON_BRANCH_ID, clientId },
+                    data: { payload: { ...payload, recipientName: "Refreshed recipient" } },
+                });
+            } },
+            { tag: "22", field: "scheduled_for", change: async (clientId: number, job: ScheduledJob) => {
+                // A microsecond change is visible in PostgreSQL but rounds away in a JS Date.
+                expect(await prisma.$executeRaw`
+                    UPDATE "message_trigger_job" SET scheduled_for = scheduled_for + interval '1 microsecond'
+                    WHERE id = ${job.id} AND branch_id = ${MESSAGE_CRON_BRANCH_ID}::uuid AND client_id = ${clientId}
+                `).toBe(1);
+            } },
+        ])("cancels the same row id when $field changed after the review", async ({ tag, change }) => {
+            const { clientId, before } = await seedScheduledClient(tag);
+            const job = before.find((job) => job.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE);
+            if (!job) throw new Error("Expected a scheduled end notice");
+            const reviewed = reviewedJobState(job);
+
+            await change(clientId, job);
+
+            await expect(cancelReviewedJob(clientId, job.ruleId, reviewed)).resolves.toBe(1);
+            await expect(prisma.message_trigger_job.findUniqueOrThrow({
+                where: { id: reviewed.id, branchId: MESSAGE_CRON_BRANCH_ID, clientId },
+            })).resolves.toMatchObject({ status: "canceled", cancelReason: "Client data changed" });
+            expect((await pendingScheduledClientJobs(clientId)).map(scheduledJobState))
+                .toEqual(before.filter((job) => job.id !== reviewed.id).map(scheduledJobState));
+        }, 30_000);
 
         it("keeps every unchanged scheduled client job pending without updating it", async () => {
             const { clientId, before } = await seedScheduledClient("11");
