@@ -6,6 +6,7 @@ import type { MessageTriggerRecipientType } from "domain/constants/message-trigg
 import type { ClientHistoryScope, MessageHistoryPageQuery } from "domain/repositories/message-log.repository.interface";
 
 export interface MessageTriggerJobCancellationScope {
+    exceptJobIds?: string[];
     preserveReceiptRecoveryChild?: boolean;
     clientId?: number;
     employeeScheduleId?: number;

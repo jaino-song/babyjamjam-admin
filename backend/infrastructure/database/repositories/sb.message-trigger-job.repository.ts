@@ -1714,6 +1714,9 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
             if (scope.scheduledBefore !== undefined) {
                 predicates.push(Prisma.sql`scheduled_for < ${scope.scheduledBefore}`);
             }
+            if (scope.exceptJobIds?.length) {
+                predicates.push(Prisma.sql`id NOT IN (${Prisma.join(scope.exceptJobIds)})`);
+            }
 
             const canceled = await writeTransaction.$queryRaw<Array<{ id: string }>>(Prisma.sql`
                 UPDATE "message_trigger_job"

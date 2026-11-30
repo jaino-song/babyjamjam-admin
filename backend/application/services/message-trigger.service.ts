@@ -583,7 +583,6 @@ function decodeClientUpcomingCursor(
 type ClientRuleJobCandidate = {
     rule: MessageTriggerRuleEntity;
     job: MessageTriggerJobEntity;
-    rebuildAfterCancel?: boolean;
 };
 
 type PendingJobPersistence = "handled" | "conflict" | "suppressed";
@@ -2881,7 +2880,6 @@ export class MessageTriggerService {
         const rules = allRules.filter((rule) => rule.recipientType === MessageTriggerRecipientType.CLIENT
             && (!intentOptions?.taskOrigin || this.referenceIncludesClientRule(intentOptions.taskAutomationReference, branchId, client, rule)));
 
-        let canceledRuleIds: Set<string> | undefined;
         if (includePast) {
             if (!intentOptions?.preserveExisting) {
                 await this.cancelPendingJobsForClient(
@@ -2896,18 +2894,21 @@ export class MessageTriggerService {
                 (rule) => rule.offsetType === MessageTriggerOffsetType.IMMEDIATE,
             );
             const nonImmediateRules = rules.filter(
-                (rule) => rule.offsetType !== MessageTriggerOffsetType.IMMEDIATE
-                    && !(suppressGreeting && rule.templateKey === MessageTriggerTemplateKey.CLIENT_GREETING),
+                (rule) => rule.offsetType !== MessageTriggerOffsetType.IMMEDIATE,
             );
 
             if (nonImmediateRules.length > 0) {
-                await this.cancelPendingJobsForClient(
-                    branchId,
-                    nonImmediateRules,
-                    clientId,
-                    "Client data changed",
-                );
-                canceledRuleIds = new Set(nonImmediateRules.map((rule) => rule.id));
+                if (intentOptions?.preserveExisting === true) {
+                    const exceptions = await this.findUnchangedClientJobIds(branchId, clientId, nonImmediateRules, client);
+                    await this.cancelPendingJobsForClient(branchId, nonImmediateRules, clientId, "Client data changed", exceptions);
+                } else {
+                    await this.cancelPendingJobsForClient(
+                        branchId,
+                        nonImmediateRules,
+                        clientId,
+                        "Client data changed",
+                    );
+                }
             }
 
             await this.refreshPendingImmediateClientJobs(branchId, immediateRules, clientId, client);
@@ -2926,7 +2927,7 @@ export class MessageTriggerService {
             }
             const job = this.buildClientJob(rule, client);
             if (!job) continue;
-            candidateJobs.push({ rule, job, rebuildAfterCancel: canceledRuleIds?.has(rule.id) });
+            candidateJobs.push({ rule, job });
         }
 
         if (caregiverRules.length) {
@@ -2949,13 +2950,13 @@ export class MessageTriggerService {
             await this.retainExistingMixedBatchClientSlots(branchId, jobsToPersist, intentOptions.stableBatchAt);
         }
 
-        await this.persistClientRuleBatch(jobsToPersist, ({ rule, job, rebuildAfterCancel }) =>
+        await this.persistClientRuleBatch(jobsToPersist, ({ rule, job }) =>
             this.persistPendingJob(
                 job,
                 rule,
                 includePast,
                 false,
-                !rebuildAfterCancel && intentOptions?.preserveExisting === true,
+                intentOptions?.preserveExisting === true,
                 undefined,
                 intentOptions?.taskOrigin ? intentOptions.taskAutomationReference : undefined,
             ),
@@ -3258,7 +3259,7 @@ export class MessageTriggerService {
             if (includePast && options?.preserveExisting && options.stableBatchAt) {
                 await this.retainExistingMixedBatchClientSlots(branchId, jobsToPersist, options.stableBatchAt, tx);
             }
-            await this.persistClientRuleBatch(jobsToPersist, async ({ rule, job, rebuildAfterCancel }) => {
+            await this.persistClientRuleBatch(jobsToPersist, async ({ rule, job }) => {
                 if (completedSlots.has(job.dedupeKey)) return "handled";
                 if (conflicts.has(job.dedupeKey)) {
                     const persisted = await this.jobRepository.upsertPendingForRuleGeneration(job, rule.updatedAt, rule.jobsStale, options?.preserveExisting === true, tx);
@@ -3267,7 +3268,7 @@ export class MessageTriggerService {
                     return "handled";
                 }
                 return this.persistPendingJob(job, rule, includePast, isCaregiverTriggerTemplate(rule.templateKey) ? rule.jobsStale : false,
-                    !rebuildAfterCancel && options?.preserveExisting === true, tx, options?.taskOrigin ? options.taskAutomationReference : undefined);
+                    options?.preserveExisting === true, tx, options?.taskOrigin ? options.taskAutomationReference : undefined);
             }, tx);
         }, transaction);
     }
@@ -4310,13 +4311,57 @@ export class MessageTriggerService {
         return Number.isNaN(parsed.getTime()) ? null : parsed;
     }
 
+    private async findUnchangedClientJobIds(
+        branchId: string,
+        clientId: number,
+        rules: MessageTriggerRuleEntity[],
+        client: ClientTriggerSource,
+    ): Promise<Map<string, string[]>> {
+        const candidates = new Map<string, MessageTriggerJobEntity>();
+        for (const rule of rules) {
+            if (rule.eventType === MessageTriggerEventType.CLIENT_CREATED && !client.createdAt) continue;
+            const candidate = this.buildClientJob(rule, client);
+            if (candidate) candidates.set(rule.id, candidate);
+        }
+
+        const exceptions = new Map<string, string[]>();
+        const existing = await this.jobRepository.findForClientAutomationReview(branchId, clientId, rules.map((rule) => rule.id));
+        if (existing.length > 500) return exceptions;
+
+        for (const row of existing) {
+            const candidate = candidates.get(row.ruleId);
+            if (!candidate || (row.status !== "pending" && row.status !== "processing")) continue;
+
+            try {
+                if (row.dedupeKey !== candidate.dedupeKey
+                    || row.templateKey !== candidate.templateKey
+                    || row.recipientType !== candidate.recipientType
+                    || row.scheduledFor.getTime() !== candidate.scheduledFor.getTime()
+                    || row.employeeScheduleId !== null
+                    || row.recipientPhone !== candidate.recipientPhone
+                    || agentBindingHash(agentAutomationSourcePayload(row.payload, row.templateKey))
+                        !== agentBindingHash(agentAutomationSourcePayload(candidate.payload, row.templateKey))) continue;
+            } catch {
+                // A malformed row is not eligible for an exception.
+                continue;
+            }
+
+            const ids = exceptions.get(row.ruleId);
+            if (ids) ids.push(row.id);
+            else exceptions.set(row.ruleId, [row.id]);
+        }
+        return exceptions;
+    }
+
     private async cancelPendingJobsForClient(
         branchId: string,
         rules: MessageTriggerRuleEntity[],
         clientId: number,
         reason: string,
+        exceptJobIdsByRule?: Map<string, string[]>,
     ): Promise<void> {
         for (const rule of rules) {
+            const exceptJobIds = exceptJobIdsByRule?.get(rule.id);
             await this.jobRepository.cancelPendingForRuleGeneration(
                 branchId,
                 rule.id,
@@ -4325,7 +4370,8 @@ export class MessageTriggerService {
                 reason,
                 { clientId, ...(rule.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE
                     ? { preserveReceiptRecoveryChild: true } : {}), needsSetup: rule.offsetType !== MessageTriggerOffsetType.IMMEDIATE
-                    && rule.eventType !== MessageTriggerEventType.EMPLOYEE_ASSIGNED ? "within_window" : undefined },
+                    && rule.eventType !== MessageTriggerEventType.EMPLOYEE_ASSIGNED ? "within_window" : undefined,
+                ...(exceptJobIds?.length ? { exceptJobIds } : {}) },
             );
         }
     }

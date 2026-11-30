@@ -485,6 +485,8 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
             // fixture also configures the two rules that use the client's end date.
             await prisma.message_trigger_rule.createMany({ data: endRules, skipDuplicates: true });
             const endDate = kstDate(14);
+            // Keep this client without authority or coverage records so a preserving
+            // tick leaves an exact match's updatedAt unchanged.
             const clientId = await createSilentClient(tag, { endDate, smsAutomationEnabled: true });
             await triggers.syncClientRulesForClient(MESSAGE_CRON_BRANCH_ID, clientId, false);
             const before = await pendingScheduledClientJobs(clientId);
@@ -496,7 +498,7 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
             return { clientId, endDate, before };
         }
 
-        async function runClientReevaluationTick(clientId: number) {
+        async function writeClientReevaluationIntent(clientId: number) {
             await prisma.$transaction((tx) => persistClientMessageAutomationIntent(tx, {
                 branchId: MESSAGE_CRON_BRANCH_ID,
                 clientId,
@@ -504,20 +506,38 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
                 suppressGreeting: true,
                 intentAt: new Date(),
             }));
+        }
+
+        async function runClientReevaluationTick(clientId: number) {
+            await writeClientReevaluationIntent(clientId);
             const intentKey = getClientAutomationIntentDedupeKey(MESSAGE_CRON_BRANCH_ID, clientId);
             await markIntentDue(intentKey);
             await harness.tick.intents(new Date());
             await expect(prisma.message_trigger_job.findUnique({ where: { dedupeKey: intentKey } })).resolves.toBeNull();
         }
 
-        it("restores every scheduled client job to pending under the same row id", async () => {
+        const changeClientPhone = (clientId: number, phone: string) => prisma.client.update({
+            where: { id: clientId, branchId: MESSAGE_CRON_BRANCH_ID },
+            data: { phone, phoneNormalized: normalizePhone(phone) },
+        });
+
+        const countPendingJobsForPhone = (clientId: number, phone: string) => prisma.message_trigger_job.count({
+            where: { branchId: MESSAGE_CRON_BRANCH_ID, clientId, status: "pending", recipientPhone: phone },
+        });
+
+        const scheduledJobState = ({ id, ruleId, status, canceledAt, cancelReason, recipientPhone, updatedAt }:
+            Awaited<ReturnType<typeof pendingScheduledClientJobs>>[number]) =>
+            ({ id, ruleId, status, canceledAt, cancelReason, recipientPhone, updatedAt });
+
+        it("keeps every unchanged scheduled client job pending without updating it", async () => {
             const { clientId, before } = await seedScheduledClient("11");
 
             await runClientReevaluationTick(clientId);
 
             const after = await pendingScheduledClientJobs(clientId);
-            expect(after.map(({ id, ruleId, status, canceledAt, cancelReason }) => ({ id, ruleId, status, canceledAt, cancelReason })))
-                .toEqual(before.map(({ id, ruleId }) => ({ id, ruleId, status: "pending", canceledAt: null, cancelReason: null })));
+            expect(after.map(scheduledJobState)).toEqual(before.map((job) => ({
+                ...scheduledJobState(job), status: "pending", canceledAt: null, cancelReason: null,
+            })));
         }, 30_000);
 
         it("cancels the old slots and schedules one pending job per rule after the end date moves", async () => {
@@ -539,20 +559,74 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
                 .toEqual(before.map(({ ruleId, scheduledFor }) => ({ ruleId, scheduledFor: new Date(scheduledFor.getTime() + dateShiftMs) })));
         }, 30_000);
 
-        it("refreshes the raw recipient phone on the same pending rows after the phone changes", async () => {
+        it("cancels old-phone jobs when the direct sync did not run again", async () => {
             const { clientId, before } = await seedScheduledClient("13");
             const phone = clientPhone("14");
-            expect(before.map((job) => job.recipientPhone)).not.toContain(phone);
-            await prisma.client.update({
-                where: { id: clientId, branchId: MESSAGE_CRON_BRANCH_ID },
-                data: { phone, phoneNormalized: normalizePhone(phone) },
-            });
+            const oldPhone = clientPhone("13");
+            expect(before.every((job) => job.recipientPhone === oldPhone)).toBe(true);
+            await changeClientPhone(clientId, phone);
 
             await runClientReevaluationTick(clientId);
 
-            const pending = await pendingScheduledClientJobs(clientId);
-            expect(pending.map(({ id, status, recipientPhone }) => ({ id, status, recipientPhone })))
-                .toEqual(before.map(({ id }) => ({ id, status: "pending", recipientPhone: phone })));
+            await expect(countPendingJobsForPhone(clientId, oldPhone)).resolves.toBe(0);
+            const oldJobs = await prisma.message_trigger_job.findMany({
+                where: { branchId: MESSAGE_CRON_BRANCH_ID, clientId, id: { in: before.map((job) => job.id) } },
+                orderBy: [{ ruleId: "asc" }, { id: "asc" }],
+            });
+            expect(oldJobs.map(({ id, status, cancelReason }) => ({ id, status, cancelReason })))
+                .toEqual(before.map(({ id }) => ({ id, status: "canceled", cancelReason: "Client data changed" })));
+        }, 30_000);
+
+        it("keeps the same jobs and timestamps after a direct sync refreshes the phone", async () => {
+            const { clientId, before } = await seedScheduledClient("15");
+            const phone = clientPhone("16");
+            await changeClientPhone(clientId, phone);
+            await triggers.syncClientRulesForClient(MESSAGE_CRON_BRANCH_ID, clientId, false);
+            const refreshed = await pendingScheduledClientJobs(clientId);
+            expect(refreshed.map(({ id, recipientPhone }) => ({ id, recipientPhone })))
+                .toEqual(before.map(({ id }) => ({ id, recipientPhone: phone })));
+
+            await runClientReevaluationTick(clientId);
+
+            const after = await pendingScheduledClientJobs(clientId);
+            expect(after.map(scheduledJobState)).toEqual(refreshed.map(scheduledJobState));
+        }, 30_000);
+
+        it("consumes a re-armed intent on the next tick and cancels its old-phone jobs", async () => {
+            const { clientId, before } = await seedScheduledClient("17");
+            const oldPhone = clientPhone("17");
+            expect(before.every((job) => job.recipientPhone === oldPhone)).toBe(true);
+            await writeClientReevaluationIntent(clientId);
+            const intentKey = getClientAutomationIntentDedupeKey(MESSAGE_CRON_BRANCH_ID, clientId);
+            const where = { dedupeKey: intentKey };
+            await markIntentDue(intentKey);
+            const originalMarker = await prisma.message_trigger_job.findUniqueOrThrow({ where });
+
+            const sync = triggers.syncClientRulesForClient.bind(triggers);
+            let rearmed = false;
+            const spy = jest.spyOn(triggers, "syncClientRulesForClient").mockImplementation(async (...args) => {
+                await sync(...args);
+                if (!rearmed && args[0] === MESSAGE_CRON_BRANCH_ID && args[1] === clientId) {
+                    rearmed = true;
+                    await changeClientPhone(clientId, clientPhone("18"));
+                    await writeClientReevaluationIntent(clientId);
+                }
+            });
+            try {
+                await harness.tick.intents(new Date());
+                expect(rearmed).toBe(true);
+                await expect(prisma.message_trigger_job.findUnique({ where }))
+                    .resolves.toMatchObject({ id: originalMarker.id, status: "failed", attempts: 0 });
+                await expect(countPendingJobsForPhone(clientId, oldPhone)).resolves.toBe(before.length);
+            } finally {
+                spy.mockRestore();
+            }
+
+            await markIntentDue(intentKey);
+            await harness.tick.intents(new Date());
+
+            await expect(prisma.message_trigger_job.findUnique({ where })).resolves.toBeNull();
+            await expect(countPendingJobsForPhone(clientId, oldPhone)).resolves.toBe(0);
         }, 30_000);
     });
 

@@ -32,6 +32,7 @@ export async function fulfillClientMessageAutomationIntent(params: {
     const claimed = await withoutEntityChangeHints(() => params.prisma.$queryRaw<Array<{
         id: string;
         scheduled_for: Date | string;
+        updated_at: Date | string;
     }>>(Prisma.sql`
         WITH claim_clock AS (
             SELECT date_trunc('milliseconds', clock_timestamp()) AS claimed_at
@@ -74,9 +75,9 @@ export async function fulfillClientMessageAutomationIntent(params: {
                 updated_at = candidate.claimed_at
             FROM candidate
             WHERE job.id = candidate.id
-            RETURNING job.id, job.scheduled_for, candidate.is_approved
+            RETURNING job.id, job.scheduled_for, job.updated_at, candidate.is_approved
         )
-        SELECT id, scheduled_for
+        SELECT id, scheduled_for, updated_at
         FROM updated
         WHERE is_approved;
     `));
@@ -122,6 +123,7 @@ export async function fulfillClientMessageAutomationIntent(params: {
                 status: "failed",
                 cancelReason: MESSAGE_AUTOMATION_INTENT_RETRY_REASON,
                 canceledByUser: false,
+                updatedAt: claim.updated_at instanceof Date ? claim.updated_at : new Date(claim.updated_at),
             },
         });
         return true;

@@ -1682,6 +1682,36 @@ describe("SbMessageTriggerJobRepository", () => {
         }
     });
 
+    it("adds a cancellation exception only for nonempty job id lists", async () => {
+        const updatedAt = new Date("2026-07-09T00:00:00.123Z");
+        const scope = { clientId: 1, preserveReceiptRecoveryChild: true, needsSetup: "within_window" } as const;
+        const exceptJobIds = ["kept-1", "kept-2"];
+        for (const cancellationScope of [scope, { ...scope, exceptJobIds: [] }, { ...scope, exceptJobIds }]) {
+            queryRaw
+                .mockResolvedValueOnce([{ id: "rule-1", branch_id: "branch-1", jobs_stale: false, updated_at: updatedAt }])
+                .mockResolvedValueOnce([{ id: "canceled-job" }]);
+            await expect(repository.cancelPendingForRuleGeneration(
+                "branch-1", "rule-1", updatedAt, false, "Client data changed", cancellationScope,
+            )).resolves.toBe(1);
+        }
+
+        expect(queryRaw).toHaveBeenCalledTimes(6);
+        const updateAt = (index: number) => queryRaw.mock.calls[index][0] as Prisma.Sql;
+        const withoutExceptions = updateAt(1);
+        const withEmptyList = updateAt(3);
+        const withExceptions = updateAt(5);
+        const exceptionPredicate = /\s+AND\s+id\s+NOT\s+IN\s*\(\s*,\s*\)/;
+        const originalSql = getSqlText(withoutExceptions);
+        const exceptionSql = getSqlText(withExceptions);
+        const normalizeSql = (sql: string) => sql.replace(/\s+/g, " ").trim();
+        expect(originalSql).not.toMatch(exceptionPredicate);
+        expect(getSqlText(withEmptyList)).toBe(originalSql);
+        expect(withEmptyList.values).toEqual(withoutExceptions.values);
+        expect(exceptionSql).toMatch(exceptionPredicate);
+        expect(normalizeSql(exceptionSql.replace(exceptionPredicate, " "))).toBe(normalizeSql(originalSql));
+        expect(withExceptions.values).toEqual([...withoutExceptions.values, ...exceptJobIds]);
+    });
+
     it.each([
         {
             name: "a delayed R1 generation",
