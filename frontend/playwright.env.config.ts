@@ -5,7 +5,7 @@ import { resolveE2eTarget } from "./tests/env-e2e/target";
 /**
  * Real-login E2E against a running environment: local dev or the preview deploy.
  *   pnpm e2e:dev      → http://localhost:3000 (starts `pnpm run dev` unless one is running; needs the local backend)
- *   pnpm e2e:preview  → https://preview.admin.babyjamjam.com (PREVIEW USES THE PRODUCTION DB — test client/branch only)
+ *   pnpm e2e:preview  → https://preview.admin.babyjamjam.com (shared dev DB, test client/branch only)
  * Credentials come from the git-ignored frontend/.env.local; see tests/env-e2e/target.ts.
  */
 const target = resolveE2eTarget();
@@ -16,7 +16,7 @@ export default defineConfig({
   testMatch: "**/*.env-e2e.ts",
   globalSetup: "./tests/env-e2e/global-setup",
   // One worker, no retries: every login counts toward the backend's 5-per-15-minutes limit,
-  // and preview writes land in the production DB.
+  // and preview writes land in the shared dev DB.
   fullyParallel: false,
   workers: 1,
   retries: 0,

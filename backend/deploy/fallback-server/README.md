@@ -281,7 +281,9 @@ reported as mathematically zero downtime.
 production target from the current `api.babyjamjam.com` A-record set. The
 canonical A-record hash must match either the protected Lightsail identity or
 the protected LightNode identity. Unknown, mixed, missing, or changed routing
-fails closed before either deployment job starts. Preview always targets Cloud Run.
+fails closed before either deployment job starts. Preview targets Cloud Run and
+uses the dev database. Its deployment gate checks `apply-dev`, while the `main`
+gate checks `apply-production` for LightNode's production database.
 
 To require LightNode for one approved production release, use a direct GitHub
 merge commit into `main` with a custom body (`gh pr merge --merge --body-file`).

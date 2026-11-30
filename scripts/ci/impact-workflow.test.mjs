@@ -134,6 +134,45 @@ function withApprovedDeployAdditionsAtBase(text,label) {
   assert.ok(block.endsWith(verifier),`${label}: the provider verifier ends deploy-lightnode`);
   return withApprovedLightnodeLeaseCommentAtBase(text.replace(block,block.slice(0,-verifier.length)),label);
 }
+// BJJ-599 routes preview patches and Cloud Run drift recovery to the dev database.
+const cloudRunSchemaDriftMessage = '            echo "::error::/health/schema reports schema drift — the database this backend uses is missing columns the code expects (BJJ-484). Check Cloud Run logs for the missing columns, then run Database Patches with target=';
+const stagingPatchEdits = [
+  {
+    job: 'wait-database-patches',
+    before: [
+      '          # BJJ-484: preview and main backends both use the production database,',
+      '          # so the production patch job must have succeeded on either branch.',
+      '          REQUIRED_JOB_NAME: apply production database patches',
+      '',
+    ].join('\n'),
+    after: [
+      "          # Wait for the job that patches the deployed backend's database.",
+      "          REQUIRED_JOB_NAME: ${{ github.ref_name == 'preview' && 'apply dev database patches' || 'apply production database patches' }}",
+      '',
+    ].join('\n'),
+  },
+  {
+    job: 'deploy-cloudrun',
+    before: `${cloudRunSchemaDriftMessage}production."\n`,
+    after: `${cloudRunSchemaDriftMessage}dev."\n`,
+  },
+];
+function withApprovedStagingPatchRoutingAtBase(text, label) {
+  for (const {job, before, after} of stagingPatchEdits) {
+    const block = jobText(text, job);
+    assert.ok(block, `${label}: ${job} exists`);
+    assert.equal(text.split(after).length - 1, 1, `${label}: approved ${job} edit occurs exactly once`);
+    assert.ok(block.includes(after), `${label}: approved edit belongs to ${job}`);
+    assert.equal(text.includes(before), false, `${label}: old ${job} text is gone`);
+    text = text.replace(after, before);
+  }
+  return text;
+}
+function backendWorkflowAtBase(text, label) {
+  const deploy = withApprovedDeployAdditionsAtBase(text, label);
+  const concurrency = withPreviewConcurrencyAtBase(deploy, label);
+  return withApprovedStagingPatchRoutingAtBase(concurrency, label);
+}
 // Keep the deployer behavior test directly after the deployer contract command.
 // Project it out so the rest of the step is still compared exactly.
 const standbyContractStep = 'Verify backend deployment automation contracts';
@@ -350,7 +389,9 @@ test('backend scope reads the protected helper and bootstraps full coverage when
   assert.deepEqual(run('pull_request', base, commit()), full);
 });
 test('backend auth matrix/steps and every operational/deploy block remain byte-identical',()=>{
-  const before=old('backend-ci.yml'),current=read('backend-ci.yml'),after=withPreviewConcurrencyAtBase(withApprovedDeployAdditionsAtBase(current,'backend-ci.yml'),'backend-ci.yml');const a=parse(before).jobs,b=parse(after).jobs;
+  const before = old('backend-ci.yml'), current = read('backend-ci.yml');
+  const after = backendWorkflowAtBase(current, 'backend-ci.yml');
+  const a = parse(before).jobs, b = parse(after).jobs;
   assertBackendJobChanges(a,b,'backend-ci.yml',['impact','test-scope','checks','unit','real-database']);
   for(const id of Object.keys(a).filter(id=>!['verify','auth-e2e','deploy-lightsail'].includes(id))) {
     assert.equal(jobText(after,id),jobText(before,id),`${id} raw block changed`);assert.deepEqual(b[id],a[id]);
@@ -363,10 +404,16 @@ test('backend auth matrix/steps and every operational/deploy block remain byte-i
   assert.equal(needs(b.verify).includes('auth-e2e'),false);
   for(const [id,original,mutated] of [
     ['deploy-lightnode','"replace $GITHUB_SHA $IMAGE_DIGEST"','"status"'],
+    ['wait-database-patches', 'run: bash backend/deploy/ci/wait-database-patches.sh', 'run: bash backend/deploy/ci/wait-database-patches.sh --unexpected'],
+    ['deploy-cloudrun', 'if [[ "$schema_ok" != "true" ]]; then', 'if [[ "$schema_ok" == "true" ]]; then'],
   ]) {
     assert.equal(current.split(original).length-1,1,`${id}: negative mutation has one exact target`);
-    const mutant=withPreviewConcurrencyAtBase(withApprovedDeployAdditionsAtBase(current.replace(original,mutated),'negative mutation'),'negative mutation');
-    assert.throws(()=>assert.equal(jobText(mutant,id),jobText(before,id),`${id} raw block changed`),/raw block changed/,`${id}: unrelated deployment edits must remain visible to the frozen comparison`);
+    const mutant = backendWorkflowAtBase(current.replace(original, mutated), 'negative mutation');
+    const baseBlock = jobText(before, id);
+    const mutantBlock = jobText(mutant, id);
+    assert.ok(baseBlock?.includes(original), `${id}: frozen block contains the original text`);
+    assert.ok(mutantBlock?.includes(mutated), `${id}: projected block contains the mutation`);
+    assert.notEqual(mutantBlock, baseBlock, `${id}: unrelated deployment edits must remain visible to the frozen comparison`);
   }
 });
 test('LightNode lease comment projection rejects duplicate and unrecognized comment edits',()=>{
@@ -376,6 +423,15 @@ test('LightNode lease comment projection rejects duplicate and unrecognized comm
   assert.throws(()=>withApprovedLightnodeLeaseCommentAtBase(current.replace(lightnodeLeaseComment.after,lightnodeLeaseComment.after.replace('held=true','held=false')),'unrecognized'),/occurs exactly once/);
   const extraComment=current.replace('          expect_status lease_mode required','          # unapproved lease exception\n          expect_status lease_mode required');
   assert.notEqual(jobText(withApprovedLightnodeLeaseCommentAtBase(extraComment,'extra comment'),'deploy-lightnode'),jobText(withApprovedLightnodeLeaseCommentAtBase(current,'approved'),'deploy-lightnode'),'unrecognized extra comments remain visible');
+});
+test('staging patch routing projection rejects duplicate and unrecognized edits', () => {
+  const current = read('backend-ci.yml');
+  for (const {job, before, after} of stagingPatchEdits) {
+    const project = (replacement) => withApprovedStagingPatchRoutingAtBase(current.replace(after, replacement), job);
+    assert.throws(() => project(after + after), /occurs exactly once/);
+    assert.throws(() => project(after.replace(/\n$/, ' # unapproved\n')), /occurs exactly once/);
+    assert.throws(() => project(before + after), /old .* text is gone/);
+  }
 });
 test('mobile advisory keeps every step/service and full suite; only relevance and direct dependency change',()=>{
   const a=parse(old('mobile-ci.yml')).jobs.e2e,b=parse(read('mobile-ci.yml')).jobs.e2e;
@@ -409,7 +465,8 @@ test('service-record-ui reaches all downstream path-filtered required and adviso
 const correctionBase = 'a05682829ef59dd072d07401b6cdcf058c309085';
 const correctionOld = name => execFileSync('git', ['show', `${correctionBase}:.github/workflows/${name}`], {cwd:root,encoding:'utf8'});
 test('backend installs declared compiler before executing CI impact contracts; operational blocks are unchanged', () => {
-  const text = withPreviewConcurrencyAtBase(withApprovedDeployAdditionsAtBase(read('backend-ci.yml'),'backend-ci.yml'),'backend-ci.yml'), workflow = parse(text);
+  const text = backendWorkflowAtBase(read('backend-ci.yml'), 'backend-ci.yml');
+  const workflow = parse(text);
   assertBackendChecksRunner(workflow.jobs.checks);
   const steps = workflow.jobs.checks.steps;
   const contracts = steps.findIndex(step => step.name === 'CI impact routing contracts');
