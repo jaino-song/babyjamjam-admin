@@ -715,10 +715,13 @@ PARAMETER_PATTERNS = {
 }
 TEMPLATE_SECTIONS = ("Parameters:", "Rules:", "Resources:", "Outputs:")
 SECTION_KEY = re.compile(r"  ([A-Za-z0-9]+):")
+YAML_SCALAR_KEYS = {"y", "yes", "n", "no", "true", "false", "on", "off", "null"}
 TAG = r"![A-Za-z][A-Za-z0-9:]*"
+PLAIN_KEY = r"[A-Za-z][A-Za-z0-9_.:/-]*"
 QUOTED_VALUE = re.compile(
-    rf''' *(?:- )?(?:[A-Za-z][A-Za-z0-9_.:/-]*: )?(?:{TAG} )?(?:"[^"]*"|'[^']*')'''
+    rf''' *(?:- )?(?:{PLAIN_KEY}: )?(?:{TAG} )?(?:"[^"]*"|'[^']*')'''
 )
+QUOTED_VALUE_START = re.compile(rf''' *(?:- +)?(?:{PLAIN_KEY}: +)?(?:{TAG} +)?(?P<quote>["'])''')
 QUOTED_KEY = re.compile(r''' *(?:- )?"[^"]*": (?P<value>[^"']*)''')
 VALUE_PREFIX = re.compile(r" *(?:- +)*")
 VALUE_SEPARATOR = re.compile(r":(?: +|$)")
@@ -743,8 +746,10 @@ class AllowlistError(Exception):
         super().__init__(message)
         self.guard = guard
 
-def diagnostic(lines, index, resource, rule, *, allowlist=False, details=""):
+def diagnostic(lines, index, resource, rule, *, allowlist=False, details="", show_whitespace=False):
     found = lines[index] if index < len(lines) else "<end of template>"
+    if show_whitespace:
+        found = repr(found)
     hint = ALLOWLIST_HINT if allowlist else ""
     return f"{resource or 'template'}: line {index + 1}: {rule}; found: {found}{hint}{details}"
 
@@ -777,6 +782,37 @@ def check_top_level(lines):
         reject("F2.MissingTopLevelKey", lines, len(lines), None,
                f"expected top-level key {expected[0]!r}", allowlist=True)
 
+def check_trailing_space(lines, index, resource):
+    line = lines[index]
+    if line.endswith(" "):
+        column = len(line.rstrip(" ")) + 1
+        reject("G1.TrailingSpace", lines, index, resource,
+               f"column {column}: trailing whitespace; remove it", show_whitespace=True)
+
+def quote_form_error(line, quote):
+    offender = quote.start()
+    key = QUOTED_KEY.match(line)
+    if key:
+        offender = key.end()
+        if offender == key.start("value"):
+            return offender, 'a quoted key takes an unquoted value ("key": value); remove the quotes around the value'
+    else:
+        value = QUOTED_VALUE_START.match(line)
+        if value:
+            opener = value.start("quote")
+            indent = indentation(line)
+            gap = re.search(r" {2,}", line[indent:opener])
+            if gap:
+                return indent + gap.start() + 1, "exactly one space is accepted here"
+            closer = line.find(line[opener], opener + 1)
+            if closer == -1:
+                return opener, "this quote is not closed on the same line"
+            return closer + 1, "nothing may follow the closing quote; remove the rest of the line"
+    return offender, (
+        f"{line[offender]} is only accepted as one whole quoted value ending the line "
+        '''(key: "text", - 'text', or "key": value); reword the text or quote the whole value'''
+    )
+
 def check_line_delimiters(lines, index, resource):
     line = lines[index]
     quote = re.search(r'''["']''', line)
@@ -791,9 +827,8 @@ def check_line_delimiters(lines, index, resource):
             return
         key = QUOTED_KEY.fullmatch(line)
         if key is None:
-            reject("G1.QuoteForm", lines, index, resource,
-                   f"column {quote.start() + 1}: {quote[0]} is only accepted as one whole quoted value ending the line "
-                   '''(key: "text", - 'text', or "key": value); reword the text or quote the whole value''')
+            offender, message = quote_form_error(line, quote)
+            reject("G1.QuoteForm", lines, index, resource, f"column {offender + 1}: {message}")
             return
         value_start = key.start("value")
     else:
@@ -867,18 +902,15 @@ def literal_body(lines, index, end, item_indent):
         index += 1
     return body, index
 
-def check_section_delimiters(lines, start, end, resource):
-    literal_start = literal_end = end
-    if resource == UPGRADE_DOCUMENT and SSM_DOCUMENT_TYPE in lines[start:end]:
-        marker = next((i for i in range(start, end) if lines[i] == LITERAL_ITEM), end)
-        if marker < end:
-            # The document shape and pin check validate this literal separately.
-            literal_start = marker + 1
-            _, literal_end = literal_body(lines, literal_start, end, indentation(lines[marker]))
-    for index in range(start, literal_start):
-        check_line_delimiters(lines, index, resource)
-    for index in range(literal_end, end):
-        check_line_delimiters(lines, index, resource)
+def template_yaml_spans(lines, sections):
+    for start, end, resource, _ in sections:
+        if resource == UPGRADE_DOCUMENT and SSM_DOCUMENT_TYPE in lines[start:end]:
+            marker = next((i for i in range(start, end) if lines[i] == LITERAL_ITEM), end)
+            if marker < end:
+                # The document shape and pin check validate this literal separately.
+                yield start, marker + 1, resource
+                _, start = literal_body(lines, marker + 1, end, indentation(lines[marker]))
+        yield start, end, resource
 
 def check_upgrade_heredoc(lines, source, body_start):
     def reject_body(guard, index, rule):
@@ -988,16 +1020,32 @@ def template_sections(lines):
 def check_section_keys(lines):
     headers = {}
     section = None
+    entry = None
+    first = False
     for index, line in enumerate(lines):
         if line in TEMPLATE_SECTIONS:
             section = line
             headers[section] = {}
-        elif section and indentation(line) <= 2 and is_yaml_content(line):
+            entry = None
+        elif section and is_yaml_content(line):
+            indent = indentation(line)
+            if indent > 2:
+                if entry is not None and first and indent != 4:
+                    reject("G2.EntryIndent", lines, index, entry,
+                           "expected the first line under a section key at indentation 4")
+                if indent == 3:
+                    reject("G2.OddIndent", lines, index, entry,
+                           "indentation 3 is not accepted inside a section; use 4")
+                first = False
+                continue
             match = SECTION_KEY.fullmatch(line)
             if match is None:
                 reject("G2.SectionKey", lines, index, None, "expected a section key of the form '  Name:'")
                 continue
             name = match[1]
+            if name[0].isdigit() or name.lower() in YAML_SCALAR_KEYS:
+                reject("G2.ScalarKey", lines, index, name,
+                       f"{name} is read by YAML as a boolean, null or number, not as a name; rename it")
             if name in headers[section]:
                 if section == "Resources:":
                     reject("G2.DuplicateResource", lines, index, name, "expected a unique Resources logical id")
@@ -1006,6 +1054,8 @@ def check_section_keys(lines):
                 else:
                     reject("G2.DuplicateSectionKey", lines, index, name, f"expected a unique {section[:-1]} key")
             headers[section][name] = index
+            entry = name
+            first = True
     return headers
 
 def check_oidc_pattern(lines, parameters):
@@ -1112,11 +1162,16 @@ def check_step_shape(lines, step, end, resource):
     return index
 
 def check_template(lines):
+    sections = list(template_sections(lines))
+    yaml_spans = list(template_yaml_spans(lines, sections))
+    for start, end, resource in yaml_spans:
+        for index in range(start, end):
+            check_trailing_space(lines, index, resource)
     check_top_level(lines)
     headers = check_section_keys(lines)
-    sections = list(template_sections(lines))
-    for start, end, resource, _ in sections:
-        check_section_delimiters(lines, start, end, resource)
+    for start, end, resource in yaml_spans:
+        for index in range(start, end):
+            check_line_delimiters(lines, index, resource)
     oidc_pin = check_oidc_pattern(lines, headers["Parameters:"])
     scripts, upgrade_body_start = [], None
     resources_line = 0
@@ -1176,12 +1231,14 @@ def check_template(lines):
                "expected exactly one runCommand item in the upgrade document")
     return scripts, upgrade_body_start
 
-def check_rejected(name, guard, check, *args):
+def check_rejected(name, guard, check, *args, diagnostic_fragment=None):
     try:
         check(*args)
     except AllowlistError as error:
         if error.guard != guard:
             sys.exit(f"SSM allowlist self-test: {name} was rejected by {error.guard}, expected {guard}")
+        if diagnostic_fragment and diagnostic_fragment not in str(error):
+            sys.exit(f"SSM allowlist self-test: {name} expected {diagnostic_fragment!r}, got {error}")
     else:
         sys.exit(f"SSM allowlist self-test: {name} ({guard}) was not rejected")
 
@@ -1225,6 +1282,7 @@ def check_mutations(lines):
 
     operator_document = free_logical_id("SsmContractFixtureDocument")
     iam_role = free_logical_id("SsmContractFixtureRole")
+    indent_fixture = free_logical_id("SsmContractIndentFixture")
     document_fixture = [
         f"  {operator_document}:",
         SSM_DOCUMENT_TYPE,
@@ -1283,12 +1341,13 @@ def check_mutations(lines):
         ("missing-outputs", "F2.MissingTopLevelKey", (slice(outputs, None), ())),
         ("outputs-backslash", "F3.Backslash", before(outputs + 1, f"  {iam_role}:", r'    Value: "a\b"')),
         ("non-ssm-backslash", "F3.Backslash", before(iam_start + 1, r'    Metadata: "a\b"')),
-        ("oidc-pattern-outside-parameters", "F3.Backslash", before(iam_start + 1, "  " + OIDC_ALLOWED_PATTERN)),
+        ("oidc-pattern-outside-parameters", "F3.Backslash", before(iam_start + 2, "  " + OIDC_ALLOWED_PATTERN)),
         ("unclosed-double-quote", "G1.QuoteForm", before(iam_start + 1, '    Metadata: "fixture')),
         ("unclosed-single-quote", "G1.QuoteForm", before(iam_start + 1, "    Metadata: 'fixture")),
         ("quote-in-plain-key", "G1.QuoteForm", before(iam_start + 1, '    Note"x: "open')),
         ("apostrophe-in-description", "G1.QuoteForm", before(iam_start + 1, "    Description: The node's agent")),
         ("quote-in-comment", "G1.CommentQuote", before(properties + 1, '    # "fixture"')),
+        ("trailing-space", "G1.TrailingSpace", before(iam_start + 1, "    DeletionPolicy: Retain ")),
         ("unclosed-square-bracket", "G1.FlowForm", before(iam_start + 1, "    Metadata: [fixture")),
         ("unclosed-brace", "G1.FlowForm", before(iam_start + 1, "    Metadata: {fixture")),
         ("bracket-in-plain-key", "G1.FlowForm", before(iam_start + 1, "    Note]x: [open")),
@@ -1296,6 +1355,13 @@ def check_mutations(lines):
         ("anchor-in-value", "G1.Indicator", before(iam_start + 1, "    Metadata: &fixture []")),
         ("padded-section-key", "G2.SectionKey", before(iam_end, f"  {iam_role} :")),
         ("quoted-section-key", "G2.SectionKey", before(iam_end, f'  "{iam_role}": {{}}')),
+        ("section-entry-indent-six", "G2.EntryIndent",
+         before(iam_end, f"  {indent_fixture}:", "      Type: AWS::CloudFormation::WaitConditionHandle")),
+        ("indent-three-after-entry-start", "G2.OddIndent",
+         before(iam_end, f"  {indent_fixture}:", "    Type: AWS::CloudFormation::WaitConditionHandle",
+                "   DeletionPolicy: Retain")),
+        ("yaml-boolean-section-key", "G2.ScalarKey",
+         before(iam_end, "  On:", "    Type: AWS::CloudFormation::WaitConditionHandle")),
         ("duplicate-ssm-resource", "G2.DuplicateResource", before(end, *lines[start:end])),
         ("duplicate-iam-resource", "G2.DuplicateResource", before(iam_end, *lines[iam_start:iam_end])),
         ("duplicate-parameters-key", "G2.DuplicateParameter", before(rules, f"  {iam_role}:", f"  {iam_role}:")),
@@ -1360,6 +1426,21 @@ def check_mutations(lines):
         mutated = lines.copy()
         mutated[location] = replacement
         check_rejected(name, want, check_template_bytes, "\n".join(mutated).encode("utf-8"))
+
+    quote_diagnostics = (
+        ("plain-key-quote-column", '      Note"x: "open', 'column 11: " is only accepted'),
+        ("plain-description-quote-column", "      Description: Lets the node's agent talk",
+         "column 33: ' is only accepted"),
+        ("comment-after-quoted-value", '    Key: "a" # c', "column 13: nothing may follow the closing quote"),
+        ("doubled-single-quote", "    Key: 'it''s'", "column 14: nothing may follow the closing quote"),
+        ("space-before-quoted-value", '    Key:  "a"', "column 10: exactly one space is accepted here"),
+        ("quoted-key-and-value", '      "a:b": "c"', "column 14: a quoted key takes an unquoted value"),
+        ("quote-in-flow-value", '    Key: [a, "b"]', 'column 14: " is only accepted'),
+        ("unclosed-quote-column", '    Key: "abc', "column 10: this quote is not closed on the same line"),
+    )
+    for name, line, fragment in quote_diagnostics:
+        mutated = lines[:iam_start + 2] + [line] + lines[iam_start + 2:]
+        check_rejected(name, "G1.QuoteForm", check_template, mutated, diagnostic_fragment=fragment)
 
     # Exercise placement with the exact body so the pin accepts it when placement is unchecked.
     literal = [lines[command], *lines[upgrade_item:upgrade_end]]
