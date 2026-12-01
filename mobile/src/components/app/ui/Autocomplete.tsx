@@ -121,7 +121,7 @@ export function Autocomplete<T>({
     const containerRef = useRef<HTMLDivElement>(null);
     const inputRef = useRef<HTMLInputElement>(null);
     const optionsRef = useRef<HTMLDivElement>(null);
-    const previousHighlightedItem = useRef<{ key: string | number; index: number } | null>(null);
+    const previousHighlightedItem = useRef<{ key: string | number; index: number; wasLoading: boolean } | null>(null);
     const manualEntryRef = useRef<HTMLDivElement>(null);
     const interacting = useRef(false);
     const blurredDuringPress = useRef(false);
@@ -262,18 +262,24 @@ export function Autocomplete<T>({
 
     useEffect(() => {
         const options = optionsRef.current;
+        const previous = previousHighlightedItem.current;
+        if (isLoading && isListboxVisible && options && previous && previous.key === highlight) {
+            // The empty listbox can lose its scroll position even if this item returns at the same index.
+            previousHighlightedItem.current = { ...previous, wasLoading: true };
+            return;
+        }
+
         if (!isListboxVisible || !options || highlightedItemIndex < 0 || highlight === null || highlight === MANUAL_ENTRY_HIGHLIGHT) {
             previousHighlightedItem.current = null;
             return;
         }
 
-        const previous = previousHighlightedItem.current;
-        previousHighlightedItem.current = { key: highlight, index: highlightedItemIndex };
-        if (previous?.key !== highlight || previous.index === highlightedItemIndex) return;
+        previousHighlightedItem.current = { key: highlight, index: highlightedItemIndex, wasLoading: false };
+        if (previous?.key !== highlight || (!previous.wasLoading && previous.index === highlightedItemIndex)) return;
 
         const option = options.children.item(highlightedItemIndex);
         if (option instanceof HTMLElement) revealOption(options, option);
-    }, [highlight, highlightedItemIndex, isListboxVisible]);
+    }, [highlight, highlightedItemIndex, isListboxVisible, isLoading]);
 
     const handleSelect = (item: T) => {
         if (disabled) return;
