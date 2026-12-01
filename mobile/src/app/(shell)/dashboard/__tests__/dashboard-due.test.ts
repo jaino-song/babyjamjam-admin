@@ -18,6 +18,25 @@ describe("dashboard due labels", () => {
     });
   });
 
+  it.each([
+    { startDate: "2026-07-07", due: "서비스 시작 오늘", dueTone: "urgent" },
+    { startDate: "2026-07-08", due: "서비스 시작 1 영업일 남음", dueTone: "urgent" },
+    { startDate: "2026-07-10", due: "서비스 시작 3 영업일 남음", dueTone: "urgent" },
+    { startDate: "2026-07-13", due: "서비스 시작 4 영업일 남음", dueTone: "soon" },
+    { startDate: "2026-07-06", due: "서비스 시작 1 영업일 경과", dueTone: "urgent" },
+  ])("labels service start on $startDate as $due ($dueTone)", ({ startDate, due, dueTone }) => {
+    expect(dueForServiceStart({ startDate }, TODAY, KR_BUILTIN_CALENDAR)).toEqual({ due, dueTone });
+  });
+
+  it.each([
+    { endDate: "2026-07-07", due: "서비스 종료 오늘", dueTone: "urgent" },
+    { endDate: "2026-07-08", due: "서비스 종료 1 영업일 남음", dueTone: "urgent" },
+    { endDate: "2026-07-10", due: "서비스 종료 3 영업일 남음", dueTone: "urgent" },
+    { endDate: "2026-07-13", due: "서비스 종료 4 영업일 남음", dueTone: "soon" },
+  ])("labels service end on $endDate as $due ($dueTone)", ({ endDate, due, dueTone }) => {
+    expect(dueForServiceEnd({ endDate }, TODAY, KR_BUILTIN_CALENDAR)).toEqual({ due, dueTone });
+  });
+
   it("counts a branch-added holiday as a non-business day", () => {
     // 2026-07-08 is the next business day for the built-in list; the branch closes that day.
     const branchCalendar = createKrBusinessDayCalendar([...getKoreanHolidays(2026), "2026-07-08"], {
