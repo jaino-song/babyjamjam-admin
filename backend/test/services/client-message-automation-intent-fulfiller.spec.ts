@@ -125,7 +125,7 @@ describe("fulfillClientMessageAutomationIntent realtime hints", () => {
         expect(observed).toEqual(["claim:true", "release:true"]);
         expect(triggerService.syncClientRulesForClient).not.toHaveBeenCalled();
         expect(prisma.message_trigger_job.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-            where: expect.objectContaining({ id: "intent-1" }),
+            where: expect.objectContaining({ id: "intent-1", claimToken }),
             data: { attempts: 0, nextAttemptAt: expect.any(Date) },
         }));
         expect(prisma.message_trigger_job.deleteMany).not.toHaveBeenCalled();
@@ -156,13 +156,17 @@ describe("fulfillClientMessageAutomationIntent realtime hints", () => {
     });
 
     it("suppresses the lease release when generation fails", async () => {
-        const { run, observed, triggerService } = setup();
+        const { run, observed, triggerService, prisma } = setup();
         triggerService.syncClientRulesForClient.mockImplementation(async () => {
             observed.push(`sync:${isEntityChangeHintsSuppressed()}`);
             throw new Error("generation failed");
         });
         await expect(run()).rejects.toThrow("generation failed");
         expect(observed).toEqual(["claim:true", "defaults:false", "sync:false", "release:true"]);
+        expect(prisma.message_trigger_job.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({ id: "intent-1", claimToken }),
+            data: { nextAttemptAt: expect.any(Date) },
+        }));
     });
 
     it("suppresses the release that resets the stable batch when the branch is no longer approved", async () => {
@@ -170,8 +174,37 @@ describe("fulfillClientMessageAutomationIntent realtime hints", () => {
         await expect(run()).resolves.toBe(false);
         expect(observed).toEqual(["claim:true", "release:true"]);
         expect(prisma.message_trigger_job.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({ id: "intent-1", claimToken }),
             data: expect.objectContaining({ attempts: 0 }),
         }));
+        expect(prisma.message_trigger_job.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it("releases only its claim after the branch loses approval during sync", async () => {
+        const { run, observed, prisma } = setup(["approved", "pending"]);
+        await expect(run()).resolves.toBe(false);
+        expect(observed).toEqual(["claim:true", "defaults:false", "sync:false", "release:true"]);
+        expect(prisma.message_trigger_job.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({ id: "intent-1", claimToken }),
+            data: { attempts: 0, nextAttemptAt: expect.any(Date) },
+        }));
+        expect(prisma.message_trigger_job.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it("a mismatched payload release leaves a newer claim and batch anchor intact", async () => {
+        const { run, prisma } = setup(undefined, {
+            templateVariables: { ...templateVariables, suppressGreeting: "true" },
+        });
+        const newerClaim = { claimToken: "replacement-claim", attempts: 1, nextAttemptAt: new Date("2026-08-20T01:20:00Z") };
+        const stored = { ...newerClaim };
+        prisma.message_trigger_job.updateMany.mockImplementation(async ({ where, data }) => {
+            if (where.claimToken !== undefined && where.claimToken !== stored.claimToken) return { count: 0 };
+            Object.assign(stored, data);
+            return { count: 1 };
+        });
+
+        await expect(run()).resolves.toBe(false);
+        expect(stored).toEqual(newerClaim);
         expect(prisma.message_trigger_job.deleteMany).not.toHaveBeenCalled();
     });
 });

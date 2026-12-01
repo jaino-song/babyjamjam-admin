@@ -90,7 +90,7 @@ export async function fulfillClientMessageAutomationIntent(params: {
 
     try {
         if (!(await isBranchApproved(params.prisma, params.branchId))) {
-            await releaseClientIntent(params.prisma, claim.id, true);
+            await releaseClientIntent(params.prisma, claim.id, claim.claim_token, true);
             return false;
         }
         const claimedVariables = readTemplateVariables(claim.payload);
@@ -101,7 +101,7 @@ export async function fulfillClientMessageAutomationIntent(params: {
             || !isDeepStrictEqual(params.taskAutomationReference, readTaskAutomationReference(claim.payload))
         ) {
             // Let reconciliation validate the newer payload before materializing any rules.
-            await releaseClientIntent(params.prisma, claim.id, true);
+            await releaseClientIntent(params.prisma, claim.id, claim.claim_token, true);
             return false;
         }
         // Task-origin intents may only consume rules that were present in the
@@ -128,7 +128,7 @@ export async function fulfillClientMessageAutomationIntent(params: {
             intentOptions,
         );
         if (!(await isBranchApproved(params.prisma, params.branchId))) {
-            await releaseClientIntent(params.prisma, claim.id, true);
+            await releaseClientIntent(params.prisma, claim.id, claim.claim_token, true);
             return false;
         }
         await params.prisma.message_trigger_job.deleteMany({
@@ -146,7 +146,7 @@ export async function fulfillClientMessageAutomationIntent(params: {
         return true;
     } catch (error) {
         try {
-            await releaseClientIntent(params.prisma, claim.id);
+            await releaseClientIntent(params.prisma, claim.id, claim.claim_token);
         } catch {
             // The bounded DB lease still makes the intent eligible again.
         }
@@ -165,12 +165,14 @@ async function isBranchApproved(prisma: PrismaService, branchId: string): Promis
 async function releaseClientIntent(
     prisma: PrismaService,
     id: string,
+    claimToken: string,
     resetStableBatch = false,
 ): Promise<void> {
     // Releasing the lease: same invisible fields as the claim, so no realtime hint.
     await withoutEntityChangeHints(() => prisma.message_trigger_job.updateMany({
         where: {
             id,
+            claimToken,
             ruleId: MESSAGE_AUTOMATION_INTENT_RULE_ID,
             status: "failed",
             cancelReason: MESSAGE_AUTOMATION_INTENT_RETRY_REASON,
