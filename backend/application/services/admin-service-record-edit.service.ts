@@ -918,10 +918,11 @@ export class AdminServiceRecordEditService {
         if (preview.blockingReasons.length > 0) return preview;
 
         const source = target.loaded.source;
-        const { changed, materializedEndDate } = this.resolveConfirmChanges(
+        const { changed, clientServiceDays, materializedEndDate } = this.resolveConfirmChanges(
             target.draft.changes, source, preview, calendar,
         );
-        if (changed) return preview;
+        const sharedServiceDaysConflict = this.hasSharedHouseholdServiceDaysConflict(source, clientServiceDays);
+        if (changed && !sharedServiceDaysConflict) return preview;
 
         const { period: _period, assignmentPeriods, ...response } = preview;
         void _period;
@@ -933,7 +934,7 @@ export class AdminServiceRecordEditService {
             ...resumeExtras,
             ...(materializedEndDate
                 && materializedEndDate !== source.endDate
-                && source.sharedHousehold !== true
+                && !sharedServiceDaysConflict
                 && typeof source.startDate === "string"
                 ? { period: {
                     before: { startDate: source.startDate, endDate: source.endDate },
@@ -941,6 +942,13 @@ export class AdminServiceRecordEditService {
                 } }
                 : {}),
         };
+    }
+
+    private hasSharedHouseholdServiceDaysConflict(
+        source: SourceSnapshot,
+        clientServiceDays: ServiceRecordEditConfirmPlan["clientServiceDays"],
+    ): boolean {
+        return Boolean(clientServiceDays && source.sharedHousehold);
     }
 
     /**
@@ -1655,7 +1663,7 @@ export class AdminServiceRecordEditService {
             }
             : null;
 
-        if (clientServiceDays && source.sharedHousehold) {
+        if (this.hasSharedHouseholdServiceDaysConflict(source, clientServiceDays)) {
             throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "SERVICE_RECORD_SHARED_SERVICE_DAYS" });
         }
         const materializedPlannedSessions = materializedEndDate === undefined

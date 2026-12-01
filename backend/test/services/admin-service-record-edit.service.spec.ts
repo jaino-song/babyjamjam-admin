@@ -4204,6 +4204,79 @@ describe("AdminServiceRecordEditService resume replan", () => {
             expect(preview).not.toHaveProperty("assignmentPeriods");
         });
 
+        function legacyPeriodSource(): ServiceRecordEditSource {
+            return {
+                ...previewSourceSnapshot(),
+                sessions: [],
+                plannedSessions: null,
+                startDate: "2026-09-09",
+                endDate: "2026-09-14",
+            };
+        }
+
+        it("omits both periods for a shared-household Saturday toggle with a header edit", async () => {
+            const source = legacyPeriodSource();
+            const changes = {
+                header: { momName: "수정" },
+                serviceDays: { saturday: true, sunday: false, holiday: false },
+            };
+            const { preview: unsharedPreview } = await previewAndConfirm(source, changes);
+            expect(unsharedPreview.period).toEqual({
+                before: { startDate: "2026-09-09", endDate: "2026-09-14" },
+                after: { startDate: "2026-09-09", endDate: "2026-09-11" },
+            });
+            expect(unsharedPreview.assignmentPeriods).toHaveLength(1);
+
+            const sharedSource = { ...source, sharedHousehold: true };
+            const harness = createHarness({ source: sharedSource });
+            const started = await harness.service.startDraft(BRANCH_ID, CLIENT_ID, ACTOR_ID, {}, sharedSource.caseId);
+            if (!started.draft) throw new Error("expected a draft");
+            const activeDraft = { ...started.draft, changes };
+            harness.repository.findDraftById.mockResolvedValue(activeDraft);
+            const preview = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+                expectedDraftVersion: activeDraft.draftVersion,
+            });
+
+            harness.repository.confirmDraft.mockImplementation(async ({ prepare }: ServiceRecordEditConfirmInput) => {
+                await prepare({ draft: activeDraft, source: sharedSource });
+                throw new Error("expected confirm to refuse the plan");
+            });
+            await expect(harness.service.confirmDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+                expectedDraftVersion: activeDraft.draftVersion,
+                previewId: preview.previewId,
+                idempotencyKey: "11111111-1111-4111-8111-111111111111",
+            })).rejects.toMatchObject({
+                response: { code: "REQUEST_CONFLICT", reason: "SERVICE_RECORD_SHARED_SERVICE_DAYS" },
+            });
+            expect(preview.blockingReasons).toEqual([]);
+            expect(preview).not.toHaveProperty("period");
+            expect(preview).not.toHaveProperty("assignmentPeriods");
+        });
+
+        it.each([
+            ["without a service-day toggle", {}],
+            ["with the stored service-day toggle", { serviceDays: { saturday: false, sunday: false, holiday: false } }],
+        ])("keeps the shared-household periods for a header edit %s", async (_description, toggleChanges) => {
+            const source = { ...legacyPeriodSource(), sharedHousehold: true };
+            const { preview, prepare } = await previewAndConfirm(source, {
+                header: { momName: "수정" },
+                ...toggleChanges,
+            });
+
+            expect(prepare()).toMatchObject({ status: "confirmed", header: { momName: "수정" } });
+            expect(preview.blockingReasons).toEqual([]);
+            expect(preview.period).toEqual({
+                before: { startDate: "2026-09-09", endDate: "2026-09-14" },
+                after: { startDate: "2026-09-09", endDate: "2026-09-11" },
+            });
+            expect(preview.assignmentPeriods).toEqual([{
+                assignmentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                employeeName: "제공자",
+                before: { startDate: "2026-09-01", endDate: "2026-09-15" },
+                after: { startDate: "2026-09-09", endDate: "2026-09-11" },
+            }]);
+        });
+
         it("omits the materialized period when a legacy case has no stored start date", async () => {
             const source = {
                 ...previewSourceSnapshot(),
