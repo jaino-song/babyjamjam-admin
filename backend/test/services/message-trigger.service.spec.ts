@@ -8872,7 +8872,7 @@ async function deferredCaregiverIntentFixture(clientFuture = false, coverageOnly
         primaryEmployee: { id: 11, branchId, name: "합성 주", phone: "01000000011", deletedAt: null, smsAutomationEnabled: true }, secondaryEmployee: null };
     const rows: MessageTriggerJobEntity[] = [];
     const terminalRows: Array<Record<string, unknown>> = [];
-    const db = { $queryRaw: jest.fn(async () => [{ id: id(99), scheduled_for: new Date("2026-11-05T12:00:00Z") }]),
+    const db = { $queryRaw: jest.fn<Promise<unknown[]>, []>().mockResolvedValue([]),
         $queryRawUnsafe: jest.fn(async () => [{ exists: true }]), $executeRaw: jest.fn(async () => 1),
         $transaction: async <T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> => work(db as never),
         client: { findFirst: jest.fn(async () => client) }, branch: { findUnique: jest.fn(async () => ({ id: branchId, name: "합성 지점", systemTemplateSnapshot: null, smsSenderApprovalStatus: "approved" })) },
@@ -8943,8 +8943,43 @@ async function deferredCaregiverIntentFixture(clientFuture = false, coverageOnly
     const reference = agentAutomationTaskCommitReference({ actionId: id(6), taskId: id(7), taskRevision: 2, batch: { authorities, coverages } });
     expect(await records.verifyTaskCommitReference(db as never, reference, branchId)).toBe(true);
     client.name = "변경 합성 고객";
-    const fulfill = (taskReference: AgentAutomationTaskCommitReference | undefined = reference, taskOrigin = true) => fulfillClientMessageAutomationIntent({ prisma: db as never, triggerService: core,
-        branchId, clientId: 7, includePast: true, suppressGreeting: false, taskOrigin, taskAutomationReference: taskReference });
+    const fulfill = (...args: [taskReference?: AgentAutomationTaskCommitReference, taskOrigin?: boolean]) => {
+        const taskReference = args.length === 0 ? reference : args[0];
+        const taskOrigin = args[1] ?? true;
+        const includePast = true;
+        const suppressGreeting = false;
+        const claimedAt = new Date("2026-11-05T12:00:00Z");
+        db.$queryRaw.mockResolvedValueOnce([{
+            id: id(99),
+            scheduled_for: claimedAt,
+            updated_at: claimedAt,
+            claim_token: id(98),
+            payload: {
+                clientId: client.id,
+                memberId: `client:${client.id}`,
+                recipientName: "메시지 자동화 복구",
+                recipientPhone: "",
+                templateVariables: {
+                    intentKind: "client",
+                    includePast: String(includePast),
+                    suppressGreeting: String(suppressGreeting),
+                    replaceExisting: "false",
+                    ...(taskOrigin ? { taskOrigin: "true" } : {}),
+                },
+                ...(taskReference ? { taskAutomationReference: structuredClone(taskReference) } : {}),
+            },
+        }]);
+        return fulfillClientMessageAutomationIntent({
+            prisma: db as never,
+            triggerService: core,
+            branchId,
+            clientId: client.id,
+            includePast,
+            suppressGreeting,
+            taskOrigin,
+            taskAutomationReference: taskReference,
+        });
+    };
     const send = async (ruleId: string) => {
         const stored = rows.find((row) => row.ruleId === ruleId)!;
         const job: MessageTriggerJobEntity = Object.assign(Object.create(MessageTriggerJobEntity.prototype), structuredClone(stored));
