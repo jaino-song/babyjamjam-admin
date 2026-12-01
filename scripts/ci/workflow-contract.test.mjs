@@ -581,24 +581,28 @@ function jobDisplayName(job) {
     return nameLine.replace(/^    name:\s*/, "").trim();
 }
 
-test("preview and main pushes patch the production database and the backend gate requires that job (BJJ-484)", async () => {
+test("preview and main pushes patch their backend databases and the deploy gate checks the matching job", async () => {
     const patchesFile = "database-patches.yml";
     const patches = await readWorkflow(patchesFile);
+    const dev = jobBlock(patches, "apply-dev", patchesFile);
     const production = jobBlock(patches, "apply-production", patchesFile);
     const preview = jobBlock(patches, "apply-preview", patchesFile);
+    const devPush = "(github.event_name == 'push' && (github.ref_name == 'dev' || github.ref_name == 'preview'))";
+    const dispatch = (target) => `github.event_name == 'workflow_dispatch' && inputs.target == '${target}'`;
+    const normalize = (value) => value.trim().replace(/\s+/g, " ");
 
-    const productionIf = jobCondition(production);
-    assert.match(productionIf, /always\(\)/, "apply-production must keep always() so a skipped apply-preview does not skip it");
-    assert.match(productionIf, /github\.event_name == 'push' && github\.ref_name == 'preview'/, "apply-production must run on a push to preview (the preview backend uses the production database)");
-    assert.match(productionIf, /github\.event_name == 'push' && github\.ref_name == 'main'/, "apply-production must run on a push to main");
-    assert.match(productionIf, /github\.event_name == 'workflow_dispatch' && inputs\.target == 'production'/, "apply-production must keep the manual production dispatch");
+    assert.equal(normalize(jobCondition(dev)), `if: >- ${devPush} || (${dispatch("dev")})`);
+    assert.equal(
+        normalize(jobCondition(production)),
+        `if: >- always() && ( (github.event_name == 'push' && github.ref_name == 'main') || (${dispatch("production")}) )`,
+        "production must keep always() so a skipped apply-preview does not skip it",
+    );
+    assert.equal(normalize(jobCondition(preview)), `if: ${dispatch("preview")}`);
 
-    const previewIf = jobCondition(preview);
-    assert.doesNotMatch(previewIf, /\bpush\b/, "apply-preview must not run on push: no backend uses PREVIEW_DATABASE_URL");
-    assert.match(previewIf, /github\.event_name == 'workflow_dispatch' && inputs\.target == 'preview'/, "apply-preview must stay available to manual dispatch");
-
-    const requiredJobName = jobDisplayName(production);
-    assert.equal(requiredJobName, "apply production database patches", "the backend gate keys on this exact job name");
+    const devJobName = jobDisplayName(dev);
+    const productionJobName = jobDisplayName(production);
+    assert.equal(devJobName, "apply dev database patches");
+    assert.equal(productionJobName, "apply production database patches");
 
     const concurrencyMatch = patches.match(/^concurrency:\n([\s\S]*?)^jobs:/m);
     assert.ok(concurrencyMatch, `${patchesFile} must define a top-level concurrency block`);
@@ -606,12 +610,11 @@ test("preview and main pushes patch the production database and the backend gate
         .split("\n")
         .filter((line) => !/^\s*#/.test(line))
         .join("\n");
-    assert.match(concurrency, /database-patches-production/, "preview push, main push and production dispatch must share the production group");
-    assert.match(concurrency, /database-patches-dev/);
-    assert.match(concurrency, /database-patches-preview-db/);
-    assert.doesNotMatch(concurrency, /github\.ref_name\s*\}\}/, "the concurrency group must be keyed by target database, not by branch name");
-    assert.doesNotMatch(concurrency, /github\.ref_name == '(?:preview|main)'/, "preview and main pushes must not get their own groups");
-    assert.match(concurrency, /cancel-in-progress: false/);
+    assert.equal(
+        normalize(concurrency),
+        `group: >- \${{ (${devPush} || inputs.target == 'dev') && 'database-patches-dev' || (inputs.target == 'preview' && 'database-patches-preview-db') || 'database-patches-production' }} cancel-in-progress: false`,
+        "each push and manual dispatch must use the concurrency group of the database it writes",
+    );
 
     const ciFile = "backend-ci.yml";
     const ci = await readWorkflow(ciFile);
@@ -619,8 +622,8 @@ test("preview and main pushes patch the production database and the backend gate
     const waitStep = stepBlocks(waitJob, "wait-database-patches", ciFile).find((step) => stepName(step) === "Wait for the Database Patches run of this commit");
     assert.ok(waitStep, `${ciFile} wait-database-patches must have the wait step`);
     assert.ok(
-        waitStep.includes(`          REQUIRED_JOB_NAME: ${requiredJobName}`),
-        `${ciFile} wait step must require the job named "${requiredJobName}" (read from ${patchesFile})`,
+        waitStep.includes(`          REQUIRED_JOB_NAME: \${{ github.ref_name == 'preview' && '${devJobName}' || '${productionJobName}' }}`),
+        `${ciFile} wait step must use the dev patch job for preview and the production patch job for main`,
     );
 
     const cloudRunJob = jobBlock(ci, "deploy-cloudrun", ciFile);
@@ -629,4 +632,5 @@ test("preview and main pushes patch the production database and the backend gate
     const smokeText = smokeStep.join("\n");
     assert.match(smokeText, /\/health\/schema/, "the Cloud Run smoke step must check /health/schema");
     assert.ok(smokeText.includes(".status == \"ok\""), "the Cloud Run smoke step must require status ok from /health/schema");
+    assert.match(smokeText, /run Database Patches with target=dev/);
 });

@@ -24,7 +24,7 @@ spec:
       # single instance let two tabs starve every other request (all calls timed out, QA 2026-11-01).
       # Not higher: uploads buffer up to 25 MiB each in memory; 80 concurrent uploads OOM'd a 2 GiB
       # container in review, 16 peaked near 710 MiB. The Prisma pool is per instance, so this does
-      # not raise production-database connections.
+      # not raise the number of dev database connections.
       containerConcurrency: 16
       timeoutSeconds: 300
       serviceAccountName: babyjamjam-preview-runtime@${PROJECT_ID}.iam.gserviceaccount.com
@@ -274,9 +274,8 @@ spec:
                 secretKeyRef:
                   name: EFORMSIGN_SERVICE_RECORD_TEMPLATE_ID_20
                   key: latest
-            # 공공데이터포털 특일 정보 (KASI) key for the nightly holiday sync. Preview is
-            # the only hosted server that runs this sync, and the preview service uses the
-            # production database (shared with production; see docs/devops-deployment-rules.md), so it syncs there.
+            # 공공데이터포털 특일 정보 (KASI) key for manual holiday sync into the dev DB.
+            # Preview has schedulers disabled, so its 04:00 KST sync does not run.
             - name: DATA_GO_KR_SERVICE_KEY
               valueFrom:
                 secretKeyRef:
