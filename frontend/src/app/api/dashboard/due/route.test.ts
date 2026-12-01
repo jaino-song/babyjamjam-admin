@@ -49,6 +49,7 @@ describe("GET /api/dashboard/due", () => {
             headers: { Authorization: "Bearer token-1" },
         });
         expect(response.status).toBe(200);
+        expect(response.headers.get("Cache-Control")).toBe("no-store, max-age=0");
         await expect(response.json()).resolves.toEqual(data);
     });
 

@@ -1,6 +1,8 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
-import { useDashboardDue, type DashboardDue } from "@/hooks/useDashboardStats";
+import { dashboardQueryKeys, useDashboardDue, type DashboardDue } from "@/hooks/useDashboardStats";
+import { api } from "@/lib/api/client";
 import type { Client } from "@/lib/client/types";
 import DashboardPage from "./page";
 
@@ -9,7 +11,12 @@ jest.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
   redirect: jest.fn(),
 }));
-jest.mock("@/hooks/useDashboardStats", () => ({ useDashboardDue: jest.fn() }));
+jest.mock("@/hooks/useDashboardStats", () => ({
+  ...jest.requireActual("@/hooks/useDashboardStats"),
+  useDashboardDue: jest.fn(),
+}));
+jest.mock("@/hooks/useKoreaToday", () => ({ useKoreaToday: () => new Date("2026-06-10T03:00:00Z") }));
+jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn() } }));
 jest.mock("@/hooks/useClients", () => ({ useClient: jest.fn(() => ({})) }));
 jest.mock("@/providers/UserProvider", () => ({ useInitialUser: () => ({ id: "test" }) }));
 jest.mock("@/components/app/clients/ClientDetailPanel", () => ({
@@ -74,16 +81,21 @@ let intersect: () => void;
 
 beforeEach(() => {
   fetchNextPage.mockReset();
-  const observe = jest.fn((target: Element) => {
-    intersect = () => observeIntersection?.([{ isIntersecting: true, target } as IntersectionObserverEntry], {} as IntersectionObserver);
-  });
-  let observeIntersection: IntersectionObserverCallback | undefined;
+  jest.mocked(useDashboardDue).mockReset();
+  jest.mocked(api.get).mockReset();
+  let sentinelVisible = false;
   Object.defineProperty(globalThis, "IntersectionObserver", {
     configurable: true,
-    value: jest.fn((callback: IntersectionObserverCallback) => {
-      observeIntersection = callback;
-      return { observe, disconnect: jest.fn() };
-    }),
+    value: jest.fn((callback: IntersectionObserverCallback) => ({
+      observe(target: Element) {
+        intersect = () => {
+          sentinelVisible = true;
+          callback([{ isIntersecting: true, target } as IntersectionObserverEntry], {} as IntersectionObserver);
+        };
+        if (sentinelVisible) intersect();
+      },
+      disconnect: jest.fn(),
+    })),
   });
 });
 
@@ -193,6 +205,44 @@ describe("DashboardPage due window", () => {
       intersect();
     });
     expect(fetchNextPage).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the refreshed tile and resumes pagination while the sentinel stays visible", async () => {
+    const initial = duePage([startsToday], { totalPages: 2, counts: { starting: 7, ending: 1, total: 8 } });
+    const refreshed = duePage([startsInTwoDays], { totalPages: 2, counts: { starting: 8, ending: 1, total: 9 } });
+    const second = duePage([endsTomorrow], { page: 2, totalPages: 2 });
+    let releaseRefresh!: (response: { data: DashboardDue }) => void;
+    let releaseNextPage!: (response: { data: DashboardDue }) => void;
+    const getDue = jest.mocked(api.get);
+    getDue
+      .mockResolvedValueOnce({ data: initial })
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseRefresh = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseNextPage = resolve; }));
+    jest.mocked(useDashboardDue).mockImplementation(
+      jest.requireActual<typeof import("@/hooks/useDashboardStats")>("@/hooks/useDashboardStats").useDashboardDue,
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(<QueryClientProvider client={client}><DashboardPage /></QueryClientProvider>);
+    await waitFor(() => expect(statValues(container)[1]).toBe("7"));
+
+    await act(async () => {
+      const refresh = client.invalidateQueries({ queryKey: dashboardQueryKeys.overviewAll() });
+      // Deliver the intersection before React has rendered the refetch state.
+      intersect();
+      expect(getDue).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("시작오늘")).toBeVisible();
+      releaseRefresh({ data: refreshed });
+      await refresh;
+    });
+
+    await waitFor(() => expect(statValues(container)[1]).toBe("8"));
+    expect(rowTexts(container, "title")).toEqual(["시작이틀"]);
+    await waitFor(() => expect(getDue).toHaveBeenNthCalledWith(3, "/dashboard/due", { params: { page: 2, limit: 50 } }));
+
+    await act(async () => { releaseNextPage({ data: second }); });
+    await waitFor(() => expect(rowTexts(container, "title")).toEqual(["시작이틀", "종료내일"]));
+    expect(statValues(container)[1]).toBe("8");
+    expect(getDue).toHaveBeenCalledTimes(3);
   });
 
   it("requests another page while the sentinel stays visible after a duplicate-only page", () => {

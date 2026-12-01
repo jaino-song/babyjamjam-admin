@@ -7,6 +7,7 @@ import {
     errorResponse,
     getAuthHeaders,
     getAuthToken,
+    withNoStore,
 } from "@/lib/api/route-utils";
 
 export async function GET(request: NextRequest) {
@@ -27,7 +28,7 @@ export async function GET(request: NextRequest) {
       headers: getAuthHeaders(token),
     });
 
-    return backendJsonResponse(response);
+    return withNoStore(backendJsonResponse(response));
   } catch (error) {
     return errorResponse(error, "fetch dashboard due", "read");
   }
