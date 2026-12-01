@@ -17,8 +17,12 @@ import {
     refreshTokenExpiry,
 } from "application/services/service-record-schedule-realignment.service";
 import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
+import { getServiceRecordFinalizationDueAt } from "domain/constants/service-record-link-message";
+import type { ClientEntity } from "domain/entities/client.entity";
 import type { KrBusinessDayCalendar } from "domain/utils/business-days";
 import { withClientServiceDays } from "domain/utils/client-service-days";
+
+type ServiceDayFlags = Pick<ClientEntity, "allowSaturdayService" | "allowSundayService" | "allowHolidayService">;
 
 interface StartDateChangeParams {
     branchId: string;
@@ -27,14 +31,10 @@ interface StartDateChangeParams {
     newStartDate: Date | null;
     actorUserId?: string | null;
     calendar: KrBusinessDayCalendar;
+    previousServiceDays: ServiceDayFlags;
     /** The allocation save validates the corrected schedule and publishes its final membership. */
     allocationSave?: {
-        clientPeriod: {
-            endDate: Date | null;
-            allowSaturdayService: boolean;
-            allowSundayService: boolean;
-            allowHolidayService: boolean;
-        };
+        clientPeriod: ServiceDayFlags & { endDate: Date | null };
         beforePeriodWrite: (periods: readonly CorrectedSchedulePeriod[]) => Promise<void>;
         collectReevaluationSchedules: (scheduleIds: ReadonlyArray<number | null>) => void;
     };
@@ -54,6 +54,7 @@ interface OwnerPeriod {
 }
 
 const toDbDate = (iso: string): Date => new Date(`${iso}T00:00:00.000Z`);
+const toIsoDate = (date: Date): string => date.toISOString().slice(0, 10);
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Moves a timestamp by the whole days its session moved, keeping its time of day. */
 const shiftByDays = (value: Date | null, days: number): Date | null =>
@@ -79,7 +80,7 @@ export class ServiceRecordStartDateChangeService {
         }
         const records = await tx.service_record_case.findMany({
             where: { branchId, clientId, ...(decision.cases ? { id: { in: decision.cases.map(({ caseId }) => caseId) } } : {}) },
-            select: { id: true, status: true, requiredSessionCount: true, plannedSessions: true },
+            select: { id: true, status: true, startDate: true, endDate: true, requiredSessionCount: true, plannedSessions: true },
             orderBy: { id: "asc" },
         });
         if (records.length !== (decision.cases?.length ?? 1)) {
@@ -129,7 +130,10 @@ export class ServiceRecordStartDateChangeService {
     private async applyCase(
         tx: Prisma.TransactionClient,
         params: StartDateChangeParams & { newStartDate: Date },
-        record: { id: string; status: string; requiredSessionCount: number | null; plannedSessions: Prisma.JsonValue },
+        record: {
+            id: string; status: string; startDate: Date | null; endDate: Date | null;
+            requiredSessionCount: number | null; plannedSessions: Prisma.JsonValue;
+        },
     ): Promise<{ endDate: Date | null; periods: CorrectedSchedulePeriod[] }> {
         const { branchId, clientId, decision, newStartDate } = params;
         const client = await tx.client.findFirst({
@@ -147,9 +151,65 @@ export class ServiceRecordStartDateChangeService {
         }
         const clientPeriod = params.allocationSave?.clientPeriod ?? client;
         const calendar = withClientServiceDays(params.calendar, clientPeriod);
-        const start = newStartDate.toISOString().slice(0, 10);
-        // No old written slots or pauses seed this window: this is the read projection's no-record fallback.
-        const dates = Array.from({ length: total ?? 0 }, (_, index) => calendar.calcEndDateBusinessDays(start, index + 1));
+        const start = toIsoDate(newStartDate);
+        const restart = decision.mode === "RESTART";
+        const finalized = DATE_EDITABLE_FINALIZED_STATUSES.has(record.status);
+        const vector = record.plannedSessions === null ? null : parsePlannedVector(record.plannedSessions, total, calendar);
+        if (record.plannedSessions !== null && (!vector || total === null)) {
+            throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_PLANNED_DATE_UNAVAILABLE"));
+        }
+
+        const oldDatesBySession = new Map(days.map((day) => [
+            day.caseSessionIndex ?? day.sessionIndex, toIsoDate(day.serviceDate),
+        ]));
+        const oldSessionDates = Array.from({ length: total ?? 0 }, (_, index) =>
+            oldDatesBySession.get(index + 1) ?? vector?.[index]?.serviceDate);
+        const previousStart = record.startDate ?? decision.previousStartDate;
+        const oldStart = previousStart && toIsoDate(previousStart);
+        const oldCalendar = withClientServiceDays(params.calendar, params.previousServiceDays);
+        // 예외로 제공한 날도 기존 달력에서 한 회차의 자리를 차지한다.
+        const usedDates = new Set(oldSessionDates.filter((date): date is string => date !== undefined));
+        for (const day of days) {
+            const index = day.caseSessionIndex ?? day.sessionIndex;
+            if (index < 1 || index > (total ?? 0)) usedDates.add(toIsoDate(day.serviceDate));
+        }
+        const exceptions = restart || !oldStart ? [] : [...usedDates].filter((date) =>
+            date >= oldStart && !oldCalendar.isBusinessDay(date));
+        const slide = (date: string): string => {
+            if (!oldStart) {
+                throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_PLANNED_DATE_UNAVAILABLE"));
+            }
+            if (date < oldStart) {
+                const shift = toDbDate(start).getTime() - toDbDate(oldStart).getTime();
+                return toIsoDate(new Date(toDbDate(date).getTime() + shift));
+            }
+            const position = (oldCalendar.countBusinessDays(oldStart, date) ?? 0)
+                + exceptions.filter((exception) => exception <= date).length;
+            const shifted = calendar.calcEndDateBusinessDays(start, Math.max(position, 1));
+            if (!shifted) throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_PLANNED_DATE_UNAVAILABLE"));
+            return shifted;
+        };
+        const dates: string[] = [];
+        if (restart) {
+            for (let index = 0; index < (total ?? 0); index++) {
+                dates.push(calendar.calcEndDateBusinessDays(start, index + 1));
+            }
+        } else {
+            for (const oldDate of oldSessionDates) {
+                const previous = dates[dates.length - 1];
+                const date = oldDate ? slide(oldDate)
+                    : previous ? calendar.nextBusinessDay(previous) : calendar.calcEndDateBusinessDays(start, 1);
+                if (!date || (previous && date <= previous)) {
+                    throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_PLANNED_DATE_UNAVAILABLE"));
+                }
+                dates.push(date);
+            }
+        }
+        const lastDate = dates[dates.length - 1];
+        const slidEnd = !restart && lastDate && record.endDate ? slide(toIsoDate(record.endDate)) : lastDate;
+        const caseEnd = lastDate && slidEnd && slidEnd > lastDate ? slidEnd : lastDate;
+        const endDate = caseEnd === undefined ? clientPeriod.endDate : toDbDate(caseEnd);
+
         const schedules = await tx.employee_schedule.findMany({
             where: { branchId, clientId },
             select: { id: true, replaced: true, terminatedAt: true },
@@ -163,36 +223,33 @@ export class ServiceRecordStartDateChangeService {
         const activeAssignment = assignments.find((assignment) => assignment.scheduleId === activeSchedule?.id);
 
         let entries: ServiceRecordPlannedSession[] | null = null;
-        if (record.plannedSessions !== null) {
-            const vector = parsePlannedVector(record.plannedSessions, total, calendar);
-            if (!vector || total === null) {
-                throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_PLANNED_DATE_UNAVAILABLE"));
-            }
+        if (vector && total !== null) {
             const restartOwner = vector.find((entry) => entry.assignmentId === activeAssignment?.id)
                 ?? vector[vector.length - 1]!;
             entries = validateServiceRecordScheduleVector(vector.map((entry) => {
                 const date = dates[entry.sessionIndex - 1]!;
                 return {
-                    ...(decision.mode === "RESTART" ? restartOwner : entry),
+                    ...(restart ? restartOwner : entry),
                     sessionIndex: entry.sessionIndex,
                     serviceDate: date,
-                    originalDate: date,
+                    originalDate: restart ? date : slide(entry.originalDate),
                 };
             }), total, calendar, { persisted: true });
         }
         const periods = new Map<string, OwnerPeriod>();
         const addDate = (assignmentId: string | null, scheduleId: number | null, date: string): void => {
             if (!assignmentId && scheduleId === null) return;
+            const ownerEnd = date === lastDate ? caseEnd ?? date : date;
             const key = assignmentId ?? `schedule:${scheduleId}`;
             const period = periods.get(key);
             if (period) {
                 period.startDate = date < period.startDate ? date : period.startDate;
-                period.endDate = date > period.endDate ? date : period.endDate;
+                period.endDate = ownerEnd > period.endDate ? ownerEnd : period.endDate;
             } else {
-                periods.set(key, { assignmentId, scheduleId, startDate: date, endDate: date });
+                periods.set(key, { assignmentId, scheduleId, startDate: date, endDate: ownerEnd });
             }
         };
-        if (decision.mode !== "RESTART") {
+        if (!restart) {
             if (entries) {
                 for (const entry of entries) addDate(entry.assignmentId, entry.scheduleId, entry.serviceDate);
             } else {
@@ -232,20 +289,19 @@ export class ServiceRecordStartDateChangeService {
             });
         }
 
-        if (decision.mode === "RESTART") {
+        if (restart) {
             await tx.service_record_day.deleteMany({ where: caseWhere });
         } else if (decision.mode === "MOVE") {
             // A finalized session keeps its signature and submission on the day it was done,
             // so those times move with it. The archive above keeps the times before the move.
-            const finalized = DATE_EDITABLE_FINALIZED_STATUSES.has(record.status);
             for (const day of days) {
-                const date = dates[(day.caseSessionIndex ?? day.sessionIndex) - 1];
-                if (!date) continue;
-                const movedDays = Math.round((toDbDate(date).getTime() - toDbDate(day.serviceDate.toISOString().slice(0, 10)).getTime()) / DAY_MS);
+                const previousDate = toIsoDate(day.serviceDate);
+                const newDate = toDbDate(slide(previousDate));
+                const movedDays = (newDate.getTime() - toDbDate(previousDate).getTime()) / DAY_MS;
                 await tx.service_record_day.updateMany({
                     where: { ...caseWhere, id: day.id },
                     data: {
-                        serviceDate: toDbDate(date),
+                        serviceDate: newDate,
                         ...(movedDays !== 0 ? { periodMismatchKeptAt: null } : {}),
                         ...(finalized && movedDays !== 0 ? {
                             clientSignedAt: shiftByDays(day.clientSignedAt, movedDays),
@@ -256,12 +312,14 @@ export class ServiceRecordStartDateChangeService {
             }
         }
 
-        const endDate = dates.length > 0 ? toDbDate(dates[dates.length - 1]!) : clientPeriod.endDate;
         await tx.service_record_case.update({
             where: { id: record.id, branchId },
             data: {
                 startDate: newStartDate,
                 endDate,
+                ...(!restart && finalized ? {
+                    finalizationDueAt: endDate ? getServiceRecordFinalizationDueAt(endDate) : null,
+                } : {}),
                 ...(entries ? { plannedSessions: entries as unknown as Prisma.InputJsonValue } : {}),
                 version: { increment: 1 },
             },

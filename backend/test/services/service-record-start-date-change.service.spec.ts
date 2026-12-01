@@ -19,17 +19,24 @@ const branchId = "11111111-1111-4111-8111-111111111111";
 const caseId = "22222222-2222-4222-8222-222222222222";
 const clientId = 1;
 const date = (iso: string): Date => new Date(`${iso}T00:00:00.000Z`);
-const oldDates = ["2026-12-14", "2026-12-16", "2026-12-18"]; // The old pauses must disappear.
+const oldDates = ["2026-12-14", "2026-12-16", "2026-12-18"];
 const newDates = ["2026-12-21", "2026-12-22", "2026-12-23"];
+const slidDates = ["2026-12-21", "2026-12-23", "2026-12-28"];
+const weekdaysOnly = { allowSaturdayService: false, allowSundayService: false, allowHolidayService: false };
 const oldVector = (): ServiceRecordPlannedSession[] => oldDates.map((serviceDate, index) => ({
     sessionIndex: index + 1, serviceDate, originalDate: serviceDate,
     assignmentId: index === 0 ? "a1" : "a2", scheduleId: index === 0 ? 11 : 12,
     employeeId: index === 0 ? 7 : 8, provenanceVersion: index === 0 ? "original-v1" : "handover-v2",
 }));
 
-function world(options: { count?: number; total?: number | null; planned?: ServiceRecordPlannedSession[] | null; saturday?: boolean } = {}) {
+function world(options: {
+    count?: number; total?: number | null; planned?: ServiceRecordPlannedSession[] | null;
+    saturday?: boolean; previousSaturday?: boolean;
+} = {}) {
     const record = {
-        id: caseId, branchId, clientId, startDate: date(oldDates[0]!), endDate: date(oldDates[2]!),
+        id: caseId, branchId, clientId, startDate: date(oldDates[0]!) as Date | null, endDate: date(oldDates[2]!),
+        status: "IN_PROGRESS",
+        finalizationDueAt: new Date("2026-12-18T11:00:00Z"),
         requiredSessionCount: options.total === undefined ? 3 : options.total,
         plannedSessions: options.planned === undefined ? oldVector() : options.planned,
         version: 5, currentRevisionId: null as string | null,
@@ -119,8 +126,20 @@ function world(options: { count?: number; total?: number | null; planned?: Servi
     const apply = (mode: StartDateChangeMode, start = newDates[0]!, actorUserId?: string) => service.applyInTransaction(tx as never, {
         branchId, clientId, decision: { mode, previousStartDate: date(oldDates[0]!), recordedSessionCount: days.length },
         newStartDate: date(start), actorUserId, calendar: KR_BUILTIN_CALENDAR,
+        previousServiceDays: { ...weekdaysOnly, allowSaturdayService: options.previousSaturday ?? false },
     });
     return { tx, service, apply, record, records, client, schedules, assignments, days, archive, fence };
+}
+
+function setOldSessionDates(w: ReturnType<typeof world>, dates: string[]): void {
+    w.record.startDate = date(dates[0]!);
+    w.record.endDate = date(dates[dates.length - 1]!);
+    for (const [index, serviceDate] of dates.entries()) {
+        const entry = w.record.plannedSessions?.[index];
+        if (entry) Object.assign(entry, { serviceDate, originalDate: serviceDate });
+        const day = w.days[index];
+        if (day) day.serviceDate = date(serviceDate);
+    }
 }
 
 describe("ServiceRecordStartDateChangeService", () => {
@@ -133,6 +152,7 @@ describe("ServiceRecordStartDateChangeService", () => {
 
         await expect(w.service.applyInTransaction(w.tx as never, {
             branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
+            previousServiceDays: weekdaysOnly,
             decision: {
                 mode: "MOVE", previousStartDate, recordedSessionCount: w.days.length,
                 cases: [
@@ -170,6 +190,7 @@ describe("ServiceRecordStartDateChangeService", () => {
 
         const result = await w.service.applyInTransaction(w.tx as never, {
             branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
+            previousServiceDays: weekdaysOnly,
             decision: {
                 mode: "CONFIRM_STARTED", previousStartDate: w.record.startDate, recordedSessionCount: 0,
                 cases: w.records.map(({ id, startDate }) => ({ caseId: id, previousStartDate: startDate, recordedSessionCount: 0 })),
@@ -181,19 +202,21 @@ describe("ServiceRecordStartDateChangeService", () => {
             restoreByCase: new Map([[caseId, 3], [siblingCaseId, 2]]),
         });
         expect(w.tx.employee_schedule.updateMany.mock.calls.filter(([{ where }]) => where.id === 12)).toEqual([[
-            { where: { id: 12, branchId, clientId }, data: { startDate: date(newDates[0]!), endDate: date(newDates[2]!) } },
+            { where: { id: 12, branchId, clientId }, data: { startDate: date(slidDates[0]!), endDate: date(slidDates[2]!) } },
         ]]);
-        expect(w.assignments[0]).toMatchObject({ startDate: date(newDates[1]!), endDate: date(newDates[2]!) });
-        expect(siblingAssignment).toMatchObject({ startDate: date(newDates[0]!), endDate: date(newDates[1]!) });
-        expect(w.client.endDate).toEqual(date(newDates[2]!));
+        expect(w.assignments[0]).toMatchObject({ startDate: date(slidDates[1]!), endDate: date(slidDates[2]!) });
+        expect(siblingAssignment).toMatchObject({ startDate: date(slidDates[0]!), endDate: date(slidDates[1]!) });
+        expect(w.client.endDate).toEqual(date(slidDates[2]!));
     });
 
     it("MOVE clears confirmation for changed dates and keeps it for unchanged dates", async () => {
         const w = world();
         const keptAt = date("2026-12-10");
         w.days.forEach((day) => { day.periodMismatchKeptAt = keptAt; });
-        // The first row already lies on its destination; the other rows move.
-        w.days[0]!.serviceDate = date(newDates[0]!);
+        // Moving the start from Sunday to Monday leaves the first row in place.
+        // Christmas still takes a slot because the second row was recorded on it.
+        setOldSessionDates(w, ["2026-12-21", "2026-12-25", "2026-12-28"]);
+        w.record.startDate = date("2026-12-20");
         await w.apply("MOVE");
         expect(w.days[0]!.periodMismatchKeptAt).toBe(keptAt);
         expect(w.days[1]!.periodMismatchKeptAt).toBeNull();
@@ -201,19 +224,126 @@ describe("ServiceRecordStartDateChangeService", () => {
         expect(w.tx.service_record_day.updateMany.mock.calls[0]![0].data).not.toHaveProperty("periodMismatchKeptAt");
     });
 
-    it("MOVE on a finalized case shifts each signature and submission by the days its session moved", async () => {
+    it("slides a completed case with a rest-day gap, including documents due time and signed sessions", async () => {
         const w = world();
-        Object.assign(w.record, { status: "COMPLETED" });
+        w.record.status = "COMPLETED";
+        w.record.plannedSessions![1]!.originalDate = "2026-12-15";
+        w.days[0]!.clientSignedAt = new Date("2026-12-14T05:30:00Z");
         const original = structuredClone(w.days);
-        await w.apply("MOVE");
-        // 12-14 -> 12-21, 12-16 -> 12-22 and 12-18 -> 12-23 move 7, 6 and 5 days.
+        const originalVector = structuredClone(w.record.plannedSessions);
+        const shifted = ["2026-12-15", "2026-12-17", "2026-12-21"];
+        await w.apply("MOVE", shifted[0]);
+
         expect(w.days.map(({ serviceDate, clientSignedAt, submittedAt }) => ({ serviceDate, clientSignedAt, submittedAt }))).toEqual([
-            { serviceDate: date(newDates[0]!), clientSignedAt: date("2026-12-25"), submittedAt: date("2026-12-25") },
-            { serviceDate: date(newDates[1]!), clientSignedAt: date("2026-12-24"), submittedAt: date("2026-12-24") },
-            { serviceDate: date(newDates[2]!), clientSignedAt: date("2026-12-23"), submittedAt: null },
+            { serviceDate: date(shifted[0]!), clientSignedAt: new Date("2026-12-15T05:30:00Z"), submittedAt: date("2026-12-19") },
+            { serviceDate: date(shifted[1]!), clientSignedAt: date("2026-12-19"), submittedAt: date("2026-12-19") },
+            { serviceDate: date(shifted[2]!), clientSignedAt: date("2026-12-21"), submittedAt: null },
         ]);
+        const originals = ["2026-12-15", "2026-12-16", "2026-12-21"];
+        expect(w.record.plannedSessions).toEqual(originalVector?.map((entry, index) => ({
+            ...entry, serviceDate: shifted[index], originalDate: originals[index],
+        })));
+        expect(w.record).toMatchObject({
+            status: "COMPLETED", requiredSessionCount: 3, startDate: date(shifted[0]!), endDate: date(shifted[2]!),
+            finalizationDueAt: new Date("2026-12-21T11:00:00Z"),
+        });
+        expect(w.client.endDate).toEqual(w.record.endDate);
+        const firstPeriod = { startDate: date(shifted[0]!), endDate: date(shifted[0]!) };
+        const lastPeriod = { startDate: date(shifted[1]!), endDate: date(shifted[2]!) };
+        expect(w.assignments).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: "a1", ...firstPeriod }), expect.objectContaining({ id: "a2", ...lastPeriod }),
+        ]));
+        expect(w.schedules).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: 11, ...firstPeriod }), expect.objectContaining({ id: 12, ...lastPeriod }),
+        ]));
+        expect(w.tx.service_record_day.deleteMany).not.toHaveBeenCalled();
         const archived = w.tx.service_record_day_archive.createMany.mock.calls[0]![0].data as Array<Record<string, unknown>>;
         expect(archived.map((row) => row["payload"])).toEqual(original.map((day) => JSON.parse(JSON.stringify(day))));
+    });
+
+    it("moves sessions across the Christmas holiday and weekend by their old positions", async () => {
+        const w = world();
+        await w.apply("MOVE", "2026-12-23");
+        expect(w.days.map((day) => day.serviceDate)).toEqual(["2026-12-23", "2026-12-28", "2026-12-30"].map(date));
+    });
+
+    it.each([
+        { previousSaturday: true, saturday: false, start: "2026-12-07",
+            old: ["2026-12-04", "2026-12-05", "2026-12-07"], shifted: ["2026-12-07", "2026-12-08", "2026-12-09"] },
+        { previousSaturday: false, saturday: true, start: "2026-12-11",
+            old: ["2026-12-04", "2026-12-07", "2026-12-08"], shifted: ["2026-12-11", "2026-12-12", "2026-12-14"] },
+    ])("moves consecutive sessions when Saturday service changes from $previousSaturday to $saturday", async ({
+        previousSaturday, saturday, start, old, shifted,
+    }) => {
+        const w = world({ previousSaturday, saturday });
+        setOldSessionDates(w, old);
+
+        await expect(w.apply("MOVE", start)).resolves.toEqual({ restoreRequiredSessionCount: 3 });
+        expect(w.days.map((day) => day.serviceDate)).toEqual(shifted.map(date));
+        expect(w.record.plannedSessions?.map((entry) => entry.serviceDate)).toEqual(shifted);
+        expect(w.record.endDate).toEqual(date(shifted[2]!));
+        expect(w.client.endDate).toEqual(w.record.endDate);
+        const period = { startDate: date(shifted[1]!), endDate: w.record.endDate };
+        expect(w.schedules[0]).toMatchObject(period);
+        expect(w.assignments[0]).toMatchObject(period);
+    });
+
+    it("moves a case end after the last session and extends only the last session's owners", async () => {
+        const w = world();
+        w.record.endDate = date("2026-12-22");
+        await w.apply("MOVE");
+
+        expect(w.days[2]!.serviceDate).toEqual(date("2026-12-28"));
+        expect(w.record.endDate).toEqual(date("2026-12-30"));
+        expect(w.client.endDate).toEqual(w.record.endDate);
+        expect(w.assignments[0]!.endDate).toEqual(w.client.endDate);
+        expect(w.schedules[0]!.endDate).toEqual(w.client.endDate);
+        expect(w.assignments[1]!.endDate).toEqual(date("2026-12-21"));
+        expect(w.schedules[1]!.endDate).toEqual(date("2026-12-21"));
+        expect(w.tx.service_record_case.update.mock.calls[0]![0].data).not.toHaveProperty("finalizationDueAt");
+    });
+
+    it("gives a recorded non-service day its own slot and replaces the planned date", async () => {
+        const w = world();
+        setOldSessionDates(w, ["2026-12-04", "2026-12-08", "2026-12-09"]);
+        w.days[1]!.serviceDate = date("2026-12-05");
+        w.days[2]!.serviceDate = date("2026-12-08");
+        await w.apply("MOVE", "2026-12-11");
+
+        const shifted = ["2026-12-11", "2026-12-14", "2026-12-16"];
+        expect(w.days.map((day) => day.serviceDate)).toEqual(shifted.map(date));
+        expect(w.record.plannedSessions?.map((entry) => entry.serviceDate)).toEqual(shifted);
+    });
+
+    it("uses the confirmed previous start for a missing case start and shifts pre-start rows by calendar days", async () => {
+        const w = world();
+        setOldSessionDates(w, ["2026-12-12", "2026-12-16", "2026-12-18"]);
+        w.record.startDate = null;
+
+        await w.apply("MOVE");
+
+        const shifted = ["2026-12-19", "2026-12-23", "2026-12-28"];
+        expect(w.days.map((day) => day.serviceDate)).toEqual(shifted.map(date));
+        expect(w.record.plannedSessions?.map((entry) => entry.serviceDate)).toEqual(shifted);
+    });
+
+    it("refuses to move when recorded dates would make the session order non-increasing", async () => {
+        const w = world();
+        w.days[0]!.serviceDate = date("2026-12-17");
+
+        await expect(w.apply("MOVE")).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_PLANNED_DATE_UNAVAILABLE" } });
+        expect(w.tx.service_record_day_archive.createMany).not.toHaveBeenCalled();
+        expect(w.tx.service_record_case.update).not.toHaveBeenCalled();
+    });
+
+    it("CONFIRM_STARTED slides a planned rest-day gap without recorded sessions", async () => {
+        const w = world({ count: 0 });
+        await w.apply("CONFIRM_STARTED", "2026-12-15");
+
+        expect(w.record.plannedSessions?.map((entry) => entry.serviceDate)).toEqual(["2026-12-15", "2026-12-17", "2026-12-21"]);
+        expect(w.record.endDate).toEqual(date("2026-12-21"));
+        expect(w.client.endDate).toEqual(w.record.endDate);
+        expect(w.tx.service_record_day.updateMany).not.toHaveBeenCalled();
     });
 
     it("RESTART archives every full row in one batch before deleting, then resets dates and keeps N", async () => {
@@ -242,17 +372,17 @@ describe("ServiceRecordStartDateChangeService", () => {
         expect(w.tx.employee_schedule.updateMany).toHaveBeenCalledTimes(1);
     });
 
-    it("MOVE keeps locked answers/signatures and caregiver provenance, re-lays pauses and records each owner's period", async () => {
+    it("MOVE keeps locked answers/signatures, caregiver provenance and pauses and records each owner's period", async () => {
         const w = world();
         const original = structuredClone(w.days);
         await w.apply("MOVE");
         expect(w.days.filter((day) => day.locked)).toEqual([
-            { ...original[0], serviceDate: date(newDates[0]!) },
-            { ...original[1], serviceDate: date(newDates[1]!) },
+            { ...original[0], serviceDate: date(slidDates[0]!) },
+            { ...original[1], serviceDate: date(slidDates[1]!) },
         ]);
-        expect(w.days).toEqual(original.map((day, index) => ({ ...day, serviceDate: date(newDates[index]!) })));
+        expect(w.days).toEqual(original.map((day, index) => ({ ...day, serviceDate: date(slidDates[index]!) })));
         expect(w.record.plannedSessions).toEqual(oldVector().map((entry, index) => ({
-            ...entry, serviceDate: newDates[index], originalDate: newDates[index],
+            ...entry, serviceDate: slidDates[index], originalDate: slidDates[index],
         })));
         expect(w.archive).toHaveLength(3);
         expect(w.archive).toEqual(expect.arrayContaining([expect.objectContaining({ reason: "MOVE", archivedByUserId: null })]));
@@ -260,24 +390,25 @@ describe("ServiceRecordStartDateChangeService", () => {
         expect(w.tx.service_record_day_archive.createMany.mock.invocationCallOrder[0])
             .toBeLessThan(w.tx.service_record_day.updateMany.mock.invocationCallOrder[0]!);
         expect(w.assignments.find((row) => row.id === "a1")).toMatchObject({ startDate: date(newDates[0]!), endDate: date(newDates[0]!) });
-        expect(w.assignments.find((row) => row.id === "a2")).toMatchObject({ startDate: date(newDates[1]!), endDate: date(newDates[2]!) });
+        expect(w.assignments.find((row) => row.id === "a2")).toMatchObject({ startDate: date(slidDates[1]!), endDate: date(slidDates[2]!) });
         expect(w.schedules.find((row) => row.id === 11)).toMatchObject({ startDate: date(newDates[0]!), endDate: date(newDates[0]!) });
-        expect(w.schedules.find((row) => row.id === 12)).toMatchObject({ startDate: date(newDates[1]!), endDate: date(newDates[2]!) });
+        expect(w.schedules.find((row) => row.id === 12)).toMatchObject({ startDate: date(slidDates[1]!), endDate: date(slidDates[2]!) });
         expect(w.tx.employee_schedule.findMany).toHaveBeenCalledTimes(1); // no overlap query / refusal
         expect(w.fence.appendScheduleWriteFence).toHaveBeenCalledTimes(2);
         expect(w.fence.appendScheduleWriteFence).toHaveBeenCalledWith(w.tx, expect.objectContaining({ branchId, clientId, scheduleIds: [11] }));
         expect(persistClientMessageAutomationIntent).toHaveBeenCalledWith(w.tx, expect.objectContaining({ branchId, clientId }));
         expect(persistScheduleMessageAutomationIntent).toHaveBeenCalledTimes(2);
         expect(w.record.requiredSessionCount).toBe(3);
-        expect(w.client.endDate).toEqual(date(newDates[2]!));
+        expect(w.client.endDate).toEqual(date(slidDates[2]!));
     });
 
-    it.each(["CONFIRM_STARTED", "RESTART", "MOVE"] as const)("%s succeeds without rows and re-lays a stored vector", async (mode) => {
+    it.each(["CONFIRM_STARTED", "RESTART", "MOVE"] as const)("%s succeeds without rows using a stored vector", async (mode) => {
         const w = world({ count: 0 });
         await w.apply(mode);
-        expect(w.record.plannedSessions?.map((entry) => entry.serviceDate)).toEqual(newDates);
+        const expectedDates = mode === "RESTART" ? newDates : slidDates;
+        expect(w.record.plannedSessions?.map((entry) => entry.serviceDate)).toEqual(expectedDates);
         expect(w.record.requiredSessionCount).toBe(3);
-        expect(w.record.endDate).toEqual(date(newDates[2]!));
+        expect(w.record.endDate).toEqual(date(expectedDates[2]!));
         expect(w.tx.service_record_day_archive.createMany).not.toHaveBeenCalled();
         expect(w.tx.service_record_day.updateMany).not.toHaveBeenCalled();
     });
@@ -286,7 +417,7 @@ describe("ServiceRecordStartDateChangeService", () => {
         const w = world({ count: 0, saturday });
         await w.apply("CONFIRM_STARTED", "2026-12-19");
         expect(w.record.plannedSessions?.map((entry) => entry.serviceDate)).toEqual(saturday
-            ? ["2026-12-19", "2026-12-21", "2026-12-22"] : newDates);
+            ? ["2026-12-19", "2026-12-22", "2026-12-24"] : slidDates);
     });
 
     it("CONFIRM_STARTED leaves rows unchanged if called directly", async () => {
@@ -298,32 +429,32 @@ describe("ServiceRecordStartDateChangeService", () => {
         expect(w.tx.service_record_day.deleteMany).not.toHaveBeenCalled();
     });
 
-    it("MOVE with no vector uses row schedule ownership and the legacy sessionIndex fallback; out-of-range rows stay", async () => {
+    it("MOVE with no vector uses row ownership and legacy sessionIndex, and also moves out-of-range rows", async () => {
         const w = world({ planned: null, count: 4 });
         w.days[0]!.caseSessionIndex = null;
         const extra = structuredClone(w.days[3]);
         await w.apply("MOVE");
         expect(w.days[0]!.serviceDate).toEqual(date(newDates[0]!));
-        expect(w.days[3]).toEqual(extra);
+        expect(w.days[3]).toEqual({ ...extra, serviceDate: date("2027-01-04") });
         expect(w.archive).toHaveLength(4);
         expect(w.record.plannedSessions).toBeNull();
-        expect(w.assignments.find((row) => row.id === "a2")).toMatchObject({ startDate: date(newDates[1]!), endDate: date(newDates[2]!) });
+        expect(w.assignments.find((row) => row.id === "a2")).toMatchObject({ startDate: date(slidDates[1]!), endDate: date(slidDates[2]!) });
     });
 
     it.each([
         { scenario: "one active caregiver", owners: [12, 12], activeStart: "2026-12-21", historicalEnd: null },
-        { scenario: "a caregiver handover", owners: [11, 12], activeStart: "2026-12-22", historicalEnd: "2026-12-21" },
-        { scenario: "only historical written rows", owners: [11, 11], activeStart: "2026-12-23", historicalEnd: "2026-12-22" },
-    ])("legacy MOVE includes unwritten sessions through N with $scenario", async ({ owners, activeStart, historicalEnd }) => {
+        { scenario: "a caregiver handover", owners: [11, 12], activeStart: "2026-12-23", historicalEnd: "2026-12-21" },
+        { scenario: "only historical written rows", owners: [11, 11], activeStart: "2026-12-24", historicalEnd: "2026-12-23" },
+    ])("legacy MOVE preserves a rest gap and includes unwritten sessions through N with $scenario", async ({ owners, activeStart, historicalEnd }) => {
         const w = world({ planned: null, total: 4, count: 2 });
         w.days.forEach((day, index) => { day.scheduleId = owners[index]!; });
         w.days[1]!.caseSessionIndex = null; // Legacy rows still use sessionIndex.
         const original = structuredClone(w.days);
-        const endDate = date("2026-12-24");
+        const endDate = date(slidDates[2]!);
 
         await expect(w.apply("MOVE")).resolves.toEqual({ restoreRequiredSessionCount: 4 });
 
-        expect(w.days).toEqual(original.map((day, index) => ({ ...day, serviceDate: date(newDates[index]!) })));
+        expect(w.days).toEqual(original.map((day, index) => ({ ...day, serviceDate: date(slidDates[index]!) })));
         expect(w.archive).toHaveLength(2);
         expect(w.record).toMatchObject({ requiredSessionCount: 4, plannedSessions: null, endDate });
         expect(w.client.endDate).toEqual(endDate);
@@ -356,10 +487,10 @@ describe("ServiceRecordStartDateChangeService", () => {
 
         expect(w.days.map((day) => day.serviceDate)).toEqual([date("2026-12-21"), date("2026-12-23")]);
         expect(w.schedules.find((row) => row.id === 12)).toMatchObject({
-            startDate: date("2026-12-22"), endDate: date("2026-12-24"),
+            startDate: date("2026-12-22"), endDate: date("2026-12-28"),
         });
         expect(w.assignments.find((row) => row.id === "a2")).toMatchObject({
-            startDate: date("2026-12-22"), endDate: date("2026-12-24"),
+            startDate: date("2026-12-22"), endDate: date("2026-12-28"),
         });
         expect(w.assignments.find((row) => row.id === "a1")).toMatchObject({
             startDate: date("2026-12-21"), endDate: date("2026-12-21"),
@@ -369,7 +500,8 @@ describe("ServiceRecordStartDateChangeService", () => {
     it.each(["MOVE", "CONFIRM_STARTED", "RESTART"] as const)("%s falls back to the active schedule when no owner evidence exists", async (mode) => {
         const w = world({ planned: null, count: 0 });
         await w.apply(mode);
-        expect(w.schedules[0]).toMatchObject({ startDate: date(newDates[0]!), endDate: date(newDates[2]!) });
+        const expectedEnd = mode === "RESTART" ? newDates[2]! : slidDates[2]!;
+        expect(w.schedules[0]).toMatchObject({ startDate: date(newDates[0]!), endDate: date(expectedEnd) });
         expect(w.tx.employee_schedule.updateMany).toHaveBeenCalledTimes(1);
         expect(w.tx.service_record_assignment.updateMany).toHaveBeenCalledWith(expect.objectContaining({
             where: { id: "a2", branchId, serviceRecordCaseId: caseId },
@@ -386,17 +518,18 @@ describe("ServiceRecordStartDateChangeService", () => {
         expect(w.schedules[0]).toMatchObject({ startDate: date(newDates[0]!), endDate: date(newDates[2]!) });
     });
 
-    it("MOVE succeeds for terminated/replaced owners even when an old boundary is crossed; unowned periods stay", async () => {
+    it("MOVE slides earlier for terminated/replaced owners and keeps an unowned period", async () => {
         const w = world();
         w.schedules[0]!.terminatedAt = date("2026-12-18");
         const unowned = structuredClone(w.schedules[2]);
         await w.apply("MOVE", "2026-12-07");
-        expect(w.schedules[0]).toMatchObject({ startDate: date("2026-12-08"), endDate: date("2026-12-09") });
+        expect(w.days.map((day) => day.serviceDate)).toEqual(["2026-12-07", "2026-12-09", "2026-12-11"].map(date));
+        expect(w.schedules[0]).toMatchObject({ startDate: date("2026-12-09"), endDate: date("2026-12-11") });
         expect(w.schedules[1]).toMatchObject({ startDate: date("2026-12-07"), endDate: date("2026-12-07") });
         expect(w.schedules[2]).toEqual(unowned);
         expect(w.tx.service_record_token.updateMany).toHaveBeenCalledWith({
             where: { branchId, serviceRecordCaseId: caseId, active: true, revokedAt: null },
-            data: { expiresAt: new Date("2026-12-16T15:00:00.000Z") },
+            data: { expiresAt: new Date("2026-12-18T15:00:00.000Z") },
         });
     });
 
