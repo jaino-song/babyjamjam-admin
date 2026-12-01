@@ -437,6 +437,37 @@ describe("Autocomplete pick-only search", () => {
     }
   });
 
+  it("keeps the scroll position when a later update returns an option missing after loading", () => {
+    const [activeItem, ...otherItems] = scrollItems;
+    const restoreGeometry = mockOptionGeometry();
+    try {
+      const { rerender } = renderAutocomplete({ items: scrollItems });
+      const input = screen.getByRole("combobox");
+      fireEvent.focus(input);
+      const listbox = screen.getByRole("listbox");
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+
+      const activeOption = within(listbox).getByRole("option", { name: activeItem.name });
+      expect(input).toHaveAttribute("aria-activedescendant", activeOption.id);
+      expect(listbox.scrollTop).toBe(0);
+
+      rerender(<TestAutocomplete items={scrollItems} isLoading />);
+      expect(listbox).toHaveAttribute("aria-busy", "true");
+
+      rerender(<TestAutocomplete items={otherItems} />);
+      expect(listbox).not.toHaveAttribute("aria-busy");
+      expect(within(listbox).queryByRole("option", { name: activeItem.name })).not.toBeInTheDocument();
+
+      rerender(<TestAutocomplete items={[...otherItems, activeItem]} />);
+
+      const returnedOption = within(listbox).getByRole("option", { name: activeItem.name });
+      expect(input).toHaveAttribute("aria-activedescendant", returnedOption.id);
+      expect(listbox.scrollTop).toBe(0);
+    } finally {
+      restoreGeometry();
+    }
+  });
+
   it("selects the first remaining match when the keyboard-highlighted item disappears", () => {
     const onChange = jest.fn();
     const getMatchRank = (item: Item) => item.id;
@@ -511,6 +542,30 @@ describe("Autocomplete pick-only search", () => {
     fireEvent.pointerMove(lastOption, { pointerType: "mouse" });
     expect(input).toHaveAttribute("aria-activedescendant", lastOption.id);
     expect(lastOption).toHaveClass("bg-v3-primary/10");
+  });
+
+  it("highlights a partly visible option on hover without scrolling", () => {
+    const restoreGeometry = mockOptionGeometry();
+    try {
+      renderAutocomplete({ items: scrollItems });
+      const input = screen.getByRole("combobox");
+      fireEvent.focus(input);
+      const listbox = screen.getByRole("listbox");
+      const firstOption = within(listbox).getByRole("option", { name: scrollItems[0].name });
+      fireEvent.pointerMove(firstOption, { pointerType: "mouse" });
+      expect(input).toHaveAttribute("aria-activedescendant", firstOption.id);
+      expect(listbox.scrollTop).toBe(0);
+
+      const partlyVisibleOption = within(listbox).getByRole("option", { name: scrollItems[5].name });
+      expect(partlyVisibleOption.offsetTop).toBeLessThan(listbox.clientHeight);
+      expect(partlyVisibleOption.offsetTop + partlyVisibleOption.offsetHeight).toBeGreaterThan(listbox.clientHeight);
+      fireEvent.pointerMove(partlyVisibleOption, { pointerType: "mouse" });
+
+      expect(input).toHaveAttribute("aria-activedescendant", partlyVisibleOption.id);
+      expect(listbox.scrollTop).toBe(0);
+    } finally {
+      restoreGeometry();
+    }
   });
 
   it.each([secondItem, null])("toggles the list and never invokes manual entry with selection %p", async (value) => {
