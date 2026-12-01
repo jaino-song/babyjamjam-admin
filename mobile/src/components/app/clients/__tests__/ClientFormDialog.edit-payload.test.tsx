@@ -124,11 +124,11 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
         expect(updateMutateAsync).toHaveBeenCalledWith({ id: 77, dto: { address: "인천시 연수구" } });
     });
 
-    it("sends the whole period and the opening end date when the start date changes", async () => {
+    it("sends the recalculated period and guards it with the opening end date when the start date changes", async () => {
         await renderDialog(storedClient());
 
         fireEvent.change(input("startDate"), { target: { value: "2026-11-03" } });
-        fireEvent.change(input("endDate"), { target: { value: "2026-11-16" } });
+        await waitFor(() => expect(input("endDate")).toHaveValue("2026-11-16"));
         save();
 
         await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));

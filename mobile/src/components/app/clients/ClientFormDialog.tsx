@@ -58,6 +58,8 @@ import {
     type SlotTone,
 } from "@/lib/validations/field-message";
 import { getErrorMessage } from "@/lib/errors/api-error-mapper";
+import { isStrictIsoDate } from "@/lib/contracts/date-input";
+import type { KrBusinessDayCalendar } from "@/lib/date/business-days";
 import voucherOptions from "../messages/templates/json/voucher.json";
 
 import {
@@ -243,6 +245,15 @@ const formatDateForInput = (dateString: string | null | undefined): string => {
     return date.toISOString().split("T")[0];
 };
 
+// A null result means the calculation reached a year the calendar cannot cover.
+function calculateEndDate(calendar: KrBusinessDayCalendar, startDate: string, duration: number): string | null {
+    try {
+        return calendar.calcEndDateBusinessDays(startDate, duration);
+    } catch {
+        return null;
+    }
+}
+
 export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFormDialogProps) {
     const locale = useLocale();
     const isEditMode = !!client;
@@ -256,6 +267,9 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     const [isRefreshingCalendar, setIsRefreshingCalendar] = useState(false);
     const [calendarSaveFailed, setCalendarSaveFailed] = useState(false);
     const [calendarSaveMessage, setCalendarSaveMessage] = useState<string | null>(null);
+    const [endDateUnsupported, setEndDateUnsupported] = useState(false);
+    // Each request has its own identity so a save-time refresh cannot overwrite a newer edit.
+    const autoEndDateRef = useRef<{ pending: boolean } | null>(null);
     const submissionInFlightRef = useRef(false);
     const [startDateConfirmation, setStartDateConfirmation] = useState<StartDateConfirmation | null>(null);
     const [isRetryingStartDate, setIsRetryingStartDate] = useState(false);
@@ -290,11 +304,19 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     });
 
     const {
+        calendar,
         ready: calendarReady,
         error: calendarError,
         retry: retryCalendar,
         refreshForSave,
     } = useBusinessDayCalendar({ extraYears: calendarYearsForDates(formData.startDate, formData.endDate) });
+
+    const { startDate, duration, allowSaturdayService, allowSundayService, allowHolidayService } = formData;
+    const serviceDays = useMemo(() => ({
+        saturday: allowSaturdayService ?? false,
+        sunday: allowSundayService ?? false,
+        holiday: allowHolidayService ?? false,
+    }), [allowSaturdayService, allowSundayService, allowHolidayService]);
 
     const fieldSpecs: Record<ClientFormField, FieldSpec> = {
         name: { kind: "text", label: t(locale, "clients.form.name"), required: true },
@@ -430,9 +452,15 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         }
     }, [isEditMode, selectedPriceInfo, pricesManuallyEdited]);
 
+    const requestEndDateCalculation = () => {
+        autoEndDateRef.current = { pending: true };
+        setEndDateUnsupported(false);
+    };
+
     // Reset duration when type changes
     const handleTypeChange = (newType: string) => {
         priceBaselineFrozenRef.current = true;
+        if (duration != null) requestEndDateCalculation();
         setFormData(prev => ({
             ...prev,
             type: newType,
@@ -448,6 +476,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
 
     const handleVoucherClientChange = (voucherClient: boolean) => {
         priceBaselineFrozenRef.current = true;
+        if (duration != null) requestEndDateCalculation();
         setPricesManuallyEdited(false);
         setFormData(prev => ({
             ...prev,
@@ -464,6 +493,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     useEffect(() => {
         if (!open) {
             formSessionRef.current.open = false;
+            autoEndDateRef.current = null;
             queueMicrotask(() => {
                 setPendingDurationConfirmation(null);
                 setPendingDocumentConfirmation(null);
@@ -474,6 +504,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         const sessionClientId = client?.id ?? null;
         if (formSessionRef.current.open && formSessionRef.current.clientId === sessionClientId) return;
         formSessionRef.current = { open: true, clientId: sessionClientId };
+        autoEndDateRef.current = null;
         if (!open) {
             return;
         }
@@ -544,13 +575,40 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             setPendingDocumentConfirmation(null);
             setCalendarSaveFailed(false);
             setCalendarSaveMessage(null);
+            setEndDateUnsupported(false);
             setStartDateConfirmation(null);
             setHasUnknownMutationOutcome(false);
         });
     }, [open, client, prefillName, clearPrefillName, resetFieldMessages]);
 
+    useEffect(() => {
+        const request = autoEndDateRef.current;
+        if (!open || !request?.pending) return;
+        const canCalculate = Boolean(duration && startDate && isStrictIsoDate(startDate));
+        if (canCalculate && !calendarReady) return;
+
+        let active = true;
+        queueMicrotask(() => {
+            if (!active || autoEndDateRef.current !== request) return;
+            const endDate = duration && startDate && canCalculate
+                ? calculateEndDate(calendar.withServiceDays(serviceDays), startDate, duration)
+                : "";
+            autoEndDateRef.current = endDate ? { pending: false } : null;
+            setEndDateUnsupported(endDate === null);
+            setFormData(previous => ({ ...previous, endDate: endDate ?? "" }));
+        });
+        return () => { active = false; };
+    }, [open, startDate, duration, calendar, calendarReady, serviceDays]);
+
     const handleChange = (field: keyof CreateClientDto, value: unknown) => {
         if (PRICE_BASELINE_FREEZING_FIELDS.has(field)) priceBaselineFrozenRef.current = true;
+        if (field === "endDate") {
+            autoEndDateRef.current = null;
+            setEndDateUnsupported(false);
+        } else if (formData[field] !== value && (field === "startDate" || field === "duration"
+            || (autoEndDateRef.current && SERVICE_DAY_FIELDS.some(({ key }) => key === field)))) {
+            requestEndDateCalculation();
+        }
         setFormData(prev => ({ ...prev, [field]: value }));
     };
 
@@ -699,7 +757,8 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         const session = formSessionRef.current;
         if (!session.open || submissionInFlightRef.current || hasUnknownMutationOutcome
             || startDateConfirmation || startDateRetryInFlightRef.current) return;
-        if (!calendarReady) {
+        const autoEndDate = autoEndDateRef.current;
+        if (!calendarReady || endDateUnsupported || autoEndDate?.pending) {
             setPendingDurationConfirmation(null);
             setPendingDocumentConfirmation(null);
             return;
@@ -724,10 +783,29 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             if (!session.open || session !== formSessionRef.current) return;
             setIsRefreshingCalendar(false);
             setCalendarSaveFailed(!fresh.ok);
-            if (!fresh.ok || fresh.changed) {
+            if (!fresh.ok) {
                 setPendingDurationConfirmation(null);
                 setPendingDocumentConfirmation(null);
-                if (fresh.ok) setCalendarSaveMessage(CALENDAR_CHANGED_FOR_SAVE_MESSAGE);
+                return;
+            }
+            const serviceCalendar = fresh.calendar.withServiceDays(serviceDays);
+            if (autoEndDate && autoEndDateRef.current !== autoEndDate) return;
+            let recalculated = false;
+            let unsupported = false;
+            if (autoEndDate && startDate && duration) {
+                const endDate = calculateEndDate(serviceCalendar, startDate, duration);
+                unsupported = endDate === null;
+                recalculated = (endDate ?? "") !== formData.endDate;
+                if (recalculated) setFormData(previous => ({ ...previous, endDate: endDate ?? "" }));
+                if (unsupported) {
+                    autoEndDateRef.current = null;
+                    setEndDateUnsupported(true);
+                }
+            }
+            if (fresh.changed || recalculated || unsupported) {
+                setPendingDurationConfirmation(null);
+                setPendingDocumentConfirmation(null);
+                if (!unsupported) setCalendarSaveMessage(CALENDAR_CHANGED_FOR_SAVE_MESSAGE);
                 return;
             }
             setCalendarSaveMessage(null);
@@ -738,11 +816,6 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             const baseline = storedBaseline && openingTablePricesRef.current && !priceBaselineFrozenRef.current
                 ? { ...storedBaseline, ...openingTablePricesRef.current }
                 : storedBaseline;
-            const serviceCalendar = fresh.calendar.withServiceDays({
-                saturday: formData.allowSaturdayService ?? false,
-                sunday: formData.allowSundayService ?? false,
-                holiday: formData.allowHolidayService ?? false,
-            });
             const { hasMismatch: periodMismatch, periodKey } = getServiceDateDurationCheck(
                 formData.startDate, formData.endDate, formData.duration, serviceCalendar,
             );
@@ -1330,7 +1403,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                             </div>
                             <CalendarLoadNotice
                                 indicator="spinner"
-                                error={calendarError ?? (calendarSaveFailed ? "load-failed" : null)}
+                                error={calendarError ?? (calendarSaveFailed ? "load-failed" : endDateUnsupported ? "unsupported-year" : null)}
                                 onRetry={() => { setCalendarSaveFailed(false); retryCalendar(); }}
                                 message={calendarSaveMessage}
                                 loading={!calendarReady && !calendarError}
@@ -1446,7 +1519,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                     </Button>
                     <Button
                         onClick={() => void handleSubmit()}
-                        disabled={isSubmitting || hasUnknownMutationOutcome || !calendarReady}
+                        disabled={isSubmitting || hasUnknownMutationOutcome || !calendarReady || endDateUnsupported}
                         loading={isSubmitting}
                         loadingLabel={isEditMode ? "저장 중" : "등록 중"}
                     >
