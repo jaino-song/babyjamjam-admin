@@ -1,27 +1,45 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import DashboardPage from "../page";
+import { compactDashboardBadges } from "../dashboard-badges";
+import { ClientDetailContent } from "@/components/app/clients/client-detail";
 import { useDashboardDue, type DashboardDueData } from "@/hooks/useDashboardDue";
 
+const mockQueryClient = {
+  setQueryData: jest.fn(),
+  setQueriesData: jest.fn(),
+  invalidateQueries: jest.fn(),
+};
+
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push: jest.fn() }), redirect: jest.fn() }));
-jest.mock("@tanstack/react-query", () => ({ useQueryClient: () => ({}) }));
+jest.mock("@tanstack/react-query", () => ({ useQueryClient: () => mockQueryClient }));
 jest.mock("@/providers/UserProvider", () => ({ useInitialUser: () => ({ id: "qa-user" }) }));
 jest.mock("@/providers/LocaleProvider", () => ({ useLocale: () => "ko" }));
 jest.mock("@/hooks/useIssueContract", () => ({ useIssueContract: () => jest.fn() }));
-jest.mock("@/hooks/useClients", () => ({ useDeleteClient: () => ({}) }));
-jest.mock("@/hooks/useDashboardDue", () => ({ useDashboardDue: jest.fn() }));
+jest.mock("@/hooks/useClients", () => ({
+  clientQueryKeys: { detail: (id: number) => ["clients", "detail", id], lists: () => ["clients", "list"] },
+  useDeleteClient: () => ({}),
+}));
+jest.mock("@/hooks/useDashboardDue", () => ({
+  ...jest.requireActual("@/hooks/useDashboardDue"),
+  useDashboardDue: jest.fn(),
+}));
 jest.mock("@/hooks/useClientMessageHistory", () => ({ useClientMessageHistory: () => ({ notificationLogs: [] }) }));
 jest.mock("@/hooks/useListInfiniteScroll", () => ({
   useListInfiniteScroll: () => ({ visibleCount: 8, hasMore: false }),
 }));
 jest.mock("@/hooks/use-toast", () => ({ toast: jest.fn() }));
 jest.mock("@/components/app/clients/ClientFormDialog", () => ({ ClientFormDialog: () => null }));
-jest.mock("@/components/app/clients/client-detail", () => ({ ClientDetailContent: () => null }));
+jest.mock("@/components/app/clients/client-detail", () => ({ ClientDetailContent: jest.fn(() => null) }));
 jest.mock("@/components/app/ui/MobileTwoButtonModal", () => ({ MobileTwoButtonModal: () => null }));
 jest.mock("@/components/app/mobile-redesign/detail-sheet", () => ({
-  MobileDetailSheet: ({ list }: { list: ReactNode }) => <>{list}</>,
+  MobileDetailSheet: ({ list, detail }: { list: ReactNode; detail: ReactNode }) => <>{list}{detail}</>,
 }));
+jest.mock("../dashboard-badges", () => {
+  const actual = jest.requireActual<typeof import("../dashboard-badges")>("../dashboard-badges");
+  return { compactDashboardBadges: jest.fn(actual.compactDashboardBadges) };
+});
 
 const dueQuery = jest.mocked(useDashboardDue);
 const stats = {
@@ -87,6 +105,45 @@ it("uses the server row order, due labels and group for each filter", () => {
 
   fireEvent.click(screen.getByRole("button", { name: "종료 예정 1" }));
   expect(visibleRows()).toEqual(expectedRows.slice(2));
+});
+
+it("compacts badges for 전체 and keeps all badges for 시작 예정", () => {
+  const compact = jest.mocked(compactDashboardBadges);
+  mockDue({
+    counts: { starting: 1, ending: 0, total: 1 },
+    rows: [{
+      ...rows[0],
+      badges: [
+        { key: "contract_required", status: "terminated" },
+        { key: "service_status", status: "pending" },
+        { key: "breast_pump", status: "breastPump" },
+      ],
+    }],
+  });
+  render(<DashboardPage />);
+  const badges = () => screen.getByText("고객 1").closest(".list-item")?.querySelector(".list-row-badges");
+  expect(badges()).toHaveTextContent(/^계약서 필요\+1$/);
+
+  compact.mockClear();
+  fireEvent.click(screen.getByRole("button", { name: "시작 예정 1" }));
+  expect(badges()).toHaveTextContent(/^계약서 필요\+2$/);
+  // Grouped rows already hold the originals, so unused compaction would be invisible here.
+  expect(compact).not.toHaveBeenCalled();
+});
+
+it("invalidates the dashboard due list after a detail sheet client update", () => {
+  mockDue();
+  const detail = jest.mocked(ClientDetailContent);
+  detail.mockClear();
+  mockQueryClient.invalidateQueries.mockClear();
+  render(<DashboardPage />);
+
+  fireEvent.click(screen.getByText("고객 1"));
+  const props = detail.mock.lastCall?.[0];
+  expect(props?.client.id).toBe(1);
+  act(() => props?.onClientUpdated({ ...rows[0], name: "편집된 고객" }));
+
+  expect(mockQueryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: ["dashboard", "due"] });
 });
 
 it("shows the Saturday date when a future start has zero business days left", () => {

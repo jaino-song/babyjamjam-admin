@@ -37,17 +37,18 @@ export const dashboardQueryKeys = {
 // Reuse the result on quick dashboard revisits to avoid extra requests and contract sync work.
 export const DASHBOARD_DUE_STALE_TIME = 60_000;
 
-async function fetchDuePage(page: number): Promise<DashboardDuePage> {
-  const { data } = await api.get<DashboardDuePage>("/dashboard/due", { params: { page, limit: PAGE_SIZE } });
+async function fetchDuePage(page: number, signal?: AbortSignal): Promise<DashboardDuePage> {
+  const { data } = await api.get<DashboardDuePage>("/dashboard/due", { params: { page, limit: PAGE_SIZE }, signal });
   return data;
 }
 
-export async function fetchDashboardDue(): Promise<DashboardDueData> {
-  const firstPage = await fetchDuePage(1);
+export async function fetchDashboardDue({ signal }: { signal?: AbortSignal } = {}): Promise<DashboardDueData> {
+  const firstPage = await fetchDuePage(1, signal);
   const rows = [...firstPage.data];
   const totalPages = Math.min(firstPage.totalPages, MAX_DUE_PAGES);
   for (let page = 2; page <= totalPages; page += 1) {
-    const response = await fetchDuePage(page);
+    if (signal?.aborted) throw signal.reason;
+    const response = await fetchDuePage(page, signal);
     rows.push(...response.data);
   }
 

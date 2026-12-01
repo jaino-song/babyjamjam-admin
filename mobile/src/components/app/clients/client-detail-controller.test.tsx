@@ -202,6 +202,7 @@ describe("useClientDetailController", () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["eformsign-docs", "document", "doc-1"] });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["clients", "list"] });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["eformsign-documents"] });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["dashboard", "due"] });
     await waitFor(() => expect(result.current.detailClient?.documentStatus).toBe("voided"));
     expect(mockedFetchClient).toHaveBeenCalledWith(1);
   });
@@ -655,15 +656,18 @@ describe("useClientDetailController", () => {
       resolveFresh = resolve;
     }));
     const client = makeClient(1);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidate = jest.spyOn(queryClient, "invalidateQueries");
     const { result } = renderHook(
       () => useClientDetailController({ client, dataComponent: "mobile_clients_detail-sheet_detail" }),
-      { wrapper: createWrapper() },
+      { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> },
     );
 
     await waitFor(() => expect(resolveFresh).toBeDefined());
     const clientDetailProps = getClientDetailProps(result.current.detail);
     expect(clientDetailProps).not.toBeNull();
     act(() => clientDetailProps?.onClientUpdated({ ...client, name: "편집된 고객" }));
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["dashboard", "due"] });
     expect(result.current.detailClient?.name).toBe("편집된 고객");
     expect(result.current.isDetailRefreshing).toBe(false);
 

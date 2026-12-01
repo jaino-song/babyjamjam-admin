@@ -1,13 +1,15 @@
-import { renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { api } from "@/lib/api/client";
-import { useAllClients, useClient } from "../useClients";
+import { useAllClients, useClient, useCreateClient, useUpdateClient } from "../useClients";
 
 jest.mock("@/lib/api/client", () => ({
   api: {
     get: jest.fn(),
+    post: jest.fn(),
+    patch: jest.fn(),
   },
 }));
 
@@ -113,5 +115,39 @@ describe("useAllClients", () => {
     await waitFor(() => expect(result.current.isError).toBe(true));
 
     expect(result.current.data).toBeUndefined();
+  });
+});
+
+describe("client mutations", () => {
+  it("invalidates the dashboard due list after creating a client", async () => {
+    jest.mocked(api.post).mockResolvedValueOnce({ data: { id: 7 } });
+    const { result } = renderHook(() => ({
+      mutation: useCreateClient(),
+      queryClient: useQueryClient(),
+    }), { wrapper: createWrapper() });
+    const invalidate = jest.spyOn(result.current.queryClient, "invalidateQueries");
+
+    await act(async () => {
+      await result.current.mutation.mutateAsync({
+        name: "New client", primaryEmployeeId: null, careCenter: false, voucherClient: false, breastPump: false,
+      });
+    });
+
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["dashboard", "due"] });
+  });
+
+  it("invalidates the dashboard due list after updating a client", async () => {
+    jest.mocked(api.patch).mockResolvedValueOnce({ data: { id: 7 } });
+    const { result } = renderHook(() => ({
+      mutation: useUpdateClient(),
+      queryClient: useQueryClient(),
+    }), { wrapper: createWrapper() });
+    const invalidate = jest.spyOn(result.current.queryClient, "invalidateQueries");
+
+    await act(async () => {
+      await result.current.mutation.mutateAsync({ id: 7, dto: { startDate: "2026-06-12" } });
+    });
+
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["dashboard", "due"] });
   });
 });

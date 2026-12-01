@@ -65,6 +65,7 @@ describe("useDeleteClient lifecycle", () => {
     );
 
     const { queryClient, result } = setup();
+    const invalidate = jest.spyOn(queryClient, "invalidateQueries");
     result.current.mutate(1);
 
     // Optimistic removal happens while the DELETE is still in flight.
@@ -75,6 +76,7 @@ describe("useDeleteClient lifecycle", () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(cachedIds(queryClient)).toEqual([2]);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["dashboard", "due"] });
   });
 
   it("restores the exact previous cache when the request fails", async () => {
