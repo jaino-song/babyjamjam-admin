@@ -1697,7 +1697,7 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
                     SELECT id FROM "message_trigger_job"
                     WHERE id IN (${Prisma.join(exceptUnchangedJobs.map((job) => job.id))})
                     ORDER BY id
-                    FOR UPDATE
+                    FOR NO KEY UPDATE
                 `);
             }
 
