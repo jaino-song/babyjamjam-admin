@@ -1,3 +1,5 @@
+import { runInThisContext } from "node:vm";
+
 import {
     createKrBusinessDayCalendar,
     DEFAULT_SERVICE_DAY_POLICY,
@@ -250,6 +252,27 @@ describe("calendarForServiceDays", () => {
             }));
         }
     });
+
+    it("keeps all eight service-day policies distinct and reuses their calendars", () => {
+        const policies = [
+            { saturday: false, sunday: false, holiday: false },
+            { saturday: false, sunday: false, holiday: true },
+            { saturday: false, sunday: true, holiday: false },
+            { saturday: false, sunday: true, holiday: true },
+            { saturday: true, sunday: false, holiday: false },
+            { saturday: true, sunday: false, holiday: true },
+            { saturday: true, sunday: true, holiday: false },
+            { saturday: true, sunday: true, holiday: true },
+        ];
+
+        const calendars = policies.map((policy) => calendarForServiceDays(calendar, policy));
+
+        expect(calendars[0]).toBe(calendar);
+        expect(new Set(calendars).size).toBe(8);
+        policies.forEach((policy, index) => {
+            expect(calendarForServiceDays(calendar, { ...policy })).toBe(calendars[index]);
+        });
+    });
 });
 
 describe("dashboardFutureDateLabel", () => {
@@ -311,6 +334,44 @@ describe("dashboardFutureDateLabel", () => {
         expect(result).toBe(expected);
     });
 
+    it("uses Korean dates and labels across process time zones", () => {
+        // Jest's sandbox process has a copy of env. Only Node's env updates Date and Intl.
+        const process = runInThisContext("process") as NodeJS.Process;
+        const previousZone = process.env.TZ;
+        const zones = [
+            { zone: "America/Los_Angeles", day: 12, hour: 8 },
+            { zone: "Pacific/Kiritimati", day: 13, hour: 5 },
+        ];
+
+        try {
+            for (const { zone, day, hour } of zones) {
+                process.env.TZ = zone;
+                const today = new Date("2026-06-12T15:30:00Z");
+                expect(today.getDate()).toBe(day);
+                expect(today.getHours()).toBe(hour);
+
+                expect(formatDashboardDueLabel({
+                    group: "starting", date: "2026-06-13", businessDaysLeft: 0,
+                }, "2026-06-12")).toBe("서비스 시작 6/13(토)");
+                expect(formatDashboardDueLabel({
+                    group: "ending", date: "2026-06-14", businessDaysLeft: 0,
+                }, "2026-06-12")).toBe("서비스 종료 6/14(일)");
+                expect(dashboardFutureDateLabel("2026-06-13T00:00:00.000Z", friday)).toBe("6/13(토)");
+                expect(selectDashboardDueClients([], today, calendar).asOf).toBe("2026-06-13");
+            }
+        } finally {
+            if (previousZone === undefined) {
+                delete process.env.TZ;
+            } else {
+                process.env.TZ = previousZone;
+            }
+        }
+    });
+
+    it("restores the process time zone to Seoul", () => {
+        expect(new Date("2026-06-12T15:30:00Z").getDate()).toBe(13);
+    });
+
     it("returns null for an invalid today", () => {
         expect(dashboardFutureDateLabel("2026-06-13", new Date(NaN))).toBeNull();
     });
@@ -367,6 +428,22 @@ describe("selectDashboardDueClients", () => {
             expect(client).toBe(clients.find(({ id }) => id === client.id));
         }
         expect(clients).toEqual(before);
+    });
+
+    it("sorts each group by date when date and id orders disagree", () => {
+        const { starting } = selectDashboardDueClients([
+            { id: 1, serviceStatus: "waiting", startDate: "2026-12-04", endDate: "2026-12-20" },
+            { id: 2, serviceStatus: "waiting", startDate: "2026-12-03", endDate: "2026-12-20" },
+        ], today, calendar);
+        const { ending } = selectDashboardDueClients([
+            { id: 1, serviceStatus: "active", startDate: "2026-11-20", endDate: "2026-12-07" },
+            { id: 2, serviceStatus: "active", startDate: "2026-11-20", endDate: "2026-12-04" },
+        ], today, calendar);
+
+        expect({
+            starting: starting.map(({ client }) => client.id),
+            ending: ending.map(({ client }) => client.id),
+        }).toEqual({ starting: [2, 1], ending: [2, 1] });
     });
 
     it("keeps the first client with a duplicate id even if a later entry would end service", () => {
