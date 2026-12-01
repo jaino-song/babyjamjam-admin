@@ -1119,8 +1119,8 @@ export default function NewClientPage() {
     ) {
       if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
       setErrorState(null);
-      // The "already started" question is only for a service that is running now.
-      const step = getStartDateChangeStep(lock, editingClient?.endDate);
+      const otherConfirmationShown = updateDto.allowBusinessDayMismatch === true;
+      const step = getStartDateChangeStep(lock, editingClient?.endDate, { otherConfirmationShown });
       if (step === null) {
         await retryStartDateChange("CONFIRM_STARTED", { id: editingClientId, dto: updateDto });
       } else {
@@ -2042,12 +2042,7 @@ export default function NewClientPage() {
         onOpenChange={(isOpen) => { if (!isOpen) dismissStartDateConfirmation(); }}
         onCancel={dismissStartDateConfirmation}
         onConfirm={() => {
-          if (!startDateConfirmation || startDateRetryInFlightRef.current) return;
-          if (startDateConfirmation.lock.recordedSessionCount > 0) {
-            setStartDateConfirmation({ ...startDateConfirmation, step: "records" });
-          } else {
-            void retryStartDateChange("CONFIRM_STARTED");
-          }
+          void retryStartDateChange("CONFIRM_STARTED");
         }}
       />
       <MobileTwoButtonModal

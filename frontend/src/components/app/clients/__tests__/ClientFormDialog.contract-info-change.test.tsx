@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { render } from "@/test-utils/render-client-form";
 
+import { createProblemDetails } from "@babyjamjam/shared";
 import { api } from "@/lib/api/client";
 import type { Client } from "@/lib/client/types";
 
@@ -150,6 +151,51 @@ describe("ClientFormDialog confirmation before changing a completed contract's f
 
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "확인이 필요해요" })).not.toBeInTheDocument());
     expect(mockUpdateClient).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["contract", contractedClient, contractQuestion],
+    ["service-record document", { ...contractedClient, documentStatus: null, serviceRecordCompleted: true }, recordDocumentQuestion],
+  ] as const)("automatically confirms a running service after confirming a completed %s change", async (_document, client, question) => {
+    jest.useFakeTimers({
+      now: new Date("2026-11-05T12:00:00+09:00"),
+      doNotFake: [
+        "nextTick", "setImmediate", "clearImmediate", "setInterval", "clearInterval", "setTimeout", "clearTimeout",
+        "queueMicrotask", "requestAnimationFrame", "cancelAnimationFrame", "requestIdleCallback", "cancelIdleCallback",
+        "hrtime", "performance",
+      ],
+    });
+    try {
+      mockUpdateClient.mockRejectedValueOnce({
+        response: {
+          status: 409,
+          data: {
+            ...createProblemDetails({ code: "SERVICE_RECORD_START_DATE_LOCKED", requestId: "req-start-date" }),
+            startDateLock: { serviceStarted: true, recordedSessionCount: 0 },
+          },
+        },
+      });
+      await openForm(client);
+      fireEvent.change(screen.getByLabelText("시작일"), { target: { value: "2026-11-03" } });
+      fireEvent.change(screen.getByLabelText("종료일"), { target: { value: "2026-11-16" } });
+      fireEvent.click(screen.getByRole("button", { name: "저장" }));
+
+      const modal = (await screen.findByText(question)).closest('[role="dialog"]') as HTMLElement;
+      expect(mockUpdateClient).not.toHaveBeenCalled();
+      fireEvent.click(within(modal).getByRole("button", { name: "수정" }));
+
+      await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(2));
+      const firstRequest = mockUpdateClient.mock.calls[0][0];
+      expect(firstRequest.dto).toMatchObject({ startDate: "2026-11-03", endDate: "2026-11-16" });
+      expect(firstRequest.dto).not.toHaveProperty("startDateChangeMode");
+      expect(firstRequest.dto).not.toHaveProperty("allowBusinessDayMismatch");
+      expect(mockUpdateClient.mock.calls[1][0]).toEqual({
+        id: client.id, dto: { ...firstRequest.dto, startDateChangeMode: "CONFIRM_STARTED" },
+      });
+      expect(screen.queryByRole("dialog", { name: "서비스 시작 후 변경" })).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("saves a field the contract does not carry without asking", async () => {

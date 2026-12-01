@@ -1964,7 +1964,8 @@ function ClientFormContent({
                 setPendingDurationConfirmation(periodKey);
                 return;
             }
-            const durationConfirmation = hasDurationMismatch && confirmedPeriod === periodKey
+            const confirmedDurationMismatch = hasDurationMismatch && confirmedPeriod === periodKey;
+            const durationConfirmation = confirmedDurationMismatch
                 ? { allowBusinessDayMismatch: true }
                 : {};
             setPendingDurationConfirmation(null);
@@ -2007,6 +2008,8 @@ function ClientFormContent({
                     return;
                 }
                 setPendingRecordDocumentChange(null);
+                const otherConfirmationShown = confirmedDurationMismatch
+                    || contractInfoChanges.length > 0 || recordDocumentChanges.length > 0;
                 // Send only what the user changed since the form was opened. The backend moves the
                 // end date by itself (a delayed session extends it), so a full snapshot would roll
                 // that back. A save that touches the service period carries the end date this form
@@ -2015,7 +2018,7 @@ function ClientFormContent({
                 const updateDto = buildClientUpdatePayload({
                     baseline: getEffectiveBaseline(),
                     current: formData,
-                    allowBusinessDayMismatch: hasDurationMismatch && confirmedPeriod === periodKey,
+                    allowBusinessDayMismatch: confirmedDurationMismatch,
                     allocation: allocation && allocationVersion ? { ...allocation, expectedAllocationVersion: allocationVersion } : undefined,
                 });
                 endDateGuardSent = updateDto.expectedEndDate !== undefined;
@@ -2042,14 +2045,13 @@ function ClientFormContent({
                             recordedSessionCount: record.sessions.length,
                             ...(finalized ? { finalized: true as const } : {}),
                         };
-                        // 서비스 시작 후 변경 is asked only while the service runs (getStartDateChangeStep).
-                        const step = getStartDateChangeStep(lock, normalizeDateForDisplayState(client.endDate));
+                        const step = getStartDateChangeStep(lock, normalizeDateForDisplayState(client.endDate), { otherConfirmationShown });
                         if (step) {
                             setPendingStartDateChange({ id: client.id, dto: updateDto, lock, step });
                             return;
                         }
                         if (lock.serviceStarted) {
-                            // An ended service with nothing written still needs the started mode to save.
+                            // The server still needs the started mode when there is no question to show.
                             await retryStartDateChangeCore(client.id, updateDto, "CONFIRM_STARTED", session);
                             return;
                         }
@@ -2062,7 +2064,7 @@ function ClientFormContent({
                     if (!isCurrentSession(session)) return;
                     const lock = getStartDateLock(cause);
                     if (!lock) throw cause;
-                    const step = getStartDateChangeStep(lock, normalizeDateForDisplayState(client.endDate));
+                    const step = getStartDateChangeStep(lock, normalizeDateForDisplayState(client.endDate), { otherConfirmationShown });
                     if (step === null) {
                         await retryStartDateChangeCore(client.id, updateDto, "CONFIRM_STARTED", session);
                         return;
@@ -3389,12 +3391,7 @@ function ClientFormContent({
             approvalDisabled={isSubmitting}
             approvalButtonDataComponent={`${base}_start-date-started-confirmation_proceed`}
             onApprove={() => {
-                if (!pendingStartDateChange) return;
-                if (pendingStartDateChange.lock.recordedSessionCount > 0) {
-                    setPendingStartDateChange({ ...pendingStartDateChange, step: "records" });
-                } else {
-                    void retryStartDateChange("CONFIRM_STARTED");
-                }
+                void retryStartDateChange("CONFIRM_STARTED");
             }}
         />
     );
