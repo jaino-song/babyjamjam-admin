@@ -370,6 +370,7 @@ describe("dashboardFutureDateLabel", () => {
 
     it("restores the process time zone to Seoul", () => {
         expect(new Date("2026-06-12T15:30:00Z").getDate()).toBe(13);
+        expect(new Date("2026-06-12T15:30:00Z").getHours()).toBe(0);
     });
 
     it("returns null for an invalid today", () => {

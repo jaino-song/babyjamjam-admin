@@ -78,6 +78,7 @@ describe("ClientController (Integration)", () => {
             findById: jest.fn(),
             getActionRequiredAlerts: jest.fn(),
             getDashboardOverview: jest.fn(),
+            getDashboardDue: jest.fn(),
             getStats: jest.fn(),
             checkPhoneExists: jest.fn(),
             update: jest.fn(),
@@ -559,6 +560,54 @@ describe("ClientController (Integration)", () => {
 
             expect(response.status).toBe(400);
             expect(clientService.getDashboardOverview).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["", 1, 50],
+            ["?page=2&limit=25", 2, 25],
+        ])("should return dashboard due results for query %j", async (query, page, limit) => {
+            const due = {
+                asOf: "2026-12-02",
+                windowBusinessDays: 3,
+                stats: {
+                    activeClients: 1,
+                    contractsNotSent: 2,
+                    contractsPendingSignature: 3,
+                    upcomingThisMonth: 4,
+                    upcomingNextMonth: 5,
+                },
+                counts: { starting: 0, ending: 0, total: 0 },
+                data: [],
+                total: 0,
+                page,
+                limit,
+                totalPages: 0,
+            };
+            clientService.getDashboardDue.mockResolvedValue(due);
+
+            const response = await request(app.getHttpServer()).get(`/clients/dashboard-due${query}`);
+
+            expect(response.status).toBe(200);
+            expect(response.body).toEqual(due);
+            expect(clientService.getDashboardDue).toHaveBeenCalledWith("org-1", { page, limit });
+        });
+
+        it.each([
+            ["limit", "0", "OUT_OF_RANGE"],
+            ["limit", "101", "OUT_OF_RANGE"],
+            ["page", "0", "OUT_OF_RANGE"],
+            ["page", "abc", "INVALID_FORMAT"],
+        ])("should reject dashboard due query %s=%s before calling service", async (field, value, code) => {
+            const response = await request(app.getHttpServer())
+                .get("/clients/dashboard-due")
+                .query({ [field]: value });
+
+            expect(response.status).toBe(400);
+            expect(response.body).toMatchObject({
+                code: "VALIDATION_FAILED",
+                errors: [{ pointer: `/${field}`, code }],
+            });
+            expect(clientService.getDashboardDue).not.toHaveBeenCalled();
         });
 
         it("should return action-required alerts", async () => {

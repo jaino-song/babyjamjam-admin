@@ -909,6 +909,8 @@ class DeterministicProductClientRepository implements IClientRepository {
     async findByIdForUpdate(): Promise<ClientEntity | null> { return null; }
     async findAll(): Promise<ClientEntity[]> { return []; }
     async findAllPaginated() { return { data: [], total: 0, page: 1, limit: 20, totalPages: 0 }; }
+    async findByIds(): Promise<ClientEntity[]> { return []; }
+    async findDashboardDueCandidates(): Promise<Awaited<ReturnType<IClientRepository["findDashboardDueCandidates"]>>> { return []; }
     async create(_branchId: string, client: ClientEntity): Promise<ClientEntity> { return client; }
     async createWithInitialSchedule(_branchId: string, client: ClientEntity) { return { client, scheduleId: 0 }; }
     async update(_branchId: string, client: ClientEntity): Promise<ClientEntity> { return client; }
