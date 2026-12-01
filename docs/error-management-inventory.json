@@ -24821,14 +24821,6 @@
       "discovery_task_id": "1.1.11"
     },
     {
-      "path": "mobile/tests/dashboard-activities-animation.spec.ts",
-      "root": "mobile/tests/",
-      "kind": "test",
-      "candidate_count": 1,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.11"
-    },
-    {
       "path": "mobile/tests/dashboard-client-message-history.spec.ts",
       "root": "mobile/tests/",
       "kind": "test",

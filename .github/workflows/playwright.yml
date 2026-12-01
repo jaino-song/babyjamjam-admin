@@ -109,21 +109,42 @@ jobs:
         env:
           RUN_AGENT_E2E: '1'
           NEXT_PUBLIC_AGENT_SHELL_ENABLED: 'false'
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report-release-a-legacy
       - name: Run Release A shell flag state
         run: pnpm --filter ./frontend exec playwright test tests/agent-release-a.spec.ts
         env:
           RUN_AGENT_E2E: '1'
           NEXT_PUBLIC_AGENT_SHELL_ENABLED: 'true'
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report-release-a-shell
       - name: Run Release A real backend stream
         run: pnpm --filter ./frontend exec playwright test tests/agent-release-a.spec.ts
         env:
           RUN_AGENT_REAL_E2E: '1'
           NEXT_PUBLIC_AGENT_SHELL_ENABLED: 'true'
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report-release-a-real
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: frontend-playwright-report
           path: frontend/playwright-report/
+          retention-days: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: frontend-playwright-report-release-a-legacy
+          path: frontend/playwright-report-release-a-legacy/
+          retention-days: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: frontend-playwright-report-release-a-shell
+          path: frontend/playwright-report-release-a-shell/
+          retention-days: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: frontend-playwright-report-release-a-real
+          path: frontend/playwright-report-release-a-real/
           retention-days: 30
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()

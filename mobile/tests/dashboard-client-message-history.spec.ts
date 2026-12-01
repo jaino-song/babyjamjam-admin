@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { installDashboardDueFixture, type DashboardDueRow } from "./helpers/dashboard-due-fixture";
+
 const DASHBOARD_LIST_ROW =
   "mobile_dashboard_page_content_list-card_body_section-1_row-1";
 const DASHBOARD_DETAIL_TABS =
@@ -10,6 +12,7 @@ const CLIENT = {
   name: "정다라",
   birthday: "960414",
   dueDate: "2026-06-26",
+  birthDate: null,
   address: "경기도 고양시",
   phone: "010-0000-6621",
   primaryEmployee: { id: 1, name: "정다라" },
@@ -26,10 +29,11 @@ const CLIENT = {
   voucherClient: true,
   breastPump: true,
   serviceStatus: "active",
+  bookingConfirmedAt: "2026-05-19T03:00:00Z",
   eDocId: null,
   hasSigned: false,
   documentStatus: null,
-};
+} satisfies Omit<DashboardDueRow, "due">;
 
 const SMS_LOG = {
   id: 31,
@@ -82,19 +86,12 @@ test("dashboard client detail uses the same message history as the clients page"
       body: JSON.stringify({ count: 0 }),
     });
   });
-  await page.route("**/api/clients/analytics", async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        activeClients: 1,
-        contractsNotSent: 1,
-        contractsPendingSignature: 0,
-        upcomingThisMonth: 0,
-        upcomingNextMonth: 0,
-      }),
-    });
+  await installDashboardDueFixture(page, {
+    asOf: "2026-06-10",
+    pages: [[{ ...CLIENT, due: { group: "ending", date: "2026-06-10", businessDaysLeft: 0 } }]],
+    stats: { activeClients: 1, contractsNotSent: 1 },
   });
+  // The shell still prefetches the client list.
   await page.route("**/api/clients?**", async (route) => {
     await route.fulfill({
       status: 200,
