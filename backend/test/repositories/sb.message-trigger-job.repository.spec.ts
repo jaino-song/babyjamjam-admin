@@ -1697,7 +1697,7 @@ describe("SbMessageTriggerJobRepository", () => {
         const statements = queryRaw.mock.calls.map(([statement]) => getSqlText(statement).replace(/\s+/g, " ").trim());
         expect(statements).toEqual([
             expect.stringMatching(/FROM "message_trigger_rule" .*FOR UPDATE$/),
-            expect.stringMatching(/^SELECT id FROM "message_trigger_job" WHERE id IN\s*\(\s*,\s*\) ORDER BY id FOR UPDATE$/),
+            expect.stringMatching(/^SELECT id FROM "message_trigger_job" WHERE id IN\s*\(\s*,\s*\) ORDER BY id FOR NO KEY UPDATE$/),
             expect.stringMatching(/^UPDATE "message_trigger_job" /),
         ]);
         expect(queryRaw.mock.calls[1][0].values).toEqual(exceptUnchangedJobs.map(({ id }) => id));
