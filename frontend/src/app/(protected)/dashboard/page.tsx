@@ -14,6 +14,7 @@ import {
 import { Client } from "@/lib/client/types";
 import { normalizeIsoDate } from "@/lib/dashboard/client-due";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
+import { useKoreaToday } from "@/hooks/useKoreaToday";
 import { useInitialUser } from "@/providers/UserProvider";
 import {
   StatsBar,
@@ -182,8 +183,8 @@ export default function DashboardPage() {
     updateDashboardClientQuery,
   ]);
 
+  const koreaToday = useKoreaToday();
   const { dueRows, startingCount, now } = useMemo(() => {
-    const now = new Date();
     const seenClientIds = new Set<number>();
     const starting: Client[] = [];
     const ending: Client[] = [];
@@ -191,9 +192,9 @@ export default function DashboardPage() {
     for (const client of clients) {
       if (seenClientIds.has(client.id)) continue;
       seenClientIds.add(client.id);
-      if (isServiceStartingWithinDueWindow(client, now, calendar)) {
+      if (isServiceStartingWithinDueWindow(client, koreaToday, calendar)) {
         starting.push(client);
-      } else if (isServiceEndingWithinDueWindow(client, now, calendar)) {
+      } else if (isServiceEndingWithinDueWindow(client, koreaToday, calendar)) {
         ending.push(client);
       }
     }
@@ -204,9 +205,9 @@ export default function DashboardPage() {
         ...ending.sort(compareByServiceDate("endDate")).map((client) => ({ client, group: "end" as const })),
       ],
       startingCount: starting.length,
-      now,
+      now: koreaToday,
     };
-  }, [calendar, clients]);
+  }, [calendar, clients, koreaToday]);
 
   const dashboardStats = useMemo(() => {
     return {

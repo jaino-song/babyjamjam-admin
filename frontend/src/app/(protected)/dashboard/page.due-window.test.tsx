@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 
 import {
   fetchDashboardClientPage,
@@ -123,6 +123,32 @@ describe("DashboardPage due window", () => {
     }
     expect(startTileValue()).toHaveTextContent(/^2$/);
     expect(screen.queryByText("곧 시작 예정")).not.toBeInTheDocument();
+  });
+
+  it("refreshes the due rows and start tile at Korea midnight", () => {
+    jest.setSystemTime(new Date("2026-06-10T14:59:00Z"));
+    mockOverview(clientPage([
+      makeClient({ id: 1, name: "오늘시작", serviceStatus: "waiting", startDate: "2026-06-10", endDate: "2026-07-10" }),
+      makeClient({ id: 2, name: "내일시작", serviceStatus: "waiting", startDate: "2026-06-11", endDate: "2026-07-10" }),
+    ]));
+
+    const { container } = render(<DashboardPage />);
+    const rows = container.querySelectorAll<HTMLElement>(ROW);
+    expect(rows).toHaveLength(2);
+    expect(rowNames(container)).toEqual(["오늘시작", "내일시작"]);
+    expect(within(rows[0]).getByText("서비스 시작 오늘")).toBeVisible();
+    expect(within(rows[1]).getByText("서비스 시작 1 영업일 남음")).toBeVisible();
+    expect(startTileValue()).toHaveTextContent(/^2$/);
+
+    act(() => {
+      jest.advanceTimersByTime(2 * 60 * 1000);
+    });
+
+    expect(rowNames(container)).toEqual(["내일시작"]);
+    expect(container.querySelectorAll(ROW)).toHaveLength(1);
+    expect(activityPanel(container).queryByText("오늘시작", { exact: true })).not.toBeInTheDocument();
+    expect(activityPanel(container).getByText("서비스 시작 오늘")).toBeVisible();
+    expect(startTileValue()).toHaveTextContent(/^1$/);
   });
 
   it("renders the empty message when no clients qualify", () => {
