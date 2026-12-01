@@ -200,6 +200,24 @@ it("uses the start row in the all filter when one client starts and ends within 
   expectStartCount("1");
 });
 
+it("orders rows with the same date by client id", () => {
+  mockClientList([
+    client({ id: 14, name: "새종료", serviceStatus: "active", startDate: "2026-05-20", endDate: "2026-06-12" }),
+    client({ id: 13, name: "옛종료", serviceStatus: "active", startDate: "2026-05-20", endDate: "2026-06-12" }),
+    client({ id: 12, name: "새시작", serviceStatus: "waiting", startDate: "2026-06-11", endDate: "2026-07-10" }),
+    client({ id: 11, name: "옛시작", serviceStatus: "waiting", startDate: "2026-06-11", endDate: "2026-07-10" }),
+  ]);
+  render(<DashboardPage />);
+
+  expect(filterChips().map((chip) => chip.textContent)).toEqual(["전체 4", "시작 예정 2", "종료 예정 2"]);
+  expect(visibleRows()).toEqual([
+    ["옛시작", "서비스 시작 1 영업일 남음"],
+    ["새시작", "서비스 시작 1 영업일 남음"],
+    ["옛종료", "서비스 종료 2 영업일 남음"],
+    ["새종료", "서비스 종료 2 영업일 남음"],
+  ]);
+});
+
 it("applies Saturday service to the ending filter and its countdown", () => {
   jest.setSystemTime(new Date("2026-06-11T03:00:00Z"));
   const monday = client({
@@ -216,8 +234,8 @@ it("applies Saturday service to the ending filter and its countdown", () => {
 
   fireEvent.click(screen.getByRole("button", { name: "종료 예정 3" }));
   expect(visibleRows()).toEqual([
-    ["월요일 종료 토요일 근무", "서비스 종료 3 영업일 남음"],
     ["월요일 종료", "서비스 종료 2 영업일 남음"],
+    ["월요일 종료 토요일 근무", "서비스 종료 3 영업일 남음"],
     ["화요일 종료", "서비스 종료 3 영업일 남음"],
   ]);
 });

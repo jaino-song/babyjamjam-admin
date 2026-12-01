@@ -249,11 +249,11 @@ export default function DashboardPage() {
     const dueWindowClients = clientsPending ? [] : allClients;
     const upcomingRows = dueWindowClients
       .filter((c) => isServiceStartingWithinDueWindow(c, now, calendar))
-      .sort((a, b) => new Date(a.startDate!).getTime() - new Date(b.startDate!).getTime())
+      .sort((a, b) => new Date(a.startDate!).getTime() - new Date(b.startDate!).getTime() || a.id - b.id)
       .map((c, i) => toDashboardRow(c, i, dueForServiceStart(c, now, calendar)));
     const endingRows = dueWindowClients
       .filter((c) => isServiceEndingWithinDueWindow(c, now, calendar))
-      .sort((a, b) => new Date(a.endDate!).getTime() - new Date(b.endDate!).getTime())
+      .sort((a, b) => new Date(a.endDate!).getTime() - new Date(b.endDate!).getTime() || a.id - b.id)
       .map((c, i) => toDashboardRow(c, i, dueForServiceEnd(c, now, calendar)));
 
     const derivedAnalytics = deriveDashboardAnalyticsFromClients(allClients, now);
