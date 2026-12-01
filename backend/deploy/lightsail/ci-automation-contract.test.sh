@@ -714,11 +714,22 @@ PARAMETER_PATTERNS = {
     "RequestId": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
 }
 TEMPLATE_SECTIONS = ("Parameters:", "Rules:", "Resources:", "Outputs:")
+SECTION_KEY = re.compile(r"  ([A-Za-z0-9]+):")
+TAG = r"![A-Za-z][A-Za-z0-9:]*"
+QUOTED_VALUE = re.compile(
+    rf''' *(?:- )?(?:[A-Za-z][A-Za-z0-9_.:/-]*: )?(?:{TAG} )?(?:"[^"]*"|'[^']*')'''
+)
+QUOTED_KEY = re.compile(r''' *(?:- )?"[^"]*": (?P<value>[^"']*)''')
+VALUE_PREFIX = re.compile(r" *(?:- +)*")
+VALUE_SEPARATOR = re.compile(r":(?: +|$)")
+VALUE_TAG = re.compile(rf"{TAG}(?: +|$)")
+FLAT_FLOW = re.compile(r"\[[^\[\]{}#]*\]|\{[^\[\]{}#]*\}")
 TOP_LEVEL_KEYS = (
     ('AWSTemplateFormatVersion: "2010-09-09"', r'AWSTemplateFormatVersion: "2010-09-09"'),
     ("Description: <plain, single-line text>", r"Description: [A-Za-z][A-Za-z0-9 ,.()/-]*"),
     *((section, section) for section in TEMPLATE_SECTIONS),
 )
+OIDC_PARAMETER = "GitHubOidcProviderArn"
 OIDC_ALLOWED_PATTERN = (
     r'    AllowedPattern: "^arn:[a-z0-9-]+:iam::[0-9]{12}:oidc-provider/token\\.actions\\.githubusercontent\\.com$"'
 )
@@ -759,6 +770,7 @@ def check_top_level(lines):
             continue
         label, pattern = expected or ("<no more top-level keys>", r"(?!)")
         if not re.fullmatch(pattern, line):
+            check_line_delimiters(lines, index, None)
             reject("F2.TopLevelKey", lines, index, None, f"expected top-level key {label!r}", allowlist=True)
         expected = next(keys, None)
     if expected:
@@ -767,15 +779,52 @@ def check_top_level(lines):
 
 def check_line_delimiters(lines, index, resource):
     line = lines[index]
-    hint = "quoted scalars and flow collections must open and close on one line"
+    quote = re.search(r'''["']''', line)
     if line.lstrip().startswith("#"):
-        if '"' in line or "'" in line:
-            reject("G1.CommentQuote", lines, index, resource, hint)
+        if quote:
+            reject("G1.CommentQuote", lines, index, resource,
+                   f"column {quote.start() + 1}: comments may not contain ' or \"; remove it")
         return
-    if line.count('"') % 2 or line.count("'") % 2:
-        reject("G1.Quote", lines, index, resource, hint)
-    if line.count("[") != line.count("]") or line.count("{") != line.count("}"):
-        reject("G1.Bracket", lines, index, resource, hint)
+
+    if quote:
+        if QUOTED_VALUE.fullmatch(line):
+            return
+        key = QUOTED_KEY.fullmatch(line)
+        if key is None:
+            reject("G1.QuoteForm", lines, index, resource,
+                   f"column {quote.start() + 1}: {quote[0]} is only accepted as one whole quoted value ending the line "
+                   '''(key: "text", - 'text', or "key": value); reword the text or quote the whole value''')
+            return
+        value_start = key.start("value")
+    else:
+        value_start = 0
+
+    content_start = VALUE_PREFIX.match(line, value_start).end()
+    separator = VALUE_SEPARATOR.search(line, content_start)
+    check_value_delimiters(lines, index, resource, content_start)
+    if separator:
+        check_value_delimiters(lines, index, resource, separator.end())
+
+def check_value_delimiters(lines, index, resource, start):
+    line = lines[index]
+    tag = VALUE_TAG.match(line, start)
+    if tag:
+        start = tag.end()
+    value = line[start:]
+    if not value:
+        return
+    char = value[0]
+    if char in "[{" and not FLAT_FLOW.fullmatch(value):
+        reject("G1.FlowForm", lines, index, resource,
+               f"column {start + 1}: a [ or {{ at the start of a value must be a flat collection closed "
+               "on the same line; use block style instead")
+    if char in "|>" and not re.fullmatch(r"[|>][+-]?", value):
+        reject("G1.BlockScalarForm", lines, index, resource,
+               f"column {start + 1}: {char} must be a block scalar indicator with only an optional + or -; "
+               "put the block text on deeper-indented lines")
+    if char in "?&*%@`!":
+        reject("G1.Indicator", lines, index, resource,
+               f"column {start + 1}: {char} is not accepted at the start of a value")
 
 def check_template_line(lines, index, resource, section="Resources:"):
     line = lines[index]
@@ -927,7 +976,7 @@ def template_sections(lines):
     start, resource, section = 0, None, None
     for index, line in enumerate(lines):
         top_level = line in TEMPLATE_SECTIONS
-        header = re.fullmatch(r"  ([A-Za-z0-9]+):", line) if section == "Resources:" else None
+        header = SECTION_KEY.fullmatch(line) if section == "Resources:" else None
         if top_level or header:
             yield start, index, resource, section
             start = index
@@ -935,6 +984,49 @@ def template_sections(lines):
                 section = line
             resource = header[1] if header else None
     yield start, len(lines), resource, section
+
+def check_section_keys(lines):
+    headers = {}
+    section = None
+    for index, line in enumerate(lines):
+        if line in TEMPLATE_SECTIONS:
+            section = line
+            headers[section] = {}
+        elif section and indentation(line) <= 2 and is_yaml_content(line):
+            match = SECTION_KEY.fullmatch(line)
+            if match is None:
+                reject("G2.SectionKey", lines, index, None, "expected a section key of the form '  Name:'")
+                continue
+            name = match[1]
+            if name in headers[section]:
+                if section == "Resources:":
+                    reject("G2.DuplicateResource", lines, index, name, "expected a unique Resources logical id")
+                elif section == "Parameters:":
+                    reject("G2.DuplicateParameter", lines, index, name, "expected a unique Parameters key")
+                else:
+                    reject("G2.DuplicateSectionKey", lines, index, name, f"expected a unique {section[:-1]} key")
+            headers[section][name] = index
+    return headers
+
+def check_oidc_pattern(lines, parameters):
+    patterns = [i for i, line in enumerate(lines) if line == OIDC_ALLOWED_PATTERN]
+    start = parameters.get(OIDC_PARAMETER)
+    if start is not None and len(patterns) == 1:
+        pin = patterns[0]
+        end = next((i for i in parameters.values() if i > start), lines.index("Rules:"))
+        if not start < pin < end:
+            reject("G4.OidcPlacement", lines, pin, OIDC_PARAMETER,
+                   "expected the pinned OIDC AllowedPattern inside GitHubOidcProviderArn")
+        for i in range(start + 1, end):
+            if i != pin and "AllowedPattern" in lines[i]:
+                reject("G4.OidcExtraAllowedPattern", lines, i, OIDC_PARAMETER,
+                       "GitHubOidcProviderArn may contain only the pinned AllowedPattern line")
+        return pin
+    index = start if start is not None else lines.index("Parameters:")
+    if len(patterns) > 1:
+        index = patterns[1]
+    reject("G4.OidcPattern", lines, index, OIDC_PARAMETER,
+           "expected GitHubOidcProviderArn in Parameters and its pinned OIDC AllowedPattern exactly once in the template")
 
 def require_line(guard, lines, index, end, resource, expected, rule, *, pattern=None):
     pattern = re.escape(expected) if pattern is None else pattern
@@ -1020,29 +1112,19 @@ def check_step_shape(lines, step, end, resource):
     return index
 
 def check_template(lines):
+    check_top_level(lines)
+    headers = check_section_keys(lines)
     sections = list(template_sections(lines))
     for start, end, resource, _ in sections:
         check_section_delimiters(lines, start, end, resource)
-    check_top_level(lines)
+    oidc_pin = check_oidc_pattern(lines, headers["Parameters:"])
     scripts, upgrade_body_start = [], None
-    resource_ids = set()
     resources_line = 0
     for start, end, resource, section in sections:
         if start < end and lines[start] == "Resources:":
             resources_line = start
 
         types = [i for i in range(start, end) if lines[i] == SSM_DOCUMENT_TYPE]
-        if resource:
-            if resource in resource_ids:
-                reject("G2.DuplicateResource", lines, start, resource, "expected a unique Resources logical id")
-            resource_ids.add(resource)
-
-        if section == "Parameters:":
-            patterns = [i for i in range(start + 1, end) if lines[i] == OIDC_ALLOWED_PATTERN]
-            if len(patterns) != 1:
-                reject("G4.OidcPattern", lines, patterns[1] if patterns else start, None,
-                       "expected the pinned OIDC AllowedPattern exactly once in Parameters")
-
         if resource and types:
             first = next(i for i in range(start + 1, end) if is_yaml_content(lines[i]))
             for index in types:
@@ -1071,7 +1153,7 @@ def check_template(lines):
             line = lines[index]
             if not is_yaml_content(line):
                 continue
-            if section == "Parameters:" and line == OIDC_ALLOWED_PATTERN:
+            if index == oidc_pin:
                 continue
             check_template_line(lines, index, resource, section)
             content = line.strip()
@@ -1113,7 +1195,8 @@ def check_mutations(lines):
             sys.exit(f"SSM allowlist self-test: fixture {fixture} could not find {what}")
         return match
 
-    def line_index(fixture, text, start=0, end=len(lines)):
+    def line_index(fixture, text, start=0, end=None):
+        end = len(lines) if end is None else end
         return find(fixture, repr(text), (i for i in range(start, end) if lines[i] == text))
 
     def before(index, *replacement):
@@ -1122,12 +1205,6 @@ def check_mutations(lines):
     def replace(index, *replacement):
         return slice(index, index + 1), replacement
 
-    sections = list(template_sections(lines))
-
-    def resource_bounds(fixture, name):
-        start, end, _, _ = find(fixture, name, (entry for entry in sections if entry[2] == name))
-        return start, end
-
     parameters = line_index("duplicate-oidc-pattern", "Parameters:")
     template_description = find("invalid-template-description", "the top-level Description line",
                                 (i for i in range(parameters) if lines[i].startswith("Description: ")))
@@ -1135,39 +1212,65 @@ def check_mutations(lines):
     resources = line_index("duplicate-resources", "Resources:")
     outputs = line_index("extra-top-level-key", "Outputs:")
     oidc = line_index("duplicate-oidc-pattern", OIDC_ALLOWED_PATTERN, parameters + 1, rules)
-    operator_document = "PreviewDiagnosticsDocument"
-    start, end = resource_bounds("session-document-type", operator_document)
-    named = find("invalid-document-name", "a document Name line",
-                 (i for i in range(start, end) if lines[i].startswith("      Name:")))
-    iam_start, iam_end = resource_bounds("non-ssm-backslash", "ManagedNodeServiceRole")
-    properties = line_index("resource-metadata", "    Properties:", start, end)
-    doc_type = line_index("session-document-type", "      DocumentType: Command", start, end)
-    doc_format = line_index("document-format-json", "      DocumentFormat: YAML", start, end)
-    update = line_index("document-update-method", "      UpdateMethod: NewVersion", start, end)
-    content = line_index("document-content-key", "      Content:", start, end)
-    schema = line_index("document-schema-version", '        schemaVersion: "2.2"', start, end)
-    description = find("quoted-description", "the document description line",
-                       (i for i in range(schema + 1, end) if lines[i].startswith("        description: ")))
-    step = line_index("missing-main-steps", "        mainSteps:", start, end)
-    action = line_index("missing-step-action", "          " + SHELL_ACTION, step, end)
-    name = find("invalid-step-name", "the step name line",
-                (i for i in range(action + 1, end) if lines[i].startswith("            name: ")))
-    inputs = line_index("missing-inputs-key", "            inputs:", action, end)
-    timeout = find("unquoted-timeout", "the timeoutSeconds line",
-                   (i for i in range(inputs + 1, end) if lines[i].startswith("              timeoutSeconds: ")))
-    command = line_index("extra-input-key", "              runCommand:", inputs, end)
-    item = find("operator-call-suffix", "the runCommand item",
-                (i for i in range(command + 1, end) if is_yaml_content(lines[i])))
-    upgrade_start, upgrade_end = resource_bounds("upgrade-body-one-char", UPGRADE_DOCUMENT)
+
+    headers = {match[1] for line in lines if (match := SECTION_KEY.fullmatch(line))}
+
+    def free_logical_id(stem):
+        name = stem
+        suffix = 1
+        while name in headers:
+            name = f"{stem}{suffix}"
+            suffix += 1
+        return name
+
+    operator_document = free_logical_id("SsmContractFixtureDocument")
+    iam_role = free_logical_id("SsmContractFixtureRole")
+    document_fixture = [
+        f"  {operator_document}:",
+        SSM_DOCUMENT_TYPE,
+        "    Properties:",
+        "      Name: ssm-contract-fixture",
+        "      DocumentType: Command",
+        "      DocumentFormat: YAML",
+        "      UpdateMethod: NewVersion",
+        "      Content:",
+        '        schemaVersion: "2.2"',
+        "        description: Contract fixture",
+        "        mainSteps:",
+        "          " + SHELL_ACTION,
+        "            name: contractFixture",
+        "            inputs:",
+        '              timeoutSeconds: "60"',
+        "              runCommand:",
+        "                - '/usr/local/sbin/babyjamjam-ci-operator status preview'",
+    ]
+    role_fixture = [f"  {iam_role}:", "    Type: AWS::IAM::Role", "    Properties:"]
+    (start, ssm_type, properties, named, doc_type, doc_format, update, content, schema, description,
+     step, action, name, inputs, timeout, command, item) = range(outputs, outputs + len(document_fixture))
+    end = iam_start = item + 1
+    iam_end = iam_start + len(role_fixture)
+    lines = lines[:outputs] + document_fixture + role_fixture + lines[outputs:]
+    outputs = iam_end
+    try:
+        check_template(lines)
+    except AllowlistError as error:
+        sys.exit(f"SSM allowlist self-test: fixture base was rejected by {error.guard}: {error}")
+
+    upgrade_start, upgrade_end, _, _ = find(
+        "upgrade-body-one-char", UPGRADE_DOCUMENT,
+        (entry for entry in template_sections(lines) if entry[2] == UPGRADE_DOCUMENT),
+    )
     upgrade_item = line_index("upgrade-body-one-char", LITERAL_ITEM, upgrade_start, upgrade_end)
-    param = line_index("unknown-parameter", "          CommitSha:", upgrade_start, upgrade_item)
-    param_type = line_index("parameter-string-list", "            type: String", param + 1, upgrade_item)
-    pattern = line_index("loose-commit-sha-pattern", f'            allowedPattern: "{PARAMETER_PATTERNS["CommitSha"]}"',
-                         param_type + 1, upgrade_item)
-    commit_declaration = (lines[param], lines[param_type], lines[pattern])
+    parameters_key = "        parameters:"
+    commit_declaration = ("          CommitSha:", "            type: String",
+                          f'            allowedPattern: "{PARAMETER_PATTERNS["CommitSha"]}"')
+    commit_use = '                - \'/usr/local/sbin/babyjamjam-ci-operator deploy preview "{{ CommitSha }}"\''
     unknown_use = '                - \'/usr/local/sbin/babyjamjam-ci-operator diagnostics preview "{{ Other }}"\''
 
-    # Each tuple makes one splice against the real template. Fixture contents are never executed.
+    def document_parameters(*declarations, call=commit_use):
+        return slice(step, item + 1), (parameters_key, *declarations, *lines[step:item], call)
+
+    # Each tuple makes one splice against the fixture base. Fixture contents are never executed.
     fixtures = (
         ("tab-in-comment", "F1.Charset", before(resources, "# reviewed\tcomment")),
         ("nel-in-comment", "F1.Charset", before(resources, "# reviewed\x85comment")),
@@ -1178,25 +1281,39 @@ def check_mutations(lines):
         ("reordered-top-level-keys", "F2.TopLevelKey",
          (slice(parameters, resources), lines[rules:resources] + lines[parameters:rules])),
         ("missing-outputs", "F2.MissingTopLevelKey", (slice(outputs, None), ())),
-        ("outputs-backslash", "F3.Backslash", before(outputs + 1, r'  Label: "a\b"')),
+        ("outputs-backslash", "F3.Backslash", before(outputs + 1, f"  {iam_role}:", r'    Value: "a\b"')),
         ("non-ssm-backslash", "F3.Backslash", before(iam_start + 1, r'    Metadata: "a\b"')),
-        ("oidc-pattern-outside-parameters", "F3.Backslash", before(outputs + 1, OIDC_ALLOWED_PATTERN)),
-        ("unclosed-double-quote", "G1.Quote", before(outputs + 1, '  Label: "fixture')),
-        ("unclosed-single-quote", "G1.Quote", before(outputs + 1, "  Label: 'fixture")),
+        ("oidc-pattern-outside-parameters", "F3.Backslash", before(iam_start + 1, "  " + OIDC_ALLOWED_PATTERN)),
+        ("unclosed-double-quote", "G1.QuoteForm", before(iam_start + 1, '    Metadata: "fixture')),
+        ("unclosed-single-quote", "G1.QuoteForm", before(iam_start + 1, "    Metadata: 'fixture")),
+        ("quote-in-plain-key", "G1.QuoteForm", before(iam_start + 1, '    Note"x: "open')),
+        ("apostrophe-in-description", "G1.QuoteForm", before(iam_start + 1, "    Description: The node's agent")),
         ("quote-in-comment", "G1.CommentQuote", before(properties + 1, '    # "fixture"')),
-        ("unclosed-square-bracket", "G1.Bracket", before(outputs + 1, "  Label: [fixture")),
-        ("unclosed-brace", "G1.Bracket", before(outputs + 1, "  Label: {fixture")),
+        ("unclosed-square-bracket", "G1.FlowForm", before(iam_start + 1, "    Metadata: [fixture")),
+        ("unclosed-brace", "G1.FlowForm", before(iam_start + 1, "    Metadata: {fixture")),
+        ("bracket-in-plain-key", "G1.FlowForm", before(iam_start + 1, "    Note]x: [open")),
+        ("block-scalar-indent-indicator", "G1.BlockScalarForm", before(iam_start + 1, "    Metadata: |2")),
+        ("anchor-in-value", "G1.Indicator", before(iam_start + 1, "    Metadata: &fixture []")),
+        ("padded-section-key", "G2.SectionKey", before(iam_end, f"  {iam_role} :")),
+        ("quoted-section-key", "G2.SectionKey", before(iam_end, f'  "{iam_role}": {{}}')),
         ("duplicate-ssm-resource", "G2.DuplicateResource", before(end, *lines[start:end])),
         ("duplicate-iam-resource", "G2.DuplicateResource", before(iam_end, *lines[iam_start:iam_end])),
+        ("duplicate-parameters-key", "G2.DuplicateParameter", before(rules, f"  {iam_role}:", f"  {iam_role}:")),
+        ("duplicate-rules-key", "G2.DuplicateSectionKey", before(resources, f"  {iam_role}:", f"  {iam_role}:")),
+        ("duplicate-outputs-key", "G2.DuplicateSectionKey", before(outputs + 1, f"  {iam_role}:", f"  {iam_role}:")),
         ("missing-oidc-pattern", "G4.OidcPattern", replace(oidc)),
         ("duplicate-oidc-pattern", "G4.OidcPattern", before(oidc + 1, OIDC_ALLOWED_PATTERN)),
-        ("quoted-ssm-type", "R1.Type", before(outputs + 1, '  Type: "AWS::SSM::Document"')),
-        ("run-document-action", "R1.Action", before(outputs + 1, "  - action: aws:runDocument")),
-        ("note", "R1.RunShellScript", before(outputs + 1, "  note: aws:runShellScript")),
-        ("quoted-run-command-key", "R1.RunCommand", before(outputs + 1, '  "runCommand":')),
-        ("quoted-main-steps-key", "R1.MainSteps", before(outputs + 1, '  "mainSteps":')),
-        ("main-steps-outside-document", "R2.MainStepsPlacement", before(outputs + 1, "  mainSteps:")),
-        ("ssm-type-without-resource", "S1.ResourceHeader", before(resources + 1, SSM_DOCUMENT_TYPE)),
+        ("duplicate-oidc-pattern-outside-parameter", "G4.OidcPattern", before(iam_start + 1, OIDC_ALLOWED_PATTERN)),
+        ("oidc-pattern-outside-parameter", "G4.OidcPlacement",
+         replace(oidc, f"  {iam_role}:", "    Type: String", OIDC_ALLOWED_PATTERN)),
+        ("oidc-extra-allowed-pattern", "G4.OidcExtraAllowedPattern", before(oidc + 1, '    AllowedPattern: ".*"')),
+        ("quoted-ssm-type", "R1.Type", before(iam_start + 1, '    Type: "AWS::SSM::Document"')),
+        ("run-document-action", "R1.Action", before(iam_start + 1, "    - action: aws:runDocument")),
+        ("note", "R1.RunShellScript", before(iam_start + 1, "    note: aws:runShellScript")),
+        ("quoted-run-command-key", "R1.RunCommand", before(iam_start + 1, '    "runCommand": fixture')),
+        ("quoted-main-steps-key", "R1.MainSteps", before(iam_start + 1, '    "mainSteps": fixture')),
+        ("main-steps-outside-document", "R2.MainStepsPlacement", before(iam_start + 1, "    mainSteps:")),
+        ("ssm-type-without-resource", "S1.ResourceHeader", before(resources + 1, lines[ssm_type])),
         ("misplaced-type", "S1.Type", before(start + 1, "    Metadata: {}")),
         ("resource-metadata", "S1.Properties", replace(properties, "    Metadata:")),
         ("invalid-document-name", "S1.Name", replace(named, '      Name: "operator"')),
@@ -1219,20 +1336,20 @@ def check_mutations(lines):
         ("second-run-item", "R3.SingleItem", before(item + 1, lines[item])),
         ("zero-run-items", "R3.ZeroItems", replace(item)),
         ("operator-call-suffix", "R4.OperatorCall", replace(item, lines[item][:-1] + "; id'")),
-        ("operator-call-in-upgrade", "R4.UpgradeLiteral",
-         (slice(upgrade_item, upgrade_end),
-          ('                - \'/usr/local/sbin/babyjamjam-ci-operator deploy preview "{{ CommitSha }}"\'',))),
-        ("loose-commit-sha-pattern", "S2.ParameterPattern", replace(pattern, '            allowedPattern: "^.*$"')),
-        ("parameter-string-list", "S2.ParameterType", replace(param_type, "            type: StringList")),
+        ("operator-call-in-upgrade", "R4.UpgradeLiteral", (slice(upgrade_item, upgrade_end), (commit_use,))),
+        ("loose-commit-sha-pattern", "S2.ParameterPattern",
+         document_parameters(*commit_declaration[:2], '            allowedPattern: "^.*$"')),
+        ("parameter-string-list", "S2.ParameterType",
+         document_parameters(commit_declaration[0], "            type: StringList", commit_declaration[2])),
         # An unknown name has no mapped pattern. Match the pattern check's interpolation of None
         # and reference the name in a valid call so only the name guard can reject this fixture.
         ("unknown-parameter", "S2.ParameterName",
-         (slice(step, item + 1), ("        parameters:", "          Other:", lines[param_type],
-                                 '            allowedPattern: "None"', *lines[step:item], unknown_use))),
-        ("duplicate-parameter", "S2.UniqueParameter", before(pattern + 1, *commit_declaration)),
+         document_parameters("          Other:", commit_declaration[1], '            allowedPattern: "None"',
+                             call=unknown_use)),
+        ("duplicate-parameter", "S2.UniqueParameter", document_parameters(*commit_declaration, *commit_declaration)),
         ("undeclared-parameter", "S2.UndeclaredUse", replace(item, unknown_use)),
         ("unused-parameter", "S2.UnusedDeclaration",
-         before(step, "        parameters:", *commit_declaration)),
+         before(step, parameters_key, *commit_declaration)),
         ("upgrade-body-one-char", "S3.UpgradePin", replace(upgrade_item + 1, lines[upgrade_item + 1] + ".")),
         ("missing-upgrade-document", "S3.UpgradeRequired", (slice(upgrade_start, upgrade_end), ())),
         ("non-ssm-action", "R5.ExtraAction", before(iam_start + 1, "    Metadata:", "      " + SHELL_ACTION)),
