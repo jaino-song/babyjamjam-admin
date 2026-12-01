@@ -46,6 +46,7 @@ import type {
 import { getMobileClientBadges } from "@/lib/client/badges";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { useIssueContract } from "@/hooks/useIssueContract";
+import { useKoreaToday } from "@/hooks/useKoreaToday";
 import { compactDashboardBadges, type DashboardStatusBadge } from "./dashboard-badges";
 import {
   dueForServiceEnd,
@@ -224,10 +225,10 @@ export default function DashboardPage() {
     }
   };
 
+  const now = useKoreaToday();
   const dashboardData = useMemo<
     Omit<DashboardRedesignProps, "activeFilter" | "onFilterChange"> & { allRows: ListRow[] }
   >(() => {
-    const now = new Date();
     const toDashboardRow = (c: Client, i: number, dueInfo: DashboardDueInfo | null): DashboardStatusRow => {
       const badges = dashboardBadgesForClient(c);
       const primaryBadge = badges[0];
@@ -307,7 +308,7 @@ export default function DashboardPage() {
     ];
 
     return { analytics: dashboardAnalytics, sections: allSections, filters, allRows, loading: false };
-  }, [allClients, analytics, calendar, clientsHasData, clientsPending, openClient]);
+  }, [allClients, analytics, calendar, clientsHasData, clientsPending, now, openClient]);
 
   const sectionsFull = useMemo(() => {
     if (activeFilter === ALL_FILTER) {

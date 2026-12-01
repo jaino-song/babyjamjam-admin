@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import DashboardPage from "../page";
@@ -165,6 +165,30 @@ it("shows exactly the qualifying clients, due text and counts in each filter", (
     ["종료오늘", "서비스 종료 오늘"],
     ["종료내일", "서비스 종료 1 영업일 남음"],
   ]);
+});
+
+it("refreshes the due rows, filter counts and start tile at Korea midnight", () => {
+  jest.setSystemTime(new Date("2026-06-10T14:59:00Z"));
+  mockClientList([
+    { ...startsToday, name: "오늘시작" },
+    { ...startsToday, id: 9, name: "내일시작", startDate: "2026-06-11" },
+  ]);
+
+  render(<DashboardPage />);
+  expect(filterChips().map((chip) => chip.textContent)).toEqual(["전체 2", "시작 예정 2", "종료 예정 0"]);
+  expect(visibleRows()).toEqual([
+    ["오늘시작", "서비스 시작 오늘"],
+    ["내일시작", "서비스 시작 1 영업일 남음"],
+  ]);
+  expectStartCount("2");
+
+  act(() => {
+    jest.advanceTimersByTime(2 * 60 * 1000);
+  });
+
+  expect(visibleRows()).toEqual([["내일시작", "서비스 시작 오늘"]]);
+  expect(filterChips().map((chip) => chip.textContent)).toEqual(["전체 1", "시작 예정 1", "종료 예정 0"]);
+  expectStartCount("1");
 });
 
 it("shows an unknown start count and three skeleton chips while the list is pending", () => {

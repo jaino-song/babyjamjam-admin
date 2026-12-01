@@ -1,0 +1,84 @@
+import { act, cleanup, renderHook } from "@testing-library/react";
+
+import { isoDateInKorea } from "@/lib/date/business-days";
+import { useKoreaToday } from "../useKoreaToday";
+
+beforeEach(() => {
+  jest.useFakeTimers({ now: new Date("2026-06-10T14:59:00Z") });
+});
+
+afterEach(() => {
+  cleanup();
+  jest.restoreAllMocks();
+  jest.useRealTimers();
+});
+
+it("keeps the first Date until Korea midnight and refreshes every midnight", () => {
+  const { result, rerender } = renderHook(useKoreaToday);
+  const first = result.current;
+  expect(first.toISOString()).toBe("2026-06-10T14:59:00.000Z");
+  expect(isoDateInKorea(first)).toBe("2026-06-10");
+
+  rerender();
+  expect(result.current).toBe(first);
+  act(() => {
+    jest.advanceTimersByTime(30_000);
+  });
+  expect(result.current).toBe(first);
+
+  act(() => {
+    jest.advanceTimersByTime(90_000);
+  });
+  const second = result.current;
+  expect(second).not.toBe(first);
+  expect(isoDateInKorea(second)).toBe("2026-06-11");
+
+  act(() => {
+    jest.advanceTimersByTime(24 * 60 * 60 * 1000);
+  });
+  expect(result.current).not.toBe(second);
+  expect(isoDateInKorea(result.current)).toBe("2026-06-12");
+});
+
+it.each(["visibilitychange", "focus"])("checks for a new Korea day on %s", (eventName) => {
+  jest.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const target = eventName === "visibilitychange" ? document : window;
+  const { result } = renderHook(useKoreaToday);
+  const first = result.current;
+
+  jest.setSystemTime(new Date("2026-06-10T14:59:30Z"));
+  act(() => {
+    target.dispatchEvent(new Event(eventName));
+  });
+  expect(result.current).toBe(first);
+
+  jest.setSystemTime(new Date("2026-06-10T15:01:00Z"));
+  act(() => {
+    target.dispatchEvent(new Event(eventName));
+  });
+  expect(result.current).not.toBe(first);
+  expect(result.current.toISOString()).toBe("2026-06-10T15:01:00.000Z");
+  expect(isoDateInKorea(result.current)).toBe("2026-06-11");
+});
+
+it("removes the midnight timer and both event handlers on unmount", () => {
+  const addVisibilityListener = jest.spyOn(document, "addEventListener");
+  const removeVisibilityListener = jest.spyOn(document, "removeEventListener");
+  const addFocusListener = jest.spyOn(window, "addEventListener");
+  const removeFocusListener = jest.spyOn(window, "removeEventListener");
+  const { unmount } = renderHook(useKoreaToday);
+  const visibilityHandler = addVisibilityListener.mock.calls.find(([type]) => type === "visibilitychange")?.[1];
+  const focusHandler = addFocusListener.mock.calls.find(([type]) => type === "focus")?.[1];
+  expect(visibilityHandler).toEqual(expect.any(Function));
+  expect(focusHandler).toEqual(expect.any(Function));
+
+  unmount();
+
+  expect(jest.getTimerCount()).toBe(0);
+  expect(removeVisibilityListener).toHaveBeenCalledWith("visibilitychange", visibilityHandler);
+  expect(removeFocusListener).toHaveBeenCalledWith("focus", focusHandler);
+  expect(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("focus"));
+  }).not.toThrow();
+});
