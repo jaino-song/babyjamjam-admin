@@ -159,55 +159,68 @@ export class ServiceRecordStartDateChangeService {
             throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_PLANNED_DATE_UNAVAILABLE"));
         }
 
-        const oldDatesBySession = new Map(days.map((day) => [
-            day.caseSessionIndex ?? day.sessionIndex, toIsoDate(day.serviceDate),
-        ]));
-        const oldSessionDates = Array.from({ length: total ?? 0 }, (_, index) =>
-            oldDatesBySession.get(index + 1) ?? vector?.[index]?.serviceDate);
-        const previousStart = record.startDate ?? decision.previousStartDate;
-        const oldStart = previousStart && toIsoDate(previousStart);
-        const oldCalendar = withClientServiceDays(params.calendar, params.previousServiceDays);
-        // 예외로 제공한 날도 기존 달력에서 한 회차의 자리를 차지한다.
-        const usedDates = new Set(oldSessionDates.filter((date): date is string => date !== undefined));
-        for (const day of days) {
-            const index = day.caseSessionIndex ?? day.sessionIndex;
-            if (index < 1 || index > (total ?? 0)) usedDates.add(toIsoDate(day.serviceDate));
-        }
-        const exceptions = restart || !oldStart ? [] : [...usedDates].filter((date) =>
-            date >= oldStart && !oldCalendar.isBusinessDay(date));
-        const slide = (date: string): string => {
-            if (!oldStart) {
-                throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_PLANNED_DATE_UNAVAILABLE"));
+        const trySlide = (oldStart: string) => {
+            const oldDatesBySession = new Map(days.map((day) => [
+                day.caseSessionIndex ?? day.sessionIndex, toIsoDate(day.serviceDate),
+            ]));
+            const oldSessionDates = Array.from({ length: total ?? 0 }, (_, index) =>
+                oldDatesBySession.get(index + 1) ?? vector?.[index]?.serviceDate);
+            const oldCalendar = withClientServiceDays(params.calendar, params.previousServiceDays);
+            // 예외로 제공한 날도 기존 달력에서 한 회차의 자리를 차지한다.
+            const usedDates = new Set(oldSessionDates.filter((date): date is string => date !== undefined));
+            for (const day of days) {
+                const index = day.caseSessionIndex ?? day.sessionIndex;
+                if (index < 1 || index > (total ?? 0)) usedDates.add(toIsoDate(day.serviceDate));
             }
-            if (date < oldStart) {
-                const shift = toDbDate(start).getTime() - toDbDate(oldStart).getTime();
-                return toIsoDate(new Date(toDbDate(date).getTime() + shift));
-            }
-            const position = (oldCalendar.countBusinessDays(oldStart, date) ?? 0)
-                + exceptions.filter((exception) => exception <= date).length;
-            const shifted = calendar.calcEndDateBusinessDays(start, Math.max(position, 1));
-            if (!shifted) throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_PLANNED_DATE_UNAVAILABLE"));
-            return shifted;
-        };
-        const dates: string[] = [];
-        if (restart) {
-            for (let index = 0; index < (total ?? 0); index++) {
-                dates.push(calendar.calcEndDateBusinessDays(start, index + 1));
-            }
-        } else {
+            const exceptions = [...usedDates].filter((date) => date >= oldStart && !oldCalendar.isBusinessDay(date));
+            const slide = (date: string): string => {
+                if (date < oldStart) {
+                    const shift = toDbDate(start).getTime() - toDbDate(oldStart).getTime();
+                    return toIsoDate(new Date(toDbDate(date).getTime() + shift));
+                }
+                const position = (oldCalendar.countBusinessDays(oldStart, date) ?? 0)
+                    + exceptions.filter((exception) => exception <= date).length;
+                return calendar.calcEndDateBusinessDays(start, Math.max(position, 1));
+            };
+
+            const dates: string[] = [];
             for (const oldDate of oldSessionDates) {
                 const previous = dates[dates.length - 1];
                 const date = oldDate ? slide(oldDate)
                     : previous ? calendar.nextBusinessDay(previous) : calendar.calcEndDateBusinessDays(start, 1);
-                if (!date || (previous && date <= previous)) {
-                    throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_PLANNED_DATE_UNAVAILABLE"));
-                }
+                if (!date || (previous && date <= previous)) return null;
                 dates.push(date);
             }
-        }
+
+            const lastDate = dates[dates.length - 1];
+            let caseEnd = lastDate;
+            if (lastDate && record.endDate) {
+                const slidEnd = slide(toIsoDate(record.endDate));
+                if (!slidEnd) return null;
+                if (slidEnd > lastDate) caseEnd = slidEnd;
+            }
+            const originalDates: string[] = [];
+            for (const entry of vector ?? []) {
+                const originalDate = slide(entry.originalDate);
+                if (!originalDate) return null;
+                originalDates.push(originalDate);
+            }
+            const dayDates: string[] = [];
+            if (decision.mode === "MOVE") {
+                for (const day of days) {
+                    const date = slide(toIsoDate(day.serviceDate));
+                    if (!date) return null;
+                    dayDates.push(date);
+                }
+            }
+            return { dates, caseEnd, originalDates, dayDates };
+        };
+        const previousStart = record.startDate ?? decision.previousStartDate;
+        const slid = !restart && previousStart ? trySlide(toIsoDate(previousStart)) : null;
+        const dates = slid?.dates
+            ?? Array.from({ length: total ?? 0 }, (_, index) => calendar.calcEndDateBusinessDays(start, index + 1));
         const lastDate = dates[dates.length - 1];
-        const slidEnd = !restart && lastDate && record.endDate ? slide(toIsoDate(record.endDate)) : lastDate;
-        const caseEnd = lastDate && slidEnd && slidEnd > lastDate ? slidEnd : lastDate;
+        const caseEnd = slid?.caseEnd ?? lastDate;
         const endDate = caseEnd === undefined ? clientPeriod.endDate : toDbDate(caseEnd);
 
         const schedules = await tx.employee_schedule.findMany({
@@ -226,13 +239,13 @@ export class ServiceRecordStartDateChangeService {
         if (vector && total !== null) {
             const restartOwner = vector.find((entry) => entry.assignmentId === activeAssignment?.id)
                 ?? vector[vector.length - 1]!;
-            entries = validateServiceRecordScheduleVector(vector.map((entry) => {
+            entries = validateServiceRecordScheduleVector(vector.map((entry, index) => {
                 const date = dates[entry.sessionIndex - 1]!;
                 return {
                     ...(restart ? restartOwner : entry),
                     sessionIndex: entry.sessionIndex,
                     serviceDate: date,
-                    originalDate: restart ? date : slide(entry.originalDate),
+                    originalDate: slid?.originalDates[index] ?? date,
                 };
             }), total, calendar, { persisted: true });
         }
@@ -294,9 +307,11 @@ export class ServiceRecordStartDateChangeService {
         } else if (decision.mode === "MOVE") {
             // A finalized session keeps its signature and submission on the day it was done,
             // so those times move with it. The archive above keeps the times before the move.
-            for (const day of days) {
+            for (const [index, day] of days.entries()) {
+                const date = slid ? slid.dayDates[index] : dates[(day.caseSessionIndex ?? day.sessionIndex) - 1];
+                if (!date) continue;
                 const previousDate = toIsoDate(day.serviceDate);
-                const newDate = toDbDate(slide(previousDate));
+                const newDate = toDbDate(date);
                 const movedDays = (newDate.getTime() - toDbDate(previousDate).getTime()) / DAY_MS;
                 await tx.service_record_day.updateMany({
                     where: { ...caseWhere, id: day.id },
