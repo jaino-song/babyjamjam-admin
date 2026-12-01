@@ -111,6 +111,7 @@ import {
     MESSAGE_TRIGGER_JOB_REPOSITORY,
     IMessageTriggerJobRepository,
     type MessageDispatchSelectedJob,
+    type MessageTriggerJobCancellationException,
     type MessageTriggerJobReviewSnapshot,
     type ClientUpcomingMessageTriggerJobCursor,
     type ClientUpcomingMessageTriggerJobRecord,
@@ -2898,12 +2899,17 @@ export class MessageTriggerService {
             );
 
             if (nonImmediateRules.length > 0) {
-                await this.cancelPendingJobsForClient(
-                    branchId,
-                    nonImmediateRules,
-                    clientId,
-                    "Client data changed",
-                );
+                if (intentOptions?.preserveExisting === true) {
+                    const exceptions = await this.findUnchangedClientJobsForCancellation(branchId, clientId, nonImmediateRules, client);
+                    await this.cancelPendingJobsForClient(branchId, nonImmediateRules, clientId, "Client data changed", exceptions);
+                } else {
+                    await this.cancelPendingJobsForClient(
+                        branchId,
+                        nonImmediateRules,
+                        clientId,
+                        "Client data changed",
+                    );
+                }
             }
 
             await this.refreshPendingImmediateClientJobs(branchId, immediateRules, clientId, client);
@@ -4306,13 +4312,59 @@ export class MessageTriggerService {
         return Number.isNaN(parsed.getTime()) ? null : parsed;
     }
 
+    private async findUnchangedClientJobsForCancellation(
+        branchId: string,
+        clientId: number,
+        rules: MessageTriggerRuleEntity[],
+        client: ClientTriggerSource,
+    ): Promise<Map<string, MessageTriggerJobCancellationException[]>> {
+        const candidates = new Map<string, MessageTriggerJobEntity>();
+        for (const rule of rules) {
+            if (rule.eventType === MessageTriggerEventType.CLIENT_CREATED && !client.createdAt) continue;
+            const candidate = this.buildClientJob(rule, client);
+            if (candidate) candidates.set(rule.id, candidate);
+        }
+
+        const exceptions = new Map<string, MessageTriggerJobCancellationException[]>();
+        const existing = await this.jobRepository.findForClientAutomationReview(branchId, clientId, rules.map((rule) => rule.id));
+        if (existing.length > 500) return exceptions;
+
+        for (const row of existing) {
+            const candidate = candidates.get(row.ruleId);
+            if (!candidate || row.status !== "pending") continue;
+
+            try {
+                if (row.dedupeKey !== candidate.dedupeKey
+                    || row.templateKey !== candidate.templateKey
+                    || row.recipientType !== candidate.recipientType
+                    || row.scheduledFor.getTime() !== candidate.scheduledFor.getTime()
+                    || row.employeeScheduleId !== null
+                    || row.recipientPhone !== candidate.recipientPhone
+                    || agentBindingHash(agentAutomationSourcePayload(row.payload, row.templateKey))
+                        !== agentBindingHash(agentAutomationSourcePayload(candidate.payload, row.templateKey))) continue;
+            } catch {
+                // A malformed row is not eligible for an exception.
+                continue;
+            }
+
+            const { id, recipientPhone, scheduledFor, payload } = row;
+            const reviewedJob = { id, recipientPhone, scheduledFor, payload };
+            const jobs = exceptions.get(row.ruleId);
+            if (jobs) jobs.push(reviewedJob);
+            else exceptions.set(row.ruleId, [reviewedJob]);
+        }
+        return exceptions;
+    }
+
     private async cancelPendingJobsForClient(
         branchId: string,
         rules: MessageTriggerRuleEntity[],
         clientId: number,
         reason: string,
+        exceptionsByRule?: Map<string, MessageTriggerJobCancellationException[]>,
     ): Promise<void> {
         for (const rule of rules) {
+            const exceptUnchangedJobs = exceptionsByRule?.get(rule.id);
             await this.jobRepository.cancelPendingForRuleGeneration(
                 branchId,
                 rule.id,
@@ -4321,7 +4373,8 @@ export class MessageTriggerService {
                 reason,
                 { clientId, ...(rule.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE
                     ? { preserveReceiptRecoveryChild: true } : {}), needsSetup: rule.offsetType !== MessageTriggerOffsetType.IMMEDIATE
-                    && rule.eventType !== MessageTriggerEventType.EMPLOYEE_ASSIGNED ? "within_window" : undefined },
+                    && rule.eventType !== MessageTriggerEventType.EMPLOYEE_ASSIGNED ? "within_window" : undefined,
+                ...(exceptUnchangedJobs?.length ? { exceptUnchangedJobs } : {}) },
             );
         }
     }

@@ -1682,6 +1682,72 @@ describe("SbMessageTriggerJobRepository", () => {
         }
     });
 
+    it("locks the reviewed job ids in order between the rule lock and the cancel update", async () => {
+        const updatedAt = new Date("2026-07-09T00:00:00.123Z");
+        const exceptUnchangedJobs = ["job-2", "job-1"].map((id) => ({
+            id, recipientPhone: "010-0000-0001", scheduledFor: updatedAt, payload: { recipientName: "Reviewed recipient" },
+        }));
+        queryRaw.mockResolvedValueOnce([{ id: "rule-1", branch_id: "branch-1", jobs_stale: false, updated_at: updatedAt }])
+            .mockResolvedValue([{ id: "canceled-job" }]);
+
+        await expect(repository.cancelPendingForRuleGeneration(
+            "branch-1", "rule-1", updatedAt, false, "Client data changed", { clientId: 1, exceptUnchangedJobs },
+        )).resolves.toBe(1);
+
+        const statements = queryRaw.mock.calls.map(([statement]) => getSqlText(statement).replace(/\s+/g, " ").trim());
+        expect(statements).toEqual([
+            expect.stringMatching(/FROM "message_trigger_rule" .*FOR UPDATE$/),
+            expect.stringMatching(/^SELECT id FROM "message_trigger_job" WHERE id IN\s*\(\s*,\s*\) ORDER BY id FOR UPDATE$/),
+            expect.stringMatching(/^UPDATE "message_trigger_job" /),
+        ]);
+        expect(queryRaw.mock.calls[1][0].values).toEqual(exceptUnchangedJobs.map(({ id }) => id));
+    });
+
+    it("adds a cancellation exception only for pending jobs that still match the reviewed state", async () => {
+        const updatedAt = new Date("2026-07-09T00:00:00.123Z");
+        const scope = { clientId: 1, preserveReceiptRecoveryChild: true, needsSetup: "within_window" } as const;
+        const exceptUnchangedJobs = [
+            { id: "kept-1", recipientPhone: "010-0000-0001", scheduledFor: new Date("2026-07-10T00:00:00.000Z"),
+                payload: { recipientName: "Reviewed recipient" } },
+            { id: "kept-2", recipientPhone: null, scheduledFor: new Date("2026-07-11T00:00:00.123Z"),
+                payload: { recipientName: "Other reviewed recipient" } },
+        ] as const;
+        const cyclicPayload: Record<string, Prisma.JsonValue> = {};
+        cyclicPayload["self"] = cyclicPayload;
+        const unserializableJob = { ...exceptUnchangedJobs[0], id: "malformed-job", payload: cyclicPayload };
+        queryRaw.mockResolvedValue([{ id: "canceled-job" }]);
+        const cancelAndGetUpdate = async (
+            cancellationScope: Parameters<typeof repository.cancelPendingForRuleGeneration>[5],
+        ): Promise<Prisma.Sql> => {
+            queryRaw.mockClear();
+            queryRaw.mockResolvedValueOnce([{ id: "rule-1", branch_id: "branch-1", jobs_stale: false, updated_at: updatedAt }]);
+            await expect(repository.cancelPendingForRuleGeneration(
+                "branch-1", "rule-1", updatedAt, false, "Client data changed", cancellationScope,
+            )).resolves.toBe(1);
+            return queryRaw.mock.lastCall?.[0] as Prisma.Sql;
+        };
+
+        const withoutExceptions = await cancelAndGetUpdate(scope);
+        expect(queryRaw).toHaveBeenCalledTimes(2);
+        const withEmptyList = await cancelAndGetUpdate({ ...scope, exceptUnchangedJobs: [] });
+        expect(queryRaw).toHaveBeenCalledTimes(2);
+        const withExceptions = await cancelAndGetUpdate({ ...scope, exceptUnchangedJobs: [...exceptUnchangedJobs, unserializableJob] });
+        const exceptionPredicate = /\s+AND\s+NOT\s*\(\s*id\s*=\s*AND\s+status\s*=\s*'pending'\s+AND\s+recipient_phone\s+IS\s+NOT\s+DISTINCT\s+FROM\s+AND\s+scheduled_for\s*=\s*AND\s+payload\s*=\s*::jsonb\s*\)/g;
+        const originalSql = getSqlText(withoutExceptions);
+        const exceptionSql = getSqlText(withExceptions);
+        const normalizeSql = (sql: string) => sql.replace(/\s+/g, " ").trim();
+        expect(originalSql.match(exceptionPredicate)).toBeNull();
+        expect(getSqlText(withEmptyList)).toBe(originalSql);
+        expect(withEmptyList.values).toEqual(withoutExceptions.values);
+        expect(exceptionSql.match(exceptionPredicate) ?? []).toHaveLength(exceptUnchangedJobs.length);
+        expect(normalizeSql(exceptionSql.replace(exceptionPredicate, " "))).toBe(normalizeSql(originalSql));
+        expect(withExceptions.values).toEqual([
+            ...withoutExceptions.values,
+            ...exceptUnchangedJobs.flatMap(({ id, recipientPhone, scheduledFor, payload }) =>
+                [id, recipientPhone, scheduledFor, JSON.stringify(payload)]),
+        ]);
+    });
+
     it.each([
         {
             name: "a delayed R1 generation",
