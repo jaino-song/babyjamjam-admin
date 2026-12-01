@@ -2,13 +2,17 @@
 
 import { redirect, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  isServiceEndingWithinDueWindow,
+  isServiceStartingWithinDueWindow,
+} from "@babyjamjam/shared/utils/dashboard-due-window";
 
 import {
   fetchDashboardClientPage,
   useDashboardOverview,
 } from "@/hooks/useDashboardStats";
 import { Client } from "@/lib/client/types";
-import { isServiceEndingNextBusinessDay } from "@/lib/dashboard/client-due";
+import { normalizeIsoDate } from "@/lib/dashboard/client-due";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { useInitialUser } from "@/providers/UserProvider";
 import {
@@ -40,16 +44,16 @@ import { Block } from "@/components/app/v3/Block";
 
 const DASHBOARD_STAT_KEYS = [
   { icon: Users, valueKey: "activeClients" as const, label: "서비스 진행 중", colorIndex: 0, counter: "명" },
-  { icon: Calendar, valueKey: "upcomingSoon" as const, label: "곧 시작 예정", colorIndex: 1, counter: "건" },
+  { icon: Calendar, valueKey: "upcomingSoon" as const, label: "3일 내 시작 예정", colorIndex: 1, counter: "건" },
   { icon: Send, valueKey: "contractsRequired" as const, label: "계약서 필요", colorIndex: 3, counter: "건" },
 ];
 
-function isToday(dateStr: string): boolean {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const target = new Date(dateStr);
-  target.setHours(0, 0, 0, 0);
-  return target.getTime() === today.getTime();
+function compareByServiceDate(dateKey: "startDate" | "endDate") {
+  return (a: Client, b: Client) => {
+    const aDate = normalizeIsoDate(a[dateKey]) ?? "";
+    const bDate = normalizeIsoDate(b[dateKey]) ?? "";
+    return aDate.localeCompare(bDate) || a.id - b.id;
+  };
 }
 
 export default function DashboardPage() {
@@ -178,41 +182,42 @@ export default function DashboardPage() {
     updateDashboardClientQuery,
   ]);
 
-  const upcomingClients = useMemo(() => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const weekFromNow = new Date(today);
-    weekFromNow.setDate(today.getDate() + 7);
-    weekFromNow.setHours(23, 59, 59, 999);
+  const { dueRows, startingCount, now } = useMemo(() => {
+    const now = new Date();
+    const seenClientIds = new Set<number>();
+    const starting: Client[] = [];
+    const ending: Client[] = [];
 
-    return clients
-      .filter((c) => {
-        if (!c.startDate) return false;
-        const start = new Date(c.startDate);
-        start.setHours(0, 0, 0, 0);
-        return start >= today && start <= weekFromNow;
-      })
-      .sort((a, b) => new Date(a.startDate!).getTime() - new Date(b.startDate!).getTime());
-  }, [clients]);
+    for (const client of clients) {
+      if (seenClientIds.has(client.id)) continue;
+      seenClientIds.add(client.id);
+      if (isServiceStartingWithinDueWindow(client, now, calendar)) {
+        starting.push(client);
+      } else if (isServiceEndingWithinDueWindow(client, now, calendar)) {
+        ending.push(client);
+      }
+    }
 
-  const visibleUpcomingClients = useMemo(() => {
-    return upcomingClients.filter((client) => !client.startDate || !isToday(client.startDate));
-  }, [upcomingClients]);
-
-  const endingNextBusinessDayClients = useMemo(() => {
-    return clients.filter((client) => isServiceEndingNextBusinessDay(client, new Date(), calendar));
+    return {
+      dueRows: [
+        ...starting.sort(compareByServiceDate("startDate")).map((client) => ({ client, group: "start" as const })),
+        ...ending.sort(compareByServiceDate("endDate")).map((client) => ({ client, group: "end" as const })),
+      ],
+      startingCount: starting.length,
+      now,
+    };
   }, [calendar, clients]);
 
   const dashboardStats = useMemo(() => {
     return {
       activeClients: clients.filter((client) => client.serviceStatus === "active").length,
-      upcomingSoon: visibleUpcomingClients.length,
+      upcomingSoon: startingCount,
       // Counts the same badge the clients page renders, so both surfaces agree.
       contractsRequired: clients.filter((client) => (
         client.badges?.some((badge) => badge.key === "contract_required")
       )).length,
     };
-  }, [clients, visibleUpcomingClients]);
+  }, [clients, startingCount]);
 
   const selectedClientData = useMemo(() => {
     if (!selectedClient) return null;
@@ -277,8 +282,9 @@ export default function DashboardPage() {
               />
             ) : null}
             <RecentActivitiesPanel
-              items={endingNextBusinessDayClients}
+              items={dueRows}
               calendar={calendar}
+              today={now}
               isLoading={overviewLoading}
               isError={overviewError && overview === undefined}
               onRetry={() => refetchClients()}
