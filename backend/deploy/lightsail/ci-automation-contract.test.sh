@@ -674,6 +674,7 @@ from pathlib import Path
 SHELL_ACTION = "- action: aws:runShellScript"
 SSM_DOCUMENT_TYPE = "    Type: AWS::SSM::Document"
 UPGRADE_DOCUMENT = "OperatorUpgradeDocument"
+LITERAL_ITEM = "                - |"
 UPGRADE_DELIMITER = "BJJ_OPERATOR_UPGRADE"
 UPGRADE_OPENER = f"/bin/bash -euo pipefail /dev/fd/3 3<<'{UPGRADE_DELIMITER}'"
 # PR #908 reviewed this script for truncation safety. Any change needs that review again.
@@ -706,34 +707,97 @@ OPERATOR_CALL = (
     r"/usr/local/sbin/babyjamjam-ci-operator (?:status|deploy|diagnostics|standby|db-reconcile)"
     r' (?:preview|production)(?: "\{\{ [A-Za-z]+ \}\}")*(?: self)?'
 )
-OPERATOR_ITEM = re.compile(rf"- '({OPERATOR_CALL}(?: && {OPERATOR_CALL})?)'")
+OPERATOR_ITEM = re.compile(rf"- '{OPERATOR_CALL}(?: && {OPERATOR_CALL})?'")
+PARAMETER_PATTERNS = {
+    "CommitSha": "^[0-9a-f]{40}$",
+    "ImageDigest": "^sha256:[0-9a-f]{64}$",
+    "RequestId": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+}
+TEMPLATE_SECTIONS = ("Parameters:", "Rules:", "Resources:", "Outputs:")
+TOP_LEVEL_KEYS = (
+    ('AWSTemplateFormatVersion: "2010-09-09"', r'AWSTemplateFormatVersion: "2010-09-09"'),
+    ("Description: <plain, single-line text>", r"Description: [A-Za-z][A-Za-z0-9 ,.()/-]*"),
+    *((section, section) for section in TEMPLATE_SECTIONS),
+)
+OIDC_ALLOWED_PATTERN = (
+    r'    AllowedPattern: "^arn:[a-z0-9-]+:iam::[0-9]{12}:oidc-provider/token\\.actions\\.githubusercontent\\.com$"'
+)
+ALLOWLIST_HINT = (
+    "; this contract test pins the SSM documents — if the change is intended, "
+    "update the allowlist in this test in the same change"
+)
 
-def unsupported_template_line(line):
+class AllowlistError(Exception):
+    def __init__(self, guard, message):
+        super().__init__(message)
+        self.guard = guard
+
+def diagnostic(lines, index, resource, rule, *, allowlist=False, details=""):
+    found = lines[index] if index < len(lines) else "<end of template>"
+    hint = ALLOWLIST_HINT if allowlist else ""
+    return f"{resource or 'template'}: line {index + 1}: {rule}; found: {found}{hint}{details}"
+
+def reject(guard, lines, index, resource, rule, **context):
+    raise AllowlistError(guard, diagnostic(lines, index, resource, rule, **context))
+
+def template_lines(data):
+    invalid = re.search(rb"[^\n -~]", data)
+    if invalid:
+        offset = invalid.start()
+        line = data.count(b"\n", 0, offset) + 1
+        column = offset - data.rfind(b"\n", 0, offset)
+        raise AllowlistError("F1.Charset", f"template: line {line}: byte offset {column}: "
+                             f"unexpected byte 0x{data[offset]:02x}; "
+                             "the SSM contract test accepts printable ASCII and LF only")
+    return data.decode("ascii").split("\n")
+
+def check_top_level(lines):
+    keys = iter(TOP_LEVEL_KEYS)
+    expected = next(keys)
+    for index, line in enumerate(lines):
+        if not is_yaml_content(line) or line.startswith(" "):
+            continue
+        label, pattern = expected or ("<no more top-level keys>", r"(?!)")
+        if not re.fullmatch(pattern, line):
+            reject("F2.TopLevelKey", lines, index, None, f"expected top-level key {label!r}", allowlist=True)
+        expected = next(keys, None)
+    if expected:
+        reject("F2.MissingTopLevelKey", lines, len(lines), None,
+               f"expected top-level key {expected[0]!r}", allowlist=True)
+
+def check_line_delimiters(lines, index, resource):
+    line = lines[index]
+    hint = "quoted scalars and flow collections must open and close on one line"
+    if line.lstrip().startswith("#"):
+        if '"' in line or "'" in line:
+            reject("G1.CommentQuote", lines, index, resource, hint)
+        return
+    if line.count('"') % 2 or line.count("'") % 2:
+        reject("G1.Quote", lines, index, resource, hint)
+    if line.count("[") != line.count("]") or line.count("{") != line.count("}"):
+        reject("G1.Bracket", lines, index, resource, hint)
+
+def check_template_line(lines, index, resource, section="Resources:"):
+    line = lines[index]
+    if "\\" in line:
+        where = ("Resources outside the upgrade script" if section == "Resources:"
+                 else "the template outside the upgrade script and pinned Parameters line")
+        reject("F3.Backslash", lines, index, resource, f"expected no backslash in {where}", allowlist=True)
     content = line.strip()
     if "AWS::SSM::" in line and line != SSM_DOCUMENT_TYPE:
-        return f"unsupported AWS::SSM:: type line form; expected {SSM_DOCUMENT_TYPE!r}"
+        reject("R1.Type", lines, index, resource,
+               f"unsupported AWS::SSM:: type line form; expected {SSM_DOCUMENT_TYPE!r}", allowlist=True)
     exact_forms = (
-        ("runShellScript", SHELL_ACTION, "aws:runShellScript line"),
-        ("runCommand", "runCommand:", "runCommand key"),
-        ("mainSteps", "mainSteps:", "mainSteps key"),
+        ("R1.RunShellScript", "runShellScript", SHELL_ACTION, "aws:runShellScript line"),
+        ("R1.RunCommand", "runCommand", "runCommand:", "runCommand key"),
+        ("R1.MainSteps", "mainSteps", "mainSteps:", "mainSteps key"),
     )
-    for keyword, required, label in exact_forms:
+    for guard, keyword, required, label in exact_forms:
         if keyword in line and content != required:
-            return f"unsupported {label} form; expected {required!r}"
+            reject(guard, lines, index, resource, f"unsupported {label} form; expected {required!r}", allowlist=True)
     if re.match(r"""^(-\s+)?["']?action["']?\s*:""", content) and content != SHELL_ACTION:
-        return f"unsupported action key form; expected {SHELL_ACTION!r}"
-
-def reject(lines, index, resource, rule):
-    location = f"{resource}: " if resource else ""
-    found = lines[index] if index < len(lines) else "<end of template>"
-    sys.exit(f"{location}line {index + 1}: {rule}; found: {found}")
-
-def check_template_line(lines, index, resource, in_resources):
-    line = lines[index]
-    if in_resources and "\\" in line:
-        reject(lines, index, resource, "backslash is not allowed in Resources outside the upgrade script")
-    if error := unsupported_template_line(line):
-        reject(lines, index, resource, error)
+        reject("R1.Action", lines, index, resource, f"unsupported action key form; expected {SHELL_ACTION!r}",
+               allowlist=True)
 
 def is_yaml_content(line):
     return bool(line.strip()) and not line.lstrip().startswith("#")
@@ -754,52 +818,64 @@ def literal_body(lines, index, end, item_indent):
         index += 1
     return body, index
 
-def check_upgrade_heredoc(lines, template_lines, body_start):
-    def reject_body(index, rule):
-        reject(template_lines, body_start + index, UPGRADE_DOCUMENT, rule)
+def check_section_delimiters(lines, start, end, resource):
+    literal_start = literal_end = end
+    if resource == UPGRADE_DOCUMENT and SSM_DOCUMENT_TYPE in lines[start:end]:
+        marker = next((i for i in range(start, end) if lines[i] == LITERAL_ITEM), end)
+        if marker < end:
+            # The document shape and pin check validate this literal separately.
+            literal_start = marker + 1
+            _, literal_end = literal_body(lines, literal_start, end, indentation(lines[marker]))
+    for index in range(start, literal_start):
+        check_line_delimiters(lines, index, resource)
+    for index in range(literal_end, end):
+        check_line_delimiters(lines, index, resource)
+
+def check_upgrade_heredoc(lines, source, body_start):
+    def reject_body(guard, index, rule):
+        reject(guard, source, body_start + index, UPGRADE_DOCUMENT, rule)
 
     start = 0
     while start < len(lines) and lines[start].startswith("#"):
         if "<<" in lines[start]:
-            reject_body(start, "comments before Bash must not contain <<")
+            reject_body("S3.HeredocComment", start, "comments before Bash must not contain <<")
         start += 1
     if lines[start:start + 1] != [UPGRADE_OPENER]:
-        reject_body(start, f"expected Bash heredoc opener: {UPGRADE_OPENER}")
+        reject_body("S3.HeredocOpener", start, f"expected Bash heredoc opener: {UPGRADE_OPENER}")
 
     definition = lines[start + 1] if start + 1 < len(lines) else ""
-    function = re.fullmatch(r"([a-z_][a-z0-9_]*)\(\) \{", definition)
-    if not function:
-        reject_body(start + 1, "expected a NAME() { function definition")
+    if not re.fullmatch(r"[a-z_][a-z0-9_]*\(\) \{", definition):
+        reject_body("S3.HeredocDefinition", start + 1, "expected a NAME() { function definition")
+    name = definition.partition("(")[0]
     for end in range(start + 2, len(lines)):
         if lines[end] == UPGRADE_DELIMITER:
-            reject_body(end, "heredoc terminator appears in the function body")
-        if lines[end].startswith("}"):
-            break
-    else:
-        reject_body(len(lines), "missing function closing brace")
-    if lines[end] != "}":
-        reject_body(end, "function closing brace must be exactly } at column 0")
+            reject_body("S3.HeredocEarlyTerminator", end, "heredoc terminator appears in the function body")
+        if not lines[end].startswith("}"):
+            continue
+        if lines[end] != "}":
+            reject_body("S3.HeredocClosingBrace", end, "function closing brace must be exactly } at column 0")
+        if lines[end + 1:end + 2] != [name]:
+            reject_body("S3.HeredocCall", end + 1, f"function must be followed by the matching call: {name}")
+        if lines[end + 2:end + 3] != [UPGRADE_DELIMITER]:
+            reject_body("S3.HeredocTerminator", end + 2,
+                        f"expected heredoc terminator immediately after the call: {UPGRADE_DELIMITER}")
+        for index in range(end + 3, len(lines)):
+            if lines[index].strip():
+                reject_body("S3.HeredocTrailingContent", index, "unexpected content after the heredoc terminator")
+        return start, "\n".join(lines[start + 1:end + 2]) + "\n"
+    reject_body("S3.HeredocMissingBrace", len(lines), "missing function closing brace")
 
-    name = function[1]
-    if lines[end + 1:end + 2] != [name]:
-        reject_body(end + 1, f"function must be followed by the matching call: {name}")
-    if lines[end + 2:end + 3] != [UPGRADE_DELIMITER]:
-        reject_body(end + 2, f"expected heredoc terminator immediately after the call: {UPGRADE_DELIMITER}")
-    for index in range(end + 3, len(lines)):
-        if lines[index].strip():
-            reject_body(index, "unexpected content after the heredoc terminator")
-
-    bash_body = "\n".join(lines[start + 1:end + 2]) + "\n"
-    parse = subprocess.run(["/bin/bash", "-n"], input=bash_body, text=True, env={}, stderr=subprocess.PIPE)
+def check_upgrade_bash(lines, body_start, opener_offset, parse):
     if parse.returncode:
-        sys.stderr.write(parse.stderr)
         error_line = re.search(r"^/bin/bash: line ([0-9]+):", parse.stderr, re.MULTILINE)
-        reject_body(start + (int(error_line[1]) if error_line else 1), "heredoc body does not parse under bash")
+        index = body_start + opener_offset + (int(error_line[1]) if error_line else 1)
+        reject("S3.BashSyntax", lines, index, UPGRADE_DOCUMENT, "heredoc body does not parse under bash",
+               details="\n" + parse.stderr.rstrip())
 
-def extract_item(lines, index, end, resource, in_resources):
+def extract_item(lines, index, end, resource):
     key_index = index
     key_indent = indentation(lines[index])
-    script = None
+    item_index, script = key_index, ""
     index += 1
     while index < end:
         line = lines[index]
@@ -811,138 +887,400 @@ def extract_item(lines, index, end, resource, in_resources):
         list_item = re.match(r"-(?:\s|$)", content)
         if indent < key_indent or (indent == key_indent and not list_item):
             break
-        check_template_line(lines, index, resource, in_resources)
-        if script is not None:
-            reject(lines, index, resource, "runCommand block must have exactly one item; expected the end of the block")
+        check_template_line(lines, index, resource)
+        if script:
+            reject("R3.SingleItem", lines, index, resource, "R3 runCommand expected the block to end after its single item",
+                   allowlist=True)
+        item_indent = key_indent + 2
+        if not line.startswith(" " * item_indent + "- "):
+            reject("R3.ItemIndent", lines, index, resource,
+                   f"R3 mainSteps shape expected one runCommand item at indent {item_indent}", allowlist=True)
 
         item_index = index
         index += 1
         if content == "- |":
             if resource != UPGRADE_DOCUMENT:
-                reject(lines, item_index, resource, f"runCommand literal item is allowed only in {UPGRADE_DOCUMENT}")
+                reject("R4.LiteralPlacement", lines, item_index, resource,
+                       f"runCommand literal item is allowed only in {UPGRADE_DOCUMENT}")
             body, index = literal_body(lines, index, end, indent)
             while body and not body[-1].strip():
                 body.pop()
             if "\n".join(body) != PINNED_UPGRADE_SCRIPT:
                 diff = difflib.unified_diff(PINNED_UPGRADE_SCRIPT.split("\n"), body,
                                             fromfile="pinned", tofile="found", lineterm="")
-                sys.exit(f"{UPGRADE_DOCUMENT}: upgrade script differs from the pinned copy; review the change and "
-                         "update the pin in this test\n" + "\n".join(diff))
-            check_upgrade_heredoc(body, lines, item_index + 1)
+                reject("S3.UpgradePin", lines, item_index + 1, resource,
+                       "upgrade script differs from the pinned copy; expected the pinned literal body starting here",
+                       details="\nReview the change and update the pin in this test.\n" + "\n".join(diff))
             script = "\n".join(body) + "\n"
         else:
-            operator_item = OPERATOR_ITEM.fullmatch(content)
-            if not operator_item:
-                reject(lines, item_index, resource, "runCommand item is not an allowed operator call")
+            if not OPERATOR_ITEM.fullmatch(content):
+                reject("R4.OperatorCall", lines, item_index, resource, "runCommand item is not an allowed operator call")
             if resource == UPGRADE_DOCUMENT:
-                reject(lines, item_index, resource, "runCommand item must be a literal Bash heredoc (- |)")
-            script = operator_item[1] + "\n"
-    if script is None:
-        reject(lines, key_index if index == end else index, resource,
+                reject("R4.UpgradeLiteral", lines, item_index, resource, "runCommand item must be a literal Bash heredoc (- |)")
+            script = content.removeprefix("- '").removesuffix("'") + "\n"
+    if not script:
+        reject("R3.ZeroItems", lines, key_index if index == end else index, resource,
                "runCommand block has zero items; expected one runCommand item")
-    return script, index
+    return script, item_index, index
 
 def template_sections(lines):
-    start, resource, in_resources = 0, None, False
+    start, resource, section = 0, None, None
     for index, line in enumerate(lines):
-        if not is_yaml_content(line):
-            continue
-        top_level = re.match(r"^\S.*?:(?:\s|$)", line)
-        header = re.fullmatch(r"  ([A-Za-z0-9]+):", line) if in_resources else None
+        top_level = line in TEMPLATE_SECTIONS
+        header = re.fullmatch(r"  ([A-Za-z0-9]+):", line) if section == "Resources:" else None
         if top_level or header:
-            yield start, index, resource, in_resources
+            yield start, index, resource, section
             start = index
             if top_level:
-                in_resources = line == "Resources:"
+                section = line
             resource = header[1] if header else None
-    yield start, len(lines), resource, in_resources
+    yield start, len(lines), resource, section
 
-def check_step_shape(lines, step, end, resource, block_ends):
+def require_line(guard, lines, index, end, resource, expected, rule, *, pattern=None):
+    pattern = re.escape(expected) if pattern is None else pattern
+    if index == end or not re.fullmatch(pattern, lines[index]):
+        reject(guard, lines, index, resource, f"{rule} expected {expected!r}", allowlist=True)
+
+def check_document_shape(lines, type_index, end, resource):
+    remaining = (i for i in range(type_index + 1, end) if is_yaml_content(lines[i]))
+    index = next(remaining, end)
+
+    def expect(guard, expected, rule="S1 document shape", *, pattern=None):
+        nonlocal index
+        require_line(guard, lines, index, end, resource, expected, rule, pattern=pattern)
+        index = next(remaining, end)
+
+    expect("S1.Properties", "    Properties:")
+    if index < end and lines[index].startswith("      Name:"):
+        expect("S1.Name", "      Name: <lowercase letters, digits or hyphens>", pattern=r"      Name: [a-z0-9-]+")
+    for guard, required in (
+        ("S1.DocumentType", "      DocumentType: Command"),
+        ("S1.DocumentFormat", "      DocumentFormat: YAML"),
+        ("S1.UpdateMethod", "      UpdateMethod: NewVersion"),
+        ("S1.Content", "      Content:"),
+        ("S1.SchemaVersion", '        schemaVersion: "2.2"'),
+    ):
+        expect(guard, required)
+    expect("S1.Description", "        description: <plain, single-line text>",
+           pattern=r"        description: [A-Za-z][A-Za-z0-9 ,.()/-]*")
+
+    declared = {}
+    if index < end and lines[index] == "        parameters:":
+        parameter_rule = "S2 parameters expected a unique CommitSha, ImageDigest or RequestId declaration at indent 10"
+        index = next(remaining, end)
+        while True:
+            match = re.fullmatch(r"          ([A-Za-z0-9]+):", lines[index]) if index < end else None
+            name = match[1] if match else ""
+            pattern = PARAMETER_PATTERNS.get(name)
+            if pattern is None:
+                reject("S2.ParameterName", lines, index, resource, parameter_rule, allowlist=True)
+            if name in declared:
+                reject("S2.UniqueParameter", lines, index, resource, parameter_rule, allowlist=True)
+            declared[name] = index
+            index = next(remaining, end)
+            expect("S2.ParameterType", "            type: String", f"S2 {name}")
+            expect("S2.ParameterPattern", f'            allowedPattern: "{pattern}"', f"S2 {name}")
+            if index == end or lines[index] == "        mainSteps:":
+                break
+
+    require_line("S1.MainSteps", lines, index, end, resource, "        mainSteps:", "S1 document shape")
+    return index, declared
+
+def check_parameter_uses(lines, item, resource, script, declared):
+    used = set()
+    first_script_line = item + (resource == UPGRADE_DOCUMENT)
+    for index, line in enumerate(script.splitlines(), start=first_script_line):
+        for name in re.findall(r"\{\{ ([A-Za-z]+) \}\}", line):
+            if name not in declared:
+                reject("S2.UndeclaredUse", lines, index, resource, f"S2 parameters expected a declaration for {{{{ {name} }}}}",
+                       allowlist=True)
+            used.add(name)
+
+    for name, index in declared.items():
+        if name not in used:
+            reject("S2.UnusedDeclaration", lines, index, resource, f"S2 parameters expected {{{{ {name} }}}} in the runCommand item",
+                   allowlist=True)
+
+def check_step_shape(lines, step, end, resource):
     indent = indentation(lines[step])
     expected = (
-        (2, SHELL_ACTION),
-        (4, r"name: [A-Za-z][A-Za-z0-9]*"),
-        (4, "inputs:"),
-        (6, r'timeoutSeconds: "[0-9]+"'),
-        (6, "runCommand:"),
+        ("R3.Action", 2, SHELL_ACTION),
+        ("R3.Name", 4, r"name: [A-Za-z][A-Za-z0-9]*"),
+        ("R3.Inputs", 4, "inputs:"),
+        ("R3.TimeoutSeconds", 6, r'timeoutSeconds: "[0-9]+"'),
+        ("R3.RunCommand", 6, "runCommand:"),
     )
     remaining = (i for i in range(step + 1, end) if is_yaml_content(lines[i]))
-    for offset, pattern in expected:
+    for guard, offset, pattern in expected:
         index = next(remaining, end)
         required_indent = indent + offset
         if index == end or not re.fullmatch(" " * required_indent + pattern, lines[index]):
-            reject(lines, index, resource, f"mainSteps shape expected {pattern!r} at indent {required_indent}")
+            reject(guard, lines, index, resource, f"R3 mainSteps shape expected {pattern!r} at indent {required_indent}",
+                   allowlist=True)
+    return index
 
-    item = next(remaining, end)
-    item_indent = indent + 8
-    if item == end or not lines[item].startswith(" " * item_indent + "- "):
-        reject(lines, item, resource, f"mainSteps shape expected one runCommand item at indent {item_indent}")
-    extra = next((i for i in remaining if i >= block_ends[index]), end)
-    if extra != end:
-        reject(lines, extra, resource, "mainSteps shape expected the resource to end after the runCommand item")
+def check_template(lines):
+    sections = list(template_sections(lines))
+    for start, end, resource, _ in sections:
+        check_section_delimiters(lines, start, end, resource)
+    check_top_level(lines)
+    scripts, upgrade_body_start = [], None
+    resource_ids = set()
+    resources_line = 0
+    for start, end, resource, section in sections:
+        if start < end and lines[start] == "Resources:":
+            resources_line = start
 
-def extract_scripts(lines):
-    scripts, blocks_per_action = [], []
-    documents = set()
-    for index, end, resource, in_resources in template_sections(lines):
-        action_index = document_line = None
-        steps, block_ends = [], {}
-        while index < end:
+        types = [i for i in range(start, end) if lines[i] == SSM_DOCUMENT_TYPE]
+        if resource:
+            if resource in resource_ids:
+                reject("G2.DuplicateResource", lines, start, resource, "expected a unique Resources logical id")
+            resource_ids.add(resource)
+
+        if section == "Parameters:":
+            patterns = [i for i in range(start + 1, end) if lines[i] == OIDC_ALLOWED_PATTERN]
+            if len(patterns) != 1:
+                reject("G4.OidcPattern", lines, patterns[1] if patterns else start, None,
+                       "expected the pinned OIDC AllowedPattern exactly once in Parameters")
+
+        if resource and types:
+            first = next(i for i in range(start + 1, end) if is_yaml_content(lines[i]))
+            for index in types:
+                if index != first:
+                    reject("S1.Type", lines, index, resource, "expected a resource header directly above",
+                           allowlist=True)
+            step, declared = check_document_shape(lines, types[0], end, resource)
+            command = check_step_shape(lines, step, end, resource)
+            for index in range(start, command + 1):
+                if is_yaml_content(lines[index]):
+                    check_template_line(lines, index, resource)
+
+            script, item, block_end = extract_item(lines, command, end, resource)
+            extra = next((i for i in range(block_end, end) if is_yaml_content(lines[i])), end)
+            if extra != end:
+                reject("R3.ResourceEnd", lines, extra, resource,
+                       "R3 mainSteps shape expected the resource to end after the runCommand item",
+                       allowlist=True)
+            check_parameter_uses(lines, item, resource, script, declared)
+            if resource == UPGRADE_DOCUMENT:
+                upgrade_body_start = item + 1
+            scripts.append(script)
+            continue
+
+        for index in range(start, end):
             line = lines[index]
             if not is_yaml_content(line):
-                index += 1
                 continue
-            check_template_line(lines, index, resource, in_resources)
+            if section == "Parameters:" and line == OIDC_ALLOWED_PATTERN:
+                continue
+            check_template_line(lines, index, resource, section)
             content = line.strip()
-            if resource and line == SSM_DOCUMENT_TYPE:
-                documents.add(resource)
-                document_line = index
+            if line == SSM_DOCUMENT_TYPE:
+                reject("S1.ResourceHeader", lines, index, resource,
+                       "expected a resource header directly above",
+                       allowlist=True)
             if content == "mainSteps:":
-                steps.append(index)
+                reject("R2.MainStepsPlacement", lines, index, resource,
+                       "expected mainSteps only within an AWS::SSM::Document resource",
+                       allowlist=True)
             if content == SHELL_ACTION:
-                action_index = len(blocks_per_action)
-                blocks_per_action.append(0)
+                reject("R5.ExtraAction", lines, index, resource,
+                       "expected aws:runShellScript actions only within AWS::SSM::Document resources", allowlist=True)
             if content == "runCommand:":
-                if action_index is not None:
-                    blocks_per_action[action_index] += 1
-                script, block_end = extract_item(lines, index, end, resource, in_resources)
-                scripts.append((resource, script))
-                block_ends[index] = block_end
-                index = block_end
-            else:
-                index += 1
+                reject("R5.ExtraRunCommand", lines, index, resource,
+                       "expected runCommand blocks only within AWS::SSM::Document resources", allowlist=True)
+    if upgrade_body_start is None:
+        reject("S3.UpgradeRequired", lines, resources_line, UPGRADE_DOCUMENT,
+               "expected exactly one runCommand item in the upgrade document")
+    return scripts, upgrade_body_start
 
-        if document_line is None:
-            if steps:
-                reject(lines, steps[0], resource, "mainSteps is allowed only in an AWS::SSM::Document resource")
-        elif not steps:
-            reject(lines, document_line, resource, "AWS::SSM::Document must have exactly one mainSteps line; found none")
-        elif len(steps) != 1:
-            reject(lines, steps[1], resource, "AWS::SSM::Document must have exactly one mainSteps line; expected one")
-        else:
-            check_step_shape(lines, steps[0], end, resource, block_ends)
+def check_rejected(name, guard, check, *args):
+    try:
+        check(*args)
+    except AllowlistError as error:
+        if error.guard != guard:
+            sys.exit(f"SSM allowlist self-test: {name} was rejected by {error.guard}, expected {guard}")
+    else:
+        sys.exit(f"SSM allowlist self-test: {name} ({guard}) was not rejected")
 
-    action_count, block_count, document_count = len(blocks_per_action), len(scripts), len(documents)
-    if (not scripts or action_count != block_count or block_count != document_count
-            or any(count != 1 for count in blocks_per_action)):
-        sys.exit(f"found {action_count} aws:runShellScript actions, {block_count} runCommand blocks, "
-                 f"and {document_count} AWS::SSM::Document resources; expected one block per action "
-                 "and matching totals")
-    if sum(resource == UPGRADE_DOCUMENT for resource, _ in scripts) != 1:
-        resources_line = lines.index("Resources:")
-        reject(lines, resources_line, None, f"{UPGRADE_DOCUMENT} must have exactly one runCommand item")
-    return scripts
+def check_template_bytes(data):
+    return check_template(template_lines(data))
+
+def check_mutations(lines):
+    def find(fixture, what, candidates):
+        match = next(candidates, None)
+        if match is None:
+            sys.exit(f"SSM allowlist self-test: fixture {fixture} could not find {what}")
+        return match
+
+    def line_index(fixture, text, start=0, end=len(lines)):
+        return find(fixture, repr(text), (i for i in range(start, end) if lines[i] == text))
+
+    def before(index, *replacement):
+        return slice(index, index), replacement
+
+    def replace(index, *replacement):
+        return slice(index, index + 1), replacement
+
+    sections = list(template_sections(lines))
+
+    def resource_bounds(fixture, name):
+        start, end, _, _ = find(fixture, name, (entry for entry in sections if entry[2] == name))
+        return start, end
+
+    parameters = line_index("duplicate-oidc-pattern", "Parameters:")
+    template_description = find("invalid-template-description", "the top-level Description line",
+                                (i for i in range(parameters) if lines[i].startswith("Description: ")))
+    rules = line_index("duplicate-oidc-pattern", "Rules:")
+    resources = line_index("duplicate-resources", "Resources:")
+    outputs = line_index("extra-top-level-key", "Outputs:")
+    oidc = line_index("duplicate-oidc-pattern", OIDC_ALLOWED_PATTERN, parameters + 1, rules)
+    operator_document = "PreviewDiagnosticsDocument"
+    start, end = resource_bounds("session-document-type", operator_document)
+    named = find("invalid-document-name", "a document Name line",
+                 (i for i in range(start, end) if lines[i].startswith("      Name:")))
+    iam_start, iam_end = resource_bounds("non-ssm-backslash", "ManagedNodeServiceRole")
+    properties = line_index("resource-metadata", "    Properties:", start, end)
+    doc_type = line_index("session-document-type", "      DocumentType: Command", start, end)
+    doc_format = line_index("document-format-json", "      DocumentFormat: YAML", start, end)
+    update = line_index("document-update-method", "      UpdateMethod: NewVersion", start, end)
+    content = line_index("document-content-key", "      Content:", start, end)
+    schema = line_index("document-schema-version", '        schemaVersion: "2.2"', start, end)
+    description = find("quoted-description", "the document description line",
+                       (i for i in range(schema + 1, end) if lines[i].startswith("        description: ")))
+    step = line_index("missing-main-steps", "        mainSteps:", start, end)
+    action = line_index("missing-step-action", "          " + SHELL_ACTION, step, end)
+    name = find("invalid-step-name", "the step name line",
+                (i for i in range(action + 1, end) if lines[i].startswith("            name: ")))
+    inputs = line_index("missing-inputs-key", "            inputs:", action, end)
+    timeout = find("unquoted-timeout", "the timeoutSeconds line",
+                   (i for i in range(inputs + 1, end) if lines[i].startswith("              timeoutSeconds: ")))
+    command = line_index("extra-input-key", "              runCommand:", inputs, end)
+    item = find("operator-call-suffix", "the runCommand item",
+                (i for i in range(command + 1, end) if is_yaml_content(lines[i])))
+    upgrade_start, upgrade_end = resource_bounds("upgrade-body-one-char", UPGRADE_DOCUMENT)
+    upgrade_item = line_index("upgrade-body-one-char", LITERAL_ITEM, upgrade_start, upgrade_end)
+    param = line_index("unknown-parameter", "          CommitSha:", upgrade_start, upgrade_item)
+    param_type = line_index("parameter-string-list", "            type: String", param + 1, upgrade_item)
+    pattern = line_index("loose-commit-sha-pattern", f'            allowedPattern: "{PARAMETER_PATTERNS["CommitSha"]}"',
+                         param_type + 1, upgrade_item)
+    commit_declaration = (lines[param], lines[param_type], lines[pattern])
+    unknown_use = '                - \'/usr/local/sbin/babyjamjam-ci-operator diagnostics preview "{{ Other }}"\''
+
+    # Each tuple makes one splice against the real template. Fixture contents are never executed.
+    fixtures = (
+        ("tab-in-comment", "F1.Charset", before(resources, "# reviewed\tcomment")),
+        ("nel-in-comment", "F1.Charset", before(resources, "# reviewed\x85comment")),
+        ("cr-in-comment", "F1.Charset", before(resources, "# reviewed\r")),
+        ("invalid-template-description", "F2.TopLevelKey", replace(template_description, 'Description: "Fixture"')),
+        ("extra-top-level-key", "F2.TopLevelKey", before(outputs, "Notes: here")),
+        ("duplicate-resources", "F2.TopLevelKey", before(resources, "Resources:")),
+        ("reordered-top-level-keys", "F2.TopLevelKey",
+         (slice(parameters, resources), lines[rules:resources] + lines[parameters:rules])),
+        ("missing-outputs", "F2.MissingTopLevelKey", (slice(outputs, None), ())),
+        ("outputs-backslash", "F3.Backslash", before(outputs + 1, r'  Label: "a\b"')),
+        ("non-ssm-backslash", "F3.Backslash", before(iam_start + 1, r'    Metadata: "a\b"')),
+        ("oidc-pattern-outside-parameters", "F3.Backslash", before(outputs + 1, OIDC_ALLOWED_PATTERN)),
+        ("unclosed-double-quote", "G1.Quote", before(outputs + 1, '  Label: "fixture')),
+        ("unclosed-single-quote", "G1.Quote", before(outputs + 1, "  Label: 'fixture")),
+        ("quote-in-comment", "G1.CommentQuote", before(properties + 1, '    # "fixture"')),
+        ("unclosed-square-bracket", "G1.Bracket", before(outputs + 1, "  Label: [fixture")),
+        ("unclosed-brace", "G1.Bracket", before(outputs + 1, "  Label: {fixture")),
+        ("duplicate-ssm-resource", "G2.DuplicateResource", before(end, *lines[start:end])),
+        ("duplicate-iam-resource", "G2.DuplicateResource", before(iam_end, *lines[iam_start:iam_end])),
+        ("missing-oidc-pattern", "G4.OidcPattern", replace(oidc)),
+        ("duplicate-oidc-pattern", "G4.OidcPattern", before(oidc + 1, OIDC_ALLOWED_PATTERN)),
+        ("quoted-ssm-type", "R1.Type", before(outputs + 1, '  Type: "AWS::SSM::Document"')),
+        ("run-document-action", "R1.Action", before(outputs + 1, "  - action: aws:runDocument")),
+        ("note", "R1.RunShellScript", before(outputs + 1, "  note: aws:runShellScript")),
+        ("quoted-run-command-key", "R1.RunCommand", before(outputs + 1, '  "runCommand":')),
+        ("quoted-main-steps-key", "R1.MainSteps", before(outputs + 1, '  "mainSteps":')),
+        ("main-steps-outside-document", "R2.MainStepsPlacement", before(outputs + 1, "  mainSteps:")),
+        ("ssm-type-without-resource", "S1.ResourceHeader", before(resources + 1, SSM_DOCUMENT_TYPE)),
+        ("misplaced-type", "S1.Type", before(start + 1, "    Metadata: {}")),
+        ("resource-metadata", "S1.Properties", replace(properties, "    Metadata:")),
+        ("invalid-document-name", "S1.Name", replace(named, '      Name: "operator"')),
+        ("session-document-type", "S1.DocumentType", replace(doc_type, "      DocumentType: Session")),
+        ("document-format-json", "S1.DocumentFormat", replace(doc_format, "      DocumentFormat: JSON")),
+        ("document-update-method", "S1.UpdateMethod", replace(update, "      UpdateMethod: Replace")),
+        ("document-content-key", "S1.Content", replace(content, "      Body:")),
+        ("extra-properties-key", "S1.Content", before(content, "      Tags: []")),
+        ("document-schema-version", "S1.SchemaVersion", replace(schema, '        schemaVersion: "2.0"')),
+        ("quoted-description", "S1.Description", replace(description, '        description: "Reviewed description"')),
+        ("missing-main-steps", "S1.MainSteps", replace(step, "        steps:")),
+        ("missing-step-action", "R3.Action", replace(action, "          - note: fixture")),
+        ("invalid-step-name", "R3.Name", replace(name, "            name: invalid-name")),
+        ("missing-inputs-key", "R3.Inputs", replace(inputs, "            arguments:")),
+        ("unquoted-timeout", "R3.TimeoutSeconds", replace(timeout, lines[timeout].replace('"', ""))),
+        ("missing-run-command-key", "R3.RunCommand", replace(command, "              commands:")),
+        ("extra-input-key", "R3.RunCommand", before(command, "              label: fixture")),
+        ("second-step", "R3.ResourceEnd", before(item + 1, *lines[action:item + 1])),
+        ("run-item-indent", "R3.ItemIndent", replace(item, "  " + lines[item])),
+        ("second-run-item", "R3.SingleItem", before(item + 1, lines[item])),
+        ("zero-run-items", "R3.ZeroItems", replace(item)),
+        ("operator-call-suffix", "R4.OperatorCall", replace(item, lines[item][:-1] + "; id'")),
+        ("operator-call-in-upgrade", "R4.UpgradeLiteral",
+         (slice(upgrade_item, upgrade_end),
+          ('                - \'/usr/local/sbin/babyjamjam-ci-operator deploy preview "{{ CommitSha }}"\'',))),
+        ("loose-commit-sha-pattern", "S2.ParameterPattern", replace(pattern, '            allowedPattern: "^.*$"')),
+        ("parameter-string-list", "S2.ParameterType", replace(param_type, "            type: StringList")),
+        # An unknown name has no mapped pattern. Match the pattern check's interpolation of None
+        # and reference the name in a valid call so only the name guard can reject this fixture.
+        ("unknown-parameter", "S2.ParameterName",
+         (slice(step, item + 1), ("        parameters:", "          Other:", lines[param_type],
+                                 '            allowedPattern: "None"', *lines[step:item], unknown_use))),
+        ("duplicate-parameter", "S2.UniqueParameter", before(pattern + 1, *commit_declaration)),
+        ("undeclared-parameter", "S2.UndeclaredUse", replace(item, unknown_use)),
+        ("unused-parameter", "S2.UnusedDeclaration",
+         before(step, "        parameters:", *commit_declaration)),
+        ("upgrade-body-one-char", "S3.UpgradePin", replace(upgrade_item + 1, lines[upgrade_item + 1] + ".")),
+        ("missing-upgrade-document", "S3.UpgradeRequired", (slice(upgrade_start, upgrade_end), ())),
+        ("non-ssm-action", "R5.ExtraAction", before(iam_start + 1, "    Metadata:", "      " + SHELL_ACTION)),
+        ("non-ssm-run-command", "R5.ExtraRunCommand",
+         before(iam_start + 1, "    Metadata:", "      runCommand:", "        - fixture")),
+    )
+    for name, want, (location, replacement) in fixtures:
+        mutated = lines.copy()
+        mutated[location] = replacement
+        check_rejected(name, want, check_template_bytes, "\n".join(mutated).encode("utf-8"))
+
+    # Exercise placement with the exact body so the pin accepts it when placement is unchecked.
+    literal = [lines[command], *lines[upgrade_item:upgrade_end]]
+    check_rejected("literal-outside-upgrade", "R4.LiteralPlacement", extract_item,
+                   literal, 0, len(literal), operator_document)
+
+def check_upgrade_mutations():
+    body = ["# fixture", UPGRADE_OPENER, "upgrade_fixture() {", "  :", "}", "upgrade_fixture", UPGRADE_DELIMITER]
+    fixtures = (
+        ("heredoc-comment", "S3.HeredocComment", ["# << fixture", *body[1:]]),
+        ("heredoc-opener", "S3.HeredocOpener", [body[0], "fixture", *body[2:]]),
+        ("heredoc-definition", "S3.HeredocDefinition", [*body[:2], "upgrade_fixture(){", *body[3:]]),
+        ("heredoc-early-terminator", "S3.HeredocEarlyTerminator", [*body[:3], UPGRADE_DELIMITER, *body[3:]]),
+        ("heredoc-missing-brace", "S3.HeredocMissingBrace", body[:4]),
+        ("heredoc-closing-brace", "S3.HeredocClosingBrace", [*body[:4], "} # fixture", *body[5:]]),
+        ("heredoc-function-call", "S3.HeredocCall", [*body[:5], "other_fixture", body[6]]),
+        ("heredoc-terminator", "S3.HeredocTerminator", body[:-1]),
+        ("heredoc-trailing-content", "S3.HeredocTrailingContent", [*body, "fixture"]),
+    )
+    for name, guard, mutated in fixtures:
+        check_rejected(name, guard, check_upgrade_heredoc, mutated, mutated, 0)
+    parse = subprocess.CompletedProcess(["/bin/bash", "-n"], 2, stderr="/bin/bash: line 2: fixture syntax error\n")
+    check_rejected("bash-syntax", "S3.BashSyntax", check_upgrade_bash, body, 0, 1, parse)
 
 template, out_dir = map(Path, sys.argv[1:])
-lines = template.read_text().split("\n")
+try:
+    lines = template_lines(template.read_bytes())
+    scripts, upgrade_body_start = check_template(lines)
+    check_mutations(lines)
+    check_upgrade_mutations()
+    # Only the exact pinned script reaches these syntax checks.
+    opener_offset, bash_body = check_upgrade_heredoc(PINNED_UPGRADE_SCRIPT.split("\n"), lines, upgrade_body_start)
+    parse = subprocess.run(["/bin/bash", "-n"], input=bash_body, text=True, env={}, stderr=subprocess.PIPE)
+    check_upgrade_bash(lines, upgrade_body_start, opener_offset, parse)
+except AllowlistError as error:
+    sys.exit(str(error))
 
-# The template includes a comment mentioning the action. The same marker in a
-# non-comment field must be rejected even though it cannot start a shell action.
-note = "note: aws:runShellScript"
-if unsupported_template_line(note) != f"unsupported aws:runShellScript line form; expected {SHELL_ACTION!r}":
-    reject([*lines, note], len(lines), None, "non-comment runShellScript negative control did not reject the note")
-
-for number, (_, script) in enumerate(extract_scripts(lines), start=1):
+for number, script in enumerate(scripts, start=1):
     (out_dir / f"{number}.sh").write_text(script)
 SSM_SHELL_CHECK
 if command -v dash >/dev/null 2>&1; then
