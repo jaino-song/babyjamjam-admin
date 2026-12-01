@@ -35,6 +35,7 @@
         "./utils/date": "./src/utils/date.ts",
         "./utils/rule-order": "./src/utils/rule-order.ts",
         "./utils/business-days": "./src/utils/business-days.ts",
+        "./utils/dashboard-due-window": "./src/utils/dashboard-due-window.ts",
         "./utils/service-day-picker": "./src/utils/service-day-picker.ts",
         "./utils/holiday-calendar": "./src/utils/holiday-calendar.ts",
         "./utils/service-record-schedule": "./src/utils/service-record-schedule.ts",
