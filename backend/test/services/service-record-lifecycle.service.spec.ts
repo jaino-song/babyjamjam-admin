@@ -207,6 +207,31 @@ describe("ServiceRecordLifecycleService", () => {
             } });
         });
 
+        it("reports recorded sessions from all siblings when the first started case has none", async () => {
+            const { record: first } = setup(0);
+            const { record: sibling } = setup(3);
+            const db = { service_record_case: { findMany: jest.fn(async () => [first, sibling]) } };
+            const service = new ServiceRecordLifecycleService(db as unknown as PrismaService, createHolidayCalendarStub());
+
+            await expect(service.validatePeriodChange(change)).rejects.toMatchObject({ response: {
+                code: "SERVICE_RECORD_START_DATE_LOCKED",
+                startDateLock: { serviceStarted: true, recordedSessionCount: 3 },
+            } });
+        });
+
+        it("reports a started sibling even when an unstarted case triggers the lock first", async () => {
+            const { record: first } = setup(3);
+            const { record: sibling } = setup(0);
+            first.startDate = date("2026-07-06");
+            const db = { service_record_case: { findMany: jest.fn(async () => [first, sibling]) } };
+            const service = new ServiceRecordLifecycleService(db as unknown as PrismaService, createHolidayCalendarStub());
+
+            await expect(service.validatePeriodChange(change)).rejects.toMatchObject({ response: {
+                code: "SERVICE_RECORD_START_DATE_LOCKED",
+                startDateLock: { serviceStarted: true, recordedSessionCount: 3 },
+            } });
+        });
+
         it.each(["CONFIRM_STARTED", "RESTART", "MOVE"] as StartDateChangeMode[])("allows %s for a started case without rows", async (mode) => {
             const { service, record } = setup(0);
             await expect(service.validatePeriodChange({ ...change, startDateChangeMode: mode })).resolves.toEqual({
@@ -322,6 +347,15 @@ describe("ServiceRecordLifecycleService", () => {
             await expect(service.validatePeriodChange({
                 ...change, startDate: record.startDate, endDate: date("2026-07-02"), duration: 11,
             })).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_FINALIZED" } });
+        });
+
+        it("allows a completed case end-date edit without a duration and refuses changing 10 sessions to 12", async () => {
+            const { service } = setup(3, SERVICE_RECORD_CASE_STATUS.COMPLETED, 10);
+            const periodChange = { clientId: 1, endDate: date("2026-07-21") };
+
+            await expect(service.validatePeriodChange({ ...periodChange, duration: undefined })).resolves.toBeNull();
+            await expect(service.validatePeriodChange({ ...periodChange, duration: 12 }))
+                .rejects.toMatchObject({ response: { code: "SERVICE_RECORD_FINALIZED" } });
         });
 
         it("allows an unchanged end date with a kept locked session after it", async () => {

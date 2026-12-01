@@ -21,7 +21,12 @@ import { agentAutomationScheduleIdentity } from "application/agent/agent-automat
 import { agentBindingHash } from "domain/repositories/agent-linked-action.types";
 import type { AgentAutomationCoverageScope, AgentAutomationEffect, AgentAutomationGrandfatheredScope } from "domain/entities/agent-automation-consent";
 import { normalizeClientPricing } from "domain/services/client-pricing";
-import { normalizeClientCreateInput, normalizeClientUpdateInput, normalizeMergedClientPricing } from "./client-write-normalization";
+import {
+    normalizeClientCreateInput,
+    normalizeClientUpdateInput,
+    normalizeMergedClientPricing,
+    requestedClientDurationChange,
+} from "./client-write-normalization";
 import {
     assertAllowedClientArea,
     assertAllowedServiceStatus,
@@ -461,7 +466,7 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                         clientId: existing.id,
                         startDate: parsedUpdates.startDate,
                         endDate: parsedUpdates.endDate,
-                        duration: parsedUpdates.duration,
+                        duration: requestedClientDurationChange(existing.duration, input.duration),
                     });
                     return {
                         targetVersion: clientAgentTargetVersion(existing),
@@ -495,7 +500,7 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                         clientId: existing.id,
                         startDate: parsedUpdates.startDate,
                         endDate: parsedUpdates.endDate,
-                        duration: parsedUpdates.duration,
+                        duration: requestedClientDurationChange(existing.duration, input.duration),
                     });
                     try {
                         const branchId = context.principal.branchId;
@@ -545,7 +550,7 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                                     clientId: existing.id,
                                     startDate: parsedUpdates.startDate,
                                     endDate: parsedUpdates.endDate,
-                                    duration: parsedUpdates.duration,
+                                    duration: requestedClientDurationChange(existing.duration, input.duration),
                                 }, transaction);
                                 const client = await this.updateClient.executeApprovedTarget(
                                     context.principal.branchId,

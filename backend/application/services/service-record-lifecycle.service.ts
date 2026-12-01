@@ -731,8 +731,13 @@ export class ServiceRecordLifecycleService {
         });
         // One start-date mode covers the household, so a finalized sibling makes MOVE the only choice.
         const householdFinalized = records.some((record) => DATE_EDITABLE_FINALIZED_STATUSES.has(record.status));
+        const today = todayKst(params.now ?? new Date());
+        const startDateLock = {
+            serviceStarted: records.some((record) => record.startDate != null && today >= isoDate(record.startDate)!),
+            recordedSessionCount: records.reduce((total, record) => total + record.days.length, 0),
+        };
         const decisions = records.flatMap((record) => {
-            const decision = this.validateCasePeriodChange(record, { ...params, householdFinalized });
+            const decision = this.validateCasePeriodChange(record, { ...params, today, householdFinalized, startDateLock });
             return decision ? [{ caseId: record.id, ...decision }] : [];
         });
         const first = decisions[0];
@@ -751,10 +756,10 @@ export class ServiceRecordLifecycleService {
         },
         params: {
             startDate?: Date | null; endDate?: Date | null; duration?: number | null;
-            now?: Date; startDateChangeMode?: StartDateChangeMode; householdFinalized?: boolean;
+            today: string; startDateChangeMode?: StartDateChangeMode; householdFinalized: boolean;
+            startDateLock: { serviceStarted: boolean; recordedSessionCount: number };
         },
     ): StartDateChangeDecision | null {
-        const now = params.now ?? new Date();
         const startChanged = params.startDate !== undefined && isoDate(params.startDate) !== isoDate(record.startDate);
         const endChanged = params.endDate !== undefined && isoDate(params.endDate) !== isoDate(record.endDate);
         const durationChanged = params.duration !== undefined && params.duration !== record.requiredSessionCount;
@@ -767,20 +772,20 @@ export class ServiceRecordLifecycleService {
         }
 
         let decision: StartDateChangeDecision | null = null;
-        const serviceStarted = record.startDate != null && todayKst(now) >= isoDate(record.startDate)!;
+        const serviceStarted = record.startDate != null && params.today >= isoDate(record.startDate)!;
         const recordedSessionCount = record.days.length;
         if (startChanged && (recordedSessionCount > 0 || serviceStarted)) {
             const mode = params.startDateChangeMode;
             // A finalized household moves its submitted and signed sessions with the new start.
             // Starting over would delete them, so MOVE is the only way through.
-            const finalized = params.householdFinalized === true || DATE_EDITABLE_FINALIZED_STATUSES.has(record.status);
+            const finalized = params.householdFinalized;
             const allowed = finalized
                 ? mode === "MOVE"
                 : !!mode && (recordedSessionCount === 0 || mode === "RESTART" || mode === "MOVE");
             if (!allowed) {
                 throw new ConflictException({
                     ...codeOnlyProblemBody("SERVICE_RECORD_START_DATE_LOCKED"),
-                    startDateLock: { serviceStarted, recordedSessionCount, ...(finalized ? { finalized: true } : {}) },
+                    startDateLock: { ...params.startDateLock, ...(finalized ? { finalized: true } : {}) },
                 });
             }
             decision = { mode: mode!, previousStartDate: record.startDate, recordedSessionCount };

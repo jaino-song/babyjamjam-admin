@@ -52,6 +52,7 @@ import {
     PRE_BOOKING_REPLACEMENT_REFUSAL_DETAIL,
     resolveSavedServiceStatus,
 } from "application/usecases/client/client-write-validation";
+import { requestedClientDurationChange } from "application/usecases/client/client-write-normalization";
 import {
     assertEmployeeAssignmentShape,
     assertStaffEligibility,
@@ -248,7 +249,7 @@ export interface ClientWithEmployees extends Partial<ClientAllocationProjection>
     serviceRecordPeriodLocked?: boolean;
     /** 제공기록지가 확정 단계예요. 시작일을 옮기면 제출·서명된 회차도 새 시작일로 함께 옮겨요. */
     serviceRecordFinalized?: boolean;
-    /** 제공기록지 전자문서가 완료됐어요. 이름·시작일·종료일을 고쳐도 그 문서는 바뀌지 않아요. */
+    /** 제공기록지 전자문서가 기관 검토 중이거나 완료됐어요. 이름·시작일·종료일을 고쳐도 그 문서는 바뀌지 않아요. */
     serviceRecordCompleted?: boolean;
     primaryEmployee: { id: number; name: string; phone: string | null } | null;
     secondaryEmployee: { id: number; name: string; phone: string | null } | null;
@@ -1793,6 +1794,17 @@ export class ClientService {
         return snapshot ? Object.assign(client, allocationProjection(snapshot)) : client;
     }
 
+    private async attachUpdatedClient(branchId: string, client: ClientEntity) {
+        const [{ finalizedClientIds, completedClientIds }, allocation] = await Promise.all([
+            this.loadClientServiceRecordStatus([client.id]),
+            this.attachAllocation(branchId, client),
+        ]);
+        return Object.assign(allocation, {
+            serviceRecordFinalized: finalizedClientIds.has(client.id),
+            serviceRecordCompleted: completedClientIds.has(client.id),
+        });
+    }
+
     async findAll(branchid: string): Promise<ClientWithEmployees[]> {
         const clients = await this.listClientsUsecase.execute(branchid);
         return this.attachEmployeesToClients(clients, branchid);
@@ -1878,6 +1890,23 @@ export class ClientService {
         return this.attachEmployeesToClients(clients, branchid);
     }
 
+    private async loadClientServiceRecordStatus(clientIds: number[]) {
+        const cases = await this.prismaService.service_record_case.findMany({
+            where: { clientId: { in: clientIds }, status: { in: [...IMMUTABLE_FINALIZATION_STATUSES] } },
+            select: { clientId: true, status: true },
+        });
+        const clientIdsWithCaseStatus = (...statuses: string[]) => new Set(cases
+            .filter(record => statuses.length === 0 || statuses.includes(record.status))
+            .map(record => record.clientId));
+        return {
+            periodLockedClientIds: clientIdsWithCaseStatus(SERVICE_RECORD_CASE_STATUS.FINALIZING),
+            finalizedClientIds: clientIdsWithCaseStatus(),
+            completedClientIds: clientIdsWithCaseStatus(
+                SERVICE_RECORD_CASE_STATUS.DOCUMENTS_CREATED, SERVICE_RECORD_CASE_STATUS.COMPLETED,
+            ),
+        };
+    }
+
     /**
      * Helper method to attach employee info to clients and compute service status
      * Implements lazy update: computes status on access and updates DB if changed
@@ -1908,17 +1937,8 @@ export class ClientService {
         const schedulesById = new Map(schedules.map(s => [s.id, s]));
         const allocations = await loadClientAllocations(this.prismaService, branchid, clientIds);
 
-        // 확정 단계 서비스 기록은 고객 폼이 묻는 창을 바꾸니 고객 목록과 같은 조회 범위에서 한 번에 확인해요.
-        const finalizedServiceRecordCases = await this.prismaService.service_record_case.findMany({
-            where: { clientId: { in: clientIds }, status: { in: [...IMMUTABLE_FINALIZATION_STATUSES] } },
-            select: { clientId: true, status: true },
-        });
-        const clientIdsWithCaseStatus = (status?: string) => new Set(finalizedServiceRecordCases
-            .filter(record => status === undefined || record.status === status)
-            .map(record => record.clientId));
-        const periodLockedClientIds = clientIdsWithCaseStatus(SERVICE_RECORD_CASE_STATUS.FINALIZING);
-        const finalizedClientIds = clientIdsWithCaseStatus();
-        const completedClientIds = clientIdsWithCaseStatus(SERVICE_RECORD_CASE_STATUS.COMPLETED);
+        const { periodLockedClientIds, finalizedClientIds, completedClientIds } =
+            await this.loadClientServiceRecordStatus(clientIds);
 
         // 현재 페이지 고객의 계약 문서만 한 번에 조회하고, 고객별 최신 상태를 사용한다.
         const latestContractMap = await this.findLatestContractByClientId(clientIds);
@@ -2190,7 +2210,10 @@ export class ClientService {
             allowSundayService: boolean;
             allowHolidayService: boolean;
         };
-    }, beforeWrite?: (transaction: Prisma.TransactionClient) => Promise<void>): Promise<ClientEntity> {
+    }, beforeWrite?: (transaction: Prisma.TransactionClient) => Promise<void>): Promise<ClientEntity & {
+        serviceRecordFinalized: boolean;
+        serviceRecordCompleted: boolean;
+    }> {
         // Keep invalid phone input from reaching lifecycle/provider work or a
         // transaction that could partially mutate schedule state.
         assertClientPhoneInput(params.phone);
@@ -2229,7 +2252,7 @@ export class ClientService {
             if (existingPhone) {
                 await this.linkContractDocumentsByPhone(branchid, existingClient, existingPhone);
             }
-            return this.attachAllocation(branchid, existingClient);
+            return this.attachUpdatedClient(branchid, existingClient);
         }
 
         const hasPricingUpdate = params.voucherClient !== undefined
@@ -2491,7 +2514,7 @@ export class ClientService {
                 clientId: id,
                 startDate: startDateUpdate,
                 endDate: endDateUpdate,
-                duration,
+                duration: requestedClientDurationChange(currentClient.duration, params.duration),
                 startDateChangeMode: params.startDateChangeMode,
             }, transaction);
             if (startDateChangeDecision && !this.serviceRecordStartDateChangeService) {
@@ -2740,6 +2763,11 @@ export class ClientService {
             };
             const reevaluationScheduleIds: (number | null)[] = [];
             const deferDateIntents = !!startDateChangeDecision && configured && !!allocation && !allocation.unchanged;
+            const previousServiceDays = {
+                allowSaturdayService: currentClient.allowSaturdayService,
+                allowSundayService: currentClient.allowSundayService,
+                allowHolidayService: currentClient.allowHolidayService,
+            };
             const serviceDays = mergeServiceDayPolicy(currentClient, params);
             let finalPeriod = requestedPeriod;
             if (!deferDateIntents) await writeClientFields();
@@ -2750,6 +2778,7 @@ export class ClientService {
                     newStartDate: startDateUpdate ?? null,
                     actorUserId: params.actorUserId,
                     calendar,
+                    previousServiceDays,
                     ...(deferDateIntents ? {
                         allocationSave: {
                             clientPeriod: {
@@ -2843,7 +2872,7 @@ export class ClientService {
         if (!updatedClient) {
             throw new NotFoundException(clientCodeOnlyProblemBody("RESOURCE_NOT_FOUND", "고객을 찾을 수 없습니다."));
         }
-        if (identicalAllocationRetry) return this.attachAllocation(branchid, updatedClient);
+        if (identicalAllocationRetry) return this.attachUpdatedClient(branchid, updatedClient);
         const updatedPhone = normalizePhone(updatedClient.phone);
         if (updatedPhone) {
             await this.linkContractDocumentsByPhone(branchid, updatedClient, updatedPhone);
@@ -2883,7 +2912,7 @@ export class ClientService {
             }
         }
         await this.recheckRecordLinkTransition(branchid, id, priorStatusInputs, updatedClient);
-        return this.attachAllocation(branchid, updatedClient);
+        return this.attachUpdatedClient(branchid, updatedClient);
     }
 
     /**
