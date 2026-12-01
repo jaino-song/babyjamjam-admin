@@ -5,6 +5,7 @@ import { ClientWriteAgentCapabilitiesProvider } from "application/usecases/clien
 import { fulfillClientMessageAutomationIntent } from "application/services/client-message-automation-intent-fulfiller";
 import { persistClientMessageAutomationIntent } from "application/services/message-automation-intent-writer";
 import { AgentAutomationDeliveryGateService } from "application/services/agent-automation-delivery-gate.service";
+import { buildSmsProviderAcceptanceFingerprint, buildSmsProviderAcceptanceKey } from "application/services/sms-provider-acceptance.service";
 import { SmsTriggerDeliveryService } from "application/services/sms-trigger-delivery.service";
 import { MessageAutomationActivationService } from "application/services/message-automation-activation.service";
 import { MessageAutomationBranchLockService } from "application/services/message-automation-branch-lock.service";
@@ -42,6 +43,7 @@ import {
     SERVICE_RECORD_LINK_RULE_ID,
     SERVICE_RECORD_LINK_SCHEDULING_RETRY_REASON,
 } from "domain/constants/service-record-link-message";
+import { messageQuietHoldVariables } from "domain/message-policy-evaluator";
 import { normalizePhone } from "domain/utils/normalize-phone";
 import { ScriptedAligoStub } from "../helpers/scripted-aligo.stub";
 import {
@@ -848,6 +850,49 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
             });
         }, 30_000);
 
+        it("keeps a quiet-held job canceled after the tick and can still read the branch holds", async () => {
+            const { clientId, before } = await seedScheduledClient("56");
+            const job = before.find(({ templateKey }) => templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE);
+            if (!job) throw new Error("Expected a scheduled end notice");
+            const where = { id: job.id, branchId: MESSAGE_CRON_BRANCH_ID, clientId };
+            const receiver = digitsOnly(clientPhone("56"));
+            const message = "QA quiet hold";
+            const releaseAt = new Date(job.scheduledFor.getTime() + 60 * 60_000);
+            const hold = {
+                releaseAt, originalScheduledFor: job.scheduledFor,
+                policyRevision: "QA-quiet-hold", reason: "message_quiet_hours:DEFER",
+            };
+            const acceptanceKey = buildSmsProviderAcceptanceKey("automation", `${MESSAGE_CRON_BRANCH_ID}:${job.id}`);
+            const fingerprint = buildSmsProviderAcceptanceFingerprint({
+                branchId: MESSAGE_CRON_BRANCH_ID, triggerJobId: job.id, templateKey: job.templateKey, receiver, message,
+            });
+            const log = await prisma.$transaction(async (tx) => {
+                await tx.message_trigger_job.update({ where, data: { nextAttemptAt: releaseAt } });
+                return tx.message_log.create({
+                    data: {
+                        branchId: MESSAGE_CRON_BRANCH_ID, clientId, triggerJobId: job.id, provider: "aligo_sms",
+                        templateKey: job.templateKey, receiver, messageBody: message, providerAcceptanceState: "prepared",
+                        providerAcceptanceKey: acceptanceKey, providerAcceptanceFingerprint: fingerprint,
+                        variables: messageQuietHoldVariables(hold),
+                    },
+                });
+            });
+            const jobs = harness.app.get<SbMessageTriggerJobRepository>(MESSAGE_TRIGGER_JOB_REPOSITORY, { strict: false });
+            const priorHolds = await jobs.findQuietHeldJobs(MESSAGE_CRON_BRANCH_ID);
+            expect(priorHolds).toContainEqual(expect.objectContaining({
+                job: expect.objectContaining({ id: job.id }), logId: log.id, acceptanceKey, fingerprint, hold,
+            }));
+
+            await changeClientPhone(clientId, clientPhone("57"));
+            await runClientReevaluationTick(clientId);
+
+            await expect(prisma.message_trigger_job.findUniqueOrThrow({ where })).resolves.toMatchObject({
+                status: "canceled", cancelReason: "Client data changed",
+            });
+            const remainingHolds = await jobs.findQuietHeldJobs(MESSAGE_CRON_BRANCH_ID);
+            expect(remainingHolds.some(({ job: held }) => held.id === job.id)).toBe(false);
+        }, 30_000);
+
         it("keeps the same jobs and timestamps after a direct sync refreshes the phone", async () => {
             const { clientId, before } = await seedScheduledClient("15");
             const phone = clientPhone("16");
@@ -863,9 +908,10 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
             expect(after.map(scheduledJobState)).toEqual(refreshed.map(scheduledJobState));
         }, 30_000);
 
-        it("consumes a re-armed intent on the next tick and cancels its old-phone jobs", async () => {
+        it("consumes a re-armed intent on the next tick and rebuilds its old-phone jobs", async () => {
             const { clientId, before } = await seedScheduledClient("17");
             const oldPhone = clientPhone("17");
+            const phone = clientPhone("18");
             expect(before.every((job) => job.recipientPhone === oldPhone)).toBe(true);
             await writeClientReevaluationIntent(clientId);
             const intentKey = getClientAutomationIntentDedupeKey(MESSAGE_CRON_BRANCH_ID, clientId);
@@ -879,7 +925,7 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
                 await sync(...args);
                 if (!rearmed && args[0] === MESSAGE_CRON_BRANCH_ID && args[1] === clientId) {
                     rearmed = true;
-                    await changeClientPhone(clientId, clientPhone("18"));
+                    await changeClientPhone(clientId, phone);
                     await writeClientReevaluationIntent(clientId);
                 }
             });
@@ -898,6 +944,14 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
 
             await expect(prisma.message_trigger_job.findUnique({ where })).resolves.toBeNull();
             await expect(countPendingJobsForPhone(clientId, oldPhone)).resolves.toBe(0);
+            const rebuilt = await prisma.message_trigger_job.findMany({
+                where: { branchId: MESSAGE_CRON_BRANCH_ID, clientId, id: { in: before.map(({ id }) => id) } },
+                orderBy: [{ ruleId: "asc" }, { id: "asc" }],
+                select: { id: true, status: true, cancelReason: true, recipientPhone: true },
+            });
+            expect(rebuilt).toEqual(before.map(({ id }) => ({
+                id, status: "pending", cancelReason: null, recipientPhone: phone,
+            })));
         }, 30_000);
 
         it("keeps an intent re-armed with the claim timestamp until the next tick", async () => {

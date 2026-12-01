@@ -5,6 +5,7 @@ import {
     MessageTriggerTemplateKey,
 } from "domain/constants/message-trigger-catalog";
 import {
+    CLIENT_RECIPIENT_PHONE_CHANGED_REASON,
     MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON,
     TRIGGER_JOB_MAX_ATTEMPTS,
     TRIGGER_JOB_RETRY_DELAY_MS,
@@ -30,12 +31,23 @@ import { Prisma } from "@prisma/client";
 import { createHash, randomUUID } from "node:crypto";
 import { describeReal, assertThrowawayTarget, createIntegrityPrisma, closeIntegrityPrisma, IntegrityPrisma } from "../integrity/helpers/real-db";
 import { PrismaService } from "infrastructure/database/prisma.service";
+import { protectedReceiptOriginalSql } from "infrastructure/database/repositories/receipt-job-recovery.repository";
 import { RECORD_LINK_RECOVERY_REFUSED } from "infrastructure/database/repositories/record-link-recovery.repository";
 import { SbMessageTriggerJobRepository, serviceRecordScheduleBlockerSql } from "infrastructure/database/repositories/sb.message-trigger-job.repository";
 import { SbMessageLogRepository } from "infrastructure/database/repositories/sb.message-log.repository";
 import { MessageLogEntity } from "domain/entities/message-log.entity";
 import { buildSmsProviderAcceptanceKey, buildSmsProviderAcceptanceFingerprint } from "application/services/sms-provider-acceptance.service";
 import { messageQuietHoldVariables, parseMessageQuietHold } from "domain/message-policy-evaluator";
+
+describe("protectedReceiptOriginalSql", () => {
+    it("permits rematerialization after a send-time client phone change", () => {
+        const sql = protectedReceiptOriginalSql("job");
+        const reasons = sql.text.match(/job\.cancel_reason NOT IN \(([^)]+)\)/)?.[1];
+        expect(reasons).toBeDefined();
+        const values = reasons!.match(/\$\d+/g)?.map((placeholder) => sql.values[Number(placeholder.slice(1)) - 1]);
+        expect(values).toContain(CLIENT_RECIPIENT_PHONE_CHANGED_REASON);
+    });
+});
 
 describe("serviceRecordScheduleBlockerSql", () => {
     it("allows only the ended-only cancellation alongside existing reclaim reasons", () => {

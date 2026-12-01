@@ -80,6 +80,7 @@ import { CLIENT_DATE_AUTOMATION_CHANGED_REASON, type ClientDateAutomationScope, 
 import {
     isSenderApprovalCancellation,
     expiredPendingJobCancelReason,
+    CLIENT_RECIPIENT_PHONE_CHANGED_REASON,
     MISSING_CATCH_UP_PREDECESSOR_CANCEL_REASON,
     MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON,
     PAST_OCCURRENCE_GRACE_MS,
@@ -225,7 +226,6 @@ const RESCHEDULE_JOB_NOT_AUTOMATIC_MESSAGE = "자동 발송 규칙으로 만든 
 const RESCHEDULE_JOB_TOO_SOON_MESSAGE = "곧 발송될 예정이라 시간을 바꿀 수 없어요. 1분 넘게 남은 대기 중인 문자만 바꿀 수 있어요.";
 const RESEND_JOB_CONFLICT_MESSAGE = "지금은 재전송할 수 없습니다. 자동 전송 설정과 받는 사람의 자동 문자 설정을 확인해 주세요.";
 const RESEND_TARGET_CHANGED_REASON = "발송 대상 일정이 변경되어 재전송하지 않았습니다";
-const CLIENT_RECIPIENT_PHONE_CHANGED_REASON = "고객 전화번호가 변경되어 이전 번호로 발송하지 않았습니다";
 const RESEND_NEWER_SIBLING_REASON = "새 예약 메시지가 있어 재전송하지 않았습니다";
 const CATCH_UP_PREDECESSOR_PENDING_REASON = "보충 발송 이전 순위 job이 아직 끝나지 않음";
 const MS_PER_MINUTE = 60 * 1000;
@@ -2903,25 +2903,36 @@ export class MessageTriggerService {
 
             if (nonImmediateRules.length > 0) {
                 if (intentOptions?.preserveExisting === true) {
-                    const { exceptions, rebuildCandidatesById } = await this.findUnchangedClientJobsForCancellation(
+                    const { exceptions, rebuildCandidatesByRule } = await this.findUnchangedClientJobsForCancellation(
                         branchId, clientId, nonImmediateRules, client,
                     );
-                    await this.cancelPendingJobsForClient(branchId, nonImmediateRules, clientId, cancellationReason, exceptions);
+                    await this.cancelPendingJobsForClient(
+                        branchId, nonImmediateRules, clientId, cancellationReason, exceptions,
+                        async (rule, transaction) => {
+                            const candidates = rebuildCandidatesByRule.get(rule.id);
+                            if (!candidates?.size) return;
+                            const afterCancel = await this.jobRepository.findForClientAutomationReview(
+                                branchId, clientId, [rule.id], transaction,
+                            );
+                            if (afterCancel.length > 500) return;
+                            const eligible = afterCancel.filter((row) =>
+                                row.employeeScheduleId === null && row.status === "canceled" && !row.canceledByUser
+                                && row.cancelReason === cancellationReason && candidates.get(row.id) === row.dedupeKey
+                                && row.payload?.taskAutomationReference === undefined,
+                            );
+                            if (!eligible.length) return;
 
-                    if (rebuildCandidatesById.size > 0) {
-                        // The locked cancel can invalidate an exception or leave a reviewed row untouched.
-                        const afterCancel = await this.jobRepository.findForClientAutomationReview(
-                            branchId, clientId, nonImmediateRules.map((rule) => rule.id),
-                        );
-                        if (afterCancel.length <= 500) {
-                            for (const row of afterCancel) {
-                                if (row.employeeScheduleId === null && row.status === "canceled" && !row.canceledByUser
-                                    && row.cancelReason === cancellationReason && rebuildCandidatesById.get(row.id) === row.dedupeKey) {
-                                    rebuildKeys.add(row.dedupeKey);
-                                }
+                            // Provider acceptance is keyed by job id and binds the prepared payload.
+                            const logs = await (transaction ?? this.prisma).message_log.findMany({
+                                where: this.smsProviderLogWhere(branchId, { in: eligible.map(({ id }) => id) }),
+                                select: { triggerJobId: true },
+                            });
+                            const logged = new Set(logs.map(({ triggerJobId }) => triggerJobId));
+                            for (const row of eligible) {
+                                if (!logged.has(row.id)) rebuildKeys.add(row.dedupeKey);
                             }
-                        }
-                    }
+                        },
+                    );
                 } else {
                     await this.cancelPendingJobsForClient(
                         branchId,
@@ -4340,7 +4351,7 @@ export class MessageTriggerService {
         client: ClientTriggerSource,
     ): Promise<{
         exceptions: Map<string, MessageTriggerJobCancellationException[]>;
-        rebuildCandidatesById: Map<string, string>;
+        rebuildCandidatesByRule: Map<string, Map<string, string>>;
     }> {
         const candidates = new Map<string, MessageTriggerJobEntity>();
         for (const rule of rules) {
@@ -4350,15 +4361,18 @@ export class MessageTriggerService {
         }
 
         const exceptions = new Map<string, MessageTriggerJobCancellationException[]>();
-        const rebuildCandidatesById = new Map<string, string>();
+        const rebuildCandidatesByRule = new Map<string, Map<string, string>>();
         const existing = await this.jobRepository.findForClientAutomationReview(branchId, clientId, rules.map((rule) => rule.id));
-        if (existing.length > 500) return { exceptions, rebuildCandidatesById };
+        if (existing.length > 500) return { exceptions, rebuildCandidatesByRule };
 
         for (const row of existing) {
             const candidate = candidates.get(row.ruleId);
             if (!candidate || row.employeeScheduleId !== null || row.dedupeKey !== candidate.dedupeKey) continue;
-            if (row.status === "pending" || row.status === "processing" || row.status === "needs_setup") {
-                rebuildCandidatesById.set(row.id, row.dedupeKey);
+            if ((row.status === "pending" || row.status === "processing" || row.status === "needs_setup")
+                && row.payload?.taskAutomationReference === undefined) {
+                const candidatesForRule = rebuildCandidatesByRule.get(row.ruleId) ?? new Map<string, string>();
+                candidatesForRule.set(row.id, row.dedupeKey);
+                rebuildCandidatesByRule.set(row.ruleId, candidatesForRule);
             }
             if (row.status !== "pending") continue;
 
@@ -4380,7 +4394,7 @@ export class MessageTriggerService {
             if (jobs) jobs.push(reviewedJob);
             else exceptions.set(row.ruleId, [reviewedJob]);
         }
-        return { exceptions, rebuildCandidatesById };
+        return { exceptions, rebuildCandidatesByRule };
     }
 
     private async cancelPendingJobsForClient(
@@ -4389,21 +4403,25 @@ export class MessageTriggerService {
         clientId: number,
         reason: string,
         exceptionsByRule?: Map<string, MessageTriggerJobCancellationException[]>,
+        afterCancel?: (rule: MessageTriggerRuleEntity, transaction?: Prisma.TransactionClient) => Promise<void>,
     ): Promise<void> {
         for (const rule of rules) {
             const exceptUnchangedJobs = exceptionsByRule?.get(rule.id);
-            const cancel = (...transaction: [transaction?: Prisma.TransactionClient]) => this.jobRepository.cancelPendingForRuleGeneration(
-                branchId,
-                rule.id,
-                rule.updatedAt,
-                false,
-                reason,
-                { clientId, ...(rule.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE
-                    ? { preserveReceiptRecoveryChild: true } : {}), needsSetup: rule.offsetType !== MessageTriggerOffsetType.IMMEDIATE
-                    && rule.eventType !== MessageTriggerEventType.EMPLOYEE_ASSIGNED ? "within_window" : undefined,
-                ...(exceptUnchangedJobs?.length ? { exceptUnchangedJobs } : {}) },
-                ...transaction,
-            );
+            const cancel = async (...transaction: [transaction?: Prisma.TransactionClient]) => {
+                await this.jobRepository.cancelPendingForRuleGeneration(
+                    branchId,
+                    rule.id,
+                    rule.updatedAt,
+                    false,
+                    reason,
+                    { clientId, ...(rule.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE
+                        ? { preserveReceiptRecoveryChild: true } : {}), needsSetup: rule.offsetType !== MessageTriggerOffsetType.IMMEDIATE
+                        && rule.eventType !== MessageTriggerEventType.EMPLOYEE_ASSIGNED ? "within_window" : undefined,
+                    ...(exceptUnchangedJobs?.length ? { exceptUnchangedJobs } : {}) },
+                    ...transaction,
+                );
+                await afterCancel?.(rule, transaction[0]);
+            };
             // The tick takes the branch lock before the rule and job locks used by cancellation.
             if (exceptionsByRule && this.messageAutomationBranchLockService) {
                 await this.messageAutomationBranchLockService.runExclusive(branchId, (transaction) => cancel(transaction));
@@ -4819,6 +4837,10 @@ export class MessageTriggerService {
         return true;
     }
 
+    private smsProviderLogWhere(branchId: string, triggerJobId: string | { in: string[] }): Prisma.message_logWhereInput {
+        return { branchId, triggerJobId, provider: "aligo_sms" };
+    }
+
     private async refreshClaimedClientRecipient(job: MessageTriggerJobEntity): Promise<boolean> {
         const { branchId, clientId } = job;
         if (!branchId || clientId === null || job.recipientType !== MessageTriggerRecipientType.CLIENT
@@ -4839,7 +4861,7 @@ export class MessageTriggerService {
         // The provider acceptance key is per job and the fingerprint binds the
         // receiver. An earlier preparation can exist without a quiet hold.
         const providerLog = await this.prisma.message_log.findFirst({
-            where: { branchId, triggerJobId: job.id, provider: "aligo_sms" },
+            where: this.smsProviderLogWhere(branchId, job.id),
             select: { id: true },
         });
         if (job.quietHold || providerLog) {
