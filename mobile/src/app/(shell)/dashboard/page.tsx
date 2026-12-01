@@ -10,6 +10,10 @@ import { normalizeApiError } from "@babyjamjam/shared";
 const ALL_FILTER = "전체";
 const DASHBOARD_ROUTE_BODY_CLASS = "mobile-dashboard-route";
 
+import {
+  isServiceEndingWithinDueWindow,
+  isServiceStartingWithinDueWindow,
+} from "@babyjamjam/shared/utils/dashboard-due-window";
 import { useDashboardAnalytics } from "@/hooks/useDashboardAnalytics";
 import { clientQueryKeys, useDeleteClient } from "@/hooks/useClients";
 import { useInfiniteClients } from "@/hooks/useInfiniteClients";
@@ -28,7 +32,6 @@ import { ListLoadMoreSentinel } from "@/components/app/mobile-redesign/primitive
 import {
   deriveDashboardAnalyticsFromClients,
   formatAnalyticsCount,
-  isServiceStartingWithinWeek,
 } from "@/lib/dashboard/analytics";
 import type {
   DashboardRedesignFilter,
@@ -45,10 +48,8 @@ import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { useIssueContract } from "@/hooks/useIssueContract";
 import { compactDashboardBadges, type DashboardStatusBadge } from "./dashboard-badges";
 import {
-  dueForContractRequired,
-  dueForServiceEndDate,
-  dueForServiceStartDate,
-  dueForServiceStatus,
+  dueForServiceEnd,
+  dueForServiceStart,
   type DashboardDueInfo,
 } from "./dashboard-due";
 import "@/components/app/mobile-redesign/redesign.css";
@@ -75,111 +76,42 @@ function clientMeta(c: Client) {
   return c.primaryEmployee?.name ? `${type} · ${c.primaryEmployee.name}` : `${type} · 제공인력 미배정`;
 }
 
-type DueInfo = DashboardDueInfo;
+type DashboardStatusRow = ListRow & { badges: DashboardStatusBadge[] };
 
-type DashboardStatusRow = ListRow & {
-  badges: DashboardStatusBadge[];
-  statusOrder: number;
-};
-
-const DASHBOARD_STATUS_ORDER = {
-  waiting: 10,
-  upcoming: 20,
-  sendPending: 30,
-  reviewNeeded: 40,
-  active: 50,
-  replacementRequested: 60,
-} as const;
-
-function dashboardBadgesForClient(client: Client, dueInfo: DueInfo | null): DashboardStatusBadge[] {
+function dashboardBadgesForClient(client: Client): DashboardStatusBadge[] {
   return getMobileClientBadges(client).map((badge) => ({
     label: badge.label,
     tone: badge.tone,
     order: badge.priority,
-    due: dueInfo?.due,
-    dueSub: dueInfo?.dueSub,
-    dueTone: dueInfo?.dueTone,
   }));
 }
 
-function withDashboardStatus(
-  row: ListRow,
-  statusOrder: number,
-  badges?: DashboardStatusBadge[],
-): DashboardStatusRow {
-  return {
-    ...row,
-    badges: badges ?? [
-      {
-        label: row.badge,
-        tone: row.badgeTone,
-        order: statusOrder,
-        due: row.due,
-        dueSub: row.dueSub,
-        dueTone: row.dueTone,
-      },
-    ],
-    statusOrder,
-  };
-}
-
 function mergeDashboardRows(rows: DashboardStatusRow[]): ListRow[] {
-  const mergedRows: Array<
-    DashboardStatusRow & {
-      sourceIndex: number;
-      fullBadges: DashboardStatusBadge[];
-    }
-  > = [];
-  const byClient = new Map<string | number, (typeof mergedRows)[number]>();
+  const byClient = new Map<string | number, DashboardStatusRow>();
 
-  rows.forEach((row, index) => {
+  for (const row of rows) {
     const key = row.id ?? `${row.name}-${row.meta}`;
     const existing = byClient.get(key);
 
-    if (!existing) {
-      const merged = {
-        ...row,
-        sourceIndex: index,
-        fullBadges: [...row.badges],
-      };
-      byClient.set(key, merged);
-      mergedRows.push(merged);
-      return;
+    // Start rows arrive first, so they supply the due text for clients in both groups.
+    if (existing) {
+      existing.badges.push(...row.badges);
+    } else {
+      byClient.set(key, { ...row, badges: [...row.badges] });
     }
+  }
 
-    existing.fullBadges.push(...row.badges);
+  return Array.from(byClient.values(), (row) => {
+    const compactedBadges = compactDashboardBadges(row.badges);
+    const primaryBadge = compactedBadges[0];
 
-    if (row.statusOrder >= existing.statusOrder) {
-      existing.badge = row.badge;
-      existing.badgeTone = row.badgeTone;
-      existing.due = row.due;
-      existing.dueSub = row.dueSub;
-      existing.dueTone = row.dueTone;
-      existing.statusOrder = row.statusOrder;
-    }
+    return {
+      ...row,
+      badge: primaryBadge?.label ?? row.badge,
+      badgeTone: primaryBadge?.tone ?? row.badgeTone,
+      badges: compactedBadges.map(({ label, tone }) => ({ label, tone })),
+    };
   });
-
-  return mergedRows
-    .sort((a, b) => a.sourceIndex - b.sourceIndex)
-    .map((row) => {
-      const compactedBadges = compactDashboardBadges(row.fullBadges);
-      const primaryBadge = compactedBadges[0];
-
-      return {
-        id: row.id,
-        name: row.name,
-        meta: row.meta,
-        initial: row.initial,
-        badge: primaryBadge?.label ?? row.badge,
-        badgeTone: primaryBadge?.tone ?? row.badgeTone,
-        badges: compactedBadges.map(({ label, tone }) => ({ label, tone })),
-        due: primaryBadge?.due ?? row.due,
-        dueSub: primaryBadge?.dueSub ?? row.dueSub,
-        dueTone: primaryBadge?.dueTone ?? row.dueTone,
-        avatarTone: row.avatarTone,
-        onClick: row.onClick,
-      };
-    });
 }
 
 export default function DashboardPage() {
@@ -208,7 +140,7 @@ export default function DashboardPage() {
   const clientsPending = clientsLoading || (clientsPaused && !clientsHasData);
   const analyticsPending = analyticsLoading || (analyticsPaused && analytics === undefined);
   const user = useInitialUser();
-  // Display-only due labels: the built-in list is fine until the branch calendar loads.
+  // The built-in calendar covers the due window until the branch calendar loads.
   const { calendar } = useBusinessDayCalendar();
   const [activeFilter, setActiveFilter] = useState<string>(ALL_FILTER);
 
@@ -296,17 +228,45 @@ export default function DashboardPage() {
     Omit<DashboardRedesignProps, "activeFilter" | "onFilterChange"> & { allRows: ListRow[] }
   >(() => {
     const now = new Date();
+    const toDashboardRow = (c: Client, i: number, dueInfo: DashboardDueInfo | null): DashboardStatusRow => {
+      const badges = dashboardBadgesForClient(c);
+      const primaryBadge = badges[0];
+
+      return {
+        id: c.id,
+        name: c.name,
+        meta: clientMeta(c),
+        initial: clientInitial(c.name),
+        badge: primaryBadge?.label ?? "-",
+        badgeTone: primaryBadge?.tone ?? "muted",
+        badges,
+        avatarTone: pickAvatarTone(c.name, i),
+        onClick: () => openClient(c),
+        ...(dueInfo ?? {}),
+      };
+    };
+
+    const dueWindowClients = clientsPending ? [] : allClients;
+    const upcomingRows = dueWindowClients
+      .filter((c) => isServiceStartingWithinDueWindow(c, now, calendar))
+      .sort((a, b) => new Date(a.startDate!).getTime() - new Date(b.startDate!).getTime())
+      .map((c, i) => toDashboardRow(c, i, dueForServiceStart(c, now, calendar)));
+    const endingRows = dueWindowClients
+      .filter((c) => isServiceEndingWithinDueWindow(c, now, calendar))
+      .sort((a, b) => new Date(a.endDate!).getTime() - new Date(b.endDate!).getTime())
+      .map((c, i) => toDashboardRow(c, i, dueForServiceEnd(c, now, calendar)));
+
     const derivedAnalytics = deriveDashboardAnalyticsFromClients(allClients, now);
     const active = analytics?.activeClients ?? derivedAnalytics.activeClients;
-    // Seven days, counted with the same rule as the 시작 예정 list below.
-    const upcoming = analytics?.upcomingWithinWeek ?? derivedAnalytics.upcomingWithinWeek;
+    // The start tile counts the rows of the 시작 예정 list.
+    const upcoming = clientsPending || !clientsHasData ? null : upcomingRows.length;
     // Contract counts come only from the server stats; unknown shows "-" instead of a guessed 0.
     const pendingReview = analytics?.contractsPendingSignature ?? null;
     const pendingSend = analytics?.contractsNotSent ?? null;
 
     const dashboardAnalytics: DashboardAnalytic[] = [
       { label: "서비스 진행 중", value: formatAnalyticsCount(active), tone: "primary", icon: User },
-      { label: "7일 내 시작 예정", value: formatAnalyticsCount(upcoming), tone: "orange", icon: Calendar },
+      { label: "3일 내 시작 예정", value: formatAnalyticsCount(upcoming), tone: "orange", icon: Calendar },
       {
         label: "검토 필요 문서",
         value: formatAnalyticsCount(pendingReview),
@@ -326,7 +286,6 @@ export default function DashboardPage() {
     if (clientsPending) {
       const filters: DashboardRedesignFilter[] = [
         { label: ALL_FILTER, count: "", skeleton: true },
-        { label: "조치 필요", count: "", skeleton: true },
         { label: "시작 예정", count: "", skeleton: true },
         { label: "종료 예정", count: "", skeleton: true },
       ];
@@ -334,124 +293,21 @@ export default function DashboardPage() {
       return { analytics: dashboardAnalytics, sections: [], filters, allRows: [], loading: true };
     }
 
-    const today = new Date(now);
-    today.setHours(0, 0, 0, 0);
-    const monthFromNow = new Date(today);
-    monthFromNow.setDate(today.getDate() + 30);
-    monthFromNow.setHours(23, 59, 59, 999);
-
-    const actionRequired = allClients
-      // Decided by the backend so this list matches the clients page badges.
-      .filter((c) => Boolean(c.actionRequired))
-      .sort((a, b) => (b.updatedAt ? new Date(b.updatedAt).getTime() : 0) - (a.updatedAt ? new Date(a.updatedAt).getTime() : 0) || b.id - a.id);
-
-    const upcomingClients = allClients
-      .filter((c) => isServiceStartingWithinWeek(c, now))
-      .sort((a, b) => new Date(a.startDate!).getTime() - new Date(b.startDate!).getTime());
-
-    const endingSoon = allClients
-      .filter((c) => {
-        if (!c.endDate || c.serviceStatus !== "active") return false;
-        const d = new Date(c.endDate);
-        if (Number.isNaN(d.getTime())) return false;
-        d.setHours(0, 0, 0, 0);
-        return d >= today && d <= monthFromNow;
-      })
-      .sort((a, b) => new Date(a.endDate!).getTime() - new Date(b.endDate!).getTime());
-
-    const toActionRow = (c: Client, i: number): DashboardStatusRow => {
-      let dueInfo: DueInfo | null = null;
-      let statusOrder: number;
-
-      if (c.serviceStatus === "replacement_requested") {
-        dueInfo = dueForServiceStatus(c, calendar);
-        statusOrder = DASHBOARD_STATUS_ORDER.replacementRequested;
-      } else if (getMobileClientBadges(c).some((badge) => badge.key === "contract_required")) {
-        dueInfo = dueForContractRequired(c, calendar);
-        statusOrder = c.documentStatus && c.documentStatus !== "completed" && c.eDocId
-          ? DASHBOARD_STATUS_ORDER.reviewNeeded
-          : DASHBOARD_STATUS_ORDER.sendPending;
-      } else if (c.documentStatus && c.documentStatus !== "completed" && c.eDocId) {
-        dueInfo = dueForServiceStatus(c, calendar);
-        statusOrder = DASHBOARD_STATUS_ORDER.reviewNeeded;
-      } else {
-        dueInfo = dueForServiceStatus(c, calendar);
-        statusOrder = DASHBOARD_STATUS_ORDER.sendPending;
-      }
-
-      const badges = dashboardBadgesForClient(c, dueInfo);
-      const primaryBadge = badges[0];
-
-      return withDashboardStatus({
-        id: c.id,
-        name: c.name,
-        meta: clientMeta(c),
-        initial: clientInitial(c.name),
-        badge: primaryBadge?.label ?? "-",
-        badgeTone: primaryBadge?.tone ?? "muted",
-        avatarTone: pickAvatarTone(c.name, i),
-        onClick: () => openClient(c),
-        ...(dueInfo ?? {}),
-      }, statusOrder, badges);
-    };
-
-    const toUpcomingRow = (c: Client, i: number): DashboardStatusRow => {
-      const dueInfo = dueForServiceStartDate(c.startDate, calendar);
-      const hasEmployee = Boolean(c.primaryEmployee);
-      const badges = dashboardBadgesForClient(c, dueInfo);
-      const primaryBadge = badges[0];
-
-      return withDashboardStatus({
-        id: c.id,
-        name: c.name,
-        meta: clientMeta(c),
-        initial: clientInitial(c.name),
-        badge: primaryBadge?.label ?? "-",
-        badgeTone: primaryBadge?.tone ?? "muted",
-        avatarTone: pickAvatarTone(c.name, i),
-        onClick: () => openClient(c),
-        ...(dueInfo ?? {}),
-      }, hasEmployee ? DASHBOARD_STATUS_ORDER.upcoming : DASHBOARD_STATUS_ORDER.waiting, badges);
-    };
-
-    const toEndingRow = (c: Client, i: number): DashboardStatusRow => {
-      const dueInfo = dueForServiceEndDate(c.endDate, calendar);
-      const badges = dashboardBadgesForClient(c, dueInfo);
-      const primaryBadge = badges[0];
-
-      return withDashboardStatus({
-        id: c.id,
-        name: c.name,
-        meta: clientMeta(c),
-        initial: clientInitial(c.name),
-        badge: primaryBadge?.label ?? "-",
-        badgeTone: primaryBadge?.tone ?? "muted",
-        avatarTone: pickAvatarTone(c.name, i),
-        onClick: () => openClient(c),
-        ...(dueInfo ?? {}),
-      }, DASHBOARD_STATUS_ORDER.active, badges);
-    };
-
-    const actionRows = actionRequired.map(toActionRow);
-    const upcomingRows = upcomingClients.map(toUpcomingRow);
-    const endingRows = endingSoon.map(toEndingRow);
-    const allRows = mergeDashboardRows([...actionRows, ...upcomingRows, ...endingRows]);
+    const allRows = mergeDashboardRows([...upcomingRows, ...endingRows]);
 
     const allSections: SectionRows[] = [
-      { title: `조치 필요 · ${actionRows.length}건`, rows: actionRows },
       { title: `시작 예정 · ${upcomingRows.length}명`, rows: upcomingRows },
       { title: `종료 예정 · ${endingRows.length}명`, rows: endingRows },
     ].filter((s) => s.rows.length > 0);
 
     const filters: DashboardRedesignFilter[] = [
       { label: ALL_FILTER, count: String(allRows.length) },
-      { label: "조치 필요", count: String(actionRows.length) },
       { label: "시작 예정", count: String(upcomingRows.length) },
       { label: "종료 예정", count: String(endingRows.length) },
     ];
 
     return { analytics: dashboardAnalytics, sections: allSections, filters, allRows, loading: false };
-  }, [allClients, analytics, calendar, clientsPending, openClient]);
+  }, [allClients, analytics, calendar, clientsHasData, clientsPending, openClient]);
 
   const sectionsFull = useMemo(() => {
     if (activeFilter === ALL_FILTER) {

@@ -77,6 +77,7 @@ beforeEach(() => {
   listScrollHook.mockReturnValue({ visibleCount: 8, isInitialLoad: true, hasMore: false } as ReturnType<typeof useListInfiniteScroll>);
   clientsQuery.mockReturnValue({
     allClients: [plannedClient, plannedClientOnPageTwo],
+    hasData: true,
     isLoading: false,
     isError: false,
     isFetching: false,
@@ -219,7 +220,7 @@ describe("summary cards", () => {
     Object.fromEntries(
       Array.from(document.querySelectorAll('[data-slot="stat-mini"]')).map((card) => {
         const text = card.textContent ?? "";
-        const label = ["서비스 진행 중", "7일 내 시작 예정", "검토 필요 문서", "계약서 발송 필요", "계약서 미완료"].find(
+        const label = ["서비스 진행 중", "3일 내 시작 예정", "검토 필요 문서", "계약서 발송 필요", "계약서 미완료"].find(
           (candidate) => text.includes(candidate),
         );
         return [label ?? text, text.replace(label ?? "", "").trim()];
@@ -235,22 +236,22 @@ describe("summary cards", () => {
       refetch: jest.fn(),
     } as unknown as ReturnType<typeof useDashboardAnalytics>);
 
-  it("shows the seven-day start count under the seven-day label and the server 발송 필요 count under its own label", () => {
+  it("shows the list count under the start label and the server 발송 필요 count under its own label", () => {
     withAnalytics({
       activeClients: 5,
       contractsNotSent: 4,
       contractsPendingSignature: 2,
       upcomingThisMonth: 40,
       upcomingNextMonth: 1,
-      upcomingWithinWeek: 2,
+      upcomingWithinWeek: 9,
     });
 
     render(<DashboardPage />);
 
-    // 40 is the backend's month-wide count; it must never appear under the 7-day label.
+    // The start tile uses the list count even when analytics supplies other counts.
     expect(statCards()).toEqual({
       "서비스 진행 중": "5",
-      "7일 내 시작 예정": "2",
+      "3일 내 시작 예정": "2",
       "검토 필요 문서": "2",
       "계약서 발송 필요": "4",
     });
@@ -263,20 +264,21 @@ describe("summary cards", () => {
       contractsPendingSignature: null,
       upcomingThisMonth: null,
       upcomingNextMonth: null,
-      upcomingWithinWeek: 2,
+      upcomingWithinWeek: 9,
     });
 
     render(<DashboardPage />);
 
     expect(statCards()).toEqual({
       "서비스 진행 중": "5",
-      "7일 내 시작 예정": "2",
+      "3일 내 시작 예정": "2",
       "검토 필요 문서": "-",
       "계약서 발송 필요": "-",
     });
   });
 
-  it("still shows a real zero as 0", () => {
+  it("shows a real zero for a loaded list with no starts", () => {
+    clientsQuery.mockReturnValue({ ...clientsQuery(), allClients: [] });
     withAnalytics({
       activeClients: 0,
       contractsNotSent: 0,
@@ -290,7 +292,7 @@ describe("summary cards", () => {
 
     expect(statCards()).toEqual({
       "서비스 진행 중": "0",
-      "7일 내 시작 예정": "0",
+      "3일 내 시작 예정": "0",
       "검토 필요 문서": "0",
       "계약서 발송 필요": "0",
     });

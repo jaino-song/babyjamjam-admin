@@ -34,14 +34,20 @@ const detailContent = jest.mocked(ClientDetailContent);
 const retryClients = jest.fn();
 const retryAnalytics = jest.fn();
 
-const cachedClient = { id: 1, name: "홍길동", actionRequired: true, serviceStatus: "active" };
+const cachedClient = { id: 1, name: "홍길동", serviceStatus: "active", endDate: "2026-06-10" };
 const cachedAnalytics = { activeClients: 7, upcomingWithinWeek: 3, contractsPendingSignature: 2, contractsNotSent: 1 };
 
 beforeEach(() => {
+  jest.useFakeTimers();
+  jest.setSystemTime(new Date("2026-06-10T03:00:00Z"));
   jest.clearAllMocks();
   historyQuery.mockReturnValue({ notificationLogs: [], hasMore: false, isLoading: false, isError: false, isFetching: false, refetch: jest.fn() } as unknown as ReturnType<typeof useClientMessageHistory>);
   clientsQuery.mockReturnValue({ allClients: [], isLoading: false, isError: false, isFetching: false, refetch: retryClients } as unknown as ReturnType<typeof useInfiniteClients>);
   analyticsQuery.mockReturnValue({ data: { activeClients: 0, upcomingThisMonth: 0, contractsPendingSignature: 0, contractsNotSent: 0 }, isLoading: false, isError: false, isFetching: false, refetch: retryAnalytics } as unknown as ReturnType<typeof useDashboardAnalytics>);
+});
+
+afterEach(() => {
+  jest.useRealTimers();
 });
 
 it("retries the failed client query and recovers to a real empty result", () => {
@@ -55,7 +61,7 @@ it("retries the failed client query and recovers to a real empty result", () => 
   clientsQuery.mockReturnValue({ allClients: [], isLoading: false, isError: false, isFetching: false, refetch: retryClients } as unknown as ReturnType<typeof useInfiniteClients>);
   rerender(<DashboardPage />);
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  expect(screen.getByText("최근 현황이 없습니다.")).toBeInTheDocument();
+  expect(screen.getByText("3영업일 내 시작·종료 예정인 고객이 없습니다.")).toBeInTheDocument();
 });
 
 it("retries only the failed summary without presenting guessed counts", () => {
@@ -63,7 +69,7 @@ it("retries only the failed summary without presenting guessed counts", () => {
   render(<DashboardPage />);
   expect(screen.getByRole("alert")).toHaveTextContent("요약 정보를 불러오지 못했습니다.");
   expect(screen.queryByText("서비스 진행 중")).not.toBeInTheDocument();
-  expect(screen.getByText("최근 현황이 없습니다.")).toBeInTheDocument();
+  expect(screen.getByText("3영업일 내 시작·종료 예정인 고객이 없습니다.")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
   expect(retryAnalytics).toHaveBeenCalledTimes(1);
   expect(retryClients).not.toHaveBeenCalled();
@@ -75,7 +81,7 @@ it("shows both failures without zero counts when both queries fail", () => {
   render(<DashboardPage />);
   expect(screen.getAllByRole("alert")).toHaveLength(2);
   expect(screen.queryByText("0")).not.toBeInTheDocument();
-  expect(screen.queryByText("최근 현황이 없습니다.")).not.toBeInTheDocument();
+  expect(screen.queryByText("3영업일 내 시작·종료 예정인 고객이 없습니다.")).not.toBeInTheDocument();
 });
 
 describe("cached data survives a failed refetch", () => {
@@ -113,7 +119,7 @@ describe("cached data survives a failed refetch", () => {
     expect(screen.getByRole("button", { name: /전체/ })).toHaveTextContent("1");
     expect(screen.getByRole("button", { name: /전체/ })).not.toHaveTextContent("—");
     expect(screen.queryByText("최근 현황을 불러오지 못했습니다.")).not.toBeInTheDocument();
-    expect(screen.queryByText("최근 현황이 없습니다.")).not.toBeInTheDocument();
+    expect(screen.queryByText("3영업일 내 시작·종료 예정인 고객이 없습니다.")).not.toBeInTheDocument();
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent("최신 정보를 불러오지 못했습니다");
     fireEvent.click(within(alert).getByRole("button", { name: /다시 시도/ }));
@@ -144,7 +150,7 @@ describe("a paused load is loading, and a cached empty list is not a first-load 
     analyticsQuery.mockReturnValue({ ...pausedNoData, refetch: retryAnalytics } as unknown as ReturnType<typeof useDashboardAnalytics>);
     const { container } = render(<DashboardPage />);
     expect(screen.queryByText("0")).not.toBeInTheDocument();
-    expect(screen.queryByText("최근 현황이 없습니다.")).not.toBeInTheDocument();
+    expect(screen.queryByText("3영업일 내 시작·종료 예정인 고객이 없습니다.")).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(container.querySelector('[data-component$="_loading-skeleton"]')).not.toBeNull();
     expect(container.querySelector(".filter-pill-skeleton")).not.toBeNull();
@@ -172,7 +178,7 @@ describe("a paused load is loading, and a cached empty list is not a first-load 
   it("keeps a cached EMPTY client list as a real empty state with real zeros when its refetch fails", () => {
     clientsQuery.mockReturnValue({ allClients: [], hasData: true, isLoading: false, isError: true, isFetching: false, refetch: retryClients } as unknown as ReturnType<typeof useInfiniteClients>);
     render(<DashboardPage />);
-    expect(screen.getByText("최근 현황이 없습니다.")).toBeInTheDocument();
+    expect(screen.getByText("3영업일 내 시작·종료 예정인 고객이 없습니다.")).toBeInTheDocument();
     expect(screen.queryByText("최근 현황을 불러오지 못했습니다.")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /전체/ })).toHaveTextContent("0");
     expect(screen.getByRole("button", { name: /전체/ })).not.toHaveTextContent("—");
@@ -185,13 +191,13 @@ describe("a paused load is loading, and a cached empty list is not a first-load 
     render(<DashboardPage />);
     expect(screen.getByRole("alert")).toHaveTextContent("최근 현황을 불러오지 못했습니다.");
     expect(screen.getByRole("button", { name: /전체/ })).toHaveTextContent("—");
-    expect(screen.queryByText("최근 현황이 없습니다.")).not.toBeInTheDocument();
+    expect(screen.queryByText("3영업일 내 시작·종료 예정인 고객이 없습니다.")).not.toBeInTheDocument();
   });
 
   it("shows a successful empty list as an empty state with zeros and no alert", () => {
     clientsQuery.mockReturnValue({ allClients: [], hasData: true, isLoading: false, isError: false, isFetching: false, refetch: retryClients } as unknown as ReturnType<typeof useInfiniteClients>);
     render(<DashboardPage />);
-    expect(screen.getByText("최근 현황이 없습니다.")).toBeInTheDocument();
+    expect(screen.getByText("3영업일 내 시작·종료 예정인 고객이 없습니다.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /전체/ })).toHaveTextContent("0");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
