@@ -183,28 +183,30 @@ describe("TwoButtonModal", () => {
       "mx-auto",
       "w-fit",
       "max-w-full",
-      "whitespace-pre-line",
     );
     expect(screen.getByTestId("review-body").parentElement).toHaveClass("overflow-y-auto");
   });
 
-  it("starts each sentence of a visible text description on its own line", () => {
+  it("renders a visible text description as one paragraph", () => {
+    const text = "메시지는 발송되지 않았습니다. 아래 링크를 복사해 주세요.";
     render(
       <TwoButtonModal
         open
         size="review"
         onOpenChange={jest.fn()}
         title="확인"
-        description="메시지는 발송되지 않았습니다. 아래 링크를 복사해 주세요? 1. 항목은 2.5시간이에요!  끝"
+        description={text}
         isDescriptionVisuallyHidden={false}
         approvalLabel="확인"
         onApprove={jest.fn()}
       />,
     );
 
-    expect(screen.getByText(/메시지는 발송되지 않았습니다/).textContent).toBe(
-      "메시지는 발송되지 않았습니다.\n아래 링크를 복사해 주세요?\n1. 항목은 2.5시간이에요!\n끝",
-    );
+    const description = screen.getByText(text);
+    expect(description.childNodes).toHaveLength(1);
+    expect(description.firstChild?.nodeType).toBe(Node.TEXT_NODE);
+    expect(description.firstChild?.nodeValue).toBe(text);
+    expect(description).not.toHaveClass("whitespace-pre-line");
   });
 
   it("leaves a hidden or non-text description as written", () => {

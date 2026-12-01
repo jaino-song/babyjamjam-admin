@@ -35,19 +35,6 @@ const DEFAULT_DATA_COMPONENT = "desktop_v3_two-button-modal";
 export type TwoButtonModalSize = ApprovalModalSize;
 export type { TwoButtonModalLayout };
 
-/**
- * A sentence ends at ".", "?" or "!" after a character that is not a digit,
- * so "1. 항목" and "2.5" stay whole.
- */
-const SENTENCE_GAP = /([^\d\s][.?!])[ \t]+(?=\S)/g;
-
-/** Starts each sentence of a visible text description on its own line. */
-function breakBetweenSentences(description: ReactNode): ReactNode {
-  return typeof description === "string"
-    ? description.replace(SENTENCE_GAP, "$1\n")
-    : description;
-}
-
 export interface TwoButtonModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -177,12 +164,10 @@ export function TwoButtonModal({
                 ? "my-auto py-5 text-center text-balance font-semibold text-v3-dark"
                 : "mt-0 text-left text-v3-text-muted",
               isDescriptionHidden && "sr-only",
-              !isQuestion && !isDescriptionHidden && "mx-auto w-fit max-w-full whitespace-pre-line",
+              !isQuestion && !isDescriptionHidden && "mx-auto w-fit max-w-full",
             )}
           >
-            {isQuestion || isDescriptionHidden
-              ? description
-              : breakBetweenSentences(description)}
+            {description}
           </DialogDescription>
         </DialogHeader>
 
