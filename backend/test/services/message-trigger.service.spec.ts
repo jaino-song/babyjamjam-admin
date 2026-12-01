@@ -4178,6 +4178,24 @@ describe("MessageTriggerService", () => {
             expect(fx.prisma.client.findFirst).toHaveBeenCalledTimes(1);
         });
 
+        it("rewrites and sends to the current phone when both unnormalized raw strings differ", async () => {
+            const fx = phoneEditFixture();
+            const storedPhone = "02-12";
+            const currentPhone = "02-34";
+            fx.job.recipientPhone = storedPhone;
+            fx.job.payload.recipientPhone = storedPhone;
+            fx.client.phone = currentPhone;
+
+            await fx.service.dispatchDueJobs();
+
+            expect(fx.sendToProvider.mock.calls).toEqual([[currentPhone]]);
+            expect(fx.writes[0]).toMatchObject({
+                status: "processing", claimToken: "claim-a", recipientPhone: currentPhone,
+                payload: { recipientPhone: currentPhone },
+            });
+            expect(fx.job.status).toBe("sent");
+        });
+
         it("leaves a client row that was not found to the existing safeguard", async () => {
             const fx = phoneEditFixture();
             fx.prisma.client.findFirst.mockResolvedValue(null);
@@ -4238,6 +4256,19 @@ describe("MessageTriggerService", () => {
             expect(fx.jobRepository.update).toHaveBeenCalledTimes(1);
             expect(fx.deliveryService.prepareJob).not.toHaveBeenCalled();
             expect(fx.sendToProvider).not.toHaveBeenCalled();
+        });
+
+        it("stops before preparation when the rebuild write returns the same claim token with a different deadline", async () => {
+            const fx = phoneEditFixture();
+            fx.jobRepository.update.mockImplementationOnce(async (written: MessageTriggerJobEntity) => ({
+                ...written, processingDeadlineAt: due,
+            }));
+
+            await fx.service.dispatchDueJobs();
+
+            expect(fx.deliveryService.prepareJob).not.toHaveBeenCalled();
+            expect(fx.sendToProvider).not.toHaveBeenCalled();
+            expect(fx.jobRepository.update).toHaveBeenCalledTimes(1);
         });
 
         it("leaves a sealed job's phone and payload to the existing authority gate", async () => {
