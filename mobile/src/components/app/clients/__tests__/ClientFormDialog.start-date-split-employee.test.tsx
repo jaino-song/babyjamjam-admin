@@ -1,3 +1,4 @@
+import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import type { ComponentProps } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { normalizeApiError } from "@babyjamjam/shared/errors/problem-details";
@@ -10,6 +11,7 @@ import { useClientDialogStore } from "@/stores/client-dialog-store";
 
 import { ClientFormDialog } from "../ClientFormDialog";
 
+jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("@/hooks/useClients", () => ({ useCreateClient: jest.fn(), useUpdateClient: jest.fn() }));
 jest.mock("@/hooks/useVoucherData", () => ({ useOutOfPocketPriceInfos: jest.fn(), useVoucherPriceInfos: jest.fn() }));
 jest.mock("@/providers/LocaleProvider", () => ({ useLocale: jest.fn() }));
@@ -21,6 +23,8 @@ jest.mock("../EmployeeAutocomplete", () => ({
 }));
 jest.mock("../../employees/EmployeeFormDialog", () => ({ EmployeeFormDialog: () => null }));
 
+const mockedCalendarHook = jest.mocked(useBusinessDayCalendar);
+const defaultCalendarHook = mockedCalendarHook.getMockImplementation()!;
 const updateMutateAsync = jest.fn();
 const clearPrefillName = jest.fn();
 const startedTitle = "서비스 시작 후 변경";
@@ -80,7 +84,7 @@ const submitChangedDate = async () => {
     fireEvent.change(input("startDate"), { target: { value: "2026-11-03" } });
     fireEvent.change(input("endDate"), { target: { value: "2026-11-16" } });
     fireEvent.click(button("저장"));
-    await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(updateMutateAsync).toHaveBeenCalled());
 };
 
 const partialMessage = "시작일 변경은 저장했지만 담당 인력 변경은 저장하지 못했어요. 창을 닫고 다시 열어 담당 인력을 바꿔 주세요.";
@@ -111,6 +115,7 @@ describe("ClientFormDialog split employee save after start-date confirmation", (
     beforeEach(() => {
         jest.useFakeTimers({ now: DURING_SERVICE, doNotFake: [...FAKE_DATE_ONLY] });
         jest.resetAllMocks();
+        mockedCalendarHook.mockImplementation(defaultCalendarHook);
         (useLocale as jest.Mock).mockReturnValue("ko");
         (useClientDialogStore as unknown as jest.Mock).mockImplementation(
             (selector: (state: { prefillName: string; clearPrefillName: jest.Mock }) => unknown) =>

@@ -44,6 +44,15 @@ import {
   hasServicePeriodChange,
   type ClientUpdateFormFields,
 } from "@/components/app/clients/client-update-payload";
+import {
+  ClientDocumentConfirmation,
+  ClientServicePeriodConfirmation,
+} from "@/components/app/clients/client-save-confirmations";
+import {
+  getDocumentConfirmationForSave,
+  type ContractInfoField,
+  type PendingDocumentConfirmation,
+} from "@/components/app/clients/contract-info-changes";
 import { EmployeeFormDialog } from "@/components/app/employees/EmployeeFormDialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button, ButtonLoadingContent } from "@/components/ui/button";
@@ -80,7 +89,7 @@ import {
   type SlotTone,
 } from "@/lib/validations/field-message";
 import { resolveVoucherLookupYear } from "./voucher-year";
-import { getServiceDateDurationCheck } from "./duration-mismatch";
+import { calendarYearsForDates, getServiceDateDurationCheck } from "@/components/app/clients/duration-mismatch";
 import {
   CLIENT_WIZARD_ERROR_SUMMARY_ID,
   getClientWizardFieldStep,
@@ -190,21 +199,6 @@ const formatPrice = (price: number | string): string => {
 const parsePrice = (value: string | null | undefined): string => {
   if (!value) return "";
   return value.replace(/,/g, "");
-};
-
-/**
- * Calendar years the form's own dates need on top of the default window: the
- * year of each complete date, plus the year after the start date because a
- * period that starts in December ends in January.
- */
-const calendarYearsForDates = (startDate: string, endDate: string): number[] => {
-  const years = new Set<number>();
-  if (isStrictIsoDate(startDate)) {
-    years.add(Number(startDate.slice(0, 4)));
-    years.add(Number(startDate.slice(0, 4)) + 1);
-  }
-  if (isStrictIsoDate(endDate)) years.add(Number(endDate.slice(0, 4)));
-  return [...years];
 };
 
 /** The wizard holds these as YYYY-MM-DD; an incomplete one is sent as null. */
@@ -346,6 +340,7 @@ export default function NewClientPage() {
   calendarRef.current = serviceCalendar;
   const endDateCalcSkippedRef = useRef(false);
   const autoEndDateRef = useRef<string | null>(null);
+  const [isRefreshingCalendar, setIsRefreshingCalendar] = useState(false);
   const [calendarSaveFailed, setCalendarSaveFailed] = useState(false);
   const [calendarSaveMessage, setCalendarSaveMessage] = useState<string | null>(null);
   // The auto calculation reached a year the branch calendar does not cover. The end date is
@@ -386,6 +381,7 @@ export default function NewClientPage() {
     return () => { mountedRef.current = false; };
   }, []);
   const [pendingDurationConfirmation, setPendingDurationConfirmation] = useState<string | null>(null);
+  const [pendingDocumentConfirmation, setPendingDocumentConfirmation] = useState<PendingDocumentConfirmation | null>(null);
   const [pendingUnavailableEmployeeConfirmation, setPendingUnavailableEmployeeConfirmation] = useState<{
     employees: Array<{ id: number; name: string }>;
     confirmedPeriod?: string;
@@ -402,6 +398,8 @@ export default function NewClientPage() {
   // The client as the edit form was opened on it. An edit sends only what differs from it, so a field the
   // backend changed meanwhile (the end date, on a session delay) is not written back. Cleared with the form.
   const editBaselineRef = useRef<ClientUpdateFormFields | null>(null);
+  // The contract already carries these values. The PATCH still compares against the stored client.
+  const contractPrefillRef = useRef<Partial<Pick<ClientUpdateFormFields, ContractInfoField>>>({});
   // The prices the form filled in from its price table while staff had touched nothing, so the table's own
   // fill on open is not mistaken for an edit. `editBaselineRef` keeps the STORED prices untouched.
   const openingTablePricesRef = useRef<Pick<ClientUpdateFormFields, "fullPrice" | "grant" | "actualPrice"> | null>(null);
@@ -469,10 +467,14 @@ export default function NewClientPage() {
     hasUserEditedServicePeriodRef.current = false;
     serviceDaysEditedRef.current = false;
     editBaselineRef.current = null;
+    contractPrefillRef.current = {};
     openingTablePricesRef.current = null;
     previousServicePeriodRef.current = null;
     submissionInFlightRef.current = false;
+    setIsRefreshingCalendar(false);
     setPendingDurationConfirmation(null);
+    setPendingDocumentConfirmation(null);
+    setPendingUnavailableEmployeeConfirmation(null);
     setStartDateConfirmation(null);
     setErrorState(null);
     setHasUnknownMutationOutcome(false);
@@ -646,18 +648,26 @@ export default function NewClientPage() {
     );
     const hydratedStore = useClientWizardStore.getState();
 
-    if (!hydratedStore.birthday && prefill.birthday) setField("birthday", normalizeBirthdayIsoDate(prefill.birthday) ?? prefill.birthday);
+    const setContractField = <K extends ContractInfoField>(
+      field: K,
+      value: typeof hydratedStore[K],
+    ) => {
+      contractPrefillRef.current[field] = value;
+      setField(field, value);
+    };
+
+    if (!hydratedStore.birthday && prefill.birthday) setContractField("birthday", normalizeBirthdayIsoDate(prefill.birthday) ?? prefill.birthday);
     if (!hydratedStore.dueDate && prefill.dueDate) setField("dueDate", toIsoDate(prefill.dueDate));
-    if (!hydratedStore.address && prefill.address) setField("address", prefill.address);
-    if (!hydratedStore.phone && prefill.phone) setField("phone", prefill.phone);
+    if (!hydratedStore.address && prefill.address) setContractField("address", prefill.address);
+    if (!hydratedStore.phone && prefill.phone) setContractField("phone", prefill.phone);
     if (!hydratedStore.type && voucherType) setField("type", voucherType);
-    if (hydratedStore.duration == null && voucherDuration != null) setField("duration", voucherDuration);
-    if (!hydratedStore.fullPrice && prefill.fullPrice) setField("fullPrice", prefill.fullPrice);
-    if (!hydratedStore.grant && prefill.grant) setField("grant", prefill.grant);
-    if (!hydratedStore.actualPrice && prefill.actualPrice) setField("actualPrice", prefill.actualPrice);
-    if (!hydratedStore.startDate && prefill.startDate) setField("startDate", toIsoDate(prefill.startDate));
+    if (hydratedStore.duration == null && voucherDuration != null) setContractField("duration", voucherDuration);
+    if (!hydratedStore.fullPrice && prefill.fullPrice) setContractField("fullPrice", prefill.fullPrice);
+    if (!hydratedStore.grant && prefill.grant) setContractField("grant", prefill.grant);
+    if (!hydratedStore.actualPrice && prefill.actualPrice) setContractField("actualPrice", prefill.actualPrice);
+    if (!hydratedStore.startDate && prefill.startDate) setContractField("startDate", toIsoDate(prefill.startDate));
     if (!hydratedStore.endDate && prefill.endDate && !hasUserEditedServicePeriodRef.current) {
-      setField("endDate", toIsoDate(prefill.endDate));
+      setContractField("endDate", toIsoDate(prefill.endDate));
     }
     if (hydratedStore.primaryEmployeeId == null && primaryEmployee) setField("primaryEmployeeId", primaryEmployee.id);
     if (hydratedStore.secondaryEmployeeId == null && secondaryEmployee) setField("secondaryEmployeeId", secondaryEmployee.id);
@@ -1076,6 +1086,7 @@ export default function NewClientPage() {
     capturedKey: string,
     updateDto?: UpdateClientDto,
     confirmedPeriod?: string,
+    confirmedDocumentChanges = false,
   ): Promise<void> => {
     const responseData = (err as { response?: { data?: unknown } } | null)?.response?.data;
     if (
@@ -1119,7 +1130,7 @@ export default function NewClientPage() {
     ) {
       if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
       setErrorState(null);
-      const otherConfirmationShown = updateDto.allowBusinessDayMismatch === true;
+      const otherConfirmationShown = updateDto.allowBusinessDayMismatch === true || confirmedDocumentChanges;
       const step = getStartDateChangeStep(lock, editingClient?.endDate, { otherConfirmationShown });
       if (step === null) {
         await retryStartDateChange("CONFIRM_STARTED", { id: editingClientId, dto: updateDto });
@@ -1217,6 +1228,8 @@ export default function NewClientPage() {
   const handleComplete = async (
     confirmedPeriod?: string,
     confirmedUnavailableEmployeeIds?: number[],
+    confirmedContractKey?: string,
+    confirmedRecordKey?: string,
   ) => {
     if (submissionInFlightRef.current || hasUnknownMutationOutcome
       || startDateConfirmation || startDateRetryInFlightRef.current) return;
@@ -1224,6 +1237,7 @@ export default function NewClientPage() {
     if (!calendarReady || endDateUnsupported) {
       // Close the confirmations so they do not hide the calendar notice.
       setPendingDurationConfirmation(null);
+      setPendingDocumentConfirmation(null);
       setPendingUnavailableEmployeeConfirmation(null);
       return;
     }
@@ -1233,14 +1247,19 @@ export default function NewClientPage() {
     submissionInFlightRef.current = true;
     let endDateGuardSent = false;
     let updateDto: UpdateClientDto | undefined;
+    let confirmedDocumentChanges = false;
     const capturedKey = formSessionKey;
 
     try {
+      setIsRefreshingCalendar(true);
       const fresh = await refreshForSave();
+      if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
+      setIsRefreshingCalendar(false);
       setCalendarSaveFailed(!fresh.ok);
       if (!fresh.ok) {
         // Close the duration dialog so it does not hide the calendar notice.
         setPendingDurationConfirmation(null);
+        setPendingDocumentConfirmation(null);
         return;
       }
       let recalculatedEnd = store.endDate;
@@ -1253,6 +1272,7 @@ export default function NewClientPage() {
         } catch {
           setEndDateUnsupported(true);
           setPendingDurationConfirmation(null);
+          setPendingDocumentConfirmation(null);
           return;
         }
       }
@@ -1263,6 +1283,7 @@ export default function NewClientPage() {
         }
         setCalendarSaveMessage(CALENDAR_CHANGED_FOR_SAVE_MESSAGE);
         setPendingDurationConfirmation(null);
+        setPendingDocumentConfirmation(null);
         return;
       }
       setCalendarSaveMessage(null);
@@ -1304,6 +1325,7 @@ export default function NewClientPage() {
       if (editingClientId !== null && !editBaseline) {
         // The client has not been loaded into the form yet; there is nothing to compare against.
         setPendingDurationConfirmation(null);
+        setPendingDocumentConfirmation(null);
         return;
       }
       const { hasMismatch: periodMismatch, periodKey } = getServiceDateDurationCheck(
@@ -1314,12 +1336,22 @@ export default function NewClientPage() {
       const hasMismatch = periodMismatch
         && (!editBaseline || hasServicePeriodChange(editBaseline, currentForm));
       if (hasMismatch && confirmedPeriod !== periodKey) {
+        setPendingDocumentConfirmation(null);
         setPendingDurationConfirmation(periodKey);
         return;
       }
       setPendingDurationConfirmation(null);
       const durationConfirmation = hasMismatch && confirmedPeriod === periodKey
         ? { allowBusinessDayMismatch: true } : {};
+      if (editingClient && editBaseline) {
+        const documentConfirmation = getDocumentConfirmationForSave(
+          editingClient, { ...editBaseline, ...contractPrefillRef.current }, currentForm,
+          confirmedPeriod, confirmedContractKey, confirmedRecordKey,
+        );
+        setPendingDocumentConfirmation(documentConfirmation.pending);
+        if (documentConfirmation.pending) return;
+        confirmedDocumentChanges = documentConfirmation.confirmed;
+      }
       const dto: CreateClientDto = {
         name: store.name,
         birthday: store.birthday || null,
@@ -1367,9 +1399,13 @@ export default function NewClientPage() {
       startNavigation();
       router.push(clientsReturnHref);
     } catch (err: unknown) {
-      await handleMutationError(err, endDateGuardSent, true, capturedKey, updateDto, confirmedPeriod);
+      if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
+      await handleMutationError(err, endDateGuardSent, true, capturedKey, updateDto, confirmedPeriod, confirmedDocumentChanges);
     } finally {
-      submissionInFlightRef.current = false;
+      if (mountedRef.current && lastInitializedFormKeyRef.current === capturedKey) {
+        setIsRefreshingCalendar(false);
+        submissionInFlightRef.current = false;
+      }
     }
   };
 
@@ -1395,7 +1431,7 @@ export default function NewClientPage() {
   });
   const isBookingUnconfirmed = !isEditMode || editingClient?.bookingConfirmedAt == null;
   const clientsReturnHref = editingClientId !== null ? `/clients?id=${editingClientId}` : "/clients";
-  const isSaving = createClient.isPending || updateClient.isPending || isNavigationPending || isRetryingStartDate;
+  const isSaving = createClient.isPending || updateClient.isPending || isNavigationPending || isRetryingStartDate || isRefreshingCalendar;
   const structuredErrors = useMemo(
     () => presentClientWizardErrors(errorState?.problem?.errors ?? [], locale),
     [errorState, locale],
@@ -2061,23 +2097,32 @@ export default function NewClientPage() {
         onCancel={() => { void retryStartDateChange("RESTART"); }}
         onConfirm={() => retryStartDateChange("MOVE")}
       />
-      <MobileTwoButtonModal
+      <ClientServicePeriodConfirmation
         data-component="mobile_clients-new_screen_root_duration-confirmation"
         open={pendingDurationConfirmation !== null}
-        title="서비스 기간 확인"
-        description="평일 기준으로 서비스 기간이 맞지 않아요. 그래도 저장할까요?"
-        cancelLabel="취소"
-        confirmLabel="확인"
-        confirmVariant="default"
-        actionOrder="cancel-confirm"
         loading={isSaving}
-        onOpenChange={(open) => {
-          if (!open) setPendingDurationConfirmation(null);
-        }}
         onCancel={() => setPendingDurationConfirmation(null)}
         onConfirm={() => {
           if (pendingDurationConfirmation !== null) {
             void handleComplete(pendingDurationConfirmation);
+          }
+        }}
+      />
+      <ClientDocumentConfirmation
+        data-component="mobile_clients-new_screen_root_document-change-confirmation"
+        open={pendingDocumentConfirmation !== null}
+        locale={locale}
+        pending={pendingDocumentConfirmation}
+        loading={isSaving}
+        onCancel={() => setPendingDocumentConfirmation(null)}
+        onConfirm={() => {
+          if (pendingDocumentConfirmation) {
+            void handleComplete(
+              pendingDocumentConfirmation.confirmedPeriod,
+              undefined,
+              pendingDocumentConfirmation.contractKey,
+              pendingDocumentConfirmation.recordKey,
+            );
           }
         }}
       />

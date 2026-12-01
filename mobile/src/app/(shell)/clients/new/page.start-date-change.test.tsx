@@ -1,9 +1,11 @@
+import { testClientSaveConfirmations } from "@/components/app/clients/save-confirmation.test-support";
 import userEvent from "@testing-library/user-event";
 import { createProblemDetails } from "@babyjamjam/shared";
 import { CLIENT_END_DATE_CHANGED_MESSAGE } from "@/components/app/clients/client-update-payload";
 
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
+import { api } from "@/lib/api/client";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import type { Client } from "@/lib/client/types";
 import { useClientDialogStore } from "@/stores/client-dialog-store";
@@ -71,10 +73,6 @@ jest.mock("@/components/app/employees/EmployeeFormDialog", () => ({
 
 jest.mock("@/providers/LocaleProvider", () => ({
   useLocale: () => "ko",
-}));
-
-jest.mock("@/lib/i18n/translations", () => ({
-  t: (_locale: string, key: string) => key,
 }));
 
 jest.mock("@/hooks/use-toast", () => ({
@@ -184,9 +182,9 @@ const field = (id: string) => document.getElementById(id) as HTMLInputElement;
 const button = (name: string) => screen.getByRole("button", { name });
 const modal = (title: string) => screen.getByRole("dialog", { name: title });
 
-async function openEdit() {
+async function openEdit(overrides: Partial<Client> = {}) {
   mockSearchParams = new URLSearchParams("clientId=7");
-  mockEditingClient = editingClient();
+  mockEditingClient = { ...editingClient(), ...overrides };
   const view = render(<NewClientPage />);
   await waitFor(() => expect(useClientWizardStore.getState().name).toBe(initialForm.name));
   act(() => useClientWizardStore.getState().setCurrentStep(2));
@@ -240,6 +238,52 @@ describe("mobile edit page start-date confirmation", () => {
     mockEmployees = [];
     act(() => useClientDialogStore.getState().reset());
     useClientWizardStore.getState().reset();
+  });
+
+  testClientSaveConfirmations({
+    async open(overrides) {
+      const openedClient = { phone: "010-1234-5678", ...overrides };
+      const view = await openEdit(openedClient);
+      return {
+        async reopen() {
+          view.unmount();
+          await openEdit(openedClient);
+        },
+      };
+    },
+    async edit(id, value) {
+      if (id === "phone" || id === "name" || id === "address") {
+        act(() => useClientWizardStore.getState().setCurrentStep(0));
+        if (id === "phone") jest.mocked(api.get).mockResolvedValueOnce({ data: { exists: false } });
+        await act(async () => fireEvent.change(field(id), { target: { value } }));
+        await waitFor(() => expect(button("다음")).toBeEnabled());
+        act(() => useClientWizardStore.getState().setCurrentStep(2));
+      } else {
+        fireEvent.change(field(id), { target: { value } });
+      }
+    },
+    update: mockUpdateClient,
+  });
+
+  it("saves a completed contract's prefilled address without asking, then asks about an admin edit", async () => {
+    mockEditingContractDocument = {};
+    mockLatePrefill = { address: "계약서 주소" };
+    await openEdit({ address: null, eDocId: "test-contract", documentStatus: "completed" });
+
+    expect(useClientWizardStore.getState().address).toBe("계약서 주소");
+    fireEvent.click(button("저장"));
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(1));
+    expect(mockUpdateClient).toHaveBeenCalledWith({ id: 7, dto: { address: "계약서 주소" } });
+    expect(screen.queryByRole("dialog", { name: "확인이 필요해요" })).not.toBeInTheDocument();
+
+    act(() => useClientWizardStore.getState().setCurrentStep(0));
+    fireEvent.change(field("address"), { target: { value: "수정 주소" } });
+    act(() => useClientWizardStore.getState().setCurrentStep(2));
+    fireEvent.click(button("저장"));
+    const confirmation = await screen.findByRole("dialog", { name: "확인이 필요해요" });
+    expect(within(confirmation).getByText("계약서 주소", { selector: "del" })).toBeInTheDocument();
+    expect(within(confirmation).getByText("수정 주소", { selector: "strong" })).toBeInTheDocument();
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
   });
 
   it.each([["모두 옮기기", "MOVE"], ["처음부터 시작", "RESTART"]])(

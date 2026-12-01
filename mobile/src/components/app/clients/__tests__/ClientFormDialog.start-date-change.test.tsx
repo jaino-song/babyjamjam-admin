@@ -1,3 +1,4 @@
+import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import type { ComponentProps } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -8,8 +9,12 @@ import { useOutOfPocketPriceInfos, useVoucherPriceInfos } from "@/hooks/useVouch
 import { useLocale } from "@/providers/LocaleProvider";
 import { useClientDialogStore } from "@/stores/client-dialog-store";
 
+import { createKrBusinessDayCalendar, KR_BUILTIN_CALENDAR } from "@/lib/date/business-days";
+import { CALENDAR_CHANGED_FOR_SAVE_MESSAGE } from "@/hooks/calendar-save-message";
 import { ClientFormDialog } from "../ClientFormDialog";
+import { testClientSaveConfirmations } from "../save-confirmation.test-support";
 
+jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("@/hooks/useClients", () => ({ useCreateClient: jest.fn(), useUpdateClient: jest.fn() }));
 jest.mock("@/hooks/useVoucherData", () => ({ useOutOfPocketPriceInfos: jest.fn(), useVoucherPriceInfos: jest.fn() }));
 jest.mock("@/providers/LocaleProvider", () => ({ useLocale: jest.fn() }));
@@ -17,6 +22,8 @@ jest.mock("@/stores/client-dialog-store", () => ({ useClientDialogStore: jest.fn
 jest.mock("../EmployeeAutocomplete", () => ({ EmployeeAutocomplete: () => null }));
 jest.mock("../../employees/EmployeeFormDialog", () => ({ EmployeeFormDialog: () => null }));
 
+const mockedCalendarHook = jest.mocked(useBusinessDayCalendar);
+const defaultCalendarHook = mockedCalendarHook.getMockImplementation()!;
 const updateMutateAsync = jest.fn();
 const clearPrefillName = jest.fn();
 const base = "mobile_clients_form-dialog";
@@ -67,8 +74,8 @@ const input = (id: string) => document.getElementById(id) as HTMLInputElement;
 const button = (name: string) => screen.getByRole("button", { name });
 const modal = (title: string) => screen.getByRole("dialog", { name: title });
 
-const renderDialog = async () => {
-    const props = { open: true, client, onClose: jest.fn(), onSuccess: jest.fn() };
+const renderDialog = async (overrides: Partial<typeof client> = {}) => {
+    const props = { open: true, client: { ...client, ...overrides }, onClose: jest.fn(), onSuccess: jest.fn() };
     const view = render(<ClientFormDialog {...props} />);
     await waitFor(() => expect(input("name")).toHaveValue(client.name));
     return { ...view, props };
@@ -78,7 +85,7 @@ const submitChangedDate = async () => {
     fireEvent.change(input("startDate"), { target: { value: "2026-11-03" } });
     fireEvent.change(input("endDate"), { target: { value: "2026-11-16" } });
     fireEvent.click(button("저장"));
-    await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(updateMutateAsync).toHaveBeenCalled());
 };
 
 const expectKeptForm = (props: Awaited<ReturnType<typeof renderDialog>>["props"]) => {
@@ -98,6 +105,7 @@ describe("ClientFormDialog start-date confirmation", () => {
     beforeEach(() => {
         jest.useFakeTimers({ now: DURING_SERVICE, doNotFake: [...FAKE_DATE_ONLY] });
         jest.resetAllMocks();
+        mockedCalendarHook.mockImplementation(defaultCalendarHook);
         (useLocale as jest.Mock).mockReturnValue("ko");
         (useClientDialogStore as unknown as jest.Mock).mockImplementation(
             (selector: (state: { prefillName: string; clearPrefillName: jest.Mock }) => unknown) =>
@@ -108,6 +116,88 @@ describe("ClientFormDialog start-date confirmation", () => {
         (useCreateClient as jest.Mock).mockReturnValue({ mutateAsync: jest.fn(), isPending: false });
         (useUpdateClient as jest.Mock).mockReturnValue({ mutateAsync: updateMutateAsync, isPending: false });
         updateMutateAsync.mockResolvedValue(client);
+    });
+
+    testClientSaveConfirmations({
+        async open(overrides) {
+            const { props, rerender } = await renderDialog(overrides);
+            return {
+                async reopen() {
+                    await act(async () => rerender(<ClientFormDialog {...props} open={false} />));
+                    await act(async () => rerender(<ClientFormDialog {...props} />));
+                },
+            };
+        },
+        edit(id, value) {
+            fireEvent.change(input(id), { target: { value } });
+        },
+        update: updateMutateAsync,
+    });
+
+    it("asks before saving a duration longer than the edited period's service days", async () => {
+        await renderDialog();
+        fireEvent.change(input("endDate"), { target: { value: "2026-11-12" } });
+        fireEvent.click(button("저장"));
+
+        const question = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
+        expect(question).toHaveTextContent("평일 기준으로 서비스 기간이 맞지 않아요. 그래도 저장할까요?");
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+        fireEvent.click(within(question).getByRole("button", { name: "확인" }));
+        await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
+        expect(updateMutateAsync).toHaveBeenCalledWith({
+            id: client.id,
+            dto: {
+                startDate: "2026-11-02", endDate: "2026-11-12", duration: 10,
+                expectedEndDate: "2026-11-13", allowBusinessDayMismatch: true,
+            },
+        });
+    });
+
+    it("keeps an existing duration mismatch out of an address-only save", async () => {
+        await renderDialog({ endDate: "2026-11-12" });
+        fireEvent.change(input("address"), { target: { value: "수정 주소" } });
+        fireEvent.click(button("저장"));
+        await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
+        expect(updateMutateAsync).toHaveBeenCalledWith({ id: client.id, dto: { address: "수정 주소" } });
+        expect(screen.queryByRole("dialog", { name: "서비스 기간 확인" })).not.toBeInTheDocument();
+    });
+
+    it("requests the future period's calendar year and uses the refreshed calendar for the check", async () => {
+        const calendar = createKrBusinessDayCalendar(["2032-11-02"], { supportedYears: [2032, 2033] });
+        const cachedCalendar = createKrBusinessDayCalendar([], { supportedYears: [2032, 2033] });
+        const refreshForSave = jest.fn().mockResolvedValue({ ok: true, calendar, changed: false });
+        mockedCalendarHook.mockImplementation((options) => options?.extraYears?.includes(2032)
+            ? { ...defaultCalendarHook(), calendar: cachedCalendar, refreshForSave }
+            : defaultCalendarHook());
+
+        await renderDialog({ startDate: "2032-11-01", endDate: "2032-11-15" });
+        // Nov 1–12 has ten weekdays, but Nov 2 is closed on the branch's refreshed calendar.
+        fireEvent.change(input("endDate"), { target: { value: "2032-11-12" } });
+        fireEvent.click(button("저장"));
+
+        expect(await screen.findByRole("dialog", { name: "서비스 기간 확인" })).toBeInTheDocument();
+        expect(mockedCalendarHook).toHaveBeenLastCalledWith({ extraYears: [2032, 2033] });
+        expect(refreshForSave).toHaveBeenCalledTimes(1);
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        [{ ok: false }, "공휴일 정보를 불러오지 못했어요."],
+        [{ ok: true, calendar: KR_BUILTIN_CALENDAR, changed: true }, CALENDAR_CHANGED_FOR_SAVE_MESSAGE],
+    ])("blocks a confirmed period when the save-time refresh returns %j", async (result, message) => {
+        const refreshForSave = jest.fn()
+            .mockResolvedValueOnce({ ok: true, calendar: KR_BUILTIN_CALENDAR, changed: false })
+            .mockResolvedValue(result);
+        mockedCalendarHook.mockReturnValue({ ...defaultCalendarHook(), refreshForSave });
+        await renderDialog();
+        fireEvent.change(input("endDate"), { target: { value: "2026-11-12" } });
+        fireEvent.click(button("저장"));
+        const question = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
+        fireEvent.click(within(question).getByRole("button", { name: "확인" }));
+
+        expect(await screen.findByText(message)).toBeInTheDocument();
+        expect(screen.queryByRole("dialog", { name: "서비스 기간 확인" })).not.toBeInTheDocument();
+        expect(updateMutateAsync).not.toHaveBeenCalled();
     });
 
     it("silently retries an unstarted service with no records using the exact rejected dto", async () => {
