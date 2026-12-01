@@ -61,3 +61,33 @@ describe("dashboard due labels", () => {
     expect(dueForServiceEnd({ endDate: "2031-01-02" }, TODAY, branchCalendar)).toBeNull();
   });
 });
+
+describe("dashboard due labels from Friday", () => {
+  const friday = new Date("2026-06-12T03:00:00Z");
+
+  it.each([
+    ["2026-06-13", "서비스 시작 6/13(토)"],
+    ["2026-06-14", "서비스 시작 6/14(일)"],
+    ["2026-06-12", "서비스 시작 오늘"],
+  ])("labels service starting on %s", (startDate, due) => {
+    expect(dueForServiceStart({ startDate }, friday, KR_BUILTIN_CALENDAR)).toEqual({
+      due,
+      dueTone: "urgent",
+    });
+  });
+
+  it("labels a Saturday end with the date for clients without Saturday service", () => {
+    expect(dueForServiceEnd({ endDate: "2026-06-13" }, friday, KR_BUILTIN_CALENDAR)).toEqual({
+      due: "서비스 종료 6/13(토)",
+      dueTone: "urgent",
+    });
+  });
+
+  it("counts Saturday for clients with Saturday service", () => {
+    const client = { endDate: "2026-06-13", allowSaturdayService: true };
+    expect(dueForServiceEnd(client, friday, KR_BUILTIN_CALENDAR)).toEqual({
+      due: "서비스 종료 1 영업일 남음",
+      dueTone: "urgent",
+    });
+  });
+});

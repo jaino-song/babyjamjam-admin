@@ -1,4 +1,5 @@
 import {
+  dashboardFutureDateLabel,
   dashboardServiceEndDiff,
   dashboardServiceStartDiff,
 } from "@babyjamjam/shared/utils/dashboard-due-window";
@@ -33,9 +34,16 @@ export function normalizeIsoDate(value: string | null | undefined): string | nul
   return isoDateInKorea(date);
 }
 
-function formatBusinessDue(prefix: string, diff: number) {
+function formatBusinessDue(
+  prefix: string,
+  diff: number,
+  serviceDate?: { value: string | null | undefined; today: Date },
+) {
   if (diff < 0) return `${prefix} ${Math.abs(diff)} 영업일 경과`;
-  if (diff === 0) return `${prefix} 오늘`;
+  if (diff === 0) {
+    const dateLabel = serviceDate && dashboardFutureDateLabel(serviceDate.value, serviceDate.today);
+    return `${prefix} ${dateLabel ?? "오늘"}`;
+  }
   return `${prefix} ${diff} 영업일 남음`;
 }
 
@@ -45,7 +53,7 @@ export function getServiceStartDueLabel(
   calendar: KrBusinessDayCalendar = KR_BUILTIN_CALENDAR,
 ): string | null {
   const diff = dashboardServiceStartDiff({ startDate }, today, calendar);
-  return diff === null ? null : formatBusinessDue("서비스 시작", diff);
+  return diff === null ? null : formatBusinessDue("서비스 시작", diff, { value: startDate, today });
 }
 
 export function getServiceEndDueLabel(
@@ -60,7 +68,7 @@ export function getServiceEndDueLabel(
     allowSundayService: serviceDays?.sunday,
     allowHolidayService: serviceDays?.holiday,
   }, today, calendar);
-  return diff === null ? null : formatBusinessDue("서비스 종료", diff);
+  return diff === null ? null : formatBusinessDue("서비스 종료", diff, { value: endDate, today });
 }
 
 function getReplacementRequestDueLabel(

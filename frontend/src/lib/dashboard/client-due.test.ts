@@ -2,6 +2,8 @@ import { createKrBusinessDayCalendar, KR_BUILTIN_CALENDAR, KR_BUILTIN_HOLIDAYS }
 import {
   calendarForServiceDays,
   getDashboardClientDueLabel,
+  getServiceEndDueLabel,
+  getServiceStartDueLabel,
 } from "./client-due";
 
 const TODAY = new Date(2026, 6, 7, 12, 0, 0);
@@ -139,5 +141,33 @@ describe("client service days", () => {
     expect(calendarForServiceDays(BRANCH_CALENDAR, { ...policy })).toBe(first);
     expect(calendarForServiceDays(KR_BUILTIN_CALENDAR, policy)).not.toBe(first);
     expect(calendarForServiceDays(BRANCH_CALENDAR, { saturday: false, sunday: false, holiday: false })).toBe(BRANCH_CALENDAR);
+  });
+});
+
+describe("service due labels from Friday", () => {
+  const today = new Date("2026-06-12T03:00:00Z");
+
+  it.each([
+    ["2026-06-13", "서비스 시작 6/13(토)"],
+    ["2026-06-13T00:00:00.000Z", "서비스 시작 6/13(토)"],
+    ["2026-06-14", "서비스 시작 6/14(일)"],
+    ["2026-06-12", "서비스 시작 오늘"],
+    ["2026-06-15", "서비스 시작 1 영업일 남음"],
+  ])("labels service starting on %s", (date, expected) => {
+    expect(getServiceStartDueLabel(date, today, KR_BUILTIN_CALENDAR)).toBe(expected);
+  });
+
+  it.each([
+    ["2026-06-13", "서비스 종료 6/13(토)"],
+    ["2026-06-12", "서비스 종료 오늘"],
+  ])("labels service ending on %s", (date, expected) => {
+    expect(getServiceEndDueLabel(date, today, KR_BUILTIN_CALENDAR)).toBe(expected);
+  });
+
+  it("counts Saturday for clients with Saturday service", () => {
+    const serviceDays = { saturday: true, sunday: false, holiday: false };
+    expect(getServiceEndDueLabel("2026-06-13", today, KR_BUILTIN_CALENDAR, serviceDays)).toBe(
+      "서비스 종료 1 영업일 남음",
+    );
   });
 });

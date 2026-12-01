@@ -6,6 +6,7 @@ import {
 } from "./business-days";
 import {
     calendarForServiceDays,
+    dashboardFutureDateLabel,
     dashboardServiceEndDiff,
     dashboardServiceStartDiff,
     isServiceEndingWithinDueWindow,
@@ -218,5 +219,44 @@ describe("calendarForServiceDays", () => {
         expect(calendarForServiceDays(calendar, { ...saturdayService })).toBe(wrapped);
         expect(calendarForServiceDays(calendar, sundayService)).not.toBe(wrapped);
         expect(calendarForServiceDays(branch, saturdayService)).not.toBe(wrapped);
+    });
+});
+
+describe("dashboardFutureDateLabel", () => {
+    const friday = new Date("2026-06-12T03:00:00Z");
+
+    it.each([
+        ["2026-06-13", "6/13(토)"],
+        ["2026-06-13T00:00:00.000Z", "6/13(토)"],
+        ["2026-6-13", "6/13(토)"],
+        ["2026-06-14", "6/14(일)"],
+        ["2026-06-15", "6/15(월)"],
+        ["2026-12-25", "12/25(금)"],
+        ["2026-06-12", null],
+        ["2026-06-12T00:00:00.000Z", null],
+        ["2026-06-11", null],
+        [null, null],
+        [undefined, null],
+        ["", null],
+        ["not-a-date", null],
+        ["2026-06-31", null],
+    ])("formats %j as %j from Friday", (dateValue, expected) => {
+        expect(dashboardFutureDateLabel(dateValue, friday)).toBe(expected);
+    });
+
+    it("uses the calendar date in Korea after midnight there", () => {
+        const today = new Date("2026-06-12T15:30:00Z");
+        expect(dashboardFutureDateLabel("2026-06-13", today)).toBeNull();
+        expect(dashboardFutureDateLabel("2026-06-14", today)).toBe("6/14(일)");
+    });
+
+    it("returns null for an invalid today", () => {
+        expect(dashboardFutureDateLabel("2026-06-13", new Date(NaN))).toBeNull();
+    });
+
+    it("keeps a Saturday start in Friday's window with zero business days remaining", () => {
+        const client = { serviceStatus: "waiting", startDate: "2026-06-13" };
+        expect(dashboardServiceStartDiff({ startDate: client.startDate }, friday, calendar)).toBe(0);
+        expect(isServiceStartingWithinDueWindow(client, friday, calendar)).toBe(true);
     });
 });

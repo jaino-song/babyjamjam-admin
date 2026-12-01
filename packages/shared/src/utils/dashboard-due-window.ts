@@ -18,6 +18,7 @@ export interface DashboardDueWindowClient {
 }
 
 const SERVICE_CALENDARS = new WeakMap<KrBusinessDayCalendar, Map<string, KrBusinessDayCalendar>>();
+const KOREAN_WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
 
 /** One cached service-day calendar per (base calendar, policy). */
 export function calendarForServiceDays(
@@ -62,6 +63,25 @@ function normalizeIsoDate(value: string | null | undefined): string | null {
 
 function todayIsoInKorea(today: Date): string | null {
     return Number.isNaN(today.getTime()) ? null : isoDateInKorea(today);
+}
+
+/**
+ * The date as "M/D(요일)" in Korea time when it is later than today in Korea, otherwise null.
+ * Used for a row whose date is in the future but has no business day in between.
+ */
+export function dashboardFutureDateLabel(
+    dateValue: string | null | undefined,
+    today: Date,
+): string | null {
+    const targetIso = normalizeIsoDate(dateValue);
+    const todayIso = todayIsoInKorea(today);
+    if (!targetIso || !todayIso || targetIso <= todayIso) return null;
+
+    const date = new Date(`${targetIso}T00:00:00Z`);
+    if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== targetIso) return null;
+
+    const weekday = KOREAN_WEEKDAYS[date.getUTCDay()];
+    return `${date.getUTCMonth() + 1}/${date.getUTCDate()}(${weekday})`;
 }
 
 function businessDayDiff(

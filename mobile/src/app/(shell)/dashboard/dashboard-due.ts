@@ -1,5 +1,6 @@
 import {
   DASHBOARD_DUE_WINDOW_BUSINESS_DAYS,
+  dashboardFutureDateLabel,
   dashboardServiceEndDiff,
   dashboardServiceStartDiff,
   type DashboardDueWindowClient,
@@ -17,12 +18,20 @@ function dueToneForBusinessDiff(diff: number): DashboardDueInfo["dueTone"] {
   return undefined;
 }
 
-function formatServiceDue(phase: "시작" | "종료", diff: number | null): DashboardDueInfo | null {
+function formatServiceDue(
+  phase: "시작" | "종료",
+  diff: number | null,
+  date: string | null | undefined,
+  today: Date,
+): DashboardDueInfo | null {
   if (diff === null) return null;
 
   const label = `서비스 ${phase}`;
   if (diff < 0) return { due: `${label} ${Math.abs(diff)} 영업일 경과`, dueTone: "urgent" };
-  if (diff === 0) return { due: `${label} 오늘`, dueTone: "urgent" };
+  if (diff === 0) {
+    const dateLabel = dashboardFutureDateLabel(date, today);
+    return { due: `${label} ${dateLabel ?? "오늘"}`, dueTone: "urgent" };
+  }
   return { due: `${label} ${diff} 영업일 남음`, dueTone: dueToneForBusinessDiff(diff) };
 }
 
@@ -31,7 +40,7 @@ export function dueForServiceStart(
   today: Date,
   calendar: KrBusinessDayCalendar,
 ): DashboardDueInfo | null {
-  return formatServiceDue("시작", dashboardServiceStartDiff(client, today, calendar));
+  return formatServiceDue("시작", dashboardServiceStartDiff(client, today, calendar), client.startDate, today);
 }
 
 export function dueForServiceEnd(
@@ -39,5 +48,5 @@ export function dueForServiceEnd(
   today: Date,
   calendar: KrBusinessDayCalendar,
 ): DashboardDueInfo | null {
-  return formatServiceDue("종료", dashboardServiceEndDiff(client, today, calendar));
+  return formatServiceDue("종료", dashboardServiceEndDiff(client, today, calendar), client.endDate, today);
 }
