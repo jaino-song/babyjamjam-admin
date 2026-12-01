@@ -360,4 +360,103 @@ describe("ServiceRecordPeriodMismatchService", () => {
         expect(w.prisma.$transaction).toHaveBeenCalledTimes(1);
         expect(w.holidayCalendar.forBranch).toHaveBeenCalledWith(branchId, { fresh: true });
     });
+
+    describe("extendEndOnly", () => {
+        const fit = (w: ReturnType<typeof world>, extendEndOnly: boolean) => w.service.fitInTransaction(
+            w.tx as never,
+            { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR },
+            extendEndOnly ? { extendEndOnly: true } : undefined,
+        );
+
+        it.each([true, false])("fits a single case with both mismatches (extendEndOnly=%s)", async (extendEndOnly) => {
+            const w = world([day(1, "2026-11-06"), day(5, "2026-11-16")]);
+            w.client.startDate = date("2026-11-10");
+            w.schedules[0]!.startDate = date("2026-11-10");
+            w.schedules.push({ ...w.schedules[0]!, id: 11, startDate: date("2026-11-11"), endDate: date("2026-11-12") });
+            const expectedStart = extendEndOnly ? "2026-11-09" : "2026-11-06";
+            const expectedClientStart = extendEndOnly ? "2026-11-10" : expectedStart;
+            const beforeDays = clone(w.days);
+
+            await expect(fit(w, extendEndOnly)).resolves.toEqual({
+                startDate: expectedStart, endDate: "2026-11-16", changed: true, scheduleIds: [10],
+            });
+            expect(w.record).toMatchObject({ startDate: date(expectedStart), endDate: date("2026-11-16"), requiredSessionCount: 5 });
+            expect(w.client).toMatchObject({ startDate: date(expectedClientStart), endDate: date("2026-11-16") });
+            expect(w.schedules).toMatchObject([
+                { startDate: date(expectedClientStart), endDate: date("2026-11-16") },
+                { startDate: date("2026-11-11"), endDate: date("2026-11-12") },
+            ]);
+            expect(w.days).toEqual(beforeDays);
+        });
+
+        it.each([true, false])("fits only the selected sibling case (extendEndOnly=%s)", async (extendEndOnly) => {
+            const w = world([day(1, "2026-11-06"), day(5, "2026-11-16")]);
+            const sibling = { ...clone(w.record), id: otherBranch };
+            w.tx.service_record_case.findMany.mockImplementation(async ({ where }) =>
+                where.id === caseId ? [clone(w.record)] : [clone(w.record), clone(sibling)]);
+            const clientBefore = clone(w.client);
+            const schedulesBefore = clone(w.schedules);
+            const beforeDays = clone(w.days);
+            const expectedStart = extendEndOnly ? "2026-11-09" : "2026-11-06";
+
+            await expect(fit(w, extendEndOnly)).resolves.toEqual({
+                startDate: expectedStart, endDate: "2026-11-16", changed: false, scheduleIds: [],
+            });
+            expect(w.record).toMatchObject({ startDate: date(expectedStart), endDate: date("2026-11-16") });
+            expect(w.tx.service_record_case.update).toHaveBeenCalledTimes(1);
+            expect(w.tx.service_record_case.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: caseId, branchId } }));
+            expect(w.tokens[0]!.expiresAt).toEqual(new Date("2026-11-23T15:00:00.000Z"));
+            expect(w.client).toEqual(clientBefore);
+            expect(w.schedules).toEqual(schedulesBefore);
+            expect(w.days).toEqual(beforeDays);
+            expect(w.lifecycle.ensureForClient).not.toHaveBeenCalled();
+            expect(persistClientMessageAutomationIntent).not.toHaveBeenCalled();
+            expect(persistScheduleMessageAutomationIntent).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            { oldHouseholdEnd: "2026-11-13", newHouseholdEnd: "2026-11-16", scheduleIds: [10] },
+            { oldHouseholdEnd: "2026-11-20", newHouseholdEnd: "2026-11-20", scheduleIds: [] },
+        ])("recomputes from the new case end when the client and schedule ended on $oldHouseholdEnd", async ({ oldHouseholdEnd, newHouseholdEnd, scheduleIds }) => {
+            const w = world([day(5, "2026-11-16")]);
+            w.client.endDate = date(oldHouseholdEnd);
+            w.schedules[0]!.endDate = date(oldHouseholdEnd);
+            w.lifecycle.recompute.mockImplementation(async () => {
+                expect(w.record.endDate).toEqual(date("2026-11-16"));
+                w.order.push("recompute");
+            });
+
+            await expect(fit(w, true)).resolves.toEqual({
+                startDate: "2026-11-09", endDate: "2026-11-16", changed: true, scheduleIds,
+            });
+            expect(w.record.endDate).toEqual(date("2026-11-16"));
+            expect(w.client.endDate).toEqual(date(newHouseholdEnd));
+            expect(w.schedules[0]!.endDate).toEqual(date(newHouseholdEnd));
+            expect(w.lifecycle.recompute).toHaveBeenCalledTimes(1);
+            expect(w.lifecycle.recompute).toHaveBeenCalledWith(caseId, w.tx, expect.anything());
+            expect(w.order.at(-1)).toBe("recompute");
+        });
+
+        it.each([
+            { reason: "a before-start session", session: day(1, "2026-11-06") },
+            { reason: "a kept after-end session", session: day(5, "2026-11-16", { periodMismatchKeptAt: date("2026-11-17") }) },
+        ])("leaves the period unchanged with $reason", async ({ session }) => {
+            const w = world([session]);
+            await expect(fit(w, true)).resolves.toEqual({
+                startDate: "2026-11-09", endDate: "2026-11-13", changed: false, scheduleIds: [],
+            });
+            noWrites(w);
+            expect(w.lifecycle.recompute).not.toHaveBeenCalled();
+            expect(persistScheduleMessageAutomationIntent).not.toHaveBeenCalled();
+        });
+
+        it("extends a case that has an end date and no start date", async () => {
+            const w = world([day(5, "2026-11-16")]);
+            w.record.startDate = null;
+            await expect(fit(w, true)).resolves.toMatchObject({ startDate: null, endDate: "2026-11-16" });
+            expect(w.record.startDate).toBeNull();
+            expect(w.client.startDate).toEqual(date("2026-11-09"));
+            expect(w.schedules[0]!.startDate).toEqual(date("2026-11-09"));
+        });
+    });
 });
