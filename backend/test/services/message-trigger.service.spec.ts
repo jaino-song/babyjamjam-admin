@@ -7159,6 +7159,7 @@ describe("MessageTriggerService", () => {
         it.each([
             { label: "needs_setup", change: { status: "needs_setup" } },
             { label: "malformed payload", change: { payload: {} } },
+            { label: "different-template", change: { templateKey: MessageTriggerTemplateKey.SURVEY } },
         ])("does not except a $label row", async ({ change }) => {
             const { service, jobRepository, rule, existing } = await setupScheduledRule();
             Object.assign(existing, change);
@@ -7173,9 +7174,12 @@ describe("MessageTriggerService", () => {
             );
         });
 
-        it("cancels without exceptions when the review read is truncated", async () => {
+        it.each([
+            { reviewCount: 500, keepsMatchingJob: true },
+            { reviewCount: 501, keepsMatchingJob: false },
+        ])("applies the cancellation exception limit to a review of $reviewCount rows", async ({ reviewCount, keepsMatchingJob }) => {
             const { service, jobRepository, history, rule, existing } = await setupScheduledRule();
-            for (let i = 0; i < 500; i += 1) {
+            for (let i = 0; i < reviewCount - 1; i += 1) {
                 const dedupeKey = `historical-slot-${i}`;
                 history.set(dedupeKey, { ...existing, id: dedupeKey, dedupeKey } as typeof existing);
             }
@@ -7183,8 +7187,11 @@ describe("MessageTriggerService", () => {
             await service.syncClientRulesForClient(branchId, 1, false, true, tickOptions);
 
             expect(jobRepository.findForClientAutomationReview).toHaveBeenCalledWith(branchId, 1, [rule.id]);
+            expect(await jobRepository.findForClientAutomationReview.mock.results[0]?.value).toHaveLength(reviewCount);
             expect(jobRepository.cancelPendingForRuleGeneration).toHaveBeenCalledWith(
-                branchId, rule.id, rule.updatedAt, false, "Client data changed", cancelScope(rule), expect.anything(),
+                branchId, rule.id, rule.updatedAt, false, "Client data changed",
+                { ...cancelScope(rule), ...(keepsMatchingJob ? { exceptUnchangedJobs: [reviewedState(existing)] } : {}) },
+                expect.anything(),
             );
             expect(jobRepository.upsertPendingForRuleGeneration).toHaveBeenCalledWith(
                 expect.objectContaining({ ruleId: rule.id }), rule.updatedAt, false, true, expect.anything(),
