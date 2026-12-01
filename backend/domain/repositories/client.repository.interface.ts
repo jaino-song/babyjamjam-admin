@@ -279,6 +279,10 @@ export interface ServiceRecordAlertCandidate {
     assignmentSessions: Array<{ scheduleId: number; sessionIndex: number; serviceDate: string }>;
 }
 
+export type DashboardDueCandidate = Pick<ClientEntity,
+    "id" | "startDate" | "endDate" | "serviceStatus" | "bookingConfirmedAt"
+    | "allowSaturdayService" | "allowSundayService" | "allowHolidayService">;
+
 export interface IClientRepository {
     /** Branch-owned, non-deleted clients and their lean service-record schedule evidence. */
     findServiceRecordAlertCandidates(branchId: string): Promise<ServiceRecordAlertCandidate[]>;
@@ -303,6 +307,9 @@ export interface IClientRepository {
         search?: string,
         tab?: ClientListTab,
     ): Promise<PaginatedResult<ClientEntity>>;
+    findByIds(branchid: string, ids: number[]): Promise<ClientEntity[]>;
+    /** Lean branch candidates with a start or end on or after Korean today. */
+    findDashboardDueCandidates(branchid: string, now: Date): Promise<DashboardDueCandidate[]>;
     getListSummary?(branchid: string, search?: string): Promise<ClientListSummary>;
     /** A prelocked owner snapshot restricts creation; it never permits an authority write. */
     create(branchid: string, client: ClientEntity, transaction?: Prisma.TransactionClient, prelockedAuthorityOwnerIds?: readonly number[]): Promise<ClientEntity>;
