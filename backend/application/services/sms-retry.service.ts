@@ -18,7 +18,7 @@ import { parseMessageQuietHold, publicMessageVariables, type MessageQuietHold } 
 import { isSelectedMessageJobExpired } from "./message-trigger-recipes";
 import { MessageQuietHoursService, isQuietHoursCanceled, recordQuietHoursRefusal, runSmsQuietHoursAdmission, QUIET_HOURS_CANCEL_REASON, QUIET_HOURS_DEFER_REASON } from "./message-quiet-hours.service";
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, Optional, ServiceUnavailableException } from "@nestjs/common";
-import type { Prisma } from "@prisma/client";
+import type { message_trigger_job, Prisma } from "@prisma/client";
 import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
 import { SystemSettingService } from "./system-setting.service";
 import { AligoService } from "application/services/aligo.service";
@@ -60,7 +60,8 @@ import {
 } from "./sms-provider-outcome.service";
 import { readAutomationRetrySeal, type AutomationRetrySealState } from "./automation-retry-seal";
 import { MessageTriggerJobEntity, type MessageTriggerJobPayload, type MessageTriggerJobStatus } from "domain/entities/message-trigger-job.entity";
-import { MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
+import { isCaregiverTriggerTemplate, MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
+import { AGENT_AUTOMATION_JOB_SEAL_PAYLOAD_KEY } from "domain/constants/agent-automation-storage";
 import { agentBindingHash } from "domain/repositories/agent-linked-action.types";
 import { getEffectiveClientServiceStatus } from "domain/repositories/client.repository.interface";
 import { SERVICE_RECORD_LINK_PRE_BOOKING_REASON, SERVICE_RECORD_LINK_RESCHEDULED_REASON, SERVICE_RECORD_LINK_RULE_ID, SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY } from "domain/constants/service-record-link-message";
@@ -74,6 +75,8 @@ const UNCERTAIN_RETRY_SUPERSEDED_REASON =
     "문자 발송 결과가 불확실하여 자동 재전송을 중단했습니다. 제공자 이력 확인 후 수동 확인이 필요합니다.";
 const AUTOMATION_RETRY_SEAL_INVALID_REASON =
     "자동 문자 권한 증거가 현재 작업과 일치하지 않아 자동 재전송을 중단했습니다. 작업을 다시 검토해 주세요.";
+const CLIENT_PHONE_CHANGED_RETRY_REASON =
+    "고객 전화번호가 변경되어 이전 번호로 자동 재발송하지 않았습니다";
 
 export class SmsRetryTimingPolicyUnavailableError extends ServiceUnavailableException {
     constructor() {
@@ -106,6 +109,10 @@ type AutomaticRetryAuthorityState =
     | (Extract<AutomationRetrySealState, { kind: "valid" }> & {
         snapshot: Readonly<SmsTriggerDeliverySnapshot>;
     });
+
+type AutomaticRetrySource =
+    | Extract<AutomationRetrySealState, { kind: "invalid" }>
+    | { kind: "job"; row: message_trigger_job; job: MessageTriggerJobEntity };
 
 @Injectable()
 export class SmsRetryService {
@@ -329,7 +336,11 @@ export class SmsRetryService {
                         return { kind: "terminal", log: sourceLog };
                     }
 
-                    const retryAuthority = await this.verifyAutomaticRetryAuthority(transaction, sourceLog, true);
+                    const retrySource = await this.readAutomaticRetrySource(transaction, sourceLog);
+                    const phoneSkip = await this.supersedeForChangedClientPhone(transaction, sourceLog, retrySource);
+                    if (phoneSkip) return { kind: "terminal", log: phoneSkip };
+
+                    const retryAuthority = await this.verifyAutomaticRetryAuthority(transaction, sourceLog, true, retrySource);
                     const retryDelayMs = await this.getRetryDelayMs(sourceLog.branchId);
                     const retryDraft = this.createRetryAttempt(sourceLog, retryDelayMs);
                     if (retryAuthority.kind === "valid") {
@@ -984,19 +995,14 @@ export class SmsRetryService {
         return sourceLog;
     }
 
-    /**
-     * Automatic task-owned retries must prove the same persisted job, seal and
-     * provider snapshot that produced the failed log. Legacy rows without a
-     * job seal retain the existing retry path for backward compatibility.
-     */
-    private async verifyAutomaticRetryAuthority(
+    private async readAutomaticRetrySource(
         transaction: Prisma.TransactionClient,
         sourceLog: MessageLogEntity,
-        automatic: boolean,
-    ): Promise<AutomaticRetryAuthorityState> {
-        if (!sourceLog.branchId || !sourceLog.triggerJobId) return { kind: "legacy" };
+    ): Promise<AutomaticRetrySource> {
         try {
-            const row = await transaction.message_trigger_job.findUnique({ where: { id: sourceLog.triggerJobId } });
+            const row = sourceLog.triggerJobId
+                ? await transaction.message_trigger_job.findUnique({ where: { id: sourceLog.triggerJobId } })
+                : null;
             if (!row || row.branchId !== sourceLog.branchId) {
                 return { kind: "invalid", reason: "retry source job is missing or cross-branch" };
             }
@@ -1027,6 +1033,63 @@ export class SmsRetryService {
                 row.nextAttemptAt,
                 row.claimToken,
             );
+            return { kind: "job", row, job };
+        } catch (error) {
+            return this.failedAutomaticRetryAuthority(error);
+        }
+    }
+
+    private async supersedeForChangedClientPhone(
+        transaction: Prisma.TransactionClient,
+        sourceLog: MessageLogEntity,
+        retrySource: AutomaticRetrySource,
+    ): Promise<MessageLogEntity | null> {
+        if (retrySource.kind !== "job" || !sourceLog.branchId) return null;
+        const { row, job } = retrySource;
+        if (row.recipientType !== MessageTriggerRecipientType.CLIENT || row.clientId === null
+            || row.employeeScheduleId !== null || isCaregiverTriggerTemplate(job.templateKey)
+            || row.ruleId === SERVICE_RECORD_LINK_RULE_ID
+            || isStandaloneReceiptJob({ ...job, standaloneRequestId: row.standaloneRequestId })) return null;
+        if (job.payload[AGENT_AUTOMATION_JOB_SEAL_PAYLOAD_KEY] !== undefined
+            || readAutomationRetrySeal(job, sourceLog.variables).kind !== "legacy") return null;
+
+        const client = await transaction.client.findFirst({
+            where: { id: row.clientId, branchId: sourceLog.branchId, deletedAt: null },
+            select: { phone: true },
+        });
+        if (!client) return null;
+
+        const currentPhone = client.phone?.trim();
+        if (currentPhone) {
+            const receiver = sourceLog.receiver.trim();
+            const currentNormalized = normalizePhone(currentPhone);
+            const receiverNormalized = normalizePhone(receiver);
+            const matches = currentNormalized === null && receiverNormalized === null
+                ? currentPhone === receiver
+                : currentNormalized === receiverNormalized;
+            if (matches) return null;
+        }
+
+        sourceLog.markRetrySuperseded(CLIENT_PHONE_CHANGED_RETRY_REASON);
+        await this.logRepository.update(sourceLog, transaction);
+        return sourceLog;
+    }
+
+    /**
+     * Automatic task-owned retries must prove the same persisted job, seal and
+     * provider snapshot that produced the failed log.
+     */
+    private async verifyAutomaticRetryAuthority(
+        transaction: Prisma.TransactionClient,
+        sourceLog: MessageLogEntity,
+        automatic: boolean,
+        retrySource?: AutomaticRetrySource,
+    ): Promise<AutomaticRetryAuthorityState> {
+        if (!sourceLog.branchId || !sourceLog.triggerJobId) return { kind: "legacy" };
+        const source = retrySource ?? await this.readAutomaticRetrySource(transaction, sourceLog);
+        if (source.kind === "invalid") return source;
+        const { row, job } = source;
+        try {
             if (automatic && row.dedupeKey.startsWith(RECEIPT_RECOVERY_PREFIX)
                 && !await this.messageTriggers?.permitsReceiptTransportRetry(transaction, row, job)) {
                 return { kind: "invalid", reason: "receipt recovery is no longer authorized" };
@@ -1053,9 +1116,13 @@ export class SmsRetryService {
             }
             return { ...seal, snapshot: canonicalSnapshot };
         } catch (error) {
-            this.logger.warn(`[Retry] Automatic authority verification failed: ${error instanceof Error ? error.message : String(error)}`);
-            return { kind: "invalid", reason: "retry authority could not be verified" };
+            return this.failedAutomaticRetryAuthority(error);
         }
+    }
+
+    private failedAutomaticRetryAuthority(error: unknown): Extract<AutomaticRetryAuthorityState, { kind: "invalid" }> {
+        this.logger.warn(`[Retry] Automatic authority verification failed: ${error instanceof Error ? error.message : String(error)}`);
+        return { kind: "invalid", reason: "retry authority could not be verified" };
     }
 
     private applyAuthorizedSnapshot(
