@@ -11,6 +11,9 @@ import { MessageTriggerTemplateKey } from "domain/constants/message-trigger-cata
 import { createAgentAutomationTaskCommitReference } from "application/agent/agent-automation-storage.schema";
 import { createSchedulerLeaseMock } from "../utils/mocks/scheduler-lease.mock";
 import { isEntityChangeHintsSuppressed } from "infrastructure/database/entity-change-suppression";
+import { captureBackendError } from "infrastructure/observability/service-record-sentry";
+import { ClientAutomationSourceChangedError } from "application/services/message-trigger.service";
+import { Logger } from "@nestjs/common";
 
 jest.mock("infrastructure/observability/service-record-sentry", () => ({
     captureBackendError: jest.fn(),
@@ -516,6 +519,40 @@ describe("MessageAutomationIntentService", () => {
             expect.objectContaining({ where: expect.objectContaining({ id: "intent-1" }) }),
         );
         expect(prisma.message_trigger_job.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        [new ClientAutomationSourceChangedError(), false],
+        [new Error("sync unavailable"), true],
+    ] as const)("warns on a retry failure and reports it only if unexpected (%s)", async (error, report) => {
+        const { service, prisma, triggerService } = setup();
+        const payload = { templateVariables: { intentKind: "client", includePast: "false", suppressGreeting: "false" } };
+        const scheduledFor = new Date("2026-08-20T01:02:03.000Z");
+        prisma.message_trigger_job.findMany.mockResolvedValue([{
+            id: "intent-1", branchId: "branch-1", clientId: 31, employeeScheduleId: null,
+            scheduledFor, updatedAt: scheduledFor, payload,
+        }]);
+        prisma.$queryRaw.mockResolvedValue([{
+            id: "intent-1", scheduled_for: scheduledFor, payload, claim_token: "claim-token-1",
+        }]);
+        triggerService.syncClientRulesForClient.mockRejectedValueOnce(error);
+        const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+        jest.mocked(captureBackendError).mockClear();
+        try {
+            await expect(service.reconcilePendingIntents()).resolves.toBe(0);
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining(error.message));
+            expect(captureBackendError).toHaveBeenCalledTimes(report ? 1 : 0);
+            if (report) expect(captureBackendError).toHaveBeenCalledWith(error, {
+                handled: true, operation: "message-automation-intent:retry",
+            });
+            expect(prisma.message_trigger_job.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+                where: expect.objectContaining({ id: "intent-1", claimToken: "claim-token-1" }),
+                data: { nextAttemptAt: expect.any(Date) },
+            }));
+            expect(prisma.message_trigger_job.deleteMany).not.toHaveBeenCalled();
+        } finally {
+            warn.mockRestore();
+        }
     });
 
     it("rebases a client intent delayed beyond 24 hours to its first approved claim", async () => {

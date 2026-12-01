@@ -893,6 +893,91 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
             expect(remainingHolds.some(({ job: held }) => held.id === job.id)).toBe(false);
         }, 30_000);
 
+        it("rolls back a rule cancel when its rebuild fails and recreates the same rows on retry", async () => {
+            const { clientId, before } = await seedScheduledClient("58");
+            const phone = clientPhone("58").replace("010-8", "010-9");
+            await changeClientPhone(clientId, phone);
+            await writeClientReevaluationIntent(clientId);
+            const intentKey = getClientAutomationIntentDedupeKey(MESSAGE_CRON_BRANCH_ID, clientId);
+            const markerWhere = { dedupeKey: intentKey };
+            await markIntentDue(intentKey);
+            const marker = await prisma.message_trigger_job.findUniqueOrThrow({ where: markerWhere });
+
+            const jobs = harness.app.get<SbMessageTriggerJobRepository>(MESSAGE_TRIGGER_JOB_REPOSITORY, { strict: false });
+            const upsert = jobs.upsertPendingForRuleGeneration.bind(jobs);
+            let canceledId: string | undefined;
+            const spy = jest.spyOn(jobs, "upsertPendingForRuleGeneration").mockImplementation(async (...args) => {
+                const [candidate, , , preserve, tx] = args;
+                const original = before.find((row) => row.dedupeKey === candidate.dedupeKey);
+                if (!canceledId && original && !preserve && candidate.clientId === clientId && tx) {
+                    const canceled = await tx.message_trigger_job.findUniqueOrThrow({
+                        where: { id: original.id, branchId: MESSAGE_CRON_BRANCH_ID, clientId },
+                    });
+                    expect(canceled).toMatchObject({ status: "canceled", cancelReason: "Client data changed" });
+                    canceledId = canceled.id;
+                    throw new Error("Simulated rebuild failure after cancel");
+                }
+                return upsert(...args);
+            });
+            try {
+                await harness.tick.intents(new Date());
+                expect(before.map(({ id }) => id)).toContain(canceledId);
+                expect((await pendingScheduledClientJobs(clientId)).map(scheduledJobState))
+                    .toEqual(before.map(scheduledJobState));
+                await expect(prisma.message_trigger_job.findUnique({ where: markerWhere }))
+                    .resolves.toMatchObject({ id: marker.id, status: "failed" });
+
+                await markIntentDue(intentKey);
+                await harness.tick.intents(new Date());
+                expect((await pendingScheduledClientJobs(clientId)).map(({ id, status, recipientPhone }) => ({ id, status, recipientPhone })))
+                    .toEqual(before.map(({ id }) => ({ id, status: "pending", recipientPhone: phone })));
+                await expect(prisma.message_trigger_job.findUnique({ where: markerWhere })).resolves.toBeNull();
+            } finally {
+                spy.mockRestore();
+            }
+        }, 30_000);
+
+        it("retries a stale client snapshot and rebuilds the same rows from the latest data", async () => {
+            const { clientId, before } = await seedScheduledClient("59");
+            const firstPhone = clientPhone("59").replace("010-8", "010-9");
+            const latestPhone = clientPhone("59").replace("010-8", "010-4");
+            await changeClientPhone(clientId, firstPhone);
+            await writeClientReevaluationIntent(clientId);
+            const intentKey = getClientAutomationIntentDedupeKey(MESSAGE_CRON_BRANCH_ID, clientId);
+            const markerWhere = { dedupeKey: intentKey };
+            await markIntentDue(intentKey);
+            const marker = await prisma.message_trigger_job.findUniqueOrThrow({ where: markerWhere });
+
+            const readSource = triggers.readClientAutomationSource.bind(triggers);
+            let changedAfterSnapshot = false;
+            const spy = jest.spyOn(triggers, "readClientAutomationSource").mockImplementation(async (...args) => {
+                const snapshot = await readSource(...args);
+                if (!changedAfterSnapshot && args[0] === MESSAGE_CRON_BRANCH_ID && args[1] === clientId) {
+                    expect(args[2]).toBeUndefined();
+                    expect(snapshot?.phone).toBe(firstPhone);
+                    await changeClientPhone(clientId, latestPhone);
+                    changedAfterSnapshot = true;
+                }
+                return snapshot;
+            });
+            try {
+                await harness.tick.intents(new Date());
+                expect(changedAfterSnapshot).toBe(true);
+                expect((await pendingScheduledClientJobs(clientId)).map(scheduledJobState))
+                    .toEqual(before.map(scheduledJobState));
+                await expect(prisma.message_trigger_job.findUnique({ where: markerWhere }))
+                    .resolves.toMatchObject({ id: marker.id, status: "failed" });
+
+                await markIntentDue(intentKey);
+                await harness.tick.intents(new Date());
+                expect((await pendingScheduledClientJobs(clientId)).map(({ id, status, recipientPhone }) => ({ id, status, recipientPhone })))
+                    .toEqual(before.map(({ id }) => ({ id, status: "pending", recipientPhone: latestPhone })));
+                await expect(prisma.message_trigger_job.findUnique({ where: markerWhere })).resolves.toBeNull();
+            } finally {
+                spy.mockRestore();
+            }
+        }, 30_000);
+
         it("keeps the same jobs and timestamps after a direct sync refreshes the phone", async () => {
             const { clientId, before } = await seedScheduledClient("15");
             const phone = clientPhone("16");

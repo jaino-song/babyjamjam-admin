@@ -21,7 +21,7 @@ import {
     readTemplateVariables,
 } from "./message-automation-intent-writer";
 import { fulfillClientMessageAutomationIntent } from "./client-message-automation-intent-fulfiller";
-import { MessageTriggerService } from "./message-trigger.service";
+import { ClientAutomationSourceChangedError, MessageTriggerService } from "./message-trigger.service";
 import { ServiceRecordLinkService } from "./service-record-link.service";
 import { SchedulerLeaseService } from "./scheduler-lease.service";
 import type { AgentAutomationTaskCommitReference } from "domain/entities/agent-automation-consent";
@@ -307,13 +307,15 @@ export class MessageAutomationIntentService {
             try {
                 if (await this.fulfillCandidate(candidate)) fulfilled += 1;
             } catch (error) {
-                try {
-                    captureBackendError(error instanceof Error ? error : new Error("Message automation intent retry failed"), {
-                        handled: true,
-                        operation: "message-automation-intent:retry",
-                    });
-                } catch {
-                    // Reporting must not interrupt background processing.
+                if (!(error instanceof ClientAutomationSourceChangedError)) {
+                    try {
+                        captureBackendError(error instanceof Error ? error : new Error("Message automation intent retry failed"), {
+                            handled: true,
+                            operation: "message-automation-intent:retry",
+                        });
+                    } catch {
+                        // Reporting must not interrupt background processing.
+                    }
                 }
                 this.logger.warn(
                     `[Message Automation Intent] Retry failed: ${error instanceof Error ? error.message : String(error)}`,
