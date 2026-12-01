@@ -7,6 +7,7 @@ import type {
     EventHint,
     NodeOptions,
 } from "@sentry/nestjs";
+import { SERVICE_RECORD_EDIT_CONFIRM_STAGES } from "domain/repositories/service-record-edit.repository.interface";
 import type { DatabaseConnectionMode } from "infrastructure/database/prisma-url.utils";
 import { isHttpAdvisory, sanitizeHttpAdvisory } from "./http-advisory";
 
@@ -353,6 +354,8 @@ function sanitizeExceptionValue(
     };
 }
 
+const TRANSACTION_STAGE_KEYS = new Set<string>([...SERVICE_RECORD_EDIT_CONFIRM_STAGES, "totalMs"]);
+
 function sanitizeTransactionStages(value: unknown): Event["contexts"] {
     if (typeof value !== "object" || value === null) return undefined;
     const prototype = Object.getPrototypeOf(value);
@@ -360,7 +363,7 @@ function sanitizeTransactionStages(value: unknown): Event["contexts"] {
 
     const transactionStages: Record<string, number> = {};
     for (const key of Reflect.ownKeys(value)) {
-        if (typeof key !== "string" || !/^[a-zA-Z][a-zA-Z-]{0,39}$/.test(key)) return undefined;
+        if (typeof key !== "string" || !TRANSACTION_STAGE_KEYS.has(key)) return undefined;
         const timing: unknown = Object.getOwnPropertyDescriptor(value, key)?.value;
         if (typeof timing !== "number" || !Number.isFinite(timing)) return undefined;
         transactionStages[key] = timing;

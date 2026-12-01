@@ -140,6 +140,18 @@ export type ServiceRecordEditPreviewWithResume = Omit<ServiceRecordEditPreviewRe
     warnings?: ServiceRecordEditPreviewBlockingReason[];
 };
 
+export function serviceRecordEditPreviewIdentity(
+    preview: ServiceRecordEditPreviewWithResume,
+): Omit<ServiceRecordEditPreviewWithResume, "previewId" | "period"> {
+    const { previewId: _previewId, period: _period, assignmentPeriods, ...identity } = preview;
+    void _previewId;
+    void _period;
+    // Resume previews always carry warnings, even when their plan is blocked.
+    return identity.warnings !== undefined && assignmentPeriods !== undefined
+        ? { ...identity, assignmentPeriods }
+        : identity;
+}
+
 /** Everything a resume replan derives from the source and the stored marker. */
 export interface ServiceRecordEditResumePlan {
     /** The re-planned vector: new dates, and the incoming caregiver as owner of the handed-over sessions. */
@@ -1381,6 +1393,30 @@ function previewAssignmentPeriod(
     };
 }
 
+function previewConfirmAssignmentPeriods(
+    source: ServiceRecordEditSource,
+    writes: readonly ServiceRecordEditConfirmAssignmentUpdate[],
+): ServiceRecordEditPreviewAssignmentPeriod[] {
+    return writes.flatMap((write) => {
+        if (write.assignmentId === null || write.datesChanged === false) return [];
+
+        const period = previewAssignmentPeriod(source, write.assignmentId, write);
+        if (period.before.startDate !== period.after.startDate || period.before.endDate !== period.after.endDate) {
+            return [period];
+        }
+        if (source.sharedHousehold) return [];
+
+        const assignment = assignmentById(source, write.assignmentId);
+        const before = {
+            startDate: assignment?.scheduleStartDate ?? "",
+            endDate: assignment?.scheduleEndDate ?? "",
+        };
+        return before.startDate !== period.after.startDate || before.endDate !== period.after.endDate
+            ? [{ ...period, before }]
+            : [];
+    });
+}
+
 /**
  * Passes allowed beyond one per written assignment. Each pass can collapse one more superseded period
  * onto the resume edge, so the passes a plan needs grow with its assignments (measured: assignments + 1,
@@ -2248,13 +2284,9 @@ export function buildServiceRecordEditPreview(
         return stableValue(sourceValue) !== stableValue(value);
     }));
     const impactedAssignments = new Set<string>();
-    let hasDateChanges = false;
     for (const entry of after) {
         const original = before.find((candidate) => candidate.sessionIndex === entry.sessionIndex);
-        if (original && original.serviceDate !== entry.serviceDate) {
-            hasDateChanges = true;
-            impactedAssignments.add(entry.assignmentId);
-        }
+        if (original && original.serviceDate !== entry.serviceDate) impactedAssignments.add(entry.assignmentId);
     }
     for (const index of content.changedSessionIndexes) {
         const entry = after.find((candidate) => candidate.sessionIndex === index);
@@ -2270,26 +2302,23 @@ export function buildServiceRecordEditPreview(
             endDate: assignment ? (assignment.endDate || assignment.scheduleEndDate || null) : null,
         };
     });
-    let period: ServiceRecordEditPreviewPeriod | undefined;
+    // The service gates these candidate periods on the raw draft's confirm status.
     let assignmentPeriods: ServiceRecordEditPreviewAssignmentPeriod[] = [];
+    if (!resumeMarker && blockingReasons.length === 0) {
+        try {
+            assignmentPeriods = previewConfirmAssignmentPeriods(input.source, confirmAssignmentWrites(input.source, after));
+        } catch (error) {
+            if (!(error instanceof ServiceRecordEditConflictError)) throw error;
+            blockingReasons.push(reason("INVALID_ASSIGNMENT_RANGE", error.message));
+        }
+    }
+    let period: ServiceRecordEditPreviewPeriod | undefined;
     const startDate = after[0]?.serviceDate;
     const endDate = after.at(-1)?.serviceDate;
-    if (blockingReasons.length === 0 && startDate && endDate
-        && (content.headerChanged || content.changedSessionIndexes.length > 0 || hasDateChanges)) {
+    if (blockingReasons.length === 0 && startDate && endDate) {
         const stored = { startDate: input.source.startDate, endDate: input.source.endDate };
         if (stored.startDate !== startDate || stored.endDate !== endDate) {
             period = { before: stored, after: { startDate, endDate } };
-        }
-        if (!resumeMarker) {
-            try {
-                assignmentPeriods = confirmAssignmentWrites(input.source, after)
-                    .flatMap((write) => write.assignmentId !== null && write.datesChanged
-                        ? [previewAssignmentPeriod(input.source, write.assignmentId, write)]
-                        : [])
-                    .filter((item) => item.before.startDate !== item.after.startDate || item.before.endDate !== item.after.endDate);
-            } catch (error) {
-                if (!(error instanceof ServiceRecordEditConflictError)) throw error;
-            }
         }
     }
     return {

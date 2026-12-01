@@ -521,17 +521,20 @@ export interface ServiceRecordEditConfirmPlan {
     tokenExpiryMode?: "raise_only";
 }
 
-export type ServiceRecordEditConfirmStage =
-    | "draft-found"
-    | "source-loaded"
-    | "source-locked"
-    | "draft-locked"
-    | "source-reloaded"
-    | "facts-loaded"
-    | "plan-prepared"
-    | "rows-written"
-    | "documents-prepared"
-    | "finished";
+export const SERVICE_RECORD_EDIT_CONFIRM_STAGES = [
+    "draft-found",
+    "source-loaded",
+    "source-locked",
+    "draft-locked",
+    "source-reloaded",
+    "facts-loaded",
+    "plan-prepared",
+    "rows-written",
+    "documents-prepared",
+    "finished",
+] as const;
+
+export type ServiceRecordEditConfirmStage = (typeof SERVICE_RECORD_EDIT_CONFIRM_STAGES)[number];
 
 export interface ServiceRecordEditConfirmInput {
     branchId: string;
