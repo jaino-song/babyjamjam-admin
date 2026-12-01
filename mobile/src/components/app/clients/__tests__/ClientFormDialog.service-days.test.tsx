@@ -11,6 +11,7 @@ import { ClientFormDialog } from "../ClientFormDialog";
 
 // Per-client weekend / holiday service days (토요일·일요일·공휴일), all off unless staff turn them on.
 
+jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("@/hooks/useClients", () => ({
     useCreateClient: jest.fn(),
     useUpdateClient: jest.fn(),

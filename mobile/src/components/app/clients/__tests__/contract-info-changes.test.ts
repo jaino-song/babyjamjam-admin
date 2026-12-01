@@ -1,4 +1,6 @@
+import { t } from "@/lib/i18n/translations";
 import {
+    CONTRACT_INFO_FIELDS,
     getContractInfoChangeKey,
     getContractInfoChanges,
     getServiceRecordDocumentChanges,
@@ -76,4 +78,27 @@ describe("completed document changes on desktop and mobile", () => {
         expect(mobileRecord).toEqual(desktopRecord);
         expect(getContractInfoChangeKey(mobileRecord)).toBe(desktop.getContractInfoChangeKey(desktopRecord));
     });
+});
+
+it("resolves every contract change row to a Korean label on mobile", () => {
+    const rows = getContractInfoChanges(baseline, {
+        ...baseline,
+        name: "수정한 이름",
+        phone: "01000000001",
+        address: "수정한 주소",
+        birthday: "1990-02-01",
+        startDate: "2026-11-03",
+        endDate: "2026-11-20",
+        duration: 15,
+        fullPrice: "1100000",
+        grant: "900000",
+        actualPrice: "300000",
+    });
+
+    expect(rows.map(({ field }) => field)).toEqual([...CONTRACT_INFO_FIELDS]);
+    for (const { labelKey } of rows) {
+        const label = t("ko", labelKey);
+        expect(label).not.toBe(labelKey);
+        expect(label).toMatch(/[가-힣]/);
+    }
 });
