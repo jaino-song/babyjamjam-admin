@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { parseAgentAutomationTaskCommitReference } from "application/agent/agent-automation-storage.schema";
 import {
     getClientAutomationIntentDedupeKey,
     getClientDateAutomationIntentDedupeKey,
@@ -36,6 +37,32 @@ interface PersistIntentParams {
     refreshServiceRecordLink?: boolean;
     taskOrigin?: boolean;
     taskAutomationReference?: AgentAutomationTaskCommitReference;
+}
+
+export function readTemplateVariables(payload: Prisma.JsonValue): Record<string, string> {
+    if (!payload || Array.isArray(payload) || typeof payload !== "object") return {};
+    const variables = payload["templateVariables"];
+    if (!variables || Array.isArray(variables) || typeof variables !== "object") return {};
+    return Object.fromEntries(
+        Object.entries(variables).filter(
+            (entry): entry is [string, string] => typeof entry[1] === "string",
+        ),
+    );
+}
+
+/**
+ * Return undefined for a legacy payload with no carrier, null for an
+ * explicitly supplied but invalid carrier, and the strict parsed value for
+ * a valid task-origin reference. Keeping these cases separate lets legacy
+ * ordinary intents continue to reconcile while malformed task intents fail
+ * closed.
+ */
+export function readTaskAutomationReference(
+    payload: Prisma.JsonValue,
+): AgentAutomationTaskCommitReference | null | undefined {
+    if (!payload || Array.isArray(payload) || typeof payload !== "object") return undefined;
+    if (!Object.prototype.hasOwnProperty.call(payload, "taskAutomationReference")) return undefined;
+    return parseAgentAutomationTaskCommitReference(payload["taskAutomationReference"]);
 }
 
 export async function persistClientMessageAutomationIntent(

@@ -812,6 +812,44 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
 
             await expect(prisma.message_trigger_job.findUnique({ where })).resolves.toBeNull();
         }, 30_000);
+
+        it("defers a claim when a newer payload replaced the caller's flags", async () => {
+            const { clientId, before } = await seedScheduledClient("28");
+            const originalFlags = { includePast: true, suppressGreeting: false };
+            const where = { dedupeKey: getClientAutomationIntentDedupeKey(MESSAGE_CRON_BRANCH_ID, clientId) };
+            await prisma.$transaction((tx) => persistClientMessageAutomationIntent(tx, {
+                branchId: MESSAGE_CRON_BRANCH_ID,
+                clientId,
+                ...originalFlags,
+                intentAt: new Date(),
+            }));
+            await changeClientPhone(clientId, clientPhone("29"));
+            await writeClientReevaluationIntent(clientId);
+            await markIntentDue(where.dedupeKey);
+
+            await expect(fulfillClientMessageAutomationIntent({
+                prisma, triggerService: triggers, branchId: MESSAGE_CRON_BRANCH_ID, clientId, ...originalFlags,
+            })).resolves.toBe(false);
+
+            await expect(pendingScheduledClientJobs(clientId)).resolves.toEqual(before);
+            const released = await prisma.message_trigger_job.findUniqueOrThrow({ where });
+            expect(released).toMatchObject({
+                status: "failed", attempts: 0,
+                payload: { templateVariables: { includePast: "false", suppressGreeting: "true" } },
+            });
+            expect(released.nextAttemptAt?.getTime()).toBeGreaterThan(Date.now());
+
+            await markIntentDue(where.dedupeKey);
+            await harness.tick.intents(new Date());
+
+            const oldJobs = await prisma.message_trigger_job.findMany({
+                where: { branchId: MESSAGE_CRON_BRANCH_ID, clientId, id: { in: before.map((job) => job.id) } },
+                orderBy: [{ ruleId: "asc" }, { id: "asc" }],
+            });
+            expect(oldJobs.map(({ id, status, cancelReason }) => ({ id, status, cancelReason })))
+                .toEqual(before.map(({ id }) => ({ id, status: "canceled", cancelReason: "Client data changed" })));
+            await expect(prisma.message_trigger_job.findUnique({ where })).resolves.toBeNull();
+        }, 30_000);
     });
 
     it("A2 (flow 2) re-claims an expired fulfiller claim and fulfills the intent", async () => {

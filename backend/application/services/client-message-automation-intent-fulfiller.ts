@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { Prisma } from "@prisma/client";
 import {
     getClientAutomationIntentDedupeKey,
@@ -7,6 +8,7 @@ import {
 import type { AgentAutomationTaskCommitReference } from "domain/entities/agent-automation-consent";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { withoutEntityChangeHints } from "infrastructure/database/entity-change-suppression";
+import { readTaskAutomationReference, readTemplateVariables } from "./message-automation-intent-writer";
 import { MessageTriggerService } from "./message-trigger.service";
 
 const CLAIM_LEASE_MINUTES = 10;
@@ -33,6 +35,7 @@ export async function fulfillClientMessageAutomationIntent(params: {
         id: string;
         scheduled_for: Date | string;
         updated_at: Date | string;
+        payload: Prisma.JsonValue;
     }>>(Prisma.sql`
         WITH claim_clock AS (
             SELECT date_trunc('milliseconds', clock_timestamp()) AS claimed_at
@@ -75,9 +78,9 @@ export async function fulfillClientMessageAutomationIntent(params: {
                 updated_at = candidate.claimed_at
             FROM candidate
             WHERE job.id = candidate.id
-            RETURNING job.id, job.scheduled_for, job.updated_at, candidate.is_approved
+            RETURNING job.id, job.scheduled_for, job.updated_at, job.payload, candidate.is_approved
         )
-        SELECT id, scheduled_for, updated_at
+        SELECT id, scheduled_for, updated_at, payload
         FROM updated
         WHERE is_approved;
     `));
@@ -86,6 +89,17 @@ export async function fulfillClientMessageAutomationIntent(params: {
 
     try {
         if (!(await isBranchApproved(params.prisma, params.branchId))) {
+            await releaseClientIntent(params.prisma, claim.id, true);
+            return false;
+        }
+        const claimedVariables = readTemplateVariables(claim.payload);
+        if (
+            Boolean(params.includePast) !== (claimedVariables["includePast"] === "true")
+            || Boolean(params.suppressGreeting) !== (claimedVariables["suppressGreeting"] === "true")
+            || Boolean(params.taskOrigin) !== (claimedVariables["taskOrigin"] === "true")
+            || !isDeepStrictEqual(params.taskAutomationReference, readTaskAutomationReference(claim.payload))
+        ) {
+            // Let reconciliation validate the newer payload before materializing any rules.
             await releaseClientIntent(params.prisma, claim.id, true);
             return false;
         }
