@@ -3547,7 +3547,10 @@ describe("MessageTriggerService", () => {
             client: {
                 findFirst: jest.fn(async ({ where }: { where: { id?: number; smsAutomationEnabled?: boolean } }) => {
                     if (where.smsAutomationEnabled === false) return world.phoneClientDisabled ? { id: 1 } : null;
-                    return { smsAutomationEnabled: world.clientFlags.get(where.id ?? -1) ?? world.clientDefault };
+                    return {
+                        smsAutomationEnabled: world.clientFlags.get(where.id ?? -1) ?? world.clientDefault,
+                        phone: "010-1234-5678",
+                    };
                 }),
             },
             employee: { findFirst: jest.fn(async () => null) },
@@ -4053,6 +4056,234 @@ describe("MessageTriggerService", () => {
             const rows = await allRows(fx);
             expect(rows).toHaveLength(3);
             for (const row of rows) expect(row.resendBlockedBy).toBeNull();
+        });
+    });
+
+    describe("ordinary client dispatch after a phone edit", () => {
+        const due = new Date("2026-06-10T03:00:00Z");
+        const oldPhone = "010-1234-5678";
+        const newPhone = "010-9999-8888";
+        const phoneChangedReason = "고객 전화번호가 변경되어 이전 번호로 발송하지 않았습니다";
+
+        beforeEach(() => jest.useFakeTimers().setSystemTime(due));
+        afterEach(() => jest.useRealTimers());
+
+        const phoneEditFixture = (shape: "dated" | "immediate" | "catch-up" = "dated") => {
+            const fx = createDispatchService();
+            const oldClient = {
+                id: 1, name: "이전 고객 이름", phone: oldPhone as string | null, type: null,
+                startDate: new Date(shape === "catch-up" ? "2026-06-08" : "2026-06-10"),
+                endDate: null, serviceEndNoticeSentAt: null, createdAt: new Date("2026-06-01"),
+            };
+            const client = { ...oldClient, name: "현재 고객 이름", phone: newPhone as string | null };
+            const rule = shape === "immediate" ? createRule() : createRule({
+                eventType: MessageTriggerEventType.SERVICE_START,
+                offsetType: MessageTriggerOffsetType.AFTER_DAYS,
+                offsetDays: 0,
+                templateKey: MessageTriggerTemplateKey.SERVICE_INFO,
+            });
+            const recipe = buildClientMessageRecipe(rule, oldClient, new Date(due.getTime() - 60_000))!;
+            const job = MessageTriggerJobEntity.create({ ...recipe, branchId });
+            if (shape === "catch-up") {
+                job.payload.catchUp = {
+                    batchId: `client:${oldClient.id}:${due.toISOString()}`, sequence: 1, intervalMinutes: 3,
+                    originalScheduledFor: recipe.scheduledFor.toISOString(), predecessorDedupeKey: null,
+                };
+                job.scheduledFor = due;
+                job.dedupeKey = buildMessageRecipeDedupeKey(rule.id, `client:${oldClient.id}`, due, rule.recipientType);
+            }
+            const findProviderLog = jest.fn().mockResolvedValue(null);
+            Object.assign(fx.prisma, { message_log: { findFirst: findProviderLog } });
+            fx.prisma.client.findFirst.mockImplementation(async () => ({ phone: client.phone }));
+            const readRecipeSource = jest.spyOn(fx.service, "readClientAutomationSource").mockResolvedValue(client);
+            fx.ruleRepository.findByIdIncludingGlobal.mockResolvedValue(rule);
+            fx.jobRepository.consumeDispatchSlotsAndFindDueJobs.mockResolvedValue([job]);
+            const writes: MessageTriggerJobEntity[] = [];
+            fx.jobRepository.update.mockImplementation(async (written: MessageTriggerJobEntity) => {
+                writes.push(structuredClone(written));
+                return written;
+            });
+            const prepared: Array<{ payload: MessageTriggerJobEntity["payload"]; phone: string | null; writeCount: number }> = [];
+            const prepare = fx.deliveryService.prepareJob.getMockImplementation()!;
+            fx.deliveryService.prepareJob.mockImplementation(async (candidate: MessageTriggerJobEntity) => {
+                prepared.push({ payload: structuredClone(candidate.payload), phone: candidate.recipientPhone, writeCount: writes.length });
+                return prepare(candidate);
+            });
+            const sendToProvider = jest.fn();
+            fx.deliveryService.sendJob.mockImplementation(async (candidate: MessageTriggerJobEntity) => {
+                sendToProvider(candidate.payload.recipientPhone?.trim() || candidate.recipientPhone);
+                return true;
+            });
+            return { ...fx, client, job, rule, recipe, readRecipeSource, findProviderLog, writes, prepared, sendToProvider };
+        };
+
+        it.each([
+            ["dated", "both stale"],
+            ["immediate", "both stale"],
+            ["catch-up", "both stale"],
+            ["dated", "payload stale"],
+            ["dated", "column stale"],
+        ] as const)("rewrites the claimed %s job and sends only to the current phone (%s)", async (shape, storedReceiver) => {
+            const fx = phoneEditFixture(shape);
+            const { job, client, rule } = fx;
+            if (storedReceiver === "payload stale") job.recipientPhone = newPhone;
+            if (storedReceiver === "column stale") job.payload.recipientPhone = "  ";
+            const { scheduledFor, dedupeKey } = job;
+            const expected = {
+                ...buildClientMessageRecipe(rule, client, fx.recipe.scheduledFor)!.payload,
+                ...(job.payload.catchUp ? { catchUp: job.payload.catchUp } : {}),
+            };
+
+            await fx.service.dispatchDueJobs();
+
+            expect(fx.sendToProvider.mock.calls).toEqual([[newPhone]]);
+            expect(fx.prisma.client.findFirst).toHaveBeenCalledWith({
+                where: { id: client.id, branchId, deletedAt: null }, select: { phone: true },
+            });
+            expect(fx.findProviderLog).toHaveBeenCalledTimes(1);
+            expect(fx.findProviderLog).toHaveBeenCalledWith({
+                where: { branchId, triggerJobId: job.id, provider: "aligo_sms" }, select: { id: true },
+            });
+            expect(fx.writes[0]).toMatchObject({
+                status: "processing", claimToken: "claim-a", recipientPhone: newPhone, scheduledFor, dedupeKey,
+            });
+            expect(fx.writes[0]!.payload).toEqual(expected);
+            expect(fx.prepared).toEqual([{ payload: expected, phone: newPhone, writeCount: 1 }]);
+            expect(job.status).toBe("sent");
+        });
+
+        const expectUnchangedDispatch = async (fx: ReturnType<typeof phoneEditFixture>, job = fx.job) => {
+            const stored = structuredClone(job.payload);
+            const receiver = stored.recipientPhone?.trim() || job.recipientPhone;
+            fx.jobRepository.consumeDispatchSlotsAndFindDueJobs.mockResolvedValue([job]);
+
+            await fx.service.dispatchDueJobs();
+
+            expect(fx.sendToProvider.mock.calls).toEqual([[receiver]]);
+            expect(fx.prepared).toEqual([{ payload: stored, phone: job.recipientPhone, writeCount: 0 }]);
+            expect(fx.findProviderLog).not.toHaveBeenCalled();
+            expect(fx.readRecipeSource).not.toHaveBeenCalled();
+            expect(job.status).toBe("sent");
+        };
+
+        it.each([
+            ["same phone", oldPhone],
+            ["formatting-only edit", "01012345678"],
+            ["both unnormalized raw strings match", " fixture extension "],
+        ])("dispatches as before for %s", async (_label, phone) => {
+            const fx = phoneEditFixture();
+            fx.client.phone = phone;
+            if (phone === " fixture extension ") fx.job.payload.recipientPhone = "fixture extension";
+            await expectUnchangedDispatch(fx);
+            expect(fx.prisma.client.findFirst).toHaveBeenCalledTimes(1);
+        });
+
+        it("leaves a client row that was not found to the existing safeguard", async () => {
+            const fx = phoneEditFixture();
+            fx.prisma.client.findFirst.mockResolvedValue(null);
+            await expectUnchangedDispatch(fx);
+            expect(fx.prisma.client.findFirst).toHaveBeenCalledTimes(1);
+        });
+
+        const applyExistingPreparation = (fx: ReturnType<typeof phoneEditFixture>, hold: "quiet" | "occurrence") => {
+            fx.findProviderLog.mockResolvedValue({ id: 123 });
+            if (hold === "quiet") {
+                fx.job.quietHold = {
+                    originalScheduledFor: fx.job.scheduledFor, releaseAt: due,
+                    policyRevision: "fixture-policy", reason: "message_quiet_hours:DEFER",
+                };
+            }
+        };
+
+        const expectPhoneChangeCancellation = async (fx: ReturnType<typeof phoneEditFixture>) => {
+            await fx.service.dispatchDueJobs();
+
+            expect(fx.job).toMatchObject({ status: "canceled", cancelReason: phoneChangedReason });
+            expect(fx.writes).toEqual([expect.objectContaining({
+                status: "canceled", cancelReason: phoneChangedReason, claimToken: "claim-a",
+            })]);
+            expect(fx.deliveryService.prepareJob).not.toHaveBeenCalled();
+            expect(fx.sendToProvider).not.toHaveBeenCalled();
+        };
+
+        it.each(["missing phone", "different slot", "newer sibling"] as const)("cancels on a phone mismatch with a %s", async (cause) => {
+            const fx = phoneEditFixture();
+            if (cause === "missing phone") fx.client.phone = null;
+            if (cause === "different slot") fx.client.startDate = new Date("2026-06-11");
+            if (cause === "newer sibling") fx.jobRepository.hasNewerClientRuleSibling.mockResolvedValue(true);
+            await expectPhoneChangeCancellation(fx);
+        });
+
+        it.each(["quiet", "occurrence"] as const)("cancels a %s hold with a prepared log if the phone changed", async (hold) => {
+            const fx = phoneEditFixture();
+            applyExistingPreparation(fx, hold);
+            await expectPhoneChangeCancellation(fx);
+            expect(fx.findProviderLog).toHaveBeenCalledTimes(1);
+            expect(fx.readRecipeSource).not.toHaveBeenCalled();
+        });
+
+        it.each(["quiet", "occurrence"] as const)("dispatches a %s hold as before if the phone stayed the same", async (hold) => {
+            const fx = phoneEditFixture();
+            fx.client.phone = oldPhone;
+            applyExistingPreparation(fx, hold);
+            await expectUnchangedDispatch(fx);
+        });
+
+        it("stops before preparation when the rebuild write returns another owner's claim", async () => {
+            const fx = phoneEditFixture();
+            fx.jobRepository.update.mockResolvedValueOnce({ ...fx.job, status: "processing", claimToken: "claim-b" });
+
+            await fx.service.dispatchDueJobs();
+
+            expect(fx.jobRepository.update).toHaveBeenCalledTimes(1);
+            expect(fx.deliveryService.prepareJob).not.toHaveBeenCalled();
+            expect(fx.sendToProvider).not.toHaveBeenCalled();
+        });
+
+        it("leaves a sealed job's phone and payload to the existing authority gate", async () => {
+            const fx = phoneEditFixture();
+            fx.job.payload.agentAutomationSeal = { private: "synthetic-seal" } as never;
+            const payload = structuredClone(fx.job.payload);
+            const authority = fx.service as unknown as {
+                authorizeClaimedJobBeforePreparation: () => Promise<{ kind: "stale"; reason: string }>;
+            };
+            jest.spyOn(authority, "authorizeClaimedJobBeforePreparation").mockResolvedValue({ kind: "stale", reason: "sealed refusal" });
+
+            await fx.service.dispatchDueJobs();
+
+            expect(fx.job).toMatchObject({ recipientPhone: oldPhone, status: "canceled", cancelReason: "sealed refusal" });
+            expect(fx.job.payload).toEqual(payload);
+            expect(fx.prisma.client.findFirst).not.toHaveBeenCalled();
+            expect(fx.readRecipeSource).not.toHaveBeenCalled();
+            expect(fx.deliveryService.prepareJob).not.toHaveBeenCalled();
+            expect(fx.sendToProvider).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["caregiver", { employeeScheduleId: 10, recipientType: MessageTriggerRecipientType.PRIMARY_EMPLOYEE,
+                templateKey: MessageTriggerTemplateKey.CAREGIVER_SERVICE_START_NOTICE }],
+            ["manual", { ruleId: `${MANUAL_SMS_RULE_PREFIX}fixture` }],
+        ] as const)("dispatches a %s message to its original recipient", async (_label, overrides) => {
+            const fx = phoneEditFixture();
+            await expectUnchangedDispatch(fx, createJob(overrides));
+            expect(fx.prisma.client.findFirst).not.toHaveBeenCalled();
+        });
+
+        it("dispatches an employee assignment to the employee's original phone", async () => {
+            const fx = phoneEditFixture();
+            const schedule = createEmployeeSchedule();
+            const rule = createRule({
+                eventType: MessageTriggerEventType.EMPLOYEE_ASSIGNED,
+                recipientType: MessageTriggerRecipientType.PRIMARY_EMPLOYEE,
+                templateKey: MessageTriggerTemplateKey.EMPLOYEE_ASSIGNED,
+            });
+            const job = MessageTriggerJobEntity.create({ ...buildEmployeeAssignmentMessageRecipe(rule, schedule, due)!, branchId });
+            fx.claimedJobRead.mockResolvedValue(job);
+            fx.prisma.employee_schedule.findFirst.mockResolvedValue(schedule);
+
+            await expectUnchangedDispatch(fx, job);
+
+            expect(fx.prisma.client.findFirst).not.toHaveBeenCalled();
         });
     });
 
@@ -5367,7 +5598,7 @@ describe("MessageTriggerService", () => {
             "pre_booking", "waiting", "active", "completed", "terminated", "replacement_requested",
         ] as const;
         type EffectiveStatus = (typeof EFFECTIVE_STATUSES)[number];
-        const clientFacts = (status: EffectiveStatus) => {
+        const clientStatusFacts = (status: EffectiveStatus) => {
             switch (status) {
                 case "pre_booking":
                     return { serviceStatus: null, bookingConfirmedAt: null, startDate: kstDay(3), endDate: kstDay(20) };
@@ -5382,6 +5613,7 @@ describe("MessageTriggerService", () => {
                     return { serviceStatus: status, bookingConfirmedAt: new Date("2026-01-01"), startDate: kstDay(-3), endDate: kstDay(10) };
             }
         };
+        const clientFacts = (status: EffectiveStatus) => ({ ...clientStatusFacts(status), phone: "010-1234-5678" });
         const targets: MessageTriggerTargetClientStatus[] = ["all", "pre_booking", "waiting", "active"];
 
         const dispatchWith = async (
@@ -5394,22 +5626,24 @@ describe("MessageTriggerService", () => {
             dispatcher.ruleRepository.findByIdIncludingGlobal.mockResolvedValue(
                 createRule({ id: "rule-target", targetClientStatus: target }),
             );
-            dispatcher.prisma.client.findFirst.mockResolvedValue(clientFacts(status));
+            const readClientStatus = jest.fn().mockResolvedValue(clientFacts(status));
+            dispatcher.prisma.client.findFirst.mockImplementation(async ({ select }: { select: { phone?: boolean } }) =>
+                select.phone ? { phone: clientFacts(status).phone } : readClientStatus());
             dispatcher.jobRepository.consumeDispatchSlotsAndFindDueJobs.mockResolvedValue([job]);
             await dispatcher.service.dispatchDueJobs();
-            return { dispatcher, job };
+            return { dispatcher, job, readClientStatus };
         };
 
         it.each(targets.flatMap((target) => EFFECTIVE_STATUSES.map((status) => [
             target, status, target === "all" || target === status,
         ] as const)))("target %s with an effective %s client sends=%s", async (target, status, sends) => {
-            const { dispatcher, job } = await dispatchWith(target, status);
+            const { dispatcher, job, readClientStatus } = await dispatchWith(target, status);
 
             expect(job.status).toBe(sends ? "sent" : "canceled");
             expect(dispatcher.deliveryService.sendJob).toHaveBeenCalledTimes(sends ? 1 : 0);
             if (target === "all") {
-                // 전체 behaves exactly as before: no client read, every status sends.
-                expect(dispatcher.prisma.client.findFirst).not.toHaveBeenCalled();
+                // 전체 skips the client status read and sends for every status.
+                expect(readClientStatus).not.toHaveBeenCalled();
             }
             if (!sends) {
                 expect(job.cancelReason).toContain("target_client_status_mismatch");
@@ -5422,7 +5656,8 @@ describe("MessageTriggerService", () => {
         });
 
         it("counts an unconfirmed client WITH dates as pre_booking, whatever the stored column says", async () => {
-            const facts = { serviceStatus: "waiting", bookingConfirmedAt: null, startDate: kstDay(3), endDate: kstDay(20) };
+            const facts = { serviceStatus: "waiting", bookingConfirmedAt: null, startDate: kstDay(3), endDate: kstDay(20),
+                phone: "010-1234-5678" };
             for (const [target, sends] of [["pre_booking", true], ["waiting", false]] as const) {
                 const dispatcher = createDispatchService();
                 const job = createJob({ ruleId: "rule-target" });

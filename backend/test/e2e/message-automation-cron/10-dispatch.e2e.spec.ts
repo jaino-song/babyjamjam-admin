@@ -333,6 +333,50 @@ describeE2E("message-automation cron dispatch happy path and gates (real DB)", (
         expect((await readJob(greetingJobId!)).status).toBe("sent");
     });
 
+    it("dispatches a producer-made greeting to the client's current phone after an unsynced edit", async () => {
+        const createGreeting = async (label: string) => {
+            const { name, phone } = freshRecipientData(label);
+            const response = await harness.http().post("/clients").send({
+                name, phone, voucherClient: false, breastPump: false,
+                applyMessageAutomation: true, suppressGreetingSms: false,
+            });
+            expect(response.status).toBe(201);
+            const id = response.body.id as number;
+            trackedClientIds.push(id);
+            const job = await prisma.message_trigger_job.findFirstOrThrow({
+                where: { branchId: BRANCH_ID, clientId: id, templateKey: GREETING_TEMPLATE, status: "pending" },
+            });
+            expect(job).toMatchObject({ recipientPhone: phone, payload: { recipientPhone: phone } });
+            expect(job.scheduledFor.getTime()).toBeLessThanOrEqual(Date.now());
+            return { id, phone, job };
+        };
+
+        const changed = await createGreeting("phone-edit-before-dispatch");
+        const unchanged = await createGreeting("phone-edit-control");
+        const replacement = freshRecipientData("phone-edit-replacement");
+        await prisma.client.update({
+            where: { id: changed.id },
+            data: { phone: replacement.phone, phoneNormalized: replacement.phoneNormalized },
+        });
+
+        const callsBefore = stub.sendCalls.length;
+        // Keep the producer's time and dedupe key intact for the rebuild.
+        await harness.prepareFreshDispatchWindow();
+        await harness.tick.dispatch();
+
+        const receivers = stub.sendCalls.slice(callsBefore).map(({ receiver }) => toDigits(receiver));
+        expect(receivers.sort()).toEqual([replacement.phone, unchanged.phone].sort());
+        expect(receivers).not.toContain(changed.phone);
+        for (const [fixture, phone] of [[changed, replacement.phone], [unchanged, unchanged.phone]] as const) {
+            const row = await prisma.message_trigger_job.findUniqueOrThrow({ where: { id: fixture.job.id } });
+            expect(row).toMatchObject({
+                status: "sent", recipientPhone: phone, payload: { recipientPhone: phone },
+                scheduledFor: fixture.job.scheduledFor, dedupeKey: fixture.job.dedupeKey,
+            });
+            await expectAcceptedOnce(fixture.job.id);
+        }
+    });
+
     it("3. orders a >100 due backlog: the 100 oldest leave pending, the 5 newest remain", async () => {
         // Each client has a separate canonical greeting occurrence, even though the rule is shared.
         const backlogSize = 105;

@@ -225,6 +225,7 @@ const RESCHEDULE_JOB_NOT_AUTOMATIC_MESSAGE = "자동 발송 규칙으로 만든 
 const RESCHEDULE_JOB_TOO_SOON_MESSAGE = "곧 발송될 예정이라 시간을 바꿀 수 없어요. 1분 넘게 남은 대기 중인 문자만 바꿀 수 있어요.";
 const RESEND_JOB_CONFLICT_MESSAGE = "지금은 재전송할 수 없습니다. 자동 전송 설정과 받는 사람의 자동 문자 설정을 확인해 주세요.";
 const RESEND_TARGET_CHANGED_REASON = "발송 대상 일정이 변경되어 재전송하지 않았습니다";
+const CLIENT_RECIPIENT_PHONE_CHANGED_REASON = "고객 전화번호가 변경되어 이전 번호로 발송하지 않았습니다";
 const RESEND_NEWER_SIBLING_REASON = "새 예약 메시지가 있어 재전송하지 않았습니다";
 const CATCH_UP_PREDECESSOR_PENDING_REASON = "보충 발송 이전 순위 job이 아직 끝나지 않음";
 const MS_PER_MINUTE = 60 * 1000;
@@ -4663,8 +4664,12 @@ export class MessageTriggerService {
         job.markProcessing(claimToken);
         if (resend && automaticJob && job.ruleId !== SERVICE_RECORD_LINK_RULE_ID
             && !job.payload.agentAutomationSeal) {
-            if (!(await this.rebuildNeedsSetupJobForResend(job))) return true;
+            if (!(await this.rebuildClaimedJobFromRecipe(job, true))) return true;
         }
+        // Receipt recovery has its own recipe identity and refreshes under its
+        // parent/child fence before claim, preparation and provider admission.
+        if (!resend && automaticJob && !receiptChild && !automaticRecordLink
+            && !job.payload.agentAutomationSeal && !(await this.refreshClaimedClientRecipient(job))) return true;
         // Keep narrow legacy test doubles and third-party in-process callers
         // on the established one-step path until they provide the new
         // preparation seam. The production MessageTriggerDeliveryService
@@ -4788,7 +4793,38 @@ export class MessageTriggerService {
         return true;
     }
 
-    private async rebuildNeedsSetupJobForResend(job: MessageTriggerJobEntity): Promise<boolean> {
+    private async refreshClaimedClientRecipient(job: MessageTriggerJobEntity): Promise<boolean> {
+        const { branchId, clientId } = job;
+        if (!branchId || clientId === null || job.recipientType !== MessageTriggerRecipientType.CLIENT
+            || job.employeeScheduleId !== null || isCaregiverTriggerTemplate(job.templateKey)) return true;
+
+        const client = await this.prisma.client.findFirst({
+            where: { id: clientId, branchId, deletedAt: null },
+            select: { phone: true },
+        });
+        if (!client) return true;
+
+        const receiver = job.payload.recipientPhone?.trim() || job.recipientPhone;
+        const storedPhone = normalizePhone(receiver);
+        const currentPhone = normalizePhone(client.phone);
+        if (storedPhone === currentPhone
+            && (currentPhone !== null || (receiver?.trim() ?? "") === (client.phone?.trim() ?? ""))) return true;
+
+        // The provider acceptance key is per job and the fingerprint binds the
+        // receiver. An earlier preparation can exist without a quiet hold.
+        const providerLog = await this.prisma.message_log.findFirst({
+            where: { branchId, triggerJobId: job.id, provider: "aligo_sms" },
+            select: { id: true },
+        });
+        if (job.quietHold || providerLog) {
+            job.cancel(CLIENT_RECIPIENT_PHONE_CHANGED_REASON);
+            await this.persistTriggerJobStatus(job, "persist phone change with an existing preparation");
+            return false;
+        }
+        return this.rebuildClaimedJobFromRecipe(job, false);
+    }
+
+    private async rebuildClaimedJobFromRecipe(job: MessageTriggerJobEntity, resend: boolean): Promise<boolean> {
         const rule = job.branchId
             ? await this.ruleRepository.findByIdIncludingGlobal(job.branchId, job.ruleId)
             : null;
@@ -4829,9 +4865,9 @@ export class MessageTriggerService {
                 ? recipe.scheduledFor.toISOString() === job.payload.catchUp.originalScheduledFor
                 : recipe.dedupeKey === job.dedupeKey && (job.employeeScheduleId !== null
                     || recipe.scheduledFor.getTime() === job.scheduledFor.getTime())));
-        if (!recipe || !identityMatches) {
-            job.cancel(RESEND_TARGET_CHANGED_REASON);
-            await this.persistTriggerJobStatus(job, "persist changed resend target");
+        if (!recipe || !identityMatches || (!resend && !recipe.recipientPhone?.trim())) {
+            job.cancel(resend ? RESEND_TARGET_CHANGED_REASON : CLIENT_RECIPIENT_PHONE_CHANGED_REASON);
+            await this.persistTriggerJobStatus(job, resend ? "persist changed resend target" : "persist changed client recipient");
             return false;
         }
         if (job.employeeScheduleId === null && job.branchId && job.clientId !== null) {
@@ -4843,8 +4879,8 @@ export class MessageTriggerService {
                 excludeJobId: job.id,
                 createdAfter: job.createdAt,
             })) {
-                job.cancel(RESEND_NEWER_SIBLING_REASON);
-                await this.persistTriggerJobStatus(job, "persist newer resend sibling");
+                job.cancel(resend ? RESEND_NEWER_SIBLING_REASON : CLIENT_RECIPIENT_PHONE_CHANGED_REASON);
+                await this.persistTriggerJobStatus(job, resend ? "persist newer resend sibling" : "persist newer client rule sibling");
                 return false;
             }
         }
@@ -4855,6 +4891,11 @@ export class MessageTriggerService {
         };
         job.recipientPhone = recipe.recipientPhone ?? null;
         // The gate binds the stored digest, so persist before either delivery path.
+        if (!resend) {
+            const stored = await this.jobRepository.update(job);
+            return stored.status === "processing" && stored.claimToken === job.claimToken
+                && stored.processingDeadlineAt?.getTime() === job.processingDeadlineAt?.getTime();
+        }
         // Preserve processing + cancelReason as the durable resend recovery mark.
         const setupReason = job.cancelReason;
         try {
