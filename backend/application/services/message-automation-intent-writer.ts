@@ -269,6 +269,7 @@ async function persistMessageAutomationIntent(
         },
         update: params.kind === "client_dates" || params.refreshServiceRecordLink ? {} : {
             status: "failed",
+            claimToken: null,
             scheduledFor: params.intentAt,
             sentAt: null,
             canceledAt: null,

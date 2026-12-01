@@ -103,6 +103,7 @@ describe("MessageAutomationIntentService", () => {
             expect.objectContaining({
                 // Branch-pinned so the tenant extension accepts it under enforce.
                 where: expect.objectContaining({ branchId: "branch-1" }),
+                update: expect.objectContaining({ claimToken: null, attempts: 0, nextAttemptAt: intentAt }),
                 create: expect.objectContaining({
                     branchId: "branch-1",
                     clientId: 31,
@@ -1318,6 +1319,7 @@ describe("MessageAutomationIntentService", () => {
         await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
         const before = structuredClone([...rows.values()]);
         await write("c1"); // Immutable upsert cannot replace that lease or payload.
+        expect(writer.message_trigger_job.upsert).toHaveBeenLastCalledWith(expect.objectContaining({ update: {} }));
         expect([...rows.values()]).toEqual(before);
         resolve();
         if (outcome === "failure") await expect(consuming).rejects.toThrow("write conflict");

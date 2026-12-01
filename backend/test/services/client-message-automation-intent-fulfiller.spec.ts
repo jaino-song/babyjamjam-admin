@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { createAgentAutomationTaskCommitReference } from "application/agent/agent-automation-storage.schema";
 import { fulfillClientMessageAutomationIntent } from "application/services/client-message-automation-intent-fulfiller";
+import { persistClientMessageAutomationIntent } from "application/services/message-automation-intent-writer";
 import {
     MESSAGE_AUTOMATION_INTENT_RETRY_REASON,
     MESSAGE_AUTOMATION_INTENT_RULE_ID,
@@ -205,6 +206,72 @@ describe("fulfillClientMessageAutomationIntent realtime hints", () => {
 
         await expect(run()).resolves.toBe(false);
         expect(stored).toEqual(newerClaim);
+        expect(prisma.message_trigger_job.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it.each(["mismatch", "generation error"] as const)("an obsolete %s release leaves an unclaimed replacement due", async (outcome) => {
+        const { run, prisma, triggerService } = setup();
+        const intentAt = new Date("2026-08-20T01:08:00.000Z");
+        const stored = {
+            id: "intent-1",
+            ruleId: MESSAGE_AUTOMATION_INTENT_RULE_ID,
+            status: "failed",
+            cancelReason: MESSAGE_AUTOMATION_INTENT_RETRY_REASON,
+            canceledByUser: false,
+            claimToken: null as string | null,
+            attempts: 0,
+            nextAttemptAt: claimedAt,
+        };
+        prisma.$queryRaw.mockImplementationOnce(async () => {
+            Object.assign(stored, { claimToken, attempts: 1, nextAttemptAt: new Date("2026-08-20T01:17:03.456Z") });
+            return [{
+                id: stored.id,
+                scheduled_for: claimedAt,
+                updated_at: claimedAt,
+                claim_token: stored.claimToken,
+                payload: { templateVariables },
+            }];
+        });
+        const writer = {
+            message_trigger_rule: { findUnique: jest.fn().mockResolvedValue({ id: stored.ruleId }) },
+            message_trigger_job: { upsert: jest.fn(async ({ update }: { update: Partial<typeof stored> }) => {
+                Object.assign(stored, update);
+            }) },
+        };
+        const replaceMarker = async () => {
+            expect(stored).toMatchObject({ claimToken, attempts: 1 });
+            await persistClientMessageAutomationIntent(writer as never, {
+                branchId: "branch-1", clientId: 7, includePast: true, suppressGreeting: false, intentAt,
+            });
+        };
+        prisma.message_trigger_job.updateMany.mockImplementation(async ({ where, data }) => {
+            if (!Object.entries(where).every(([field, value]) => stored[field as keyof typeof stored] === value)) {
+                return { count: 0 };
+            }
+            Object.assign(stored, data);
+            return { count: 1 };
+        });
+
+        if (outcome === "mismatch") {
+            prisma.branch.findUnique.mockImplementationOnce(async () => {
+                await replaceMarker();
+                return { smsSenderApprovalStatus: "approved" };
+            });
+            await expect(run({ includePast: true })).resolves.toBe(false);
+        } else {
+            triggerService.syncClientRulesForClient.mockImplementationOnce(async () => {
+                await replaceMarker();
+                throw new Error("generation failed");
+            });
+            await expect(run()).rejects.toThrow("generation failed");
+        }
+
+        expect(prisma.message_trigger_job.updateMany).toHaveBeenCalledTimes(1);
+        expect({
+            result: await prisma.message_trigger_job.updateMany.mock.results[0]?.value,
+            nextAttemptAt: stored.nextAttemptAt,
+            attempts: stored.attempts,
+        }).toEqual({ result: { count: 0 }, nextAttemptAt: intentAt, attempts: 0 });
         expect(prisma.message_trigger_job.deleteMany).not.toHaveBeenCalled();
     });
 });
