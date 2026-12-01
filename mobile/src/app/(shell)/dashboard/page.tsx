@@ -10,13 +10,9 @@ import { normalizeApiError } from "@babyjamjam/shared";
 const ALL_FILTER = "전체";
 const DASHBOARD_ROUTE_BODY_CLASS = "mobile-dashboard-route";
 
-import {
-  isServiceEndingWithinDueWindow,
-  isServiceStartingWithinDueWindow,
-} from "@babyjamjam/shared/utils/dashboard-due-window";
-import { useDashboardAnalytics } from "@/hooks/useDashboardAnalytics";
+import { formatDashboardDueLabel, type DashboardDueGroup } from "@babyjamjam/shared/utils/dashboard-due-window";
+import { dashboardQueryKeys, useDashboardDue } from "@/hooks/useDashboardDue";
 import { clientQueryKeys, useDeleteClient } from "@/hooks/useClients";
-import { useInfiniteClients } from "@/hooks/useInfiniteClients";
 import { useClientMessageHistory } from "@/hooks/useClientMessageHistory";
 import { useListInfiniteScroll } from "@/hooks/useListInfiniteScroll";
 import type { Client } from "@/lib/client/types";
@@ -29,14 +25,7 @@ import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
 import { ClientDetailContent, type DetailTabId } from "@/components/app/clients/client-detail";
 import { DashboardRedesign } from "@/components/app/mobile-redesign/DashboardRedesign";
 import { ListLoadMoreSentinel } from "@/components/app/mobile-redesign/primitives";
-import {
-  deriveDashboardAnalyticsFromClients,
-  formatAnalyticsCount,
-} from "@/lib/dashboard/analytics";
-import type {
-  DashboardRedesignFilter,
-  DashboardRedesignProps,
-} from "@/components/app/mobile-redesign/DashboardRedesign";
+import { formatAnalyticsCount } from "@/lib/dashboard/analytics";
 import { MobileDetailSheet } from "@/components/app/mobile-redesign/detail-sheet";
 import type {
   DashboardAnalytic,
@@ -44,15 +33,8 @@ import type {
   SectionRows,
 } from "@/components/app/mobile-redesign/mockup-data";
 import { getMobileClientBadges } from "@/lib/client/badges";
-import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { useIssueContract } from "@/hooks/useIssueContract";
-import { useKoreaToday } from "@/hooks/useKoreaToday";
 import { compactDashboardBadges, type DashboardStatusBadge } from "./dashboard-badges";
-import {
-  dueForServiceEnd,
-  dueForServiceStart,
-  type DashboardDueInfo,
-} from "./dashboard-due";
 import "@/components/app/mobile-redesign/redesign.css";
 
 const AVATAR_TONES: NonNullable<ListRow["avatarTone"]>[] = [
@@ -87,62 +69,23 @@ function dashboardBadgesForClient(client: Client): DashboardStatusBadge[] {
   }));
 }
 
-function mergeDashboardRows(rows: DashboardStatusRow[]): ListRow[] {
-  const byClient = new Map<string | number, DashboardStatusRow>();
+function compactRowBadges(row: DashboardStatusRow): ListRow {
+  const badges = compactDashboardBadges(row.badges);
+  const primaryBadge = badges[0];
 
-  for (const row of rows) {
-    const key = row.id ?? `${row.name}-${row.meta}`;
-    const existing = byClient.get(key);
-
-    // Start rows arrive first, so they supply the due text for clients in both groups.
-    if (existing) {
-      existing.badges.push(...row.badges);
-    } else {
-      byClient.set(key, { ...row, badges: [...row.badges] });
-    }
-  }
-
-  return Array.from(byClient.values(), (row) => {
-    const compactedBadges = compactDashboardBadges(row.badges);
-    const primaryBadge = compactedBadges[0];
-
-    return {
-      ...row,
-      badge: primaryBadge?.label ?? row.badge,
-      badgeTone: primaryBadge?.tone ?? row.badgeTone,
-      badges: compactedBadges.map(({ label, tone }) => ({ label, tone })),
-    };
-  });
+  return {
+    ...row,
+    badge: primaryBadge?.label ?? row.badge,
+    badgeTone: primaryBadge?.tone ?? row.badgeTone,
+    badges: badges.map(({ label, tone }) => ({ label, tone })),
+  };
 }
 
 export default function DashboardPage() {
-  // 60s staleTime: dashboard revisits within the window reuse the cache
-  // instead of re-firing analytics + clients (and the eformsign sync burst
-  // their invalidations cascade into) on every mount.
-  const {
-    data: analytics, isLoading: analyticsLoading, isError: analyticsError,
-    isPaused: analyticsPaused, isFetching: analyticsFetching, refetch: refetchAnalytics,
-  } = useDashboardAnalytics({
-    staleTime: 60_000,
-  });
-  const {
-    allClients,
-    isLoading: clientsLoading,
-    isError: clientsError,
-    isPaused: clientsPaused,
-    hasData: clientsHasData,
-    isFetching: clientsFetching,
-    refetch: refetchClients,
-  } = useInfiniteClients({
-    staleTime: 60_000,
-  });
-  // A query started offline is paused with no data: not loading, not failed, and not yet known.
-  // It reads as loading; a disabled query is neither paused nor loading and is unaffected.
-  const clientsPending = clientsLoading || (clientsPaused && !clientsHasData);
-  const analyticsPending = analyticsLoading || (analyticsPaused && analytics === undefined);
+  const { data, isLoading, isPaused, isError, isFetching, refetch } = useDashboardDue();
+  // A query started offline is paused before its first result arrives.
+  const loading = !data && (isLoading || isPaused);
   const user = useInitialUser();
-  // The built-in calendar covers the due window until the branch calendar loads.
-  const { calendar } = useBusinessDayCalendar();
   const [activeFilter, setActiveFilter] = useState<string>(ALL_FILTER);
 
   useEffect(() => {
@@ -190,6 +133,7 @@ export default function DashboardPage() {
           }
         : previous,
     );
+    void queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
   }, [queryClient]);
   const closeDetail = useCallback(() => setSelectedClient(null), []);
   const handleEdit = useCallback((c: Client) => {
@@ -225,104 +169,70 @@ export default function DashboardPage() {
     }
   };
 
-  const now = useKoreaToday();
-  const dashboardData = useMemo<
-    Omit<DashboardRedesignProps, "activeFilter" | "onFilterChange"> & { allRows: ListRow[] }
-  >(() => {
-    const toDashboardRow = (c: Client, i: number, dueInfo: DashboardDueInfo | null): DashboardStatusRow => {
-      const badges = dashboardBadgesForClient(c);
-      const primaryBadge = badges[0];
+  const stats = data?.stats;
+  const counts = data?.counts;
+  const analytics: DashboardAnalytic[] = [
+    { label: "서비스 진행 중", value: formatAnalyticsCount(stats?.activeClients), tone: "primary", icon: User },
+    { label: "3일 내 시작 예정", value: formatAnalyticsCount(counts?.starting), tone: "orange", icon: Calendar },
+    {
+      label: "검토 필요 문서",
+      value: formatAnalyticsCount(stats?.contractsPendingSignature),
+      tone: "green",
+      icon: File,
+      urgent: (stats?.contractsPendingSignature ?? 0) > 0,
+    },
+    {
+      label: "계약서 발송 필요",
+      value: formatAnalyticsCount(stats?.contractsNotSent),
+      tone: "burgundy",
+      icon: Send,
+      urgent: (stats?.contractsNotSent ?? 0) > 0,
+    },
+  ];
+  const filters = [
+    { label: ALL_FILTER, count: counts ? String(counts.total) : "", skeleton: loading },
+    { label: "시작 예정", count: counts ? String(counts.starting) : "", skeleton: loading },
+    { label: "종료 예정", count: counts ? String(counts.ending) : "", skeleton: loading },
+  ];
 
-      return {
-        id: c.id,
-        name: c.name,
-        meta: clientMeta(c),
-        initial: clientInitial(c.name),
+  const sectionsFull = useMemo<SectionRows[]>(() => {
+    if (!data) return [];
+
+    const groupedRows: Record<DashboardDueGroup, ListRow[]> = { starting: [], ending: [] };
+    const allRows = data.rows.map((client) => {
+      const badges = dashboardBadgesForClient(client);
+      const primaryBadge = badges[0];
+      const group = groupedRows[client.due.group];
+      const row: DashboardStatusRow = {
+        id: client.id,
+        name: client.name,
+        meta: clientMeta(client),
+        initial: clientInitial(client.name),
         badge: primaryBadge?.label ?? "-",
         badgeTone: primaryBadge?.tone ?? "muted",
         badges,
-        avatarTone: pickAvatarTone(c.name, i),
-        onClick: () => openClient(c),
-        ...(dueInfo ?? {}),
+        avatarTone: pickAvatarTone(client.name, group.length),
+        onClick: () => openClient(client),
+        due: formatDashboardDueLabel(client.due, data.asOf),
+        dueTone: "urgent",
       };
-    };
 
-    const dueWindowClients = clientsPending ? [] : allClients;
-    const upcomingRows = dueWindowClients
-      .filter((c) => isServiceStartingWithinDueWindow(c, now, calendar))
-      .sort((a, b) => new Date(a.startDate!).getTime() - new Date(b.startDate!).getTime() || a.id - b.id)
-      .map((c, i) => toDashboardRow(c, i, dueForServiceStart(c, now, calendar)));
-    const endingRows = dueWindowClients
-      .filter((c) => isServiceEndingWithinDueWindow(c, now, calendar))
-      .sort((a, b) => new Date(a.endDate!).getTime() - new Date(b.endDate!).getTime() || a.id - b.id)
-      .map((c, i) => toDashboardRow(c, i, dueForServiceEnd(c, now, calendar)));
+      group.push(row);
+      return activeFilter === ALL_FILTER ? compactRowBadges(row) : row;
+    });
 
-    const derivedAnalytics = deriveDashboardAnalyticsFromClients(allClients, now);
-    const active = analytics?.activeClients ?? derivedAnalytics.activeClients;
-    // The start tile counts the rows of the 시작 예정 list.
-    const upcoming = clientsPending || !clientsHasData ? null : upcomingRows.length;
-    // Contract counts come only from the server stats; unknown shows "-" instead of a guessed 0.
-    const pendingReview = analytics?.contractsPendingSignature ?? null;
-    const pendingSend = analytics?.contractsNotSent ?? null;
-
-    const dashboardAnalytics: DashboardAnalytic[] = [
-      { label: "서비스 진행 중", value: formatAnalyticsCount(active), tone: "primary", icon: User },
-      { label: "3일 내 시작 예정", value: formatAnalyticsCount(upcoming), tone: "orange", icon: Calendar },
-      {
-        label: "검토 필요 문서",
-        value: formatAnalyticsCount(pendingReview),
-        tone: "green",
-        icon: File,
-        urgent: (pendingReview ?? 0) > 0,
-      },
-      {
-        label: "계약서 발송 필요",
-        value: formatAnalyticsCount(pendingSend),
-        tone: "burgundy",
-        icon: Send,
-        urgent: (pendingSend ?? 0) > 0,
-      },
-    ];
-
-    if (clientsPending) {
-      const filters: DashboardRedesignFilter[] = [
-        { label: ALL_FILTER, count: "", skeleton: true },
-        { label: "시작 예정", count: "", skeleton: true },
-        { label: "종료 예정", count: "", skeleton: true },
-      ];
-
-      return { analytics: dashboardAnalytics, sections: [], filters, allRows: [], loading: true };
+    let section: SectionRows;
+    if (activeFilter === "시작 예정") {
+      section = { title: `시작 예정 · ${data.counts.starting}명`, rows: groupedRows.starting };
+    } else if (activeFilter === "종료 예정") {
+      section = { title: `종료 예정 · ${data.counts.ending}명`, rows: groupedRows.ending };
+    } else {
+      section = { title: `${ALL_FILTER} · ${data.counts.total}건`, rows: allRows };
     }
+    return section.rows.length > 0 ? [section] : [];
+  }, [activeFilter, data, openClient]);
 
-    const allRows = mergeDashboardRows([...upcomingRows, ...endingRows]);
-
-    const allSections: SectionRows[] = [
-      { title: `시작 예정 · ${upcomingRows.length}명`, rows: upcomingRows },
-      { title: `종료 예정 · ${endingRows.length}명`, rows: endingRows },
-    ].filter((s) => s.rows.length > 0);
-
-    const filters: DashboardRedesignFilter[] = [
-      { label: ALL_FILTER, count: String(allRows.length) },
-      { label: "시작 예정", count: String(upcomingRows.length) },
-      { label: "종료 예정", count: String(endingRows.length) },
-    ];
-
-    return { analytics: dashboardAnalytics, sections: allSections, filters, allRows, loading: false };
-  }, [allClients, analytics, calendar, clientsHasData, clientsPending, now, openClient]);
-
-  const sectionsFull = useMemo(() => {
-    if (activeFilter === ALL_FILTER) {
-      return dashboardData.allRows.length > 0
-        ? [{ title: `${ALL_FILTER} · ${dashboardData.allRows.length}건`, rows: dashboardData.allRows }]
-        : [];
-    }
-    return dashboardData.sections.filter((s) => s.title.startsWith(activeFilter));
-  }, [dashboardData.allRows, dashboardData.sections, activeFilter]);
-
-  const maxFullCount = useMemo(
-    () => sectionsFull.reduce((max, section) => Math.max(max, section.rows.length), 0),
-    [sectionsFull],
-  );
+  const maxFullCount = sectionsFull[0]?.rows.length ?? 0;
 
   const { visibleCount, hasMore, sentinelRef, scrollContainerRef } =
     useListInfiniteScroll({
@@ -351,21 +261,21 @@ export default function DashboardPage() {
         onClose={closeDetail}
         list={
           <DashboardRedesign
-            analytics={dashboardData.analytics}
+            analytics={analytics}
             sections={visibleSections}
-            filters={dashboardData.filters}
+            filters={filters}
             activeFilter={activeFilter}
             onFilterChange={setActiveFilter}
-            analyticsLoading={(analyticsPending || clientsPending) && !analytics}
-            loading={dashboardData.loading}
-            isError={clientsError && !clientsHasData}
-            isStale={clientsError && clientsHasData}
-            isAnalyticsError={analyticsError && !analytics}
-            isAnalyticsStale={analyticsError && Boolean(analytics)}
-            isRetrying={clientsFetching}
-            isRetryingAnalytics={analyticsFetching}
-            onRetry={() => { void refetchClients(); }}
-            onRetryAnalytics={() => { void refetchAnalytics(); }}
+            analyticsLoading={loading}
+            loading={loading}
+            isError={isError && !data}
+            isStale={isError && Boolean(data)}
+            isAnalyticsError={false}
+            isAnalyticsStale={false}
+            isRetrying={isFetching}
+            isRetryingAnalytics={isFetching}
+            onRetry={() => { void refetch(); }}
+            onRetryAnalytics={() => { void refetch(); }}
             scrollRef={scrollContainerRef}
             loadMore={false}
             loadMoreSentinel={

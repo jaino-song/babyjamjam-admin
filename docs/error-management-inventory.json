@@ -18973,23 +18973,7 @@
       "discovery_task_id": "1.1.10"
     },
     {
-      "path": "mobile/src/app/(shell)/dashboard/__tests__/dashboard-due.test.ts",
-      "root": "mobile/src/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
       "path": "mobile/src/app/(shell)/dashboard/dashboard-badges.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/app/(shell)/dashboard/dashboard-due.ts",
       "root": "mobile/src/",
       "kind": "runtime",
       "candidate_count": 0,
@@ -23606,14 +23590,6 @@
     },
     {
       "path": "mobile/src/hooks/useClients.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 2,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/hooks/useDashboardAnalytics.ts",
       "root": "mobile/src/",
       "kind": "runtime",
       "candidate_count": 2,
@@ -71391,42 +71367,6 @@
       "review_task": "1.1-batch-d",
       "spec_mapping_status": "mapped-em-v1",
       "spec_mapping_note": "Query hooks reject invalid shapes and propagate errors; display at reviewed normalizeApiError boundaries."
-    },
-    {
-      "id": "owner-2af38b42df37",
-      "path": "mobile/src/hooks/useDashboardAnalytics.ts",
-      "root": "mobile/src/",
-      "classification": "no-direct-error-boundary",
-      "reason": "Throws plain English Errors (L23, L28); the dashboard analytics page authors its own copy, so no user-facing message is authored here.",
-      "seams": [
-        {
-          "line": 23,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 28,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.10",
-      "spec_ids": [
-        "EM-FE-01",
-        "EM-FE-02"
-      ],
-      "public_codes": [],
-      "outcome_evidence": "No user-facing error behavior in this file.",
-      "consumer_paths": [
-        "mobile/src/components/app/root/contracts-prefetch-coordinator.tsx"
-      ],
-      "test_evidence": [],
-      "followup_task": null,
-      "review_task": "1.1-batch-d",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "Throws plain English Errors; page authors its own copy so normalization belongs at client."
     },
     {
       "id": "owner-13dcf7a38dc9",
