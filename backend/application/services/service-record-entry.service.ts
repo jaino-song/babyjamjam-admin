@@ -795,21 +795,48 @@ export class ServiceRecordEntryService {
             for (const scheduleId of result.scheduleIds) {
                 try {
                     await messageTriggerService.syncEmployeeAssignmentRulesForSchedule(branchId, scheduleId, true);
-                } catch {
-                    this.logger.error({ message: "Failed to resync assignment trigger rules after caregiver period fit", caseId, scheduleId });
+                } catch (error) {
+                    const { errorName, errorCode } = this.describeFailure(error);
+                    this.logger.error({
+                        message: "Failed to resync assignment trigger rules after caregiver period fit",
+                        caseId, scheduleId, errorName, errorCode,
+                    });
                 }
             }
             try {
                 await messageTriggerService.syncClientRulesForClient(branchId, clientId, false);
-            } catch {
-                this.logger.error({ message: "Failed to resync client trigger rules after caregiver period fit", caseId });
+            } catch (error) {
+                const { errorName, errorCode } = this.describeFailure(error);
+                this.logger.error({
+                    message: "Failed to resync client trigger rules after caregiver period fit",
+                    caseId, errorName, errorCode,
+                });
             }
         } catch (error) {
-            if (error instanceof HttpException) {
-                this.logger.warn({ message: "Caregiver period fit refused", caseId, status: error.getStatus() });
+            const { errorName, errorCode, httpStatus } = this.describeFailure(error);
+            if (httpStatus !== null) {
+                this.logger.warn({ message: "Caregiver period fit refused", caseId, status: httpStatus, errorName, errorCode });
             } else {
-                this.logger.error({ message: "Caregiver period fit failed", caseId });
+                this.logger.error({ message: "Caregiver period fit failed", caseId, errorName, errorCode });
             }
+        }
+    }
+
+    private describeFailure(error: unknown): { errorName: string; errorCode: string | null; httpStatus: number | null } {
+        try {
+            if (!(error instanceof Error)) {
+                return { errorName: "non-error", errorCode: null, httpStatus: null };
+            }
+            const code = Object.prototype.hasOwnProperty.call(error, "code")
+                ? (error as Error & { code: unknown }).code
+                : null;
+            return {
+                errorName: error.name,
+                errorCode: typeof code === "string" ? code : null,
+                httpStatus: error instanceof HttpException ? error.getStatus() : null,
+            };
+        } catch {
+            return { errorName: "non-error", errorCode: null, httpStatus: null };
         }
     }
 

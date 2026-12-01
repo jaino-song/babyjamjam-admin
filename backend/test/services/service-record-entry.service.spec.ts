@@ -1,5 +1,6 @@
 import { checkWriteArgs } from "infrastructure/database/tenant-isolation.extension";
 import { BadRequestException, ConflictException, Logger } from "@nestjs/common";
+import { Prisma } from "@prisma/client";
 import { validate } from "class-validator";
 
 import { ServiceRecordEntryService } from "application/services/service-record-entry.service";
@@ -2424,37 +2425,105 @@ describe("ServiceRecordEntryService automatic end-date fit", () => {
             .toEqual(endDate === oldEndDate ? [] : [[{ caseId: CASE_ID, oldEndDate, newEndDate }]]);
     });
 
+    const failureWithoutPrototype = () => Object.assign(Object.create(null), { code: "secret detail" });
+
     it.each([
-        { failure: new ConflictException("private overlap details"), level: "warn", status: 409 },
-        { failure: new Error("private write details"), level: "error" },
-    ])("keeps the saved session when fit fails and logs one $level", async ({ failure, level, status }) => {
+        {
+            kind: "a Prisma error",
+            failure: () => new Prisma.PrismaClientKnownRequestError("secret detail", { code: "P2028", clientVersion: "test" }),
+            errorName: "PrismaClientKnownRequestError",
+            errorCode: "P2028",
+        },
+        { kind: "a plain Error", failure: () => new Error("secret detail"), errorName: "Error", errorCode: null },
+        {
+            kind: "an Error with an inherited string code",
+            failure: () => {
+                const prototype = Object.create(Error.prototype, { code: { value: "secret detail" } });
+                return Object.setPrototypeOf(new Error("secret detail"), prototype);
+            },
+            errorName: "Error",
+            errorCode: null,
+        },
+        {
+            kind: "an Error with an own numeric code",
+            failure: () => Object.assign(new Error("secret detail"), { code: 42 }),
+            errorName: "Error",
+            errorCode: null,
+        },
+        { kind: "a string", failure: () => "secret detail", errorName: "non-error", errorCode: null },
+        { kind: "an object without a prototype", failure: failureWithoutPrototype, errorName: "non-error", errorCode: null },
+        {
+            kind: "a revoked proxy",
+            failure: () => {
+                const { proxy, revoke } = Proxy.revocable({}, {});
+                revoke();
+                return proxy;
+            },
+            errorName: "non-error",
+            errorCode: null,
+        },
+    ])("keeps the saved session when fit fails with $kind", async ({ failure, errorName, errorCode }) => {
         const h = setup();
-        h.fitInTransaction.mockRejectedValue(failure);
+        h.fitInTransaction.mockRejectedValue(failure());
         await expect(h.automaticService.upsertSession(context, lastSession, createDto({ serviceDate: newEndDate }), true))
             .resolves.toMatchObject({ sessionIndex: lastSession, serviceDate: new Date(newEndDate), locked: true, clientSignature: SIGNATURE });
         expect(h.prisma.$transaction).toHaveBeenCalledTimes(2);
         expect(h.fitInTransaction).toHaveBeenCalledTimes(1);
         expect(h.messages.syncEmployeeAssignmentRulesForSchedule).not.toHaveBeenCalled();
         expect(h.messages.syncClientRulesForClient).not.toHaveBeenCalled();
-        const failureLog = level === "warn" ? warn : error;
-        expect(failureLog).toHaveBeenCalledTimes(1);
-        expect(failureLog).toHaveBeenCalledWith(expect.objectContaining({ caseId: CASE_ID, ...(status ? { status } : {}) }));
-        expect(JSON.stringify(failureLog.mock.calls)).not.toContain(failure.message);
-        expect(level === "warn" ? error : warn).not.toHaveBeenCalled();
+        expect(error.mock.calls).toEqual([[{ message: "Caregiver period fit failed", caseId: CASE_ID, errorName, errorCode }]]);
+        expect(warn).not.toHaveBeenCalled();
+        expect(JSON.stringify([log.mock.calls, warn.mock.calls, error.mock.calls])).not.toContain("secret detail");
     });
 
-    it.each(["schedule", "client"])("keeps the saved session when %s rule sync rejects", async (kind) => {
+    it("keeps the saved session and logs one warning when the fit is refused", async () => {
         const h = setup();
-        const sync = kind === "schedule"
-            ? h.messages.syncEmployeeAssignmentRulesForSchedule : h.messages.syncClientRulesForClient;
-        sync.mockRejectedValueOnce(new Error("private rule details"));
+        h.fitInTransaction.mockRejectedValue(new ConflictException("secret detail"));
         await expect(h.automaticService.upsertSession(context, lastSession, createDto({ serviceDate: newEndDate }), true))
-            .resolves.toMatchObject({ locked: true, serviceDate: new Date(newEndDate) });
-        expect(h.messages.syncEmployeeAssignmentRulesForSchedule.mock.calls).toEqual([[BRANCH_ID, 10, true], [BRANCH_ID, 11, true]]);
-        expect(h.messages.syncClientRulesForClient.mock.calls).toEqual([[BRANCH_ID, clientId, false]]);
-        expect(error).toHaveBeenCalledTimes(1);
-        expect(error).toHaveBeenCalledWith(expect.objectContaining({ caseId: CASE_ID }));
-        expect(JSON.stringify(error.mock.calls)).not.toContain("private rule details");
+            .resolves.toMatchObject({ sessionIndex: lastSession, serviceDate: new Date(newEndDate), locked: true, clientSignature: SIGNATURE });
+        expect(h.prisma.$transaction).toHaveBeenCalledTimes(2);
+        expect(h.fitInTransaction).toHaveBeenCalledTimes(1);
+        expect(h.messages.syncEmployeeAssignmentRulesForSchedule).not.toHaveBeenCalled();
+        expect(h.messages.syncClientRulesForClient).not.toHaveBeenCalled();
+        expect(warn.mock.calls).toEqual([[
+            { message: "Caregiver period fit refused", caseId: CASE_ID, status: 409, errorName: "ConflictException", errorCode: null },
+        ]]);
+        expect(error).not.toHaveBeenCalled();
+        expect(JSON.stringify([log.mock.calls, warn.mock.calls, error.mock.calls])).not.toContain("secret detail");
+    });
+
+    describe.each([
+        {
+            kind: "schedule",
+            method: "syncEmployeeAssignmentRulesForSchedule",
+            details: { message: "Failed to resync assignment trigger rules after caregiver period fit", scheduleId: 10 },
+        },
+        {
+            kind: "client",
+            method: "syncClientRulesForClient",
+            details: { message: "Failed to resync client trigger rules after caregiver period fit" },
+        },
+    ] as const)("$kind rule sync", ({ method, details }) => {
+        it.each([
+            {
+                kind: "a Prisma error",
+                failure: () => new Prisma.PrismaClientKnownRequestError("secret detail", { code: "P2034", clientVersion: "test" }),
+                errorName: "PrismaClientKnownRequestError",
+                errorCode: "P2034",
+            },
+            { kind: "a plain Error", failure: () => new Error("secret detail"), errorName: "Error", errorCode: null },
+            { kind: "an object without a prototype", failure: failureWithoutPrototype, errorName: "non-error", errorCode: null },
+        ])("keeps the saved session when sync fails with $kind", async ({ failure, errorName, errorCode }) => {
+            const h = setup();
+            h.messages[method].mockRejectedValueOnce(failure());
+            await expect(h.automaticService.upsertSession(context, lastSession, createDto({ serviceDate: newEndDate }), true))
+                .resolves.toMatchObject({ sessionIndex: lastSession, serviceDate: new Date(newEndDate), locked: true, clientSignature: SIGNATURE });
+            expect(h.messages.syncEmployeeAssignmentRulesForSchedule.mock.calls).toEqual([[BRANCH_ID, 10, true], [BRANCH_ID, 11, true]]);
+            expect(h.messages.syncClientRulesForClient.mock.calls).toEqual([[BRANCH_ID, clientId, false]]);
+            expect(error.mock.calls).toEqual([[{ ...details, caseId: CASE_ID, errorName, errorCode }]]);
+            expect(warn).not.toHaveBeenCalled();
+            expect(JSON.stringify([log.mock.calls, warn.mock.calls, error.mock.calls])).not.toContain("secret detail");
+        });
     });
 
     it("does not attempt the fit when the session transaction refuses the date", async () => {
