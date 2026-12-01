@@ -12,6 +12,7 @@ type FulfillFlags = Pick<Parameters<typeof fulfillClientMessageAutomationIntent>
 
 describe("fulfillClientMessageAutomationIntent realtime hints", () => {
     const claimedAt = new Date("2026-08-20T01:07:03.456Z");
+    const claimToken = "claim-token-1";
     const templateVariables = { intentKind: "client", includePast: "false", suppressGreeting: "false" };
     const taskReference = (taskRevision: number) => createAgentAutomationTaskCommitReference({
         actionId: "70000000-0000-4000-8000-000000000004",
@@ -29,7 +30,13 @@ describe("fulfillClientMessageAutomationIntent realtime hints", () => {
         const prisma = {
             $queryRaw: jest.fn().mockImplementation(async () => {
                 observed.push(`claim:${isEntityChangeHintsSuppressed()}`);
-                return [{ id: "intent-1", scheduled_for: new Date("2026-08-20T01:02:03.000Z"), updated_at: claimedAt, payload }];
+                return [{
+                    id: "intent-1",
+                    scheduled_for: new Date("2026-08-20T01:02:03.000Z"),
+                    updated_at: claimedAt,
+                    payload,
+                    claim_token: claimToken,
+                }];
             }),
             branch: {
                 findUnique: jest.fn().mockImplementation(async () => ({ smsSenderApprovalStatus: branchStatuses.shift() ?? "approved" })),
@@ -124,14 +131,11 @@ describe("fulfillClientMessageAutomationIntent realtime hints", () => {
         expect(prisma.message_trigger_job.deleteMany).not.toHaveBeenCalled();
     });
 
-    it("deletes only the version returned by the claim", async () => {
+    it("deletes only the version and token returned by the claim", async () => {
         const { prisma, run } = setup();
 
         await expect(run()).resolves.toBe(true);
 
-        const claimSql = (prisma.$queryRaw.mock.calls[0][0] as Prisma.Sql).strings.join("");
-        expect(claimSql).toMatch(/RETURNING\s+job\.id,\s*job\.scheduled_for,\s*job\.updated_at,\s*job\.payload,\s*candidate\.is_approved/);
-        expect(claimSql).toMatch(/SELECT\s+id,\s*scheduled_for,\s*updated_at,\s*payload\s+FROM updated/);
         expect(prisma.message_trigger_job.deleteMany).toHaveBeenCalledWith({
             where: {
                 id: "intent-1",
@@ -141,8 +145,14 @@ describe("fulfillClientMessageAutomationIntent realtime hints", () => {
                 canceledByUser: false,
                 updatedAt: claimedAt,
                 attempts: { gt: 0 },
+                claimToken,
             },
         });
+
+        const claimSql = (prisma.$queryRaw.mock.calls[0][0] as Prisma.Sql).strings.join("");
+        expect(claimSql).toContain("claim_token = gen_random_uuid()::text");
+        expect(claimSql).toMatch(/RETURNING\s+job\.id,\s*job\.scheduled_for,\s*job\.updated_at,\s*job\.payload,\s*job\.claim_token,\s*candidate\.is_approved/);
+        expect(claimSql).toMatch(/SELECT\s+id,\s*scheduled_for,\s*updated_at,\s*payload,\s*claim_token\s+FROM updated/);
     });
 
     it("suppresses the lease release when generation fails", async () => {

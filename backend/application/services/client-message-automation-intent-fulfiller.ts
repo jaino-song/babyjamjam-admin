@@ -28,14 +28,14 @@ export async function fulfillClientMessageAutomationIntent(params: {
     // Internal intent rows start at attempts=0. The first approved claim promotes the row to 1
     // while persisting its batch anchor; later claims retain that anchor for deterministic retries.
     // Lease claim on an internal intent row (rule MESSAGE_AUTOMATION_INTENT_RULE_ID, which every user-facing
-    // job list excludes): it only moves scheduled_for / attempts / next_attempt_at / updated_at, none of
-    // which a screen renders, so it emits no realtime hint. The deletes and the jobs this fulfilment creates
-    // (syncClientRulesForClient) are not wrapped.
+    // job list excludes): the lease fields and batch anchor are internal, so it emits no realtime hint.
+    // The deletes and the jobs this fulfilment creates (syncClientRulesForClient) are not wrapped.
     const claimed = await withoutEntityChangeHints(() => params.prisma.$queryRaw<Array<{
         id: string;
         scheduled_for: Date | string;
         updated_at: Date | string;
         payload: Prisma.JsonValue;
+        claim_token: string;
     }>>(Prisma.sql`
         WITH claim_clock AS (
             SELECT date_trunc('milliseconds', clock_timestamp()) AS claimed_at
@@ -75,12 +75,13 @@ export async function fulfillClientMessageAutomationIntent(params: {
                     ELSE candidate.claimed_at
                         + (${RETRY_DELAY_MS} * interval '1 millisecond')
                 END,
-                updated_at = candidate.claimed_at
+                updated_at = candidate.claimed_at,
+                claim_token = gen_random_uuid()::text
             FROM candidate
             WHERE job.id = candidate.id
-            RETURNING job.id, job.scheduled_for, job.updated_at, job.payload, candidate.is_approved
+            RETURNING job.id, job.scheduled_for, job.updated_at, job.payload, job.claim_token, candidate.is_approved
         )
-        SELECT id, scheduled_for, updated_at, payload
+        SELECT id, scheduled_for, updated_at, payload, claim_token
         FROM updated
         WHERE is_approved;
     `));
@@ -139,6 +140,7 @@ export async function fulfillClientMessageAutomationIntent(params: {
                 canceledByUser: false,
                 updatedAt: claim.updated_at instanceof Date ? claim.updated_at : new Date(claim.updated_at),
                 attempts: { gt: 0 },
+                claimToken: claim.claim_token,
             },
         });
         return true;

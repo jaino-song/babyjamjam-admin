@@ -25,6 +25,7 @@ describe("MessageAutomationIntentService", () => {
                 scheduled_for: new Date("2026-08-20T01:02:03.000Z"),
                 updated_at: new Date("2026-08-20T01:02:04.000Z"),
                 payload: clientPayload,
+                claim_token: "claim-token-1",
             }]),
             branch: {
                 findUnique: jest.fn().mockResolvedValue({
@@ -396,6 +397,7 @@ describe("MessageAutomationIntentService", () => {
                 templateVariables: { ...clientPayload.templateVariables, taskOrigin: "true" },
                 taskAutomationReference,
             },
+            claim_token: "claim-token-1",
         }]);
 
         await expect(service.fulfillClientIntent({
@@ -456,12 +458,14 @@ describe("MessageAutomationIntentService", () => {
                 scheduled_for: revokedClaimAt,
                 updated_at: revokedClaimAt,
                 payload: clientPayload,
+                claim_token: "claim-token-1",
             }])
             .mockResolvedValueOnce([{
                 id: "intent-1",
                 scheduled_for: restoredClaimAt,
                 updated_at: restoredClaimAt,
                 payload: clientPayload,
+                claim_token: "claim-token-2",
             }]);
         prisma.branch.findUnique
             .mockResolvedValueOnce({ smsSenderApprovalStatus: "pending" })
@@ -525,6 +529,7 @@ describe("MessageAutomationIntentService", () => {
                 scheduled_for: firstApprovedClaimAt,
                 updated_at: firstApprovedClaimAt,
                 payload: clientPayload,
+                claim_token: "claim-token-1",
             }]);
 
             await service.persistClientIntent(transaction as never, {
@@ -609,6 +614,7 @@ describe("MessageAutomationIntentService", () => {
                 scheduled_for: new Date("2026-08-20T01:02:03.000Z"),
                 updated_at: new Date("2026-08-20T01:02:04.000Z"),
                 payload: clientPayload,
+                claim_token: "claim-token-1",
             }])
             .mockResolvedValueOnce([]);
         const params = {
@@ -929,6 +935,7 @@ describe("MessageAutomationIntentService", () => {
                 scheduled_for: new Date("2026-08-20T01:02:03.000Z"),
                 updated_at: new Date("2026-08-20T01:02:04.000Z"),
                 payload: { templateVariables: { ...clientPayload.templateVariables, suppressGreeting: "true" } },
+                claim_token: "claim-token-1",
             }])
             .mockResolvedValueOnce([{
                 id: "schedule-intent",
