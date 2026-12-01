@@ -928,14 +928,16 @@ export class AdminServiceRecordEditService {
         const resumeExtras = response.warnings === undefined || assignmentPeriods === undefined
             ? {}
             : { assignmentPeriods };
-        const startDate = typeof source.startDate === "string" ? source.startDate : preview.after.startDate;
         return {
             ...response,
             ...resumeExtras,
-            ...(materializedEndDate && materializedEndDate !== source.endDate && startDate !== null
+            ...(materializedEndDate
+                && materializedEndDate !== source.endDate
+                && source.sharedHousehold !== true
+                && typeof source.startDate === "string"
                 ? { period: {
                     before: { startDate: source.startDate, endDate: source.endDate },
-                    after: { startDate, endDate: materializedEndDate },
+                    after: { startDate: source.startDate, endDate: materializedEndDate },
                 } }
                 : {}),
         };

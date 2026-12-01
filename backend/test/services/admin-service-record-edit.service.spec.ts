@@ -4166,6 +4166,63 @@ describe("AdminServiceRecordEditService resume replan", () => {
             });
             expect(preview).not.toHaveProperty("assignmentPeriods");
         });
+
+        it("omits period changes for a shared-household Saturday toggle that confirm refuses", async () => {
+            const source = {
+                ...previewSourceSnapshot(),
+                sessions: [],
+                plannedSessions: null,
+                startDate: "2026-09-09",
+                endDate: "2026-09-14",
+                sharedHousehold: true,
+            };
+            const harness = createHarness({ source });
+            const started = await harness.service.startDraft(BRANCH_ID, CLIENT_ID, ACTOR_ID, {}, source.caseId);
+            if (!started.draft) throw new Error("expected a draft");
+            const activeDraft = {
+                ...started.draft,
+                changes: { serviceDays: { saturday: true, sunday: false, holiday: false } },
+            };
+            harness.repository.findDraftById.mockResolvedValue(activeDraft);
+            const preview = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+                expectedDraftVersion: activeDraft.draftVersion,
+            });
+
+            harness.repository.confirmDraft.mockImplementation(async ({ prepare }: ServiceRecordEditConfirmInput) => {
+                await prepare({ draft: activeDraft, source });
+                throw new Error("expected confirm to refuse the plan");
+            });
+            await expect(harness.service.confirmDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+                expectedDraftVersion: activeDraft.draftVersion,
+                previewId: preview.previewId,
+                idempotencyKey: "11111111-1111-4111-8111-111111111111",
+            })).rejects.toMatchObject({
+                response: { code: "REQUEST_CONFLICT", reason: "SERVICE_RECORD_SHARED_SERVICE_DAYS" },
+            });
+            expect(preview.blockingReasons).toEqual([]);
+            expect(preview).not.toHaveProperty("period");
+            expect(preview).not.toHaveProperty("assignmentPeriods");
+        });
+
+        it("omits the materialized period when a legacy case has no stored start date", async () => {
+            const source = {
+                ...previewSourceSnapshot(),
+                sessions: completeSourceSnapshot().sessions,
+                plannedSessions: null,
+                startDate: null,
+                endDate: "2026-09-04",
+            };
+            const { preview, prepare } = await previewAndConfirm(source, {
+                serviceDays: { saturday: true, sunday: false, holiday: false },
+            });
+
+            expect(preview.blockingReasons).toEqual([]);
+            const plan = prepare();
+            expect(plan.status).toBe("no_changes");
+            expect(plan.materializedPlannedSessions?.endDate).toBe("2026-09-03");
+            expect(plan.materializedPlannedSessions?.endDate).not.toBe(source.endDate);
+            expect(preview).not.toHaveProperty("period");
+        });
     });
 
     describe("PATCH", () => {
