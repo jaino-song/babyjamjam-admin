@@ -13,6 +13,7 @@ import {
     ServiceRecordScheduleValidationError,
     storedServiceDays,
 } from "application/policies/service-record-edit-preview.policy";
+import { ServiceRecordEditConflictError } from "domain/errors/service-record-edit.error";
 import {
     KOREAN_HOLIDAY_CALENDAR,
     KR_BUILTIN_CALENDAR,
@@ -200,6 +201,20 @@ describe("service-record-edit-preview.policy", () => {
             expect(confirmAssignmentWrites(src, preview.after.sessions)).toContainEqual(expect.objectContaining({
                 assignmentId: last.id, datesChanged: true,
             }));
+            expect(Object.keys(preview)).not.toContain("assignmentPeriods");
+        });
+
+        it("omits assignment periods when the moved first session makes the first assignment invalid", () => {
+            const src = novemberSource();
+            const { changes } = normalizeServiceRecordEditChanges(src, {}, {}, KR_BUILTIN_CALENDAR, {
+                sessionIndex: 1, toDate: "2026-11-18", shiftFollowing: true,
+            });
+
+            const preview = previewFor(src, changes);
+
+            expect(preview.blockingReasons).toEqual([]);
+            expect(preview.period?.after.startDate).toBe("2026-11-18");
+            expect(() => confirmAssignmentWrites(src, preview.after.sessions)).toThrow(ServiceRecordEditConflictError);
             expect(Object.keys(preview)).not.toContain("assignmentPeriods");
         });
 
