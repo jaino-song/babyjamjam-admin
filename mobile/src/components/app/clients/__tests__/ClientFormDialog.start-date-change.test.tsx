@@ -29,6 +29,7 @@ const clearPrefillName = jest.fn();
 const base = "mobile_clients_form-dialog";
 const startedTitle = "서비스 시작 후 변경";
 const recordsTitle = "제공기록지 회차 처리";
+const calendarLoadError = "공휴일 정보를 불러오지 못했어요.";
 // "서비스 시작 후 변경" is asked only while the saved service runs (2026-11-02 to 2026-11-13),
 // so the clock is pinned inside it. Only Date is faked; timers stay real.
 const DURING_SERVICE = new Date("2026-11-05T12:00:00+09:00");
@@ -134,6 +135,56 @@ describe("ClientFormDialog start-date confirmation", () => {
         update: updateMutateAsync,
     });
 
+    it("disables saving a changed service period while the calendar is loading", async () => {
+        const calendar = defaultCalendarHook();
+        const refreshForSave = jest.fn(calendar.refreshForSave);
+        mockedCalendarHook.mockReturnValue({ ...calendar, ready: false, error: null, refreshForSave });
+        await renderDialog();
+        fireEvent.change(input("endDate"), { target: { value: "2026-11-12" } });
+
+        expect(screen.getByRole("status")).toHaveTextContent("공휴일 정보를 불러오는 중이에요…");
+        const save = button("저장");
+        expect(save).toBeDisabled();
+        fireEvent.click(save);
+        expect(refreshForSave).not.toHaveBeenCalled();
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+    });
+
+    it("shows the calendar load error and retries without saving the changed period", async () => {
+        const calendar = defaultCalendarHook();
+        const refreshForSave = jest.fn(calendar.refreshForSave);
+        const retry = jest.fn();
+        mockedCalendarHook.mockReturnValue({ ...calendar, ready: false, error: "load-failed", refreshForSave, retry });
+        await renderDialog();
+        fireEvent.change(input("endDate"), { target: { value: "2026-11-12" } });
+
+        const notice = screen.getByRole("alert");
+        expect(notice).toHaveTextContent(calendarLoadError);
+        await userEvent.setup().click(within(notice).getByRole("button", { name: "다시 시도" }));
+        expect(retry).toHaveBeenCalledTimes(1);
+        expect(refreshForSave).not.toHaveBeenCalled();
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+    });
+
+    it("refuses to save from an open period confirmation when the calendar becomes unready", async () => {
+        const calendar = defaultCalendarHook();
+        const refreshForSave = jest.fn(calendar.refreshForSave);
+        mockedCalendarHook.mockReturnValue({ ...calendar, refreshForSave });
+        const { rerender, props } = await renderDialog();
+        fireEvent.change(input("endDate"), { target: { value: "2026-11-12" } });
+        fireEvent.click(button("저장"));
+        const question = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
+        expect(refreshForSave).toHaveBeenCalledTimes(1);
+
+        mockedCalendarHook.mockReturnValue({ ...calendar, ready: false, error: null, refreshForSave });
+        rerender(<ClientFormDialog {...props} />);
+        await userEvent.setup().click(within(question).getByRole("button", { name: "확인" }));
+
+        expect(refreshForSave).toHaveBeenCalledTimes(1);
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+        expect(question).not.toBeInTheDocument();
+    });
+
     it("asks before saving a duration longer than the edited period's service days", async () => {
         await renderDialog();
         fireEvent.change(input("endDate"), { target: { value: "2026-11-12" } });
@@ -182,7 +233,7 @@ describe("ClientFormDialog start-date confirmation", () => {
     });
 
     it.each([
-        [{ ok: false }, "공휴일 정보를 불러오지 못했어요."],
+        [{ ok: false }, calendarLoadError],
         [{ ok: true, calendar: KR_BUILTIN_CALENDAR, changed: true }, CALENDAR_CHANGED_FOR_SAVE_MESSAGE],
     ])("blocks a confirmed period when the save-time refresh returns %j", async (result, message) => {
         const refreshForSave = jest.fn()
