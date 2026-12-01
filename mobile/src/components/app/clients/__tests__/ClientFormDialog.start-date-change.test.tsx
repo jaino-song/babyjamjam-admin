@@ -11,6 +11,7 @@ import { useClientDialogStore } from "@/stores/client-dialog-store";
 
 import { createKrBusinessDayCalendar, KR_BUILTIN_CALENDAR } from "@/lib/date/business-days";
 import { CALENDAR_CHANGED_FOR_SAVE_MESSAGE } from "@/hooks/calendar-save-message";
+import { UNSUPPORTED_YEAR_NOTICE_TEXT } from "@/components/app/holidays/calendar-load-notice";
 import { ClientFormDialog } from "../ClientFormDialog";
 import { testClientSaveConfirmations } from "../save-confirmation.test-support";
 
@@ -60,6 +61,7 @@ const client = {
     breastPump: false,
     serviceStatus: "pre_booking",
 } as NonNullable<ComponentProps<typeof ClientFormDialog>["client"]>;
+const twoDayPeriod = { startDate: "2026-12-04", endDate: "2026-12-07", duration: 2 };
 
 const lockedError = (startDateLock?: unknown, status = 409) => ({
     response: {
@@ -185,7 +187,7 @@ describe("ClientFormDialog start-date confirmation", () => {
         expect(question).not.toBeInTheDocument();
     });
 
-    it("asks before saving a duration longer than the edited period's service days", async () => {
+    it("asks before saving a hand-typed end date with fewer service days than the duration", async () => {
         await renderDialog();
         fireEvent.change(input("endDate"), { target: { value: "2026-11-12" } });
         fireEvent.click(button("저장"));
@@ -206,11 +208,177 @@ describe("ClientFormDialog start-date confirmation", () => {
 
     it("keeps an existing duration mismatch out of an address-only save", async () => {
         await renderDialog({ endDate: "2026-11-12" });
+        expect(input("endDate")).toHaveValue("2026-11-12");
         fireEvent.change(input("address"), { target: { value: "수정 주소" } });
         fireEvent.click(button("저장"));
         await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
         expect(updateMutateAsync).toHaveBeenCalledWith({ id: client.id, dto: { address: "수정 주소" } });
         expect(screen.queryByRole("dialog", { name: "서비스 기간 확인" })).not.toBeInTheDocument();
+    });
+
+    it("moves the end date with the start date and saves without a period confirmation", async () => {
+        await renderDialog(twoDayPeriod);
+        fireEvent.change(input("startDate"), { target: { value: "2026-12-07" } });
+        await waitFor(() => expect(input("endDate")).toHaveValue("2026-12-08"));
+        fireEvent.click(button("저장"));
+
+        await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
+        expect(updateMutateAsync).toHaveBeenCalledWith({
+            id: client.id,
+            dto: { startDate: "2026-12-07", endDate: "2026-12-08", duration: 2, expectedEndDate: "2026-12-07" },
+        });
+        expect(screen.queryByRole("dialog", { name: "서비스 기간 확인" })).not.toBeInTheDocument();
+    });
+
+    it("recomputes the end date from the existing start date when duration changes", async () => {
+        jest.mocked(useOutOfPocketPriceInfos).mockReturnValue({
+            data: [{ id: 1, duration: 2, fullPrice: "900000" }, { id: 2, duration: 3, fullPrice: "950000" }],
+            isLoading: false,
+        } as ReturnType<typeof useOutOfPocketPriceInfos>);
+        await renderDialog(twoDayPeriod);
+        // Radix focuses the selected item by scrolling it into view, which JSDOM does not implement.
+        const originalScrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+        Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: jest.fn() });
+        try {
+            fireEvent.keyDown(screen.getByRole("combobox", { name: "서비스 기간" }), { key: "Enter" });
+            fireEvent.click(await screen.findByRole("option", { name: "3일" }));
+        } finally {
+            if (originalScrollIntoView) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", originalScrollIntoView);
+            else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+        }
+
+        await waitFor(() => expect(input("endDate")).toHaveValue("2026-12-08"));
+        expect(input("startDate")).toHaveValue("2026-12-04");
+    });
+
+    it("clears the end date when the start date is emptied", async () => {
+        await renderDialog(twoDayPeriod);
+        fireEvent.change(input("startDate"), { target: { value: "" } });
+        await waitFor(() => expect(input("endDate")).toHaveValue(""));
+    });
+
+    it("clears the end date when changing customer type resets the duration", async () => {
+        await renderDialog(twoDayPeriod);
+        fireEvent.click(screen.getByRole("tab", { name: "바우처 고객" }));
+        await waitFor(() => expect(input("endDate")).toHaveValue(""));
+        expect(input("startDate")).toHaveValue("2026-12-04");
+    });
+
+    it("keeps a hand-typed end date after a service-day switch and sends that value", async () => {
+        await renderDialog(twoDayPeriod);
+        fireEvent.change(input("startDate"), { target: { value: "2026-12-11" } });
+        await waitFor(() => expect(input("endDate")).toHaveValue("2026-12-14"));
+        fireEvent.change(input("endDate"), { target: { value: "2026-12-15" } });
+        await act(async () => fireEvent.click(screen.getByRole("switch", { name: "토요일" })));
+        expect(input("endDate")).toHaveValue("2026-12-15");
+        fireEvent.click(button("저장"));
+
+        const question = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
+        fireEvent.click(within(question).getByRole("button", { name: "확인" }));
+        await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
+        expect(updateMutateAsync).toHaveBeenCalledWith({
+            id: client.id,
+            dto: {
+                startDate: "2026-12-11", endDate: "2026-12-15", duration: 2, expectedEndDate: "2026-12-07",
+                allowSaturdayService: true, allowBusinessDayMismatch: true,
+            },
+        });
+    });
+
+    it("replaces a hand-typed end date on the next start-date edit", async () => {
+        await renderDialog(twoDayPeriod);
+        fireEvent.change(input("endDate"), { target: { value: "2026-12-10" } });
+        fireEvent.change(input("startDate"), { target: { value: "2026-12-07" } });
+        await waitFor(() => expect(input("endDate")).toHaveValue("2026-12-08"));
+    });
+
+    it("recomputes an auto end date when Saturday service is enabled", async () => {
+        await renderDialog(twoDayPeriod);
+        fireEvent.change(input("startDate"), { target: { value: "2026-12-11" } });
+        await waitFor(() => expect(input("endDate")).toHaveValue("2026-12-14"));
+        fireEvent.click(screen.getByRole("switch", { name: "토요일" }));
+        await waitFor(() => expect(input("endDate")).toHaveValue("2026-12-12"));
+        fireEvent.click(button("저장"));
+
+        await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
+        expect(updateMutateAsync.mock.calls[0][0].dto).toMatchObject({ endDate: "2026-12-12", allowSaturdayService: true });
+        expect(updateMutateAsync.mock.calls[0][0].dto).not.toHaveProperty("allowBusinessDayMismatch");
+    });
+
+    it("calculates a cross-year end date once both requested years are ready", async () => {
+        const initialCalendar = createKrBusinessDayCalendar([], { supportedYears: [2026, 2027] });
+        const loadedCalendar = createKrBusinessDayCalendar([], { supportedYears: [2032, 2033] });
+        const calculateBeforeLoad = jest.spyOn(initialCalendar, "calcEndDateBusinessDays");
+        const calculateAfterLoad = jest.spyOn(loadedCalendar, "calcEndDateBusinessDays");
+        let ready = false;
+        mockedCalendarHook.mockImplementation((options) => {
+            const loadingNewYears = options?.extraYears?.includes(2032);
+            return {
+                ...defaultCalendarHook(),
+                ready: !loadingNewYears || ready,
+                calendar: loadingNewYears && ready ? loadedCalendar : initialCalendar,
+            };
+        });
+        const { props, rerender } = await renderDialog(twoDayPeriod);
+        await act(async () => fireEvent.change(input("startDate"), { target: { value: "2032-12-31" } }));
+        expect(mockedCalendarHook).toHaveBeenLastCalledWith({ extraYears: [2032, 2033, 2026] });
+        expect(input("endDate")).toHaveValue("2026-12-07");
+        expect(calculateBeforeLoad).not.toHaveBeenCalled();
+
+        ready = true;
+        rerender(<ClientFormDialog {...props} />);
+        await waitFor(() => expect(input("endDate")).toHaveValue("2033-01-03"));
+        expect(mockedCalendarHook).toHaveBeenLastCalledWith({ extraYears: [2032, 2033] });
+        expect(calculateAfterLoad).toHaveBeenCalledTimes(1);
+        expect(calculateAfterLoad).toHaveBeenCalledWith("2032-12-31", 2);
+    });
+
+    it("clears the end date and blocks saving when the calendar cannot cover the period", async () => {
+        const calendar = createKrBusinessDayCalendar([], { supportedYears: [2026] });
+        const refreshForSave = jest.fn();
+        mockedCalendarHook.mockReturnValue({ ...defaultCalendarHook(), calendar, refreshForSave });
+        await renderDialog(twoDayPeriod);
+        fireEvent.change(input("startDate"), { target: { value: "2026-12-31" } });
+
+        expect(await screen.findByText(UNSUPPORTED_YEAR_NOTICE_TEXT)).toBeInTheDocument();
+        expect(input("endDate")).toHaveValue("");
+        expect(button("저장")).toBeDisabled();
+        fireEvent.click(button("저장"));
+        expect(refreshForSave).not.toHaveBeenCalled();
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])("updates an auto end date and stops the save when the fresh calendar differs (changed: %s)", async (changed) => {
+        const calendar = createKrBusinessDayCalendar(["2026-12-08"], { supportedYears: [2026, 2027] });
+        const refreshForSave = jest.fn().mockResolvedValue({ ok: true, calendar, changed });
+        mockedCalendarHook.mockReturnValue({ ...defaultCalendarHook(), refreshForSave });
+        await renderDialog(twoDayPeriod);
+        fireEvent.change(input("startDate"), { target: { value: "2026-12-07" } });
+        await waitFor(() => expect(input("endDate")).toHaveValue("2026-12-08"));
+        fireEvent.click(button("저장"));
+
+        expect(await screen.findByText(CALENDAR_CHANGED_FOR_SAVE_MESSAGE)).toBeInTheDocument();
+        expect(input("endDate")).toHaveValue("2026-12-09");
+        expect(refreshForSave).toHaveBeenCalledTimes(1);
+        expect(screen.queryByRole("dialog", { name: "서비스 기간 확인" })).not.toBeInTheDocument();
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+    });
+
+    it("keeps a hand-typed end date when the fresh calendar would recalculate it", async () => {
+        const calendar = createKrBusinessDayCalendar(["2026-12-08"], { supportedYears: [2026, 2027] });
+        const refreshForSave = jest.fn().mockResolvedValue({ ok: true, calendar, changed: false });
+        mockedCalendarHook.mockReturnValue({ ...defaultCalendarHook(), refreshForSave });
+        await renderDialog(twoDayPeriod);
+        fireEvent.change(input("startDate"), { target: { value: "2026-12-07" } });
+        await waitFor(() => expect(input("endDate")).toHaveValue("2026-12-08"));
+        fireEvent.change(input("endDate"), { target: { value: "2026-12-10" } });
+        fireEvent.click(button("저장"));
+
+        const question = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
+        fireEvent.click(within(question).getByRole("button", { name: "확인" }));
+        await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
+        expect(updateMutateAsync.mock.calls[0][0].dto).toMatchObject({ endDate: "2026-12-10", allowBusinessDayMismatch: true });
+        expect(screen.queryByText(CALENDAR_CHANGED_FOR_SAVE_MESSAGE)).not.toBeInTheDocument();
     });
 
     it("requests the future period's calendar year and uses the refreshed calendar for the check", async () => {

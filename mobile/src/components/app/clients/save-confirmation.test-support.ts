@@ -194,7 +194,7 @@ export function testClientSaveConfirmations({ open, edit, update }: SaveConfirma
     });
 
     it.each([
-      { title: periodTitle, action: "확인", contract: null, endDate: "2026-11-13", mismatch: true },
+      { title: periodTitle, action: "확인", contract: null, endDate: "2026-11-12", mismatch: true },
       { title: documentTitle, action: "수정", contract: "completed", endDate: "2026-11-16", mismatch: false },
     ] as const)("retries a running service with CONFIRM_STARTED after $title", async ({
       title, action, contract, endDate, mismatch,
