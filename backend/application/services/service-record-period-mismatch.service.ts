@@ -79,7 +79,7 @@ export class ServiceRecordPeriodMismatchService {
         @Optional() private readonly agentAutomationRecordStore?: AgentAutomationRecordStoreService,
     ) {}
 
-    private async loadLocked(tx: Prisma.TransactionClient, params: PeriodParams) {
+    private async loadLocked(tx: Prisma.TransactionClient, params: PeriodParams, extendEndOnly = false) {
         const { branchId, clientId } = params;
         const scope = { branchId, clientId, caseId: params.caseId };
         const selected = await resolveAdminServiceRecordTarget(tx, scope, "write");
@@ -116,12 +116,14 @@ export class ServiceRecordPeriodMismatchService {
             orderBy: { caseSessionIndex: "asc" },
         });
         const outOfPeriod = days.filter((day) => {
-            if (!record.startDate || !record.endDate || !day.locked) return false;
+            if (!record.endDate || !day.locked) return false;
             const index = day.caseSessionIndex ?? day.sessionIndex;
             const date = isoDate(day.serviceDate)!;
-            return index >= 1 && index <= total
-                && date >= offset(record.startDate, -7) && date <= offset(record.endDate, 7)
-                && (date < isoDate(record.startDate)! || date > isoDate(record.endDate)!);
+            if (!(index >= 1 && index <= total) || date > offset(record.endDate, 7)) return false;
+            const afterEnd = date > isoDate(record.endDate)!;
+            if (extendEndOnly) return afterEnd;
+            return !!record.startDate && date >= offset(record.startDate, -7)
+                && (date < isoDate(record.startDate)! || afterEnd);
         });
         return { record, client, schedules: currentSchedules, outOfPeriod, calendar, total };
     }
@@ -147,16 +149,20 @@ export class ServiceRecordPeriodMismatchService {
         return { keptSessionIndexes: indexes };
     }
 
-    async fitInTransaction(tx: Prisma.TransactionClient, params: PeriodParams): Promise<PeriodFitResult> {
+    async fitInTransaction(
+        tx: Prisma.TransactionClient,
+        params: PeriodParams,
+        { extendEndOnly = false }: { extendEndOnly?: boolean } = {},
+    ): Promise<PeriodFitResult> {
         const { branchId, clientId } = params;
-        const { record, client, schedules, outOfPeriod, calendar, total } = await this.loadLocked(tx, params);
+        const { record, client, schedules, outOfPeriod, calendar, total } = await this.loadLocked(tx, params, extendEndOnly);
         const unkept = outOfPeriod.filter((day) => day.periodMismatchKeptAt == null);
         const unchanged = { startDate: isoDate(record.startDate), endDate: isoDate(record.endDate), changed: false, scheduleIds: [] as number[] };
         if (unkept.length === 0) return unchanged;
         const dates = unkept.map((day) => isoDate(day.serviceDate)!);
-        const startDate = [unchanged.startDate!, ...dates].sort()[0]!;
+        const startDate = extendEndOnly ? unchanged.startDate : [unchanged.startDate!, ...dates].sort()[0]!;
         const endDate = [unchanged.endDate!, ...dates].sort().at(-1)!;
-        const newStart = new Date(`${startDate}T00:00:00.000Z`);
+        const newStart = extendEndOnly ? record.startDate : new Date(`${startDate}T00:00:00.000Z`);
         const newEnd = new Date(`${endDate}T00:00:00.000Z`);
         const singleton = await resolveAdminServiceRecordTarget(tx, { branchId, clientId }, "overview");
         if (singleton?.caseId !== record.id) {
@@ -164,17 +170,24 @@ export class ServiceRecordPeriodMismatchService {
             // record's bounds and its own tokens when a household has siblings.
             await tx.service_record_case.update({
                 where: { id: record.id, branchId },
-                data: { startDate: newStart, endDate: newEnd, requiredSessionCount: total, version: { increment: 1 } },
+                data: {
+                    ...(!extendEndOnly ? { startDate: newStart } : {}),
+                    endDate: newEnd, requiredSessionCount: total, version: { increment: 1 },
+                },
             });
             await this.lifecycleService.recompute(record.id, tx, calendar, { preserveVersion: true });
             await refreshTokenExpiry(tx, branchId, record.id, newEnd, { raiseOnly: true });
             return { startDate, endDate, changed: false, scheduleIds: [] };
         }
+        const clientEndDate = isoDate(client.endDate);
+        const newClientEnd = extendEndOnly && clientEndDate && clientEndDate >= endDate ? client.endDate : newEnd;
+        const clientEndMoves = isoDate(newClientEnd) !== clientEndDate;
         const writes = schedules.map((schedule) => ({
             schedule,
             data: {
-                ...(isoDate(schedule.startDate) === isoDate(client.startDate) && isoDate(schedule.startDate) !== startDate ? { startDate: newStart } : {}),
-                ...(isoDate(schedule.endDate) === isoDate(client.endDate) && isoDate(schedule.endDate) !== endDate ? { endDate: newEnd } : {}),
+                ...(!extendEndOnly && newStart && isoDate(schedule.startDate) === isoDate(client.startDate)
+                    && isoDate(schedule.startDate) !== startDate ? { startDate: newStart } : {}),
+                ...(clientEndMoves && isoDate(schedule.endDate) === clientEndDate ? { endDate: newEnd } : {}),
             },
         })).filter(({ data }) => Object.keys(data).length > 0);
         // All conflicts are checked before the fence or any date write.
@@ -195,8 +208,12 @@ export class ServiceRecordPeriodMismatchService {
         }
         await tx.client.updateMany({
             where: { id: clientId, branchId },
-            data: { startDate: newStart, endDate: newEnd,
-                serviceStatus: computeServiceStatus(client.serviceStatus, newStart, newEnd, client.bookingConfirmedAt) },
+            data: {
+                ...(!extendEndOnly ? { startDate: newStart } : {}),
+                endDate: newClientEnd,
+                serviceStatus: computeServiceStatus(client.serviceStatus, extendEndOnly ? client.startDate : newStart,
+                    newClientEnd, client.bookingConfirmedAt),
+            },
         });
         // Keep the old case period until ensureForClient has compared it with the
         // new client dates, then restore N if the legacy recapping changed it.
@@ -205,11 +222,12 @@ export class ServiceRecordPeriodMismatchService {
             await tx.service_record_case.update({
                 where: { id: record.id, branchId }, data: { requiredSessionCount: total },
             });
-            await this.lifecycleService.recompute(record.id, tx, calendar);
+            if (!extendEndOnly) await this.lifecycleService.recompute(record.id, tx, calendar);
         }
         await tx.service_record_case.update({
             where: { id: record.id, branchId }, data: { startDate: newStart, endDate: newEnd },
         });
+        if (extendEndOnly) await this.lifecycleService.recompute(record.id, tx, calendar);
         await refreshTokenExpiry(tx, branchId, record.id, newEnd, { raiseOnly: true });
         await persistReevaluationIntents(tx, { branchId, clientId, scheduleIds, intentAt: new Date() });
         return { startDate, endDate, changed: true, scheduleIds };
