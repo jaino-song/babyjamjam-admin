@@ -189,6 +189,20 @@ describe("DashboardPage load failure", () => {
     expect(screen.queryByTestId("selected-client")).not.toBeInTheDocument();
   });
 
+  it.each([
+    ["fetching", { isFetching: true, fetchStatus: "fetching" }],
+    ["paused", { isFetching: false, isPaused: true, fetchStatus: "paused" }],
+  ] as const)("keeps an unavailable deep link while its refetch is %s", (_label, result) => {
+    mockSearchParams = new URLSearchParams("clientId=99");
+    state = { ...state, data: dashboardData([]), isError: false };
+    lookup = { isSuccess: true, data: "", ...result };
+
+    render(<DashboardPage />);
+    expect(useClient).toHaveBeenCalledWith(99);
+    expect(mockReplace).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("selected-client")).not.toBeInTheDocument();
+  });
+
   it.each(["", "0", "-1", "1.5", "abc"])("clears an invalid clientId %j without a lookup", (id) => {
     mockSearchParams = new URLSearchParams({ clientId: id });
     render(<DashboardPage />);

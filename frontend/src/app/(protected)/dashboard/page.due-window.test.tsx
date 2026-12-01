@@ -187,6 +187,36 @@ describe("DashboardPage due window", () => {
     expect(fetchNextPage).toHaveBeenCalledTimes(1);
   });
 
+  it("requests another page while the sentinel stays visible after a duplicate-only page", () => {
+    Object.defineProperty(globalThis, "IntersectionObserver", {
+      configurable: true,
+      value: class {
+        constructor(private readonly callback: IntersectionObserverCallback) {}
+
+        observe(target: Element) {
+          this.callback([{ isIntersecting: true, target } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+        }
+
+        disconnect() {}
+      },
+    });
+    const first = duePage([startsToday, startsInTwoDays], { totalPages: 3 });
+    const second = duePage([startsToday, startsInTwoDays], { page: 2, totalPages: 3 });
+    mockDue([first], { hasNextPage: true });
+
+    const { container, rerender } = render(<DashboardPage />);
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
+
+    mockDue([first], { hasNextPage: true, isFetchingNextPage: true });
+    rerender(<DashboardPage />);
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
+
+    mockDue([first, second], { hasNextPage: true, isFetchingNextPage: false });
+    rerender(<DashboardPage />);
+    expect(fetchNextPage).toHaveBeenCalledTimes(2);
+    expect(rowTexts(container, "title")).toEqual(["시작오늘", "시작이틀"]);
+  });
+
   it("keeps rows and disables the sentinel after a page request fails", () => {
     mockDue([duePage([startsToday], { totalPages: 2 })], { hasNextPage: true, isError: true });
 
