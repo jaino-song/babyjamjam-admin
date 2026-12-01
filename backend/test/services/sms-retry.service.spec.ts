@@ -22,7 +22,7 @@ import { MessageTriggerJobEntity } from "domain/entities/message-trigger-job.ent
 import { createAgentAutomationTaskCommitReference } from "application/agent/agent-automation-storage.schema";
 import { agentAutomationConcreteJobDigest } from "application/services/agent-automation-job-binding";
 import { buildAutomationRetrySealVariables, readAutomationRetrySeal } from "application/services/automation-retry-seal";
-import { SERVICE_RECORD_LINK_PRE_BOOKING_REASON, SERVICE_RECORD_LINK_RESCHEDULED_REASON, SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY } from "domain/constants/service-record-link-message";
+import { SERVICE_RECORD_LINK_PRE_BOOKING_REASON, SERVICE_RECORD_LINK_RESCHEDULED_REASON, SERVICE_RECORD_LINK_RULE_ID, SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY } from "domain/constants/service-record-link-message";
 
 const CLIENT_PHONE_CHANGED_RETRY_REASON = "고객 전화번호가 변경되어 이전 번호로 자동 재발송하지 않았습니다";
 
@@ -1824,6 +1824,43 @@ describe("SmsRetryService", () => {
 
             expect(result?.status).toBe("sent");
             expect(db.client.findFirst).not.toHaveBeenCalled();
+            expect(aligoService.sendSms).toHaveBeenCalledWith(expect.objectContaining({ receiver: source.receiver }));
+        });
+
+        it("continues automatic retry when the client phone lookup returns no row", async () => {
+            const { retryService, source, db } = harness();
+            db.client.findFirst
+                .mockResolvedValueOnce({ smsAutomationEnabled: true, phone: "01087654321" }) // The existing recipient safeguard passes.
+                .mockResolvedValueOnce(null);
+            aligoService.sendSms.mockResolvedValue(okResponse);
+
+            const result = await retryService.retry(source, "automatic");
+
+            expect(db.client.findFirst).toHaveBeenCalledWith({
+                where: { id: source.clientId, branchId: source.branchId, deletedAt: null }, select: { phone: true },
+            });
+            expect(source.errorMessage).not.toBe(CLIENT_PHONE_CHANGED_RETRY_REASON);
+            expect(result?.status).toBe("sent");
+            expect(logRepository.startRetryAttempt).toHaveBeenCalledTimes(1);
+            expect(aligoService.sendSms).toHaveBeenCalledWith(expect.objectContaining({ receiver: source.receiver }));
+        });
+
+        // These synthetic job combinations isolate each exclusion from the others.
+        it.each([
+            ["a caregiver template", { templateKey: MessageTriggerTemplateKey.CAREGIVER_SERVICE_START_NOTICE }],
+            ["the service-record-link rule", { ruleId: SERVICE_RECORD_LINK_RULE_ID }],
+            ["a standalone receipt", { standaloneRequestId: "44444444-4444-4444-8444-444444444444" }],
+            ["a client recipient with an employee schedule", { employeeScheduleId: 19 }],
+            ["a non-client recipient without an employee schedule", { recipientType: MessageTriggerRecipientType.PRIMARY_EMPLOYEE }],
+        ] as const)("continues automatic retry for %s after a client phone change", async (_label, job) => {
+            const { retryService, source } = harness({ clientPhone: "01087654321", job });
+            aligoService.sendSms.mockResolvedValue(okResponse);
+
+            const result = await retryService.retry(source, "automatic");
+
+            expect(source.errorMessage).not.toBe(CLIENT_PHONE_CHANGED_RETRY_REASON);
+            expect(result?.status).toBe("sent");
+            expect(logRepository.startRetryAttempt).toHaveBeenCalledTimes(1);
             expect(aligoService.sendSms).toHaveBeenCalledWith(expect.objectContaining({ receiver: source.receiver }));
         });
 
