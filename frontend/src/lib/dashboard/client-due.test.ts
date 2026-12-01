@@ -2,7 +2,8 @@ import { createKrBusinessDayCalendar, KR_BUILTIN_CALENDAR, KR_BUILTIN_HOLIDAYS }
 import {
   calendarForServiceDays,
   getDashboardClientDueLabel,
-  isServiceEndingNextBusinessDay,
+  getServiceEndDueLabel,
+  getServiceStartDueLabel,
 } from "./client-due";
 
 const TODAY = new Date(2026, 6, 7, 12, 0, 0);
@@ -79,67 +80,6 @@ describe("getDashboardClientDueLabel", () => {
   });
 });
 
-describe("isServiceEndingNextBusinessDay", () => {
-  it("includes a service ending on the next business day", () => {
-    expect(
-      isServiceEndingNextBusinessDay({ ...BASE_CLIENT, endDate: "2026-07-08" }, TODAY),
-    ).toBe(true);
-  });
-
-  it("skips a weekend between today and the service end date", () => {
-    const friday = new Date(2026, 6, 10, 12, 0, 0);
-
-    expect(
-      isServiceEndingNextBusinessDay({ ...BASE_CLIENT, endDate: "2026-07-13" }, friday),
-    ).toBe(true);
-  });
-
-  it("does not treat a holiday as the preceding business day", () => {
-    const electionDay = new Date(2026, 5, 3, 12, 0, 0);
-
-    expect(
-      isServiceEndingNextBusinessDay({ ...BASE_CLIENT, endDate: "2026-06-04" }, electionDay),
-    ).toBe(false);
-  });
-
-  it("excludes inactive services and invalid, missing, or non-matching end dates", () => {
-    expect(
-      isServiceEndingNextBusinessDay(
-        { serviceStatus: "completed", endDate: "2026-07-08" },
-        TODAY,
-      ),
-    ).toBe(false);
-    expect(
-      isServiceEndingNextBusinessDay({ ...BASE_CLIENT, endDate: null }, TODAY),
-    ).toBe(false);
-    expect(
-      isServiceEndingNextBusinessDay({ ...BASE_CLIENT, endDate: "not-a-date" }, TODAY),
-    ).toBe(false);
-    expect(
-      isServiceEndingNextBusinessDay({ ...BASE_CLIENT, endDate: "2026-07-09" }, TODAY),
-    ).toBe(false);
-  });
-});
-
-describe("isServiceEndingNextBusinessDay with a branch calendar", () => {
-  it("counts a branch-closed day as skipped", () => {
-    const thursday = new Date(2026, 6, 9, 12, 0, 0);
-    // Ends Mon 07-13: two business days away with 07-10 open, one with it closed.
-    expect(isServiceEndingNextBusinessDay({ ...BASE_CLIENT, endDate: "2026-07-13" }, thursday)).toBe(false);
-    expect(
-      isServiceEndingNextBusinessDay({ ...BASE_CLIENT, endDate: "2026-07-13" }, thursday, BRANCH_CALENDAR),
-    ).toBe(true);
-  });
-
-  it("is false on a day the branch is closed", () => {
-    const closedFriday = new Date(2026, 6, 10, 12, 0, 0);
-    expect(isServiceEndingNextBusinessDay({ ...BASE_CLIENT, endDate: "2026-07-13" }, closedFriday)).toBe(true);
-    expect(
-      isServiceEndingNextBusinessDay({ ...BASE_CLIENT, endDate: "2026-07-13" }, closedFriday, BRANCH_CALENDAR),
-    ).toBe(false);
-  });
-});
-
 describe("branch calendar years", () => {
   const narrowCalendar = createKrBusinessDayCalendar([], { version: "kr-db-test", supportedYears: [2026] });
 
@@ -170,20 +110,11 @@ describe("branch calendar years", () => {
 describe("client service days", () => {
   const saturdayClient = { allowSaturdayService: true };
   const friday = new Date(2026, 6, 10, 12, 0, 0);
-  const saturday = new Date(2026, 6, 11, 12, 0, 0);
 
   it("counts Saturday as a service day before the end date for a Saturday-enabled client", () => {
     // Ends Mon 07-13: a plain client is 1 business day away on Fri, a Saturday client 2 service days away.
     const ending = { ...BASE_CLIENT, endDate: "2026-07-13" };
-    expect(isServiceEndingNextBusinessDay(ending, friday)).toBe(true);
-    expect(isServiceEndingNextBusinessDay({ ...ending, ...saturdayClient }, friday)).toBe(false);
     expect(getDashboardClientDueLabel({ ...ending, ...saturdayClient }, { today: friday })).toBe("서비스 종료 2 영업일 남음");
-  });
-
-  it("is ending next service day on a Saturday only for a Saturday-enabled client", () => {
-    const ending = { ...BASE_CLIENT, endDate: "2026-07-13" };
-    expect(isServiceEndingNextBusinessDay(ending, saturday)).toBe(false);
-    expect(isServiceEndingNextBusinessDay({ ...ending, ...saturdayClient }, saturday)).toBe(true);
   });
 
   it("keeps the default client's labels unchanged", () => {
@@ -210,5 +141,33 @@ describe("client service days", () => {
     expect(calendarForServiceDays(BRANCH_CALENDAR, { ...policy })).toBe(first);
     expect(calendarForServiceDays(KR_BUILTIN_CALENDAR, policy)).not.toBe(first);
     expect(calendarForServiceDays(BRANCH_CALENDAR, { saturday: false, sunday: false, holiday: false })).toBe(BRANCH_CALENDAR);
+  });
+});
+
+describe("service due labels from Friday", () => {
+  const today = new Date("2026-06-12T03:00:00Z");
+
+  it.each([
+    ["2026-06-13", "서비스 시작 6/13(토)"],
+    ["2026-06-13T00:00:00.000Z", "서비스 시작 6/13(토)"],
+    ["2026-06-14", "서비스 시작 6/14(일)"],
+    ["2026-06-12", "서비스 시작 오늘"],
+    ["2026-06-15", "서비스 시작 1 영업일 남음"],
+  ])("labels service starting on %s", (date, expected) => {
+    expect(getServiceStartDueLabel(date, today, KR_BUILTIN_CALENDAR)).toBe(expected);
+  });
+
+  it.each([
+    ["2026-06-13", "서비스 종료 6/13(토)"],
+    ["2026-06-12", "서비스 종료 오늘"],
+  ])("labels service ending on %s", (date, expected) => {
+    expect(getServiceEndDueLabel(date, today, KR_BUILTIN_CALENDAR)).toBe(expected);
+  });
+
+  it("counts Saturday for clients with Saturday service", () => {
+    const serviceDays = { saturday: true, sunday: false, holiday: false };
+    expect(getServiceEndDueLabel("2026-06-13", today, KR_BUILTIN_CALENDAR, serviceDays)).toBe(
+      "서비스 종료 1 영업일 남음",
+    );
   });
 });

@@ -146,8 +146,8 @@ export async function GET(request: NextRequest) {
   const { clients, authFailure } = await loadClients(headers);
   if (authFailure) return authFailure;
 
-  // Backend values are returned as-is. Only the seven-day start count is added, from the same
-  // client rows and rule as the dashboard list, because the backend has no seven-day count.
+  // Backend values are returned as-is. The seven-day start count is derived from client rows
+  // because the backend omits it. The dashboard no longer displays this count.
   // When an upstream is unavailable its counts are unknown (null, rendered "-"), never an error
   // and never zero.
   if (!clients) {

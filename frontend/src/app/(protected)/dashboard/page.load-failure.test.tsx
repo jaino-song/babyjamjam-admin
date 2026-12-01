@@ -23,9 +23,10 @@ jest.mock("@/components/app/clients/ClientDetailPanel", () => ({
     <button onClick={() => onBookingConfirmed({ id: selected.id, bookingConfirmedAt: "2026-10-13T00:00:00.000Z", serviceStatus: "waiting" })}>확정 응답 적용</button>
   </div>,
 }));
-jest.mock("@/lib/dashboard/client-due", () => ({
-  ...jest.requireActual("@/lib/dashboard/client-due"),
-  isServiceEndingNextBusinessDay: () => true,
+jest.mock("@babyjamjam/shared/utils/dashboard-due-window", () => ({
+  ...jest.requireActual("@babyjamjam/shared/utils/dashboard-due-window"),
+  isServiceEndingWithinDueWindow: () => true,
+  isServiceStartingWithinDueWindow: () => false,
 }));
 
 const client: Client = {
@@ -77,7 +78,7 @@ describe("DashboardPage load failure", () => {
     const { container } = render(<DashboardPage />);
     expect(statValues(container)).not.toContain("0");
     expect(container.querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThan(0);
-    expect(screen.queryByText("종료 1영업일 전인 계약이 없습니다")).not.toBeInTheDocument();
+    expect(screen.queryByText("3영업일 내 시작·종료 예정인 고객이 없습니다")).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(mockReplace).not.toHaveBeenCalled();
   });
@@ -104,7 +105,7 @@ describe("DashboardPage load failure", () => {
   it("keeps the existing retry UI and shows unknown stats without cached data", () => {
     const { container } = render(<DashboardPage />);
     expect(screen.getByText("데이터를 불러올 수 없습니다")).toBeVisible();
-    expect(screen.queryByText("종료 1영업일 전인 계약이 없습니다")).not.toBeInTheDocument();
+    expect(screen.queryByText("3영업일 내 시작·종료 예정인 고객이 없습니다")).not.toBeInTheDocument();
     expect(statValues(container)).toEqual(["—", "—", "—"]);
     fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
     expect(refetch).toHaveBeenCalledTimes(1);
@@ -113,7 +114,7 @@ describe("DashboardPage load failure", () => {
   it("renders successful empty data as empty with real zeroes and no alert", () => {
     state = { ...state, data: overview([]), isError: false };
     const { container } = render(<DashboardPage />);
-    expect(screen.getByText("종료 1영업일 전인 계약이 없습니다")).toBeVisible();
+    expect(screen.getByText("3영업일 내 시작·종료 예정인 고객이 없습니다")).toBeVisible();
     expect(statValues(container)).toEqual(["0", "0", "0"]);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByText("데이터를 불러올 수 없습니다")).not.toBeInTheDocument();
@@ -144,7 +145,7 @@ describe("DashboardPage load failure", () => {
     state = { ...state, data: overview([]) };
     const { container } = render(<DashboardPage />);
     expect(screen.getByRole("alert")).toHaveAttribute("data-size", "inline");
-    expect(screen.getByText("종료 1영업일 전인 계약이 없습니다")).toBeVisible();
+    expect(screen.getByText("3영업일 내 시작·종료 예정인 고객이 없습니다")).toBeVisible();
     expect(statValues(container)).toEqual(["0", "0", "0"]);
   });
 
@@ -153,7 +154,7 @@ describe("DashboardPage load failure", () => {
     const { container } = render(<DashboardPage />);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByText("데이터를 불러올 수 없습니다")).not.toBeInTheDocument();
-    expect(screen.queryByText("종료 1영업일 전인 계약이 없습니다")).not.toBeInTheDocument();
+    expect(screen.queryByText("3영업일 내 시작·종료 예정인 고객이 없습니다")).not.toBeInTheDocument();
     expect(container.querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThan(0);
   });
 });

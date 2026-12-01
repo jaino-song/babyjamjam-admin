@@ -39,8 +39,7 @@ type ClientsApiResponse = {
   totalPages: number;
 };
 
-// The dashboard now reads one `/dashboard/overview` payload (stats + first client page) and lists the
-// active contracts that end on the next business day. Pin "today" so that date is deterministic.
+// Pin "today" so that the business-day window is deterministic.
 const TODAY_ISO = "2026-10-13"; // Tuesday, a business day
 const NEXT_BUSINESS_DAY = nextBusinessDayKr(TODAY_ISO);
 
@@ -127,13 +126,16 @@ test.describe("Dashboard activities panel", () => {
     });
   });
 
-  test("lists only active contracts that end on the next business day", async ({ page }) => {
+  test("lists upcoming starts before active service endings within three business days", async ({ page }) => {
     await mockOverviewRoute(page, () => ({
       body: overviewBody([
         createMockClient({ id: 1, name: "내일종료", serviceStatus: "active", endDate: NEXT_BUSINESS_DAY }),
         createMockClient({ id: 2, name: "오늘종료", serviceStatus: "active", endDate: TODAY_ISO }),
         createMockClient({ id: 3, name: "교체요청", serviceStatus: "replacement_requested", endDate: NEXT_BUSINESS_DAY }),
         createMockClient({ id: 4, name: "이미완료", serviceStatus: "completed", endDate: NEXT_BUSINESS_DAY }),
+        createMockClient({ id: 5, name: "금요일시작", serviceStatus: "waiting", startDate: "2026-10-16" }),
+        createMockClient({ id: 6, name: "오늘시작", serviceStatus: "waiting", startDate: TODAY_ISO }),
+        createMockClient({ id: 7, name: "월요일시작", serviceStatus: "waiting", startDate: "2026-10-19" }),
       ]),
     }));
 
@@ -141,12 +143,17 @@ test.describe("Dashboard activities panel", () => {
     await expect(page.getByRole("heading", { name: "최근 현황" })).toBeVisible();
 
     const items = page.locator(ITEM);
-    await expect(items).toHaveCount(1);
-    await expect(items.first()).toContainText("내일종료");
-    await expect(items.first()).toContainText("서비스 종료 1 영업일 남음");
-    await expect(page.getByText("오늘종료")).toHaveCount(0);
+    await expect(items).toHaveCount(4);
+    await expect(items).toContainText(["오늘시작", "금요일시작", "오늘종료", "내일종료"]);
+    await expect(items).toContainText([
+      "서비스 시작 오늘",
+      "서비스 시작 3 영업일 남음",
+      "서비스 종료 오늘",
+      "서비스 종료 1 영업일 남음",
+    ]);
     await expect(page.getByText("교체요청")).toHaveCount(0);
     await expect(page.getByText("이미완료")).toHaveCount(0);
+    await expect(page.getByText("월요일시작")).toHaveCount(0);
   });
 
   test("derives the stat cards from the loaded clients", async ({ page }) => {
@@ -163,7 +170,7 @@ test.describe("Dashboard activities panel", () => {
     const stat = (label: string) =>
       page.locator('[data-slot="stat-mini-content"]').filter({ has: page.locator('[data-slot="stat-mini-label"]', { hasText: label }) });
     await expect(stat("서비스 진행 중")).toContainText("2");
-    await expect(stat("곧 시작 예정")).toContainText("1");
+    await expect(stat("3일 내 시작 예정").locator('[data-slot="stat-mini-value"]')).toHaveText("1");
     await expect(stat("계약서 필요")).toContainText("0");
   });
 
@@ -221,7 +228,8 @@ test.describe("Dashboard activities panel", () => {
 
     await page.goto("/dashboard");
 
-    await expect(page.getByText("데이터를 불러올 수 없습니다")).toBeVisible();
+    // The overview retries 500 responses after 1, 2, and 4 seconds.
+    await expect(page.getByText("데이터를 불러올 수 없습니다")).toBeVisible({ timeout: 15_000 });
     const retryButton = page.getByRole("button", { name: "다시 시도" });
     await expect(retryButton).toBeVisible();
 
@@ -230,12 +238,12 @@ test.describe("Dashboard activities panel", () => {
     await expect(page.getByText("김종료")).toBeVisible();
   });
 
-  test("shows empty state when no contract ends on the next business day", async ({ page }) => {
+  test("shows empty state when no service starts or ends within the due window", async ({ page }) => {
     await mockOverviewRoute(page, () => ({ body: overviewBody([]) }));
 
     await page.goto("/dashboard");
 
-    await expect(page.getByText("종료 1영업일 전인 계약이 없습니다")).toBeVisible();
+    await expect(page.getByText("3영업일 내 시작·종료 예정인 고객이 없습니다")).toBeVisible();
     await expect(page.getByText("데이터를 불러올 수 없습니다")).toHaveCount(0);
   });
 
