@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { clientKeys } from "@/features/clients/hooks/keys";
-import { dashboardQueryKeys } from "@/hooks/useDashboardAnalytics";
+import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import {
   holidayReviewApi,
   type HolidayReviewEvent,
@@ -185,7 +185,7 @@ describe("HolidayReviewCards", () => {
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ["holiday-review-events", "branch-1"] });
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ["holiday-review-items", "branch-1"] });
         expect(invalidate).toHaveBeenCalledWith({ queryKey: clientKeys.all });
-        expect(invalidate).toHaveBeenCalledWith({ queryKey: dashboardQueryKeys.analytics() });
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: dashboardQueryKeys.dueAll() });
       });
     });
 
@@ -336,7 +336,7 @@ describe("HolidayReviewCards", () => {
       await waitFor(() => {
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ["holiday-review-items", "branch-1"] });
         expect(invalidate).toHaveBeenCalledWith({ queryKey: clientKeys.all });
-        expect(invalidate).toHaveBeenCalledWith({ queryKey: dashboardQueryKeys.analytics() });
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: dashboardQueryKeys.dueAll() });
       });
     });
 

@@ -47,6 +47,7 @@ export const ENTITY_QUERY_ROOTS: Record<RealtimeEntityKind, readonly QueryKey[]>
   file: [["documents"], ["document-categories"]],
   holiday: [
     ["holidays"],
+    ["dashboard", "due"],
     ["holiday-settings"],
     ["holiday-review-events"],
     ["holiday-review-items"],

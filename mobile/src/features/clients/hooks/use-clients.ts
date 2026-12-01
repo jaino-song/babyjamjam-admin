@@ -3,6 +3,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { clientsApi } from '../api/clients.api';
 import { clientKeys } from './keys';
+import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import type {
   Client,
   CreateClientDto,
@@ -69,6 +70,7 @@ export function useCreateClient() {
     onSuccess: async () => {
       // Invalidate all client queries to refresh lists
       await queryClient.invalidateQueries({ queryKey: clientKeys.all });
+      await queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
     },
   });
 }
@@ -85,6 +87,7 @@ export function useUpdateClient() {
     onSuccess: async (_, { id }) => {
       // Invalidate all client queries
       await queryClient.invalidateQueries({ queryKey: clientKeys.all });
+      await queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
       // Also invalidate the specific detail query
       await queryClient.invalidateQueries({ queryKey: clientKeys.detail(id) });
     },
@@ -101,6 +104,7 @@ export function useDeleteClient() {
     mutationFn: (id: number) => clientsApi.delete(id),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: clientKeys.all });
+      await queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
     },
   });
 }
@@ -117,6 +121,7 @@ export function useTerminateService() {
       clientsApi.terminateService(id, dto).then(r => r.data),
     onSuccess: async (_, { id }) => {
       await queryClient.invalidateQueries({ queryKey: clientKeys.all });
+      await queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
       await queryClient.invalidateQueries({ queryKey: clientKeys.detail(id) });
     },
   });
@@ -134,6 +139,7 @@ export function useRequestReplacement() {
       clientsApi.requestReplacement(id, dto).then(r => r.data),
     onSuccess: async (_, { id }) => {
       await queryClient.invalidateQueries({ queryKey: clientKeys.all });
+      await queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
       await queryClient.invalidateQueries({ queryKey: clientKeys.detail(id) });
     },
   });
@@ -151,6 +157,7 @@ export function useCompleteReplacement() {
       clientsApi.completeReplacement(id).then(r => r.data),
     onSuccess: async (_, id) => {
       await queryClient.invalidateQueries({ queryKey: clientKeys.all });
+      await queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
       await queryClient.invalidateQueries({ queryKey: clientKeys.detail(id) });
     },
   });
@@ -168,6 +175,7 @@ export function useConfirmBooking() {
       clientsApi.confirmBooking(id).then(r => r.data),
     onSuccess: async (_, id) => {
       await queryClient.invalidateQueries({ queryKey: clientKeys.all });
+      await queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
       await queryClient.invalidateQueries({ queryKey: clientKeys.detail(id) });
     },
   });
