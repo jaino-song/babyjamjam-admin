@@ -7,6 +7,7 @@ import { persistClientMessageAutomationIntent } from "application/services/messa
 import { AgentAutomationDeliveryGateService } from "application/services/agent-automation-delivery-gate.service";
 import { SmsTriggerDeliveryService } from "application/services/sms-trigger-delivery.service";
 import { MessageAutomationActivationService } from "application/services/message-automation-activation.service";
+import { MessageAutomationBranchLockService } from "application/services/message-automation-branch-lock.service";
 import { createAgentAutomationQuestion } from "application/agent/agent-automation-question";
 import { parseTaskAutomationArtifact } from "application/agent/agent-task-automation-artifact";
 import { agentBindingHash } from "domain/repositories/agent-linked-action.types";
@@ -636,6 +637,69 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
             await expect(prisma.message_trigger_job.findUniqueOrThrow({ where })).resolves.toMatchObject({
                 status: "canceled", recipientPhone, cancelReason: "Client data changed",
             });
+        }, 60_000);
+
+        it("leaves old-phone jobs pending until the tick can take the branch lock", async () => {
+            const { clientId, before } = await seedScheduledClient("28");
+            const oldPhone = clientPhone("28");
+            expect(before.every((job) => job.recipientPhone === oldPhone)).toBe(true);
+            await changeClientPhone(clientId, clientPhone("29"));
+            await writeClientReevaluationIntent(clientId);
+            const intentKey = getClientAutomationIntentDedupeKey(MESSAGE_CRON_BRANCH_ID, clientId);
+            await markIntentDue(intentKey);
+
+            const branchLock = harness.app.get(MessageAutomationBranchLockService, { strict: false });
+            let releaseLock = () => {};
+            const holdLock = new Promise<void>((resolve) => { releaseLock = resolve; });
+            let reportHolderPid: (pid: number) => void = () => {};
+            const lockReady = new Promise<number>((resolve) => { reportHolderPid = resolve; });
+            const holder = branchLock.runExclusive(MESSAGE_CRON_BRANCH_ID, async (tx) => {
+                const [connection] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+                if (!connection) throw new Error("Expected the branch lock holder's PID");
+                reportHolderPid(connection.pid);
+                await holdLock;
+            });
+            const readOldJobs = () => prisma.message_trigger_job.findMany({
+                where: { branchId: MESSAGE_CRON_BRANCH_ID, clientId, id: { in: before.map((job) => job.id) } },
+                orderBy: [{ ruleId: "asc" }, { id: "asc" }],
+                select: { id: true, status: true, cancelReason: true },
+            });
+
+            let tick: ReturnType<typeof harness.tick.intents> | undefined;
+            try {
+                const holderPid = await Promise.race([lockReady, holder.then(() => {
+                    throw new Error("Branch lock holder finished before its connection was ready");
+                })]);
+                tick = harness.tick.intents(new Date());
+                let tickFinished = false;
+                const markTickFinished = () => { tickFinished = true; };
+                void tick.then(markTickFinished, markTickFinished);
+
+                let blocked = false;
+                for (let attempt = 0; attempt < 100 && !tickFinished && !blocked; attempt += 1) {
+                    const [wait] = await prisma.$queryRaw<Array<{ blocked: boolean }>>`
+                        SELECT EXISTS (
+                            SELECT 1 FROM pg_locks
+                            WHERE locktype = 'advisory' AND NOT granted
+                              AND ${holderPid}::int = ANY(pg_blocking_pids(pid))
+                        ) AS blocked
+                    `;
+                    blocked = wait?.blocked === true;
+                    if (!blocked) await delay(50);
+                }
+                expect(blocked).toBe(true);
+                expect(await readOldJobs())
+                    .toEqual(before.map(({ id }) => ({ id, status: "pending", cancelReason: null })));
+            } finally {
+                releaseLock();
+                await Promise.allSettled([holder, tick]);
+            }
+
+            await holder;
+            await tick;
+            await expect(prisma.message_trigger_job.findUnique({ where: { dedupeKey: intentKey } })).resolves.toBeNull();
+            expect(await readOldJobs())
+                .toEqual(before.map(({ id }) => ({ id, status: "canceled", cancelReason: "Client data changed" })));
         }, 60_000);
 
         it.each([

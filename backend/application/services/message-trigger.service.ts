@@ -4365,7 +4365,7 @@ export class MessageTriggerService {
     ): Promise<void> {
         for (const rule of rules) {
             const exceptUnchangedJobs = exceptionsByRule?.get(rule.id);
-            await this.jobRepository.cancelPendingForRuleGeneration(
+            const cancel = (...transaction: [transaction?: Prisma.TransactionClient]) => this.jobRepository.cancelPendingForRuleGeneration(
                 branchId,
                 rule.id,
                 rule.updatedAt,
@@ -4375,7 +4375,14 @@ export class MessageTriggerService {
                     ? { preserveReceiptRecoveryChild: true } : {}), needsSetup: rule.offsetType !== MessageTriggerOffsetType.IMMEDIATE
                     && rule.eventType !== MessageTriggerEventType.EMPLOYEE_ASSIGNED ? "within_window" : undefined,
                 ...(exceptUnchangedJobs?.length ? { exceptUnchangedJobs } : {}) },
+                ...transaction,
             );
+            // The tick takes the branch lock before the rule and job locks used by cancellation.
+            if (exceptionsByRule && this.messageAutomationBranchLockService) {
+                await this.messageAutomationBranchLockService.runExclusive(branchId, (transaction) => cancel(transaction));
+            } else {
+                await cancel();
+            }
         }
     }
 

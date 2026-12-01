@@ -7052,6 +7052,47 @@ describe("MessageTriggerService", () => {
         const reviewedState = ({ id, recipientPhone, scheduledFor, payload }: MessageTriggerJobEntity) =>
             ({ id, recipientPhone, scheduledFor, payload });
 
+        it("cancels each scheduled rule inside its own branch lock transaction on the tick", async () => {
+            const { service, ruleRepository, jobRepository, messageAutomationBranchLockService, rule } = await setupScheduledRule();
+            const secondRule = createRule({
+                id: "second-scheduled-rule",
+                eventType: MessageTriggerEventType.SERVICE_END,
+                offsetType: MessageTriggerOffsetType.SAME_DAY,
+                templateKey: MessageTriggerTemplateKey.SURVEY,
+            });
+            ruleRepository.findActiveByEventTypes.mockResolvedValue([rule, secondRule]);
+
+            let activeLock: { branchId: string; transaction: object } | undefined;
+            messageAutomationBranchLockService.runExclusive.mockImplementation(async (
+                lockedBranchId: string,
+                work: (transaction: object) => Promise<unknown>,
+            ) => {
+                const transaction = {};
+                activeLock = { branchId: lockedBranchId, transaction };
+                try {
+                    return await work(transaction);
+                } finally {
+                    activeLock = undefined;
+                }
+            });
+
+            const locksDuringCancel: Array<typeof activeLock> = [];
+            jobRepository.cancelPendingForRuleGeneration.mockImplementation(async () => {
+                locksDuringCancel.push(activeLock);
+                return 0;
+            });
+
+            await service.syncClientRulesForClient(branchId, 1, false, true, tickOptions);
+
+            expect(jobRepository.cancelPendingForRuleGeneration.mock.calls.map((call) => call[1]))
+                .toEqual([rule.id, secondRule.id]);
+            for (const [index, call] of jobRepository.cancelPendingForRuleGeneration.mock.calls.entries()) {
+                expect(locksDuringCancel[index]).toEqual({ branchId, transaction: expect.any(Object) });
+                expect(call[6]).toBe(locksDuringCancel[index]?.transaction);
+            }
+            expect(locksDuringCancel[0]?.transaction).not.toBe(locksDuringCancel[1]?.transaction);
+        });
+
         it.each([
             { status: "pending", outcome: "kept", caseId: "A1" },
             { status: "processing", outcome: "eligible for cancellation", caseId: "A6" },
@@ -7064,6 +7105,7 @@ describe("MessageTriggerService", () => {
             expect(jobRepository.cancelPendingForRuleGeneration).toHaveBeenCalledWith(
                 branchId, rule.id, rule.updatedAt, false, "Client data changed",
                 { ...cancelScope(rule), ...(status === "pending" ? { exceptUnchangedJobs: [reviewedState(existing)] } : {}) },
+                expect.anything(),
             );
             expect(jobRepository.findForClientAutomationReview).toHaveBeenCalledWith(branchId, 1, [rule.id]);
             expect(jobRepository.upsertPendingForRuleGeneration).toHaveBeenCalledWith(
@@ -7080,6 +7122,7 @@ describe("MessageTriggerService", () => {
             expect(jobRepository.cancelPendingForRuleGeneration).toHaveBeenCalledWith(
                 branchId, rule.id, rule.updatedAt, false, "Client data changed",
                 { ...cancelScope(rule), exceptUnchangedJobs: [reviewedState(existing)] },
+                expect.anything(),
             );
             const candidate = jobRepository.upsertPendingForRuleGeneration.mock.calls[0][0] as MessageTriggerJobEntity;
             expect(candidate.payload.templateVariables[SMS_DELIVERY_SNAPSHOT_VARIABLE]).toBeUndefined();
@@ -7097,7 +7140,7 @@ describe("MessageTriggerService", () => {
             await service.syncClientRulesForClient(branchId, 1, false, true, tickOptions);
 
             expect(jobRepository.cancelPendingForRuleGeneration).toHaveBeenCalledWith(
-                branchId, rule.id, rule.updatedAt, false, "Client data changed", cancelScope(rule),
+                branchId, rule.id, rule.updatedAt, false, "Client data changed", cancelScope(rule), expect.anything(),
             );
             expect(jobRepository.upsertPendingForRuleGeneration).toHaveBeenCalledWith(
                 expect.objectContaining({ ruleId: rule.id, status: "pending" }), rule.updatedAt, false, true, expect.anything(),
@@ -7123,7 +7166,7 @@ describe("MessageTriggerService", () => {
             await service.syncClientRulesForClient(branchId, 1, false, true, tickOptions);
 
             expect(jobRepository.cancelPendingForRuleGeneration).toHaveBeenCalledWith(
-                branchId, rule.id, rule.updatedAt, false, "Client data changed", cancelScope(rule),
+                branchId, rule.id, rule.updatedAt, false, "Client data changed", cancelScope(rule), expect.anything(),
             );
             expect(jobRepository.upsertPendingForRuleGeneration).toHaveBeenCalledWith(
                 expect.objectContaining({ ruleId: rule.id }), rule.updatedAt, false, true, expect.anything(),
@@ -7141,7 +7184,7 @@ describe("MessageTriggerService", () => {
 
             expect(jobRepository.findForClientAutomationReview).toHaveBeenCalledWith(branchId, 1, [rule.id]);
             expect(jobRepository.cancelPendingForRuleGeneration).toHaveBeenCalledWith(
-                branchId, rule.id, rule.updatedAt, false, "Client data changed", cancelScope(rule),
+                branchId, rule.id, rule.updatedAt, false, "Client data changed", cancelScope(rule), expect.anything(),
             );
             expect(jobRepository.upsertPendingForRuleGeneration).toHaveBeenCalledWith(
                 expect.objectContaining({ ruleId: rule.id }), rule.updatedAt, false, true, expect.anything(),
@@ -7208,6 +7251,7 @@ describe("MessageTriggerService", () => {
             expect(jobRepository.cancelPendingForRuleGeneration).toHaveBeenCalledWith(
                 branchId, rule.id, rule.updatedAt, false, "Client data changed",
                 { ...cancelScope(rule), ...(matches ? { exceptUnchangedJobs: [reviewedState(existing)] } : {}) },
+                expect.anything(),
             );
             expect(jobRepository.upsertPendingForRuleGeneration).not.toHaveBeenCalled();
         });
@@ -8925,6 +8969,7 @@ describe("Phase7 C3 deferred reviewed-family isolation", () => {
         expect(f.jobs.cancelPendingForRuleGeneration).toHaveBeenCalledTimes(1);
         expect(f.jobs.cancelPendingForRuleGeneration).toHaveBeenCalledWith(
             f.branchId, f.clientRule.id, f.clientRule.updatedAt, false, "Client data changed", { clientId: f.client.id, needsSetup: "within_window" },
+            f.db,
         );
         const preserveByRule = f.jobs.upsertPendingForRuleGeneration.mock.calls.map(([job, , , preserve]) => [job.ruleId, preserve]);
         expect(preserveByRule).toHaveLength(2);
