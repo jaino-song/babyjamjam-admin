@@ -814,7 +814,7 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
         }, 30_000);
 
         it("defers a claim when a newer payload replaced the caller's flags", async () => {
-            const { clientId, before } = await seedScheduledClient("28");
+            const { clientId, before } = await seedScheduledClient("31");
             const originalFlags = { includePast: true, suppressGreeting: false };
             const where = { dedupeKey: getClientAutomationIntentDedupeKey(MESSAGE_CRON_BRANCH_ID, clientId) };
             await prisma.$transaction((tx) => persistClientMessageAutomationIntent(tx, {
@@ -823,7 +823,7 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
                 ...originalFlags,
                 intentAt: new Date(),
             }));
-            await changeClientPhone(clientId, clientPhone("29"));
+            await changeClientPhone(clientId, clientPhone("32"));
             await writeClientReevaluationIntent(clientId);
             await markIntentDue(where.dedupeKey);
 
