@@ -11,8 +11,7 @@ import {
   getPrimaryClientBadge,
   prioritizeClientBadges,
 } from "@/lib/client/badges";
-import { getServiceEndDueLabel, getServiceStartDueLabel } from "@/lib/dashboard/client-due";
-import { serviceDayPolicyOfClient } from "@/lib/date/service-day-policy";
+import { formatDashboardDueLabel, type DashboardDueInfo } from "@babyjamjam/shared/utils/dashboard-due-window";
 import { cn } from "@/lib/utils";
 import { AnimatedSlotList } from "./AnimatedSlotList";
 import { AnimatedSlotListItemContent } from "./AnimatedSlotListItemContent";
@@ -20,11 +19,10 @@ import { ListEmptyState } from "./ListEmptyState";
 import { ListPanel } from "./ListPanel";
 import { StatusBadge } from "./StatusBadge";
 import type { Client } from "@/lib/client/types";
-import type { KrBusinessDayCalendar } from "@/lib/date/business-days";
 
 type RecentActivityRow = {
   client: Client;
-  group: "start" | "end";
+  due: DashboardDueInfo;
 };
 
 type RecentActivityListItem = RecentActivityRow & { key: string };
@@ -32,9 +30,7 @@ type RecentActivityListItem = RecentActivityRow & { key: string };
 export interface RecentActivitiesPanelProps {
   title?: string;
   items: RecentActivityRow[];
-  /** Branch calendar for the due labels; the built-in one when omitted. */
-  calendar?: KrBusinessDayCalendar;
-  today?: Date;
+  asOf: string;
   isLoading: boolean;
   isError: boolean;
   onRetry: () => void;
@@ -81,8 +77,7 @@ function ErrorState({ onRetry }: { onRetry: () => void }) {
 export function RecentActivitiesPanel({
   title = "최근 현황",
   items,
-  calendar,
-  today,
+  asOf,
   isLoading,
   isError,
   onRetry,
@@ -204,10 +199,6 @@ export function RecentActivitiesPanel({
                 const clientBadges = getClientBadges(item.client);
                 const sortedClientBadges = prioritizeClientBadges(clientBadges);
                 const primaryClientBadge = getPrimaryClientBadge(clientBadges);
-                const dueLabel = item.group === "start"
-                  ? getServiceStartDueLabel(item.client.startDate, today, calendar)
-                  : getServiceEndDueLabel(item.client.endDate, today, calendar, serviceDayPolicyOfClient(item.client));
-                const subtitle = dueLabel ?? `${item.client.type || "일반"} · ${item.client.primaryEmployee?.name || "-"}`;
 
                 return (
                   <AnimatedSlotListItemContent
@@ -215,7 +206,7 @@ export function RecentActivitiesPanel({
                     icon={Users}
                     iconContainerClassName={getClientBadgeAvatarClassName(primaryClientBadge)}
                     title={item.client.name}
-                    subtitle={subtitle}
+                    subtitle={formatDashboardDueLabel(item.due, asOf)}
                     status={
                       sortedClientBadges.length > 0
                         ? sortedClientBadges.map((badge) => (

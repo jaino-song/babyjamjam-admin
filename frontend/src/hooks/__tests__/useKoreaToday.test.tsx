@@ -1,3 +1,4 @@
+import { runInThisContext } from "node:vm";
 import { act, cleanup, renderHook } from "@testing-library/react";
 
 import { isoDateInKorea } from "@/lib/date/business-days";
@@ -59,6 +60,51 @@ it.each(["visibilitychange", "focus"])("checks for a new Korea day on %s", (even
   expect(result.current).not.toBe(first);
   expect(result.current.toISOString()).toBe("2026-06-10T15:01:00.000Z");
   expect(isoDateInKorea(result.current)).toBe("2026-06-11");
+});
+
+it("does not refresh on visibilitychange while the document is hidden", () => {
+  jest.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  const { result } = renderHook(useKoreaToday);
+  const first = result.current;
+
+  jest.setSystemTime(new Date("2026-06-10T15:01:00Z"));
+  act(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(result.current).toBe(first);
+});
+
+it("refreshes at Korea midnight even when the process time zone is UTC", () => {
+  // Jest copies process.env. Use Node's process to change Date's time zone.
+  const nodeProcess = runInThisContext("process") as NodeJS.Process;
+  const previousZone = nodeProcess.env.TZ;
+
+  try {
+    nodeProcess.env.TZ = "UTC";
+    expect(new Date("2026-06-12T15:30:00Z").getHours()).toBe(15);
+    jest.setSystemTime(new Date("2026-06-12T14:59:00Z"));
+    const { result } = renderHook(useKoreaToday);
+    const first = result.current;
+    expect(isoDateInKorea(first)).toBe("2026-06-12");
+
+    act(() => {
+      jest.advanceTimersByTime(60_000);
+    });
+    const atKoreaMidnight = result.current;
+    expect(atKoreaMidnight).not.toBe(first);
+    expect(isoDateInKorea(atKoreaMidnight)).toBe("2026-06-13");
+
+    act(() => {
+      jest.advanceTimersByTime(9 * 60 * 60 * 1000);
+    });
+    expect(result.current).toBe(atKoreaMidnight);
+  } finally {
+    if (previousZone === undefined) {
+      delete nodeProcess.env.TZ;
+    } else {
+      nodeProcess.env.TZ = previousZone;
+    }
+  }
 });
 
 it("removes the midnight timer and both event handlers on unmount", () => {

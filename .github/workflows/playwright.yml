@@ -103,7 +103,7 @@ jobs:
       - name: Install Playwright
         run: pnpm --filter ./frontend exec playwright install --with-deps chromium
       - name: Run Playwright
-        run: pnpm --filter ./frontend exec playwright test tests/auth-lifecycle.spec.ts
+        run: pnpm --filter ./frontend exec playwright test tests/auth-lifecycle.spec.ts tests/dashboard-activities.spec.ts
       - name: Run Release A legacy flag state
         run: pnpm --filter ./frontend exec playwright test tests/agent-release-a.spec.ts
         env:

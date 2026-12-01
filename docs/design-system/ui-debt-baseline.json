@@ -209,7 +209,7 @@
     },
     "frontend/src/app/(protected)/dashboard/page.tsx": {
       "ui-architecture/no-visual-tailwind-in-pages": [
-        "319:47-319:75|visualTailwindInPage"
+        "241:47-241:75|visualTailwindInPage"
       ]
     },
     "frontend/src/app/(protected)/messages/page.tsx": {

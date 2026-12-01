@@ -1,11 +1,15 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
+
+import type { DashboardDueInfo } from "@babyjamjam/shared/utils/dashboard-due-window";
 
 import { isBranchContextAligned } from "@/features/system-templates/branch-context";
 
 import { api } from "@/lib/api/client";
 import type { Client, PaginatedResponse } from "@/lib/client/types";
+import { isoDateInKorea } from "@/lib/date/business-days";
+import { useKoreaToday } from "./useKoreaToday";
 
 export interface DashboardStats {
   activeClients: number;
@@ -20,13 +24,16 @@ export const dashboardQueryKeys = {
     ? ["dashboard", "stats"] as const
     : ["dashboard", "stats", { branchId }] as const,
   overview: (limit: number) => ["dashboard", "overview", { limit }] as const,
-  /** Prefix key matching every `overview(limit)` query, for broad invalidation. */
+  due: (limit: number, day: string) => ["dashboard", "overview", "due", { limit, day }] as const,
+  /** Prefix for overview and due queries. */
   overviewAll: () => ["dashboard", "overview"] as const,
 };
 
-export interface DashboardOverview {
+export interface DashboardDue extends PaginatedResponse<Client & { due: DashboardDueInfo }> {
+  asOf: string;
+  windowBusinessDays: number;
   stats: DashboardStats;
-  clients: PaginatedResponse<Client>;
+  counts: { starting: number; ending: number; total: number };
 }
 
 async function fetchDashboardStats(): Promise<DashboardStats> {
@@ -54,24 +61,21 @@ export function useDashboardStats(options: { branchId?: string | null; enabled?:
   return { ...query, data: ready ? query.data : undefined };
 }
 
-export async function fetchDashboardClientPage(page: number, limit: number): Promise<PaginatedResponse<Client>> {
-  const { data } = await api.get<PaginatedResponse<Client>>("/clients", {
-    params: { page, limit },
-  });
-  return data;
-}
+export function useDashboardDue() {
+  const day = isoDateInKorea(useKoreaToday());
+  const limit = 50;
 
-async function fetchDashboardOverview(limit: number): Promise<DashboardOverview> {
-  const { data } = await api.get<DashboardOverview>("/dashboard/overview", {
-    params: { limit },
-  });
-  return data;
-}
-
-export function useDashboardOverview(limit = 50) {
-  return useQuery<DashboardOverview>({
-    queryKey: dashboardQueryKeys.overview(limit),
-    queryFn: () => fetchDashboardOverview(limit),
+  return useInfiniteQuery({
+    queryKey: dashboardQueryKeys.due(limit, day),
+    queryFn: async ({ pageParam }) => {
+      const { data } = await api.get<DashboardDue>("/dashboard/due", {
+        params: { page: pageParam, limit },
+      });
+      return data;
+    },
+    initialPageParam: 1,
+    getNextPageParam: (lastPage) => lastPage.page < lastPage.totalPages ? lastPage.page + 1 : undefined,
+    placeholderData: keepPreviousData,
     staleTime: 5 * 60 * 1000,
   });
 }

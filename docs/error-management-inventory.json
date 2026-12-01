@@ -17493,22 +17493,6 @@
       "discovery_task_id": "1.1.08"
     },
     {
-      "path": "frontend/src/lib/dashboard/client-due.test.ts",
-      "root": "frontend/src/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.08"
-    },
-    {
-      "path": "frontend/src/lib/dashboard/client-due.ts",
-      "root": "frontend/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.08"
-    },
-    {
       "path": "frontend/src/lib/dashboard/client-groups.test.ts",
       "root": "frontend/src/",
       "kind": "test",
