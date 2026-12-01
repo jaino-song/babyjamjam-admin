@@ -877,7 +877,8 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
                     },
                 });
             });
-            const jobs = harness.app.get<SbMessageTriggerJobRepository>(MESSAGE_TRIGGER_JOB_REPOSITORY, { strict: false });
+            const jobs = harness.app.select(MessageModule)
+                .get<SbMessageTriggerJobRepository>(MESSAGE_TRIGGER_JOB_REPOSITORY, { strict: true });
             const priorHolds = await jobs.findQuietHeldJobs(MESSAGE_CRON_BRANCH_ID);
             expect(priorHolds).toContainEqual(expect.objectContaining({
                 job: expect.objectContaining({ id: job.id }), logId: log.id, acceptanceKey, fingerprint, hold,
@@ -903,9 +904,11 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
             await markIntentDue(intentKey);
             const marker = await prisma.message_trigger_job.findUniqueOrThrow({ where: markerWhere });
 
-            const jobs = harness.app.get<SbMessageTriggerJobRepository>(MESSAGE_TRIGGER_JOB_REPOSITORY, { strict: false });
+            const jobs = harness.app.select(MessageModule)
+                .get<SbMessageTriggerJobRepository>(MESSAGE_TRIGGER_JOB_REPOSITORY, { strict: true });
             const upsert = jobs.upsertPendingForRuleGeneration.bind(jobs);
             let canceledId: string | undefined;
+            let injectedFailures = 0;
             const spy = jest.spyOn(jobs, "upsertPendingForRuleGeneration").mockImplementation(async (...args) => {
                 const [candidate, , , preserve, tx] = args;
                 const original = before.find((row) => row.dedupeKey === candidate.dedupeKey);
@@ -915,12 +918,14 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
                     });
                     expect(canceled).toMatchObject({ status: "canceled", cancelReason: "Client data changed" });
                     canceledId = canceled.id;
+                    injectedFailures += 1;
                     throw new Error("Simulated rebuild failure after cancel");
                 }
                 return upsert(...args);
             });
             try {
                 await harness.tick.intents(new Date());
+                expect(injectedFailures).toBe(1);
                 expect(before.map(({ id }) => id)).toContain(canceledId);
                 expect((await pendingScheduledClientJobs(clientId)).map(scheduledJobState))
                     .toEqual(before.map(scheduledJobState));
