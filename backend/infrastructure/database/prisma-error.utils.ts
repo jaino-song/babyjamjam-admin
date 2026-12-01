@@ -1,5 +1,15 @@
 import { Prisma } from "@prisma/client";
 
+const closedBudgetedTransactions = new WeakSet<object>();
+
+export function markPrismaTransactionBudgetExceeded(error: unknown): void {
+    if (typeof error === "object" && error !== null) closedBudgetedTransactions.add(error);
+}
+
+export function isPrismaTransactionBudgetExceeded(error: unknown): boolean {
+    return typeof error === "object" && error !== null && closedBudgetedTransactions.has(error);
+}
+
 const TRANSIENT_PRISMA_CONNECTIVITY_CODES = new Set(["P1001", "P1017", "P2024"]);
 const PRISMA_FAILOVER_ELIGIBLE_CODES = new Set(["P1001", "P1017"]);
 const TRANSIENT_PRISMA_MESSAGE_PATTERNS = [

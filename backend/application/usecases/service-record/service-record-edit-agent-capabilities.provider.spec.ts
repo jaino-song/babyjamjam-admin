@@ -24,7 +24,11 @@ import type { VerifiedTenantPrincipal } from "infrastructure/tenant/tenant.conte
 import { createHolidayCalendarStub } from "../../../test/utils/holiday-calendar.stub";
 import { KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
 import { getServiceRecordTokenExpiresAt } from "domain/constants/service-record-link-message";
-import { ServiceRecordEditAgentCapabilitiesProvider } from "./service-record-edit-agent-capabilities.provider";
+import {
+    approvedContentVersion,
+    ServiceRecordEditAgentCapabilitiesProvider,
+} from "./service-record-edit-agent-capabilities.provider";
+import { buildServiceRecordEditPreview } from "application/policies/service-record-edit-preview.policy";
 
 const BRANCH_ID = "11111111-1111-4111-8111-111111111111";
 const OTHER_BRANCH_ID = "99999999-9999-4999-8999-999999999999";
@@ -50,6 +54,27 @@ const NEW_DATES = [
     "2026-10-22", "2026-10-23", "2026-10-26", "2026-10-27", "2026-10-28", "2026-10-29", "2026-10-30", "2026-11-02",
 ];
 const GOLDEN_RESUME = { kind: "resumeReplan", fromSessionIndex: 2, resumeDate: "2026-10-14" } as const;
+
+describe("approvedContentVersion", () => {
+    it("binds the proposed vector while keeping the approval version independent of display periods", () => {
+        const source = smallSource();
+        const preview = buildServiceRecordEditPreview({
+            source, calendar: KR_BUILTIN_CALENDAR, draftId: "draft-1", draftVersion: 1,
+            sourceCaseVersion: source.caseVersion, sourceFingerprint: "source-fingerprint",
+            previewId: "preview-1", changes: { sessions: [{ sessionIndex: 3, serviceDate: "2026-09-04" }] },
+        });
+        const { period, assignmentPeriods, ...withoutPeriods } = preview;
+        expect(period).toBeDefined();
+        expect(assignmentPeriods?.length).toBeGreaterThan(0);
+
+        const targetVersion = approvedContentVersion(preview, []);
+        expect(approvedContentVersion(withoutPeriods, [])).toBe(targetVersion);
+        expect(approvedContentVersion({
+            ...withoutPeriods,
+            after: { ...preview.after, endDate: "2026-09-07" },
+        }, [])).not.toBe(targetVersion);
+    });
+});
 
 const principal: VerifiedTenantPrincipal = { userId: ACTOR_ID, branchId: BRANCH_ID, globalRole: "user", branchRole: "manager" };
 

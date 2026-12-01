@@ -9,6 +9,7 @@ import {
     planResumeReplan,
     resolveResumeReplan,
     resolveServiceRecordScheduleProjection,
+    serviceRecordEditPreviewIdentity,
     ServiceRecordResumeAssignmentError,
     ServiceRecordScheduleValidationError,
     storedServiceDays,
@@ -191,20 +192,33 @@ describe("service-record-edit-preview.policy", () => {
             expect(Object.keys(preview)).not.toContain("assignmentPeriods");
         });
 
-        it("omits a schedule-only date correction from the assignment periods", () => {
-            const src = novemberSource();
-            src.endDate = "2026-12-01";
-            src.client.endDate = src.endDate;
-            src.assignments = [first, { ...last, endDate: src.endDate }];
+        it("shows a schedule-only date correction only when the schedule is written", () => {
+            const src = source();
+            src.assignments = [{
+                ...assignment, startDate: "2026-09-07", scheduleStartDate: "2026-09-07",
+                endDate: "2026-09-11", scheduleEndDate: "2026-09-10",
+            }];
             const preview = previewFor(src, { header: { momName: "수정" } });
             expect(preview.blockingReasons).toEqual([]);
             expect(confirmAssignmentWrites(src, preview.after.sessions)).toContainEqual(expect.objectContaining({
-                assignmentId: last.id, datesChanged: true,
+                assignmentId: assignment.id, datesChanged: true,
             }));
-            expect(Object.keys(preview)).not.toContain("assignmentPeriods");
+            expect(preview.assignmentPeriods).toEqual([{
+                assignmentId: assignment.id, employeeName: assignment.employeeName,
+                before: { startDate: "2026-09-07", endDate: "2026-09-10" },
+                after: { startDate: "2026-09-07", endDate: "2026-09-11" },
+            }]);
+            const shared = previewFor({ ...src, sharedHousehold: true }, { header: { momName: "수정" } });
+            expect(shared.blockingReasons).toEqual([]);
+            expect(shared).not.toHaveProperty("assignmentPeriods");
+
+            const [owner] = src.assignments;
+            const both = previewFor({ ...src, assignments: [{ ...owner!, endDate: "2026-09-14" }] },
+                { header: { momName: "수정" } });
+            expect(both.assignmentPeriods?.[0]?.before).toEqual({ startDate: "2026-09-07", endDate: "2026-09-14" });
         });
 
-        it("omits assignment periods when the moved first session makes the first assignment invalid", () => {
+        it("blocks the preview when the moved first session makes the first assignment invalid", () => {
             const src = novemberSource();
             const { changes } = normalizeServiceRecordEditChanges(src, {}, {}, KR_BUILTIN_CALENDAR, {
                 sessionIndex: 1, toDate: "2026-11-18", shiftFollowing: true,
@@ -212,10 +226,30 @@ describe("service-record-edit-preview.policy", () => {
 
             const preview = previewFor(src, changes);
 
-            expect(preview.blockingReasons).toEqual([]);
-            expect(preview.period?.after.startDate).toBe("2026-11-18");
+            expect(preview.blockingReasons).toEqual([{
+                code: "INVALID_ASSIGNMENT_RANGE",
+                message: `Assignment ${first.id} would be written with its start after its end`,
+            }]);
+            expect(preview).not.toHaveProperty("period");
             expect(() => confirmAssignmentWrites(src, preview.after.sessions)).toThrow(ServiceRecordEditConflictError);
             expect(Object.keys(preview)).not.toContain("assignmentPeriods");
+        });
+
+        it("blocks a content-only draft when the computed assignment range is invalid", () => {
+            const src = novemberSource();
+            const { changes } = normalizeServiceRecordEditChanges(src, {}, {}, KR_BUILTIN_CALENDAR, {
+                sessionIndex: 1, toDate: "2026-11-18", shiftFollowing: true,
+            });
+            const moved = previewFor(src, changes);
+            src.plannedSessions = moved.after.sessions.map((entry) => ({ ...entry, originalDate: entry.serviceDate }));
+            src.sessions = src.sessions.map((session, index) => ({ ...session, serviceDate: moved.after.sessions[index]!.serviceDate }));
+            const preview = previewFor(src, { sessions: [{ sessionIndex: 1, notes: "수정" }] });
+            expect(preview.blockingReasons).toEqual([{
+                code: "INVALID_ASSIGNMENT_RANGE",
+                message: `Assignment ${first.id} would be written with its start after its end`,
+            }]);
+            expect(preview).not.toHaveProperty("period");
+            expect(preview).not.toHaveProperty("assignmentPeriods");
         });
 
         it("shows the earlier case and first assignment start when session one moves", () => {
@@ -233,6 +267,26 @@ describe("service-record-edit-preview.policy", () => {
                 before: { startDate: "2026-09-07", endDate: "2026-09-11" },
                 after: { startDate: "2026-09-04", endDate: "2026-09-11" },
             }]);
+        });
+
+        it("only binds assignment periods when the preview is a resume replan", () => {
+            const preview = previewFor(novemberSource(), { header: { momName: "수정" } });
+            const { period, assignmentPeriods, ...basePreview } = preview;
+            expect(period).toBeDefined();
+            if (!assignmentPeriods?.length) throw new Error("expected an assignment period");
+            const changedPeriods = assignmentPeriods.map((item, index) => index === 0
+                ? { ...item, after: { ...item.after, endDate: "2026-12-02" } }
+                : item);
+            expect(serviceRecordEditPreviewIdentity(preview))
+                .toEqual(serviceRecordEditPreviewIdentity({ ...basePreview, assignmentPeriods }));
+            expect(serviceRecordEditPreviewIdentity(preview))
+                .toEqual(serviceRecordEditPreviewIdentity({ ...preview, assignmentPeriods: changedPeriods }));
+
+            const resume = { ...preview, warnings: [] };
+            expect(serviceRecordEditPreviewIdentity(resume))
+                .toEqual(serviceRecordEditPreviewIdentity({ ...basePreview, warnings: [], assignmentPeriods }));
+            expect(serviceRecordEditPreviewIdentity(resume))
+                .not.toEqual(serviceRecordEditPreviewIdentity({ ...resume, assignmentPeriods: changedPeriods }));
         });
     });
 
@@ -1450,7 +1504,7 @@ describe("service-record-edit-preview.policy service-day schedule replacement", 
                         { sessionIndex: 5, serviceDate: "2026-09-14" },
                     ],
                 },
-                "33bae938bb9887800b0490bec249a2fc40a2a3aa660393af760a24d4283b1cc6",
+                "aa306700093975609487b884d6f93ab2c446d1e1f678f690d91ada71e65ffb5b",
             ],
         ];
 
@@ -1459,12 +1513,13 @@ describe("service-record-edit-preview.policy service-day schedule replacement", 
                 ...baseDraftInput, calendar: KR_BUILTIN_CALENDAR, source: source(), changes,
             });
             expect("serviceDays" in plain).toBe(false);
-            const expectedKeys = changes["sessions"] ? [...baseKeys, "period", "assignmentPeriods"] : baseKeys;
+            const expectedKeys = changes["sessions"]
+                ? [...baseKeys, "period", "assignmentPeriods"]
+                : [...baseKeys, "assignmentPeriods"];
             expect(Object.keys(plain)).toEqual(expectedKeys);
             expect(plain.calendarVersion).toBe(KR_BUILTIN_CALENDAR.version);
             if (changes["sessions"]) {
-                const { period, assignmentPeriods, ...original } = plain;
-                expect(hashOf(original)).toBe("aa306700093975609487b884d6f93ab2c446d1e1f678f690d91ada71e65ffb5b");
+                const { period, assignmentPeriods } = plain;
                 const after = { startDate: "2026-09-07", endDate: "2026-09-14" };
                 expect(period).toEqual({ before: { startDate: "2026-09-07", endDate: "2026-09-11" }, after });
                 expect(assignmentPeriods).toEqual([{
@@ -1472,7 +1527,7 @@ describe("service-record-edit-preview.policy service-day schedule replacement", 
                     before: { startDate: "2026-09-01", endDate: "2026-09-30" }, after,
                 }]);
             }
-            expect(hashOf(plain as unknown as Record<string, unknown>)).toBe(expectedHash);
+            expect(hashOf(serviceRecordEditPreviewIdentity(plain))).toBe(expectedHash);
         });
 
         it("still carries serviceDays for a schedule draft and for a client with stored toggles", () => {

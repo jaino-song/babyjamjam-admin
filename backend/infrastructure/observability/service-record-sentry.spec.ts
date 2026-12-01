@@ -349,7 +349,11 @@ describe("service-record backend Sentry contract", () => {
 
     it("keeps recorded Prisma stage timings through the database-failover event filter", () => {
         const error = new Error("transaction closed");
-        const transactionStages = { "draft-found": 5, "rows-written": 4029, totalMs: 5010 };
+        const transactionStages = {
+            "draft-found": 5, "source-loaded": 100, "source-locked": 200, "draft-locked": 300,
+            "source-reloaded": 400, "facts-loaded": 1000, "plan-prepared": 2000,
+            "rows-written": 4029, "documents-prepared": 4450, finished: 5000, totalMs: 5010,
+        };
         recordPrismaTransactionStages(error, transactionStages);
         capturePrismaError(error, { code: "P2028", eligible: false, route: "shared", requestId: "request-1" });
 
@@ -366,6 +370,7 @@ describe("service-record backend Sentry contract", () => {
 
     it.each([
         { totalMs: Number.NaN },
+        { "draft-found": 1, "customer-name": 1, totalMs: 2 },
         { totalMs: Infinity },
         { totalMs: "private detail" },
         { "stage_1": 10 },

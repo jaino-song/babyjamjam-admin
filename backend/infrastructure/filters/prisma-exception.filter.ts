@@ -20,6 +20,7 @@ import { getDatabaseConnectionMode } from "infrastructure/database/prisma-url.ut
 import {
     getPrismaErrorCode,
     isPrismaFailoverEligible,
+    isPrismaTransactionBudgetExceeded,
 } from "infrastructure/database/prisma-error.utils";
 import {
     capturePrismaError,
@@ -46,7 +47,7 @@ const PRISMA_PROBLEM_CODES: Record<string, ProblemCode> = {
 
 // 연결·풀 장애는 문장이 반영됐는지 알 수 없으므로 코드의 상태만 바꾸지 않고
 // 기존 UNKNOWN·CHECK_STATUS 의미를 유지해요(EM-STATE-01).
-const PRISMA_UNAVAILABLE_CODES = new Set(["P1001", "P1002", "P1008", "P1017", "P2024", "P2028"]);
+const PRISMA_UNAVAILABLE_CODES = new Set(["P1001", "P1002", "P1008", "P1017", "P2024"]);
 
 @Catch(
     Prisma.PrismaClientKnownRequestError,
@@ -63,7 +64,8 @@ export class PrismaExceptionFilter implements ExceptionFilter {
         const request = ctx.getRequest<Request>();
         const code = getPrismaErrorCode(exception);
         const prismaCode = code ?? "unknown";
-        const unavailable = code !== null && PRISMA_UNAVAILABLE_CODES.has(code);
+        const unavailable = code !== null && (PRISMA_UNAVAILABLE_CODES.has(code)
+            || (code === "P2028" && isPrismaTransactionBudgetExceeded(exception)));
         const problemCode = unavailable
             ? "DEPENDENCY_UNAVAILABLE" as const
             : code ? PRISMA_PROBLEM_CODES[code] : undefined;
