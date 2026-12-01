@@ -327,13 +327,101 @@ describe("ServiceRecordStartDateChangeService", () => {
         expect(w.record.plannedSessions?.map((entry) => entry.serviceDate)).toEqual(shifted);
     });
 
-    it("refuses to move when recorded dates would make the session order non-increasing", async () => {
+    it("moves sessions to consecutive service days when slid dates would be out of order", async () => {
         const w = world();
+        w.record.status = "COMPLETED";
+        w.record.endDate = date("2026-12-22");
         w.days[0]!.serviceDate = date("2026-12-17");
+        w.days[2]!.serviceDate = date(newDates[2]!);
+        const keptAt = date("2026-12-10");
+        w.days.forEach((day) => { day.periodMismatchKeptAt = keptAt; });
 
-        await expect(w.apply("MOVE")).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_PLANNED_DATE_UNAVAILABLE" } });
-        expect(w.tx.service_record_day_archive.createMany).not.toHaveBeenCalled();
-        expect(w.tx.service_record_case.update).not.toHaveBeenCalled();
+        await expect(w.apply("MOVE")).resolves.toEqual({ restoreRequiredSessionCount: 3 });
+
+        const endDate = date(newDates[2]!);
+        expect(w.days.map((day) => day.serviceDate)).toEqual(newDates.map(date));
+        expect(w.record.plannedSessions).toEqual(oldVector().map((entry, index) => ({
+            ...entry, serviceDate: newDates[index], originalDate: newDates[index],
+        })));
+        expect(w.record).toMatchObject({ endDate, finalizationDueAt: new Date("2026-12-23T11:00:00Z") });
+        expect(w.client.endDate).toEqual(endDate);
+        expect(w.assignments[0]).toMatchObject({ startDate: date(newDates[1]!), endDate });
+        expect(w.schedules[0]).toMatchObject({ startDate: date(newDates[1]!), endDate });
+        expect(w.days[0]).toMatchObject({
+            clientSignedAt: date("2026-12-22"), submittedAt: date("2026-12-22"), periodMismatchKeptAt: null,
+        });
+        expect(w.days[2]!.periodMismatchKeptAt).toBe(keptAt);
+    });
+
+    it("moves recorded sessions to consecutive service days when both previous starts are missing", async () => {
+        const w = world();
+        w.record.startDate = null;
+
+        await expect(w.service.applyInTransaction(w.tx as never, {
+            branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
+            previousServiceDays: weekdaysOnly,
+            decision: { mode: "MOVE", previousStartDate: null, recordedSessionCount: w.days.length },
+        })).resolves.toEqual({ restoreRequiredSessionCount: 3 });
+
+        expect(w.days.map((day) => day.serviceDate)).toEqual(newDates.map(date));
+        expect(w.record.plannedSessions?.map((entry) => entry.serviceDate)).toEqual(newDates);
+        expect(w.record.endDate).toEqual(date(newDates[2]!));
+    });
+
+    it("uses consecutive dates only for the sibling that cannot slide and keeps the later household end", async () => {
+        const w = world();
+        const siblingCaseId = "33333333-3333-4333-8333-333333333333";
+        const sibling = {
+            ...w.record, id: siblingCaseId, startDate: null,
+            plannedSessions: oldVector().map((entry) => ({ ...entry, assignmentId: `sibling-${entry.assignmentId}` })),
+        };
+        w.records.push(sibling);
+        const siblingDays = w.days.map((day) => ({ ...day, id: `sibling-${day.id}`, serviceRecordCaseId: siblingCaseId }));
+        w.days.push(...siblingDays);
+        w.tx.service_record_day.findMany.mockImplementation(async ({ where }) =>
+            w.days.filter((day) => day.serviceRecordCaseId === where.serviceRecordCaseId));
+        const siblingAssignment = { ...w.assignments[0]!, id: "sibling-a2", serviceRecordCaseId: siblingCaseId };
+        w.assignments.push(siblingAssignment, { ...w.assignments[1]!, id: "sibling-a1", serviceRecordCaseId: siblingCaseId });
+
+        await expect(w.service.applyInTransaction(w.tx as never, {
+            branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
+            previousServiceDays: weekdaysOnly,
+            decision: {
+                mode: "MOVE", previousStartDate: w.record.startDate, recordedSessionCount: w.days.length,
+                cases: w.records.map(({ id, startDate }) => ({ caseId: id, previousStartDate: startDate, recordedSessionCount: 3 })),
+            },
+        })).resolves.toEqual({
+            restoreRequiredSessionCount: null,
+            restoreByCase: new Map([[caseId, 3], [siblingCaseId, 3]]),
+        });
+
+        expect(w.days.slice(0, 3).map((day) => day.serviceDate)).toEqual(slidDates.map(date));
+        expect(siblingDays.map((day) => day.serviceDate)).toEqual(newDates.map(date));
+        expect(w.record.endDate).toEqual(date(slidDates[2]!));
+        expect(sibling.endDate).toEqual(date(newDates[2]!));
+        expect(siblingAssignment.endDate).toEqual(sibling.endDate);
+        expect(w.client.endDate).toEqual(w.record.endDate);
+    });
+
+    it("falls back for the whole case when the calendar cannot slide an out-of-range recorded day", async () => {
+        const w = world({ count: 4 });
+        const extra = structuredClone(w.days[3]);
+        const calendar = {
+            ...KR_BUILTIN_CALENDAR,
+            calcEndDateBusinessDays: (start: string, position: number) =>
+                position === 9 ? "" : KR_BUILTIN_CALENDAR.calcEndDateBusinessDays(start, position),
+        };
+
+        await expect(w.service.applyInTransaction(w.tx as never, {
+            branchId, clientId, newStartDate: date(newDates[0]!), calendar, previousServiceDays: weekdaysOnly,
+            decision: { mode: "MOVE", previousStartDate: w.record.startDate, recordedSessionCount: w.days.length },
+        })).resolves.toEqual({ restoreRequiredSessionCount: 3 });
+
+        expect(w.days.slice(0, 3).map((day) => day.serviceDate)).toEqual(newDates.map(date));
+        expect(w.days[3]).toEqual(extra);
+        expect(w.tx.service_record_day.updateMany).toHaveBeenCalledTimes(3);
+        expect(w.record.plannedSessions?.map((entry) => entry.serviceDate)).toEqual(newDates);
+        expect(w.record.endDate).toEqual(date(newDates[2]!));
     });
 
     it("CONFIRM_STARTED slides a planned rest-day gap without recorded sessions", async () => {
