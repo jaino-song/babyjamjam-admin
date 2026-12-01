@@ -11,7 +11,6 @@ const CI_QUARANTINE = [
   '**/nav-indicator-diagnose.spec.ts', // local-only diagnostic: real login with dev credentials, dev server timing capture
   '**/nav-slide-dense.spec.ts', // local-only diagnostic: dense frame capture, real login
   '**/animation-plan-visual-verify.spec.ts', // animation/visual diagnostic, timing-fragile in CI
-  '**/dashboard-activities-animation.spec.ts', // animation diagnostic (addInitScript event collection)
   '**/screenshots/baseline.spec.ts', // visual baseline CAPTURE tool (no assertions); networkidle-based, CI-fragile by design
 ];
 

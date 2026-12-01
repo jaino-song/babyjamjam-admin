@@ -117,6 +117,14 @@ describe("DashboardPage due window", () => {
     expect(screen.getByText("서비스 시작 6/13(토)")).toBeVisible();
   });
 
+  it("shows the remaining business days for a start three business days away", () => {
+    const startsInThreeDays = dueRow(2, "시작사흘", { group: "starting", date: "2026-06-15", businessDaysLeft: 3 });
+    mockDue([duePage([startsInThreeDays])]);
+
+    const { container } = render(<DashboardPage />);
+    expect(rowTexts(container, "subtitle")).toEqual(["서비스 시작 3 영업일 남음"]);
+  });
+
   it("renders the refreshed due rows and start tile when the Korea day response changes", () => {
     const startsTomorrow = dueRow(2, "내일시작", { group: "starting", date: "2026-06-11", businessDaysLeft: 1 });
     mockDue([duePage([startsToday, startsTomorrow])]);

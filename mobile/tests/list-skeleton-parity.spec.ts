@@ -1,5 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 
+import { installDashboardDueFixture, type DashboardDueRow } from "./helpers/dashboard-due-fixture";
+
 // Pins the list-skeleton no-reflow contract for the surfaces whose skeletons
 // used to change size when the data landed. Rows are measured only after
 // finite entrance animations settle; the pulsing skeleton animation is
@@ -435,8 +437,9 @@ test.describe("list skeleton parity", () => {
       areaId: "Seogu",
       hasSigned: false,
       documentStatus: null,
+      bookingConfirmedAt: "2026-06-09T03:00:00Z",
     };
-    const clients = [
+    const clients: DashboardDueRow[] = [
       {
         ...baseClient,
         id: 1,
@@ -444,6 +447,7 @@ test.describe("list skeleton parity", () => {
         serviceStatus: "waiting",
         startDate: "2026-06-10",
         endDate: null,
+        due: { group: "starting", date: "2026-06-10", businessDaysLeft: 0 },
       },
       {
         ...baseClient,
@@ -452,6 +456,7 @@ test.describe("list skeleton parity", () => {
         serviceStatus: "waiting",
         startDate: "2026-06-15",
         endDate: null,
+        due: { group: "starting", date: "2026-06-15", businessDaysLeft: 3 },
       },
       {
         ...baseClient,
@@ -460,24 +465,15 @@ test.describe("list skeleton parity", () => {
         serviceStatus: "active",
         startDate: null,
         endDate: "2026-06-11",
+        due: { group: "ending", date: "2026-06-11", businessDaysLeft: 1 },
       },
     ];
 
     await mockAuthUser(page);
-    await page.route(
-      (url) => url.pathname === "/api/clients/analytics",
-      async (route) => {
-        await route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ activeClients: 0, upcomingThisMonth: 0, contractsPendingSignature: 0, contractsNotSent: 0 }),
-        });
-      },
-    );
+    await installDashboardDueFixture(page, { asOf: "2026-06-10", pages: [clients], waitFor: clientsReady });
     await page.route(
       (url) => url.pathname === "/api/clients",
       async (route) => {
-        await clientsReady;
         await route.fulfill({
           status: 200,
           contentType: "application/json",
