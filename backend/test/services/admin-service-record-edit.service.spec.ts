@@ -3752,6 +3752,18 @@ describe("AdminServiceRecordEditService service-day schedule replacement", () =>
             expect(plan.startDate).toBe("2026-09-03");
         });
 
+        it("omits the preview period when a Saturday toggle materializes the legacy vector with the same end date", async () => {
+            const source = legacySource();
+            const changes = await savedScheduleChanges(source, { serviceDays: saturdayOn, dates: LEGACY_DATES });
+            const { preview, prepare } = await previewAndPrepare({ source, changes });
+            const plan = prepare();
+
+            expect(preview.blockingReasons).toEqual([]);
+            expect(plan.status).toBe("no_changes");
+            expect(plan.materializedPlannedSessions?.endDate).toBe(source.endDate);
+            expect(preview).not.toHaveProperty("period");
+        });
+
         it("recomputes the deadline when legacy materialization corrects the stored end date", async () => {
             const source = { ...legacySource(), endDate: "2026-09-10" };
             const changes = await savedScheduleChanges(source, { serviceDays: saturdayOn, dates: LEGACY_DATES });
@@ -4537,6 +4549,28 @@ describe("AdminServiceRecordEditService resume replan", () => {
                 expect(plan.status).toBe("no_changes");
                 expect(plan.endDate).toBe("2026-11-02");
                 expect(plan.tokenExpiryMode).toBe("raise_only");
+            });
+
+            it("keeps resume assignment periods in the preview when the confirm plan has no changes", async () => {
+                const source = datesOnlyCorrectedSource({ aEnd: "2026-10-01" });
+                const { preview, prepare } = await previewAndConfirm(source, await goldenChanges(source));
+
+                expect(preview.blockingReasons).toEqual([]);
+                expect(prepare().status).toBe("no_changes");
+                expect(preview.assignmentPeriods).toEqual([
+                    {
+                        assignmentId: A_ID,
+                        employeeName: "관리사A",
+                        before: { startDate: "2026-10-01", endDate: "2026-10-01" },
+                        after: { startDate: "2026-10-01", endDate: "2026-10-01" },
+                    },
+                    {
+                        assignmentId: B_ID,
+                        employeeName: "관리사B",
+                        before: { startDate: "2026-10-14", endDate: "2026-11-02" },
+                        after: { startDate: "2026-10-14", endDate: "2026-11-02" },
+                    },
+                ]);
             });
 
             it("raises the incoming caregiver's token through the real repository and closes the draft", async () => {
