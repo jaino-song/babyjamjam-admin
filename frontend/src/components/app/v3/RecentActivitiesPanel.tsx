@@ -11,7 +11,8 @@ import {
   getPrimaryClientBadge,
   prioritizeClientBadges,
 } from "@/lib/client/badges";
-import { getDashboardClientDueLabel } from "@/lib/dashboard/client-due";
+import { getServiceEndDueLabel, getServiceStartDueLabel } from "@/lib/dashboard/client-due";
+import { serviceDayPolicyOfClient } from "@/lib/date/service-day-policy";
 import { cn } from "@/lib/utils";
 import { AnimatedSlotList } from "./AnimatedSlotList";
 import { AnimatedSlotListItemContent } from "./AnimatedSlotListItemContent";
@@ -21,16 +22,19 @@ import { StatusBadge } from "./StatusBadge";
 import type { Client } from "@/lib/client/types";
 import type { KrBusinessDayCalendar } from "@/lib/date/business-days";
 
-type RecentActivityListItem = {
-  key: string;
+type RecentActivityRow = {
   client: Client;
+  group: "start" | "end";
 };
+
+type RecentActivityListItem = RecentActivityRow & { key: string };
 
 export interface RecentActivitiesPanelProps {
   title?: string;
-  items: Client[];
+  items: RecentActivityRow[];
   /** Branch calendar for the due labels; the built-in one when omitted. */
   calendar?: KrBusinessDayCalendar;
+  today?: Date;
   isLoading: boolean;
   isError: boolean;
   onRetry: () => void;
@@ -78,6 +82,7 @@ export function RecentActivitiesPanel({
   title = "최근 현황",
   items,
   calendar,
+  today,
   isLoading,
   isError,
   onRetry,
@@ -93,9 +98,9 @@ export function RecentActivitiesPanel({
   const sentinelRef = useRef<HTMLDivElement>(null);
   const loadMoreTriggeredRef = useRef(false);
 
-  const listItems = useMemo<RecentActivityListItem[]>(() => items.map((client) => ({
-    key: `recent-${client.id}`,
-    client,
+  const listItems = useMemo<RecentActivityListItem[]>(() => items.map((item) => ({
+    ...item,
+    key: `recent-${item.client.id}`,
   })), [items]);
 
   useEffect(() => {
@@ -143,7 +148,7 @@ export function RecentActivitiesPanel({
       title={title}
       emptyState={
         isListEmpty ? (
-          <ListEmptyState message="종료 1영업일 전인 계약이 없습니다" />
+          <ListEmptyState message="3영업일 내 시작·종료 예정인 고객이 없습니다" />
         ) : undefined
       }
       className={className}
@@ -199,8 +204,10 @@ export function RecentActivitiesPanel({
                 const clientBadges = getClientBadges(item.client);
                 const sortedClientBadges = prioritizeClientBadges(clientBadges);
                 const primaryClientBadge = getPrimaryClientBadge(clientBadges);
-                const subtitle = getDashboardClientDueLabel(item.client, { calendar })
-                  ?? `${item.client.type || "일반"} · ${item.client.primaryEmployee?.name || "-"}`;
+                const dueLabel = item.group === "start"
+                  ? getServiceStartDueLabel(item.client.startDate, today, calendar)
+                  : getServiceEndDueLabel(item.client.endDate, today, calendar, serviceDayPolicyOfClient(item.client));
+                const subtitle = dueLabel ?? `${item.client.type || "일반"} · ${item.client.primaryEmployee?.name || "-"}`;
 
                 return (
                   <AnimatedSlotListItemContent
