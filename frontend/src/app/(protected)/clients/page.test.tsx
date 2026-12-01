@@ -11,6 +11,7 @@ const mockServiceRecordMissing = jest.fn(() => ({ data: mockMissingData, error: 
 let mockActiveBranchId = "branch-a";
 let mockClientFromParam: { id: number; name: string; serviceStatus?: string | null; bookingConfirmedAt?: string | null } | undefined;
 const mockClientRefetch = jest.fn();
+const mockToast = jest.fn();
 const IDLE_MOCK_CLIENT_QUERY = { isError: false, isFetching: false, isPaused: false, isLoading: false };
 let mockClientQueryState: { isError: boolean; isFetching: boolean; isPaused: boolean; isLoading: boolean } = IDLE_MOCK_CLIENT_QUERY;
 const mockQueryClient = {
@@ -78,7 +79,7 @@ jest.mock("@/features/service-records/api/service-records.api", () => ({
 }));
 
 jest.mock("@/hooks/use-toast", () => ({
-  useToast: () => ({ toast: jest.fn() }),
+  useToast: () => ({ toast: mockToast }),
 }));
 
 jest.mock("@/lib/client/badges", () => ({
@@ -95,7 +96,15 @@ jest.mock("@/components/app/clients/ClientFormDialog", () => ({
     { label: "제공인력 정보" },
     { label: "계약 정보" },
   ],
-  ClientFormDialog: () => null,
+  ClientFormDialog: ({ open, client, onClose }: {
+    open: boolean;
+    client?: { id: number; allocationVersion?: string };
+    onClose: () => void;
+  }) => open ? (
+    <div role="dialog" aria-label="고객 수정" data-client-id={client?.id} data-allocation-version={client?.allocationVersion}>
+      <button type="button" onClick={onClose}>고객 수정 닫기</button>
+    </div>
+  ) : null,
   ClientFormPanel: ({
     client,
     onBeforeClose,
@@ -323,6 +332,7 @@ afterEach(() => {
   mockClientFromParam = undefined;
   mockClientQueryState = IDLE_MOCK_CLIENT_QUERY;
   mockClientRefetch.mockReset();
+  mockToast.mockClear();
 });
 
 const source = fs.readFileSync(require.resolve("./page"), "utf8");
@@ -670,7 +680,7 @@ describe("ClientsPage directory subtitle behavior", () => {
     expect(screen.getByTestId("client-detail")).toHaveTextContent("지점 A 고객 2");
   });
 
-  it("reopens the split-panel editor using a fresh allocation projection", async () => {
+  it("reopens the edit dialog using a fresh allocation projection", async () => {
     mockSearchParams = new URLSearchParams("id=8");
     mockClientFromParam = { id: 8, name: "지점 A 고객 2" };
     mockClientRefetch.mockResolvedValueOnce({
@@ -681,11 +691,32 @@ describe("ClientsPage directory subtitle behavior", () => {
     renderClientsPage({ clients: [], data: { pages: [{ data: [], total: 0 }] } });
 
     fireEvent.click(screen.getByRole("button", { name: "common.edit" }));
-    expect(await screen.findByTestId("client-form-panel")).toHaveAttribute("data-allocation-version", "opened-version");
-    fireEvent.click(screen.getByRole("button", { name: "고객 추가 취소" }));
+    const dialog = await screen.findByRole("dialog", { name: "고객 수정" });
+    expect(dialog).toHaveAttribute("data-client-id", "8");
+    expect(dialog).toHaveAttribute("data-allocation-version", "opened-version");
+    expect(screen.queryByTestId("client-form-panel")).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "고객 수정 닫기" }));
+    expect(dialog).not.toBeInTheDocument();
     expect(screen.getByTestId("client-detail")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "common.edit" }));
-    expect(await screen.findByTestId("client-form-panel")).toHaveAttribute("data-allocation-version", "latest-version");
+    expect(await screen.findByRole("dialog", { name: "고객 수정" })).toHaveAttribute("data-allocation-version", "latest-version");
+    expect(mockClientRefetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the error toast and leaves both form surfaces closed when the fresh read fails", async () => {
+    mockSearchParams = new URLSearchParams("id=8");
+    mockClientFromParam = { id: 8, name: "지점 A 고객 2" };
+    mockClientRefetch.mockResolvedValueOnce({ isSuccess: false });
+    renderClientsPage({ clients: [], data: { pages: [{ data: [], total: 0 }] } });
+
+    fireEvent.click(screen.getByRole("button", { name: "common.edit" }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith({
+      variant: "destructive",
+      description: "고객 정보를 불러오지 못했어요. 다시 시도해 주세요.",
+    }));
+    expect(screen.queryByRole("dialog", { name: "고객 수정" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("client-form-panel")).not.toBeInTheDocument();
   });
 
   describe("service-record schedule menu item", () => {

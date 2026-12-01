@@ -489,7 +489,7 @@ export default function ClientsPage() {
         applyClientSelection(client);
     };
 
-    const handleEdit = async (client: Client, surface: "panel" | "dialog") => {
+    const handleEdit = async (client: Client) => {
         const read = {};
         pendingEditReadRef.current = read;
         const result = await refetchClientFromParam();
@@ -500,7 +500,7 @@ export default function ClientsPage() {
             return;
         }
         setEditingClient(result.data);
-        setFormDialogOpen(surface === "dialog");
+        setFormDialogOpen(true);
         setClientFormActiveStep(0);
     };
 
@@ -1027,7 +1027,7 @@ export default function ClientsPage() {
                                         </Button>
                                     </DropdownMenuTrigger>
                                     <DropdownMenuContent align="end" className="min-w-[140px]">
-                                        <DropdownMenuItem onClick={() => void handleEdit(activeSelectedClient, "panel")} className="gap-2">
+                                        <DropdownMenuItem onClick={() => void handleEdit(activeSelectedClient)} className="gap-2">
                                             <Pencil className="w-4 h-4" />
                                             {t(locale, "common.edit")}
                                         </DropdownMenuItem>
@@ -1125,7 +1125,7 @@ export default function ClientsPage() {
                     open={detailModalOpen}
                     onClose={handleDetailModalClose}
                     client={activeSelectedClient}
-                    onEdit={(client) => void handleEdit(client, "dialog")}
+                    onEdit={(client) => void handleEdit(client)}
                     onDelete={handleDeleteRequest}
                 />
 

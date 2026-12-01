@@ -64,7 +64,8 @@
           "APP_CONTENT_BODY_CARD_CLASS_NAME",
           "APP_CONTENT_BODY_CARD_OUTLINED_CLASS_NAME",
           "APP_SURFACE_CARD_CLASS_NAME",
-          "AppContentCard"
+          "AppContentCard",
+          "AppContentCardHead"
         ]
       },
       {

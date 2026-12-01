@@ -5,8 +5,9 @@ import type { Client, ClientProvider, EmployeeSummary } from "@/features/clients
 import type { ClientRegistrationScope } from "@/features/clients/api/registration-scope";
 import { useEmployees } from "@/hooks/useEmployees";
 import { type Locale, t } from "@/lib/i18n/translations";
-import { FormField, FormNativeSelect, FormTextInput } from "@/components/app/ui/form-section";
+import { FormField, FormGrid, FormNativeSelect, FormTextInput } from "@/components/app/ui/form-section";
 import { FieldMessageText } from "@/components/app/ui/field-message";
+import { AppContentCardHead } from "@/components/ui/app-surface";
 import { clientProviderLabel, clientRecordRankLabel, type ClientBabyField, type ClientBabyRow } from "./client-baby-allocation";
 
 type OwnerRow = Pick<ClientBabyRow, "field" | "providerSlot">
@@ -36,54 +37,70 @@ export function ClientBabyRecordOwners({
 
     return (
         <section data-component={base} data-slot="baby-record-owners" data-source-component="ClientBabyRecordOwners"
-            className="col-span-full grid gap-2">
-            <h3 className="text-sm font-semibold text-v3-dark">{copy("title")}</h3>
-            {rows.map((row, index) => {
-                const rank = index + 1;
-                const label = rows.length === 1 ? copy("single-record") : clientRecordRankLabel(rank, locale);
-                const rowBase = `${base}_baby-${rank}`;
-                const id = `${idPrefix}-${row.field}`;
-                const message = messages[row.field]?.text ?? (row.needsReplacement ? copy("choose-replacement") : undefined);
-                const availableSlots = row.availableProviderSlots ?? [];
-                const showSelect = onChange && (row.needsReplacement || (row.canChangeProvider
-                    && (row.providerSlot === null || availableSlots.length > 1 || Boolean(message))));
-                return (
-                    <FormField key={row.field} data-component={rowBase} htmlFor={showSelect ? id : undefined} label={label}
-                        className="min-h-8 grid-cols-2 items-center"
-                        labelAccessory={message && (
-                            <FieldMessageText id={`${id}-error`} data-component={`${rowBase}_error`} tone="error">
-                                {message}
-                            </FieldMessageText>
-                        )}>
-                        {showSelect ? (
-                            <FormNativeSelect
-                                id={id}
-                                data-component={`${rowBase}_recipient`}
-                                aria-label={copy("recipient-label").replace("{record}", label)}
-                                aria-invalid={message ? true : undefined}
-                                aria-describedby={message ? `${id}-error` : undefined}
-                                disabled={availableSlots.length === 0}
-                                value={row.providerSlot === null ? "" : String(row.providerSlot)}
-                                placeholder={copy(availableSlots.length === 0 ? "unassigned" : "select-owner")}
-                                options={availableSlots.map((slot) => ({
-                                    value: String(slot),
-                                    label: labels.get(slot) ?? clientProviderLabel(slot, locale),
-                                }))}
-                                onValueChange={(value) => {
-                                    const slot = availableSlots.find((slot) => String(slot) === value);
-                                    if (slot !== undefined) onChange?.(row.field, slot);
-                                }}
-                            />
-                        ) : (
-                            <span id={id} tabIndex={message ? -1 : undefined} data-component={`${rowBase}_recipient-name`}
-                                className="justify-self-end text-xs font-medium text-v3-dark">
-                                {row.providerSlot === null ? copy("unassigned")
-                                    : labels.get(row.providerSlot) ?? clientProviderLabel(row.providerSlot, locale)}
-                            </span>
-                        )}
-                    </FormField>
-                );
-            })}
+            className="col-span-full grid gap-[calc(12px*var(--glint-ui-scale,1))]">
+            <AppContentCardHead
+                data-component={`${base}_head`}
+                titleRowDataComponent={`${base}_head_title-row`}
+                titleDataComponent={`${base}_title`}
+                descriptionDataComponent={`${base}_caption`}
+                titleElement="h3"
+                title={copy("title")}
+                description={copy("caption")}
+            />
+            <FormGrid data-component={`${base}_grid`}>
+                {rows.map((row, index) => {
+                    const rank = index + 1;
+                    const label = rows.length === 1 ? copy("single-record") : clientRecordRankLabel(rank, locale);
+                    const recipientLabel = copy("recipient-label").replace("{record}", label);
+                    const rowBase = `${base}_baby-${rank}`;
+                    const id = `${idPrefix}-${row.field}`;
+                    const message = messages[row.field]?.text ?? (row.needsReplacement ? copy("choose-replacement") : undefined);
+                    const availableSlots = row.availableProviderSlots ?? [];
+                    const showSelect = onChange && (row.needsReplacement || (row.canChangeProvider
+                        && (row.providerSlot === null || availableSlots.length > 1 || Boolean(message))));
+                    return (
+                        <FormField key={row.field} data-component={rowBase} htmlFor={id} label={label}
+                            labelAccessory={message && (
+                                <FieldMessageText id={`${id}-error`} data-component={`${rowBase}_error`} tone="error">
+                                    {message}
+                                </FieldMessageText>
+                            )}>
+                            {showSelect ? (
+                                <FormNativeSelect
+                                    id={id}
+                                    data-component={`${rowBase}_recipient`}
+                                    aria-label={recipientLabel}
+                                    aria-invalid={message ? true : undefined}
+                                    aria-describedby={message ? `${id}-error` : undefined}
+                                    disabled={availableSlots.length === 0}
+                                    value={row.providerSlot === null ? "" : String(row.providerSlot)}
+                                    placeholder={copy(availableSlots.length === 0 ? "unassigned" : "select-owner")}
+                                    options={availableSlots.map((slot) => ({
+                                        value: String(slot),
+                                        label: labels.get(slot) ?? clientProviderLabel(slot, locale),
+                                    }))}
+                                    onValueChange={(value) => {
+                                        const slot = availableSlots.find((slot) => String(slot) === value);
+                                        if (slot !== undefined) onChange?.(row.field, slot);
+                                    }}
+                                />
+                            ) : (
+                                <FormTextInput
+                                    id={id}
+                                    data-component={`${rowBase}_recipient-name`}
+                                    readOnly
+                                    className="bg-muted"
+                                    aria-label={recipientLabel}
+                                    aria-describedby={message ? `${id}-error` : undefined}
+                                    error={Boolean(message)}
+                                    value={row.providerSlot === null ? copy("unassigned")
+                                        : labels.get(row.providerSlot) ?? clientProviderLabel(row.providerSlot, locale)}
+                                />
+                            )}
+                        </FormField>
+                    );
+                })}
+            </FormGrid>
         </section>
     );
 }

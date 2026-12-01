@@ -693,8 +693,7 @@ function ClientFormContent({
     const fourthEmployeeTriggerRef = useRef<HTMLButtonElement>(null);
     const providerTriggerRefs = [primaryEmployeeTriggerRef, secondaryEmployeeTriggerRef, thirdEmployeeTriggerRef, fourthEmployeeTriggerRef] as const;
     const pendingFieldFocusRef = useRef<ClientFocusField | null>(null);
-    const [isEmployeeDialogOpen, setIsEmployeeDialogOpen] = useState(false);
-    const [employeeDialogTarget, setEmployeeDialogTarget] = useState<"primary" | "secondary" | null>(null);
+    const [employeeDialogTarget, setEmployeeDialogTarget] = useState<ProviderSlot | null>(null);
     const contentRef = useRef<HTMLDivElement>(null);
     const formSessionRef = useRef<ClientFormSession>({
         open: false,
@@ -1691,14 +1690,6 @@ function ClientFormContent({
 
     const renderProviderFields = (sectionBase: string) => (
         <>
-            {canEditAllocation && allocationRules && (
-                <div data-component={`${sectionBase}_voucher-summary`} className="col-span-full">
-                    <span className="text-sm font-semibold text-v3-text-muted">
-                        {[formData.type, allocationDraft.option?.label, babyCopy("capacity").replace("{count}", String(providerCapacity))]
-                            .filter(Boolean).join(" · ")}
-                    </span>
-                </div>
-            )}
             {CLIENT_PROVIDER_SLOTS.map((slot) => {
                 const field = CLIENT_PROVIDER_FIELDS[slot];
                 const fieldBase = `${sectionBase}_provider-${slot}`;
@@ -1706,8 +1697,7 @@ function ClientFormContent({
                 const message = allocationFieldMessage(field);
                 const historicalEmployee = slot === 0 || slot === 1 ? historicalStaff?.[slot] : undefined;
                 const savedExtraProvider = slot >= 2 ? readOnlyAllocation?.providers?.find((provider) => provider.slot === slot) : undefined;
-                const manualTarget = !formData.voucherClient && (slot === 0 || slot === 1)
-                    ? slot === 0 ? "primary" : "secondary" : null;
+                if (slot >= Math.max(2, providerCapacity) && !savedExtraProvider && message === null) return null;
                 return !isProviderSearchBlocked && slot < providerCapacity && !historicalEmployee && (!readOnlyAllocation || slot < 2) ? (
                     <EmployeeAutocomplete
                         key={slot}
@@ -1721,8 +1711,8 @@ function ClientFormContent({
                             const id = providerIds[other];
                             return other !== slot && other < providerCapacity && id !== null ? [id] : [];
                         })}
-                        allowManualEntry={manualTarget !== null}
-                        onManualEntry={manualTarget ? () => openEmployeeDialog(manualTarget) : undefined}
+                        allowManualEntry
+                        onManualEntry={() => setEmployeeDialogTarget(slot)}
                         error={message !== null}
                         helperText={message?.text}
                         triggerButtonRef={providerTriggerRefs[slot]}
@@ -1856,27 +1846,9 @@ function ClientFormContent({
         };
     };
 
-    const openEmployeeDialog = (target: "primary" | "secondary") => {
-        setEmployeeDialogTarget(target);
-        setIsEmployeeDialogOpen(true);
-    };
-
-    const handleEmployeeDialogClose = () => {
-        setIsEmployeeDialogOpen(false);
-        setEmployeeDialogTarget(null);
-    };
-
     const handleEmployeeCreated = (newEmployee: Employee) => {
         setHasUserEditedSinceOpen(true);
-        setFormData(prev => {
-            if (employeeDialogTarget === "primary") {
-                return { ...prev, primaryEmployeeId: newEmployee.id };
-            }
-            if (employeeDialogTarget === "secondary") {
-                return { ...prev, secondaryEmployeeId: newEmployee.id };
-            }
-            return prev;
-        });
+        if (employeeDialogTarget !== null) changeProvider(employeeDialogTarget, newEmployee.id);
     };
 
     // Handle manual price changes
@@ -2725,6 +2697,7 @@ function ClientFormContent({
             >
                 <TogglePill
                     data-component={`${base}_field-voucher-client`}
+                    className="justify-self-center"
                     disabled={areVoucherControlsLocked}
                     value={formData.voucherClient}
                     onValueChange={handleVoucherClientChange}
@@ -2960,6 +2933,7 @@ function ClientFormContent({
                 )}>
                     <FormSwitchRow
                         data-component={`${base}_field-care-center`}
+                        size="control"
                         title={t(locale, "clients.form.care-center")}
                         checked={formData.careCenter === true}
                         onToggle={() => handleChange("careCenter", !formData.careCenter)}
@@ -2967,6 +2941,7 @@ function ClientFormContent({
                     />
                     <FormSwitchRow
                         data-component={`${base}_field-breast-pump`}
+                        size="control"
                         title={t(locale, "clients.form.breast-pump")}
                         checked={formData.breastPump}
                         onToggle={() => handleChange("breastPump", !formData.breastPump)}
@@ -2974,6 +2949,7 @@ function ClientFormContent({
                     />
                     <FormSwitchRow
                         data-component={`${base}_section-flags-body_field-message-automation`}
+                        size="control"
                         title={t(locale, "clients.form.message-automation")}
                         checked={smsAutomationChecked}
                         onToggle={toggleSmsAutomation}
@@ -2981,6 +2957,7 @@ function ClientFormContent({
                     />
                     <FormSwitchGroupRow
                         data-component={`${base}_field-service-days`}
+                        size="control"
                         className="lg:col-span-3"
                         optionsClassName="lg:grid-cols-3"
                         title={t(locale, "clients.form.service-days")}
@@ -3621,8 +3598,8 @@ function ClientFormContent({
     const panelFooter = panelFormActions;
     const employeeRegistrationDialog = (
         <EmployeeFormDialog
-            open={isEmployeeDialogOpen}
-            onClose={handleEmployeeDialogClose}
+            open={employeeDialogTarget !== null}
+            onClose={() => setEmployeeDialogTarget(null)}
             onSuccess={handleEmployeeCreated}
         />
     );

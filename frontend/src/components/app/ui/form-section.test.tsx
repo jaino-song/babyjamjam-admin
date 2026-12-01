@@ -1,6 +1,15 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 
-import { FormGrid, FormSwitchGroupRow } from "./form-section";
+import { FormGrid, FormSwitchGroupRow, FormSwitchRow } from "./form-section";
+
+describe("FormSwitchRow", () => {
+  it("uses the full-height row when size is omitted", () => {
+    render(<FormSwitchRow title="산후조리원" buttonAriaLabel="산후조리원" checked={false} onToggle={jest.fn()} />);
+    const row = screen.getByRole("switch", { name: "산후조리원" }).closest('[data-source-component="FormSwitchRow"]');
+    expect(row).toHaveClass("min-h-[calc(54px*var(--glint-ui-scale,1))]", "py-[calc(10px*var(--glint-ui-scale,1))]");
+    expect(row).not.toHaveClass("h-[calc(38px*var(--glint-ui-scale,1))]");
+  });
+});
 
 describe("FormGrid", () => {
   it("top-aligns fields with different helper-text heights", () => {

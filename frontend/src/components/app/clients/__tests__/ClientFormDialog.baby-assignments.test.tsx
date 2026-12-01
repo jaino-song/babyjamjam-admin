@@ -12,7 +12,9 @@ import { fetchAuthUser, type AuthUser } from "@/hooks/useGetAuthUser";
 import { DetailPanel } from "@/components/app/v3/DetailPanel";
 import { SteppedWizardStepper } from "@/components/app/v3/SteppedWizardStepper";
 import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { CLIENT_FORM_STEPPER_STEPS, ClientFormDialog, ClientFormPanel } from "../ClientFormDialog";
+import { ClientBabyRecordOwners } from "../ClientBabyRecordOwners";
 
 jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("next/navigation", () => ({
@@ -21,6 +23,22 @@ jest.mock("next/navigation", () => ({
 }));
 jest.mock("@/providers/LocaleProvider", () => ({ useLocale: () => "ko" }));
 jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn(), post: jest.fn(), patch: jest.fn() } }));
+jest.mock("@/components/app/employees/EmployeeFormDialog", () => ({
+  EmployeeFormDialog: ({ open, onClose, onSuccess }: {
+    open: boolean;
+    onClose: () => void;
+    onSuccess: (employee: Employee) => void;
+  }) => (
+    <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
+      <DialogContent data-component="desktop_clients_fixture_employee-registration">
+        <DialogTitle>새 제공인력 등록</DialogTitle>
+        <DialogDescription>제공인력 등록 테스트</DialogDescription>
+        <button type="button" onClick={() => { onSuccess(providers[4]); onClose(); }}>제공인력 등록 완료</button>
+        <button type="button" onClick={onClose}>제공인력 등록 취소</button>
+      </DialogContent>
+    </Dialog>
+  ),
+}));
 
 const providers = ["김봄", "박여름", "이하늘", "최가을", "한겨울"].map((name, index): Employee => ({
   id: 11 + index,
@@ -170,6 +188,7 @@ const previous = () => click("이전");
 const select = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const fetusSelect = () => screen.getByRole("combobox", { name: "태아 유형" });
 const ownerSelect = (row: string) => screen.getByRole("combobox", { name: row + " 담당자" });
+const ownerInput = (row: string) => screen.getByRole("textbox", { name: row + " 담당자" });
 
 async function selectProvider(slot: number, employee: Employee) {
   const trigger = screen.getByRole("combobox", { name: roles[slot] });
@@ -184,11 +203,16 @@ async function selectProvider(slot: number, employee: Employee) {
 }
 
 function expectInactiveSlots(capacity: number) {
-  for (const label of roles.slice(capacity)) {
+  for (const label of roles.slice(capacity, 2)) {
     const box = screen.getByRole("textbox", { name: label });
     expect(box).toBeDisabled();
     expect(box).toHaveValue("");
     expect(box).not.toHaveAttribute("placeholder");
+  }
+  for (const label of roles.slice(Math.max(2, capacity))) {
+    expect(screen.queryByText(label, { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: label })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: label })).not.toBeInTheDocument();
   }
   for (const label of roles.slice(0, capacity)) {
     expect(screen.getByRole("combobox", { name: label })).toBeEnabled();
@@ -337,6 +361,143 @@ describe("desktop client service-record allocation", () => {
     ]);
   });
 
+  it("uses input-height switch rows in the modal", async () => {
+    await open({ surface: "dialog" });
+    for (const name of ["산후조리원", "유축기 대여", "메시지 자동 전송", "토요일", "일요일", "공휴일"]) {
+      const row = screen.getByRole("switch", { name }).closest('[data-source-component="FormSwitchRow"]');
+      expect(row).toHaveClass("h-[calc(38px*var(--glint-ui-scale,1))]", "min-h-[calc(38px*var(--glint-ui-scale,1))]");
+    }
+  });
+
+  it("centres the voucher toggle within the modal section", async () => {
+    await open({ surface: "dialog" });
+    expect(screen.getByRole("tablist", { name: "고객 유형" })).toHaveClass("justify-self-center");
+  });
+
+  it.each([
+    ["dialog", 0],
+    ["panel", 1],
+    ["dialog", 2],
+    ["panel", 3],
+  ] as const)("registers a voucher provider from the %s picker in slot %i", async (surface, slot) => {
+    await open({ surface });
+    await chooseGrade("D가2형", surface);
+    select("태아 유형", "QUADRUPLETS_PLUS");
+    fireEvent.change(screen.getByRole("spinbutton", { name: "실제 아기 수" }), { target: { value: "4" } });
+    if (surface === "panel") next();
+
+    const picker = (index: number) => screen.getByRole("combobox", { name: roles[index] });
+    async function openRegistration() {
+      fireEvent.click(picker(slot));
+      fireEvent.click(await screen.findByRole("button", { name: "새 제공인력 등록" }));
+      const dialog = await screen.findByRole("dialog", { name: "새 제공인력 등록" });
+      expect(document.querySelectorAll(
+        '[data-component="desktop_clients_fixture_employee-registration"][data-state="open"]',
+      )).toHaveLength(1);
+      return within(dialog);
+    }
+
+    const registration = await openRegistration();
+    fireEvent.click(registration.getByRole("button", { name: "제공인력 등록 완료" }));
+    await waitFor(() => expect(picker(slot)).toHaveTextContent(providers[4].name));
+    for (const index of roles.keys()) {
+      const clear = within(picker(index)).queryByRole("button", { name: "제공인력 선택 해제" });
+      expect(clear !== null).toBe(index === slot);
+    }
+
+    const reopened = await openRegistration();
+    fireEvent.click(reopened.getByRole("button", { name: "제공인력 등록 취소" }));
+    expect(screen.queryByRole("dialog", { name: "새 제공인력 등록" })).not.toBeInTheDocument();
+    expect(picker(slot)).toHaveTextContent(providers[4].name);
+  });
+
+  it.each<Surface>(["panel", "dialog"])("omits the voucher capacity summary in the %s", async (surface) => {
+    await open({ surface });
+    await chooseGrade("B가2형", surface);
+    select("태아 유형", "TWINS");
+    if (surface === "panel") next();
+
+    expect(screen.queryByText("B가2형 · 쌍생아 · 최대 2명 배정")).not.toBeInTheDocument();
+  });
+
+  it("keeps a saved read-only provider beyond the current capacity and hides an empty slot", async () => {
+    alignAuth(secondBranch);
+    await open({ surface: "dialog", client: {
+      ...savedTwins,
+      providers: [...savedTwins.providers!, { slot: 2, employeeId: providers[2].id }],
+    } });
+
+    const provider = screen.getByRole("textbox", { name: roles[2] });
+    expect(provider).toBeDisabled();
+    await waitFor(() => expect(provider).toHaveValue(providers[2].name));
+    expect(screen.queryByText(roles[3], { exact: true })).not.toBeInTheDocument();
+  });
+
+  it("retains a provider field with a server message after lowering the voucher capacity", async () => {
+    await open({ surface: "dialog" });
+    await chooseGrade("C가2형", "dialog");
+    select("태아 유형", "TRIPLETS");
+    await selectProvider(0, providers[0]);
+    await selectProvider(2, providers[2]);
+    post.mockRejectedValueOnce(allocationConflict(["/providers/1/employeeId"]));
+    click("생성");
+    const message = "허용되지 않는 값이에요.";
+    await waitFor(() => expect(screen.getByRole("combobox", { name: roles[2] })).toHaveAccessibleDescription(message));
+
+    await chooseGrade("B가2형", "dialog");
+    select("태아 유형", "TWINS");
+
+    const provider = screen.getByRole("textbox", { name: roles[2] });
+    expect(provider).toBeDisabled();
+    expect(provider).toHaveAccessibleDescription(message);
+    expect(screen.queryByText(roles[3], { exact: true })).not.toBeInTheDocument();
+  });
+
+  it("uses the section head and provider grid for record-owner controls", async () => {
+    await open({ surface: "dialog", client: savedTwins });
+    const base = "desktop_clients_form-dialog_section-employee_employee-grid_records";
+    const heading = await screen.findByRole("heading", { name: "서비스 제공기록지 담당", level: 3 });
+    expect(heading).toHaveAttribute("data-component", `${base}_title`);
+    expect(heading.parentElement).toHaveAttribute("data-component", `${base}_head_title-row`);
+    const head = heading.parentElement?.parentElement;
+    expect(head).toHaveAttribute("data-component", `${base}_head`);
+    expect(within(head!).getByText("아기별 제공기록지를 작성할 제공인력을 지정해 주세요."))
+      .toHaveAttribute("data-component", `${base}_caption`);
+    const grid = head?.nextElementSibling;
+    expect(grid).toHaveAttribute("data-component", `${base}_grid`);
+    expect(grid).toHaveClass("grid-cols-1", "sm:grid-cols-2", "gap-[calc(16px*var(--glint-ui-scale,1))]");
+    expect(grid).toContainElement(ownerInput("첫째 기록지"));
+    expect(grid).toContainElement(ownerSelect("둘째 기록지"));
+  });
+
+  it("keeps a read-only record owner focusable and describes it with its row message", () => {
+    const base = "desktop_clients_form-dialog_section-employee_employee-grid_records";
+    const field = "baby-ordinal-1";
+    render(
+      <QueryClientProvider client={queries}>
+        <ClientBabyRecordOwners
+          base={base}
+          idPrefix="records"
+          locale="ko"
+          rows={[{ field, providerSlot: 0 }]}
+          providers={[{ slot: 0, employeeId: providers[0].id }]}
+          knownEmployees={[providers[0]]}
+          messages={{ [field]: { text: "담당자 확인이 필요해요." } }}
+        />
+      </QueryClientProvider>,
+    );
+
+    const owner = ownerInput("아기 기록지");
+    expect(owner).toHaveAttribute("id", `records-${field}`);
+    expect(owner).toHaveAttribute("data-component", `${base}_baby-1_recipient-name`);
+    expect(owner).toHaveAttribute("readonly");
+    expect(owner).toHaveClass("bg-muted");
+    expect(owner).toHaveValue("주 제공인력 · 김봄");
+    owner.focus();
+    expect(owner).toHaveFocus();
+    expect(owner).toHaveAccessibleDescription("담당자 확인이 필요해요.");
+  });
+
   it.each<Surface>(["panel", "dialog"])("registers B② severe singleton with secondary ownership through the %s", async (surface) => {
     await open({ surface });
     await chooseGrade("B가2형", surface);
@@ -344,6 +505,8 @@ describe("desktop client service-record allocation", () => {
     if (surface === "panel") next();
     expectInactiveSlots(2);
     expect(ownerSelect("아기 기록지")).toBeDisabled();
+    expect(ownerSelect("아기 기록지").closest('[data-source-component="FormGrid"]'))
+      .toHaveAttribute("data-component", expect.stringMatching(/_records_grid$/));
     expect(ownerSelect("아기 기록지")).toHaveValue("");
     await selectProvider(0, providers[0]);
     await selectProvider(1, providers[1]);
@@ -386,7 +549,8 @@ describe("desktop client service-record allocation", () => {
     next();
     expectInactiveSlots(1);
     await selectProvider(0, providers[0]);
-    expect(screen.getAllByText("주 제공인력 · 김봄")).toHaveLength(2);
+    expect(ownerInput("첫째 기록지")).toHaveValue("주 제공인력 · 김봄");
+    expect(ownerInput("둘째 기록지")).toHaveValue("주 제공인력 · 김봄");
     previous();
     previous();
     click("취소");
@@ -395,7 +559,8 @@ describe("desktop client service-record allocation", () => {
     next();
     expect(fetusSelect()).toHaveValue("TWINS");
     next();
-    expect(screen.getAllByText("주 제공인력 · 김봄")).toHaveLength(2);
+    expect(ownerInput("첫째 기록지")).toHaveValue("주 제공인력 · 김봄");
+    expect(ownerInput("둘째 기록지")).toHaveValue("주 제공인력 · 김봄");
     next();
     click("생성");
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
@@ -565,7 +730,7 @@ describe("desktop client service-record allocation", () => {
 
     select("첫째 기록지 담당자", "0");
     expect(firstOwner).not.toBeInTheDocument();
-    expect(screen.getByText("주 제공인력 · 김봄", { selector: "span" })).toBeVisible();
+    expect(ownerInput("첫째 기록지")).toHaveValue("주 제공인력 · 김봄");
     next();
     click("저장");
     await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
@@ -667,7 +832,7 @@ describe("desktop client service-record allocation", () => {
       expect(within(field).queryByRole("button", { name: "제공인력 선택 해제" })).not.toBeInTheDocument();
     }
     const owners = screen.getByRole("heading", { name: "서비스 제공기록지 담당" }).closest("section")!;
-    expect(within(owners).getAllByText("미배정")).toHaveLength(babies.length);
+    expect(within(owners).getAllByDisplayValue("미배정")).toHaveLength(babies.length);
     expect(within(owners).queryByRole("button", { name: "담당 변경" })).not.toBeInTheDocument();
     next();
     click("저장");
@@ -703,7 +868,7 @@ describe("desktop client service-record allocation", () => {
     expect(secondary).toBeDisabled();
     expect(secondary).toHaveValue(providers[1].name);
     for (const label of roles.slice(2)) {
-      expect(screen.getByRole("textbox", { name: label })).toHaveValue("");
+      expect(screen.queryByText(label, { exact: true })).not.toBeInTheDocument();
     }
   });
 
@@ -1252,10 +1417,9 @@ describe("desktop client service-record allocation", () => {
     expect(fetusSelect()).toHaveValue("SINGLETON");
     next();
     expectInactiveSlots(1);
-    const owners = screen.getByRole("heading", { name: "서비스 제공기록지 담당" }).closest("section")!;
-    expect(within(owners).getByText("미배정")).toBeVisible();
+    expect(ownerInput("아기 기록지")).toHaveValue("미배정");
     await selectProvider(0, providers[0]);
-    expect(within(owners).getByText("주 제공인력 · 김봄")).toBeVisible();
+    expect(ownerInput("아기 기록지")).toHaveValue("주 제공인력 · 김봄");
     next();
     click("생성");
     await waitFor(() => expect(post).toHaveBeenCalledWith("/clients", expect.objectContaining({
@@ -1283,7 +1447,7 @@ describe("desktop client service-record allocation", () => {
     next();
     const owners = screen.getByRole("heading", { name: "서비스 제공기록지 담당" }).closest("section")!;
     await selectProvider(0, providers[0]);
-    expect(within(owners).getAllByText("주 제공인력 · 김봄")).toHaveLength(count);
+    expect(within(owners).getAllByDisplayValue("주 제공인력 · 김봄")).toHaveLength(count);
     next();
     await waitFor(() => expect(screen.getByRole("button", { name: "생성" })).toBeEnabled());
     click("생성");
