@@ -190,6 +190,21 @@ const fetusSelect = () => screen.getByRole("combobox", { name: "태아 유형" }
 const ownerSelect = (row: string) => screen.getByRole("combobox", { name: row + " 담당자" });
 const ownerInput = (row: string) => screen.getByRole("textbox", { name: row + " 담당자" });
 
+function expectStackedRecordOwner(labelText: string, control: HTMLElement) {
+  const label = screen.getByText(labelText, { exact: true });
+  expect(label).toBeVisible();
+  expect(label).toHaveAttribute("for", control.id);
+
+  const row = control.closest('[data-source-component="FormField"]');
+  for (const sideBySideClass of ["min-h-8", "grid-cols-2", "items-center"]) {
+    expect(row).not.toHaveClass(sideBySideClass);
+  }
+  const labelBlock = row?.firstElementChild;
+  expect(labelBlock).toContainElement(label);
+  expect(labelBlock?.nextElementSibling).toContainElement(control);
+  return row;
+}
+
 async function selectProvider(slot: number, employee: Employee) {
   const trigger = screen.getByRole("combobox", { name: roles[slot] });
   const clear = within(trigger).queryByRole("button", { name: "제공인력 선택 해제" });
@@ -457,17 +472,20 @@ describe("desktop client service-record allocation", () => {
     await open({ surface: "dialog", client: savedTwins });
     const base = "desktop_clients_form-dialog_section-employee_employee-grid_records";
     const heading = await screen.findByRole("heading", { name: "서비스 제공기록지 담당", level: 3 });
-    expect(heading).toHaveAttribute("data-component", `${base}_title`);
+    expect(heading).toHaveAttribute("data-component", `${base}_head_title-row_title`);
     expect(heading.parentElement).toHaveAttribute("data-component", `${base}_head_title-row`);
     const head = heading.parentElement?.parentElement;
     expect(head).toHaveAttribute("data-component", `${base}_head`);
     expect(within(head!).getByText("아기별 제공기록지를 작성할 제공인력을 지정해 주세요."))
-      .toHaveAttribute("data-component", `${base}_caption`);
+      .toHaveAttribute("data-component", `${base}_head_caption`);
     const grid = head?.nextElementSibling;
     expect(grid).toHaveAttribute("data-component", `${base}_grid`);
     expect(grid).toHaveClass("grid-cols-1", "sm:grid-cols-2", "gap-[calc(16px*var(--glint-ui-scale,1))]");
-    expect(grid).toContainElement(ownerInput("첫째 기록지"));
-    expect(grid).toContainElement(ownerSelect("둘째 기록지"));
+    const readOnlyRow = expectStackedRecordOwner("첫째 기록지", ownerInput("첫째 기록지"));
+    expect(readOnlyRow?.parentElement).toBe(grid);
+    const selectRow = expectStackedRecordOwner("둘째 기록지", ownerSelect("둘째 기록지"));
+    expect(selectRow?.parentElement).toBe(grid);
+    expect(selectRow).toHaveAttribute("data-component", `${base}_grid_baby-2`);
   });
 
   it("keeps a read-only record owner focusable and describes it with its row message", () => {
@@ -489,7 +507,8 @@ describe("desktop client service-record allocation", () => {
 
     const owner = ownerInput("아기 기록지");
     expect(owner).toHaveAttribute("id", `records-${field}`);
-    expect(owner).toHaveAttribute("data-component", `${base}_baby-1_recipient-name`);
+    expect(owner).toHaveAttribute("data-component", `${base}_grid_baby-1_recipient-name`);
+    expectStackedRecordOwner("아기 기록지", owner);
     expect(owner).toHaveAttribute("readonly");
     expect(owner).toHaveClass("bg-muted");
     expect(owner).toHaveValue("주 제공인력 · 김봄");

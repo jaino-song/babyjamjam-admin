@@ -41,8 +41,8 @@ export function ClientBabyRecordOwners({
             <AppContentCardHead
                 data-component={`${base}_head`}
                 titleRowDataComponent={`${base}_head_title-row`}
-                titleDataComponent={`${base}_title`}
-                descriptionDataComponent={`${base}_caption`}
+                titleDataComponent={`${base}_head_title-row_title`}
+                descriptionDataComponent={`${base}_head_caption`}
                 titleElement="h3"
                 title={copy("title")}
                 description={copy("caption")}
@@ -52,7 +52,7 @@ export function ClientBabyRecordOwners({
                     const rank = index + 1;
                     const label = rows.length === 1 ? copy("single-record") : clientRecordRankLabel(rank, locale);
                     const recipientLabel = copy("recipient-label").replace("{record}", label);
-                    const rowBase = `${base}_baby-${rank}`;
+                    const rowBase = `${base}_grid_baby-${rank}`;
                     const id = `${idPrefix}-${row.field}`;
                     const message = messages[row.field]?.text ?? (row.needsReplacement ? copy("choose-replacement") : undefined);
                     const availableSlots = row.availableProviderSlots ?? [];
