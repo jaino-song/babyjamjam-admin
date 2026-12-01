@@ -28,8 +28,9 @@ export interface EntityChangedEvent {
 
 /**
  * The normal window coalesces writes into one hint per key. A sustained publishing streak uses the
- * longer window to keep clients from refetching once per second. The Prisma extension holds a
- * transaction's hints until it commits.
+ * longer window to keep clients from refetching once per second. Hint ordering after a commit is
+ * independent of the coalescing window. The Prisma extension holds a transaction's hints and
+ * emits them only after it commits.
  */
 export const ENTITY_CHANGE_COALESCE_MS = 300;
 export const ENTITY_CHANGE_BURST_STREAK = 8;
@@ -43,23 +44,25 @@ interface PendingBatch {
     carriedStreak: number;
 }
 
-interface PublishState {
-    publishedAt: number;
+interface WriteState {
+    lastWriteAt: number;
     streak: number;
 }
 
 /**
  * In-process hint bus behind `GET /realtime/events`. Each branch and the broadcast key normally
  * coalesce watched writes for `windowMs`. After eight back-to-back publishes, that key uses a
- * five-second window so sustained writes cannot make clients refetch once per second. Each fixed
- * window publishes one hint carrying the distinct kinds.
+ * five-second window so sustained writes cannot make clients refetch once per second. The key
+ * returns to the normal window when writes are more than two seconds apart. Each fixed window
+ * publishes one hint carrying the distinct kinds. The payload is deliberately only a
+ * "something of this kind changed" hint. Clients refetch, so no row data ever travels here.
  */
 @Injectable()
 export class EntityChangeEventBus {
     private readonly logger = new Logger(EntityChangeEventBus.name);
     private readonly subject = new Subject<EntityChangedEvent>();
     private readonly pending = new Map<string, PendingBatch>();
-    private readonly lastPublishes = new Map<string, PublishState>();
+    private readonly writeStates = new Map<string, WriteState>();
 
     readonly events$: Observable<EntityChangedEvent> = this.subject.asObservable();
 
@@ -67,6 +70,13 @@ export class EntityChangeEventBus {
 
     emit(input: EntityChangeInput): void {
         const key = input.branchId ?? "\u0000null";
+        const now = Date.now();
+        const previousState = this.writeStates.get(key);
+        const previousWriteAt = previousState?.lastWriteAt;
+        const state = previousState ?? { lastWriteAt: now, streak: 0 };
+        state.lastWriteAt = now;
+        if (!previousState) this.writeStates.set(key, state);
+
         const existing = this.pending.get(key);
         if (existing) {
             // Fixed window: later writes join the batch but never reset the timer, so a steady
@@ -75,12 +85,11 @@ export class EntityChangeEventBus {
             return;
         }
 
-        const lastPublish = this.lastPublishes.get(key);
         let carriedStreak = 0;
-        if (lastPublish) {
-            const gapMs = Date.now() - lastPublish.publishedAt;
+        if (previousWriteAt !== undefined) {
+            const gapMs = now - previousWriteAt;
             if (gapMs >= 0 && gapMs <= ENTITY_CHANGE_BURST_GAP_MS) {
-                carriedStreak = lastPublish.streak;
+                carriedStreak = state.streak;
             }
         }
         const windowMs = carriedStreak >= ENTITY_CHANGE_BURST_STREAK ? ENTITY_CHANGE_BURST_WINDOW_MS : this.windowMs;
@@ -88,7 +97,7 @@ export class EntityChangeEventBus {
         const batch: PendingBatch = {
             branchId: input.branchId,
             kinds: new Set([input.kind]),
-            timer: setTimeout(() => this.flush(key), windowMs),
+            timer: setTimeout(() => this.flush(key, state), windowMs),
             carriedStreak,
         };
         // A pending hint must not keep the process (or a test run) alive on its own.
@@ -96,11 +105,11 @@ export class EntityChangeEventBus {
         this.pending.set(key, batch);
     }
 
-    private flush(key: string): void {
+    private flush(key: string, state: WriteState): void {
         const batch = this.pending.get(key);
         if (!batch) return;
         this.pending.delete(key);
-        this.lastPublishes.set(key, { publishedAt: Date.now(), streak: batch.carriedStreak + 1 });
+        state.streak = batch.carriedStreak + 1;
         const event: EntityChangedEvent = { branchId: batch.branchId, entities: [...batch.kinds] };
         this.logger.debug(`publish branch=${event.branchId ?? "*"} entities=${event.entities.join(",")}`);
         this.subject.next(event);

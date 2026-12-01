@@ -140,31 +140,79 @@ describe("EntityChangeEventBus", () => {
         expect(events.slice(8)).toEqual([{ branchId: "b1", entities: ["message", "client", "document"] }]);
     });
 
-    it("opens another long window for a write immediately after a long publish", () => {
+    it("opens another long window 2000ms after a write joined the previous long window", () => {
         const bus = new EntityChangeEventBus();
         const events = collect(bus);
 
         publishShortWindows(bus, events);
-        expectPublishAfter(bus, events, "b1", 5_000);
+        bus.emit({ branchId: "b1", kind: "client" });
+        jest.advanceTimersByTime(3_000);
+        bus.emit({ branchId: "b1", kind: "document" });
+        jest.advanceTimersByTime(2_000);
+        expect(events.slice(8)).toEqual([{ branchId: "b1", entities: ["client", "document"] }]);
+
         expectPublishAfter(bus, events, "b1", 5_000);
     });
 
-    it("returns to the short window after 2001ms of quiet following a long publish", () => {
+    it("returns to the short window 2001ms after the last write in a long window", () => {
         const bus = new EntityChangeEventBus();
         const events = collect(bus);
 
         publishShortWindows(bus, events);
-        expectPublishAfter(bus, events, "b1", 5_000);
-        jest.advanceTimersByTime(2_001);
+        bus.emit({ branchId: "b1", kind: "client" });
+        jest.advanceTimersByTime(3_000);
+        bus.emit({ branchId: "b1", kind: "document" });
+        jest.advanceTimersByTime(2_000);
+        expect(events.slice(8)).toEqual([{ branchId: "b1", entities: ["client", "document"] }]);
+
+        jest.advanceTimersByTime(1);
         expectPublishAfter(bus, events, "b1", 300);
     });
 
-    it("continues the streak when each window opens exactly 2000ms after a publish", () => {
+    it("publishes three isolated writes 6500ms apart after 300ms each after reaching the long window", () => {
         const bus = new EntityChangeEventBus();
         const events = collect(bus);
 
-        publishShortWindows(bus, events, { gapMs: 2_000 });
-        jest.advanceTimersByTime(2_000);
+        publishShortWindows(bus, events);
+        expectPublishAfter(bus, events, "b1", 5_000);
+        jest.advanceTimersByTime(1_500);
+        expectPublishAfter(bus, events, "b1", 300);
+        for (let index = 0; index < 2; index += 1) {
+            jest.advanceTimersByTime(6_200);
+            expectPublishAfter(bus, events, "b1", 300);
+        }
+    });
+
+    it("continues the streak when each window opens exactly 2000ms after the last write", () => {
+        const bus = new EntityChangeEventBus();
+        const events = collect(bus);
+
+        publishShortWindows(bus, events, { gapMs: 1_700 });
+        jest.advanceTimersByTime(1_700);
+        expectPublishAfter(bus, events, "b1", 5_000);
+    });
+
+    it.each([2_001, 2_200])("opens a short window %ims after the last write", (writeGapMs) => {
+        const bus = new EntityChangeEventBus();
+        const events = collect(bus);
+
+        publishShortWindows(bus, events);
+        jest.advanceTimersByTime(writeGapMs - 300);
+        expectPublishAfter(bus, events, "b1", 300);
+    });
+
+    it("continues the streak 2200ms after a window opens when a write joined it 2000ms ago", () => {
+        const bus = new EntityChangeEventBus();
+        const events = collect(bus);
+
+        publishShortWindows(bus, events, { count: 7 });
+        bus.emit({ branchId: "b1", kind: "client" });
+        jest.advanceTimersByTime(200);
+        bus.emit({ branchId: "b1", kind: "document" });
+        jest.advanceTimersByTime(100);
+        expect(events.slice(7)).toEqual([{ branchId: "b1", entities: ["client", "document"] }]);
+
+        jest.advanceTimersByTime(1_900);
         expectPublishAfter(bus, events, "b1", 5_000);
     });
 
@@ -173,10 +221,29 @@ describe("EntityChangeEventBus", () => {
         const events = collect(bus);
 
         publishShortWindows(bus, events, { count: 7 });
-        jest.advanceTimersByTime(2_001);
+        jest.advanceTimersByTime(1_701);
         publishShortWindows(bus, events, { count: 7 });
 
         expect(events).toHaveLength(14);
+    });
+
+    it("opens the long window only after eight publishes even when short windows carry twenty writes", () => {
+        const bus = new EntityChangeEventBus();
+        const events = collect(bus);
+
+        for (let publish = 0; publish < 7; publish += 1) {
+            for (let write = 0; write < 20; write += 1) {
+                bus.emit({ branchId: "b1", kind: "client" });
+            }
+            jest.advanceTimersByTime(299);
+            expect(events).toHaveLength(publish);
+
+            jest.advanceTimersByTime(1);
+            expect(events.slice(publish)).toEqual([{ branchId: "b1", entities: ["client"] }]);
+        }
+
+        expectPublishAfter(bus, events, "b1", 300);
+        expectPublishAfter(bus, events, "b1", 5_000);
     });
 
     it("starts a fresh streak when the clock steps backwards", () => {
@@ -184,7 +251,7 @@ describe("EntityChangeEventBus", () => {
         const events = collect(bus);
 
         publishShortWindows(bus, events);
-        jest.setSystemTime(Date.now() - 1);
+        jest.setSystemTime(Date.now() - 301);
         publishShortWindows(bus, events);
         expectPublishAfter(bus, events, "b1", 5_000);
     });
