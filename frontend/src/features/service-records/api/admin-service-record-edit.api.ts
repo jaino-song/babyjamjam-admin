@@ -2,6 +2,8 @@ import { withServiceRecordCase } from "../utils/case-selection";
 import type {
     ServiceRecordEditConfirmResponse,
     ServiceRecordEditContractStage,
+    ServiceRecordEditPreviewAssignmentPeriod,
+    ServiceRecordEditPreviewPeriod,
     ServiceRecordEditSchedule,
 } from "@babyjamjam/shared/types/service-record";
 
@@ -502,6 +504,33 @@ function normalizeImpactedAssignmentDetails(value: unknown[]): ServiceRecordEdit
     return details;
 }
 
+function normalizeRequiredPeriod(value: unknown): ServiceRecordEditPreviewPeriod["after"] | null {
+    if (!isRecord(value) || !isValidDateOnly(value.startDate) || !isValidDateOnly(value.endDate)) return null;
+    return { startDate: value.startDate, endDate: value.endDate };
+}
+
+function normalizePreviewPeriod(value: unknown): ServiceRecordEditPreviewPeriod | null {
+    if (!isRecord(value) || !isRecord(value.before)) return null;
+    const { startDate, endDate } = value.before;
+    if ((startDate !== null && !isValidDateOnly(startDate)) || (endDate !== null && !isValidDateOnly(endDate))) return null;
+    const after = normalizeRequiredPeriod(value.after);
+    return after ? { before: { startDate, endDate }, after } : null;
+}
+
+function normalizeAssignmentPeriods(value: unknown[]): ServiceRecordEditPreviewAssignmentPeriod[] {
+    const periods: ServiceRecordEditPreviewAssignmentPeriod[] = [];
+    for (const item of value) {
+        if (!isRecord(item) || typeof item.assignmentId !== "string" || item.assignmentId === ""
+            || (item.employeeName !== null && typeof item.employeeName !== "string")) continue;
+        const before = normalizeRequiredPeriod(item.before);
+        const after = normalizeRequiredPeriod(item.after);
+        if (before && after) {
+            periods.push({ assignmentId: item.assignmentId, employeeName: item.employeeName, before, after });
+        }
+    }
+    return periods;
+}
+
 export function normalizeAdminServiceRecordEditPreview(value: unknown): ServiceRecordEditPreviewResponse {
     const payload = isRecord(value) ? value : {};
     const blockingReasonsPresent = Array.isArray(payload.blockingReasons);
@@ -529,6 +558,7 @@ export function normalizeAdminServiceRecordEditPreview(value: unknown): ServiceR
     const provenanceResult = normalizePreviewProvenance(payload.provenance);
     const signatureResult = normalizeSignatureMetadata(payload.signatureMetadata);
     const documentResult = normalizeDocumentScope(payload.documentScope);
+    const period = normalizePreviewPeriod(payload.period);
     const draftVersion = positiveInteger(payload.draftVersion);
     const sourceCaseVersion = nonNegativeInteger(payload.sourceCaseVersion);
     const sourceFingerprint = typeof payload.sourceFingerprint === "string" && payload.sourceFingerprint.length > 0;
@@ -595,6 +625,10 @@ export function normalizeAdminServiceRecordEditPreview(value: unknown): ServiceR
             : [],
         ...(Array.isArray(payload.impactedAssignmentDetails)
             ? { impactedAssignmentDetails: normalizeImpactedAssignmentDetails(payload.impactedAssignmentDetails) }
+            : {}),
+        ...(period ? { period } : {}),
+        ...(Array.isArray(payload.assignmentPeriods)
+            ? { assignmentPeriods: normalizeAssignmentPeriods(payload.assignmentPeriods) }
             : {}),
         blockingReasons: normalizedReasons,
         signatureMetadata: signatureResult.metadata,

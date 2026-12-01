@@ -15,8 +15,10 @@ import {
 import type {
     ServiceRecordEditDocumentScope,
     ServiceRecordEditPreviewAssignmentRange,
+    ServiceRecordEditPreviewAssignmentPeriod,
     ServiceRecordEditPreviewBlockingReason,
     ServiceRecordEditPreviewContentChanges,
+    ServiceRecordEditPreviewPeriod,
     ServiceRecordEditPreviewResponse,
     ServiceRecordEditPreviewVector,
     ServiceRecordEditSignatureMetadata,
@@ -130,21 +132,12 @@ export type ServiceRecordEditResumeBlockingReason = ServiceRecordEditPreviewBloc
     candidates?: ServiceRecordEditResumeCandidate[];
 };
 
-export interface ServiceRecordEditResumeAssignmentPeriod {
-    assignmentId: string;
-    employeeName: string | null;
-    before: { startDate: string; endDate: string };
-    after: { startDate: string; endDate: string };
-}
+export type ServiceRecordEditResumeAssignmentPeriod = ServiceRecordEditPreviewAssignmentPeriod;
 
-/**
- * The preview of a resume-replan draft. The two extra keys exist only for such
- * drafts, so every other preview (and its hash) keeps its shape.
- */
+/** Resume-replan previews can also include warnings and caregiver candidates. */
 export type ServiceRecordEditPreviewWithResume = Omit<ServiceRecordEditPreviewResponse, "blockingReasons"> & {
     blockingReasons: ServiceRecordEditResumeBlockingReason[];
     warnings?: ServiceRecordEditPreviewBlockingReason[];
-    assignmentPeriods?: ServiceRecordEditResumeAssignmentPeriod[];
 };
 
 /** Everything a resume replan derives from the source and the stored marker. */
@@ -1365,20 +1358,27 @@ export function planResumeReplan(
     }
 
     const assignmentPeriods = writes
-        .filter((write) => write.assignmentId !== null && (targeted.has(write.assignmentId) || write.datesChanged))
-        .map((write) => {
-            const assignment = assignmentById(source, write.assignmentId!);
-            return {
-                assignmentId: write.assignmentId!,
-                employeeName: assignment?.employeeName ?? null,
-                before: {
-                    startDate: assignment ? (assignment.startDate || assignment.scheduleStartDate) : "",
-                    endDate: assignment ? (assignment.endDate || assignment.scheduleEndDate) : "",
-                },
-                after: { startDate: write.startDate, endDate: write.endDate },
-            };
-        });
+        .flatMap((write) => write.assignmentId !== null && (targeted.has(write.assignmentId) || write.datesChanged)
+            ? [previewAssignmentPeriod(source, write.assignmentId, write)]
+            : []);
     return { entries, endDate, incomingAssignmentId: incoming?.id ?? null, assignmentWrites: writes, assignmentPeriods };
+}
+
+function previewAssignmentPeriod(
+    source: ServiceRecordEditSource,
+    assignmentId: string,
+    write: ServiceRecordEditConfirmAssignmentUpdate,
+): ServiceRecordEditPreviewAssignmentPeriod {
+    const assignment = assignmentById(source, assignmentId);
+    return {
+        assignmentId,
+        employeeName: assignment?.employeeName ?? null,
+        before: {
+            startDate: assignment ? (assignment.startDate || assignment.scheduleStartDate) : "",
+            endDate: assignment ? (assignment.endDate || assignment.scheduleEndDate) : "",
+        },
+        after: { startDate: write.startDate, endDate: write.endDate },
+    };
 }
 
 /**
@@ -2248,9 +2248,13 @@ export function buildServiceRecordEditPreview(
         return stableValue(sourceValue) !== stableValue(value);
     }));
     const impactedAssignments = new Set<string>();
+    let hasDateChanges = false;
     for (const entry of after) {
         const original = before.find((candidate) => candidate.sessionIndex === entry.sessionIndex);
-        if (original && original.serviceDate !== entry.serviceDate) impactedAssignments.add(entry.assignmentId);
+        if (original && original.serviceDate !== entry.serviceDate) {
+            hasDateChanges = true;
+            impactedAssignments.add(entry.assignmentId);
+        }
     }
     for (const index of content.changedSessionIndexes) {
         const entry = after.find((candidate) => candidate.sessionIndex === index);
@@ -2266,6 +2270,28 @@ export function buildServiceRecordEditPreview(
             endDate: assignment ? (assignment.endDate || assignment.scheduleEndDate || null) : null,
         };
     });
+    let period: ServiceRecordEditPreviewPeriod | undefined;
+    let assignmentPeriods: ServiceRecordEditPreviewAssignmentPeriod[] = [];
+    const startDate = after[0]?.serviceDate;
+    const endDate = after.at(-1)?.serviceDate;
+    if (blockingReasons.length === 0 && startDate && endDate
+        && (content.headerChanged || content.changedSessionIndexes.length > 0 || hasDateChanges)) {
+        const stored = { startDate: input.source.startDate, endDate: input.source.endDate };
+        if (stored.startDate !== startDate || stored.endDate !== endDate) {
+            period = { before: stored, after: { startDate, endDate } };
+        }
+        if (!resumeMarker) {
+            try {
+                assignmentPeriods = confirmAssignmentWrites(input.source, after)
+                    .flatMap((write) => write.assignmentId !== null && write.datesChanged
+                        ? [previewAssignmentPeriod(input.source, write.assignmentId, write)]
+                        : [])
+                    .filter((item) => item.before.startDate !== item.after.startDate || item.before.endDate !== item.after.endDate);
+            } catch (error) {
+                if (!(error instanceof ServiceRecordEditConflictError)) throw error;
+            }
+        }
+    }
     return {
         previewId: input.previewId,
         draftId: input.draftId,
@@ -2288,7 +2314,9 @@ export function buildServiceRecordEditPreview(
         blockingReasons,
         signatureMetadata: signatureMetadataForPreview(input.source, blockingReasons),
         documentScope: documentScopeForPreview(input.source),
-        // Present only for a resume-replan draft (empty when its plan could not be built).
-        ...(resumeMarker ? (resumeExtras ?? { warnings: [], assignmentPeriods: [] }) : {}),
+        ...(period ? { period } : {}),
+        ...(resumeMarker
+            ? (resumeExtras ?? { warnings: [], assignmentPeriods: [] })
+            : assignmentPeriods.length > 0 ? { assignmentPeriods } : {}),
     };
 }

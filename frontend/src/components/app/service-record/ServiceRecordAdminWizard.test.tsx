@@ -1647,8 +1647,12 @@ describe("per-session administrator editing", () => {
         });
     });
 
-    it("retries an unknown confirmation result with exactly the same request", async () => {
-        jest.mocked(adminServiceRecordEditApi.confirmDraft).mockRejectedValueOnce(new Error("network"));
+    it.each([
+        [new Error("network"), "저장 결과를 확인하지 못했습니다. 수정사항은 이 화면에 남아 있어요."],
+        [new AdminServiceRecordEditApiError(500, {}), "저장 결과를 확인하지 못했습니다. 수정사항은 이 화면에 남아 있어요."],
+        [new AdminServiceRecordEditApiError(503, {}), "서버 응답이 늦어 저장을 확인하지 못했어요. 잠시 후 다시 시도해 주세요. 수정사항은 이 화면에 남아 있어요."],
+    ] as const)("retries an unknown confirmation result (%p) with exactly the same request", async (failure, message) => {
+        jest.mocked(adminServiceRecordEditApi.confirmDraft).mockRejectedValueOnce(failure);
         const { container } = open();
         editNote(container);
         acceptEdit();
@@ -1657,7 +1661,7 @@ describe("per-session administrator editing", () => {
         confirmInPreview();
         await waitFor(() => expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledTimes(1));
         await waitFor(() => expect(within(previewDialog()).getByRole("button", { name: "수정 확정" })).toBeEnabled());
-        expect(within(previewDialog()).getByText("저장 결과를 확인하지 못했습니다. 수정사항은 이 화면에 남아 있어요.")).toBeInTheDocument();
+        expect(within(previewDialog()).getByText(message)).toBeInTheDocument();
         confirmInPreview();
         await waitFor(() => expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledTimes(2));
         const calls = jest.mocked(adminServiceRecordEditApi.confirmDraft).mock.calls;

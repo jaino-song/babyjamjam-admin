@@ -143,6 +143,22 @@ export interface ServiceRecordEditPreviewImpactedAssignment {
     startDate: string | null;
     endDate: string | null;
 }
+export interface ServiceRecordEditPreviewPeriod {
+    before: {
+        startDate: string | null;
+        endDate: string | null;
+    };
+    after: {
+        startDate: string;
+        endDate: string;
+    };
+}
+export interface ServiceRecordEditPreviewAssignmentPeriod {
+    assignmentId: string;
+    employeeName: string | null;
+    before: ServiceRecordEditPreviewPeriod["after"];
+    after: ServiceRecordEditPreviewPeriod["after"];
+}
 /** Which non-weekday days a client accepts service on (mirrors `ServiceDayPolicy`). */
 export interface ServiceRecordEditServiceDays {
     saturday: boolean;
@@ -185,6 +201,8 @@ export interface ServiceRecordEditPreviewResponse {
     impactedAssignments: string[];
     /** Display details for `impactedAssignments`, in the same order. */
     impactedAssignmentDetails?: ServiceRecordEditPreviewImpactedAssignment[];
+    period?: ServiceRecordEditPreviewPeriod;
+    assignmentPeriods?: ServiceRecordEditPreviewAssignmentPeriod[];
     blockingReasons: ServiceRecordEditPreviewBlockingReason[];
     signatureMetadata: ServiceRecordEditSignatureMetadata;
     documentScope: ServiceRecordEditDocumentScope;

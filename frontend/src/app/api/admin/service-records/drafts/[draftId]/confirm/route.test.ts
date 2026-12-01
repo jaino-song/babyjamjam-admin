@@ -6,7 +6,7 @@ import { NextRequest } from "next/server";
 import { createProblemDetails } from "@babyjamjam/shared";
 import { serverAPIClient } from "@/lib/api/server";
 
-import { POST } from "./route";
+import { maxDuration, POST } from "./route";
 
 jest.mock("@/lib/api/server", () => ({
     serverAPIClient: {
@@ -39,6 +39,10 @@ function upstreamConflict(extra: Record<string, unknown>) {
 }
 
 describe("POST /api/admin/service-records/drafts/[draftId]/confirm", () => {
+    it("allows up to 60 seconds for confirmation", () => {
+        expect(maxDuration).toBe(60);
+    });
+
     beforeEach(() => {
         mockPost.mockReset();
     });

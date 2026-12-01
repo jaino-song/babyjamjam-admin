@@ -168,6 +168,22 @@ describe("PrismaExceptionFilter database failover telemetry", () => {
         expect(mockScope.setTag).toHaveBeenCalledWith("feature", "database-failover");
         expect(mockScope.setTag).not.toHaveBeenCalledWith("feature", "service-records");
     });
+
+    it.each([
+        ["P2028", 503, "DEPENDENCY_UNAVAILABLE"],
+        ["P2034", 500, "INTERNAL_ERROR"],
+    ])("maps %s on a POST to %i %s with an unknown outcome", (prismaCode, status, code) => {
+        const { host, response } = createHost();
+        new PrismaExceptionFilter().catch(knownError(prismaCode), host);
+
+        expect(response.status).toHaveBeenCalledWith(status);
+        expect(response.json).toHaveBeenCalledWith(expect.objectContaining({
+            code,
+            outcome: "UNKNOWN",
+            recovery: expect.objectContaining({ action: "CHECK_STATUS" }),
+        }));
+        expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    });
     it.each([
         ["P2002", 409, "REQUEST_CONFLICT"],
         ["P2003", 400, "REQUEST_INVALID"],

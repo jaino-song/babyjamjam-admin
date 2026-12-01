@@ -76,6 +76,52 @@ afterEach(() => {
 });
 
 describe("admin service-record edit API adapter", () => {
+    it("keeps well-formed preview periods and discards malformed assignment entries", () => {
+        const period = {
+            before: { startDate: null, endDate: "2026-11-30" },
+            after: { startDate: "2026-11-10", endDate: "2026-12-01" },
+        };
+        const assignmentPeriod = {
+            assignmentId: "assignment-1",
+            employeeName: null,
+            before: { startDate: "2026-11-17", endDate: "2026-11-30" },
+            after: { startDate: "2026-11-17", endDate: "2026-12-01" },
+        };
+        const result = normalizeAdminServiceRecordEditPreview(strictPreview({
+            period,
+            assignmentPeriods: [
+                { ...assignmentPeriod, extra: "discard" },
+                { ...assignmentPeriod, assignmentId: "bad-before", before: { ...assignmentPeriod.before, startDate: null } },
+                { ...assignmentPeriod, assignmentId: "bad-after", after: { ...assignmentPeriod.after, endDate: "2026-11-31" } },
+                { ...assignmentPeriod, assignmentId: "bad-name", employeeName: 2 },
+            ],
+        }));
+        expect(result.period).toEqual(period);
+        expect(result.assignmentPeriods).toEqual([assignmentPeriod]);
+    });
+
+    it.each([
+        {},
+        {
+            period: {
+                before: { startDate: "2026-11-10T00:00:00Z", endDate: "2026-11-30" },
+                after: { startDate: "2026-11-10", endDate: "2026-12-01" },
+            },
+            assignmentPeriods: {},
+        },
+        {
+            period: {
+                before: { startDate: null, endDate: "2026-11-30" },
+                after: { startDate: null, endDate: "2026-12-01" },
+            },
+            assignmentPeriods: null,
+        },
+    ])("omits missing or malformed optional period fields (%j)", (fields) => {
+        const result = normalizeAdminServiceRecordEditPreview(strictPreview(fields));
+        expect(result).not.toHaveProperty("period");
+        expect(result).not.toHaveProperty("assignmentPeriods");
+    });
+
     it("uses explicit start, no-write GET, CAS patch, and CAS discard routes", async () => {
         global.fetch = jest.fn()
             .mockResolvedValueOnce(response({ draft: null }, 200))

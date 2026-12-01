@@ -28,6 +28,7 @@ import {
     captureServiceRecordError,
     filterAndSanitizeSentryEvent,
     getSentryOptions,
+    recordPrismaTransactionStages,
     sanitizeSentryEvent,
     sanitizeSentryUrl,
 } from "./service-record-sentry";
@@ -344,6 +345,42 @@ describe("service-record backend Sentry contract", () => {
         });
         expect(JSON.stringify(result)).not.toContain(rawMessage);
         expect(JSON.stringify(result)).not.toContain("db.example.test");
+    });
+
+    it("keeps recorded Prisma stage timings through the database-failover event filter", () => {
+        const error = new Error("transaction closed");
+        const transactionStages = { "draft-found": 5, "rows-written": 4029, totalMs: 5010 };
+        recordPrismaTransactionStages(error, transactionStages);
+        capturePrismaError(error, { code: "P2028", eligible: false, route: "shared", requestId: "request-1" });
+
+        expect(mockCaptureException).toHaveBeenCalledTimes(1);
+        expect(mockScope.setContext).toHaveBeenCalledWith("transactionStages", transactionStages);
+        const result = filterAndSanitizeSentryEvent({
+            type: undefined,
+            tags: Object.fromEntries(mockScope.setTag.mock.calls),
+            contexts: Object.fromEntries(mockScope.setContext.mock.calls),
+        }, { originalException: error });
+
+        expect(result?.contexts).toEqual({ transactionStages });
+    });
+
+    it.each([
+        { totalMs: Number.NaN },
+        { totalMs: Infinity },
+        { totalMs: "private detail" },
+        { "stage_1": 10 },
+        { ["x".repeat(41)]: 10 },
+        [10],
+        new (class Timings { totalMs = 10; })(),
+    ].map((value) => [value]))("drops malformed transaction stages %p and every other context", (transactionStages) => {
+        const result = filterAndSanitizeSentryEvent({
+            type: undefined,
+            tags: { feature: "database-failover", "db.failover_eligible": "false" },
+            contexts: { transactionStages: transactionStages as Record<string, unknown>, unrelated: { totalMs: 10 } },
+        }, {});
+
+        expect(result).not.toBeNull();
+        expect(result?.contexts).toBeUndefined();
     });
 
     it("does not weaken service-record status filtering when event signals overlap", () => {
