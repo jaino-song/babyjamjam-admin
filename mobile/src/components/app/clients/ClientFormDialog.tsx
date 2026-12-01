@@ -1000,6 +1000,9 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                             <EmployeeAutocomplete
                                 data-component="mobile_clients_form-dialog_content_employee-grid_primary-autocomplete"
                                 value={formData.primaryEmployeeId}
+                                fallbackLabel={client?.primaryEmployee?.id === formData.primaryEmployeeId
+                                    ? client?.primaryEmployee?.name
+                                    : undefined}
                                 onChange={(id) => handleChange("primaryEmployeeId", id)}
                                 label={t(locale, "clients.form.primary-employee")}
                                 excludeIds={formData.secondaryEmployeeId != null ? [formData.secondaryEmployeeId] : []}
@@ -1012,6 +1015,9 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                             <EmployeeAutocomplete
                                 data-component="mobile_clients_form-dialog_content_employee-grid_secondary-autocomplete"
                                 value={formData.secondaryEmployeeId ?? null}
+                                fallbackLabel={client?.secondaryEmployee?.id === formData.secondaryEmployeeId
+                                    ? client?.secondaryEmployee?.name
+                                    : undefined}
                                 onChange={(id) => handleChange("secondaryEmployeeId", id)}
                                 label={t(locale, "clients.form.secondary-employee")}
                                 excludeIds={formData.primaryEmployeeId != null ? [formData.primaryEmployeeId] : []}

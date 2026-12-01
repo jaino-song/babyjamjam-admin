@@ -1,15 +1,14 @@
 "use client";
 
-import { useMemo, type MouseEvent } from "react";
+import { useMemo, type FocusEvent, type MouseEvent } from "react";
 import { UserPlus } from "lucide-react";
 
 import { useEmployees, Employee } from "@/hooks/useEmployees";
 import { useLocale } from "@/providers/LocaleProvider";
 import { t } from "@/lib/i18n/translations";
 import { useEmployeeDialogStore } from "@/stores/employee-dialog-store";
-import { matchesSearchQuery } from "@/lib/search/korean-search";
+import { findKoreanMatchIndex, matchesSearchQuery } from "@/lib/search/korean-search";
 import { formatKoreanPhoneNumber } from "@/lib/phone";
-import { cn } from "@/lib/utils";
 import type { SlotMessage } from "@/lib/validations/field-message";
 import { Autocomplete } from "@/components/app/ui/Autocomplete";
 
@@ -21,6 +20,7 @@ interface EmployeeAutocompleteProps {
     "data-component": string;
     "data-testid"?: string;
     value: number | null;
+    fallbackLabel?: string;
     onChange: (employeeId: number | null, employee: Employee | null) => void;
     inputValue?: string;
     onInputValueChange?: (value: string) => void;
@@ -44,6 +44,7 @@ interface EmployeeAutocompleteProps {
 export function EmployeeAutocomplete({
     "data-component": dataComponent,
     value,
+    fallbackLabel,
     onChange,
     inputValue,
     onInputValueChange,
@@ -61,7 +62,7 @@ export function EmployeeAutocomplete({
     refreshOnMount = false,
 }: EmployeeAutocompleteProps) {
     const locale = useLocale();
-    const { data: employees, isLoading, refetch } = useEmployees({
+    const { data: employees, isLoading, isError, refetch } = useEmployees({
         refetchOnMount: refreshOnMount ? "always" : true,
     });
     const setPrefillName = useEmployeeDialogStore((state) => state.setPrefillName);
@@ -76,7 +77,8 @@ export function EmployeeAutocomplete({
         return employees.find((emp) => emp.id === value) || null;
     }, [value, employees]);
 
-    const handleInputFocus = () => {
+    const handleInputFocus = (event: FocusEvent<HTMLDivElement>) => {
+        if (!(event.target instanceof HTMLInputElement) || event.target.dataset.slot !== "autocomplete-input") return;
         void refetch();
     };
 
@@ -94,34 +96,29 @@ export function EmployeeAutocomplete({
                 data-component={dataComponent}
                 name="employee"
                 value={selectedEmployee}
+                fallbackValueLabel={value != null && employees !== undefined && !selectedEmployee ? fallbackLabel : undefined}
                 onChange={(emp) => onChange(emp?.id ?? null, emp)}
                 inputValue={inputValue}
                 onInputValueChange={onInputValueChange}
                 items={availableEmployees}
                 isLoading={isLoading}
+                loadError={isError && employees === undefined ? {
+                    message: "제공인력 목록을 불러오지 못했어요.",
+                    onRetry: () => { void refetch(); },
+                } : undefined}
                 getItemKey={(e) => e.id}
                 getItemLabel={(e) => e.name}
-                getItemHeaderExtra={(e, { highlighted }) => (
-                    <span
-                        className={cn(
-                            "text-xs tabular-nums",
-                            highlighted ? "text-white/85" : "text-muted-foreground"
-                        )}
-                    >
+                getItemHeaderExtra={(e) => (
+                    <span className="text-xs tabular-nums text-muted-foreground">
                         {formatKoreanPhoneNumber(e.phone)}
                     </span>
                 )}
-                getItemMeta={(e, { highlighted }) => (
+                getItemMeta={(e) => (
                     <div className="flex flex-wrap items-center gap-1">
                         {e.workArea.map((area) => (
                             <span
                                 key={area}
-                                className={cn(
-                                    "px-2 py-0.5 rounded-full text-[0.7rem] font-medium",
-                                    highlighted
-                                        ? "bg-white/20 text-white"
-                                        : "bg-v3-primary-light text-v3-primary"
-                                )}
+                                className="px-2 py-0.5 rounded-full text-[0.7rem] font-medium bg-v3-primary-light text-v3-primary"
                             >
                                 {stripCityPrefix(area)}
                             </span>
@@ -135,6 +132,11 @@ export function EmployeeAutocomplete({
                         ...e.workArea,
                     ])
                 }
+                getMatchRank={(e, q) => {
+                    const index = findKoreanMatchIndex(e.name, q);
+                    if (index === 0) return 0;
+                    return index > 0 ? 1 : 2;
+                }}
                 placeholder={placeholder ?? t(locale, "clients.form.employee-search-placeholder")}
                 label={label}
                 required={required}

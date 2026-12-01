@@ -25,7 +25,7 @@ it.each<[ReactNode, string]>([
   const status = screen.getByRole('status', { name: `${expected} 목록을 불러오는 중` });
   expect(status).toHaveAttribute('data-slot', 'loading-state');
   expect(status.querySelector('.sr-only')).toHaveTextContent(`${expected} 목록을 불러오는 중`);
-  fireEvent.focus(screen.getByRole('textbox'));
+  fireEvent.focus(screen.getByRole('combobox'));
   const statuses = screen.getAllByRole('status', { name: `${expected} 목록을 불러오는 중` });
   expect(statuses).toHaveLength(2);
   for (const loading of statuses) {
@@ -33,4 +33,25 @@ it.each<[ReactNode, string]>([
     expect(loading.querySelector('.sr-only')).toHaveTextContent(`${expected} 목록을 불러오는 중`);
   }
   expect(screen.queryByText(/\[object Object\]/)).not.toBeInTheDocument();
+});
+
+it('exposes a busy listbox while loading without manual entry', () => {
+  render(<Autocomplete<{ id: number; name: string }>
+    name="client"
+    data-component="mobile_clients_search_autocomplete"
+    label="산모"
+    value={null}
+    onChange={jest.fn()}
+    items={[]}
+    getItemKey={(item) => item.id}
+    getItemLabel={(item) => item.name}
+    isLoading
+  />);
+  const input = screen.getByRole('combobox');
+  fireEvent.focus(input);
+
+  const listbox = screen.getByRole('listbox');
+  expect(listbox).toHaveAttribute('aria-busy', 'true');
+  expect(input).toHaveAttribute('aria-expanded', 'true');
+  expect(input).toHaveAttribute('aria-controls', listbox.id);
 });

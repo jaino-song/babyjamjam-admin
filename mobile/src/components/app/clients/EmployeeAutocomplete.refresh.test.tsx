@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 
 import type { Employee } from "@/hooks/useEmployees";
@@ -36,10 +36,11 @@ const employeeThree: Employee = {
   status: "available",
 };
 
-let mockEmployees = [employeeOne, employeeTwo];
+let mockEmployees: Employee[] | undefined = [employeeOne, employeeTwo];
 let mockServerEmployees = mockEmployees;
+let mockIsError = false;
 const mockRefetch = jest.fn(async () => {
-  mockEmployees = mockServerEmployees;
+  if (!mockIsError) mockEmployees = mockServerEmployees;
   return { data: mockEmployees };
 });
 
@@ -47,6 +48,7 @@ jest.mock("@/hooks/useEmployees", () => ({
   useEmployees: () => ({
     data: mockEmployees,
     isLoading: false,
+    isError: mockIsError,
     refetch: mockRefetch,
   }),
 }));
@@ -90,13 +92,14 @@ function AssignmentFields() {
   );
 }
 
-function SingleEmployeeAutocomplete() {
+function SingleEmployeeAutocomplete(props: Partial<React.ComponentProps<typeof EmployeeAutocomplete>> = {}) {
   return (
     <EmployeeAutocomplete
       data-component="mobile_clients_employee_search"
       value={null}
       onChange={() => undefined}
       label="관리사"
+      {...props}
     />
   );
 }
@@ -105,14 +108,15 @@ describe("EmployeeAutocomplete refresh behavior", () => {
   beforeEach(() => {
     mockEmployees = [employeeOne, employeeTwo];
     mockServerEmployees = mockEmployees;
+    mockIsError = false;
     mockRefetch.mockClear();
   });
 
   it("refreshes the shared list when reopened and preserves selected/excluded IDs", () => {
     const { rerender } = render(<AssignmentFields />);
 
-    const primaryInput = within(screen.getByTestId("mobile_clients_new_primary")).getByRole("textbox");
-    const secondaryInput = within(screen.getByTestId("mobile_clients_new_secondary")).getByRole("textbox");
+    const primaryInput = within(screen.getByTestId("mobile_clients_new_primary")).getByRole("combobox");
+    const secondaryInput = within(screen.getByTestId("mobile_clients_new_secondary")).getByRole("combobox");
     fireEvent.click(primaryInput);
 
     expect(mockRefetch).toHaveBeenCalledTimes(1);
@@ -125,7 +129,6 @@ describe("EmployeeAutocomplete refresh behavior", () => {
     rerender(<AssignmentFields />);
     fireEvent.click(primaryInput);
     rerender(<AssignmentFields />);
-    fireEvent.change(primaryInput, { target: { value: "" } });
 
     expect(mockRefetch).toHaveBeenCalledTimes(2);
     const refreshedPrimaryDropdown = screen.getByTestId("mobile_clients_new_primary_dropdown");
@@ -135,11 +138,22 @@ describe("EmployeeAutocomplete refresh behavior", () => {
 
     fireEvent.keyDown(primaryInput, { key: "Escape" });
     fireEvent.click(secondaryInput);
-    fireEvent.change(secondaryInput, { target: { value: "" } });
     const secondaryDropdown = screen.getByTestId("mobile_clients_new_secondary_dropdown");
     expect(within(secondaryDropdown).getByText("둘")).toBeInTheDocument();
     expect(within(secondaryDropdown).getByText("셋")).toBeInTheDocument();
     expect(within(secondaryDropdown).queryByText("하나")).not.toBeInTheDocument();
+  });
+
+  it("refreshes a loaded list on input focus but not on toggle focus", () => {
+    render(<SingleEmployeeAutocomplete />);
+    const toggle = screen.getByRole("button", { name: "목록 열기" });
+    act(() => toggle.focus());
+
+    expect(toggle).toHaveFocus();
+    expect(mockRefetch).not.toHaveBeenCalled();
+
+    act(() => screen.getByRole("combobox").focus());
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -150,11 +164,87 @@ describe("EmployeeAutocomplete refresh behavior", () => {
   ])("uses shared phone, chosung, and multi-field search for %s", (query, expectedName) => {
     render(<SingleEmployeeAutocomplete />);
 
-    const input = within(screen.getByTestId("mobile_clients_employee_search")).getByRole("textbox");
+    const input = within(screen.getByTestId("mobile_clients_employee_search")).getByRole("combobox");
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: query } });
 
     const dropdown = screen.getByTestId("mobile_clients_employee_search_dropdown");
     expect(within(dropdown).getByText(expectedName)).toBeInTheDocument();
+  });
+
+  it("puts 김ㅅ name prefixes ahead of interior and work-area matches", () => {
+    mockEmployees = [
+      { ...employeeOne, workArea: ["김소"] },
+      { ...employeeTwo, name: "박김소" },
+      { ...employeeThree, name: "김소희" },
+      { ...employeeThree, id: 4, name: "김서연" },
+    ];
+    render(<SingleEmployeeAutocomplete />);
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "김ㅅ" } });
+
+    const options = screen.getAllByRole("option");
+    expect(options).toHaveLength(4);
+    expect(options[0]).toHaveTextContent("김소희");
+    expect(options[1]).toHaveTextContent("김서연");
+    expect(options[2]).toHaveTextContent("박김소");
+    expect(options[3]).toHaveTextContent("하나");
+  });
+
+  it.each([false, true])("shows the saved label for a missing id with a loaded list (refresh error: %s)", (isError) => {
+    mockIsError = isError;
+    const onChange = jest.fn();
+    render(<SingleEmployeeAutocomplete value={99} fallbackLabel="저장된 관리사" onChange={onChange} />);
+    const input = screen.getByRole("combobox");
+    expect(input).toHaveValue("저장된 관리사");
+    fireEvent.click(input);
+    expect(input).toHaveAttribute("placeholder", "저장된 관리사");
+    expect(screen.queryByRole("option", { selected: true })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "선택 해제" }));
+    expect(onChange).toHaveBeenCalledWith(null, null);
+  });
+
+  it("offers retry with no cached list after a load failure", () => {
+    mockEmployees = undefined;
+    mockIsError = true;
+    render(<SingleEmployeeAutocomplete value={99} fallbackLabel="저장된 관리사" />);
+    const input = screen.getByRole("combobox");
+    expect(input).toHaveValue("");
+    expect(screen.queryByRole("button", { name: "선택 해제" })).not.toBeInTheDocument();
+    fireEvent.click(input);
+    expect(screen.getByText("제공인력 목록을 불러오지 못했어요."))
+      .toHaveAttribute("data-component", "mobile_clients_employee_search_error");
+    expect(screen.queryByText("clients.form.no-employee-found")).not.toBeInTheDocument();
+
+    mockRefetch.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("refetches only on retry activation after focus moves from the input to retry", () => {
+    mockEmployees = undefined;
+    mockIsError = true;
+    render(<SingleEmployeeAutocomplete />);
+    const input = screen.getByRole("combobox");
+    act(() => input.focus());
+    expect(screen.getByText("제공인력 목록을 불러오지 못했어요.")).toBeVisible();
+    const retry = screen.getByRole("button", { name: "다시 시도" });
+    const requestsBeforeRetry = mockRefetch.mock.calls.length;
+
+    act(() => retry.focus());
+    expect(retry).toBeInTheDocument();
+    expect(retry).toHaveFocus();
+    expect(mockRefetch).toHaveBeenCalledTimes(requestsBeforeRetry);
+
+    fireEvent.click(retry);
+    expect(mockRefetch).toHaveBeenCalledTimes(requestsBeforeRetry + 1);
+  });
+
+  it("keeps cached options after a failed refresh", () => {
+    mockIsError = true;
+    render(<SingleEmployeeAutocomplete />);
+    fireEvent.click(screen.getByRole("combobox"));
+
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    expect(screen.queryByText("제공인력 목록을 불러오지 못했어요.")).not.toBeInTheDocument();
   });
 });

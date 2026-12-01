@@ -1788,14 +1788,14 @@ export default function NewClientPage() {
                   <div className={styles.formCard} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_employee-card">
                     <div className={styles.formCardTitle} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_employee-card_card-title">제공인력 배정</div>
                     <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_employee-card_primary-field" label="제공인력 1">
-                      <div
-                        id="primaryEmployeeId"
-                        aria-describedby={fieldErrorMessageIds.primaryEmployeeId.join(" ") || undefined}
-                      >
+                      <div id="primaryEmployeeId" aria-describedby={fieldErrorMessageIds.primaryEmployeeId.join(" ") || undefined}>
                         <EmployeeAutocomplete
                           data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_employee-card_primary-field_autocomplete"
                           refreshOnMount
                           value={store.primaryEmployeeId}
+                          fallbackLabel={editingClient?.primaryEmployee?.id === store.primaryEmployeeId
+                            ? editingClient?.primaryEmployee?.name
+                            : undefined}
                           onChange={(id) => setField("primaryEmployeeId", id)}
                           label=""
                           error={fieldErrorMessageIds.primaryEmployeeId.length > 0}
@@ -1809,14 +1809,14 @@ export default function NewClientPage() {
                       </div>
                     </Field>
                     <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_employee-card_secondary-field" label="제공인력 2">
-                      <div
-                        id="secondaryEmployeeId"
-                        aria-describedby={fieldErrorMessageIds.secondaryEmployeeId.join(" ") || undefined}
-                      >
+                      <div id="secondaryEmployeeId" aria-describedby={fieldErrorMessageIds.secondaryEmployeeId.join(" ") || undefined}>
                         <EmployeeAutocomplete
                           data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_employee-card_secondary-field_autocomplete"
                           refreshOnMount
                           value={store.secondaryEmployeeId}
+                          fallbackLabel={editingClient?.secondaryEmployee?.id === store.secondaryEmployeeId
+                            ? editingClient?.secondaryEmployee?.name
+                            : undefined}
                           onChange={(id) => setField("secondaryEmployeeId", id)}
                           label=""
                           error={fieldErrorMessageIds.secondaryEmployeeId.length > 0}
