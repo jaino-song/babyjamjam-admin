@@ -7077,8 +7077,11 @@ describe("MessageTriggerService", () => {
             });
 
             const locksDuringCancel: Array<typeof activeLock> = [];
+            const locksAtCancelCompletion: Array<typeof activeLock> = [];
             jobRepository.cancelPendingForRuleGeneration.mockImplementation(async () => {
-                locksDuringCancel.push(activeLock);
+                const index = locksDuringCancel.push(activeLock) - 1;
+                for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+                locksAtCancelCompletion[index] = activeLock;
                 return 0;
             });
 
@@ -7089,6 +7092,7 @@ describe("MessageTriggerService", () => {
             for (const [index, call] of jobRepository.cancelPendingForRuleGeneration.mock.calls.entries()) {
                 expect(locksDuringCancel[index]).toEqual({ branchId, transaction: expect.any(Object) });
                 expect(call[6]).toBe(locksDuringCancel[index]?.transaction);
+                expect(locksAtCancelCompletion[index]).toBe(locksDuringCancel[index]);
             }
             expect(locksDuringCancel[0]?.transaction).not.toBe(locksDuringCancel[1]?.transaction);
         });
