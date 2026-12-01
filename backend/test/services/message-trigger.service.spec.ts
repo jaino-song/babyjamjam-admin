@@ -52,7 +52,6 @@ import { SystemTemplateKey } from "domain/constants/system-template-registry";
 import {
     SEND_HOUR_KST,
     AUTOMATION_CONSENT_CANCEL_REASON,
-    CLIENT_RECIPIENT_PHONE_CHANGED_REASON,
     PAST_OCCURRENCE_GRACE_MS,
     TRIGGER_JOB_MAX_ATTEMPTS,
 } from "domain/constants/message-automation-policy";
@@ -80,6 +79,17 @@ jest.mock("infrastructure/database/schema-capabilities", () => ({
     hasColumn: jest.fn().mockResolvedValue(true),
     hasTable: jest.fn().mockResolvedValue(true),
 }));
+
+function lockCandidateJobStatuses(
+    query: Prisma.Sql,
+    rows: Iterable<Pick<MessageTriggerJobEntity, "branchId" | "ruleId" | "id" | "status">>,
+) {
+    if (!query.sql?.includes('SELECT id, status FROM "message_trigger_job"')) return [];
+    const [branchId, ruleId, ...ids] = query.values;
+    return [...rows]
+        .filter((row) => row.branchId === branchId && row.ruleId === ruleId && ids.includes(row.id))
+        .map(({ id, status }) => ({ id, status }));
+}
 
 describe("MessageTriggerService", () => {
     const branchId = "branch-1";
@@ -4065,24 +4075,28 @@ describe("MessageTriggerService", () => {
         const due = new Date("2026-06-10T03:00:00Z");
         const oldPhone = "010-1234-5678";
         const newPhone = "010-9999-8888";
-        const phoneChangedReason = CLIENT_RECIPIENT_PHONE_CHANGED_REASON;
 
         beforeEach(() => jest.useFakeTimers().setSystemTime(due));
         afterEach(() => jest.useRealTimers());
 
-        const phoneEditFixture = (shape: "dated" | "immediate" | "catch-up" = "dated") => {
+        const phoneEditFixture = (
+            shape: "dated" | "immediate" | "catch-up" = "dated",
+            templateKey = MessageTriggerTemplateKey.SERVICE_INFO,
+        ) => {
             const fx = createDispatchService();
+            const serviceEnd = templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE;
             const oldClient = {
                 id: 1, name: "이전 고객 이름", phone: oldPhone as string | null, type: null,
                 startDate: new Date(shape === "catch-up" ? "2026-06-08" : "2026-06-10"),
-                endDate: null, serviceEndNoticeSentAt: null, createdAt: new Date("2026-06-01"),
+                endDate: serviceEnd ? new Date("2026-06-10") : null,
+                serviceEndNoticeSentAt: null, createdAt: new Date("2026-06-01"),
             };
             const client = { ...oldClient, name: "현재 고객 이름", phone: newPhone as string | null };
             const rule = shape === "immediate" ? createRule() : createRule({
-                eventType: MessageTriggerEventType.SERVICE_START,
+                eventType: serviceEnd ? MessageTriggerEventType.SERVICE_END : MessageTriggerEventType.SERVICE_START,
                 offsetType: MessageTriggerOffsetType.AFTER_DAYS,
                 offsetDays: 0,
-                templateKey: MessageTriggerTemplateKey.SERVICE_INFO,
+                templateKey,
             });
             const recipe = buildClientMessageRecipe(rule, oldClient, new Date(due.getTime() - 60_000))!;
             const job = MessageTriggerJobEntity.create({ ...recipe, branchId });
@@ -4218,9 +4232,12 @@ describe("MessageTriggerService", () => {
         const expectPhoneChangeCancellation = async (fx: ReturnType<typeof phoneEditFixture>) => {
             await fx.service.dispatchDueJobs();
 
-            expect(fx.job).toMatchObject({ status: "canceled", cancelReason: phoneChangedReason });
+            expect(fx.job).toMatchObject({
+                status: "canceled", cancelReason: "고객 전화번호가 변경되어 이전 번호로 발송하지 않았습니다",
+            });
             expect(fx.writes).toEqual([expect.objectContaining({
-                status: "canceled", cancelReason: phoneChangedReason, claimToken: "claim-a",
+                status: "canceled", cancelReason: "고객 전화번호가 변경되어 이전 번호로 발송하지 않았습니다",
+                claimToken: "claim-a",
             })]);
             expect(fx.deliveryService.prepareJob).not.toHaveBeenCalled();
             expect(fx.sendToProvider).not.toHaveBeenCalled();
@@ -4241,6 +4258,25 @@ describe("MessageTriggerService", () => {
             expect(fx.findProviderLog).toHaveBeenCalledTimes(1);
             expect(fx.readRecipeSource).not.toHaveBeenCalled();
         });
+
+        it.each(["prepared log", "missing phone", "newer sibling"] as const)(
+            "persists the base-compatible service-end phone cancellation with a %s",
+            async (cause) => {
+                const fx = phoneEditFixture("dated", MessageTriggerTemplateKey.SERVICE_END_NOTICE);
+                if (cause === "prepared log") applyExistingPreparation(fx, "occurrence");
+                if (cause === "missing phone") fx.client.phone = null;
+                if (cause === "newer sibling") fx.jobRepository.hasNewerClientRuleSibling.mockResolvedValue(true);
+
+                await fx.service.dispatchDueJobs();
+
+                // This reason must stay in ordinaryRematerializationReasons at the rollout base (60f1193cc).
+                expect(fx.writes).toEqual([expect.objectContaining({
+                    status: "canceled", cancelReason: "Client data changed", claimToken: "claim-a",
+                })]);
+                expect(fx.jobRepository.hasNewerClientRuleSibling).toHaveBeenCalledTimes(cause === "newer sibling" ? 1 : 0);
+                expect(fx.sendToProvider).not.toHaveBeenCalled();
+            },
+        );
 
         it.each(["quiet", "occurrence"] as const)("dispatches a %s hold as before if the phone stayed the same", async (hold) => {
             const fx = phoneEditFixture();
@@ -6854,7 +6890,7 @@ describe("MessageTriggerService", () => {
         };
         const prisma = {
             $transaction: async (work: (tx: unknown) => Promise<unknown>) => work(prisma),
-            $queryRaw: jest.fn().mockResolvedValue([]),
+            $queryRaw: jest.fn(async (query: Prisma.Sql) => lockCandidateJobStatuses(query, history.values())),
             message_log: { findMany: jest.fn().mockResolvedValue([]) },
             message_trigger_job: { findUnique: jest.fn(async ({ where }: { where: { dedupeKey: string } }) => {
                 const row = history.get(where.dedupeKey); return row ? structuredClone(row) : null;
@@ -7328,13 +7364,13 @@ describe("MessageTriggerService", () => {
 
         const arrangeTickRebuild = async () => {
             const sync = await setupScheduledRule();
-            const { existing, jobRepository, prisma, rule, service } = sync;
+            const { existing, jobRepository, prisma, service } = sync;
             const phone = "010-9999-1111";
             const source = { ...await prisma.client.findFirst(), phone,
                 area: { bankAccountInfo: { bankName: "Test bank", accNum: "111-111" } } };
             const tx = {
                 ...prisma,
-                $queryRaw: jest.fn().mockResolvedValue([{ id: rule.id }]),
+                $queryRaw: jest.fn(prisma.$queryRaw.getMockImplementation()),
                 client: { findFirst: jest.fn().mockResolvedValue({
                     ...source, area: { bankAccountInfo: { ...source.area.bankAccountInfo } },
                 }) },
@@ -7352,16 +7388,20 @@ describe("MessageTriggerService", () => {
         it("locks the rule before reading freshness and rebuilds the key once inside the cancel transaction", async () => {
             const { service, rule, existing, phone, tx, prisma, readSource, jobRepository, messageAutomationBranchLockService } =
                 await arrangeTickRebuild();
-            messageAutomationBranchLockService.runExclusive.mockImplementation(
-                async (_branchId, work, transaction?) => work(transaction ?? tx),
+            messageAutomationBranchLockService.runExclusive.mockClear().mockImplementationOnce(
+                async (_branchId, work) => work(tx),
             );
 
             await service.syncClientRulesForClient(branchId, 1, false, true, tickOptions);
 
-            expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
-            expect(tx.$queryRaw).toHaveBeenCalledWith(expect.objectContaining({
+            expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
+            expect(tx.$queryRaw).toHaveBeenNthCalledWith(1, expect.objectContaining({
                 sql: expect.stringMatching(/SELECT id FROM "message_trigger_rule"\s+WHERE branch_id = \?::uuid AND id = \? FOR UPDATE/),
                 values: [branchId, rule.id],
+            }));
+            expect(tx.$queryRaw).toHaveBeenNthCalledWith(2, expect.objectContaining({
+                sql: expect.stringMatching(/SELECT id, status FROM "message_trigger_job"\s+WHERE branch_id = \?::uuid AND rule_id = \?\s+AND id IN \(\?\)\s+ORDER BY id FOR NO KEY UPDATE/),
+                values: [branchId, rule.id, existing.id],
             }));
             expect(prisma.$queryRaw).not.toHaveBeenCalled();
             expect(readSource).toHaveBeenNthCalledWith(2, branchId, 1, tx);
@@ -7381,14 +7421,57 @@ describe("MessageTriggerService", () => {
                 rule.updatedAt, false, false, tx,
             );
             const order = [
+                messageAutomationBranchLockService.runExclusive.mock.invocationCallOrder[0],
                 tx.$queryRaw.mock.invocationCallOrder[0],
                 readSource.mock.invocationCallOrder[1],
+                tx.$queryRaw.mock.invocationCallOrder[1],
                 jobRepository.cancelPendingForRuleGeneration.mock.invocationCallOrder[0],
                 jobRepository.findForClientAutomationReview.mock.invocationCallOrder[1],
                 tx.message_log.findMany.mock.invocationCallOrder[0],
                 jobRepository.upsertPendingForRuleGeneration.mock.invocationCallOrder[0],
             ];
             expect(order).toEqual([...order].sort((a, b) => Number(a) - Number(b)));
+        });
+
+        it.each([false, true])("drops a send-time phone cancel from tick re-creation (with sibling=%s)", async (withSibling) => {
+            const { service, rule, existing, tx, prisma, readSource, source, jobRepository, messageAutomationBranchLockService } =
+                await arrangeTickRebuild();
+            const processing = structuredClone(existing);
+            processing.status = "processing";
+            // A synthetic same-key sibling exercises per-ID filtering even though production dedupe keys are unique.
+            const sibling = Object.assign(structuredClone(existing), { id: "sibling-job", status: "pending" });
+            const rows = withSibling ? [processing, sibling] : [processing];
+            jobRepository.findForClientAutomationReview.mockImplementation(async () => structuredClone(rows));
+            readSource.mockImplementation(async (_branch, _client, transaction) => {
+                if (transaction === (tx as unknown as Prisma.TransactionClient)) {
+                    Object.assign(processing, canceledForClientChange(processing));
+                }
+                return source;
+            });
+            tx.$queryRaw.mockImplementation(async (query) => lockCandidateJobStatuses(query, rows));
+            jobRepository.cancelPendingForRuleGeneration
+                .mockReset()
+                .mockImplementation(async () => {
+                    if (withSibling) Object.assign(sibling, canceledForClientChange(sibling));
+                    return withSibling ? 1 : 0;
+                });
+            messageAutomationBranchLockService.runExclusive.mockImplementationOnce(
+                async (_branchId, work) => work(tx),
+            );
+
+            await service.syncClientRulesForClient(branchId, 1, false, true, tickOptions);
+
+            expect(tx.message_log.findMany).toHaveBeenCalledTimes(withSibling ? 1 : 0);
+            if (withSibling) {
+                expect(tx.message_log.findMany).toHaveBeenCalledWith({
+                    where: { branchId, triggerJobId: { in: [sibling.id] }, provider: "aligo_sms" },
+                    select: { triggerJobId: true },
+                });
+            }
+            expect(jobRepository.upsertPendingForRuleGeneration).toHaveBeenCalledTimes(1);
+            expect(jobRepository.upsertPendingForRuleGeneration).toHaveBeenCalledWith(
+                expect.objectContaining({ dedupeKey: existing.dedupeKey }), rule.updatedAt, false, !withSibling, withSibling ? tx : prisma,
+            );
         });
 
         it.each(["second review", "rebuild upsert"])("rejects a failing %s from inside the cancel transaction", async (step) => {
@@ -9472,7 +9555,7 @@ async function deferredCaregiverIntentFixture(clientFuture = false, coverageOnly
         primaryEmployee: { id: 11, branchId, name: "합성 주", phone: "01000000011", deletedAt: null, smsAutomationEnabled: true }, secondaryEmployee: null };
     const rows: MessageTriggerJobEntity[] = [];
     const terminalRows: Array<Record<string, unknown>> = [];
-    const db = { $queryRaw: jest.fn<Promise<unknown[]>, []>().mockResolvedValue([]),
+    const db = { $queryRaw: jest.fn(async (query: Prisma.Sql): Promise<unknown[]> => lockCandidateJobStatuses(query, rows)),
         $queryRawUnsafe: jest.fn(async () => [{ exists: true }]), $executeRaw: jest.fn(async () => 1),
         $transaction: async <T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> => work(db as never),
         message_log: { findMany: jest.fn().mockResolvedValue([]) },

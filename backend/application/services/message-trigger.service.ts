@@ -228,6 +228,7 @@ const RESCHEDULE_JOB_TOO_SOON_MESSAGE = "곧 발송될 예정이라 시간을 �
 const RESEND_JOB_CONFLICT_MESSAGE = "지금은 재전송할 수 없습니다. 자동 전송 설정과 받는 사람의 자동 문자 설정을 확인해 주세요.";
 const RESEND_TARGET_CHANGED_REASON = "발송 대상 일정이 변경되어 재전송하지 않았습니다";
 const RESEND_NEWER_SIBLING_REASON = "새 예약 메시지가 있어 재전송하지 않았습니다";
+const CLIENT_DATA_CHANGED_CANCEL_REASON = "Client data changed";
 const CATCH_UP_PREDECESSOR_PENDING_REASON = "보충 발송 이전 순위 job이 아직 끝나지 않음";
 const MS_PER_MINUTE = 60 * 1000;
 // The authorization fence only validates the current claim/source and commits
@@ -2889,7 +2890,7 @@ export class MessageTriggerService {
         const caregiverRules = allRules.filter((rule) => isCaregiverTriggerTemplate(rule.templateKey));
         const rules = allRules.filter((rule) => rule.recipientType === MessageTriggerRecipientType.CLIENT
             && (!intentOptions?.taskOrigin || this.referenceIncludesClientRule(intentOptions.taskAutomationReference, branchId, client, rule)));
-        const cancellationReason = "Client data changed";
+        const cancellationReason = CLIENT_DATA_CHANGED_CANCEL_REASON;
         const taskAutomationReference = intentOptions?.taskOrigin ? intentOptions.taskAutomationReference : undefined;
         const fallbackRebuildKeys = new Set<string>();
         let tickCandidates: Map<string, ClientRuleJobCandidate> | undefined;
@@ -2930,10 +2931,26 @@ export class MessageTriggerService {
                                     WHERE branch_id = ${branchId}::uuid AND id = ${rule.id} FOR UPDATE`);
                                 const current = await this.readClientAutomationSource(branchId, clientId, transaction);
                                 if (!isDeepStrictEqual(current, client)) throw new ClientAutomationSourceChangedError();
+
+                                const candidates = rebuildCandidatesByRule.get(rule.id);
+                                if (!candidates?.size) return;
+                                // Send-time cancellation can update the job without taking the rule lock.
+                                const locked = await transaction.$queryRaw<Array<{ id: string; status: string }>>(Prisma.sql`
+                                    SELECT id, status FROM "message_trigger_job"
+                                    WHERE branch_id = ${branchId}::uuid AND rule_id = ${rule.id}
+                                      AND id IN (${Prisma.join([...candidates.keys()])})
+                                    ORDER BY id FOR NO KEY UPDATE
+                                `);
+                                const liveIds = new Set(locked
+                                    .filter(({ status }) => status === "pending" || status === "processing" || status === "needs_setup")
+                                    .map(({ id }) => id));
+                                for (const id of candidates.keys()) {
+                                    if (!liveIds.has(id)) candidates.delete(id);
+                                }
                             },
                             afterCancel: async (rule, transaction) => {
                                 const candidates = rebuildCandidatesByRule.get(rule.id);
-                                if (!candidates?.size) return;
+                                if (!candidates) return;
                                 const afterCancel = await this.jobRepository.findForClientAutomationReview(
                                     branchId, clientId, [rule.id], transaction,
                                 );
@@ -4880,6 +4897,13 @@ export class MessageTriggerService {
         return { branchId, triggerJobId, provider: "aligo_sms" };
     }
 
+    private claimedClientPhoneChangeCancelReason(templateKey: MessageTriggerJobEntity["templateKey"]): string {
+        // Older receipt workers recognize this reason for same-slot rematerialization.
+        return templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE
+            ? CLIENT_DATA_CHANGED_CANCEL_REASON
+            : CLIENT_RECIPIENT_PHONE_CHANGED_REASON;
+    }
+
     private async refreshClaimedClientRecipient(job: MessageTriggerJobEntity): Promise<boolean> {
         const { branchId, clientId } = job;
         if (!branchId || clientId === null || job.recipientType !== MessageTriggerRecipientType.CLIENT
@@ -4904,7 +4928,7 @@ export class MessageTriggerService {
             select: { id: true },
         });
         if (job.quietHold || providerLog) {
-            job.cancel(CLIENT_RECIPIENT_PHONE_CHANGED_REASON);
+            job.cancel(this.claimedClientPhoneChangeCancelReason(job.templateKey));
             await this.persistTriggerJobStatus(job, "persist phone change with an existing preparation");
             return false;
         }
@@ -4953,7 +4977,7 @@ export class MessageTriggerService {
                 : recipe.dedupeKey === job.dedupeKey && (job.employeeScheduleId !== null
                     || recipe.scheduledFor.getTime() === job.scheduledFor.getTime())));
         if (!recipe || !identityMatches || (!resend && !recipe.recipientPhone?.trim())) {
-            job.cancel(resend ? RESEND_TARGET_CHANGED_REASON : CLIENT_RECIPIENT_PHONE_CHANGED_REASON);
+            job.cancel(resend ? RESEND_TARGET_CHANGED_REASON : this.claimedClientPhoneChangeCancelReason(job.templateKey));
             await this.persistTriggerJobStatus(job, resend ? "persist changed resend target" : "persist changed client recipient");
             return false;
         }
@@ -4966,7 +4990,7 @@ export class MessageTriggerService {
                 excludeJobId: job.id,
                 createdAfter: job.createdAt,
             })) {
-                job.cancel(resend ? RESEND_NEWER_SIBLING_REASON : CLIENT_RECIPIENT_PHONE_CHANGED_REASON);
+                job.cancel(resend ? RESEND_NEWER_SIBLING_REASON : this.claimedClientPhoneChangeCancelReason(job.templateKey));
                 await this.persistTriggerJobStatus(job, resend ? "persist newer resend sibling" : "persist newer client rule sibling");
                 return false;
             }
