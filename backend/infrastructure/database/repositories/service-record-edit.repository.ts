@@ -34,6 +34,7 @@ import { RECEIPT_LINK_KIND } from "domain/repositories/receipt-link-token.reposi
 import {
     type AppendServiceRecordRevisionInput,
     type ServiceRecordEditConfirmInput,
+    type ServiceRecordEditConfirmStage,
     type ServiceRecordEditConfirmPlan,
     type ServiceRecordEditConfirmOperationPlan,
     type ServiceRecordEditConfirmNewSession,
@@ -103,6 +104,9 @@ type RevisionChangeRow = {
 type RevisionClient = Prisma.TransactionClient;
 type DraftClient = Pick<PrismaService, "service_record_edit_draft">;
 type DraftLockClient = DraftClient & Pick<PrismaService, "$queryRaw">;
+
+const ADMIN_CONFIRM_MAX_WAIT_MS = 5_000;
+const ADMIN_CONFIRM_TIMEOUT_MS = 20_000;
 
 function isUniqueConstraintError(error: unknown): boolean {
     return error instanceof Prisma.PrismaClientKnownRequestError
@@ -3567,7 +3571,10 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
     }
 
     async confirmDraft(input: ServiceRecordEditConfirmInput): Promise<ServiceRecordEditConfirmResponse> {
-        return this.prisma.$transaction((tx) => this.confirmDraftWithClient(tx, input));
+        return this.prisma.$transaction((tx) => this.confirmDraftWithClient(tx, input), {
+            maxWait: ADMIN_CONFIRM_MAX_WAIT_MS,
+            timeout: ADMIN_CONFIRM_TIMEOUT_MS,
+        });
     }
 
     async confirmOwnerJson(input: ServiceRecordOwnerJsonConfirmInput) {
@@ -3742,12 +3749,20 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         input: Omit<ServiceRecordEditConfirmInput, "previewId">,
         lockedSource?: ServiceRecordEditSource,
     ): Promise<ServiceRecordEditConfirmResponse> {
+        const reportStage = (stage: ServiceRecordEditConfirmStage) => {
+            try {
+                input.onStage?.(stage);
+            } catch {
+                // Diagnostics must not interrupt confirmation.
+            }
+        };
         const contentOnly = lockedSource !== undefined;
         // Discovery is branch-scoped and intentionally happens before the
         // common lock sequence. A confirmed row can replay without reading
         // mutable case/provider state at all.
         const discovered = await this.findDraftByIdWithClient(tx, input.branchId, input.draftId);
         if (!discovered) throw new ServiceRecordEditNotFoundError();
+        reportStage("draft-found");
         if (discovered.status === "CONFIRMED") {
             if (discovered.confirmationIdempotencyKey !== input.idempotencyKey) {
                 throw new ServiceRecordEditDraftConflictError("The service-record draft is already confirmed");
@@ -3769,8 +3784,11 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             { caseId: discovered.serviceRecordCaseId, writable: true },
         );
         if (!discoveredSource) throw new ServiceRecordEditNotFoundError();
+        reportStage("source-loaded");
         if (!lockedSource) await this.lockConfirmSourceTargets(tx, input.branchId, discoveredSource);
+        reportStage("source-locked");
         const terminalInitialReady = await this.lockConfirmDraftTargets(tx, input.branchId, discoveredSource, input.draftId);
+        reportStage("draft-locked");
 
         // The parent/case/employee locks serialize all cooperating writers.
         // Re-read every business row after those locks and reject a writer
@@ -3794,6 +3812,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         }
         const source = lockedSource ?? await this.loadSourceWithClient(tx, input.branchId, { caseId: draft.serviceRecordCaseId, writable: true });
         if (!source) throw new ServiceRecordEditNotFoundError();
+        reportStage("source-reloaded");
         if (
             source.client.id !== discoveredSource.client.id
             || source.caseId !== discoveredSource.caseId
@@ -3820,12 +3839,14 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             source,
             new Set(input.serviceRecordTemplateIds ?? []),
         );
+        reportStage("facts-loaded");
         const snapshot: ServiceRecordEditConfirmSnapshot = {
             draft,
             source,
             revisionFactsSource,
         };
         const plan = await input.prepare(snapshot);
+        reportStage("plan-prepared");
         if (plan.caseId !== source.caseId || plan.clientId !== source.client.id) {
             throw new ServiceRecordEditConflictError("Confirmation plan does not match the locked source");
         }
@@ -4026,6 +4047,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             if (!contentOnly && plan.endDate) {
                 await writeActiveTokenExpiry(tx, input.branchId, source.caseId, plan.endDate, plan.tokenExpiryMode);
             }
+            reportStage("rows-written");
             if (plan.documentJob) {
                 // The planner emits an explicit boolean.  Only an observed
                 // `false` is safe to narrow: malformed/legacy plans retain
@@ -4157,6 +4179,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                     );
                 }
             }
+            reportStage("documents-prepared");
         }
 
         if (!contentOnly && !source.sharedHousehold) {
@@ -4195,6 +4218,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             },
         });
         if (persisted.count !== 1) throw new ServiceRecordEditDraftConflictError();
+        reportStage("finished");
         return response;
     }
 

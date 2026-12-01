@@ -14,6 +14,7 @@ const FILTERED_VALUE = "[Filtered]";
 const MAX_SANITIZE_DEPTH = 3;
 const reportedErrors = new WeakSet<object>();
 const reportedPrismaErrors = new WeakSet<object>();
+const prismaTransactionStages = new WeakMap<object, Record<string, number>>();
 const reportedBackendErrors = new WeakSet<object>();
 const reportedDocumentJobTransitions = new Set<string>();
 const MAX_REPORTED_DOCUMENT_JOB_TRANSITIONS = 1_000;
@@ -352,6 +353,21 @@ function sanitizeExceptionValue(
     };
 }
 
+function sanitizeTransactionStages(value: unknown): Event["contexts"] {
+    if (typeof value !== "object" || value === null) return undefined;
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) return undefined;
+
+    const transactionStages: Record<string, number> = {};
+    for (const key of Reflect.ownKeys(value)) {
+        if (typeof key !== "string" || !/^[a-zA-Z][a-zA-Z-]{0,39}$/.test(key)) return undefined;
+        const timing: unknown = Object.getOwnPropertyDescriptor(value, key)?.value;
+        if (typeof timing !== "number" || !Number.isFinite(timing)) return undefined;
+        transactionStages[key] = timing;
+    }
+    return { transactionStages };
+}
+
 export function sanitizeSentryEvent(event: Event): Event {
     // The capture helper's own stack matches service-record-sentry; explicit job taxonomy wins.
     const documentJobEvent = event.tags?.["feature"] === DOCUMENT_JOB_FEATURE;
@@ -419,7 +435,7 @@ export function sanitizeSentryEvent(event: Event): Event {
             : event.exception,
         breadcrumbs: undefined,
         contexts: databaseFailoverEvent
-            ? undefined
+            ? sanitizeTransactionStages(event.contexts?.["transactionStages"])
             : event.contexts
             ? sanitizeUnknown(event.contexts) as Event["contexts"]
             : event.contexts,
@@ -705,13 +721,19 @@ export function captureServiceRecordError(
     });
 }
 
+export function recordPrismaTransactionStages(error: unknown, stages: Record<string, number>): void {
+    if (typeof error === "object" && error !== null) prismaTransactionStages.set(error, stages);
+}
+
 export function capturePrismaError(
     error: unknown,
     context: PrismaSentryErrorContext,
 ): string | undefined {
+    let stages: Record<string, number> | undefined;
     if (typeof error === "object" && error !== null) {
         if (reportedPrismaErrors.has(error)) return undefined;
         reportedPrismaErrors.add(error);
+        stages = prismaTransactionStages.get(error);
     }
 
     const capturedError = new Error(context.eligible || context.code === "P2024"
@@ -729,6 +751,7 @@ export function capturePrismaError(
         scope.setTag("db.route", normalizeDatabaseRoute(context.route) ?? "unknown");
         scope.setTag("db.failover_eligible", String(context.eligible));
         scope.setTag("prisma.code", normalizePrismaCode(context.code));
+        if (stages) scope.setContext("transactionStages", stages);
         if (context.requestId) scope.setContext("requestReference", { requestId: context.requestId });
         return Sentry.captureException(capturedError);
     });

@@ -55,6 +55,7 @@ import {
     type IServiceRecordEditRepository,
     type ServiceRecordEditDraft,
     type ServiceRecordEditConfirmPlan,
+    type ServiceRecordEditConfirmStage,
     type ServiceRecordEditConfirmOperationPlan,
     type ServiceRecordEditConfirmNewSession,
     type ServiceRecordEditConfirmSessionUpdate,
@@ -83,6 +84,8 @@ import type { OwnerRecordJsonRequest, OwnerRecordJsonTarget } from "interface/dt
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import { ServiceRecordCaseEventBus } from "application/services/service-record-case-event-bus.service";
 import { getServiceRecordFinalizationDueAt } from "domain/constants/service-record-link-message";
+import { getPrismaErrorCode } from "infrastructure/database/prisma-error.utils";
+import { recordPrismaTransactionStages } from "infrastructure/observability/service-record-sentry";
 
 
 const EDITABLE_HEADER_KEYS = new Set([
@@ -102,6 +105,7 @@ const EDITABLE_SESSION_KEYS = new Set([
     "paymentConfirmed",
 ]);
 const MAX_CHANGES_BYTES = 64 * 1024;
+const SLOW_CONFIRM_THRESHOLD_MS = 3_000;
 const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const SERVICE_RECORD_HEADER_LEGACY_DATE_PATTERN = /^\d{6}$/;
 const SERVICE_RECORD_HEADER_WEIGHT_PATTERN = /^(?:\d+(?:\.\d+)?|\.\d+)$/;
@@ -955,6 +959,8 @@ export class AdminServiceRecordEditService {
         const calendar = await this.holidayCalendar.forBranch(branchId, { fresh: true });
 
         let confirmed: ServiceRecordEditConfirmResponse;
+        const stages: Partial<Record<ServiceRecordEditConfirmStage, number>> = {};
+        const startedAt = performance.now();
         try {
             confirmed = await this.repository.confirmDraft({
                 branchId,
@@ -965,6 +971,7 @@ export class AdminServiceRecordEditService {
                 requestFingerprint,
                 actorUserId,
                 serviceRecordTemplateIds: [...configuredServiceRecordTemplateIds(this.configService)],
+                onStage: (stage) => { stages[stage] = Math.round(performance.now() - startedAt); },
                 prepare: ({ draft, source, revisionFactsSource }) => this.buildConfirmPlan({
                     draft,
                     source,
@@ -993,7 +1000,16 @@ export class AdminServiceRecordEditService {
                 // 동일 원인이라 등록된 코드를 재사용해요(EM-CAT-02).
                 throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
             }
+            if (getPrismaErrorCode(error) === "P2028") {
+                const totalMs = Math.round(performance.now() - startedAt);
+                this.logger.error({ event: "service_record_confirm_transaction_closed", draftId, totalMs, stages });
+                recordPrismaTransactionStages(error, { ...stages, totalMs });
+            }
             throw error;
+        }
+        const elapsedMs = performance.now() - startedAt;
+        if (elapsedMs >= SLOW_CONFIRM_THRESHOLD_MS) {
+            this.logger.warn({ event: "service_record_confirm_slow", draftId, totalMs: Math.round(elapsedMs), stages });
         }
         this.emitCaseChanged(branchId, confirmed);
         return confirmed;

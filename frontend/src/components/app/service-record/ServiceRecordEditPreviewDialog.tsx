@@ -2,6 +2,7 @@
 
 import { X } from "lucide-react";
 import { REVIEW_EMPTY_LABEL } from "@babyjamjam/service-record-ui";
+import type { ServiceRecordEditPreviewPeriod } from "@babyjamjam/shared/types/service-record";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -43,8 +44,26 @@ function formatDate(value: string | null): string {
     return value.replace(/^(\d{4})-(\d{2})-(\d{2}).*$/, "$1.$2.$3");
 }
 
+function formatPeriod(period: ServiceRecordEditPreviewPeriod["before"]): string {
+    return `${formatDate(period.startDate)} ~ ${formatDate(period.endDate)}`;
+}
+
+function PeriodChange({ period, dataComponent }: { period: ServiceRecordEditPreviewPeriod; dataComponent: string }) {
+    return (
+        <>
+            <span data-component={`${dataComponent}_before`} data-slot="before" className="text-v3-text-muted font-medium">{formatPeriod(period.before)}</span>
+            {" → "}
+            <span data-component={`${dataComponent}_after`} data-slot="after" className="font-bold text-v3-burgundy">{formatPeriod(period.after)}</span>
+        </>
+    );
+}
+
+function formatAssignmentName(name: string | null): string {
+    return name?.trim() || "이름 없는 관리사";
+}
+
 function formatImpactedAssignment(assignment: ServiceRecordEditPreviewImpactedAssignment): string {
-    const name = assignment.employeeName?.trim() || "이름 없는 관리사";
+    const name = formatAssignmentName(assignment.employeeName);
     if (!assignment.startDate && !assignment.endDate) return name;
     return `${name} · ${formatDate(assignment.startDate)} ~ ${formatDate(assignment.endDate)}`;
 }
@@ -154,6 +173,21 @@ export function ServiceRecordEditPreviewDialog({
         .filter((session) => movedSessionIndexes.has(session.sessionIndex))
         .map((session) => session.assignmentId) ?? []);
     const movedAssignments = impactedAssignments.filter((assignment) => movedAssignmentIds.has(assignment.assignmentId));
+    const assignmentPeriods = new Map(preview?.assignmentPeriods?.map((period) => [period.assignmentId, period]));
+    const listedAssignments = new Set(movedAssignments.map((assignment) => assignment.assignmentId));
+    const assignmentRows = [
+        ...movedAssignments.map((assignment) => {
+            const period = assignmentPeriods.get(assignment.assignmentId);
+            return {
+                assignmentId: assignment.assignmentId,
+                label: period ? formatAssignmentName(period.employeeName) : formatImpactedAssignment(assignment),
+                period,
+            };
+        }),
+        ...[...assignmentPeriods.values()]
+            .filter((period) => !listedAssignments.has(period.assignmentId))
+            .map((period) => ({ assignmentId: period.assignmentId, label: formatAssignmentName(period.employeeName), period })),
+    ];
     const groups = [...sessionIndexes].sort((left, right) => left - right).map((sessionIndex) => {
         const rows: PreviewChangeRow[] = [
             ...(beforeDates.get(sessionIndex) !== afterDates.get(sessionIndex) ? [{
@@ -286,12 +320,26 @@ export function ServiceRecordEditPreviewDialog({
                                     <ChangeRows dataComponent={`${dataComponent}_content_changes_rows`} rows={headerChanges} />
                                 </section>
                             ) : null}
-                            {movedAssignments.length > 0 ? (
+                            {preview.period ? (
+                                <section data-component={`${dataComponent}_content_service-period`} data-slot="service-period" className="flex flex-col gap-2">
+                                    <h3 data-component={`${dataComponent}_content_service-period_title`} data-slot="title" className="text-sm font-semibold text-v3-dark">서비스 기간</h3>
+                                    <p data-component={`${dataComponent}_content_service-period_value`} data-slot="period-value" className="text-sm text-v3-text-muted">
+                                        <PeriodChange period={preview.period} dataComponent={`${dataComponent}_content_service-period_value`} />
+                                    </p>
+                                </section>
+                            ) : null}
+                            {assignmentRows.length > 0 ? (
                                 <section data-component={`${dataComponent}_content_assignments`} data-slot="assignments" className="flex flex-col gap-2">
                                     <h3 data-component={`${dataComponent}_content_assignments_title`} data-slot="title" className="text-sm font-semibold text-v3-dark">배정 영향</h3>
                                     <ul data-component={`${dataComponent}_content_assignments_list`} data-slot="assignments-list" className="list-disc space-y-1 pl-5 text-sm text-v3-text-muted">
-                                        {movedAssignments.map((assignment) => (
-                                            <li key={assignment.assignmentId} data-component={`${dataComponent}_content_assignments_item`} data-slot="assignment-item">{formatImpactedAssignment(assignment)}</li>
+                                        {assignmentRows.map(({ assignmentId, label, period }) => (
+                                            <li key={assignmentId} data-component={`${dataComponent}_content_assignments_item`} data-slot="assignment-item">
+                                                {label}
+                                                {period ? <>
+                                                    {" · "}
+                                                    <PeriodChange period={period} dataComponent={`${dataComponent}_content_assignments_item`} />
+                                                </> : null}
+                                            </li>
                                         ))}
                                     </ul>
                                 </section>

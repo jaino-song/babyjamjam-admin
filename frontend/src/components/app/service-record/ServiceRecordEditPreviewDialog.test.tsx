@@ -175,8 +175,80 @@ describe("ServiceRecordEditPreviewDialog", () => {
         }} />);
         const section = document.querySelector('[data-slot="assignments"]')!;
         expect(section).toHaveTextContent("배정 영향");
-        expect(within(section as HTMLElement).getAllByRole("listitem")).toHaveLength(1);
-        expect(section).toHaveTextContent("임선녀 · 2026.10.14 ~ 2026.10.23");
+        const items = within(section as HTMLElement).getAllByRole("listitem");
+        expect(items).toHaveLength(1);
+        expect(items[0]).toHaveTextContent(/^임선녀 · 2026\.10\.14 ~ 2026\.10\.23$/);
+        expect(screen.queryByRole("heading", { name: "서비스 기간" })).not.toBeInTheDocument();
+    });
+
+    it("shows stored and new periods when the last session is unchanged", () => {
+        const dates = [
+            "2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13", "2026-11-16",
+            "2026-11-17", "2026-11-18", "2026-11-19", "2026-11-20", "2026-11-23",
+            "2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27", "2026-12-01",
+        ];
+        const sessions = dates.map((serviceDate, index) => ({
+            ...preview.before.sessions[0]!,
+            sessionIndex: index + 1,
+            originalDate: serviceDate,
+            serviceDate,
+            assignmentId: index < 6 ? "assignment-2" : "assignment-1",
+        }));
+        const before = { startDate: dates[0]!, endDate: dates.at(-1)!, sessions };
+        const after = { ...before, sessions: sessions.map((session) => session.sessionIndex === 14
+            ? { ...session, serviceDate: "2026-11-30" } : session) };
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} data-component={DATA_COMPONENT} preview={{
+            ...preview, before, after, blockingReasons: [], requiredSessionCount: 15,
+            contentChanges: { headerChanged: false, changedSessionIndexes: [14] },
+            impactedAssignmentDetails: [
+                { assignmentId: "assignment-1", employeeName: "관리사 B", startDate: "2026-11-17", endDate: "2026-11-30" },
+            ],
+            period: {
+                before: { startDate: "2026-11-10", endDate: "2026-11-30" },
+                after: { startDate: "2026-11-10", endDate: "2026-12-01" },
+            },
+            assignmentPeriods: [
+                {
+                    assignmentId: "assignment-1", employeeName: "관리사 B",
+                    before: { startDate: "2026-11-17", endDate: "2026-11-30" },
+                    after: { startDate: "2026-11-17", endDate: "2026-12-01" },
+                },
+            ],
+        }} />);
+        const periodSection = screen.getByRole("heading", { name: "서비스 기간" }).closest("section")!;
+        const assignmentSection = screen.getByRole("heading", { name: "배정 영향" }).closest("section")!;
+        expect(periodSection.nextElementSibling).toBe(assignmentSection);
+        expect(periodSection.querySelector('[data-slot="period-value"]')).toHaveTextContent(
+            "2026.11.10 ~ 2026.11.30 → 2026.11.10 ~ 2026.12.01",
+        );
+        const [item] = within(assignmentSection).getAllByRole("listitem");
+        expect(item).toHaveTextContent("관리사 B · 2026.11.17 ~ 2026.11.30 → 2026.11.17 ~ 2026.12.01");
+        expect(item?.querySelector('[data-slot="before"]')).toHaveTextContent("2026.11.17 ~ 2026.11.30");
+        expect(item?.querySelector('[data-slot="after"]')).toHaveTextContent("2026.11.17 ~ 2026.12.01");
+    });
+
+    it("appends assignments that only have a period change after the moved assignments", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} preview={{
+            ...preview, blockingReasons: [],
+            contentChanges: { headerChanged: false, changedSessionIndexes: [1] },
+            period: {
+                before: { startDate: null, endDate: "2026-11-30" },
+                after: { startDate: "2026-11-10", endDate: "2026-12-01" },
+            },
+            assignmentPeriods: [{
+                assignmentId: "assignment-2", employeeName: null,
+                before: { startDate: "2026-11-17", endDate: "2026-11-30" },
+                after: { startDate: "2026-11-17", endDate: "2026-12-01" },
+            }],
+        }} />);
+        const section = screen.getByRole("heading", { name: "배정 영향" }).closest("section")!;
+        const items = within(section).getAllByRole("listitem");
+        expect(items.map((item) => item.textContent)).toEqual([
+            "임선녀 · 2026.10.14 ~ 2026.10.23",
+            "이름 없는 관리사 · 2026.11.17 ~ 2026.11.30 → 2026.11.17 ~ 2026.12.01",
+        ]);
+        const periodSection = screen.getByRole("heading", { name: "서비스 기간" }).closest("section")!;
+        expect(periodSection.querySelector('[data-slot="before"]')).toHaveTextContent("없음 ~ 2026.11.30");
     });
 
     it("lists only the moved session's owner when another caregiver's session has a note edit", () => {
