@@ -794,7 +794,11 @@ def quote_form_error(line, quote):
     key = QUOTED_KEY.match(line)
     if key:
         offender = key.end()
-        if offender == key.start("value"):
+        value_start = key.start("value")
+        tag = VALUE_TAG.match(line, value_start)
+        if tag:
+            value_start = tag.end()
+        if offender == value_start:
             return offender, 'a quoted key takes an unquoted value ("key": value); remove the quotes around the value'
     else:
         value = QUOTED_VALUE_START.match(line)
@@ -807,7 +811,15 @@ def quote_form_error(line, quote):
             closer = line.find(line[opener], opener + 1)
             if closer == -1:
                 return opener, "this quote is not closed on the same line"
-            return closer + 1, "nothing may follow the closing quote; remove the rest of the line"
+            offender = closer + 1
+            tail = line[offender:]
+            if tail.startswith(" #"):
+                return offender, "a comment may not follow a quoted value; put it on its own line"
+            if tail.startswith(line[opener]):
+                return offender, "a doubled quote is not accepted; reword the text or use the other kind of quote"
+            if line[indent:opener] in ("", "- ") and not tail.startswith(": "):
+                return offender, 'a quoted key must be followed directly by a colon and one space ("key": value)'
+            return offender, "text follows the closing quote; quote the whole value or reword it"
     return offender, (
         f"{line[offender]} is only accepted as one whole quoted value ending the line "
         '''(key: "text", - 'text', or "key": value); reword the text or quote the whole value'''
@@ -1044,8 +1056,12 @@ def check_section_keys(lines):
                 continue
             name = match[1]
             if name[0].isdigit() or name.lower() in YAML_SCALAR_KEYS:
-                reject("G2.ScalarKey", lines, index, name,
-                       f"{name} is read by YAML as a boolean, null or number, not as a name; rename it")
+                if name[0].isdigit():
+                    message = "a section key must start with a letter; rename it"
+                else:
+                    scalar = "null" if name.lower() == "null" else "a boolean"
+                    message = f"{name} is read by YAML as {scalar}, not as a name; rename it"
+                reject("G2.ScalarKey", lines, index, name, message)
             if name in headers[section]:
                 if section == "Resources:":
                     reject("G2.DuplicateResource", lines, index, name, "expected a unique Resources logical id")
@@ -1360,8 +1376,6 @@ def check_mutations(lines):
         ("indent-three-after-entry-start", "G2.OddIndent",
          before(iam_end, f"  {indent_fixture}:", "    Type: AWS::CloudFormation::WaitConditionHandle",
                 "   DeletionPolicy: Retain")),
-        ("yaml-boolean-section-key", "G2.ScalarKey",
-         before(iam_end, "  On:", "    Type: AWS::CloudFormation::WaitConditionHandle")),
         ("duplicate-ssm-resource", "G2.DuplicateResource", before(end, *lines[start:end])),
         ("duplicate-iam-resource", "G2.DuplicateResource", before(iam_end, *lines[iam_start:iam_end])),
         ("duplicate-parameters-key", "G2.DuplicateParameter", before(rules, f"  {iam_role}:", f"  {iam_role}:")),
@@ -1431,16 +1445,35 @@ def check_mutations(lines):
         ("plain-key-quote-column", '      Note"x: "open', 'column 11: " is only accepted'),
         ("plain-description-quote-column", "      Description: Lets the node's agent talk",
          "column 33: ' is only accepted"),
-        ("comment-after-quoted-value", '    Key: "a" # c', "column 13: nothing may follow the closing quote"),
-        ("doubled-single-quote", "    Key: 'it''s'", "column 14: nothing may follow the closing quote"),
+        ("comment-after-quoted-value", '    Key: "a" # c',
+         "column 13: a comment may not follow a quoted value; put it on its own line"),
+        ("doubled-single-quote", "    Key: 'it''s'",
+         "column 14: a doubled quote is not accepted; reword the text or use the other kind of quote"),
+        ("text-after-quoted-value", '      Description: "Fast" deploy role for the node',
+         "column 26: text follows the closing quote; quote the whole value or reword it"),
         ("space-before-quoted-value", '    Key:  "a"', "column 10: exactly one space is accepted here"),
-        ("quoted-key-and-value", '      "a:b": "c"', "column 14: a quoted key takes an unquoted value"),
+        ("space-after-quoted-key", '    "Key" : value',
+         'column 10: a quoted key must be followed directly by a colon and one space ("key": value)'),
+        ("quoted-key-and-value", '      "a:b": "c"',
+         'column 14: a quoted key takes an unquoted value ("key": value); remove the quotes around the value'),
+        ("quoted-key-and-tagged-quoted-value", '                "aws:SourceArn": !Sub "arn:${AWS::Partition}:ssm:x"',
+         'column 39: a quoted key takes an unquoted value ("key": value); remove the quotes around the value'),
         ("quote-in-flow-value", '    Key: [a, "b"]', 'column 14: " is only accepted'),
         ("unclosed-quote-column", '    Key: "abc', "column 10: this quote is not closed on the same line"),
     )
     for name, line, fragment in quote_diagnostics:
         mutated = lines[:iam_start + 2] + [line] + lines[iam_start + 2:]
         check_rejected(name, "G1.QuoteForm", check_template, mutated, diagnostic_fragment=fragment)
+
+    scalar_key_diagnostics = (
+        ("digit-section-key", "1Ghost", "a section key must start with a letter; rename it"),
+        ("yaml-boolean-section-key", "On", "On is read by YAML as a boolean, not as a name; rename it"),
+        ("yaml-null-section-key", "Null", "Null is read by YAML as null, not as a name; rename it"),
+    )
+    for name, key, message in scalar_key_diagnostics:
+        entry = [f"  {key}:", "    Type: AWS::CloudFormation::WaitConditionHandle"]
+        mutated = lines[:iam_end] + entry + lines[iam_end:]
+        check_rejected(name, "G2.ScalarKey", check_template, mutated, diagnostic_fragment=f": {message}; found:")
 
     # Exercise placement with the exact body so the pin accepts it when placement is unchecked.
     literal = [lines[command], *lines[upgrade_item:upgrade_end]]
