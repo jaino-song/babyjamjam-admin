@@ -277,7 +277,7 @@ test.describe("clients/new wizard", () => {
 
     await employeeInput.click();
     await employeeInput.fill("최가나");
-    await page.locator(`[data-component="${primaryAutocomplete}_toggle"]`).click();
+    await page.locator(`[data-component="${primaryAutocomplete}_add-button"]`).click();
 
     const dialog = page.locator('[data-component="employees-form-dialog"]');
     await expect(dialog).toBeVisible();

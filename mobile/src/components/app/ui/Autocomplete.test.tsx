@@ -1,5 +1,6 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 
 import { Autocomplete } from "./Autocomplete";
 
@@ -7,20 +8,29 @@ type Item = { id: number; name: string };
 
 const items: Item[] = [{ id: 1, name: "김산모" }];
 
-const renderAutocomplete = (props: Partial<React.ComponentProps<typeof Autocomplete<Item>>> = {}) =>
-  render(
+type TestProps = Partial<React.ComponentProps<typeof Autocomplete<Item>>>;
+
+function TestAutocomplete(props: TestProps) {
+  const [value, setValue] = useState(props.value ?? null);
+  return (
     <Autocomplete<Item>
       name="client"
       data-component="test_autocomplete"
-      value={null}
-      onChange={jest.fn()}
       items={items}
       getItemKey={(item) => item.id}
       getItemLabel={(item) => item.name}
       label="산모"
       {...props}
-    />,
+      value={value}
+      onChange={(item) => {
+        setValue(item);
+        props.onChange?.(item);
+      }}
+    />
   );
+}
+
+const renderAutocomplete = (props: TestProps = {}) => render(<TestAutocomplete {...props} />);
 
 const slotOf = (input: HTMLElement) =>
   document.getElementById(input.getAttribute("aria-describedby") ?? "") as HTMLElement;
@@ -51,6 +61,7 @@ describe("Autocomplete completed activation", () => {
     const option = screen.getByText("김산모");
 
     expect(fireEvent.pointerDown(option, { pointerType, clientY: 180 })).toBe(true);
+    fireEvent.blur(screen.getByLabelText("산모"), { relatedTarget: null });
     expect(onChange).not.toHaveBeenCalled();
     expect(screen.getByTestId("test_autocomplete_dropdown")).toBeVisible();
 
@@ -131,6 +142,526 @@ describe("Autocomplete completed activation", () => {
   });
 });
 
+describe("Autocomplete pick-only search", () => {
+  const secondItem = { id: 2, name: "이산모" };
+  const availableItems = [...items, secondItem];
+
+  it("opens the full list and previews the selection as a placeholder", () => {
+    renderAutocomplete({ value: secondItem, items: availableItems });
+    const input = screen.getByRole("combobox", { name: "산모" });
+    expect(input).toHaveValue(secondItem.name);
+    expect(input).toHaveAttribute("aria-expanded", "false");
+    fireEvent.focus(input);
+
+    const list = screen.getByRole("listbox");
+    expect(input).toHaveValue("");
+    expect(input).toHaveAttribute("placeholder", secondItem.name);
+    expect(input).toHaveAttribute("aria-controls", list.id);
+    expect(input).toHaveAttribute("aria-expanded", "true");
+    expect(input).toHaveAttribute("aria-autocomplete", "list");
+    expect(input).toHaveAttribute("autocomplete", "off");
+    expect(within(list).getAllByRole("option")).toHaveLength(2);
+    expect(within(list).getByRole("option", { name: secondItem.name, selected: true })).toBeVisible();
+  });
+
+  it("scrolls the options container to reveal the selected row", () => {
+    const offsetTop = jest.spyOn(HTMLElement.prototype, "offsetTop", "get").mockReturnValue(240);
+    const offsetHeight = jest.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(36);
+    const clientHeight = jest.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(200);
+    try {
+      renderAutocomplete({ value: secondItem, items: availableItems });
+      fireEvent.focus(screen.getByRole("combobox"));
+
+      expect(screen.getByRole("listbox").scrollTop).toBe(76);
+    } finally {
+      offsetTop.mockRestore();
+      offsetHeight.mockRestore();
+      clientHeight.mockRestore();
+    }
+  });
+
+  it("fits the list on opening and when the visual viewport resizes", () => {
+    const viewport = Object.assign(new EventTarget(), { offsetTop: 20, height: 450 });
+    const originalViewport = Object.getOwnPropertyDescriptor(window, "visualViewport");
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
+    const { unmount } = renderAutocomplete();
+    try {
+      const root = screen.getByTestId("test_autocomplete");
+      const scrollIntoView = jest.fn();
+      Object.defineProperty(root, "scrollIntoView", { value: scrollIntoView });
+      const input = screen.getByRole("combobox");
+      jest.spyOn(input, "getBoundingClientRect").mockReturnValue({
+        x: 0, y: 256, width: 100, height: 44,
+        top: 256, right: 100, bottom: 300, left: 0, toJSON: () => ({}),
+      });
+      fireEvent.focus(input);
+      const list = screen.getByRole("listbox");
+      expect(list).toHaveStyle({ maxHeight: "168px" });
+      expect(scrollIntoView).not.toHaveBeenCalled();
+
+      viewport.height = 360;
+      act(() => { viewport.dispatchEvent(new Event("resize")); });
+      expect(list).toHaveStyle({ maxHeight: "132px" });
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "start", behavior: "smooth" });
+
+      viewport.height = 720;
+      act(() => { viewport.dispatchEvent(new Event("resize")); });
+      expect(list).toHaveStyle({ maxHeight: "200px" });
+    } finally {
+      unmount();
+      if (originalViewport) Object.defineProperty(window, "visualViewport", originalViewport);
+      else Reflect.deleteProperty(window, "visualViewport");
+    }
+  });
+
+  it.each([secondItem, null])("discards the query on an outside press with selection %p", (value) => {
+    const onChange = jest.fn();
+    renderAutocomplete({ value, items: availableItems, onChange });
+    const input = screen.getByRole("combobox");
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "다른 이름" } });
+    fireEvent.pointerDown(document.body, { pointerType: "touch" });
+
+    expect(input).toHaveValue(value?.name ?? "");
+    expect(input).toHaveAttribute("aria-expanded", "false");
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("keeps the selection after erasing the query and leaving", () => {
+    const onChange = jest.fn();
+    renderAutocomplete({ value: secondItem, items: availableItems, onChange });
+    const input = screen.getByRole("combobox");
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "김" } });
+    fireEvent.change(input, { target: { value: "" } });
+    expect(input).not.toHaveAttribute("aria-activedescendant");
+    fireEvent.keyDown(input, { key: "Escape" });
+
+    expect(input).toHaveValue(secondItem.name);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(input).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("closes on Escape from the focused toggle and restores the selected label", async () => {
+    const user = userEvent.setup();
+    renderAutocomplete({ value: secondItem, items: availableItems });
+    const input = screen.getByRole("combobox");
+    await user.tab();
+    await user.type(input, "김");
+    await user.tab();
+    await user.tab();
+
+    expect(screen.getByRole("button", { name: "목록 닫기" })).toHaveFocus();
+    expect(screen.getByRole("listbox")).toBeVisible();
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(input).toHaveAttribute("aria-expanded", "false");
+    expect(input).toHaveValue(secondItem.name);
+  });
+
+  it.each([false, true])("closes when focus moves to another picker (after touch blur: %s)", (afterTouchBlur) => {
+    render(
+      <>
+        <TestAutocomplete />
+        <TestAutocomplete name="secondary" label="보조" data-component="test_secondary" />
+        <button type="button">다음</button>
+      </>,
+    );
+    const first = screen.getByRole("combobox", { name: "산모" });
+    const second = screen.getByRole("combobox", { name: "보조" });
+    act(() => first.focus());
+    expect(first).toHaveAttribute("aria-expanded", "true");
+    if (afterTouchBlur) {
+      fireEvent.pointerDown(screen.getByRole("option"), { pointerType: "touch" });
+      act(() => first.blur());
+      fireEvent.pointerCancel(screen.getByRole("option"), { pointerType: "touch" });
+      expect(first).toHaveAttribute("aria-expanded", "true");
+    }
+    act(() => second.focus());
+    expect(first).toHaveAttribute("aria-expanded", "false");
+    expect(second).toHaveAttribute("aria-expanded", "true");
+    act(() => screen.getByRole("button", { name: "다음" }).focus());
+    expect(second).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("selects the top-ranked match with Enter", () => {
+    const onChange = jest.fn();
+    renderAutocomplete({ items: availableItems, onChange, getMatchRank: (item) => -item.id });
+    const input = screen.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "김" } });
+    expect(input).toHaveAttribute("aria-activedescendant", screen.getByRole("option", { name: "김산모" }).id);
+    fireEvent.change(input, { target: { value: "산모" } });
+    expect(input).toHaveAttribute("aria-activedescendant", screen.getByRole("option", { name: secondItem.name }).id);
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(onChange).toHaveBeenCalledWith(secondItem);
+    expect(input).toHaveValue(secondItem.name);
+  });
+
+  it("keeps the keyboard-highlighted item active when matches rerank", () => {
+    const onChange = jest.fn();
+    const { rerender } = renderAutocomplete({ items: availableItems, onChange, getMatchRank: (item) => item.id });
+    const input = screen.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "산모" } });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input).toHaveAttribute("aria-activedescendant", screen.getByRole("option", { name: secondItem.name }).id);
+
+    rerender(<TestAutocomplete items={availableItems} onChange={onChange} getMatchRank={(item) => -item.id} />);
+    const activeDescendant = input.getAttribute("aria-activedescendant");
+    const [firstOption] = screen.getAllByRole("option");
+    expect(firstOption).toHaveTextContent(secondItem.name);
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(onChange).toHaveBeenCalledWith(secondItem);
+    expect(activeDescendant).toBe(firstOption.id);
+  });
+
+  it.each(["keyboard", "mouse"])("reveals the %s-highlighted option when results move it below the viewport", (inputMethod) => {
+    const results = Array.from({ length: 8 }, (_, index) => ({ id: index + 1, name: `산모 ${index + 1}` }));
+    const [firstItem, ...otherItems] = results;
+    const rowHeight = 36;
+    const offsetTop = jest.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+      return this.parentElement ? Array.from(this.parentElement.children).indexOf(this) * rowHeight : 0;
+    });
+    const offsetHeight = jest.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(rowHeight);
+    const clientHeight = jest.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(200);
+    try {
+      const { rerender } = renderAutocomplete({ items: results });
+      const input = screen.getByRole("combobox");
+      fireEvent.focus(input);
+      const listbox = screen.getByRole("listbox");
+      const activeOption = within(listbox).getByRole("option", { name: firstItem.name });
+      if (inputMethod === "keyboard") {
+        fireEvent.keyDown(input, { key: "ArrowDown" });
+      } else {
+        fireEvent.pointerMove(activeOption, { pointerType: "mouse" });
+      }
+      expect(input).toHaveAttribute("aria-activedescendant", activeOption.id);
+      expect(listbox.scrollTop).toBe(0);
+
+      rerender(<TestAutocomplete items={[...otherItems, firstItem]} />);
+
+      const movedOption = within(listbox).getByRole("option", { name: firstItem.name });
+      expect(input).toHaveAttribute("aria-activedescendant", movedOption.id);
+      expect(movedOption.offsetTop).toBeGreaterThan(listbox.clientHeight);
+      expect(listbox.scrollTop).toBe(movedOption.offsetTop + rowHeight - listbox.clientHeight);
+    } finally {
+      offsetTop.mockRestore();
+      offsetHeight.mockRestore();
+      clientHeight.mockRestore();
+    }
+  });
+
+  it("selects the first remaining match when the keyboard-highlighted item disappears", () => {
+    const onChange = jest.fn();
+    const getMatchRank = (item: Item) => item.id;
+    const { rerender } = renderAutocomplete({ items: availableItems, onChange, getMatchRank });
+    const input = screen.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "산모" } });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input).toHaveAttribute("aria-activedescendant", screen.getByRole("option", { name: secondItem.name }).id);
+
+    rerender(<TestAutocomplete items={items} onChange={onChange} getMatchRank={getMatchRank} />);
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(onChange).toHaveBeenCalledWith(items[0]);
+  });
+
+  it("leaves a no-result search open on Enter until manual entry is explicitly highlighted", () => {
+    jest.useFakeTimers();
+    try {
+      const onChange = jest.fn();
+      const onSelect = jest.fn();
+      renderAutocomplete({ onChange, manualEntry: { label: "직접 입력", onSelect } });
+      const input = screen.getByRole("combobox");
+      fireEvent.change(input, { target: { value: "새 이름" } });
+
+      expect(input).not.toHaveAttribute("aria-activedescendant");
+      fireEvent.keyDown(input, { key: "Enter" });
+      act(() => jest.advanceTimersByTime(100));
+      expect(onChange).not.toHaveBeenCalled();
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(input).toHaveAttribute("aria-expanded", "true");
+
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      expect(input).toHaveAttribute("aria-activedescendant", screen.getByRole("option", { name: "직접 입력" }).id);
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(onSelect).not.toHaveBeenCalled();
+      act(() => jest.advanceTimersByTime(100));
+      expect(onSelect).toHaveBeenCalledWith("새 이름");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])("ignores Enter during composition (%p)", (composition) => {
+    const onChange = jest.fn();
+    renderAutocomplete({ onChange });
+    const input = screen.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "김" } });
+    fireEvent.keyDown(input, { key: "Enter", ...composition });
+
+    expect(onChange).not.toHaveBeenCalled();
+    expect(input).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it.each([
+    [undefined, ["김산모", "이산모", "박산모"]],
+    [(item: Item) => item.id === 1 ? 1 : 0, ["이산모", "박산모", "김산모"]],
+  ] as const)("orders matches by rank and keeps original order for ties (%p)", (getMatchRank, expected) => {
+    renderAutocomplete({ items: [...availableItems, { id: 3, name: "박산모" }], getMatchRank });
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "산모" } });
+
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(expected);
+  });
+
+  it("only highlights a hovered row for a mouse pointer", () => {
+    renderAutocomplete({ items: availableItems });
+    const input = screen.getByRole("combobox");
+    fireEvent.focus(input);
+    const lastOption = screen.getByRole("option", { name: secondItem.name });
+    fireEvent.pointerMove(lastOption, { pointerType: "touch" });
+    expect(input).not.toHaveAttribute("aria-activedescendant");
+    fireEvent.pointerMove(lastOption, { pointerType: "mouse" });
+    expect(input).toHaveAttribute("aria-activedescendant", lastOption.id);
+    expect(lastOption).toHaveClass("bg-v3-primary/10");
+  });
+
+  it.each([secondItem, null])("toggles the list and never invokes manual entry with selection %p", async (value) => {
+    jest.useFakeTimers();
+    try {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+      const onSelect = jest.fn();
+      renderAutocomplete({ value, items: availableItems, manualEntry: { label: "직접 입력", onSelect } });
+      const input = screen.getByRole("combobox");
+
+      await user.click(screen.getByRole("button", { name: "목록 열기" }));
+      expect(input).toHaveAttribute("aria-expanded", "true");
+      if (value) expect(screen.getByRole("button", { name: "선택 해제" })).toBeVisible();
+      await user.type(input, "다른 이름");
+      await user.click(screen.getByRole("button", { name: "목록 닫기" }));
+      act(() => jest.advanceTimersByTime(100));
+
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(input).toHaveAttribute("aria-expanded", "false");
+      expect(input).toHaveValue(value?.name ?? "");
+      expect(screen.getByRole("button", { name: "목록 열기" })).toBeVisible();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("previews and clears a selection whose label comes from the fallback", () => {
+    const onChange = jest.fn();
+    renderAutocomplete({ fallbackValueLabel: "저장된 산모", onChange });
+    const input = screen.getByRole("combobox");
+    expect(input).toHaveValue("저장된 산모");
+    fireEvent.focus(input);
+    expect(input).toHaveValue("");
+    expect(input).toHaveAttribute("placeholder", "저장된 산모");
+    expect(screen.queryByRole("option", { selected: true })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "선택 해제" }));
+
+    expect(onChange).toHaveBeenCalledWith(null);
+  });
+
+  it("offers retry and manual entry for a load error without showing results or the empty message", () => {
+    const onRetry = jest.fn();
+    renderAutocomplete({
+      loadError: { message: "목록을 불러오지 못했어요.", onRetry },
+      emptyMessage: "검색 결과 없음",
+      manualEntry: { label: "직접 입력", onSelect: jest.fn() },
+    });
+    fireEvent.focus(screen.getByRole("combobox"));
+
+    expect(screen.getByText("목록을 불러오지 못했어요.")).toHaveAttribute("data-component", "test_autocomplete_error");
+    expect(screen.queryByText("검색 결과 없음")).not.toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "김산모" })).not.toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "직접 입력" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a load error without exposing a listbox when there is no manual entry", () => {
+    renderAutocomplete({ loadError: { message: "목록을 불러오지 못했어요." } });
+    const input = screen.getByRole("combobox");
+    fireEvent.focus(input);
+
+    expect(screen.getByText("목록을 불러오지 못했어요.")).toBeVisible();
+    expect(input).toHaveAttribute("data-state", "open");
+    expect(input).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(input).not.toHaveAttribute("aria-controls");
+    expect(input).not.toHaveAttribute("aria-activedescendant");
+  });
+});
+
+describe("Autocomplete free-text search", () => {
+  function ControlledAutocomplete({
+    onSelect = jest.fn(),
+    ...props
+  }: Pick<TestProps, "onChange" | "hideEmptyDropdown" | "manualEntry"> & {
+    onSelect?: (query: string) => void;
+  }) {
+    const [text, setText] = useState("");
+    return (
+      <TestAutocomplete
+        inputValue={text}
+        onInputValueChange={setText}
+        manualEntry={{ label: "직접 입력", onSelect }}
+        {...props}
+      />
+    );
+  }
+
+  it("names and orients the toggle by the visible dropdown for free text", async () => {
+    const user = userEvent.setup();
+    render(<ControlledAutocomplete hideEmptyDropdown manualEntry={undefined} />);
+    const input = screen.getByRole("combobox");
+    await user.click(input);
+    await user.type(input, "없는 이름");
+
+    expect(screen.queryByTestId("test_autocomplete_dropdown")).not.toBeInTheDocument();
+    expect(input).toHaveAttribute("aria-expanded", "false");
+    const openToggle = screen.getByRole("button", { name: "목록 열기" });
+    expect(openToggle).toHaveAttribute("title", "목록 열기");
+    expect(openToggle.querySelector("svg")).not.toHaveClass("rotate-180");
+    await user.click(openToggle);
+    expect(input).toHaveFocus();
+    expect(screen.queryByTestId("test_autocomplete_dropdown")).not.toBeInTheDocument();
+    expect(openToggle).toHaveAccessibleName("목록 열기");
+
+    fireEvent.change(input, { target: { value: "김" } });
+    expect(screen.getByTestId("test_autocomplete_dropdown")).toBeVisible();
+    expect(input).toHaveAttribute("aria-expanded", "true");
+    const closeToggle = screen.getByRole("button", { name: "목록 닫기" });
+    expect(closeToggle).toHaveAttribute("title", "목록 닫기");
+    expect(closeToggle.querySelector("svg")).toHaveClass("rotate-180");
+    await user.click(closeToggle);
+    expect(input).not.toHaveFocus();
+    expect(screen.queryByTestId("test_autocomplete_dropdown")).not.toBeInTheDocument();
+  });
+
+  it("lets Escape from the focused toggle propagate uncancelled when the dropdown is hidden", async () => {
+    const user = userEvent.setup();
+    render(<ControlledAutocomplete hideEmptyDropdown manualEntry={undefined} />);
+    const input = screen.getByRole("combobox");
+    await user.type(input, "없는 이름");
+    expect(screen.queryByTestId("test_autocomplete_dropdown")).not.toBeInTheDocument();
+
+    const toggle = screen.getByRole("button", { name: "목록 열기" });
+    await user.tab();
+    expect(toggle).toHaveFocus();
+    expect(fireEvent.keyDown(toggle, { key: "Escape" })).toBe(true);
+  });
+
+  it("closes with the toggle without invoking manual entry for free text", async () => {
+    jest.useFakeTimers();
+    try {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+      const onSelect = jest.fn();
+      render(<ControlledAutocomplete onSelect={onSelect} />);
+      const input = screen.getByRole("combobox");
+
+      await user.type(input, "새 이름");
+      await user.click(screen.getByRole("button", { name: "목록 닫기" }));
+      act(() => jest.advanceTimersByTime(100));
+
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(input).toHaveAttribute("aria-expanded", "false");
+      expect(input).toHaveValue("새 이름");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("keeps typed text on blur and writes the selected label to the controlled text", () => {
+    render(<ControlledAutocomplete />);
+    const input = screen.getByRole("combobox");
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "김" } });
+    fireEvent.blur(input);
+    expect(input).toHaveValue("김");
+    expect(input).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.focus(input);
+    fireEvent.click(screen.getByRole("option", { name: "김산모" }));
+    expect(input).toHaveValue("김산모");
+  });
+
+  it("retains Enter for free text with no matches and no active row", () => {
+    jest.useFakeTimers();
+    try {
+      const onSelect = jest.fn();
+      render(<ControlledAutocomplete onSelect={onSelect} />);
+      const input = screen.getByRole("combobox");
+      fireEvent.change(input, { target: { value: "새 이름" } });
+      fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+      act(() => jest.advanceTimersByTime(100));
+      expect(onSelect).not.toHaveBeenCalled();
+
+      fireEvent.keyDown(input, { key: "Enter" });
+      act(() => jest.advanceTimersByTime(100));
+      expect(onSelect).toHaveBeenCalledWith("새 이름");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each(["Enter", "manual-entry row click"])("keeps focus after manual entry via %s", (trigger) => {
+    jest.useFakeTimers();
+    try {
+      const onSelect = jest.fn();
+      render(<ControlledAutocomplete onSelect={onSelect} />);
+      const input = screen.getByRole("combobox");
+      act(() => input.focus());
+      fireEvent.change(input, { target: { value: "새 이름" } });
+
+      if (trigger === "Enter") {
+        fireEvent.keyDown(input, { key: "Enter" });
+      } else {
+        fireEvent.click(screen.getByRole("option", { name: "직접 입력" }));
+      }
+
+      expect(onSelect).not.toHaveBeenCalled();
+      act(() => jest.advanceTimersByTime(100));
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      expect(onSelect).toHaveBeenCalledWith("새 이름");
+      expect(input).toHaveAttribute("aria-expanded", "false");
+      expect(document.activeElement).toBe(input);
+
+      fireEvent.change(input, { target: { value: "김" } });
+      expect(input).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("option", { name: "김산모" })).toBeVisible();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("keeps free text on Enter when a result matches and no row is active", () => {
+    jest.useFakeTimers();
+    try {
+      const onChange = jest.fn();
+      const onSelect = jest.fn();
+      render(<ControlledAutocomplete onChange={onChange} onSelect={onSelect} />);
+      const input = screen.getByRole("combobox");
+      act(() => input.focus());
+      fireEvent.change(input, { target: { value: "김" } });
+      expect(screen.getByRole("option", { name: "김산모" })).toBeVisible();
+
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(onSelect).not.toHaveBeenCalled();
+      act(() => jest.advanceTimersByTime(100));
+      expect(onChange).not.toHaveBeenCalled();
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(input).toHaveValue("김");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
 describe("Autocomplete manual-entry activation", () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => {
@@ -159,7 +690,9 @@ describe("Autocomplete manual-entry activation", () => {
   it.each(["touch", "pen", "mouse"])("delays manual entry until after a completed %s click", (pointerType) => {
     const onSelect = jest.fn();
     renderAutocomplete({ manualEntry: { label: "직접 입력", onSelect } });
-    fireEvent.change(screen.getByLabelText("산모"), { target: { value: "새 수신자" } });
+    const input = screen.getByLabelText("산모");
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: "새 수신자" } });
     const option = screen.getByText("직접 입력");
 
     fireEvent.pointerDown(option, { pointerType });
@@ -169,6 +702,7 @@ describe("Autocomplete manual-entry activation", () => {
     fireEvent.click(option);
 
     expect(screen.queryByTestId("test_autocomplete_dropdown")).not.toBeInTheDocument();
+    expect(input).not.toHaveFocus();
     act(() => jest.advanceTimersByTime(99));
     expect(onSelect).not.toHaveBeenCalled();
     act(() => jest.advanceTimersByTime(1));
@@ -228,6 +762,49 @@ describe("Autocomplete optional empty-dropdown hiding", () => {
     expect(screen.getByTestId("test_autocomplete_dropdown")).toBeVisible();
     expect(screen.getByText("검색 결과 없음")).toBeVisible();
     expect(input).toHaveAttribute("data-state", "open");
+  });
+
+  it("clears the listbox and its input references when the query has no results", () => {
+    renderAutocomplete({ emptyMessage: "검색 결과 없음" });
+    const input = screen.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "김" } });
+    const listbox = screen.getByRole("listbox");
+    expect(input).toHaveAttribute("aria-expanded", "true");
+    expect(input).toHaveAttribute("aria-controls", listbox.id);
+    expect(input).toHaveAttribute("aria-activedescendant", within(listbox).getByRole("option").id);
+
+    fireEvent.change(input, { target: { value: "없는 이름" } });
+
+    expect(screen.getByText("검색 결과 없음")).toBeVisible();
+    expect(input).toHaveAttribute("data-state", "open");
+    expect(input).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(input).not.toHaveAttribute("aria-controls");
+    expect(input).not.toHaveAttribute("aria-activedescendant");
+  });
+
+  it("keeps the listbox when manual entry is the only option", () => {
+    jest.useFakeTimers();
+    try {
+      const onSelect = jest.fn();
+      renderAutocomplete({ items: [], manualEntry: { label: "직접 입력", onSelect } });
+      const input = screen.getByRole("combobox");
+      fireEvent.focus(input);
+
+      const listbox = screen.getByRole("listbox");
+      const manualOption = screen.getByRole("option", { name: "직접 입력" });
+      expect(input).toHaveAttribute("aria-expanded", "true");
+      expect(input).toHaveAttribute("aria-controls", listbox.id);
+      expect(listbox).toHaveAttribute("aria-owns", manualOption.id);
+
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      expect(input).toHaveAttribute("aria-activedescendant", manualOption.id);
+      fireEvent.keyDown(input, { key: "Enter" });
+      act(() => jest.advanceTimersByTime(100));
+      expect(onSelect).toHaveBeenCalledWith("");
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("keeps the loading dropdown visible when opted in", () => {
