@@ -948,7 +948,8 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
                 ...originalFlags,
                 intentAt: new Date(),
             }));
-            await changeClientPhone(clientId, clientPhone("32"));
+            const phone = clientPhone("32");
+            await changeClientPhone(clientId, phone);
             await writeClientReevaluationIntent(clientId);
             await markIntentDue(where.dedupeKey);
 
@@ -971,8 +972,8 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
                 where: { branchId: MESSAGE_CRON_BRANCH_ID, clientId, id: { in: before.map((job) => job.id) } },
                 orderBy: [{ ruleId: "asc" }, { id: "asc" }],
             });
-            expect(oldJobs.map(({ id, status, cancelReason }) => ({ id, status, cancelReason })))
-                .toEqual(before.map(({ id }) => ({ id, status: "canceled", cancelReason: "Client data changed" })));
+            expect(oldJobs.map(({ id, status, cancelReason, recipientPhone }) => ({ id, status, cancelReason, recipientPhone })))
+                .toEqual(before.map(({ id }) => ({ id, status: "pending", cancelReason: null, recipientPhone: phone })));
             await expect(prisma.message_trigger_job.findUnique({ where })).resolves.toBeNull();
         }, 30_000);
 
