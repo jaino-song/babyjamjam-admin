@@ -2435,6 +2435,21 @@ describe("ServiceRecordEntryService automatic end-date fit", () => {
             errorCode: "P2028",
         },
         { kind: "a plain Error", failure: () => new Error("secret detail"), errorName: "Error", errorCode: null },
+        {
+            kind: "an Error with an inherited string code",
+            failure: () => {
+                const prototype = Object.create(Error.prototype, { code: { value: "secret detail" } });
+                return Object.setPrototypeOf(new Error("secret detail"), prototype);
+            },
+            errorName: "Error",
+            errorCode: null,
+        },
+        {
+            kind: "an Error with an own numeric code",
+            failure: () => Object.assign(new Error("secret detail"), { code: 42 }),
+            errorName: "Error",
+            errorCode: null,
+        },
         { kind: "a string", failure: () => "secret detail", errorName: "non-error", errorCode: null },
         { kind: "an object without a prototype", failure: failureWithoutPrototype, errorName: "non-error", errorCode: null },
         {
