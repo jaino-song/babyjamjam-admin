@@ -65,10 +65,12 @@ it("requests all three pages in order, keeping the first summary and first copy 
   await waitFor(() => expect(result.current.data).toEqual({
     asOf: summary.asOf, stats: summary.stats, counts: summary.counts, rows: [row1, row2, row3],
   }));
+  const signal = get.mock.calls[0]?.[1]?.signal;
+  expect(signal).toBeInstanceOf(AbortSignal);
   expect(get.mock.calls).toEqual([
-    ["/dashboard/due", { params: { page: 1, limit: 100 } }],
-    ["/dashboard/due", { params: { page: 2, limit: 100 } }],
-    ["/dashboard/due", { params: { page: 3, limit: 100 } }],
+    ["/dashboard/due", { params: { page: 1, limit: 100 }, signal }],
+    ["/dashboard/due", { params: { page: 2, limit: 100 }, signal }],
+    ["/dashboard/due", { params: { page: 3, limit: 100 }, signal }],
   ]);
   expect(dashboardQueryKeys.dueAll()).toEqual(["dashboard", "due"]);
   expect(queryClient.getQueryCache().findAll({ queryKey: dashboardQueryKeys.dueAll() }).map(({ queryKey }) => queryKey))
@@ -84,7 +86,7 @@ it("makes one request when the server returns zero pages", async () => {
   const { result } = renderDue();
 
   await waitFor(() => expect(result.current.data?.rows).toEqual([]));
-  expect(get.mock.calls).toEqual([["/dashboard/due", { params: { page: 1, limit: 100 } }]]);
+  expect(get.mock.calls).toEqual([["/dashboard/due", { params: { page: 1, limit: 100 }, signal: expect.any(AbortSignal) }]]);
 });
 
 it("reports a page-two failure without publishing a partial result", async () => {
@@ -96,6 +98,27 @@ it("reports a page-two failure without publishing a partial result", async () =>
   expect(result.current.error).toBe(error);
   expect(result.current.data).toBeUndefined();
   expect(get).toHaveBeenCalledTimes(2);
+});
+
+it("does not request page three when cancelled after page one", async () => {
+  const secondPage = { data: { ...pageOne.data, page: 2, data: [row2], totalPages: 3 } };
+  let finishSecondPage = () => {};
+  get
+    .mockResolvedValueOnce({ data: { ...pageOne.data, totalPages: 3 } })
+    .mockReturnValueOnce(new Promise<typeof pageOne>((resolve) => {
+      finishSecondPage = () => resolve(secondPage);
+    }))
+    .mockResolvedValueOnce({ data: { ...pageOne.data, page: 3, data: [row3], totalPages: 3 } });
+  const { queryClient } = renderDue();
+
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  await act(async () => {
+    await queryClient.cancelQueries({ queryKey: ["dashboard", "due"] });
+    finishSecondPage();
+  });
+
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(queryClient.getQueryData(dashboardQueryKeys.due("2026-06-10"))).toBeUndefined();
 });
 
 it("keeps the previous Korea day's rows while the new day's request is in flight", async () => {
@@ -123,5 +146,5 @@ it("stops after 50 pages when the server reports more", async () => {
 
   await waitFor(() => expect(result.current.data?.rows).toEqual([row1]));
   expect(get).toHaveBeenCalledTimes(50);
-  expect(get).toHaveBeenLastCalledWith("/dashboard/due", { params: { page: 50, limit: 100 } });
+  expect(get).toHaveBeenLastCalledWith("/dashboard/due", { params: { page: 50, limit: 100 }, signal: expect.any(AbortSignal) });
 });

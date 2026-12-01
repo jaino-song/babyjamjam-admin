@@ -148,6 +148,7 @@ it("keeps the edited B date through an asynchronous detail refresh and queues it
   expect(invalidate).toHaveBeenCalledWith({ queryKey: receiptDetailKey, exact: true, refetchType: "active" });
   expect(invalidate).toHaveBeenCalledWith({ queryKey: clientQueryKeys.detail(CLIENT_ID), exact: true });
   expect(invalidate).toHaveBeenCalledWith({ queryKey: clientQueryKeys.lists() });
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ["dashboard", "due"] });
 });
 
 it("fills a pristine blank field on detail load but keeps an edited or cleared value", async () => {

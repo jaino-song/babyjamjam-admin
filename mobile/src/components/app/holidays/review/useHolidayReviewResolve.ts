@@ -70,7 +70,7 @@ export function useHolidayReviewResolve(branchId: string) {
         queryClient.invalidateQueries({ queryKey: holidayReviewKeys.events(branchId) }),
         queryClient.invalidateQueries({ queryKey: holidayReviewKeys.itemsAll(branchId) }),
         queryClient.invalidateQueries({ queryKey: clientKeys.all }),
-        // The mobile dashboard caches its client/end-date numbers under one analytics key.
+        // The mobile dashboard's due list depends on client dates and the holiday calendar.
         queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() }),
       ]);
     },

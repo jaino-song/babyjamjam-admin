@@ -38,7 +38,7 @@ it("keeps the requested indexes and awaits the overview refresh", async () => {
     queryClient.clear();
 });
 
-it("fits with an empty body, returns the period, and refreshes overview and client details", async () => {
+it("fits with an empty body, returns the period, and refreshes overview, client details, client lists, and dashboard due", async () => {
     const { queryClient, invalidate, wrapper } = setup();
     const response = { startDate: "2026-10-30", endDate: "2026-11-19" };
     jest.mocked(api.post).mockResolvedValue({ data: response });
@@ -47,6 +47,8 @@ it("fits with an empty body, returns the period, and refreshes overview and clie
     expect(api.post).toHaveBeenCalledWith("/admin/service-records/client/12/period-mismatch/fit", {});
     expect(invalidate).toHaveBeenCalledWith({ queryKey: serviceRecordQueryKeys.clientOverview(12) });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: clientQueryKeys.detail(12) });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: clientQueryKeys.lists() });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["dashboard", "due"] });
     queryClient.clear();
 });
 
