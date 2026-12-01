@@ -5912,7 +5912,7 @@ describe("ClientService", () => {
     });
 
     // ============================================
-    // getStats (dashboard counts)
+    // getDashboardDue (dashboard due list and counts)
     // ============================================
     describe("getDashboardDue", () => {
         const now = new Date("2026-12-01T15:30:00.000Z");
@@ -6081,6 +6081,9 @@ describe("ClientService", () => {
         });
     });
 
+    // ============================================
+    // getStats (dashboard counts)
+    // ============================================
     describe("getStats month boundaries", () => {
         afterEach(() => {
             jest.useRealTimers();
