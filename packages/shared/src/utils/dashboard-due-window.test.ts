@@ -431,6 +431,34 @@ describe("selectDashboardDueClients", () => {
         expect(clients).toEqual(before);
     });
 
+    it("uses Saturday service for listed end counts and default service days for start counts", () => {
+        const { asOf, starting, ending } = selectDashboardDueClients([
+            {
+                id: 1,
+                serviceStatus: "active",
+                startDate: "2026-11-20",
+                endDate: "2026-12-07",
+                allowSaturdayService: true,
+            },
+            {
+                id: 2,
+                serviceStatus: "waiting",
+                startDate: "2026-12-07",
+                endDate: "2026-12-20",
+                allowSaturdayService: true,
+            },
+        ], new Date("2026-12-02T15:30:00Z"), calendar);
+
+        expect(ending.map(({ client, due }) => ({ id: client.id, due }))).toEqual([
+            { id: 1, due: { group: "ending", date: "2026-12-07", businessDaysLeft: 3 } },
+        ]);
+        expect(starting.map(({ client, due }) => ({ id: client.id, due }))).toEqual([
+            { id: 2, due: { group: "starting", date: "2026-12-07", businessDaysLeft: 2 } },
+        ]);
+        expect(formatDashboardDueLabel(ending[0].due, asOf)).toBe("서비스 종료 3 영업일 남음");
+        expect(formatDashboardDueLabel(starting[0].due, asOf)).toBe("서비스 시작 2 영업일 남음");
+    });
+
     it("sorts each group by date when date and id orders disagree", () => {
         const { starting } = selectDashboardDueClients([
             { id: 1, serviceStatus: "waiting", startDate: "2026-12-04", endDate: "2026-12-20" },

@@ -6091,6 +6091,23 @@ describe("ClientService", () => {
             }));
         };
 
+        it("returns listed start and end business-day counts for clients with Saturday service", async () => {
+            jest.setSystemTime(new Date("2026-12-02T15:30:00.000Z"));
+            mockDueCandidates([
+                candidate(1, "active", "2026-11-20", "2026-12-07", { saturday: true }),
+                candidate(2, "waiting", "2026-12-07", "2026-12-20", { saturday: true }),
+            ]);
+
+            const result = await service.getDashboardDue(branchId, { page: 1, limit: 50 });
+
+            expect(result.asOf).toBe("2026-12-03");
+            expect(result.counts).toEqual({ starting: 1, ending: 1, total: 2 });
+            expect(result.data.map(({ id, due }) => ({ id, due }))).toEqual([
+                { id: 2, due: { group: "starting", date: "2026-12-07", businessDaysLeft: 2 } },
+                { id: 1, due: { group: "ending", date: "2026-12-07", businessDaysLeft: 3 } },
+            ]);
+        });
+
         it("excludes a past-start waiting client until booking is confirmed", async () => {
             const unconfirmed = candidate(13, "waiting", "2026-11-20", "2026-12-07", { confirmed: false });
             mockDueCandidates([...candidates, unconfirmed]);
