@@ -163,6 +163,7 @@ function expectInactiveSlots(capacity: number) {
 describe("desktop client service-record allocation", () => {
   let queries: QueryClient;
   let currentClient: Client;
+  let recordedSessions: { sessionIndex: number }[];
   let retiredSetting: boolean | undefined;
   const calendarHook = jest.mocked(useBusinessDayCalendar);
   const defaultCalendar = calendarHook.getMockImplementation()!;
@@ -188,6 +189,7 @@ describe("desktop client service-record allocation", () => {
     alignAuth(firstBranch);
     queries.setQueryData(employeeQueryKeys.lists(), providers);
     currentClient = savedTwins;
+    recordedSessions = [{ sessionIndex: 1 }];
     get.mockReset().mockImplementation(async (url, config) => {
       if (url === "/clients/baby-record-capability" && retiredSetting === false) {
         return { data: { enabled: retiredSetting } };
@@ -206,7 +208,7 @@ describe("desktop client service-record allocation", () => {
       }
       if (url === "/clients/523") return { data: currentClient };
       if (url === "/admin/service-records/client/523") return {
-        data: { record: { id: "existing-case", startDate: savedTwins.startDate, sessions: [{ sessionIndex: 1 }] }, assignments: [] },
+        data: { record: { id: "existing-case", startDate: savedTwins.startDate, sessions: recordedSessions }, assignments: [] },
       };
       throw new Error("Unexpected fixture GET " + url);
     });
@@ -390,7 +392,7 @@ describe("desktop client service-record allocation", () => {
   });
 
   it("opens a booked twin case, confirms corrected dates, and saves both changes in exactly one PATCH", async () => {
-    // The service runs 2026-08-03 to 2026-08-14, so "서비스 시작 후 변경" is asked first.
+    // Keep the service running to exercise the records question while it is active.
     jest.useFakeTimers({ now: new Date("2026-08-10T12:00:00+09:00"), doNotFake: [...FAKE_DATE_ONLY] });
     patch.mockImplementation(async (_url, body) => {
       const dto = body as UpdateClientDto;
@@ -418,10 +420,9 @@ describe("desktop client service-record allocation", () => {
     fireEvent.change(screen.getByLabelText("시작일"), { target: { value: "2026-08-04" } });
     await waitFor(() => expect(screen.getByLabelText("종료일")).toHaveValue("2026-08-18"));
     click("저장");
-    const started = await screen.findByRole("dialog", { name: "서비스 시작 후 변경" });
-    expect(patch).not.toHaveBeenCalled();
-    fireEvent.click(within(started).getByRole("button", { name: "진행" }));
     const records = await screen.findByRole("dialog", { name: "제공기록지 회차 처리" });
+    expect(screen.queryByRole("dialog", { name: "서비스 시작 후 변경" })).not.toBeInTheDocument();
+    expect(patch).not.toHaveBeenCalled();
     fireEvent.click(within(records).getByRole("button", { name: "모두 옮기기" }));
     await waitFor(() => expect(onSuccess).toHaveBeenCalled());
     expect(patch).toHaveBeenCalledTimes(1);
@@ -437,6 +438,40 @@ describe("desktop client service-record allocation", () => {
     await open({ client: after, initialStep: 2 });
     expect(ownerSelect("둘째 기록지")).toHaveValue("1");
     await waitFor(() => expect(screen.getByRole("combobox", { name: roles[0] })).toHaveTextContent("한겨울"));
+  });
+
+  it.each(["확인", "취소"])("handles %s before the first PATCH for a running service without records", async (action) => {
+    jest.useFakeTimers({ now: new Date("2026-08-10T12:00:00+09:00"), doNotFake: [...FAKE_DATE_ONLY] });
+    recordedSessions = [];
+    const onSuccess = jest.fn();
+    await open({ client: savedTwins, initialStep: 2, onSuccess });
+    await selectProvider(0, providers[4]);
+    select("둘째 기록지 담당자", "1");
+    next();
+    fireEvent.change(screen.getByLabelText("시작일"), { target: { value: "2026-08-04" } });
+    await waitFor(() => expect(screen.getByLabelText("종료일")).toHaveValue("2026-08-18"));
+
+    const confirmsPeriod = action === "확인";
+    if (confirmsPeriod) select("종료일", "2026-08-19");
+    click("저장");
+    const title = confirmsPeriod ? "서비스 기간 확인" : "서비스 시작 후 변경";
+    const confirmation = await screen.findByRole("dialog", { name: title });
+    expect(patch).not.toHaveBeenCalled();
+    fireEvent.click(within(confirmation).getByRole("button", { name: action }));
+
+    if (confirmsPeriod) {
+      await waitFor(() => expect(onSuccess).toHaveBeenCalled());
+      expect(patch).toHaveBeenCalledTimes(1);
+      expect(patch).toHaveBeenCalledWith("/clients/523", expect.objectContaining({
+        startDate: "2026-08-04", endDate: "2026-08-19", allowBusinessDayMismatch: true,
+        startDateChangeMode: "CONFIRM_STARTED", expectedAllocationVersion: "fixture-version-1",
+      }));
+    } else {
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: title })).not.toBeInTheDocument());
+      expect(patch).not.toHaveBeenCalled();
+      expect(onSuccess).not.toHaveBeenCalled();
+    }
+    expect(screen.queryByRole("dialog", { name: "서비스 시작 후 변경" })).not.toBeInTheDocument();
   });
 
   it("skips 서비스 시작 후 변경 once the service has ended and asks only the records question", async () => {

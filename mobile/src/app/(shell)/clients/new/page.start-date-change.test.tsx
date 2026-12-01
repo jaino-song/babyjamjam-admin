@@ -243,22 +243,16 @@ describe("mobile edit page start-date confirmation", () => {
   });
 
   it.each([["모두 옮기기", "MOVE"], ["처음부터 시작", "RESTART"]])(
-    "confirms started and records, then sends %s using the remembered request", async (label, mode) => {
+    "opens records directly and sends %s using the remembered request", async (label, mode) => {
       mockUpdateClient.mockRejectedValueOnce(lockedError());
       await openEdit();
       await saveChangedDate();
-      const started = await screen.findByRole("dialog", { name: startedTitle });
-      expect(started).toHaveAttribute("data-component", `${base}_start-date-started-confirmation`);
-      expect(started).toHaveTextContent("서비스가 이미 시작되었어요. 그래도 변경할까요?");
-      expect(within(started).getAllByRole("button").map((item) => item.textContent)).toEqual(["취소", "진행"]);
-      const saveButton = screen.getByRole("button", { name: "저장", hidden: true });
-      fireEvent.click(saveButton);
-      expect(mockUpdateClient).toHaveBeenCalledTimes(1);
-      fireEvent.click(button("진행"));
       const records = await screen.findByRole("dialog", { name: recordsTitle });
+      expect(screen.queryByRole("dialog", { name: startedTitle })).not.toBeInTheDocument();
       expect(records).toHaveAttribute("data-component", `${base}_start-date-records-confirmation`);
       expect(records).toHaveTextContent("이미 제출된 제공기록지 기록이 있어요. 새로운 시작일을 기준으로 1회차부터 작성된 회차까지 모두 옮길까요?");
       expect(within(records).getAllByRole("button").map((item) => item.textContent)).toEqual(["처음부터 시작", "모두 옮기기"]);
+      fireEvent.click(screen.getByRole("button", { name: "저장", hidden: true }));
       expect(mockUpdateClient).toHaveBeenCalledTimes(1);
       const firstRequest = mockUpdateClient.mock.calls[0][0];
       act(() => useClientWizardStore.getState().setField("address", "확인 중 바꾼 주소"));
@@ -275,10 +269,35 @@ describe("mobile edit page start-date confirmation", () => {
     mockUpdateClient.mockRejectedValueOnce(lockedError({ serviceStarted: true, recordedSessionCount: 0 }));
     await openEdit();
     await saveChangedDate();
-    await screen.findByRole("dialog", { name: startedTitle });
+    const started = await screen.findByRole("dialog", { name: startedTitle });
+    expect(started).toHaveAttribute("data-component", `${base}_start-date-started-confirmation`);
+    expect(started).toHaveTextContent("서비스가 이미 시작되었어요. 그래도 변경할까요?");
+    expect(within(started).getAllByRole("button").map((item) => item.textContent)).toEqual(["취소", "진행"]);
     fireEvent.click(button("진행"));
     await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/clients?id=7"));
     expect(mockUpdateClient.mock.calls[1][0]).toEqual({ id: 7, dto: { ...mockUpdateClient.mock.calls[0][0].dto, startDateChangeMode: "CONFIRM_STARTED" } });
+    expectNoConfirmation();
+  });
+
+  it("automatically confirms a running service after the period question", async () => {
+    mockUpdateClient.mockRejectedValueOnce(lockedError({ serviceStarted: true, recordedSessionCount: 0 }));
+    await openEdit();
+    fireEvent.change(field("startDate"), { target: { value: "2026-11-03" } });
+    fireEvent.change(field("endDate"), { target: { value: "2026-11-17" } });
+    fireEvent.click(button("저장"));
+
+    const period = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    fireEvent.click(within(period).getByRole("button", { name: "확인" }));
+
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/clients?id=7"));
+    expect(mockUpdateClient).toHaveBeenCalledTimes(2);
+    const firstRequest = mockUpdateClient.mock.calls[0][0];
+    expect(firstRequest.dto).toMatchObject({ startDate: "2026-11-03", endDate: "2026-11-17", allowBusinessDayMismatch: true });
+    expect(firstRequest.dto).not.toHaveProperty("startDateChangeMode");
+    expect(mockUpdateClient.mock.calls[1][0]).toEqual({
+      id: 7, dto: { ...firstRequest.dto, startDateChangeMode: "CONFIRM_STARTED" },
+    });
     expectNoConfirmation();
   });
 
@@ -375,7 +394,7 @@ describe("mobile edit page start-date confirmation", () => {
   });
 
   it.each(["cancel", "escape", "backdrop"])("dismisses started via %s and preserves all edits", async (action) => {
-    mockUpdateClient.mockRejectedValueOnce(lockedError());
+    mockUpdateClient.mockRejectedValueOnce(lockedError({ serviceStarted: true, recordedSessionCount: 0 }));
     await openEdit();
     await saveChangedDate();
     await screen.findByRole("dialog", { name: startedTitle });
@@ -403,8 +422,7 @@ describe("mobile edit page start-date confirmation", () => {
     mockUpdateClient.mockRejectedValue(lockedError());
     await openEdit();
     await saveChangedDate();
-    await screen.findByRole("dialog", { name: startedTitle });
-    fireEvent.click(button("진행"));
+    await screen.findByRole("dialog", { name: recordsTitle });
     fireEvent.click(button("모두 옮기기"));
     expect(await screen.findByRole("alert")).toHaveTextContent("요청 ID: req-start-date-lock");
     expectNoConfirmation();
@@ -466,7 +484,7 @@ describe("mobile edit page start-date confirmation", () => {
     mockUpdateClient.mockRejectedValueOnce(lockedError());
     const view = await openEdit();
     await saveChangedDate();
-    await screen.findByRole("dialog", { name: startedTitle });
+    await screen.findByRole("dialog", { name: recordsTitle });
     switchClient(view);
     expectNoConfirmation();
     expect(mockUpdateClient).toHaveBeenCalledTimes(1);

@@ -561,7 +561,6 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             && normalized.problem?.code === "SERVICE_RECORD_START_DATE_LOCKED"
             && lock
         ) {
-            // The "already started" question is only for a service that is running now.
             const step = getStartDateChangeStep(lock, client.endDate);
             if (step === null) {
                 await retryStartDateChange("CONFIRM_STARTED", { id: client.id, dto: updateDto });
@@ -1396,12 +1395,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                 onOpenChange={(isOpen) => { if (!isOpen) dismissStartDateConfirmation(); }}
                 onCancel={dismissStartDateConfirmation}
                 onConfirm={() => {
-                    if (!startDateConfirmation || startDateRetryInFlightRef.current) return;
-                    if (startDateConfirmation.lock.recordedSessionCount > 0) {
-                        setStartDateConfirmation({ ...startDateConfirmation, step: "records" });
-                    } else {
-                        void retryStartDateChange("CONFIRM_STARTED");
-                    }
+                    void retryStartDateChange("CONFIRM_STARTED");
                 }}
             />
             <MobileTwoButtonModal

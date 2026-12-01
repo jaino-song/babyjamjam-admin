@@ -180,14 +180,13 @@ describe("ClientFormDialog start-date confirmation", () => {
     });
 
     it.each([["처음부터 시작", "RESTART"], ["모두 옮기기", "MOVE"]])(
-        "moves from started confirmation to records and sends %s exactly once",
+        "opens records directly and sends %s exactly once",
         async (label, mode) => {
             updateMutateAsync.mockRejectedValueOnce(lockedError({ serviceStarted: true, recordedSessionCount: 3 }));
             const { props } = await renderDialog();
             await submitChangedDate();
-            await screen.findByRole("dialog", { name: startedTitle });
-            await userEvent.setup().click(button("진행"));
             const confirmation = await screen.findByRole("dialog", { name: recordsTitle });
+            expect(screen.queryByRole("dialog", { name: startedTitle })).not.toBeInTheDocument();
             expect(confirmation).toHaveAttribute("data-component", `${base}_start-date-records-confirmation`);
             expect(confirmation).toHaveTextContent("이미 제출된 제공기록지 기록이 있어요. 새로운 시작일을 기준으로 1회차부터 작성된 회차까지 모두 옮길까요?");
             expect(within(confirmation).getAllByRole("button").map((item) => item.textContent)).toEqual(["처음부터 시작", "모두 옮기기"]);
@@ -391,7 +390,7 @@ describe("ClientFormDialog start-date confirmation", () => {
         updateMutateAsync.mockRejectedValueOnce(lockedError({ serviceStarted: true, recordedSessionCount: 3 }));
         const { props, rerender } = await renderDialog();
         await submitChangedDate();
-        await screen.findByRole("dialog", { name: startedTitle });
+        await screen.findByRole("dialog", { name: recordsTitle });
         await act(async () => rerender(<ClientFormDialog {...props} open={false} />));
         await act(async () => rerender(<ClientFormDialog {...props} />));
         expect(screen.queryByRole("dialog", { name: startedTitle })).not.toBeInTheDocument();
