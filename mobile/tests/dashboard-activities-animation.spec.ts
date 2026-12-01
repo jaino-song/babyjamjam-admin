@@ -1,7 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
 
-import { diffBusinessDaysKr, isoDateInKorea } from "../src/lib/date/business-days";
-
 declare global {
   interface Window {
     __v3AnimEvents?: Array<{ name: string; comp: string | null; t: number }>;
@@ -144,6 +142,10 @@ async function mockAnalyticsRoute(page: Page, delayMs = 0, body = DEFAULT_ANALYT
 }
 
 test.describe("Dashboard activities animations", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.clock.setFixedTime(new Date("2026-06-10T03:00:00Z"));
+  });
+
   test("does not re-run intro/list animations when analytics loading completes", async ({ page }) => {
     // Collect only our v3 animations
     await page.addInitScript(() => {
@@ -170,6 +172,7 @@ test.describe("Dashboard activities animations", () => {
           phone: "010-1111-2222",
           primaryEmployee: { id: 1, name: "이영희" },
           serviceStatus: "replacement_requested",
+          startDate: "2026-06-10",
         }),
         createMockClient({
           id: 2,
@@ -180,7 +183,7 @@ test.describe("Dashboard activities animations", () => {
           dueDate: "2026-04-01",
           duration: 20,
           startDate: "2026-02-20",
-          endDate: "2026-03-11",
+          endDate: "2026-06-11",
           serviceStatus: "active",
           eDocId: "edoc-123",
           documentStatus: "opened",
@@ -192,6 +195,7 @@ test.describe("Dashboard activities animations", () => {
           phone: "010-5555-6666",
           primaryEmployee: { id: 3, name: "김현수" },
           serviceStatus: "active",
+          endDate: "2026-06-12",
         }),
       ]),
     }));
@@ -229,24 +233,27 @@ test.describe("Dashboard activities animations", () => {
     expect(popUpsAfterResolve.length).toBe(0);
   });
 
-  test("renders action required items in priority order", async ({ page }) => {
+  test("renders upcoming starts in date order", async ({ page }) => {
     await mockClientsRoute(page, () => ({
       body: createClientsResponse([
-        createMockClient({ id: 1, name: "이발송", serviceStatus: "active", eDocId: null }),
-        createMockClient({ id: 2, name: "김교체", serviceStatus: "replacement_requested" }),
+        createMockClient({ id: 1, name: "이발송", serviceStatus: "active", eDocId: null, startDate: "2026-06-15" }),
+        createMockClient({ id: 2, name: "김교체", serviceStatus: "replacement_requested", startDate: "2026-06-10" }),
         createMockClient({
           id: 3,
           name: "박서명",
           serviceStatus: "active",
           eDocId: "edoc-123",
           documentStatus: "opened",
+          startDate: "2026-06-11",
         }),
       ]),
     }));
     await mockAnalyticsRoute(page);
 
     await page.goto("/dashboard");
-    await expect(page.getByText("조치 필요")).toBeVisible();
+    const upcoming = page.getByRole("button", { name: /시작 예정\s+3/ });
+    await expect(upcoming).toBeVisible();
+    await upcoming.click();
 
     const items = page.locator('[data-component="dashboard-split-list-item"]');
     await expect(items).toHaveCount(3);
@@ -258,18 +265,6 @@ test.describe("Dashboard activities animations", () => {
   test("merges duplicated client states in the all dashboard feed", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
 
-    const twoDaysAgo = new Date();
-    twoDaysAgo.setDate(twoDaysAgo.getDate() - 2);
-    twoDaysAgo.setHours(12, 0, 0, 0);
-    const startIso = isoDateInKorea(twoDaysAgo);
-    const elapsedBusinessDays = diffBusinessDaysKr(startIso, isoDateInKorea());
-    if (elapsedBusinessDays === null) {
-      throw new Error(`Failed to calculate business-day diff for ${startIso}`);
-    }
-
-    const twentyFiveDaysLater = new Date();
-    twentyFiveDaysLater.setDate(twentyFiveDaysLater.getDate() + 25);
-    twentyFiveDaysLater.setHours(12, 0, 0, 0);
     await mockClientsRoute(page, () => ({
       body: createClientsResponse([
         createMockClient({
@@ -278,8 +273,8 @@ test.describe("Dashboard activities animations", () => {
           serviceStatus: "active",
           eDocId: null,
           documentStatus: null,
-          startDate: twoDaysAgo.toISOString(),
-          endDate: twentyFiveDaysLater.toISOString(),
+          startDate: "2026-06-10",
+          endDate: "2026-06-12",
         }),
       ]),
     }));
@@ -300,10 +295,10 @@ test.describe("Dashboard activities animations", () => {
     await expect(
       row.locator(`[data-component="${DASHBOARD_LIST_ROW}_badges_more"]`)
     ).toHaveText("+1");
-    await expect(row.locator(".dday")).toHaveText(`서비스 시작 ${Math.abs(elapsedBusinessDays)} 영업일 경과`);
+    await expect(row.locator(".dday")).toHaveText("서비스 시작 오늘");
     await expect(row.locator(".list-right")).toContainText("계약서 필요");
     await expect(page.getByRole("button", { name: /전체\s+1/ })).toBeVisible();
-    await expect(page.getByRole("button", { name: /조치 필요\s+1/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /시작 예정\s+1/ })).toBeVisible();
     await expect(page.getByRole("button", { name: /종료 예정\s+1/ })).toBeVisible();
 
     const headerBox = await page.locator('[data-slot="mobile-header"]').boundingBox();
@@ -339,7 +334,7 @@ test.describe("Dashboard activities animations", () => {
     await page.goto("/dashboard");
 
     await expect(page.locator('[data-component="mobile_dashboard_page_content_list-card"]')).toBeVisible();
-    await expect(page.locator('[data-component="mobile_dashboard_page_content_list-card_filters_pill"][data-loading="true"]')).toHaveCount(4);
+    await expect(page.locator('[data-component="mobile_dashboard_page_content_list-card_filters_pill"][data-loading="true"]')).toHaveCount(3);
     await expect(page.locator('[data-component="mobile_dashboard_page_analytics-grid_stat-skeleton"]')).toHaveCount(4);
     await expect(page.locator('[data-component="mobile_dashboard_page_content_list-card_body_loading-skeleton"]')).toBeVisible();
     await expect(page.locator('[data-component="mobile_dashboard_page_content_list-card_body_loading-skeleton_row"]')).toHaveCount(4);
@@ -359,8 +354,8 @@ test.describe("Dashboard activities animations", () => {
     await expect(analyticsCards).toHaveCount(4);
     await expect(analyticsCards.nth(0)).toContainText("1");
     await expect(analyticsCards.nth(0)).toContainText("서비스 진행 중");
-    await expect(analyticsCards.nth(1)).toContainText("4");
-    await expect(analyticsCards.nth(1)).toContainText("7일 내 시작 예정");
+    await expect(analyticsCards.nth(1)).toContainText("0");
+    await expect(analyticsCards.nth(1)).toContainText("3일 내 시작 예정");
     await expect(analyticsCards.nth(2)).toContainText("3");
     await expect(analyticsCards.nth(2)).toContainText("검토 필요 문서");
     await expect(analyticsCards.nth(3)).toContainText("2");
@@ -430,10 +425,6 @@ test.describe("Dashboard activities animations", () => {
   });
 
   test("renders upcoming items with relative date labels", async ({ page }) => {
-    const tomorrow = new Date();
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    tomorrow.setHours(12, 0, 0, 0);
-
     await mockClientsRoute(page, () => ({
       body: createClientsResponse([
         createMockClient({
@@ -442,14 +433,14 @@ test.describe("Dashboard activities animations", () => {
           serviceStatus: "active",
           eDocId: "edoc-complete",
           documentStatus: "completed",
-          startDate: tomorrow.toISOString(),
+          startDate: "2026-06-11",
         }),
       ]),
     }));
     await mockAnalyticsRoute(page);
 
     await page.goto("/dashboard");
-    await expect(page.getByText("곧 시작")).toBeVisible();
+    await expect(page.getByRole("button", { name: /시작 예정\s+1/ })).toBeVisible();
 
     const item = page.locator('[data-component="dashboard-split-list-item"]').filter({
       hasText: "내일시작",
@@ -469,6 +460,7 @@ test.describe("Dashboard activities animations", () => {
           address: "서울시 강남구",
           phone: "010-1111-2222",
           serviceStatus: "replacement_requested",
+          startDate: "2026-06-10",
         }),
       ]),
     }));
@@ -515,6 +507,7 @@ test.describe("Dashboard activities animations", () => {
             id: 1,
             name: "김교체",
             serviceStatus: "replacement_requested",
+            startDate: "2026-06-10",
           }),
         ]),
       };
@@ -552,6 +545,7 @@ test.describe("Dashboard activities animations", () => {
             id: 1,
             name: "김교체",
             serviceStatus: "replacement_requested",
+            startDate: "2026-06-10",
           }),
         ],
         100

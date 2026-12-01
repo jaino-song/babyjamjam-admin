@@ -409,10 +409,10 @@ test.describe("list skeleton parity", () => {
 
   test("dashboard rows keep their footprint", async ({ page }) => {
     test.setTimeout(180_000);
+    await page.clock.setFixedTime(new Date("2026-06-10T03:00:00Z"));
     let releaseClients: () => void = () => {};
     const clientsReady = new Promise<void>((resolve) => (releaseClients = resolve));
 
-    const day = 24 * 60 * 60 * 1000;
     const baseClient = {
       createdAt: null,
       updatedAt: null,
@@ -440,29 +440,26 @@ test.describe("list skeleton parity", () => {
       {
         ...baseClient,
         id: 1,
-        name: "조치고객",
-        actionRequired: true,
-        serviceStatus: null,
-        startDate: null,
+        name: "오늘시작고객",
+        serviceStatus: "waiting",
+        startDate: "2026-06-10",
         endDate: null,
       },
       {
         ...baseClient,
         id: 2,
         name: "시작고객",
-        actionRequired: false,
-        serviceStatus: null,
-        startDate: new Date(Date.now() + 3 * day).toISOString(),
+        serviceStatus: "waiting",
+        startDate: "2026-06-15",
         endDate: null,
       },
       {
         ...baseClient,
         id: 3,
         name: "종료고객",
-        actionRequired: false,
         serviceStatus: "active",
         startDate: null,
-        endDate: new Date(Date.now() + 14 * day).toISOString(),
+        endDate: "2026-06-11",
       },
     ];
 
