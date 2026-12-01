@@ -269,8 +269,8 @@ test.describe("clients/new wizard", () => {
 
     await goToStepOne(page);
 
-    // Autocomplete derives every descendant value from the caller base
-    // (mobile/src/components/app/ui/Autocomplete.tsx:209-214).
+    // The sub helper in Autocomplete.tsx derives every descendant data-component
+    // value from the caller base.
     const primaryAutocomplete =
       "mobile_clients-new_screen_root_page_wizard_form-scroll_employee-card_primary-field_autocomplete";
     const employeeInput = page.locator(`[data-component="${primaryAutocomplete}_input"]`);

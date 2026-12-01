@@ -155,7 +155,7 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     );
   });
 
-  test("2. preserves a selected employee across reopen while focus and click may refetch twice", async ({ page }) => {
+  test("2. preserves a selected employee on reopen with at most three requests across focus, click, and toggle", async ({ page }) => {
     let employeeRequests = 0;
     await installPhase3WizardFixture(page, {
       onEmployees: async (route) => {
@@ -177,9 +177,9 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     await expect(autocompleteInput).toHaveValue("테스트제공인력");
     const requestsAfterSelect = employeeRequests;
 
-    // Reopening is the user path that used to lose the selected id. The
-    // implementation intentionally allows focus+click to issue duplicate
-    // refresh calls; assert that bounded behavior while the selected label stays.
+    // Reopening used to lose the selected id. Focus calls refetch once and
+    // opens the dropdown before the click, which only refetches a closed input.
+    // The bound allows up to three requests across focus, click, and toggle.
     await autocompleteInput.focus();
     await autocompleteInput.click();
     await expect(page.locator(selector(`${phase3Selectors.primaryAutocomplete}_dropdown`))).toBeVisible();

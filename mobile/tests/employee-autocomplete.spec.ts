@@ -4,9 +4,9 @@ import { expect, test, type Page } from '@playwright/test';
 // /clients/new wizard — the beforeEach must complete step 0 first.
 
 // Canonical data-component values rendered by the wizard's provider-assignment card.
-// Producers: mobile/src/app/(shell)/clients/new/page.tsx:1034 (card),
-// :1038 / :1052 (primary/secondary EmployeeAutocomplete bases) and
-// mobile/src/components/app/ui/Autocomplete.tsx:209-214 (suffix derivation).
+// The employee card in clients/new/page.tsx passes its data-component base plus
+// _primary-field_autocomplete or _secondary-field_autocomplete to EmployeeAutocomplete.
+// The sub helper in Autocomplete.tsx appends the descendant suffixes.
 const EMPLOYEE_CARD =
   'mobile_clients-new_screen_root_page_wizard_form-scroll_employee-card';
 const PRIMARY_AUTOCOMPLETE = `${EMPLOYEE_CARD}_primary-field_autocomplete`;
