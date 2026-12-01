@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { createAgentAutomationTaskCommitReference } from "application/agent/agent-automation-storage.schema";
 import { fulfillClientMessageAutomationIntent } from "application/services/client-message-automation-intent-fulfiller";
 import {
     MESSAGE_AUTOMATION_INTENT_RETRY_REASON,
@@ -6,15 +7,36 @@ import {
 } from "domain/constants/message-automation-intent";
 import { isEntityChangeHintsSuppressed } from "infrastructure/database/entity-change-suppression";
 
+type FulfillFlags = Pick<Parameters<typeof fulfillClientMessageAutomationIntent>[0],
+    "includePast" | "suppressGreeting" | "taskOrigin" | "taskAutomationReference">;
+
 describe("fulfillClientMessageAutomationIntent realtime hints", () => {
     const claimedAt = new Date("2026-08-20T01:07:03.456Z");
-    const setup = (approvals: string[] = ["approved", "approved"]) => {
+    const claimToken = "claim-token-1";
+    const templateVariables = { intentKind: "client", includePast: "false", suppressGreeting: "false" };
+    const taskReference = (taskRevision: number) => createAgentAutomationTaskCommitReference({
+        actionId: "70000000-0000-4000-8000-000000000004",
+        taskId: "70000000-0000-4000-8000-000000000005",
+        taskRevision,
+        authorities: [{ id: "70000000-0000-4000-8000-000000000001", recordDigest: "a".repeat(64), scopeDigest: "b".repeat(64) }],
+        coverages: [],
+    });
+    const setup = (
+        approvals: string[] = ["approved", "approved"],
+        payload: unknown = { templateVariables },
+    ) => {
         const observed: string[] = [];
         const branchStatuses = [...approvals];
         const prisma = {
             $queryRaw: jest.fn().mockImplementation(async () => {
                 observed.push(`claim:${isEntityChangeHintsSuppressed()}`);
-                return [{ id: "intent-1", scheduled_for: new Date("2026-08-20T01:02:03.000Z"), updated_at: claimedAt }];
+                return [{
+                    id: "intent-1",
+                    scheduled_for: new Date("2026-08-20T01:02:03.000Z"),
+                    updated_at: claimedAt,
+                    payload,
+                    claim_token: claimToken,
+                }];
             }),
             branch: {
                 findUnique: jest.fn().mockImplementation(async () => ({ smsSenderApprovalStatus: branchStatuses.shift() ?? "approved" })),
@@ -38,13 +60,14 @@ describe("fulfillClientMessageAutomationIntent realtime hints", () => {
                 observed.push(`sync:${isEntityChangeHintsSuppressed()}`);
             }),
         };
-        const run = () => fulfillClientMessageAutomationIntent({
+        const run = (flags?: Partial<FulfillFlags>) => fulfillClientMessageAutomationIntent({
             prisma: prisma as never,
             triggerService: triggerService as never,
             branchId: "branch-1",
             clientId: 7,
             includePast: false,
             suppressGreeting: false,
+            ...flags,
         });
         return { prisma, triggerService, observed, run };
     };
@@ -55,14 +78,64 @@ describe("fulfillClientMessageAutomationIntent realtime hints", () => {
         expect(observed).toEqual(["claim:true", "defaults:false", "sync:false", "delete:false"]);
     });
 
-    it("deletes only the version returned by the claim", async () => {
+    it("syncs with matching true flags and a structurally equal task reference", async () => {
+        const taskAutomationReference = taskReference(1);
+        const { run, triggerService } = setup(undefined, {
+            templateVariables: { ...templateVariables, includePast: "true", suppressGreeting: "true", taskOrigin: "true" },
+            taskAutomationReference: taskReference(1),
+        });
+
+        await expect(run({ includePast: true, suppressGreeting: true, taskOrigin: true, taskAutomationReference })).resolves.toBe(true);
+        expect(triggerService.ensureDefaultRulesForBranch).not.toHaveBeenCalled();
+        expect(triggerService.syncClientRulesForClient).toHaveBeenCalledWith("branch-1", 7, true, true, {
+            stableBatchAt: new Date("2026-08-20T01:02:03.000Z"),
+            preserveExisting: true,
+            taskOrigin: true,
+            taskAutomationReference,
+        });
+    });
+
+    it.each([
+        {
+            field: "includePast",
+            payload: { templateVariables: { ...templateVariables, includePast: "true" } },
+        },
+        {
+            field: "suppressGreeting",
+            payload: { templateVariables: { ...templateVariables, suppressGreeting: "true" } },
+        },
+        {
+            field: "taskOrigin",
+            payload: { templateVariables, taskAutomationReference: taskReference(1) },
+            flags: { taskOrigin: true, taskAutomationReference: taskReference(1) },
+        },
+        {
+            field: "taskAutomationReference",
+            payload: { templateVariables: { ...templateVariables, taskOrigin: "true" }, taskAutomationReference: taskReference(2) },
+            flags: { taskOrigin: true, taskAutomationReference: taskReference(1) },
+        },
+        {
+            field: "an invalid taskAutomationReference carrier",
+            payload: { templateVariables, taskAutomationReference: null },
+        },
+    ])("releases a claim with $field differing from the caller", async ({ payload, flags }) => {
+        const { run, observed, prisma, triggerService } = setup(undefined, payload);
+
+        await expect(run(flags)).resolves.toBe(false);
+        expect(observed).toEqual(["claim:true", "release:true"]);
+        expect(triggerService.syncClientRulesForClient).not.toHaveBeenCalled();
+        expect(prisma.message_trigger_job.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({ id: "intent-1" }),
+            data: { attempts: 0, nextAttemptAt: expect.any(Date) },
+        }));
+        expect(prisma.message_trigger_job.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it("deletes only the version and token returned by the claim", async () => {
         const { prisma, run } = setup();
 
         await expect(run()).resolves.toBe(true);
 
-        const claimSql = (prisma.$queryRaw.mock.calls[0][0] as Prisma.Sql).strings.join("");
-        expect(claimSql).toMatch(/RETURNING\s+job\.id,\s*job\.scheduled_for,\s*job\.updated_at,\s*candidate\.is_approved/);
-        expect(claimSql).toMatch(/SELECT\s+id,\s*scheduled_for,\s*updated_at\s+FROM updated/);
         expect(prisma.message_trigger_job.deleteMany).toHaveBeenCalledWith({
             where: {
                 id: "intent-1",
@@ -72,8 +145,14 @@ describe("fulfillClientMessageAutomationIntent realtime hints", () => {
                 canceledByUser: false,
                 updatedAt: claimedAt,
                 attempts: { gt: 0 },
+                claimToken,
             },
         });
+
+        const claimSql = (prisma.$queryRaw.mock.calls[0][0] as Prisma.Sql).strings.join("");
+        expect(claimSql).toContain("claim_token = gen_random_uuid()::text");
+        expect(claimSql).toMatch(/RETURNING\s+job\.id,\s*job\.scheduled_for,\s*job\.updated_at,\s*job\.payload,\s*job\.claim_token,\s*candidate\.is_approved/);
+        expect(claimSql).toMatch(/SELECT\s+id,\s*scheduled_for,\s*updated_at,\s*payload,\s*claim_token\s+FROM updated/);
     });
 
     it("suppresses the lease release when generation fails", async () => {

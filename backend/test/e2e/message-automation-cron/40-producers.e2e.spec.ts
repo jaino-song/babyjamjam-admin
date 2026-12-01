@@ -876,6 +876,104 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
 
             await expect(prisma.message_trigger_job.findUnique({ where })).resolves.toBeNull();
         }, 30_000);
+
+        it("defers a claim when a newer payload replaced the caller's flags", async () => {
+            const { clientId, before } = await seedScheduledClient("31");
+            const originalFlags = { includePast: true, suppressGreeting: false };
+            const where = { dedupeKey: getClientAutomationIntentDedupeKey(MESSAGE_CRON_BRANCH_ID, clientId) };
+            await prisma.$transaction((tx) => persistClientMessageAutomationIntent(tx, {
+                branchId: MESSAGE_CRON_BRANCH_ID,
+                clientId,
+                ...originalFlags,
+                intentAt: new Date(),
+            }));
+            await changeClientPhone(clientId, clientPhone("32"));
+            await writeClientReevaluationIntent(clientId);
+            await markIntentDue(where.dedupeKey);
+
+            await expect(fulfillClientMessageAutomationIntent({
+                prisma, triggerService: triggers, branchId: MESSAGE_CRON_BRANCH_ID, clientId, ...originalFlags,
+            })).resolves.toBe(false);
+
+            await expect(pendingScheduledClientJobs(clientId)).resolves.toEqual(before);
+            const released = await prisma.message_trigger_job.findUniqueOrThrow({ where });
+            expect(released).toMatchObject({
+                status: "failed", attempts: 0,
+                payload: { templateVariables: { includePast: "false", suppressGreeting: "true" } },
+            });
+            expect(released.nextAttemptAt?.getTime()).toBeGreaterThan(Date.now());
+
+            await markIntentDue(where.dedupeKey);
+            await harness.tick.intents(new Date());
+
+            const oldJobs = await prisma.message_trigger_job.findMany({
+                where: { branchId: MESSAGE_CRON_BRANCH_ID, clientId, id: { in: before.map((job) => job.id) } },
+                orderBy: [{ ruleId: "asc" }, { id: "asc" }],
+            });
+            expect(oldJobs.map(({ id, status, cancelReason }) => ({ id, status, cancelReason })))
+                .toEqual(before.map(({ id }) => ({ id, status: "canceled", cancelReason: "Client data changed" })));
+            await expect(prisma.message_trigger_job.findUnique({ where })).resolves.toBeNull();
+        }, 30_000);
+
+        it("allows only the current claim to delete an intent when claim timestamps collide", async () => {
+            const { clientId } = await seedScheduledClient("30");
+            const where = { dedupeKey: getClientAutomationIntentDedupeKey(MESSAGE_CRON_BRANCH_ID, clientId) };
+            const fulfill = () => fulfillClientMessageAutomationIntent({
+                prisma, triggerService: triggers, branchId: MESSAGE_CRON_BRANCH_ID, clientId,
+                includePast: false, suppressGreeting: true,
+            });
+            const setClaimTimestamp = (updatedAt: Date) => prisma.$executeRaw`
+                UPDATE "message_trigger_job" SET updated_at = ${updatedAt}
+                WHERE dedupe_key = ${where.dedupeKey} AND branch_id = ${MESSAGE_CRON_BRANCH_ID}::uuid AND client_id = ${clientId}
+            `;
+            await writeClientReevaluationIntent(clientId);
+            await markIntentDue(where.dedupeKey);
+
+            let signalSecondSync = () => {};
+            const secondSyncStarted = new Promise<void>((resolve) => { signalSecondSync = resolve; });
+            let releaseSecondSync = () => {};
+            const holdSecondSync = new Promise<void>((resolve) => { releaseSecondSync = resolve; });
+            let secondFulfillment: Promise<boolean> | undefined;
+            let secondClaimedAt: Date | undefined;
+            const sync = triggers.syncClientRulesForClient.bind(triggers);
+            const spy = jest.spyOn(triggers, "syncClientRulesForClient")
+                .mockImplementationOnce(async (...args) => {
+                    await sync(...args);
+                    const firstClaim = await prisma.message_trigger_job.findUniqueOrThrow({ where });
+                    await writeClientReevaluationIntent(clientId);
+                    await markIntentDue(where.dedupeKey);
+                    secondFulfillment = fulfill();
+                    await Promise.race([
+                        secondSyncStarted,
+                        secondFulfillment.then(() => { throw new Error("Second fulfilment finished before entering sync"); }),
+                    ]);
+                    const secondClaim = await prisma.message_trigger_job.findUniqueOrThrow({ where });
+                    secondClaimedAt = secondClaim.updatedAt;
+                    expect(await setClaimTimestamp(firstClaim.updatedAt)).toBe(1);
+                })
+                .mockImplementationOnce(async (...args) => {
+                    signalSecondSync();
+                    await holdSecondSync;
+                    await sync(...args);
+                });
+
+            try {
+                await expect(fulfill()).resolves.toBe(true);
+                await expect(prisma.message_trigger_job.findUnique({ where }))
+                    .resolves.toMatchObject({ status: "failed", attempts: 1 });
+
+                if (!secondClaimedAt || !secondFulfillment) throw new Error("Expected the second claim to be in progress");
+                expect(await setClaimTimestamp(secondClaimedAt)).toBe(1);
+                releaseSecondSync();
+                await expect(secondFulfillment).resolves.toBe(true);
+                await expect(prisma.message_trigger_job.findUnique({ where })).resolves.toBeNull();
+            } finally {
+                signalSecondSync();
+                releaseSecondSync();
+                spy.mockRestore();
+                await secondFulfillment?.catch(() => undefined);
+            }
+        }, 30_000);
     });
 
     it("A2 (flow 2) re-claims an expired fulfiller claim and fulfills the intent", async () => {
