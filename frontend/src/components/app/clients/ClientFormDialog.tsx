@@ -16,6 +16,7 @@ import {
     type StartDateChangeMode,
 } from "@babyjamjam/shared";
 import { isValidBirthdayIsoDate, normalizeBirthdayIsoDate } from "@babyjamjam/shared/utils/birthday";
+import { SERVICE_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION } from "@babyjamjam/shared/utils/contract-info-changes";
 import { getStartDateChangeStep, type StartDateChangeStep } from "@babyjamjam/shared/utils/start-date-change-step";
 import {
     isRealIsoDate,
@@ -144,8 +145,6 @@ export type { ClientFormData };
 
 /** Static guidance shown in a field's label-row slot while nothing more urgent applies. */
 const AREA_FIELD_GUIDANCE = "자동문자 입금 계좌에 쓰여요";
-const SERVICE_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION =
-    "제공기록지 전자문서가 완료된 상태여서 전자문서는 변경할 수 없어요. 그래도 수정할까요?";
 const START_DATE_STARTED_TITLE = "서비스 시작 후 변경";
 const START_DATE_STARTED_DESCRIPTION = "서비스가 이미 시작되었어요. 그래도 변경할까요?";
 const START_DATE_RECORDS_TITLE = "제공기록지 회차 처리";

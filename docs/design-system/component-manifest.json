@@ -2255,6 +2255,27 @@
         ]
       },
       {
+        "name": "MobileContractInfoChangeList",
+        "layer": "molecule",
+        "import": "@/components/app/ui/MobileContractInfoChangeList",
+        "file": "mobile/src/components/app/ui/MobileContractInfoChangeList.tsx",
+        "exports": [
+          "MobileContractInfoChangeList",
+          "MobileContractInfoChangeListGroup"
+        ],
+        "typeExports": [
+          "MobileContractInfoChangeListGroupProps",
+          "MobileContractInfoChangeListProps",
+          "MobileContractInfoChangeListRow"
+        ],
+        "replaces": [
+          "page-local old and new value cards for completed documents"
+        ],
+        "requiredFor": [
+          "mobile confirmation of edits that leave completed electronic documents out of date"
+        ]
+      },
+      {
         "name": "QueryErrorState",
         "layer": "molecule",
         "import": "@/components/app/ui/QueryErrorState",
