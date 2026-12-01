@@ -2880,6 +2880,8 @@ export class MessageTriggerService {
         const caregiverRules = allRules.filter((rule) => isCaregiverTriggerTemplate(rule.templateKey));
         const rules = allRules.filter((rule) => rule.recipientType === MessageTriggerRecipientType.CLIENT
             && (!intentOptions?.taskOrigin || this.referenceIncludesClientRule(intentOptions.taskAutomationReference, branchId, client, rule)));
+        const cancellationReason = "Client data changed";
+        const rebuildKeys = new Set<string>();
 
         if (includePast) {
             if (!intentOptions?.preserveExisting) {
@@ -2887,7 +2889,7 @@ export class MessageTriggerService {
                     branchId,
                     rules,
                     clientId,
-                    "Client data changed",
+                    cancellationReason,
                 );
             }
         } else {
@@ -2900,14 +2902,31 @@ export class MessageTriggerService {
 
             if (nonImmediateRules.length > 0) {
                 if (intentOptions?.preserveExisting === true) {
-                    const exceptions = await this.findUnchangedClientJobsForCancellation(branchId, clientId, nonImmediateRules, client);
-                    await this.cancelPendingJobsForClient(branchId, nonImmediateRules, clientId, "Client data changed", exceptions);
+                    const { exceptions, rebuildCandidatesById } = await this.findUnchangedClientJobsForCancellation(
+                        branchId, clientId, nonImmediateRules, client,
+                    );
+                    await this.cancelPendingJobsForClient(branchId, nonImmediateRules, clientId, cancellationReason, exceptions);
+
+                    if (rebuildCandidatesById.size > 0) {
+                        // The locked cancel can invalidate an exception or leave a reviewed row untouched.
+                        const afterCancel = await this.jobRepository.findForClientAutomationReview(
+                            branchId, clientId, nonImmediateRules.map((rule) => rule.id),
+                        );
+                        if (afterCancel.length <= 500) {
+                            for (const row of afterCancel) {
+                                if (row.employeeScheduleId === null && row.status === "canceled" && !row.canceledByUser
+                                    && row.cancelReason === cancellationReason && rebuildCandidatesById.get(row.id) === row.dedupeKey) {
+                                    rebuildKeys.add(row.dedupeKey);
+                                }
+                            }
+                        }
+                    }
                 } else {
                     await this.cancelPendingJobsForClient(
                         branchId,
                         nonImmediateRules,
                         clientId,
-                        "Client data changed",
+                        cancellationReason,
                     );
                 }
             }
@@ -2935,7 +2954,7 @@ export class MessageTriggerService {
             // One branch-owned batch makes child ordering and predecessor reads
             // atomic across the two recipient families. CLIENT-only keeps its
             // existing persistence boundary below.
-            await this.syncCaregiverRulesForClient(branchId, clientId, includePast, intentOptions, undefined, candidateJobs);
+            await this.syncCaregiverRulesForClient(branchId, clientId, includePast, intentOptions, undefined, candidateJobs, rebuildKeys);
             return;
         }
 
@@ -2957,7 +2976,7 @@ export class MessageTriggerService {
                 rule,
                 includePast,
                 false,
-                intentOptions?.preserveExisting === true,
+                intentOptions?.preserveExisting === true && !rebuildKeys.has(job.dedupeKey),
                 undefined,
                 intentOptions?.taskOrigin ? intentOptions.taskAutomationReference : undefined,
             ),
@@ -3193,7 +3212,7 @@ export class MessageTriggerService {
     }
 
     private async syncCaregiverRulesForClient(branchId: string, clientId: number, includePast: boolean, options?: Partial<MessageTriggerIntentSyncOptions>,
-        transaction?: Prisma.TransactionClient, clientCandidates: ClientRuleJobCandidate[] = []): Promise<void> {
+        transaction?: Prisma.TransactionClient, clientCandidates: ClientRuleJobCandidate[] = [], rebuildKeys?: ReadonlySet<string>): Promise<void> {
         if (!this.caregiverRecipients || !this.messageAutomationBranchLockService) throw new ServiceUnavailableException(codeOnlyProblemBody("DEPENDENCY_UNAVAILABLE"));
         if (options?.taskOrigin && !options.taskAutomationReference) return;
         await this.messageAutomationBranchLockService.runExclusive(branchId, async (tx) => {
@@ -3268,8 +3287,9 @@ export class MessageTriggerService {
                         data: { status: "needs_setup", cancelReason: "recipient_phone_conflict", claimToken: null, updatedAt: new Date() } }); }
                     return "handled";
                 }
+                const rebuild = job.employeeScheduleId === null && rebuildKeys?.has(job.dedupeKey);
                 return this.persistPendingJob(job, rule, includePast, isCaregiverTriggerTemplate(rule.templateKey) ? rule.jobsStale : false,
-                    options?.preserveExisting === true, tx, options?.taskOrigin ? options.taskAutomationReference : undefined);
+                    options?.preserveExisting === true && !rebuild, tx, options?.taskOrigin ? options.taskAutomationReference : undefined);
             }, tx);
         }, transaction);
     }
@@ -4317,7 +4337,10 @@ export class MessageTriggerService {
         clientId: number,
         rules: MessageTriggerRuleEntity[],
         client: ClientTriggerSource,
-    ): Promise<Map<string, MessageTriggerJobCancellationException[]>> {
+    ): Promise<{
+        exceptions: Map<string, MessageTriggerJobCancellationException[]>;
+        rebuildCandidatesById: Map<string, string>;
+    }> {
         const candidates = new Map<string, MessageTriggerJobEntity>();
         for (const rule of rules) {
             if (rule.eventType === MessageTriggerEventType.CLIENT_CREATED && !client.createdAt) continue;
@@ -4326,19 +4349,22 @@ export class MessageTriggerService {
         }
 
         const exceptions = new Map<string, MessageTriggerJobCancellationException[]>();
+        const rebuildCandidatesById = new Map<string, string>();
         const existing = await this.jobRepository.findForClientAutomationReview(branchId, clientId, rules.map((rule) => rule.id));
-        if (existing.length > 500) return exceptions;
+        if (existing.length > 500) return { exceptions, rebuildCandidatesById };
 
         for (const row of existing) {
             const candidate = candidates.get(row.ruleId);
-            if (!candidate || row.status !== "pending") continue;
+            if (!candidate || row.employeeScheduleId !== null || row.dedupeKey !== candidate.dedupeKey) continue;
+            if (row.status === "pending" || row.status === "processing" || row.status === "needs_setup") {
+                rebuildCandidatesById.set(row.id, row.dedupeKey);
+            }
+            if (row.status !== "pending") continue;
 
             try {
-                if (row.dedupeKey !== candidate.dedupeKey
-                    || row.templateKey !== candidate.templateKey
+                if (row.templateKey !== candidate.templateKey
                     || row.recipientType !== candidate.recipientType
                     || row.scheduledFor.getTime() !== candidate.scheduledFor.getTime()
-                    || row.employeeScheduleId !== null
                     || row.recipientPhone !== candidate.recipientPhone
                     || agentBindingHash(agentAutomationSourcePayload(row.payload, row.templateKey))
                         !== agentBindingHash(agentAutomationSourcePayload(candidate.payload, row.templateKey))) continue;
@@ -4353,7 +4379,7 @@ export class MessageTriggerService {
             if (jobs) jobs.push(reviewedJob);
             else exceptions.set(row.ruleId, [reviewedJob]);
         }
-        return exceptions;
+        return { exceptions, rebuildCandidatesById };
     }
 
     private async cancelPendingJobsForClient(
