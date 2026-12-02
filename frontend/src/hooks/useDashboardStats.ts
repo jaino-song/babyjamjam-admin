@@ -1,7 +1,6 @@
 "use client";
 
 import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useCallback } from "react";
 
 import type { DashboardDueInfo } from "@babyjamjam/shared/utils/dashboard-due-window";
 
@@ -9,8 +8,6 @@ import { isBranchContextAligned } from "@/features/system-templates/branch-conte
 
 import { api } from "@/lib/api/client";
 import type { Client, PaginatedResponse } from "@/lib/client/types";
-import { isoDateInKorea } from "@/lib/date/business-days";
-import { useKoreaToday } from "./useKoreaToday";
 
 export interface DashboardStats {
   activeClients: number;
@@ -62,11 +59,10 @@ export function useDashboardStats(options: { branchId?: string | null; enabled?:
   return { ...query, data: ready ? query.data : undefined };
 }
 
-export function useDashboardDue() {
-  const day = isoDateInKorea(useKoreaToday());
+export function useDashboardDue(day: string) {
   const limit = 50;
 
-  const query = useInfiniteQuery({
+  return useInfiniteQuery({
     queryKey: dashboardQueryKeys.due(limit, day),
     queryFn: async ({ pageParam }) => {
       const { data } = await api.get<DashboardDue>("/dashboard/due", {
@@ -79,12 +75,4 @@ export function useDashboardDue() {
     placeholderData: keepPreviousData,
     staleTime: 5 * 60 * 1000,
   });
-
-  const { fetchNextPage: fetchQueryNextPage } = query;
-  const fetchNextPage = useCallback(
-    () => fetchQueryNextPage({ cancelRefetch: false }),
-    [fetchQueryNextPage],
-  );
-
-  return { ...query, fetchNextPage };
 }

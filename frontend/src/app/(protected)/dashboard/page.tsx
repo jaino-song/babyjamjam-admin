@@ -6,7 +6,9 @@ import type { DashboardDueInfo } from "@babyjamjam/shared/utils/dashboard-due-wi
 
 import { useClient } from "@/hooks/useClients";
 import { useDashboardDue } from "@/hooks/useDashboardStats";
+import { useKoreaToday } from "@/hooks/useKoreaToday";
 import type { Client } from "@/lib/client/types";
+import { isoDateInKorea } from "@/lib/date/business-days";
 import { useInitialUser } from "@/providers/UserProvider";
 import {
   StatsBar,
@@ -44,6 +46,7 @@ const DASHBOARD_STAT_KEYS = [
 export default function DashboardPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const day = isoDateInKorea(useKoreaToday());
   const {
     data,
     isLoading,
@@ -54,7 +57,7 @@ export default function DashboardPage() {
     isFetchingNextPage,
     fetchNextPage,
     refetch,
-  } = useDashboardDue();
+  } = useDashboardDue(day);
   const firstPage = data?.pages[0];
   const dashboardLoading = !firstPage && (isLoading || isPaused);
   const user = useInitialUser();
@@ -108,16 +111,21 @@ export default function DashboardPage() {
     router.replace(nextQuery ? `/dashboard?${nextQuery}` : "/dashboard", { scroll: false });
   }, [router, searchParams]);
 
-  const [loadMoreRequest, setLoadMoreRequest] = useState<ReturnType<typeof fetchNextPage>>();
+  const [loadMoreRequest, setLoadMoreRequest] = useState<{
+    day: string;
+    promise: ReturnType<typeof fetchNextPage>;
+  }>();
+  const pendingLoadMore = loadMoreRequest?.day === day ? loadMoreRequest?.promise : undefined;
   const loadMore = useCallback(() => {
-    setLoadMoreRequest(fetchNextPage());
-  }, [fetchNextPage]);
+    setLoadMoreRequest({ day, promise: fetchNextPage({ cancelRefetch: false }) });
+  }, [day, fetchNextPage]);
   const retry = useCallback(() => void refetch(), [refetch]);
 
   useEffect(() => {
-    if (!loadMoreRequest) return;
+    const promise = loadMoreRequest?.promise;
+    if (!promise) return;
     // Let the sentinel disarm for a render even when Query batches fetch state changes.
-    void loadMoreRequest.then(() => {
+    void promise.then(() => {
       setLoadMoreRequest((current) => current === loadMoreRequest ? undefined : current);
     });
   }, [loadMoreRequest]);
@@ -224,7 +232,7 @@ export default function DashboardPage() {
               onRetry={retry}
               selectedId={selectedClientData?.id}
               onSelect={handleSelectClient}
-              hasMore={hasNextPage && !isError && !loadMoreRequest}
+              hasMore={hasNextPage && !isError && !pendingLoadMore}
               onLoadMore={loadMore}
               isFetchingMore={isFetchingNextPage}
             />
