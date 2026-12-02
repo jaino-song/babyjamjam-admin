@@ -596,6 +596,23 @@ describe("planServiceRecordHouseholdEdit", () => {
         ]);
     });
 
+    it("keeps planning when only the stored assignment rows share the handover day", () => {
+        const withRowOnlySharedDay = (record: FixtureSource): FixtureSource => {
+            const handover = withHandover(record);
+            return {
+                ...handover,
+                assignments: handover.assignments.map((row) => row.scheduleId === assignment.scheduleId
+                    ? { ...row, endDate: firstOfSecondSchedule }
+                    : row),
+            };
+        };
+        const { plan } = plannedResult(inputFor(withRowOnlySharedDay(source()), withRowOnlySharedDay(twinB())));
+        expect(plan.schedules).toEqual([
+            { scheduleId: 55, startDate: firstDay, endDate: firstOfSecondSchedule, datesChanged: true },
+            { scheduleId: 56, startDate: firstOfSecondSchedule, endDate: laterEnd, datesChanged: true },
+        ]);
+    });
+
     it("11. uses the other schedule's planned union even when its stored dates overlap", () => {
         const withStaleScheduleEnd = (record: FixtureSource): FixtureSource => {
             const handover = withHandover(record);
