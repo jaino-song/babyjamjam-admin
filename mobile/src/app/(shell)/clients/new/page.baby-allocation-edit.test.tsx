@@ -427,6 +427,45 @@ it("waits for the picker capacity of the voucher type supplied by the contract",
   expect(await saved()).toEqual({ type: "B가1형" });
 });
 
+it("discards a pending contract secondary when switching to another client", async () => {
+  mockLoadingPriceType = "B가2형";
+  const { queryClient, rerender } = await open(unconfirmed({
+    ...signedContract({ type: "B가2형", secondaryEmployeeName: "이보조" }),
+    type: null,
+    providers: [providers[0]],
+  }));
+  const rerenderWizard = () => rerender(
+    <QueryClientProvider client={queryClient}><NewClientPage /></QueryClientProvider>,
+  );
+  go(1);
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "바우처 유형" })).toHaveValue("B가2형"));
+  expect(provider(1)).toHaveDisplayValue("미배정");
+
+  const nextClient = unconfirmed({
+    ...signedContract({ address: "다음 고객 계약서 주소" }),
+    id: 8,
+    name: "다음 고객",
+    eDocId: "next-contract",
+    address: null,
+    providers: [providers[0]],
+  });
+  get.mockResolvedValue({ data: nextClient });
+  mockSearchParams.set("clientId", String(nextClient.id));
+  try {
+    rerenderWizard();
+    await waitFor(() => expect(field("name")).toHaveValue(nextClient.name));
+    await waitFor(() => expect(field("address")).toHaveValue("다음 고객 계약서 주소"));
+    go(1);
+    expect(provider(1)).toHaveDisplayValue("미배정");
+
+    mockLoadingPriceType = undefined;
+    rerenderWizard();
+    expect(provider(1)).toHaveDisplayValue("미배정");
+  } finally {
+    mockSearchParams.set("clientId", "7");
+  }
+});
+
 it.each([
   { state: "out-of-pocket", voucherClient: false },
   { state: "voucher without a type", voucherClient: true },
@@ -443,6 +482,20 @@ it.each([
   go(2);
   save();
   expect(await saved()).toEqual({ primaryEmployeeId: 15, secondaryEmployeeId: 13 });
+});
+
+it("does not prefill a primary who already occupies the projected secondary slot", async () => {
+  await open(unconfirmed({
+    ...signedContract({ primaryEmployeeName: "김보조" }),
+    providers: [providers[1]],
+  }));
+  await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalledTimes(1));
+  go(1);
+  expect(provider(1)).toHaveDisplayValue("김보조");
+  expect(provider(0)).toHaveDisplayValue("미배정");
+  go(2);
+  save();
+  expect(await saved()).toEqual({});
 });
 
 it("does not prefill a secondary who already occupies another projected slot", async () => {
