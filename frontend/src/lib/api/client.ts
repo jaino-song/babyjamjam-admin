@@ -1,6 +1,10 @@
 import axios, { AxiosError, AxiosRequestConfig, InternalAxiosRequestConfig } from "axios";
 import { parse } from "cookie";
 
+import {
+    advanceAppAuthRefreshGeneration,
+    getAppAuthRefreshGeneration,
+} from "@/lib/auth/app-auth-refresh-generation";
 import { isPublicAuthPath } from "@/lib/auth/routes";
 import { resetAuthorityState } from "@/lib/auth/authority-state";
 import { AUTH_USER_QUERY_KEY } from "@/lib/auth/query-keys";
@@ -25,6 +29,12 @@ let failedQueue: Array<{
     resolve: (value?: unknown) => void;
     reject: (reason?: unknown) => void;
 }> = [];
+
+type RequestRetryState = {
+    _retry?: boolean;
+    _appAuthRetry?: boolean;
+    _appAuthGeneration?: number;
+};
 
 const EFORMSIGN_REFRESH_PATHS = [
     "/access-token",
@@ -114,28 +124,32 @@ function isAppAuthNonRetryPath(pathname: string): boolean {
     return APP_AUTH_NON_RETRY_PATHS.some((path) => pathname === path || pathname.endsWith(path));
 }
 
-export function refreshAppAuthSession(): Promise<void> {
-    if (!appAuthRefreshPromise) {
-        appAuthRefreshPromise = axios
-            .post("/api/auth/refresh", undefined, { withCredentials: true })
-            .then(() => undefined)
-            .catch(async (error: AxiosError) => {
-                if (
-                    error.response?.status !== 409
-                    || readProblemCode(error.response.data) !== "AUTH_REFRESH_REPLAY_CONCURRENT"
-                ) {
-                    throw error;
-                }
-
-                // 다른 요청의 회전 결과를 기다린 뒤 원래 요청만 한 번 재시도한다.
-                const seconds = Number(error.response.headers?.["retry-after"]);
-                const delay = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 1000;
-                await new Promise((resolve) => setTimeout(resolve, delay));
-            })
-            .finally(() => {
-                appAuthRefreshPromise = null;
-            });
+export function refreshAppAuthSession(sentAtGeneration?: number): Promise<void> {
+    if (appAuthRefreshPromise) return appAuthRefreshPromise;
+    if (sentAtGeneration !== undefined && sentAtGeneration !== getAppAuthRefreshGeneration()) {
+        return Promise.resolve();
     }
+
+    appAuthRefreshPromise = axios
+        .post("/api/auth/refresh", undefined, { withCredentials: true })
+        .then(() => undefined)
+        .catch(async (error: AxiosError) => {
+            if (
+                error.response?.status !== 409
+                || readProblemCode(error.response.data) !== "AUTH_REFRESH_REPLAY_CONCURRENT"
+            ) {
+                throw error;
+            }
+
+            // 다른 요청의 회전 결과를 기다린 뒤 원래 요청만 한 번 재시도한다.
+            const seconds = Number(error.response.headers?.["retry-after"]);
+            const delay = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 1000;
+            await new Promise((resolve) => setTimeout(resolve, delay));
+        })
+        .then(advanceAppAuthRefreshGeneration)
+        .finally(() => {
+            appAuthRefreshPromise = null;
+        });
     return appAuthRefreshPromise;
 }
 
@@ -187,7 +201,10 @@ export async function redirectToLoginOnce() {
 }
 
 api.interceptors.request.use(
-    (config: InternalAxiosRequestConfig) => {
+    (config: InternalAxiosRequestConfig & RequestRetryState) => {
+        if (typeof window !== "undefined") {
+            config._appAuthGeneration = getAppAuthRefreshGeneration();
+        }
         // If the request is made from the server, get the token from the headers
         if (typeof document === "undefined" && config.headers?.cookie) {
             const cookieMap = parse(config.headers.cookie as string);
@@ -208,10 +225,7 @@ api.interceptors.request.use(
 api.interceptors.response.use(
     (res) => res,
     async (err: AxiosError) => {
-        const originalRequest = err.config as AxiosRequestConfig & {
-            _retry?: boolean;
-            _appAuthRetry?: boolean;
-        };
+        const originalRequest = err.config as AxiosRequestConfig & RequestRetryState;
         const originalRequestMethod = (originalRequest?.method ?? "get").toLowerCase();
 
         // Network error - single retry
@@ -309,7 +323,7 @@ api.interceptors.response.use(
 
             originalRequest._appAuthRetry = true;
             try {
-                await refreshAppAuthSession();
+                await refreshAppAuthSession(originalRequest._appAuthGeneration);
                 return replayRequestWithErrorCapture(originalRequest);
             } catch (refreshError) {
                 captureApiError(refreshError);

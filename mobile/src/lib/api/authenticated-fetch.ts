@@ -1,4 +1,4 @@
-import { refreshApplicationSession } from "@/lib/auth/session-refresh";
+import { getApplicationSessionRefreshGeneration, refreshApplicationSession } from "@/lib/auth/session-refresh";
 import { invalidateAuthUser } from "@/lib/auth/invalidate-auth-user";
 
 type FetchInput = Parameters<typeof fetch>[0];
@@ -36,6 +36,7 @@ export async function authenticatedFetch(
         ? input.clone()
         : input;
     const signal = requestSignal(input, init);
+    const sentAtGeneration = getApplicationSessionRefreshGeneration();
     const response = await fetch(input, init);
 
     if (response.status === 403) {
@@ -46,7 +47,7 @@ export async function authenticatedFetch(
     if (!requiresApplicationSessionRefresh(response)) return response;
 
     throwIfAborted(signal);
-    await refreshApplicationSession();
+    await refreshApplicationSession(sentAtGeneration);
     throwIfAborted(signal);
     const retriedResponse = await fetch(retryInput, init);
     if (retriedResponse.status === 403 && !isAuthorityRequest(input)) await invalidateAuthUser();

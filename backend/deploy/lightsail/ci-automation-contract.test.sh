@@ -674,6 +674,7 @@ from pathlib import Path
 SHELL_ACTION = "- action: aws:runShellScript"
 SSM_DOCUMENT_TYPE = "    Type: AWS::SSM::Document"
 UPGRADE_DOCUMENT = "OperatorUpgradeDocument"
+LITERAL_ITEM = "                - |"
 UPGRADE_DELIMITER = "BJJ_OPERATOR_UPGRADE"
 UPGRADE_OPENER = f"/bin/bash -euo pipefail /dev/fd/3 3<<'{UPGRADE_DELIMITER}'"
 # PR #908 reviewed this script for truncation safety. Any change needs that review again.
@@ -706,34 +707,248 @@ OPERATOR_CALL = (
     r"/usr/local/sbin/babyjamjam-ci-operator (?:status|deploy|diagnostics|standby|db-reconcile)"
     r' (?:preview|production)(?: "\{\{ [A-Za-z]+ \}\}")*(?: self)?'
 )
-OPERATOR_ITEM = re.compile(rf"- '({OPERATOR_CALL}(?: && {OPERATOR_CALL})?)'")
+OPERATOR_ITEM = re.compile(rf"- '{OPERATOR_CALL}(?: && {OPERATOR_CALL})?'")
+PARAMETER_PATTERNS = {
+    "CommitSha": "^[0-9a-f]{40}$",
+    "ImageDigest": "^sha256:[0-9a-f]{64}$",
+    "RequestId": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+}
+TEMPLATE_SECTIONS = ("Parameters:", "Rules:", "Resources:", "Outputs:")
+SECTION_KEY = re.compile(r"  ([A-Za-z0-9]+):")
+YAML_SCALAR_KEYS = {"y", "yes", "n", "no", "true", "false", "on", "off", "null"}
+TAG = r"![A-Za-z][A-Za-z0-9:]*"
+PLAIN_KEY = r"[A-Za-z][A-Za-z0-9_.:/-]*"
+QUOTED_VALUE = re.compile(
+    rf''' *(?:- )?(?:{PLAIN_KEY}: )?(?:{TAG} )?(?:"[^"]*"|'[^']*')'''
+)
+QUOTED_VALUE_START = re.compile(rf''' *(?:- +)?(?:{PLAIN_KEY}: +)?(?:{TAG} +)?(?P<quote>["'])''')
+QUOTED_KEY = re.compile(r''' *(?:- )?"[^"]*": (?P<value>[^"']*)''')
+NESTED_ITEM_START = re.compile(r" *- +(?P<second_item>-)(?= )")
+VALUE_PREFIX = re.compile(r" *(?:- +)*")
+VALUE_SEPARATOR = re.compile(r":(?: +|$)")
+VALUE_TAG = re.compile(rf"{TAG}(?: +|$)")
+FLAT_FLOW = re.compile(r"\[[^\[\]{}#]*\]|\{[^\[\]{}#]*\}")
+TOP_LEVEL_KEYS = (
+    ('AWSTemplateFormatVersion: "2010-09-09"', r'AWSTemplateFormatVersion: "2010-09-09"'),
+    ("Description: <plain, single-line text>", r"Description: [A-Za-z][A-Za-z0-9 ,.()/-]*"),
+    *((section, section) for section in TEMPLATE_SECTIONS),
+)
+OIDC_PARAMETER = "GitHubOidcProviderArn"
+OIDC_ALLOWED_PATTERN = (
+    r'    AllowedPattern: "^arn:[a-z0-9-]+:iam::[0-9]{12}:oidc-provider/token\\.actions\\.githubusercontent\\.com$"'
+)
+ALLOWLIST_HINT = (
+    "; this contract test pins the SSM documents — if the change is intended, "
+    "update the allowlist in this test in the same change"
+)
 
-def unsupported_template_line(line):
+class AllowlistError(Exception):
+    def __init__(self, guard, message):
+        super().__init__(message)
+        self.guard = guard
+
+def diagnostic(lines, index, resource, rule, *, allowlist=False, details="", show_whitespace=False):
+    found = lines[index] if index < len(lines) else "<end of template>"
+    if show_whitespace:
+        found = repr(found)
+    hint = ALLOWLIST_HINT if allowlist else ""
+    return f"{resource or 'template'}: line {index + 1}: {rule}; found: {found}{hint}{details}"
+
+def reject(guard, lines, index, resource, rule, **context):
+    raise AllowlistError(guard, diagnostic(lines, index, resource, rule, **context))
+
+def template_lines(data):
+    invalid = re.search(rb"[^\n -~]", data)
+    if invalid:
+        offset = invalid.start()
+        line = data.count(b"\n", 0, offset) + 1
+        column = offset - data.rfind(b"\n", 0, offset)
+        raise AllowlistError("F1.Charset", f"template: line {line}: byte offset {column}: "
+                             f"unexpected byte 0x{data[offset]:02x}; "
+                             "the SSM contract test accepts printable ASCII and LF only")
+    return data.decode("ascii").split("\n")
+
+def check_top_level(lines):
+    keys = iter(TOP_LEVEL_KEYS)
+    expected = next(keys)
+    for index, line in enumerate(lines):
+        if not is_yaml_content(line) or line.startswith(" "):
+            continue
+        label, pattern = expected or ("<no more top-level keys>", r"(?!)")
+        if not re.fullmatch(pattern, line):
+            check_line_delimiters(lines, index, None)
+            reject("F2.TopLevelKey", lines, index, None, f"expected top-level key {label!r}", allowlist=True)
+        expected = next(keys, None)
+    if expected:
+        reject("F2.MissingTopLevelKey", lines, len(lines), None,
+               f"expected top-level key {expected[0]!r}", allowlist=True)
+
+def check_trailing_space(lines, index, resource):
+    line = lines[index]
+    if line.endswith(" "):
+        column = len(line.rstrip(" ")) + 1
+        reject("G1.TrailingSpace", lines, index, resource,
+               f"column {column}: trailing whitespace; remove it", show_whitespace=True)
+
+def quoted_tail_error(line, opener):
+    closer = line.find(line[opener], opener + 1)
+    if closer == -1:
+        return opener, "this quote is not closed on the same line"
+    tail_start = closer + 1
+    tail = line[tail_start:]
+    if tail.startswith(line[opener]):
+        return tail_start, "a doubled quote is not accepted; reword the text or use the other kind of quote"
+    if re.match(r" *#", tail):
+        return tail_start, "a comment may not follow a quoted value; put it on its own line"
+    return tail_start, None
+
+def quote_form_error(line, quote):
+    nested_item = NESTED_ITEM_START.match(line)
+    if nested_item:
+        return nested_item.start("second_item"), (
+            "a quote is not accepted in a nested item (- - …); use a single-level item or text without quotes"
+        )
+
+    offender = quote.start()
+    plain_start = 0
+    value = QUOTED_VALUE_START.match(line)
+    if value:
+        opener = value.start("quote")
+        indent = indentation(line)
+        gap = re.search(r" {2,}", line[indent:opener])
+        if gap:
+            return indent + gap.start() + 1, "exactly one space is accepted here"
+        offender, message = quoted_tail_error(line, opener)
+        if message:
+            return offender, message
+        if opener != VALUE_PREFIX.match(line).end():
+            return offender, "text follows the closing quote; quote the whole value or reword it"
+
+        tail = line[offender:]
+        item_message = "text follows the closing quote; reword it so that the whole item is one quoted text"
+        if not re.match(r" *:", tail):
+            return offender, item_message
+        if line[opener] == "'":
+            return opener, 'a key may only be quoted with double quotes ("key": value)'
+        if re.fullmatch(r" *:", tail):
+            return offender, 'a quoted key needs a value on the same line ("key": value)'
+        if not tail.startswith(": "):
+            return offender, 'a quoted key must be followed directly by a colon and one space ("key": value)'
+
+        # The quoted key is the only quoted text that can precede a generic value error.
+        plain_start = offender
+        separator_end = offender + 2
+        value_start = len(line) - len(line[separator_end:].lstrip(" "))
+        value_quote = quote.re.search(line, value_start)
+        if value_quote is None:
+            return offender, item_message
+        offender = value_quote.start()
+        if offender == value_start and value_start > separator_end:
+            return separator_end, "exactly one space is accepted here"
+        tag = VALUE_TAG.match(line, value_start)
+        if tag:
+            gap = tag[0].find("  ")
+            if gap != -1 and offender == tag.end():
+                return value_start + gap + 1, "exactly one space is accepted here"
+            value_start = tag.end()
+        if offender == value_start:
+            tail_offender, message = quoted_tail_error(line, offender)
+            if message:
+                return tail_offender, message
+            if tail_offender < len(line):
+                return tail_offender, (
+                    'text follows the closing quote; a quoted key takes one unquoted value ("key": value), '
+                    'so reword the value without quotes'
+                )
+            key = line[opener + 1:plain_start - 1]
+            can_unquote_key = re.fullmatch(PLAIN_KEY, key) and key.lower() not in YAML_SCALAR_KEYS
+            remedy = "use an unquoted key" if can_unquote_key else "reword the value (this key must stay quoted)"
+            return offender, (
+                'a quoted key takes an unquoted value ("key": value); '
+                f'remove the quotes if the value reads the same without them, otherwise {remedy}'
+            )
+    if " #" in line[plain_start:offender]:
+        return offender, """comments may not contain ' or "; remove it"""
+    return offender, (
+        f"{line[offender]} is only accepted as one whole quoted value ending the line "
+        '''(key: "text", - 'text', or "key": value); reword the text or quote the whole value'''
+    )
+
+def check_line_delimiters(lines, index, resource):
+    line = lines[index]
+    quote = re.search(r'''["']''', line)
+    if line.lstrip().startswith("#"):
+        if quote:
+            reject("G1.CommentQuote", lines, index, resource,
+                   f"column {quote.start() + 1}: comments may not contain ' or \"; remove it")
+        return
+
+    if quote:
+        if QUOTED_VALUE.fullmatch(line):
+            return
+        key = QUOTED_KEY.fullmatch(line)
+        if key is None:
+            offender, message = quote_form_error(line, quote)
+            # Only add the pinned-form message if both versions of the line are refused.
+            if (refusal := pinned_form_error(line)) and pinned_form_error(line.replace('"', "").replace("'", "")):
+                message += f"; fixing the quotes will not be enough: {refusal[1]}"
+            reject("G1.QuoteForm", lines, index, resource, f"column {offender + 1}: {message}")
+            return
+        value_start = key.start("value")
+    else:
+        value_start = 0
+
+    content_start = VALUE_PREFIX.match(line, value_start).end()
+    separator = VALUE_SEPARATOR.search(line, content_start)
+    check_value_delimiters(lines, index, resource, content_start)
+    if separator:
+        check_value_delimiters(lines, index, resource, separator.end())
+
+def check_value_delimiters(lines, index, resource, start):
+    line = lines[index]
+    tag = VALUE_TAG.match(line, start)
+    if tag:
+        start = tag.end()
+    value = line[start:]
+    if not value:
+        return
+    char = value[0]
+    if char in "[{" and not FLAT_FLOW.fullmatch(value):
+        reject("G1.FlowForm", lines, index, resource,
+               f"column {start + 1}: a [ or {{ at the start of a value must be a flat collection closed "
+               "on the same line; use block style instead")
+    if char in "|>" and not re.fullmatch(r"[|>][+-]?", value):
+        reject("G1.BlockScalarForm", lines, index, resource,
+               f"column {start + 1}: {char} must be a block scalar indicator with only an optional + or -; "
+               "put the block text on deeper-indented lines")
+    if char in "?&*%@`!":
+        reject("G1.Indicator", lines, index, resource,
+               f"column {start + 1}: {char} is not accepted at the start of a value")
+
+def pinned_form_error(line):
     content = line.strip()
     if "AWS::SSM::" in line and line != SSM_DOCUMENT_TYPE:
-        return f"unsupported AWS::SSM:: type line form; expected {SSM_DOCUMENT_TYPE!r}"
+        return "R1.Type", f"this line contains AWS::SSM::, so it must be exactly {SSM_DOCUMENT_TYPE!r}"
     exact_forms = (
-        ("runShellScript", SHELL_ACTION, "aws:runShellScript line"),
-        ("runCommand", "runCommand:", "runCommand key"),
-        ("mainSteps", "mainSteps:", "mainSteps key"),
+        ("R1.RunShellScript", "runShellScript", SHELL_ACTION),
+        ("R1.RunCommand", "runCommand", "runCommand:"),
+        ("R1.MainSteps", "mainSteps", "mainSteps:"),
     )
-    for keyword, required, label in exact_forms:
+    for guard, keyword, required in exact_forms:
         if keyword in line and content != required:
-            return f"unsupported {label} form; expected {required!r}"
+            return guard, f"this line contains {keyword}, so it must be exactly {required!r}"
     if re.match(r"""^(-\s+)?["']?action["']?\s*:""", content) and content != SHELL_ACTION:
-        return f"unsupported action key form; expected {SHELL_ACTION!r}"
+        return "R1.Action", f"this line begins with action and a colon, so it must be exactly {SHELL_ACTION!r}"
 
-def reject(lines, index, resource, rule):
-    location = f"{resource}: " if resource else ""
-    found = lines[index] if index < len(lines) else "<end of template>"
-    sys.exit(f"{location}line {index + 1}: {rule}; found: {found}")
-
-def check_template_line(lines, index, resource, in_resources):
+def check_template_line(lines, index, resource, section="Resources:"):
     line = lines[index]
-    if in_resources and "\\" in line:
-        reject(lines, index, resource, "backslash is not allowed in Resources outside the upgrade script")
-    if error := unsupported_template_line(line):
-        reject(lines, index, resource, error)
+    if "\\" in line:
+        where = ("Resources outside the upgrade script" if section == "Resources:"
+                 else "the template outside the upgrade script and pinned Parameters line")
+        reject("F3.Backslash", lines, index, resource, f"expected no backslash in {where}", allowlist=True)
+    if refusal := pinned_form_error(line):
+        guard, message = refusal
+        reject(guard, lines, index, resource, message, allowlist=True)
 
 def is_yaml_content(line):
     return bool(line.strip()) and not line.lstrip().startswith("#")
@@ -754,52 +969,61 @@ def literal_body(lines, index, end, item_indent):
         index += 1
     return body, index
 
-def check_upgrade_heredoc(lines, template_lines, body_start):
-    def reject_body(index, rule):
-        reject(template_lines, body_start + index, UPGRADE_DOCUMENT, rule)
+def template_yaml_spans(lines, sections):
+    for start, end, resource, _ in sections:
+        if resource == UPGRADE_DOCUMENT and SSM_DOCUMENT_TYPE in lines[start:end]:
+            marker = next((i for i in range(start, end) if lines[i] == LITERAL_ITEM), end)
+            if marker < end:
+                # The document shape and pin check validate this literal separately.
+                yield start, marker + 1, resource
+                _, start = literal_body(lines, marker + 1, end, indentation(lines[marker]))
+        yield start, end, resource
+
+def check_upgrade_heredoc(lines, source, body_start):
+    def reject_body(guard, index, rule):
+        reject(guard, source, body_start + index, UPGRADE_DOCUMENT, rule)
 
     start = 0
     while start < len(lines) and lines[start].startswith("#"):
         if "<<" in lines[start]:
-            reject_body(start, "comments before Bash must not contain <<")
+            reject_body("S3.HeredocComment", start, "comments before Bash must not contain <<")
         start += 1
     if lines[start:start + 1] != [UPGRADE_OPENER]:
-        reject_body(start, f"expected Bash heredoc opener: {UPGRADE_OPENER}")
+        reject_body("S3.HeredocOpener", start, f"expected Bash heredoc opener: {UPGRADE_OPENER}")
 
     definition = lines[start + 1] if start + 1 < len(lines) else ""
-    function = re.fullmatch(r"([a-z_][a-z0-9_]*)\(\) \{", definition)
-    if not function:
-        reject_body(start + 1, "expected a NAME() { function definition")
+    if not re.fullmatch(r"[a-z_][a-z0-9_]*\(\) \{", definition):
+        reject_body("S3.HeredocDefinition", start + 1, "expected a NAME() { function definition")
+    name = definition.partition("(")[0]
     for end in range(start + 2, len(lines)):
         if lines[end] == UPGRADE_DELIMITER:
-            reject_body(end, "heredoc terminator appears in the function body")
-        if lines[end].startswith("}"):
-            break
-    else:
-        reject_body(len(lines), "missing function closing brace")
-    if lines[end] != "}":
-        reject_body(end, "function closing brace must be exactly } at column 0")
+            reject_body("S3.HeredocEarlyTerminator", end, "heredoc terminator appears in the function body")
+        if not lines[end].startswith("}"):
+            continue
+        if lines[end] != "}":
+            reject_body("S3.HeredocClosingBrace", end, "function closing brace must be exactly } at column 0")
+        if lines[end + 1:end + 2] != [name]:
+            reject_body("S3.HeredocCall", end + 1, f"function must be followed by the matching call: {name}")
+        if lines[end + 2:end + 3] != [UPGRADE_DELIMITER]:
+            reject_body("S3.HeredocTerminator", end + 2,
+                        f"expected heredoc terminator immediately after the call: {UPGRADE_DELIMITER}")
+        for index in range(end + 3, len(lines)):
+            if lines[index].strip():
+                reject_body("S3.HeredocTrailingContent", index, "unexpected content after the heredoc terminator")
+        return start, "\n".join(lines[start + 1:end + 2]) + "\n"
+    reject_body("S3.HeredocMissingBrace", len(lines), "missing function closing brace")
 
-    name = function[1]
-    if lines[end + 1:end + 2] != [name]:
-        reject_body(end + 1, f"function must be followed by the matching call: {name}")
-    if lines[end + 2:end + 3] != [UPGRADE_DELIMITER]:
-        reject_body(end + 2, f"expected heredoc terminator immediately after the call: {UPGRADE_DELIMITER}")
-    for index in range(end + 3, len(lines)):
-        if lines[index].strip():
-            reject_body(index, "unexpected content after the heredoc terminator")
-
-    bash_body = "\n".join(lines[start + 1:end + 2]) + "\n"
-    parse = subprocess.run(["/bin/bash", "-n"], input=bash_body, text=True, env={}, stderr=subprocess.PIPE)
+def check_upgrade_bash(lines, body_start, opener_offset, parse):
     if parse.returncode:
-        sys.stderr.write(parse.stderr)
         error_line = re.search(r"^/bin/bash: line ([0-9]+):", parse.stderr, re.MULTILINE)
-        reject_body(start + (int(error_line[1]) if error_line else 1), "heredoc body does not parse under bash")
+        index = body_start + opener_offset + (int(error_line[1]) if error_line else 1)
+        reject("S3.BashSyntax", lines, index, UPGRADE_DOCUMENT, "heredoc body does not parse under bash",
+               details="\n" + parse.stderr.rstrip())
 
-def extract_item(lines, index, end, resource, in_resources):
+def extract_item(lines, index, end, resource):
     key_index = index
     key_indent = indentation(lines[index])
-    script = None
+    item_index, script = key_index, ""
     index += 1
     while index < end:
         line = lines[index]
@@ -811,138 +1035,701 @@ def extract_item(lines, index, end, resource, in_resources):
         list_item = re.match(r"-(?:\s|$)", content)
         if indent < key_indent or (indent == key_indent and not list_item):
             break
-        check_template_line(lines, index, resource, in_resources)
-        if script is not None:
-            reject(lines, index, resource, "runCommand block must have exactly one item; expected the end of the block")
+        check_template_line(lines, index, resource)
+        if script:
+            reject("R3.SingleItem", lines, index, resource, "R3 runCommand expected the block to end after its single item",
+                   allowlist=True)
+        item_indent = key_indent + 2
+        if not line.startswith(" " * item_indent + "- "):
+            reject("R3.ItemIndent", lines, index, resource,
+                   f"R3 mainSteps shape expected one runCommand item at indent {item_indent}", allowlist=True)
 
         item_index = index
         index += 1
         if content == "- |":
             if resource != UPGRADE_DOCUMENT:
-                reject(lines, item_index, resource, f"runCommand literal item is allowed only in {UPGRADE_DOCUMENT}")
+                reject("R4.LiteralPlacement", lines, item_index, resource,
+                       f"runCommand literal item is allowed only in {UPGRADE_DOCUMENT}")
             body, index = literal_body(lines, index, end, indent)
             while body and not body[-1].strip():
                 body.pop()
             if "\n".join(body) != PINNED_UPGRADE_SCRIPT:
                 diff = difflib.unified_diff(PINNED_UPGRADE_SCRIPT.split("\n"), body,
                                             fromfile="pinned", tofile="found", lineterm="")
-                sys.exit(f"{UPGRADE_DOCUMENT}: upgrade script differs from the pinned copy; review the change and "
-                         "update the pin in this test\n" + "\n".join(diff))
-            check_upgrade_heredoc(body, lines, item_index + 1)
+                reject("S3.UpgradePin", lines, item_index + 1, resource,
+                       "upgrade script differs from the pinned copy; expected the pinned literal body starting here",
+                       details="\nReview the change and update the pin in this test.\n" + "\n".join(diff))
             script = "\n".join(body) + "\n"
         else:
-            operator_item = OPERATOR_ITEM.fullmatch(content)
-            if not operator_item:
-                reject(lines, item_index, resource, "runCommand item is not an allowed operator call")
+            if not OPERATOR_ITEM.fullmatch(content):
+                reject("R4.OperatorCall", lines, item_index, resource, "runCommand item is not an allowed operator call")
             if resource == UPGRADE_DOCUMENT:
-                reject(lines, item_index, resource, "runCommand item must be a literal Bash heredoc (- |)")
-            script = operator_item[1] + "\n"
-    if script is None:
-        reject(lines, key_index if index == end else index, resource,
+                reject("R4.UpgradeLiteral", lines, item_index, resource, "runCommand item must be a literal Bash heredoc (- |)")
+            script = content.removeprefix("- '").removesuffix("'") + "\n"
+    if not script:
+        reject("R3.ZeroItems", lines, key_index if index == end else index, resource,
                "runCommand block has zero items; expected one runCommand item")
-    return script, index
+    return script, item_index, index
 
 def template_sections(lines):
-    start, resource, in_resources = 0, None, False
+    start, resource, section = 0, None, None
     for index, line in enumerate(lines):
-        if not is_yaml_content(line):
-            continue
-        top_level = re.match(r"^\S.*?:(?:\s|$)", line)
-        header = re.fullmatch(r"  ([A-Za-z0-9]+):", line) if in_resources else None
+        top_level = line in TEMPLATE_SECTIONS
+        header = SECTION_KEY.fullmatch(line) if section == "Resources:" else None
         if top_level or header:
-            yield start, index, resource, in_resources
+            yield start, index, resource, section
             start = index
             if top_level:
-                in_resources = line == "Resources:"
+                section = line
             resource = header[1] if header else None
-    yield start, len(lines), resource, in_resources
+    yield start, len(lines), resource, section
 
-def check_step_shape(lines, step, end, resource, block_ends):
+def check_section_keys(lines):
+    headers = {}
+    section = None
+    entry = None
+    first = False
+    for index, line in enumerate(lines):
+        if line in TEMPLATE_SECTIONS:
+            section = line
+            headers[section] = {}
+            entry = None
+        elif section and is_yaml_content(line):
+            indent = indentation(line)
+            if indent > 2:
+                if entry is not None and first and indent != 4:
+                    reject("G2.EntryIndent", lines, index, entry,
+                           "expected the first line under a section key at indentation 4")
+                if indent == 3:
+                    reject("G2.OddIndent", lines, index, entry,
+                           "indentation 3 is not accepted inside a section; use 4")
+                first = False
+                continue
+            match = SECTION_KEY.fullmatch(line)
+            if match is None:
+                reject("G2.SectionKey", lines, index, None, "expected a section key of the form '  Name:'")
+                continue
+            name = match[1]
+            if name[0].isdigit() or name.lower() in YAML_SCALAR_KEYS:
+                if name[0].isdigit():
+                    message = "a section key must start with a letter; rename it"
+                elif name.lower() == "null":
+                    message = f"{name} is the YAML null word, refused in any letter case; rename it"
+                else:
+                    message = f"{name} is a YAML boolean word, refused in any letter case; rename it"
+                reject("G2.ScalarKey", lines, index, name, message)
+            if name in headers[section]:
+                if section == "Resources:":
+                    reject("G2.DuplicateResource", lines, index, name, "expected a unique Resources logical id")
+                elif section == "Parameters:":
+                    reject("G2.DuplicateParameter", lines, index, name, "expected a unique Parameters key")
+                else:
+                    reject("G2.DuplicateSectionKey", lines, index, name, f"expected a unique {section[:-1]} key")
+            headers[section][name] = index
+            entry = name
+            first = True
+    return headers
+
+def check_oidc_pattern(lines, parameters):
+    patterns = [i for i, line in enumerate(lines) if line == OIDC_ALLOWED_PATTERN]
+    start = parameters.get(OIDC_PARAMETER)
+    if start is not None and len(patterns) == 1:
+        pin = patterns[0]
+        end = next((i for i in parameters.values() if i > start), lines.index("Rules:"))
+        if not start < pin < end:
+            reject("G4.OidcPlacement", lines, pin, OIDC_PARAMETER,
+                   "expected the pinned OIDC AllowedPattern inside GitHubOidcProviderArn")
+        for i in range(start + 1, end):
+            if i != pin and "AllowedPattern" in lines[i]:
+                reject("G4.OidcExtraAllowedPattern", lines, i, OIDC_PARAMETER,
+                       "GitHubOidcProviderArn may contain only the pinned AllowedPattern line")
+        return pin
+    index = start if start is not None else lines.index("Parameters:")
+    if len(patterns) > 1:
+        index = patterns[1]
+    reject("G4.OidcPattern", lines, index, OIDC_PARAMETER,
+           "expected GitHubOidcProviderArn in Parameters and its pinned OIDC AllowedPattern exactly once in the template")
+
+def require_line(guard, lines, index, end, resource, expected, rule, *, pattern=None):
+    pattern = re.escape(expected) if pattern is None else pattern
+    if index == end or not re.fullmatch(pattern, lines[index]):
+        reject(guard, lines, index, resource, f"{rule} expected {expected!r}", allowlist=True)
+
+def check_document_shape(lines, type_index, end, resource):
+    remaining = (i for i in range(type_index + 1, end) if is_yaml_content(lines[i]))
+    index = next(remaining, end)
+
+    def expect(guard, expected, rule="S1 document shape", *, pattern=None):
+        nonlocal index
+        require_line(guard, lines, index, end, resource, expected, rule, pattern=pattern)
+        index = next(remaining, end)
+
+    expect("S1.Properties", "    Properties:")
+    if index < end and lines[index].startswith("      Name:"):
+        expect("S1.Name", "      Name: <lowercase letters, digits or hyphens>", pattern=r"      Name: [a-z0-9-]+")
+    for guard, required in (
+        ("S1.DocumentType", "      DocumentType: Command"),
+        ("S1.DocumentFormat", "      DocumentFormat: YAML"),
+        ("S1.UpdateMethod", "      UpdateMethod: NewVersion"),
+        ("S1.Content", "      Content:"),
+        ("S1.SchemaVersion", '        schemaVersion: "2.2"'),
+    ):
+        expect(guard, required)
+    expect("S1.Description", "        description: <plain, single-line text>",
+           pattern=r"        description: [A-Za-z][A-Za-z0-9 ,.()/-]*")
+
+    declared = {}
+    if index < end and lines[index] == "        parameters:":
+        parameter_rule = "S2 parameters expected a unique CommitSha, ImageDigest or RequestId declaration at indent 10"
+        index = next(remaining, end)
+        while True:
+            match = re.fullmatch(r"          ([A-Za-z0-9]+):", lines[index]) if index < end else None
+            name = match[1] if match else ""
+            pattern = PARAMETER_PATTERNS.get(name)
+            if pattern is None:
+                reject("S2.ParameterName", lines, index, resource, parameter_rule, allowlist=True)
+            if name in declared:
+                reject("S2.UniqueParameter", lines, index, resource, parameter_rule, allowlist=True)
+            declared[name] = index
+            index = next(remaining, end)
+            expect("S2.ParameterType", "            type: String", f"S2 {name}")
+            expect("S2.ParameterPattern", f'            allowedPattern: "{pattern}"', f"S2 {name}")
+            if index == end or lines[index] == "        mainSteps:":
+                break
+
+    require_line("S1.MainSteps", lines, index, end, resource, "        mainSteps:", "S1 document shape")
+    return index, declared
+
+def check_parameter_uses(lines, item, resource, script, declared):
+    used = set()
+    first_script_line = item + (resource == UPGRADE_DOCUMENT)
+    for index, line in enumerate(script.splitlines(), start=first_script_line):
+        for name in re.findall(r"\{\{ ([A-Za-z]+) \}\}", line):
+            if name not in declared:
+                reject("S2.UndeclaredUse", lines, index, resource, f"S2 parameters expected a declaration for {{{{ {name} }}}}",
+                       allowlist=True)
+            used.add(name)
+
+    for name, index in declared.items():
+        if name not in used:
+            reject("S2.UnusedDeclaration", lines, index, resource, f"S2 parameters expected {{{{ {name} }}}} in the runCommand item",
+                   allowlist=True)
+
+def check_step_shape(lines, step, end, resource):
     indent = indentation(lines[step])
     expected = (
-        (2, SHELL_ACTION),
-        (4, r"name: [A-Za-z][A-Za-z0-9]*"),
-        (4, "inputs:"),
-        (6, r'timeoutSeconds: "[0-9]+"'),
-        (6, "runCommand:"),
+        ("R3.Action", 2, SHELL_ACTION),
+        ("R3.Name", 4, r"name: [A-Za-z][A-Za-z0-9]*"),
+        ("R3.Inputs", 4, "inputs:"),
+        ("R3.TimeoutSeconds", 6, r'timeoutSeconds: "[0-9]+"'),
+        ("R3.RunCommand", 6, "runCommand:"),
     )
     remaining = (i for i in range(step + 1, end) if is_yaml_content(lines[i]))
-    for offset, pattern in expected:
+    for guard, offset, pattern in expected:
         index = next(remaining, end)
         required_indent = indent + offset
         if index == end or not re.fullmatch(" " * required_indent + pattern, lines[index]):
-            reject(lines, index, resource, f"mainSteps shape expected {pattern!r} at indent {required_indent}")
+            reject(guard, lines, index, resource, f"R3 mainSteps shape expected {pattern!r} at indent {required_indent}",
+                   allowlist=True)
+    return index
 
-    item = next(remaining, end)
-    item_indent = indent + 8
-    if item == end or not lines[item].startswith(" " * item_indent + "- "):
-        reject(lines, item, resource, f"mainSteps shape expected one runCommand item at indent {item_indent}")
-    extra = next((i for i in remaining if i >= block_ends[index]), end)
-    if extra != end:
-        reject(lines, extra, resource, "mainSteps shape expected the resource to end after the runCommand item")
+def check_template(lines):
+    sections = list(template_sections(lines))
+    yaml_spans = list(template_yaml_spans(lines, sections))
+    for start, end, resource in yaml_spans:
+        for index in range(start, end):
+            check_trailing_space(lines, index, resource)
+    check_top_level(lines)
+    headers = check_section_keys(lines)
+    for start, end, resource in yaml_spans:
+        for index in range(start, end):
+            check_line_delimiters(lines, index, resource)
+    oidc_pin = check_oidc_pattern(lines, headers["Parameters:"])
+    scripts, upgrade_body_start = [], None
+    resources_line = 0
+    for start, end, resource, section in sections:
+        if start < end and lines[start] == "Resources:":
+            resources_line = start
 
-def extract_scripts(lines):
-    scripts, blocks_per_action = [], []
-    documents = set()
-    for index, end, resource, in_resources in template_sections(lines):
-        action_index = document_line = None
-        steps, block_ends = [], {}
-        while index < end:
+        types = [i for i in range(start, end) if lines[i] == SSM_DOCUMENT_TYPE]
+        if resource and types:
+            first = next(i for i in range(start + 1, end) if is_yaml_content(lines[i]))
+            for index in types:
+                if index != first:
+                    reject("S1.Type", lines, index, resource, "expected a resource header directly above",
+                           allowlist=True)
+            step, declared = check_document_shape(lines, types[0], end, resource)
+            command = check_step_shape(lines, step, end, resource)
+            for index in range(start, command + 1):
+                if is_yaml_content(lines[index]):
+                    check_template_line(lines, index, resource)
+
+            script, item, block_end = extract_item(lines, command, end, resource)
+            extra = next((i for i in range(block_end, end) if is_yaml_content(lines[i])), end)
+            if extra != end:
+                reject("R3.ResourceEnd", lines, extra, resource,
+                       "R3 mainSteps shape expected the resource to end after the runCommand item",
+                       allowlist=True)
+            check_parameter_uses(lines, item, resource, script, declared)
+            if resource == UPGRADE_DOCUMENT:
+                upgrade_body_start = item + 1
+            scripts.append(script)
+            continue
+
+        for index in range(start, end):
             line = lines[index]
             if not is_yaml_content(line):
-                index += 1
                 continue
-            check_template_line(lines, index, resource, in_resources)
+            if index == oidc_pin:
+                continue
+            check_template_line(lines, index, resource, section)
             content = line.strip()
-            if resource and line == SSM_DOCUMENT_TYPE:
-                documents.add(resource)
-                document_line = index
+            if line == SSM_DOCUMENT_TYPE:
+                reject("S1.ResourceHeader", lines, index, resource,
+                       "expected a resource header directly above",
+                       allowlist=True)
             if content == "mainSteps:":
-                steps.append(index)
+                reject("R2.MainStepsPlacement", lines, index, resource,
+                       "expected mainSteps only within an AWS::SSM::Document resource",
+                       allowlist=True)
             if content == SHELL_ACTION:
-                action_index = len(blocks_per_action)
-                blocks_per_action.append(0)
+                reject("R5.ExtraAction", lines, index, resource,
+                       "expected aws:runShellScript actions only within AWS::SSM::Document resources", allowlist=True)
             if content == "runCommand:":
-                if action_index is not None:
-                    blocks_per_action[action_index] += 1
-                script, block_end = extract_item(lines, index, end, resource, in_resources)
-                scripts.append((resource, script))
-                block_ends[index] = block_end
-                index = block_end
-            else:
-                index += 1
+                reject("R5.ExtraRunCommand", lines, index, resource,
+                       "expected runCommand blocks only within AWS::SSM::Document resources", allowlist=True)
+    if upgrade_body_start is None:
+        reject("S3.UpgradeRequired", lines, resources_line, UPGRADE_DOCUMENT,
+               "expected exactly one runCommand item in the upgrade document")
+    return scripts, upgrade_body_start
 
-        if document_line is None:
-            if steps:
-                reject(lines, steps[0], resource, "mainSteps is allowed only in an AWS::SSM::Document resource")
-        elif not steps:
-            reject(lines, document_line, resource, "AWS::SSM::Document must have exactly one mainSteps line; found none")
-        elif len(steps) != 1:
-            reject(lines, steps[1], resource, "AWS::SSM::Document must have exactly one mainSteps line; expected one")
-        else:
-            check_step_shape(lines, steps[0], end, resource, block_ends)
+def check_rejected(name, guard, check, *args, expected_diagnostic=None):
+    try:
+        check(*args)
+    except AllowlistError as error:
+        if error.guard != guard:
+            sys.exit(f"SSM allowlist self-test: {name} was rejected by {error.guard}, expected {guard}")
+        if expected_diagnostic is not None and str(error) != expected_diagnostic:
+            sys.exit(f"SSM allowlist self-test: {name} expected {expected_diagnostic!r}, got {error}")
+    else:
+        sys.exit(f"SSM allowlist self-test: {name} ({guard}) was not rejected")
 
-    action_count, block_count, document_count = len(blocks_per_action), len(scripts), len(documents)
-    if (not scripts or action_count != block_count or block_count != document_count
-            or any(count != 1 for count in blocks_per_action)):
-        sys.exit(f"found {action_count} aws:runShellScript actions, {block_count} runCommand blocks, "
-                 f"and {document_count} AWS::SSM::Document resources; expected one block per action "
-                 "and matching totals")
-    if sum(resource == UPGRADE_DOCUMENT for resource, _ in scripts) != 1:
-        resources_line = lines.index("Resources:")
-        reject(lines, resources_line, None, f"{UPGRADE_DOCUMENT} must have exactly one runCommand item")
-    return scripts
+def check_template_bytes(data):
+    return check_template(template_lines(data))
+
+def check_mutations(lines):
+    def find(fixture, what, candidates):
+        match = next(candidates, None)
+        if match is None:
+            sys.exit(f"SSM allowlist self-test: fixture {fixture} could not find {what}")
+        return match
+
+    def line_index(fixture, text, start=0, end=None):
+        end = len(lines) if end is None else end
+        return find(fixture, repr(text), (i for i in range(start, end) if lines[i] == text))
+
+    def before(index, *replacement):
+        return slice(index, index), replacement
+
+    def replace(index, *replacement):
+        return slice(index, index + 1), replacement
+
+    parameters = line_index("duplicate-oidc-pattern", "Parameters:")
+    template_description = find("invalid-template-description", "the top-level Description line",
+                                (i for i in range(parameters) if lines[i].startswith("Description: ")))
+    rules = line_index("duplicate-oidc-pattern", "Rules:")
+    resources = line_index("duplicate-resources", "Resources:")
+    outputs = line_index("extra-top-level-key", "Outputs:")
+    oidc = line_index("duplicate-oidc-pattern", OIDC_ALLOWED_PATTERN, parameters + 1, rules)
+
+    headers = {match[1] for line in lines if (match := SECTION_KEY.fullmatch(line))}
+
+    def free_logical_id(stem):
+        name = stem
+        suffix = 1
+        while name in headers:
+            name = f"{stem}{suffix}"
+            suffix += 1
+        return name
+
+    operator_document = free_logical_id("SsmContractFixtureDocument")
+    iam_role = free_logical_id("SsmContractFixtureRole")
+    indent_fixture = free_logical_id("SsmContractIndentFixture")
+    document_fixture = [
+        f"  {operator_document}:",
+        SSM_DOCUMENT_TYPE,
+        "    Properties:",
+        "      Name: ssm-contract-fixture",
+        "      DocumentType: Command",
+        "      DocumentFormat: YAML",
+        "      UpdateMethod: NewVersion",
+        "      Content:",
+        '        schemaVersion: "2.2"',
+        "        description: Contract fixture",
+        "        mainSteps:",
+        "          " + SHELL_ACTION,
+        "            name: contractFixture",
+        "            inputs:",
+        '              timeoutSeconds: "60"',
+        "              runCommand:",
+        "                - '/usr/local/sbin/babyjamjam-ci-operator status preview'",
+    ]
+    role_fixture = [f"  {iam_role}:", "    Type: AWS::IAM::Role", "    Properties:"]
+    (start, ssm_type, properties, named, doc_type, doc_format, update, content, schema, description,
+     step, action, name, inputs, timeout, command, item) = range(outputs, outputs + len(document_fixture))
+    end = iam_start = item + 1
+    iam_end = iam_start + len(role_fixture)
+    lines = lines[:outputs] + document_fixture + role_fixture + lines[outputs:]
+    outputs = iam_end
+    try:
+        check_template(lines)
+    except AllowlistError as error:
+        sys.exit(f"SSM allowlist self-test: fixture base was rejected by {error.guard}: {error}")
+
+    upgrade_start, upgrade_end, _, _ = find(
+        "upgrade-body-one-char", UPGRADE_DOCUMENT,
+        (entry for entry in template_sections(lines) if entry[2] == UPGRADE_DOCUMENT),
+    )
+    upgrade_item = line_index("upgrade-body-one-char", LITERAL_ITEM, upgrade_start, upgrade_end)
+    parameters_key = "        parameters:"
+    commit_declaration = ("          CommitSha:", "            type: String",
+                          f'            allowedPattern: "{PARAMETER_PATTERNS["CommitSha"]}"')
+    commit_use = '                - \'/usr/local/sbin/babyjamjam-ci-operator deploy preview "{{ CommitSha }}"\''
+    unknown_use = '                - \'/usr/local/sbin/babyjamjam-ci-operator diagnostics preview "{{ Other }}"\''
+
+    def document_parameters(*declarations, call=commit_use):
+        return slice(step, item + 1), (parameters_key, *declarations, *lines[step:item], call)
+
+    # Each tuple makes one splice against the fixture base. Fixture contents are never executed.
+    fixtures = (
+        ("tab-in-comment", "F1.Charset", before(resources, "# reviewed\tcomment")),
+        ("nel-in-comment", "F1.Charset", before(resources, "# reviewed\x85comment")),
+        ("cr-in-comment", "F1.Charset", before(resources, "# reviewed\r")),
+        ("invalid-template-description", "F2.TopLevelKey", replace(template_description, 'Description: "Fixture"')),
+        ("extra-top-level-key", "F2.TopLevelKey", before(outputs, "Notes: here")),
+        ("duplicate-resources", "F2.TopLevelKey", before(resources, "Resources:")),
+        ("reordered-top-level-keys", "F2.TopLevelKey",
+         (slice(parameters, resources), lines[rules:resources] + lines[parameters:rules])),
+        ("missing-outputs", "F2.MissingTopLevelKey", (slice(outputs, None), ())),
+        ("outputs-backslash", "F3.Backslash", before(outputs + 1, f"  {iam_role}:", r'    Value: "a\b"')),
+        ("non-ssm-backslash", "F3.Backslash", before(iam_start + 1, r'    Metadata: "a\b"')),
+        ("oidc-pattern-outside-parameters", "F3.Backslash", before(iam_start + 2, "  " + OIDC_ALLOWED_PATTERN)),
+        ("unclosed-double-quote", "G1.QuoteForm", before(iam_start + 1, '    Metadata: "fixture')),
+        ("unclosed-single-quote", "G1.QuoteForm", before(iam_start + 1, "    Metadata: 'fixture")),
+        ("quote-in-plain-key", "G1.QuoteForm", before(iam_start + 1, '    Note"x: "open')),
+        ("apostrophe-in-description", "G1.QuoteForm", before(iam_start + 1, "    Description: The node's agent")),
+        ("quote-in-comment", "G1.CommentQuote", before(properties + 1, '    # "fixture"')),
+        ("trailing-space", "G1.TrailingSpace", before(iam_start + 1, "    DeletionPolicy: Retain ")),
+        ("unclosed-square-bracket", "G1.FlowForm", before(iam_start + 1, "    Metadata: [fixture")),
+        ("unclosed-brace", "G1.FlowForm", before(iam_start + 1, "    Metadata: {fixture")),
+        ("bracket-in-plain-key", "G1.FlowForm", before(iam_start + 1, "    Note]x: [open")),
+        ("block-scalar-indent-indicator", "G1.BlockScalarForm", before(iam_start + 1, "    Metadata: |2")),
+        ("anchor-in-value", "G1.Indicator", before(iam_start + 1, "    Metadata: &fixture []")),
+        ("padded-section-key", "G2.SectionKey", before(iam_end, f"  {iam_role} :")),
+        ("quoted-section-key", "G2.SectionKey", before(iam_end, f'  "{iam_role}": {{}}')),
+        ("section-entry-indent-six", "G2.EntryIndent",
+         before(iam_end, f"  {indent_fixture}:", "      Type: AWS::CloudFormation::WaitConditionHandle")),
+        ("indent-three-after-entry-start", "G2.OddIndent",
+         before(iam_end, f"  {indent_fixture}:", "    Type: AWS::CloudFormation::WaitConditionHandle",
+                "   DeletionPolicy: Retain")),
+        ("duplicate-ssm-resource", "G2.DuplicateResource", before(end, *lines[start:end])),
+        ("duplicate-iam-resource", "G2.DuplicateResource", before(iam_end, *lines[iam_start:iam_end])),
+        ("duplicate-parameters-key", "G2.DuplicateParameter", before(rules, f"  {iam_role}:", f"  {iam_role}:")),
+        ("duplicate-rules-key", "G2.DuplicateSectionKey", before(resources, f"  {iam_role}:", f"  {iam_role}:")),
+        ("duplicate-outputs-key", "G2.DuplicateSectionKey", before(outputs + 1, f"  {iam_role}:", f"  {iam_role}:")),
+        ("missing-oidc-pattern", "G4.OidcPattern", replace(oidc)),
+        ("duplicate-oidc-pattern", "G4.OidcPattern", before(oidc + 1, OIDC_ALLOWED_PATTERN)),
+        ("duplicate-oidc-pattern-outside-parameter", "G4.OidcPattern", before(iam_start + 1, OIDC_ALLOWED_PATTERN)),
+        ("oidc-pattern-outside-parameter", "G4.OidcPlacement",
+         replace(oidc, f"  {iam_role}:", "    Type: String", OIDC_ALLOWED_PATTERN)),
+        ("oidc-extra-allowed-pattern", "G4.OidcExtraAllowedPattern", before(oidc + 1, '    AllowedPattern: ".*"')),
+        ("quoted-run-command-key", "R1.RunCommand", before(iam_start + 1, '    "runCommand": fixture')),
+        ("main-steps-outside-document", "R2.MainStepsPlacement", before(iam_start + 1, "    mainSteps:")),
+        ("ssm-type-without-resource", "S1.ResourceHeader", before(resources + 1, lines[ssm_type])),
+        ("misplaced-type", "S1.Type", before(start + 1, "    Metadata: {}")),
+        ("resource-metadata", "S1.Properties", replace(properties, "    Metadata:")),
+        ("invalid-document-name", "S1.Name", replace(named, '      Name: "operator"')),
+        ("session-document-type", "S1.DocumentType", replace(doc_type, "      DocumentType: Session")),
+        ("document-format-json", "S1.DocumentFormat", replace(doc_format, "      DocumentFormat: JSON")),
+        ("document-update-method", "S1.UpdateMethod", replace(update, "      UpdateMethod: Replace")),
+        ("document-content-key", "S1.Content", replace(content, "      Body:")),
+        ("extra-properties-key", "S1.Content", before(content, "      Tags: []")),
+        ("document-schema-version", "S1.SchemaVersion", replace(schema, '        schemaVersion: "2.0"')),
+        ("quoted-description", "S1.Description", replace(description, '        description: "Reviewed description"')),
+        ("missing-main-steps", "S1.MainSteps", replace(step, "        steps:")),
+        ("missing-step-action", "R3.Action", replace(action, "          - note: fixture")),
+        ("invalid-step-name", "R3.Name", replace(name, "            name: invalid-name")),
+        ("missing-inputs-key", "R3.Inputs", replace(inputs, "            arguments:")),
+        ("unquoted-timeout", "R3.TimeoutSeconds", replace(timeout, lines[timeout].replace('"', ""))),
+        ("missing-run-command-key", "R3.RunCommand", replace(command, "              commands:")),
+        ("extra-input-key", "R3.RunCommand", before(command, "              label: fixture")),
+        ("second-step", "R3.ResourceEnd", before(item + 1, *lines[action:item + 1])),
+        ("run-item-indent", "R3.ItemIndent", replace(item, "  " + lines[item])),
+        ("second-run-item", "R3.SingleItem", before(item + 1, lines[item])),
+        ("zero-run-items", "R3.ZeroItems", replace(item)),
+        ("operator-call-suffix", "R4.OperatorCall", replace(item, lines[item][:-1] + "; id'")),
+        ("operator-call-in-upgrade", "R4.UpgradeLiteral", (slice(upgrade_item, upgrade_end), (commit_use,))),
+        ("loose-commit-sha-pattern", "S2.ParameterPattern",
+         document_parameters(*commit_declaration[:2], '            allowedPattern: "^.*$"')),
+        ("parameter-string-list", "S2.ParameterType",
+         document_parameters(commit_declaration[0], "            type: StringList", commit_declaration[2])),
+        # An unknown name has no mapped pattern. Match the pattern check's interpolation of None
+        # and reference the name in a valid call so only the name guard can reject this fixture.
+        ("unknown-parameter", "S2.ParameterName",
+         document_parameters("          Other:", commit_declaration[1], '            allowedPattern: "None"',
+                             call=unknown_use)),
+        ("duplicate-parameter", "S2.UniqueParameter", document_parameters(*commit_declaration, *commit_declaration)),
+        ("undeclared-parameter", "S2.UndeclaredUse", replace(item, unknown_use)),
+        ("unused-parameter", "S2.UnusedDeclaration",
+         before(step, parameters_key, *commit_declaration)),
+        ("upgrade-body-one-char", "S3.UpgradePin", replace(upgrade_item + 1, lines[upgrade_item + 1] + ".")),
+        ("missing-upgrade-document", "S3.UpgradeRequired", (slice(upgrade_start, upgrade_end), ())),
+        ("non-ssm-action", "R5.ExtraAction", before(iam_start + 1, "    Metadata:", "      " + SHELL_ACTION)),
+        ("non-ssm-run-command", "R5.ExtraRunCommand",
+         before(iam_start + 1, "    Metadata:", "      runCommand:", "        - fixture")),
+    )
+    for name, want, (location, replacement) in fixtures:
+        mutated = lines.copy()
+        mutated[location] = replacement
+        check_rejected(name, want, check_template_bytes, "\n".join(mutated).encode("utf-8"))
+
+    # Keep the expected wording, found line, and hint independent of the checker.
+    pinned_diagnostics = (
+        ("quoted-ssm-type", "R1.Type", '    Type: "AWS::SSM::Document"',
+         "this line contains AWS::SSM::, so it must be exactly '    Type: AWS::SSM::Document'"
+         '; found:     Type: "AWS::SSM::Document"'
+         "; this contract test pins the SSM documents — if the change is intended, "
+         "update the allowlist in this test in the same change"),
+        ("run-document-action", "R1.Action", "    - action: aws:runDocument",
+         "this line begins with action and a colon, so it must be exactly '- action: aws:runShellScript'"
+         "; found:     - action: aws:runDocument"
+         "; this contract test pins the SSM documents — if the change is intended, "
+         "update the allowlist in this test in the same change"),
+        ("quoted-action-scalar", "R1.Action", '    - "action: restart the service"',
+         "this line begins with action and a colon, so it must be exactly '- action: aws:runShellScript'"
+         '; found:     - "action: restart the service"'
+         "; this contract test pins the SSM documents — if the change is intended, "
+         "update the allowlist in this test in the same change"),
+        ("plain-action-scalar", "R1.Action", "    - action:x",
+         "this line begins with action and a colon, so it must be exactly '- action: aws:runShellScript'"
+         "; found:     - action:x"
+         "; this contract test pins the SSM documents — if the change is intended, "
+         "update the allowlist in this test in the same change"),
+        ("note", "R1.RunShellScript", "    note: aws:runShellScript",
+         "this line contains runShellScript, so it must be exactly '- action: aws:runShellScript'"
+         "; found:     note: aws:runShellScript"
+         "; this contract test pins the SSM documents — if the change is intended, "
+         "update the allowlist in this test in the same change"),
+        ("run-command-in-comment", "R1.RunCommand", "    Key: x # runCommand",
+         "this line contains runCommand, so it must be exactly 'runCommand:'"
+         "; found:     Key: x # runCommand"
+         "; this contract test pins the SSM documents — if the change is intended, "
+         "update the allowlist in this test in the same change"),
+        ("quoted-main-steps-key", "R1.MainSteps", '    "mainSteps": fixture',
+         "this line contains mainSteps, so it must be exactly 'mainSteps:'"
+         '; found:     "mainSteps": fixture'
+         "; this contract test pins the SSM documents — if the change is intended, "
+         "update the allowlist in this test in the same change"),
+    )
+    pinned_index = iam_start + 1
+    for name, guard, line, expected_text in pinned_diagnostics:
+        mutated = lines[:pinned_index] + [line] + lines[pinned_index:]
+        expected = f"{iam_role}: line {pinned_index + 1}: {expected_text}"
+        check_rejected(name, guard, check_template, mutated, expected_diagnostic=expected)
+
+    generic = (
+        "is only accepted as one whole quoted value ending the line "
+        '''(key: "text", - 'text', or "key": value); reword the text or quote the whole value'''
+    )
+    comment = "a comment may not follow a quoted value; put it on its own line"
+    comment_quote = """comments may not contain ' or "; remove it"""
+    doubled = "a doubled quote is not accepted; reword the text or use the other kind of quote"
+    value_tail = "text follows the closing quote; quote the whole value or reword it"
+    quoted_key_value_tail = (
+        'text follows the closing quote; a quoted key takes one unquoted value ("key": value), '
+        'so reword the value without quotes'
+    )
+    item_tail = "text follows the closing quote; reword it so that the whole item is one quoted text"
+    key_separator = 'a quoted key must be followed directly by a colon and one space ("key": value)'
+    key_quote = 'a key may only be quoted with double quotes ("key": value)'
+    key_needs_value = 'a quoted key needs a value on the same line ("key": value)'
+    unquoted_value = (
+        'a quoted key takes an unquoted value ("key": value); '
+        'remove the quotes if the value reads the same without them, otherwise use an unquoted key'
+    )
+    quoted_key_required = (
+        'a quoted key takes an unquoted value ("key": value); '
+        'remove the quotes if the value reads the same without them, otherwise reword the value (this key must stay quoted)'
+    )
+    nested_item = "a quote is not accepted in a nested item (- - …); use a single-level item or text without quotes"
+    unclosed = "this quote is not closed on the same line"
+    one_space = "exactly one space is accepted here"
+    pinned_form = "; fixing the quotes will not be enough: "
+    quote_diagnostics = (
+        ("nested-quoted-item", '    - - "x"', 7, nested_item),
+        ("nested-item-marker-boundaries", '    -  - "x"', 8, nested_item),
+        ("near-nested-item-marker", '    - -prefix "value"', 15, f'" {generic}'),
+        ("nested-item-with-quote-tail", "    - - 'x' y", 7, nested_item),
+        ("nested-quoted-key", '    - - "x": y', 7, nested_item),
+        ("nested-item-with-quoted-value", "        - - Key: 'v'", 11, nested_item),
+        ("nested-item-with-quote-in-plain-text", '    - - text "x"', 7, nested_item),
+        ("three-leading-items", '    - - - "x"', 7, nested_item),
+        ("plain-key-quote-column", '      Note"x: "open', 11, f'" {generic}'),
+        ("plain-description-quote-column", "      Description: Lets the node's agent talk", 33, f"' {generic}"),
+        ("comment-after-quoted-value", '    Key: "a" # c', 13, comment),
+        ("padded-comment-after-quoted-value", '    Key: "a"  # c', 13, comment),
+        ("space-only-after-comment-marker", '    Key: "a"# c', 13, comment),
+        ("space-only-before-comment-marker", '    Key: "a" #c', 13, comment),
+        ("unspaced-comment-after-quoted-value", '    Key: "a"#c', 13, comment),
+        ("comment-after-quoted-item", '    - "a" # c', 10, comment),
+        ("unspaced-comment-after-quoted-item", '    - "x"#c', 10, comment),
+        ("doubled-single-quote", "    Key: 'it''s'", 14, doubled),
+        ("doubled-double-quote", '    Key: "a""b"', 13, doubled),
+        ("different-quote-after-quoted-value", '''    Key: "a"'b''', 13, value_tail),
+        ("text-after-quoted-value", '      Description: "Fast" deploy role for the node', 26, value_tail),
+        ("text-after-tagged-quoted-value", '    Key: !Sub "a" b', 18, value_tail),
+        ("space-before-quoted-value", '    Key:  "a"', 10, one_space),
+        ("spacing-before-comment-order", '    Description:  "Fixture"# note', 18, one_space),
+        ("bare-quoted-key", '    "a":', 8, key_needs_value),
+        ("padded-bare-quoted-key", '    "a" :', 8, key_needs_value),
+        ("twice-padded-bare-quoted-key", '    "a"  :', 8, key_needs_value),
+        ("padded-bare-quoted-item-key", '    - "a" :', 10, key_needs_value),
+        ("padded-quoted-key-with-value", '    "a" : b', 8, key_separator),
+        ("space-after-quoted-key", '    "Key" : value', 10, key_separator),
+        ("two-spaces-after-quoted-key", '    "k"  : value', 8, key_separator),
+        ("no-space-after-colon", '    "Key":value', 10, key_separator),
+        ("quoted-key-and-value", '      "a:b": "c"', 14, unquoted_value),
+        ("quoted-key-and-string-boolean", '    "k": "true"', 10, unquoted_value),
+        ("quoted-key-and-tagged-quoted-value",
+         '                "aws:SourceArn": !Sub "arn:${AWS::Partition}:ssm:x"', 39, unquoted_value),
+        ("quoted-key-and-ref-quoted-value", '    "k": !Ref "v"', 15, unquoted_value),
+        ("quoted-key-and-padded-value", '    "k":  "v"', 10, one_space),
+        ("quoted-key-and-padded-tagged-value", '    "k": !Sub  "v"', 15, one_space),
+        ("quoted-value-tail-order", '    "k": prefix "v" # comment', 17, f'" {generic}'),
+        ("quoted-key-and-unclosed-value", '    "k": "abc', 10, unclosed),
+        ("quoted-key-and-doubled-quote", "    \"k\": 'it''s'", 14, doubled),
+        ("quoted-key-and-doubled-double-quote", '    "k": "v""w"', 13, doubled),
+        ("quoted-key-and-unspaced-comment", '    "k": "v"#c', 13, comment),
+        ("quoted-key-and-spaced-comment", '    "k": "v" # c', 13, comment),
+        ("quoted-key-and-value-tail", "    \"k\": 'v'tail", 13, quoted_key_value_tail),
+        ("quoted-key-and-punctuation-after-value", "    \"k\": 'v'?&On", 13, quoted_key_value_tail),
+        ("quoted-key-and-space-after-value", '    "k": "v" x', 13, quoted_key_value_tail),
+        ("quoted-key-and-tagged-value-tail", '    "k": !Sub "v"x', 18, quoted_key_value_tail),
+        ("tag-inside-plain-value", '    "k": x !Sub "v"', 17, f'" {generic}'),
+        ("text-after-single-quoted-item", "    - 'x' y", 10, item_tail),
+        ("text-after-double-quoted-item", '    - "x" y', 10, item_tail),
+        ("colon-after-quoted-item-tail", '    "x" y: z', 8, item_tail),
+        ("single-quoted-key", "    'Key': value", 5, key_quote),
+        ("bare-single-quoted-key-order", "    'Key':", 5, key_quote),
+        ("padded-single-quoted-key", "    'Key' : value", 5, key_quote),
+        ("double-quote-in-trailing-comment", '    Key: a #"x', 13, comment_quote),
+        ("apostrophe-in-trailing-comment", "    Key: a # it's", 16, comment_quote),
+        ("quote-after-unspaced-hash", '    Key: a#"x', 12, f'" {generic}'),
+        ("quote-in-flow-value", '    Key: [a, "b"]', 14, f'" {generic}'),
+        ("unclosed-quote-column", '    Key: "abc', 10, unclosed),
+        ("hash-inside-quoted-key", '      "Support #1": Contact "Ops"', 29, f'" {generic}'),
+        ("comment-after-quoted-key", '      "Support Team": Ops # "primary"', 29, comment_quote),
+        ("quoted-boolean-key-and-value", '    "On": "x"', 11, quoted_key_required),
+        ("quoted-uppercase-boolean-key-and-value", '    "TRUE": "x"', 13, quoted_key_required),
+        ("quoted-leading-space-boolean-key-and-value", '    " On": "x"', 12, quoted_key_required),
+        ("quoted-trailing-space-boolean-key-and-value", '    "On ": "x"', 12, quoted_key_required),
+        ("quoted-leading-space-key-and-value", '    " a": "x"', 11, quoted_key_required),
+        ("quoted-near-scalar-key-and-value", '    "Online": "x"', 15, unquoted_value),
+        ("quoted-tag-like-key-and-value", '    "!a": "x"', 11, quoted_key_required),
+        ("quoted-digit-key-and-value", '    "1": "x"', 10, quoted_key_required),
+        ("quoted-tilde-key-and-value", '    "~": "x"', 10, quoted_key_required),
+        ("quoted-key-with-internal-space-and-value", '    "a b": "x"', 12, quoted_key_required),
+        ("quoted-empty-key-and-value", '    "": "x"', 9, quoted_key_required),
+        ("quoted-plain-punctuation-key-and-value", '    "a/b-c.d_e": "x"', 18, unquoted_value),
+        ("quoted-key-and-padded-plain-value-with-comment", "    \"k\":  value # it's", 21, comment_quote),
+        ("quoted-key-and-padded-comment", '    "k":  # "c"', 13, comment_quote),
+        ("quoted-key-and-padded-tagged-plain-value", '    "k": !Sub  x "y"', 18, f'" {generic}'),
+        ("quoted-action-and-value", '    "action": "x"', 15,
+         unquoted_value + pinned_form +
+         "this line begins with action and a colon, so it must be exactly '- action: aws:runShellScript'"),
+        ("quoted-run-command-and-value", '    "runCommand": "x"', 19,
+         unquoted_value + pinned_form + "this line contains runCommand, so it must be exactly 'runCommand:'"),
+        ("quoted-main-steps-and-value", '    "mainSteps": "x"', 18,
+         unquoted_value + pinned_form + "this line contains mainSteps, so it must be exactly 'mainSteps:'"),
+        ("quoted-ssm-type-and-value", '    "AWS::SSM::Document": "x"', 27,
+         unquoted_value + pinned_form +
+         "this line contains AWS::SSM::, so it must be exactly '    Type: AWS::SSM::Document'"),
+        ("quoted-run-shell-script-with-tail", '    Key: "runShellScript" tail', 26,
+         value_tail + pinned_form +
+         "this line contains runShellScript, so it must be exactly '- action: aws:runShellScript'"),
+        ("plain-quoted-value-with-tail", '    Key: "x" tail', 13, value_tail),
+        ("quoted-pinned-type", '    "Type": "AWS::SSM::Document"', 13, unquoted_value),
+        ("quoted-pinned-main-steps", '        "mainSteps":', 20, key_needs_value),
+        ("quoted-pinned-action", '          - "action": "aws:runShellScript"', 23, unquoted_value),
+        ("single-quoted-pinned-type-key", "    'Type': AWS::SSM::Document", 5, key_quote),
+        ("quoted-padded-pinned-type", '    "Type":  "AWS::SSM::Document"', 13,
+         one_space + pinned_form +
+         "this line contains AWS::SSM::, so it must be exactly '    Type: AWS::SSM::Document'"),
+        ("action-with-split-main-steps", "    - action: the first mainStep's", 33,
+         f"' {generic}" + pinned_form +
+         "this line begins with action and a colon, so it must be exactly '- action: aws:runShellScript'"),
+        ("padded-quoted-action-scalar", '    -  "action: x"', 7,
+         one_space + pinned_form +
+         "this line begins with action and a colon, so it must be exactly '- action: aws:runShellScript'"),
+        ("quote-splits-main-steps", "      Description: Runs the first mainStep's command", 43, f"' {generic}"),
+        ("quote-splits-run-command", '    Key: run"Command" x', 13, f'" {generic}'),
+    )
+    quote_index = iam_start + 2
+    for name, line, column, message in quote_diagnostics:
+        mutated = lines[:quote_index] + [line] + lines[quote_index:]
+        expected = f"{iam_role}: line {quote_index + 1}: column {column}: {message}; found: {line}"
+        check_rejected(name, "G1.QuoteForm", check_template, mutated, expected_diagnostic=expected)
+
+    scalar_key_diagnostics = (
+        ("digit-section-key", "1Ghost", "a section key must start with a letter; rename it"),
+        ("yaml-boolean-section-key", "On", "On is a YAML boolean word, refused in any letter case; rename it"),
+        ("mixed-case-boolean-section-key", "yEs", "yEs is a YAML boolean word, refused in any letter case; rename it"),
+        ("yaml-null-section-key", "Null", "Null is the YAML null word, refused in any letter case; rename it"),
+        ("mixed-case-null-section-key", "nULL", "nULL is the YAML null word, refused in any letter case; rename it"),
+    )
+    for name, key, message in scalar_key_diagnostics:
+        entry = [f"  {key}:", "    Type: AWS::CloudFormation::WaitConditionHandle"]
+        mutated = lines[:iam_end] + entry + lines[iam_end:]
+        expected = f"{key}: line {iam_end + 1}: {message}; found: {entry[0]}"
+        check_rejected(name, "G2.ScalarKey", check_template, mutated, expected_diagnostic=expected)
+
+    # Exercise placement with the exact body so the pin accepts it when placement is unchecked.
+    literal = [lines[command], *lines[upgrade_item:upgrade_end]]
+    check_rejected("literal-outside-upgrade", "R4.LiteralPlacement", extract_item,
+                   literal, 0, len(literal), operator_document)
+
+def check_upgrade_mutations():
+    body = ["# fixture", UPGRADE_OPENER, "upgrade_fixture() {", "  :", "}", "upgrade_fixture", UPGRADE_DELIMITER]
+    fixtures = (
+        ("heredoc-comment", "S3.HeredocComment", ["# << fixture", *body[1:]]),
+        ("heredoc-opener", "S3.HeredocOpener", [body[0], "fixture", *body[2:]]),
+        ("heredoc-definition", "S3.HeredocDefinition", [*body[:2], "upgrade_fixture(){", *body[3:]]),
+        ("heredoc-early-terminator", "S3.HeredocEarlyTerminator", [*body[:3], UPGRADE_DELIMITER, *body[3:]]),
+        ("heredoc-missing-brace", "S3.HeredocMissingBrace", body[:4]),
+        ("heredoc-closing-brace", "S3.HeredocClosingBrace", [*body[:4], "} # fixture", *body[5:]]),
+        ("heredoc-function-call", "S3.HeredocCall", [*body[:5], "other_fixture", body[6]]),
+        ("heredoc-terminator", "S3.HeredocTerminator", body[:-1]),
+        ("heredoc-trailing-content", "S3.HeredocTrailingContent", [*body, "fixture"]),
+    )
+    for name, guard, mutated in fixtures:
+        check_rejected(name, guard, check_upgrade_heredoc, mutated, mutated, 0)
+    parse = subprocess.CompletedProcess(["/bin/bash", "-n"], 2, stderr="/bin/bash: line 2: fixture syntax error\n")
+    check_rejected("bash-syntax", "S3.BashSyntax", check_upgrade_bash, body, 0, 1, parse)
 
 template, out_dir = map(Path, sys.argv[1:])
-lines = template.read_text().split("\n")
+try:
+    lines = template_lines(template.read_bytes())
+    scripts, upgrade_body_start = check_template(lines)
+    check_mutations(lines)
+    check_upgrade_mutations()
+    # Only the exact pinned script reaches these syntax checks.
+    opener_offset, bash_body = check_upgrade_heredoc(PINNED_UPGRADE_SCRIPT.split("\n"), lines, upgrade_body_start)
+    parse = subprocess.run(["/bin/bash", "-n"], input=bash_body, text=True, env={}, stderr=subprocess.PIPE)
+    check_upgrade_bash(lines, upgrade_body_start, opener_offset, parse)
+except AllowlistError as error:
+    sys.exit(str(error))
 
-# The template includes a comment mentioning the action. The same marker in a
-# non-comment field must be rejected even though it cannot start a shell action.
-note = "note: aws:runShellScript"
-if unsupported_template_line(note) != f"unsupported aws:runShellScript line form; expected {SHELL_ACTION!r}":
-    reject([*lines, note], len(lines), None, "non-comment runShellScript negative control did not reject the note")
-
-for number, (_, script) in enumerate(extract_scripts(lines), start=1):
+for number, script in enumerate(scripts, start=1):
     (out_dir / f"{number}.sh").write_text(script)
 SSM_SHELL_CHECK
 if command -v dash >/dev/null 2>&1; then

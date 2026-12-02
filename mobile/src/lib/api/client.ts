@@ -2,13 +2,19 @@ import axios, { AxiosError, AxiosRequestConfig, InternalAxiosRequestConfig } fro
 import { parse } from "cookie";
 
 import { invalidateAuthUser } from "@/lib/auth/invalidate-auth-user";
-import { refreshApplicationSession } from "@/lib/auth/session-refresh";
+import { getApplicationSessionRefreshGeneration, refreshApplicationSession } from "@/lib/auth/session-refresh";
 import { getServerRuntimeConfig } from "@/lib/env";
 import { captureApiError, captureSessionRefreshNetworkError } from "@/lib/observability/capture-service-record-error";
 
 const API_BASE_URL = typeof window === 'undefined'
     ? getServerRuntimeConfig().backendBaseUrl
     : '/api';
+
+type RequestRetryState = {
+    _networkRetry?: boolean;
+    _appAuthRetry?: boolean;
+    _appAuthGeneration?: number;
+};
 
 export const api = axios.create({
     baseURL: API_BASE_URL,
@@ -17,7 +23,10 @@ export const api = axios.create({
 });
 
 api.interceptors.request.use(
-    (config: InternalAxiosRequestConfig) => {
+    (config: InternalAxiosRequestConfig & RequestRetryState) => {
+        if (typeof window !== "undefined") {
+            config._appAuthGeneration = getApplicationSessionRefreshGeneration();
+        }
         // If the request is made from the server, get the token from the headers
         if (typeof document === "undefined" && config.headers?.cookie) {
             const cookieMap = parse(config.headers.cookie as string);
@@ -35,10 +44,7 @@ api.interceptors.request.use(
 api.interceptors.response.use(
     (res) => res,
     async (err: AxiosError) => {
-        const originalRequest = err.config as AxiosRequestConfig & {
-            _networkRetry?: boolean;
-            _appAuthRetry?: boolean;
-        };
+        const originalRequest = err.config as AxiosRequestConfig & RequestRetryState;
         const originalRequestMethod = (originalRequest?.method ?? "get").toLowerCase();
 
         if (err.response?.status === 403) {
@@ -86,7 +92,7 @@ api.interceptors.response.use(
             originalRequest._appAuthRetry = true;
 
             try {
-                await refreshApplicationSession();
+                await refreshApplicationSession(originalRequest._appAuthGeneration);
                 return api(originalRequest);
             } catch (refreshError) {
                 try {

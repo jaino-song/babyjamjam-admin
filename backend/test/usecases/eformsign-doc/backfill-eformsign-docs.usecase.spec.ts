@@ -1,3 +1,4 @@
+import type { EntityChangeInput } from "application/services/entity-change-event-bus.service";
 import {
     BackfillEformsignDocsError,
     BackfillEformsignDocsUsecase,
@@ -7,6 +8,10 @@ import { EformsignDocStaleUpdateError } from "domain/repositories/eformsign-doc.
 import { EformsignApiDocumentResponse } from "domain/repositories/eformsign.client.interface";
 import { EformsignApiError } from "infrastructure/api/eformsign-api.error";
 import { normalizeEformsignDocumentResponse } from "infrastructure/api/eformsign-response.normalizer";
+import {
+    collectDeferredEntityChangeHint,
+    isEntityChangeHintsDeferred,
+} from "infrastructure/database/entity-change-deferral";
 import { Logger } from "@nestjs/common";
 import * as serviceRecordSentry from "infrastructure/observability/service-record-sentry";
 
@@ -54,6 +59,113 @@ describe("BackfillEformsignDocsUsecase", () => {
     afterEach(() => {
         jest.clearAllMocks();
         jest.restoreAllMocks();
+    });
+
+    describe("page-scoped realtime hints", () => {
+        const documents = ["page-one-a", "page-one-b", "page-two-a"].map((id) => createRemoteDocument(id));
+        const secondPageOffset = 2;
+
+        function setupPages(
+            onPersist: (document: EformsignApiDocumentResponse) => void,
+            onFetch?: (skip: number) => void,
+        ) {
+            const emptyPage = { documents: [], total_rows: 0 };
+            const client = {
+                getInProgressDocumentsPage: jest.fn(async (_token: string, _limit: number, skip: number) => {
+                    onFetch?.(skip);
+                    return {
+                        documents: skip === 0 ? documents.slice(0, secondPageOffset) : documents.slice(secondPageOffset),
+                        total_rows: documents.length,
+                    };
+                }),
+                getCompletedDocumentsPage: jest.fn().mockResolvedValue(emptyPage),
+                getRejectedDocumentsPage: jest.fn().mockResolvedValue(emptyPage),
+            };
+            const repository = { findByDocumentIdUnscoped: jest.fn().mockResolvedValue(null) };
+            const mirror = {
+                mirrorRemoteDocument: jest.fn(async (document: EformsignApiDocumentResponse) => {
+                    onPersist(document);
+                    return { documentId: document.id };
+                }),
+            };
+            const usecase = new BackfillEformsignDocsUsecase(
+                client as never, createBoundary() as never, repository as never, mirror as never,
+            );
+            return { usecase, mirror };
+        }
+
+        it("defers while persisting each document but not while fetching pages", async () => {
+            const persisted: Array<[string, boolean]> = [];
+            const fetched: Array<[number, boolean]> = [];
+            const { usecase } = setupPages(
+                (document) => { persisted.push([document.id, isEntityChangeHintsDeferred()]); },
+                (skip) => { fetched.push([skip, isEntityChangeHintsDeferred()]); },
+            );
+
+            await expect(usecase.execute({}, TEST_PRINCIPAL)).resolves.toMatchObject({ created: 3 });
+
+            expect(persisted).toEqual(documents.map(({ id }) => [id, true]));
+            expect(fetched).toEqual([[0, false], [secondPageOffset, false], [0, false], [secondPageOffset, false]]);
+        });
+
+        it("emits each distinct first-page hint once before the next page is fetched", async () => {
+            const bus = { emit: jest.fn<void, [EntityChangeInput]>() };
+            const collected: boolean[] = [];
+            const emitCountsWhilePersisting: number[] = [];
+            let hintsAtSecondFetch: EntityChangeInput[] | undefined;
+            const { usecase } = setupPages(
+                (document) => {
+                    if (document.id === "page-two-a") return;
+                    collected.push(
+                        collectDeferredEntityChangeHint(bus, null, "document"),
+                        collectDeferredEntityChangeHint(bus, "branch-a", "document"),
+                        collectDeferredEntityChangeHint(bus, null, "client"),
+                    );
+                    emitCountsWhilePersisting.push(bus.emit.mock.calls.length);
+                },
+                (skip) => {
+                    if (skip === secondPageOffset && hintsAtSecondFetch === undefined) {
+                        hintsAtSecondFetch = bus.emit.mock.calls.map(([hint]) => hint);
+                    }
+                },
+            );
+
+            await expect(usecase.execute({}, TEST_PRINCIPAL)).resolves.toMatchObject({ created: 3 });
+
+            expect(hintsAtSecondFetch).toEqual([
+                { branchId: null, kind: "document" },
+                { branchId: "branch-a", kind: "document" },
+                { branchId: null, kind: "client" },
+            ]);
+            expect(collected).toEqual([true, true, true, true, true, true]);
+            expect(emitCountsWhilePersisting).toEqual([0, 0]);
+            expect(bus.emit).toHaveBeenCalledTimes(3);
+        });
+
+        it("flushes the partial page and propagates the original lost-lease error", async () => {
+            const bus = { emit: jest.fn() };
+            const collected: boolean[] = [];
+            const { usecase, mirror } = setupPages(() => {
+                collected.push(collectDeferredEntityChangeHint(bus, null, "document"));
+            });
+            const leaseCheck = jest.spyOn(usecase as unknown as {
+                assertCanContinue: typeof usecase["assertCanContinue"];
+            }, "assertCanContinue");
+            const shouldContinue = jest.fn().mockReturnValue(true)
+                .mockReturnValueOnce(true).mockReturnValueOnce(true).mockReturnValueOnce(true)
+                .mockReturnValueOnce(false);
+
+            const execution = usecase.execute({ shouldContinue }, TEST_PRINCIPAL);
+
+            await expect(execution).rejects.toThrow("Eformsign document backfill lost its execution lease");
+            const lostLease = leaseCheck.mock.results[3];
+            expect(lostLease?.type).toBe("throw");
+            await expect(execution).rejects.toBe(lostLease?.value);
+            expect(mirror.mirrorRemoteDocument).toHaveBeenCalledTimes(1);
+            expect(mirror.mirrorRemoteDocument).toHaveBeenCalledWith(documents[0], { allowAssignedUpdate: true });
+            expect(bus.emit.mock.calls).toEqual([[{ branchId: null, kind: "document" }]]);
+            expect(collected).toEqual([true]);
+        });
     });
 
     it.each(["__system__:reconciliation", "branch-1"])("heals retained INITIAL tombstones after the sweep with scope %s", async branchId => {
