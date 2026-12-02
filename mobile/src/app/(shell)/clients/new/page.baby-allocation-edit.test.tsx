@@ -463,27 +463,105 @@ it.each([
   expect(await saved()).toEqual(body);
 });
 
-async function openWithVoucherYearsPending(type: string) {
+function renderWithVoucherYearsPending(client: Client) {
   mockVoucherYears = { isPending: true };
-  mockMissingCatalogYear = 2026;
-  const { queryClient, rerender } = await open(unconfirmed({
-    ...signedContract({ secondaryEmployeeName: "이보조" }),
-    type,
-    providers: [providers[0]],
-  }));
-  await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalled());
-  go(1);
+  get.mockResolvedValue({ data: client });
+  const { queryClient, rerender } = renderWizard();
   return () => rerender(
     <QueryClientProvider client={queryClient}><NewClientPage /></QueryClientProvider>,
   );
 }
 
-it("does not save a hidden contract secondary after voucher years reveal a one-provider type", async () => {
-  const rerenderWizard = await openWithVoucherYearsPending("B가1형");
-  const secondaryWhileYearsPending = (provider(1) as HTMLSelectElement).value;
+async function openWithContractAndVoucherYearsPending(type: string) {
+  const rerenderWizard = renderWithVoucherYearsPending(unconfirmed({
+    ...signedContract({ secondaryEmployeeName: "이보조" }),
+    type,
+    providers: [providers[0]],
+  }));
+  await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalled());
+  return rerenderWizard;
+}
+
+it("withholds the edit form until voucher years settle", async () => {
+  const client = confirmed();
+  const rerenderWizard = renderWithVoucherYearsPending(client);
+  await waitFor(() => expect(store.getState().name).toBe(client.name));
+
+  expect(screen.getByRole("status", { name: "불러오는 중" })).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "기본 정보" })).not.toBeInTheDocument();
+  expect(document.querySelector("input, select, textarea")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "다음" })).toBeDisabled();
 
   mockVoucherYears = { data: [2025], isPending: false };
   rerenderWizard();
+  expect(screen.queryByRole("status", { name: "불러오는 중" })).not.toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "기본 정보" })).toBeVisible();
+  expect(field("name")).toHaveValue(client.name);
+  expect(screen.getByRole("button", { name: "다음" })).toBeEnabled();
+});
+
+it("shows the client retry state even while voucher years are pending", async () => {
+  get.mockRejectedValueOnce(new Error("Client request failed"));
+  const client = confirmed();
+  const rerenderWizard = renderWithVoucherYearsPending(client);
+
+  const retry = await screen.findByRole("button", { name: "다시 시도" });
+  expect(screen.queryByRole("status", { name: "불러오는 중" })).not.toBeInTheDocument();
+  fireEvent.click(retry);
+  await waitFor(() => expect(store.getState().name).toBe(client.name));
+  expect(screen.getByRole("status", { name: "불러오는 중" })).toBeVisible();
+
+  mockVoucherYears = { data: [2025], isPending: false };
+  rerenderWizard();
+  expect(await screen.findByRole("heading", { name: "기본 정보" })).toBeVisible();
+});
+
+it("saves the contract secondary with an address-only edit after voucher years settle", async () => {
+  const rerenderWizard = await openWithContractAndVoucherYearsPending("B가2형");
+
+  mockVoucherYears = { data: [2025], isPending: false };
+  rerenderWizard();
+  await screen.findByRole("heading", { name: "기본 정보" });
+  choose(field("address"), "인천시 연수구");
+  fireEvent.click(screen.getByRole("button", { name: "다음" }));
+  fireEvent.click(screen.getByRole("button", { name: "다음" }));
+  save();
+
+  expect(await saved()).toEqual({ address: "인천시 연수구", secondaryEmployeeId: 13 });
+});
+
+it("prefills and saves a legacy contract secondary without waiting for voucher prices", async () => {
+  mockLoadingPriceType = "B가1형";
+  await open(confirmed({
+    ...signedContract({ secondaryEmployeeName: "이보조" }),
+    type: "B가1형",
+    secondaryEmployee: null,
+    fetalType: undefined,
+    fetalConfirmation: undefined,
+    babyCount: undefined,
+    babies: undefined,
+    providers: undefined,
+    historicalMaxOrdinal: undefined,
+    babyAssignments: undefined,
+    allocationVersion: undefined,
+  }));
+  await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalled());
+  go(1);
+  expect(provider(1)).toHaveDisplayValue("이보조");
+  go(2);
+  save();
+  expect(await saved()).toEqual({ secondaryEmployeeId: 13 });
+});
+
+it("does not save a hidden contract secondary after voucher years reveal a one-provider type", async () => {
+  mockMissingCatalogYear = 2026;
+  const rerenderWizard = await openWithContractAndVoucherYearsPending("B가1형");
+  const secondaryWhileYearsPending = store.getState().secondaryEmployeeId;
+
+  mockVoucherYears = { data: [2025], isPending: false };
+  rerenderWizard();
+  await screen.findByRole("heading", { name: "기본 정보" });
+  go(1);
   const secondary = screen.getByLabelText("보조 제공인력 1");
   expect(secondary).toBeDisabled();
   expect(secondary).toHaveValue("");
@@ -492,16 +570,19 @@ it("does not save a hidden contract secondary after voucher years reveal a one-p
   save();
   // Check the PATCH first so a regression exposes the hidden write even if it also filled the picker early.
   expect(await saved()).not.toHaveProperty("secondaryEmployeeId");
-  expect(secondaryWhileYearsPending).toBe("");
+  expect(secondaryWhileYearsPending).toBeNull();
 });
 
 it("prefills a contract secondary after the final voucher year admits a two-provider type", async () => {
-  const rerenderWizard = await openWithVoucherYearsPending("B가2형");
-  expect(provider(1)).toHaveValue("");
+  mockMissingCatalogYear = 2026;
+  const rerenderWizard = await openWithContractAndVoucherYearsPending("B가2형");
+  expect(store.getState().secondaryEmployeeId).toBeNull();
 
   mockVoucherYears = { data: [2025], isPending: false };
   mockLoadingPriceType = "B가2형";
   rerenderWizard();
+  await screen.findByRole("heading", { name: "기본 정보" });
+  go(1);
   expect(provider(1)).toHaveValue("");
 
   mockLoadingPriceType = undefined;
@@ -513,11 +594,14 @@ it("prefills a contract secondary after the final voucher year admits a two-prov
 });
 
 it("prefills a contract secondary when voucher years fail and the fallback catalog still has no rules", async () => {
-  const rerenderWizard = await openWithVoucherYearsPending("B가1형");
-  expect(provider(1)).toHaveValue("");
+  mockMissingCatalogYear = 2026;
+  const rerenderWizard = await openWithContractAndVoucherYearsPending("B가1형");
+  expect(store.getState().secondaryEmployeeId).toBeNull();
 
   mockVoucherYears = { isPending: false, isError: true };
   rerenderWizard();
+  await screen.findByRole("heading", { name: "기본 정보" });
+  go(1);
   expect(provider(1)).toHaveDisplayValue("이보조");
   go(2);
   save();

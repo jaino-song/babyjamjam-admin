@@ -321,7 +321,6 @@ export default function NewClientPage() {
   // Do not replace the opening snapshot when the query refetches under an open draft.
   const [openedClient, setOpenedClient] = useState<Client>();
   const editingClient = openedClient?.id === editingClientId ? openedClient : undefined;
-  const isLoadingEditForm = isEditMode && !editingClient;
   const allocationSnapshot = editingClient && hasClientAllocationProjection(editingClient) ? editingClient : undefined;
   const allocationVersion = allocationSnapshot?.allocationVersion;
   const { data: employees = [], isLoading: isEmployeesLoading } = useEmployees({
@@ -407,6 +406,7 @@ export default function NewClientPage() {
   // cleared (never left stale), a notice is shown and saving is blocked until it is resolved.
   const [endDateUnsupported, setEndDateUnsupported] = useState(false);
   const { data: voucherYears = [], isPending: areVoucherYearsPending } = useVoucherYears();
+  const isLoadingEditForm = isEditMode && (!editingClient || areVoucherYearsPending);
   const resolvedVoucherYear = useMemo(
     () => voucherYear ?? resolveVoucherLookupYear(store.endDate, voucherYears),
     [store.endDate, voucherYear, voucherYears],
@@ -781,7 +781,7 @@ export default function NewClientPage() {
     // Wait for the final year's capacity, not the fallback pickers shown during lookup.
     if (
       hydratedStore.type !== store.type || hydratedStore.endDate !== store.endDate ||
-      (store.voucherClient && store.type && (areVoucherYearsPending || isPriceLoading))
+      (showsVoucherAllocation && store.type && (areVoucherYearsPending || isPriceLoading))
     ) return;
 
     pendingContractSecondaryIdRef.current = null;
@@ -807,6 +807,7 @@ export default function NewClientPage() {
     providerCapacity,
     setField,
     setPricesManuallyEdited,
+    showsVoucherAllocation,
     store.actualPrice,
     store.address,
     store.birthday,
@@ -820,7 +821,6 @@ export default function NewClientPage() {
     store.secondaryEmployeeId,
     store.startDate,
     store.type,
-    store.voucherClient,
   ]);
 
   useEffect(() => {
@@ -1839,18 +1839,20 @@ export default function NewClientPage() {
           </header>
 
           <section className={styles.wizardContent} data-component="mobile_clients-new_screen_root_page_wizard">
-            <div className={styles.wizardHeader} data-component="mobile_clients-new_screen_root_page_wizard_header">
-              <div className={styles.progressRow} data-component="mobile_clients-new_screen_root_page_wizard_header_progress-row">
-                <div className={styles.progressTrack} data-component="mobile_clients-new_screen_root_page_wizard_header_progress-row_progress-track" aria-hidden="true">
-                  <div className={styles.progressFill} data-component="mobile_clients-new_screen_root_page_wizard_header_progress-row_progress-track_progress-fill" style={{ width: `${progress}%` }} />
+            {!isLoadingEditForm ? (
+              <div className={styles.wizardHeader} data-component="mobile_clients-new_screen_root_page_wizard_header">
+                <div className={styles.progressRow} data-component="mobile_clients-new_screen_root_page_wizard_header_progress-row">
+                  <div className={styles.progressTrack} data-component="mobile_clients-new_screen_root_page_wizard_header_progress-row_progress-track" aria-hidden="true">
+                    <div className={styles.progressFill} data-component="mobile_clients-new_screen_root_page_wizard_header_progress-row_progress-track_progress-fill" style={{ width: `${progress}%` }} />
+                  </div>
+                  <div className={styles.stepCount} data-component="mobile_clients-new_screen_root_page_wizard_header_progress-row_step-count">
+                    <span>{activeStep + 1}</span> / {WIZARD_STEPS.length} 단계
+                  </div>
                 </div>
-                <div className={styles.stepCount} data-component="mobile_clients-new_screen_root_page_wizard_header_progress-row_step-count">
-                  <span>{activeStep + 1}</span> / {WIZARD_STEPS.length} 단계
-                </div>
+                <h1 className={styles.stepTitle}>{activeStepMeta.title}</h1>
+                <p className={styles.stepDesc}>{activeStepMeta.desc}</p>
               </div>
-              <h1 className={styles.stepTitle}>{activeStepMeta.title}</h1>
-              <p className={styles.stepDesc}>{activeStepMeta.desc}</p>
-            </div>
+            ) : null}
 
             <div className={styles.formScroll} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll">
               {saveProblemMessage ? (
@@ -1917,7 +1919,7 @@ export default function NewClientPage() {
               ) : null}
 
               {isLoadingEditForm ? (
-                failedToLoadClient && !isFetchingClient ? (
+                !editingClient && failedToLoadClient && !isFetchingClient ? (
                   <QueryErrorState
                     dataComponent="mobile_clients-new_screen_root_page_wizard_form-scroll_client-load-error"
                     onRetry={() => { void refetchClient(); }}
