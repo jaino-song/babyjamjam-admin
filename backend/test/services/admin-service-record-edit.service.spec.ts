@@ -4109,11 +4109,10 @@ describe("AdminServiceRecordEditService resume replan", () => {
         };
     }
 
-    async function previewAndConfirmHousehold(
+    async function startHouseholdDraft(
         source: ServiceRecordEditSource,
         changes: ServiceRecordEditJsonValue,
         household: ServiceRecordEditHouseholdSnapshot,
-        beforePreview?: (service: AdminServiceRecordEditService) => void,
     ) {
         const harness = createHarness({ source });
         const started = await harness.service.startDraft(BRANCH_ID, CLIENT_ID, ACTOR_ID, {});
@@ -4121,6 +4120,16 @@ describe("AdminServiceRecordEditService resume replan", () => {
         const activeDraft = { ...started.draft, changes };
         const repository = harness.repository as typeof harness.repository & { loadDraftWithSource: jest.Mock };
         repository.loadDraftWithSource = jest.fn().mockResolvedValue({ draft: activeDraft, source, household });
+        return { harness, activeDraft, repository };
+    }
+
+    async function previewAndConfirmHousehold(
+        source: ServiceRecordEditSource,
+        changes: ServiceRecordEditJsonValue,
+        household: ServiceRecordEditHouseholdSnapshot,
+        beforePreview?: (service: AdminServiceRecordEditService) => void,
+    ) {
+        const { harness, activeDraft, repository } = await startHouseholdDraft(source, changes, household);
         beforePreview?.(harness.service);
         const preview = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
             expectedDraftVersion: activeDraft.draftVersion,
@@ -4348,6 +4357,10 @@ describe("AdminServiceRecordEditService resume replan", () => {
         });
 
         const moveHouseholdSession = { sessions: [{ sessionIndex: 3, serviceDate: "2026-09-04" }] };
+        const outdatedScreenReason = {
+            code: "HOUSEHOLD_SCREEN_OUTDATED",
+            message: "화면이 오래되어 이 변경을 확인할 수 없어요. 페이지를 새로 고친 뒤 다시 시도해 주세요.",
+        };
 
         function householdFixture() {
             const source = { ...previewSourceSnapshot(), sharedHousehold: true };
@@ -4397,6 +4410,60 @@ describe("AdminServiceRecordEditService resume replan", () => {
             void period;
             void assignmentPeriods;
             expect(previewId).toBe(hashPreviewPayload(rest));
+        });
+
+        it("a household preview is blocked for a caller that cannot display it", async () => {
+            const { source, household } = householdFixture();
+            const { harness, activeDraft } = await startHouseholdDraft(source, moveHouseholdSession, household);
+            const preview = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+                expectedDraftVersion: activeDraft.draftVersion,
+            }, { householdDisplay: false });
+
+            expect(preview).not.toHaveProperty("household");
+            expect(preview).not.toHaveProperty("period");
+            expect(preview).not.toHaveProperty("assignmentPeriods");
+            expect(preview.blockingReasons).toEqual([outdatedScreenReason]);
+            expect(preview.signatureMetadata.treatment).toBe("manual_review");
+        });
+
+        it("and its confirm is refused and prepares no plan", async () => {
+            const { source, household } = householdFixture();
+            const { harness, activeDraft, repository } = await startHouseholdDraft(source, moveHouseholdSession, household);
+            const previewDto = { expectedDraftVersion: activeDraft.draftVersion };
+            const preview = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, previewDto, { householdDisplay: true });
+            const blocked = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, previewDto, { householdDisplay: false });
+            expect(preview.household).toBeDefined();
+
+            const write = jest.fn();
+            repository.confirmDraft.mockImplementation(async ({ prepare }: ServiceRecordEditConfirmInput) => {
+                write(prepare({ draft: activeDraft, source, household }));
+                return { status: "confirmed" };
+            });
+
+            await expect(harness.service.confirmDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+                ...previewDto,
+                previewId: preview.previewId,
+                idempotencyKey: "11111111-1111-4111-8111-111111111111",
+            }, { householdDisplay: false })).rejects.toMatchObject({
+                status: 409,
+                response: {
+                    code: "REQUEST_STALE",
+                    previewId: blocked.previewId,
+                    sourceCaseVersion: preview.sourceCaseVersion,
+                    sourceFingerprint: preview.sourceFingerprint,
+                },
+            });
+            expect(write).not.toHaveBeenCalled();
+        });
+
+        it("a caller that gives no options can display households", async () => {
+            const { source, household } = householdFixture();
+            const { harness, activeDraft } = await startHouseholdDraft(source, moveHouseholdSession, household);
+            const preview = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+                expectedDraftVersion: activeDraft.draftVersion,
+            });
+
+            expect(preview.household?.records).toHaveLength(2);
         });
 
         it("returns the household plan from prepare", async () => {
@@ -4804,6 +4871,20 @@ describe("AdminServiceRecordEditService resume replan", () => {
             })]);
         });
 
+        it("a household blocked by the planner shows only the outdated-screen reason to such a caller", async () => {
+            const { source, sibling, household } = householdFixture();
+            const { harness, activeDraft } = await startHouseholdDraft(source, moveHouseholdSession, {
+                ...household,
+                participants: [],
+                nonParticipants: [{ caseId: sibling.caseId, babyName: sibling.header.babyName, reason: "finalized" }],
+            });
+            const preview = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+                expectedDraftVersion: activeDraft.draftVersion,
+            }, { householdDisplay: false });
+
+            expect(preview.blockingReasons).toEqual([outdatedScreenReason]);
+        });
+
         it("the dry run passes the snapshot's household", async () => {
             const { source, sibling, household } = householdFixture();
             const { harness, activeDraft, preview } = await previewAndConfirmHousehold(source, moveHouseholdSession, household);
@@ -4977,6 +5058,16 @@ describe("AdminServiceRecordEditService resume replan", () => {
             expect(preview).not.toHaveProperty("household");
             expect(prepare()).not.toHaveProperty("household");
             expect(preview.previewId).toBe("srp_de632c3193078914b4ba08e3440a6c988092b158aaa729bf155e04e4d5f4b4e5");
+        });
+
+        it("the flag does not change a preview without a household part", async () => {
+            const { harness, activeDraft, preview } = await previewAndConfirm(previewSourceSnapshot(), moveHouseholdSession);
+            const withoutHouseholdDisplay = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+                expectedDraftVersion: activeDraft.draftVersion,
+            }, { householdDisplay: false });
+
+            expect(withoutHouseholdDisplay.previewId).toBe("srp_de632c3193078914b4ba08e3440a6c988092b158aaa729bf155e04e4d5f4b4e5");
+            expect(withoutHouseholdDisplay).toStrictEqual(preview);
         });
 
         function expectKeptHouseholdPeriod({ preview, prepare }: Awaited<ReturnType<typeof previewAndConfirm>>) {
