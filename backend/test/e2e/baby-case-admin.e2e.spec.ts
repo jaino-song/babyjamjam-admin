@@ -1,3 +1,4 @@
+import type { ServiceRecordEditConfirmSiblingResult, ServiceRecordEditPreviewResponse } from "@babyjamjam/shared/types/service-record";
 import type { INestApplication } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { JwtModule, JwtService } from "@nestjs/jwt";
@@ -8,6 +9,7 @@ import request from "supertest";
 
 import { EformsignDocumentMirrorService } from "application/services/eformsign-document-mirror.service";
 import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
+import { getServiceRecordFinalizationDueAt } from "domain/constants/service-record-link-message";
 import { JwtStrategy } from "infrastructure/auth/jwt.strategy";
 import { getJwtSecret } from "infrastructure/auth/jwt-secret";
 import { PrismaService } from "infrastructure/database/prisma.service";
@@ -290,7 +292,7 @@ describeE2E("case-bound administration using the real app and PostgreSQL", () =>
         const revisionPath = `/admin/service-records/clients/${fixture.clientId}/revisions`;
         const { body: history } = await http.get(revisionPath).query({ caseId: record.id }).expect(200);
         expect(history).toMatchObject({ caseId: record.id, revisions: [{ id: confirmed.revisionId }] });
-        return confirmed.revisionId;
+        return { revisionId: confirmed.revisionId, preview, confirmed };
     }
 
     it("an unconfirmed existing case remains selectable without adoption", async () => {
@@ -471,7 +473,7 @@ describeE2E("case-bound administration using the real app and PostgreSQL", () =>
             const fixture = await seedFamily(db, { twins: true });
             const [first, second] = fixture.cases;
             const firstBefore = await readDay(first!.days[0]!.id);
-            const revisionId = await applyCorrection(fixture, second!);
+            const { revisionId } = await applyCorrection(fixture, second!);
             expect(await readDay(firstBefore.id)).toEqual(firstBefore);
             const http = await as(fixture);
             await http.get(`/admin/service-records/clients/${fixture.clientId}/revisions/${revisionId}/changes`)
@@ -481,7 +483,23 @@ describeE2E("case-bound administration using the real app and PostgreSQL", () =>
             expect(changes.sessions).toEqual([expect.objectContaining({ sessionIndex: 1 })]);
         });
 
-        it("moving the selected case day preserves sibling dates and the household schedule", async () => {
+        it("a notes-only correction writes nothing to the household", async () => {
+            const fixture = await seedFamily(db, { twins: true, sharedProvider: true });
+            const [first, second] = fixture.cases;
+            const readHousehold = () => Promise.all([
+                db.employee_schedule.findUniqueOrThrow({ where: { id: fixture.schedule.id } }),
+                db.client.findUniqueOrThrow({ where: { id: fixture.clientId }, omit: { serviceStatus: true } }),
+                db.service_record_case.findUniqueOrThrow({ where: { id: first!.record.id } }),
+            ]);
+            const before = await readHousehold();
+            const { preview, confirmed } = await applyCorrection(fixture, second!);
+
+            expect(preview).not.toHaveProperty("household");
+            expect(confirmed).not.toHaveProperty("siblings");
+            expect(await readHousehold()).toEqual(before);
+        });
+
+        it("moving the selected case day keeps the sibling's dates and moves the household period", async () => {
             const fixture = await seedFamily(db, { twins: true, sharedProvider: true });
             const [first, second] = fixture.cases;
             const firstDay = await readDay(first!.days[1]!.id);
@@ -500,20 +518,40 @@ describeE2E("case-bound administration using the real app and PostgreSQL", () =>
             const { body: preview } = await http.post(`${route}/preview`)
                 .send({ expectedDraftVersion: changed.draft.draftVersion }).expect(201);
             expect(preview.blockingReasons).toEqual([]);
+            const { after: { endDate: newEnd }, household }: ServiceRecordEditPreviewResponse = preview;
+            expect(newEnd).toBe("2026-09-15");
+            expect(household?.records).toHaveLength(2);
+            const siblingBefore = await db.service_record_case.findUniqueOrThrow({ where: { id: first!.record.id } });
             const { body: saved } = await http.post(`${route}/confirm`).send({
                 expectedDraftVersion: changed.draft.draftVersion, previewId: preview.previewId, idempotencyKey: randomUUID(),
             }).expect(201);
             expect(saved).toMatchObject({ caseId: second!.record.id, status: "confirmed" });
             expect(await readDay(firstDay.id)).toEqual(firstDay);
             expect(await readDay(secondDay.id)).toEqual({ ...secondDay, serviceDate: "2026-09-10" });
-            const [schedule, client, sibling] = await Promise.all([
+            const assignments = { where: { scheduleId: fixture.schedule.id } };
+            const [schedule, client, sibling, edited] = await Promise.all([
                 db.employee_schedule.findUniqueOrThrow({ where: { id: fixture.schedule.id } }),
                 db.client.findUniqueOrThrow({ where: { id: fixture.clientId } }),
-                db.service_record_case.findUniqueOrThrow({ where: { id: first!.record.id } }),
+                db.service_record_case.findUniqueOrThrow({ where: { id: first!.record.id }, include: { assignments } }),
+                db.service_record_case.findUniqueOrThrow({ where: { id: second!.record.id }, include: { assignments } }),
             ]);
-            for (const row of [schedule, client, sibling]) {
-                expect(row).toMatchObject({ startDate: START, endDate: END });
+            const period = { startDate: START, endDate: at(newEnd!) }; // The preview assertion above requires a date.
+            for (const row of [schedule, client, sibling, edited]) {
+                expect(row).toMatchObject(period);
             }
+            for (const record of [sibling, edited]) {
+                expect(record.assignments).toMatchObject([period]);
+                expect(record.finalizationDueAt).toEqual(getServiceRecordFinalizationDueAt(period.endDate));
+            }
+            expect(sibling.version).toBe(siblingBefore.version + 1);
+            expect(sibling.plannedSessions).toBeNull();
+            expect(saved.siblings).toEqual([{
+                caseId: siblingBefore.id,
+                caseVersion: siblingBefore.version + 1,
+                revisionId: null,
+                revisionNumber: null,
+                documentStatus: "not_required",
+            }] satisfies ServiceRecordEditConfirmSiblingResult[]);
         });
 
         it("keeping an explicit second case leaves sibling mismatch and household dates untouched", async () => {
