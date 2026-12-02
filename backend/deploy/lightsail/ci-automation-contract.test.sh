@@ -938,7 +938,7 @@ def pinned_form_error(line):
         if keyword in line and content != required:
             return guard, f"this line contains {keyword}, so it must be exactly {required!r}"
     if re.match(r"""^(-\s+)?["']?action["']?\s*:""", content) and content != SHELL_ACTION:
-        return "R1.Action", f"this line has an action key, so it must be exactly {SHELL_ACTION!r}"
+        return "R1.Action", f"this line begins with action and a colon, so it must be exactly {SHELL_ACTION!r}"
 
 def check_template_line(lines, index, resource, section="Resources:"):
     line = lines[index]
@@ -1501,8 +1501,18 @@ def check_mutations(lines):
          "; this contract test pins the SSM documents — if the change is intended, "
          "update the allowlist in this test in the same change"),
         ("run-document-action", "R1.Action", "    - action: aws:runDocument",
-         "this line has an action key, so it must be exactly '- action: aws:runShellScript'"
+         "this line begins with action and a colon, so it must be exactly '- action: aws:runShellScript'"
          "; found:     - action: aws:runDocument"
+         "; this contract test pins the SSM documents — if the change is intended, "
+         "update the allowlist in this test in the same change"),
+        ("quoted-action-scalar", "R1.Action", '    - "action: restart the service"',
+         "this line begins with action and a colon, so it must be exactly '- action: aws:runShellScript'"
+         '; found:     - "action: restart the service"'
+         "; this contract test pins the SSM documents — if the change is intended, "
+         "update the allowlist in this test in the same change"),
+        ("plain-action-scalar", "R1.Action", "    - action:x",
+         "this line begins with action and a colon, so it must be exactly '- action: aws:runShellScript'"
+         "; found:     - action:x"
          "; this contract test pins the SSM documents — if the change is intended, "
          "update the allowlist in this test in the same change"),
         ("note", "R1.RunShellScript", "    note: aws:runShellScript",
@@ -1636,7 +1646,7 @@ def check_mutations(lines):
         ("quoted-key-and-padded-tagged-plain-value", '    "k": !Sub  x "y"', 18, f'" {generic}'),
         ("quoted-action-and-value", '    "action": "x"', 15,
          unquoted_value + pinned_form +
-         "this line has an action key, so it must be exactly '- action: aws:runShellScript'"),
+         "this line begins with action and a colon, so it must be exactly '- action: aws:runShellScript'"),
         ("quoted-run-command-and-value", '    "runCommand": "x"', 19,
          unquoted_value + pinned_form + "this line contains runCommand, so it must be exactly 'runCommand:'"),
         ("quoted-main-steps-and-value", '    "mainSteps": "x"', 18,
@@ -1657,7 +1667,10 @@ def check_mutations(lines):
          "this line contains AWS::SSM::, so it must be exactly '    Type: AWS::SSM::Document'"),
         ("action-with-split-main-steps", "    - action: the first mainStep's", 33,
          f"' {generic}" + pinned_form +
-         "this line has an action key, so it must be exactly '- action: aws:runShellScript'"),
+         "this line begins with action and a colon, so it must be exactly '- action: aws:runShellScript'"),
+        ("padded-quoted-action-scalar", '    -  "action: x"', 7,
+         one_space + pinned_form +
+         "this line begins with action and a colon, so it must be exactly '- action: aws:runShellScript'"),
         ("quote-splits-main-steps", "      Description: Runs the first mainStep's command", 43, f"' {generic}"),
         ("quote-splits-run-command", '    Key: run"Command" x', 13, f'" {generic}'),
     )
