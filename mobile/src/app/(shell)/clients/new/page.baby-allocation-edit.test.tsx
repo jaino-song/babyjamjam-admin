@@ -540,7 +540,11 @@ it("saves the contract secondary with an address-only edit while voucher years a
   expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status).toBe("pending");
   choose(field("address"), "인천시 연수구");
   fireEvent.click(screen.getByRole("button", { name: "다음" }));
-  const secondaryBeforeSave = provider(1).value;
+  const secondaryPicker = provider(1);
+  if (!(secondaryPicker instanceof HTMLSelectElement)) {
+    throw new Error("Expected the mocked secondary provider picker to be a select");
+  }
+  const secondaryBeforeSave = secondaryPicker.value;
   fireEvent.click(screen.getByRole("button", { name: "다음" }));
   save();
   expect(await saved()).toEqual({ address: "인천시 연수구", secondaryEmployeeId: 13 });
