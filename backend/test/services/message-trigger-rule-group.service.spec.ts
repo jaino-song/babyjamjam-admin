@@ -169,7 +169,8 @@ function coreFixture() {
     };
     const sources = { isMessageAutomationParentEnabled: async () => parent, resolvePersistedRules: jest.fn(async (scope: string) => ({ rules: (await repository.findAll()).filter((rule) => rule.branchId === scope || rule.branchId === null).map((rule) => { if (!parent) rule.isActive = false; return rule; }), parentEnabled: parent })) };
     const templates = { getByKeyForBranch: jest.fn().mockResolvedValue({ customVariables: [] }) };
-    const core = new MessageTriggerService({} as never, {} as never, approval as never, repository as never, { findPendingByRuleIdsAndClientId: async () => [] } as never, {} as never,
+    const core = new MessageTriggerService({} as never, {} as never, approval as never, repository as never,
+        { findPendingByRuleIdsAndClientId: async () => [], findQuietHeldClientJobs: async () => [] } as never, {} as never,
         templates as never, { runExclusive: async <T>(_key: unknown, work: (transaction: Prisma.TransactionClient) => Promise<T>, transaction: Prisma.TransactionClient) => { locks.push("template"); return work(transaction); } } as never,
         { getMessageAutomationPolicyConfig: async () => ({ configuration: { ...defaultMessageAutomationPolicy(), defaultRuleSendTime: "11:45" } }) } as never,
         undefined, activation as never, lock as never, sources as never);

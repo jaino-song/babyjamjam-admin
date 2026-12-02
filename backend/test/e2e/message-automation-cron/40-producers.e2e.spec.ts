@@ -850,12 +850,12 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
             });
         }, 30_000);
 
-        it("keeps a quiet-held job canceled after the tick and can still read the branch holds", async () => {
-            const { clientId, before } = await seedScheduledClient("56");
+        async function seedQuietHeldScheduledClient(tag: string) {
+            const { clientId, before } = await seedScheduledClient(tag);
             const job = before.find(({ templateKey }) => templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE);
             if (!job) throw new Error("Expected a scheduled end notice");
             const where = { id: job.id, branchId: MESSAGE_CRON_BRANCH_ID, clientId };
-            const receiver = digitsOnly(clientPhone("56"));
+            const receiver = digitsOnly(clientPhone(tag));
             const message = "QA quiet hold";
             const releaseAt = new Date(job.scheduledFor.getTime() + 60 * 60_000);
             const hold = {
@@ -866,9 +866,9 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
             const fingerprint = buildSmsProviderAcceptanceFingerprint({
                 branchId: MESSAGE_CRON_BRANCH_ID, triggerJobId: job.id, templateKey: job.templateKey, receiver, message,
             });
-            const log = await prisma.$transaction(async (tx) => {
-                await tx.message_trigger_job.update({ where, data: { nextAttemptAt: releaseAt } });
-                return tx.message_log.create({
+            const { heldJob, log } = await prisma.$transaction(async (tx) => {
+                const heldJob = await tx.message_trigger_job.update({ where, data: { nextAttemptAt: releaseAt } });
+                const log = await tx.message_log.create({
                     data: {
                         branchId: MESSAGE_CRON_BRANCH_ID, clientId, triggerJobId: job.id, provider: "aligo_sms",
                         templateKey: job.templateKey, receiver, messageBody: message, providerAcceptanceState: "prepared",
@@ -876,22 +876,50 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
                         variables: messageQuietHoldVariables(hold),
                     },
                 });
+                return { heldJob, log };
             });
             const jobs = harness.app.select(MessageModule)
                 .get<SbMessageTriggerJobRepository>(MESSAGE_TRIGGER_JOB_REPOSITORY, { strict: true });
-            const priorHolds = await jobs.findQuietHeldJobs(MESSAGE_CRON_BRANCH_ID);
-            expect(priorHolds).toContainEqual(expect.objectContaining({
-                job: expect.objectContaining({ id: job.id }), logId: log.id, acceptanceKey, fingerprint, hold,
-            }));
+            const expectBranchHold = async () => {
+                expect(await jobs.findQuietHeldJobs(MESSAGE_CRON_BRANCH_ID)).toContainEqual(expect.objectContaining({
+                    job: expect.objectContaining({ id: job.id, status: "pending", nextAttemptAt: releaseAt, recipientPhone: job.recipientPhone }),
+                    logId: log.id, acceptanceKey, fingerprint, hold,
+                }));
+            };
+            await expectBranchHold();
+            const expectUnchanged = async () => {
+                await expect(prisma.message_trigger_job.findUniqueOrThrow({ where })).resolves.toEqual(heldJob);
+                await expect(prisma.message_log.findUniqueOrThrow({ where: { id: log.id, branchId: MESSAGE_CRON_BRANCH_ID } })).resolves.toEqual(log);
+                await expectBranchHold();
+            };
+            return { clientId, expectUnchanged };
+        }
 
+        it("keeps a quiet-held job and draft unchanged and readable after a phone edit and the tick", async () => {
+            const { clientId, expectUnchanged } = await seedQuietHeldScheduledClient("56");
             await changeClientPhone(clientId, clientPhone("57"));
             await runClientReevaluationTick(clientId);
+            await expectUnchanged();
+        }, 30_000);
 
+        it("keeps a quiet-held job and draft unchanged on direct sync while reviving an ordinary job with its new phone", async () => {
+            const held = await seedQuietHeldScheduledClient("71");
+            const ordinary = await seedScheduledClient("72");
+            const job = ordinary.before.find(({ templateKey }) => templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE);
+            if (!job) throw new Error("Expected an ordinary scheduled end notice");
+            const phone = clientPhone("74");
+
+            await changeClientPhone(held.clientId, clientPhone("73"));
+            await changeClientPhone(ordinary.clientId, phone);
+            await triggers.syncClientRulesForClient(MESSAGE_CRON_BRANCH_ID, held.clientId, false);
+            await triggers.syncClientRulesForClient(MESSAGE_CRON_BRANCH_ID, ordinary.clientId, false);
+
+            await held.expectUnchanged();
+            const where = { id: job.id, branchId: MESSAGE_CRON_BRANCH_ID, clientId: ordinary.clientId };
             await expect(prisma.message_trigger_job.findUniqueOrThrow({ where })).resolves.toMatchObject({
-                status: "canceled", cancelReason: "Client data changed",
+                status: "pending", cancelReason: null, nextAttemptAt: null, dedupeKey: job.dedupeKey, recipientPhone: phone,
+                payload: { recipientPhone: phone },
             });
-            const remainingHolds = await jobs.findQuietHeldJobs(MESSAGE_CRON_BRANCH_ID);
-            expect(remainingHolds.some(({ job: held }) => held.id === job.id)).toBe(false);
         }, 30_000);
 
         it("rolls back a rule cancel when its rebuild fails and recreates the same rows on retry", async () => {

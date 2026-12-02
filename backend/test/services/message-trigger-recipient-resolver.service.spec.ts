@@ -361,7 +361,8 @@ async function timingFixture(enabled: boolean, future = false, mixed = false) {
     const aligo = { sendSms: jest.fn(async (request: { receiver: string }) => ({ response: { result_code: 1, message: "성공", msg_id: 9876, success_cnt: 1, error_cnt: 0 }, request })) };
     const logs = createSmsProviderAttemptFixture();
     const delivery = new SmsTriggerDeliveryService(aligo as never, {} as never, logs, new SmsProviderAcceptanceService(logs), undefined, gate, undefined, settings as never, f.templates);
-    const jobRepository = { findForClientAutomationReview: jest.fn(async () => jobs), upsertPendingForRuleGeneration: jest.fn(async (job: MessageTriggerJobEntity, version: Date, stale: boolean, preserve: boolean, tx: unknown) => {
+    const jobRepository = { findQuietHeldClientJobs: jest.fn().mockResolvedValue([]),
+        findForClientAutomationReview: jest.fn(async () => jobs), upsertPendingForRuleGeneration: jest.fn(async (job: MessageTriggerJobEntity, version: Date, stale: boolean, preserve: boolean, tx: unknown) => {
         expect(version).toBeInstanceOf(Date); expect(stale).toBe(false); expect(preserve).toBe(true); expect(tx).toBe(db);
         const previous = jobs.find((row) => row.dedupeKey === job.dedupeKey);
         if (previous) return timingJobCopy(previous);
@@ -856,7 +857,8 @@ async function timingFixture(enabled: boolean, future = false, mixed = false) {
     const aligo = { sendSms: jest.fn(async (request: { receiver: string }) => ({ response: { result_code: 1, message: "성공", msg_id: 9876, success_cnt: 1, error_cnt: 0 }, request })) };
     const logs = createSmsProviderAttemptFixture();
     const delivery = new SmsTriggerDeliveryService(aligo as never, {} as never, logs, new SmsProviderAcceptanceService(logs), undefined, gate, undefined, settings as never, f.templates);
-    const jobRepository = { findForClientAutomationReview: jest.fn(async () => jobs), upsertPendingForRuleGeneration: jest.fn(async (job: MessageTriggerJobEntity, version: Date, stale: boolean, preserve: boolean, tx: unknown) => {
+    const jobRepository = { findQuietHeldClientJobs: jest.fn().mockResolvedValue([]),
+        findForClientAutomationReview: jest.fn(async () => jobs), upsertPendingForRuleGeneration: jest.fn(async (job: MessageTriggerJobEntity, version: Date, stale: boolean, preserve: boolean, tx: unknown) => {
         expect(version).toBeInstanceOf(Date); expect(stale).toBe(false); expect(preserve).toBe(true); expect(tx).toBe(db);
         const previous = jobs.find((row) => row.dedupeKey === job.dedupeKey);
         if (previous) return timingJobCopy(previous);
