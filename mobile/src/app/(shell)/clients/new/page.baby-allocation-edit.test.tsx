@@ -585,9 +585,11 @@ const next = () => fireEvent.click(screen.getByRole("button", { name: "다음" }
 async function openConfirmedWithMissingProvisionalCatalog() {
   mockUseVoucherPriceQuery = true;
   const finishVoucherYears = deferVoucherYears();
-  getPrice.mockImplementation(async (_path, config) => ({
-    data: config?.params.year === 2025 ? mockPrices["B가2형"] : [],
-  }));
+  getPrice.mockImplementation(async (_path, config) => {
+    const params = config?.params;
+    const admitsType = typeof params === "object" && params !== null && "year" in params && params.year === 2025;
+    return { data: admitsType ? mockPrices["B가2형"] : [] };
+  });
   const { queryClient } = await open(confirmed({
     ...signedContract({ secondaryEmployeeName: "이보조" }),
     secondaryEmployee: null,
