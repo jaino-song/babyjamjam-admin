@@ -4,6 +4,8 @@ import {
     normalizeAdminServiceRecordEditConfirm,
     normalizeAdminServiceRecordEditPreview,
     normalizeAdminServiceRecordEditState,
+    SERVICE_RECORD_HOUSEHOLD_HEADER,
+    SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE,
 } from "./admin-service-record-edit.api";
 
 const originalFetch = global.fetch;
@@ -296,6 +298,27 @@ describe("admin service-record edit API adapter", () => {
         const result = normalizeAdminServiceRecordEditPreview(strictPreview(fields));
         expect(result).not.toHaveProperty("period");
         expect(result).not.toHaveProperty("assignmentPeriods");
+    });
+
+    it("sends the household display header on preview and confirm", async () => {
+        const fetchMock = jest.fn()
+            .mockResolvedValueOnce(response(strictPreview(), 200))
+            .mockResolvedValueOnce(response(confirmResponse, 200))
+            .mockResolvedValueOnce(response({ draft: null }, 200));
+        global.fetch = fetchMock;
+
+        await adminServiceRecordEditApi.previewDraft("draft-1", 3);
+        await adminServiceRecordEditApi.confirmDraft("draft-1", 3, "preview-1", "key-1");
+        await adminServiceRecordEditApi.getDraft("42");
+
+        expect(SERVICE_RECORD_HOUSEHOLD_HEADER).toBe("X-Service-Record-Household");
+        expect(SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE).toBe("supported");
+        const requestHeaders = fetchMock.mock.calls.map(([, init]) => new Headers(init.headers));
+        expect(requestHeaders.map((headers) => headers.get(SERVICE_RECORD_HOUSEHOLD_HEADER))).toEqual([
+            SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE,
+            SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE,
+            null,
+        ]);
     });
 
     it("uses explicit start, no-write GET, CAS patch, and CAS discard routes", async () => {

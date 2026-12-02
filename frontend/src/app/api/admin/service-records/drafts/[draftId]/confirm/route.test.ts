@@ -4,6 +4,10 @@
 import { NextRequest } from "next/server";
 
 import { createProblemDetails } from "@babyjamjam/shared";
+import {
+    SERVICE_RECORD_HOUSEHOLD_HEADER,
+    SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE,
+} from "@/features/service-records/api/admin-service-record-edit.api";
 import { serverAPIClient } from "@/lib/api/server";
 
 import { maxDuration, POST } from "./route";
@@ -45,6 +49,36 @@ describe("POST /api/admin/service-records/drafts/[draftId]/confirm", () => {
 
     beforeEach(() => {
         mockPost.mockReset();
+    });
+
+    it("forwards the household display header", async () => {
+        mockPost.mockResolvedValue({ status: 200, data: {} });
+        const request = createRequest();
+        const incomingValue = `${SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE}-future`;
+        request.headers.set(SERVICE_RECORD_HOUSEHOLD_HEADER, incomingValue);
+        request.headers.set("X-Unrelated", "ignored");
+
+        const response = await POST(request, { params: Promise.resolve({ draftId: "draft-1" }) });
+
+        expect(response.status).toBe(200);
+        expect(mockPost).toHaveBeenCalledWith(
+            "/admin/service-records/drafts/draft-1/confirm",
+            { expectedDraftVersion: 2, previewId: "preview-1", idempotencyKey: "key-1" },
+            { headers: { Authorization: "Bearer access-token", [SERVICE_RECORD_HOUSEHOLD_HEADER]: incomingValue } },
+        );
+    });
+
+    it("does not invent the header", async () => {
+        mockPost.mockResolvedValue({ status: 200, data: {} });
+
+        const response = await POST(createRequest(), { params: Promise.resolve({ draftId: "draft-1" }) });
+
+        expect(response.status).toBe(200);
+        expect(mockPost).toHaveBeenCalledWith(
+            "/admin/service-records/drafts/draft-1/confirm",
+            { expectedDraftVersion: 2, previewId: "preview-1", idempotencyKey: "key-1" },
+            { headers: { Authorization: "Bearer access-token" } },
+        );
     });
 
     it("rejects an unauthenticated confirm with a registered 401 problem body", async () => {
