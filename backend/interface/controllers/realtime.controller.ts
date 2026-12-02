@@ -1,7 +1,7 @@
 import { Controller, Headers, Inject, MessageEvent, Optional, Query, Sse, UseGuards } from "@nestjs/common";
 import { Observable, interval } from "rxjs";
 
-import { EntityChangeEventBus } from "application/services/entity-change-event-bus.service";
+import { EntityChangeEventBus, type EntityChangeKind } from "application/services/entity-change-event-bus.service";
 import { JwtGuard } from "infrastructure/auth/jwt.guard";
 import { compareCursors, isValidCursor } from "infrastructure/realtime/entity-change-cursor";
 import { ENTITY_CHANGE_TRANSPORT } from "infrastructure/realtime/entity-change-transport";
@@ -37,7 +37,8 @@ export class RealtimeController {
      * falling out of retention.
      *
      * - `ready` `{resumed}` opens every connection; `resumed: true` means `since` was honoured and
-     *   the retained batches after it follow immediately, then live ones.
+     *   the retained batches after it arrive as one merged `entity-changed` carrying their distinct
+     *   kinds (or no replay message when none is visible to this connection), followed by live batches.
      * - `entity-changed` `{entities: [...kinds]}` for the caller's branch or an unscoped system write.
      *   It carries no row data and never the branch id; clients refetch their own lists.
      * - `reset` `{}` when continuity can no longer be promised (transport switch, Valkey loss).
@@ -67,9 +68,21 @@ export class RealtimeController {
             const idOfPosition = (): string => codec.encode(position);
 
             let ready = false;
-            // Highest cursor already sent through replay; live batches at or below it are duplicates.
+            // Highest cursor already covered by replay (including batches invisible to this
+            // connection) or by a fresh open's starting position. Batches at or below it are
+            // duplicates and are dropped.
             let dedupeUpTo: string | null = null;
             const held: TransportSignal[] = [];
+
+            const canDeliverBatch = (batch: DeliveredBatch): boolean => {
+                if (dedupeUpTo !== null) {
+                    const order = compareCursors(batch.cursor, dedupeUpTo);
+                    if (order !== null && order <= 0) return false;
+                }
+                // A `null` branch is a broadcast (system scope / unknown branch). A batch for another
+                // branch is invisible here: it must not move the position or produce any message.
+                return batch.branchId === null || batch.branchId === branchId;
+            };
 
             const handle = (signal: TransportSignal): void => {
                 if (signal.type === "reset") {
@@ -78,13 +91,7 @@ export class RealtimeController {
                     subscriber.next({ id: idOfPosition(), type: "reset", data: {} });
                     return;
                 }
-                if (dedupeUpTo !== null) {
-                    const order = compareCursors(signal.cursor, dedupeUpTo);
-                    if (order !== null && order <= 0) return;
-                }
-                // A `null` branch is a broadcast (system scope / unknown branch). A batch for another
-                // branch is invisible here: it must not move the position or produce any message.
-                if (signal.branchId !== null && signal.branchId !== branchId) return;
+                if (!canDeliverBatch(signal)) return;
                 setPosition(signal.cursor);
                 subscriber.next({ id: idOfPosition(), type: "entity-changed", data: { entities: signal.entities } });
             };
@@ -99,7 +106,19 @@ export class RealtimeController {
             const open = (resumed: boolean, replay: DeliveredBatch[]): void => {
                 ready = true;
                 subscriber.next({ id: idOfPosition(), type: "ready", data: { resumed } });
-                for (const batch of replay) handle(batch);
+
+                const entities = new Set<EntityChangeKind>();
+                let lastVisibleCursor: string | null = null;
+                for (const batch of replay) {
+                    if (!canDeliverBatch(batch)) continue;
+                    for (const entity of batch.entities) entities.add(entity);
+                    lastVisibleCursor = batch.cursor;
+                }
+                if (lastVisibleCursor !== null) {
+                    setPosition(lastVisibleCursor);
+                    subscriber.next({ id: idOfPosition(), type: "entity-changed", data: { entities: [...entities] } });
+                }
+
                 // Live batches the replay already covered are dropped by cursor; the rest follow in order.
                 const newest = replay[replay.length - 1];
                 if (newest) dedupeUpTo = newest.cursor;
