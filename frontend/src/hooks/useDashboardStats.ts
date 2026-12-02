@@ -1,6 +1,8 @@
 "use client";
 
-import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { InfiniteData, PlaceholderDataFunction, Query } from "@tanstack/react-query";
+import { useState } from "react";
 
 import type { DashboardDueInfo } from "@babyjamjam/shared/utils/dashboard-due-window";
 
@@ -9,6 +11,12 @@ import { isBranchContextAligned } from "@/features/system-templates/branch-conte
 import { api } from "@/lib/api/client";
 import type { Client, PaginatedResponse } from "@/lib/client/types";
 
+import { dashboardQueryKeys } from "./dashboard-due-keys";
+import type { DisplayedDueSource } from "./dashboard-due-mutations";
+import { useDashboardDueProjection } from "./dashboard-due-projection";
+
+export { dashboardQueryKeys } from "./dashboard-due-keys";
+
 export interface DashboardStats {
   activeClients: number;
   contractsNotSent: number;
@@ -16,16 +24,6 @@ export interface DashboardStats {
   upcomingThisMonth: number;
   upcomingNextMonth: number;
 }
-
-export const dashboardQueryKeys = {
-  stats: (branchId?: string | null) => branchId === undefined
-    ? ["dashboard", "stats"] as const
-    : ["dashboard", "stats", { branchId }] as const,
-  overview: (limit: number) => ["dashboard", "overview", { limit }] as const,
-  due: (limit: number, day: string) => ["dashboard", "overview", "due", { limit, day }] as const,
-  /** Prefix for overview and due queries. */
-  overviewAll: () => ["dashboard", "overview"] as const,
-};
 
 export interface DashboardDue extends PaginatedResponse<Client & { due: DashboardDueInfo }> {
   asOf: string;
@@ -59,11 +57,33 @@ export function useDashboardStats(options: { branchId?: string | null; enabled?:
   return { ...query, data: ready ? query.data : undefined };
 }
 
+type DuePages = InfiniteData<DashboardDue>;
+type DuePlaceholder = PlaceholderDataFunction<DuePages, Error, DuePages, ReturnType<typeof dashboardQueryKeys.due>>;
+
+function createPlaceholderCapture() {
+  let capture: (DisplayedDueSource & { data: DuePages }) | undefined;
+  const placeholderData: DuePlaceholder = (previousData, previousQuery) => {
+    // Equal-payload fetches can reuse a data object at a new count. Capture the
+    // source per observer and retain it when TanStack reuses the placeholder.
+    // Erase the query generics as QueryCache does, since only its identity is used.
+    capture = previousData && previousQuery
+      ? { data: previousData, query: previousQuery as unknown as Query, dataUpdateCount: previousQuery.state.dataUpdateCount }
+      : undefined;
+    return previousData;
+  };
+  return {
+    placeholderData,
+    sourceFor: (data: DuePages | undefined) => capture?.data === data ? capture : undefined,
+  };
+}
+
 export function useDashboardDue(day: string) {
   const limit = 50;
-
-  return useInfiniteQuery({
-    queryKey: dashboardQueryKeys.due(limit, day),
+  const queryClient = useQueryClient();
+  const queryKey = dashboardQueryKeys.due(limit, day);
+  const [placeholder] = useState(createPlaceholderCapture);
+  const query = useInfiniteQuery({
+    queryKey,
     queryFn: async ({ pageParam }) => {
       const { data } = await api.get<DashboardDue>("/dashboard/due", {
         params: { page: pageParam, limit },
@@ -72,7 +92,13 @@ export function useDashboardDue(day: string) {
     },
     initialPageParam: 1,
     getNextPageParam: (lastPage) => lastPage.page < lastPage.totalPages ? lastPage.page + 1 : undefined,
-    placeholderData: keepPreviousData,
+    placeholderData: placeholder.placeholderData,
     staleTime: 5 * 60 * 1000,
   });
+  const { data, isPlaceholderData } = query;
+  const ownQuery = data && !isPlaceholderData ? queryClient.getQueryCache().find({ queryKey, exact: true }) : undefined;
+  const displayedSource = isPlaceholderData ? placeholder.sourceFor(data)
+    : ownQuery && { query: ownQuery, dataUpdateCount: ownQuery.state.dataUpdateCount };
+  const projected = useDashboardDueProjection(queryClient, data, displayedSource);
+  return { ...query, data: projected };
 }
