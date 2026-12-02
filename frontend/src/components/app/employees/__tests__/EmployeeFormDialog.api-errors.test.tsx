@@ -23,14 +23,6 @@ jest.mock("@/hooks/useEmployees", () => ({
   useUpdateEmployee: () => ({ isPending: false, mutateAsync: mockUpdateEmployeeMutateAsync }),
 }));
 
-jest.mock("@/stores/employee-dialog-store", () => {
-  const state = { prefillName: "" };
-
-  return {
-    useEmployeeDialogStore: (selector: (value: typeof state) => unknown) => selector(state),
-  };
-});
-
 jest.mock("@/providers/LocaleProvider", () => ({
   useLocale: () => "ko",
 }));
