@@ -498,14 +498,14 @@ it("withholds the edit form until voucher years settle", async () => {
   await waitFor(() => expect(store.getState().name).toBe(client.name));
 
   expect(screen.getByRole("status", { name: "불러오는 중" })).toBeVisible();
-  expect(screen.queryByRole("heading", { name: "기본 정보" })).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "기본 정보" })).toBeVisible();
   expect(document.querySelector("input, select, textarea")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "다음" })).toBeDisabled();
 
   mockVoucherYears = { data: [2025], isPending: false };
   rerenderWizard();
   expect(screen.queryByRole("status", { name: "불러오는 중" })).not.toBeInTheDocument();
-  expect(await screen.findByRole("heading", { name: "기본 정보" })).toBeVisible();
+  expect(await screen.findByRole("textbox", { name: /^이름/ })).toBeVisible();
   expect(field("name")).toHaveValue(client.name);
   expect(screen.getByRole("button", { name: "다음" })).toBeEnabled();
 });
@@ -517,13 +517,14 @@ it("shows the client retry state even while voucher years are pending", async ()
 
   const retry = await screen.findByRole("button", { name: "다시 시도" });
   expect(screen.queryByRole("status", { name: "불러오는 중" })).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "기본 정보" })).toBeVisible();
   fireEvent.click(retry);
   await waitFor(() => expect(store.getState().name).toBe(client.name));
   expect(screen.getByRole("status", { name: "불러오는 중" })).toBeVisible();
 
   mockVoucherYears = { data: [2025], isPending: false };
   rerenderWizard();
-  expect(await screen.findByRole("heading", { name: "기본 정보" })).toBeVisible();
+  expect(await screen.findByRole("textbox", { name: /^이름/ })).toBeVisible();
 });
 
 it("saves the contract secondary with an address-only edit after voucher years settle", async () => {
@@ -531,7 +532,7 @@ it("saves the contract secondary with an address-only edit after voucher years s
 
   mockVoucherYears = { data: [2025], isPending: false };
   rerenderWizard();
-  await screen.findByRole("heading", { name: "기본 정보" });
+  await screen.findByRole("textbox", { name: /^이름/ });
   choose(field("address"), "인천시 연수구");
   fireEvent.click(screen.getByRole("button", { name: "다음" }));
   fireEvent.click(screen.getByRole("button", { name: "다음" }));
@@ -570,7 +571,7 @@ it("does not save a hidden contract secondary after voucher years reveal a one-p
 
   mockVoucherYears = { data: [2025], isPending: false };
   rerenderWizard();
-  await screen.findByRole("heading", { name: "기본 정보" });
+  await screen.findByRole("textbox", { name: /^이름/ });
   go(1);
   const secondary = screen.getByLabelText("보조 제공인력 1");
   expect(secondary).toBeDisabled();
@@ -591,7 +592,7 @@ it("prefills a contract secondary after the final voucher year admits a two-prov
   mockVoucherYears = { data: [2025], isPending: false };
   mockLoadingPriceType = "B가2형";
   rerenderWizard();
-  await screen.findByRole("heading", { name: "기본 정보" });
+  await screen.findByRole("textbox", { name: /^이름/ });
   go(1);
   expect(provider(1)).toHaveValue("");
 
@@ -610,7 +611,7 @@ it("prefills a contract secondary when voucher years fail and the fallback catal
 
   mockVoucherYears = { isPending: false, isError: true };
   rerenderWizard();
-  await screen.findByRole("heading", { name: "기본 정보" });
+  await screen.findByRole("textbox", { name: /^이름/ });
   go(1);
   expect(provider(1)).toHaveDisplayValue("이보조");
   go(2);

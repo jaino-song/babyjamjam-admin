@@ -1839,20 +1839,18 @@ export default function NewClientPage() {
           </header>
 
           <section className={styles.wizardContent} data-component="mobile_clients-new_screen_root_page_wizard">
-            {!isLoadingEditForm ? (
-              <div className={styles.wizardHeader} data-component="mobile_clients-new_screen_root_page_wizard_header">
-                <div className={styles.progressRow} data-component="mobile_clients-new_screen_root_page_wizard_header_progress-row">
-                  <div className={styles.progressTrack} data-component="mobile_clients-new_screen_root_page_wizard_header_progress-row_progress-track" aria-hidden="true">
-                    <div className={styles.progressFill} data-component="mobile_clients-new_screen_root_page_wizard_header_progress-row_progress-track_progress-fill" style={{ width: `${progress}%` }} />
-                  </div>
-                  <div className={styles.stepCount} data-component="mobile_clients-new_screen_root_page_wizard_header_progress-row_step-count">
-                    <span>{activeStep + 1}</span> / {WIZARD_STEPS.length} 단계
-                  </div>
+            <div className={styles.wizardHeader} data-component="mobile_clients-new_screen_root_page_wizard_header">
+              <div className={styles.progressRow} data-component="mobile_clients-new_screen_root_page_wizard_header_progress-row">
+                <div className={styles.progressTrack} data-component="mobile_clients-new_screen_root_page_wizard_header_progress-row_progress-track" aria-hidden="true">
+                  <div className={styles.progressFill} data-component="mobile_clients-new_screen_root_page_wizard_header_progress-row_progress-track_progress-fill" style={{ width: `${progress}%` }} />
                 </div>
-                <h1 className={styles.stepTitle}>{activeStepMeta.title}</h1>
-                <p className={styles.stepDesc}>{activeStepMeta.desc}</p>
+                <div className={styles.stepCount} data-component="mobile_clients-new_screen_root_page_wizard_header_progress-row_step-count">
+                  <span>{activeStep + 1}</span> / {WIZARD_STEPS.length} 단계
+                </div>
               </div>
-            ) : null}
+              <h1 className={styles.stepTitle}>{activeStepMeta.title}</h1>
+              <p className={styles.stepDesc}>{activeStepMeta.desc}</p>
+            </div>
 
             <div className={styles.formScroll} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll">
               {saveProblemMessage ? (
