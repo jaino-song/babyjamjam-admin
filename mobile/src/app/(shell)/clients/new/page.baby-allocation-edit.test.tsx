@@ -6,7 +6,7 @@ import { isClientAllocationBodyTooLarge } from "@/components/app/clients/client-
 import { clientQueryKeys } from "@/hooks/useClients";
 import { voucherQueryKeys } from "@/hooks/useVoucherData";
 import { api } from "@/lib/api/client";
-import type { Client } from "@/lib/client/types";
+import type { Client, UpdateClientDto } from "@/lib/client/types";
 import { eformsignApi } from "@/services/api";
 import { useClientWizardStore as store } from "@/stores/client-wizard-store";
 
@@ -32,6 +32,7 @@ let mockEmployeesLoading: boolean;
 let mockLoadingPriceType: string | undefined;
 let mockMissingCatalogYear: number | undefined;
 let mockUseVoucherPriceQuery: boolean;
+let mockUseRealProviderPicker: boolean;
 const mockBuildClientEditPrefill = jest.fn(() => mockContractPrefill);
 
 jest.mock("next/navigation", () => ({
@@ -44,7 +45,11 @@ jest.mock("@/hooks/useClients", () => ({
   useUpdateClient: () => ({ isPending: false, mutateAsync: mockUpdateClient }),
 }));
 jest.mock("@/hooks/useEmployees", () => ({
-  useEmployees: () => ({ data: mockEmployeesLoading ? undefined : mockEmployees, isLoading: mockEmployeesLoading }),
+  useEmployees: () => ({
+    data: mockEmployeesLoading ? undefined : mockEmployees,
+    isLoading: mockEmployeesLoading,
+    refetch: jest.fn(),
+  }),
 }));
 jest.mock("@/hooks/useVoucherData", () => {
   const actual = jest.requireActual<typeof import("@/hooks/useVoucherData")>("@/hooks/useVoucherData");
@@ -80,17 +85,23 @@ jest.mock("@/components/app/clients/client-baby-allocation", () => {
   return { ...actual, isClientAllocationBodyTooLarge: jest.fn(actual.isClientAllocationBodyTooLarge) };
 });
 jest.mock("@/components/app/employees/EmployeeFormDialog", () => ({ EmployeeFormDialog: () => null }));
-jest.mock("@/components/app/clients/EmployeeAutocomplete", () => ({
-  EmployeeAutocomplete: ({ value, onChange, inputId, ariaDescribedBy, error }: {
-    value: number | null; onChange: (id: number | null) => void;
-    inputId?: string; ariaDescribedBy?: string; error?: boolean;
-  }) => (
-    <select id={inputId} aria-describedby={ariaDescribedBy} aria-invalid={error || undefined} value={value ?? ""} onChange={(event) => onChange(Number(event.target.value) || null)}>
-      <option value="">미배정</option>
-      {mockEmployees.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-    </select>
-  ),
-}));
+jest.mock("@/components/app/clients/EmployeeAutocomplete", () => {
+  const { EmployeeAutocomplete } = jest.requireActual<typeof import("@/components/app/clients/EmployeeAutocomplete")>(
+    "@/components/app/clients/EmployeeAutocomplete",
+  );
+  return {
+    EmployeeAutocomplete: (props: Parameters<typeof EmployeeAutocomplete>[0]) => {
+      if (mockUseRealProviderPicker) return <EmployeeAutocomplete {...props} />;
+      const { value, onChange, inputId, ariaDescribedBy, error } = props;
+      return (
+        <select id={inputId} aria-describedby={ariaDescribedBy} aria-invalid={error || undefined} value={value ?? ""} onChange={(event) => onChange(Number(event.target.value) || null, null)}>
+          <option value="">미배정</option>
+          {mockEmployees.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+        </select>
+      );
+    },
+  };
+});
 
 const get = jest.fn<ReturnType<typeof api.get>, Parameters<typeof api.get>>();
 const getYears = jest.fn<ReturnType<typeof api.get>, []>();
@@ -179,16 +190,18 @@ const dto = () => mockUpdateClient.mock.calls[0]?.[0]?.dto;
 const staleMessage = "담당 배정 정보가 바뀌었어요. 이전 화면으로 돌아갔다가 다시 열어 주세요.";
 const sizeRefusalMessage = "실제 아기 수를 확인해 주세요.";
 
-function renderWizard(queryClient = new QueryClient({
+const newWizardQueryClient = () => new QueryClient({
   defaultOptions: { queries: { staleTime: 30 * 60 * 1000, retry: false } },
-})) {
+});
+
+function renderWizard(queryClient = newWizardQueryClient()) {
   const view = render(<QueryClientProvider client={queryClient}><NewClientPage /></QueryClientProvider>);
   return { ...view, queryClient };
 }
 
-async function open(client: Client) {
+async function open(client: Client, queryClient?: QueryClient) {
   get.mockResolvedValue({ data: client });
-  const result = renderWizard();
+  const result = renderWizard(queryClient);
   await waitFor(() => expect(field("name")).toHaveValue(client.name));
   return result;
 }
@@ -229,6 +242,7 @@ beforeEach(() => {
   mockLoadingPriceType = undefined;
   mockMissingCatalogYear = undefined;
   mockUseVoucherPriceQuery = false;
+  mockUseRealProviderPicker = false;
   mockBuildClientEditPrefill.mockClear();
   allocationBodySizeCheck.mockReset().mockImplementation(realAllocationBodySizeCheck);
   mockUpdateClient.mockReset().mockResolvedValue({ id: 7 });
@@ -626,6 +640,104 @@ it("applies and saves the pending confirmed contract secondary once the final ca
     expectedAllocationVersion: "opening-version",
   });
   expect(dto()).not.toHaveProperty("secondaryEmployeeId");
+});
+
+describe("contract secondary prefill state matrix", () => {
+  const rows = (["none", "unconfirmed", "confirmed"] as const).flatMap((projection) =>
+    (["B가1형", "B가2형"] as const).flatMap((type) =>
+      (["pending", "empty", "admitting"] as const).flatMap((price) =>
+        (["pending", "resolved"] as const).map((years) => ({ projection, type, price, years })),
+      ),
+    ),
+  );
+
+  function refusalMessages() {
+    // A refusal can be a field message on the provider step or a save-summary alert.
+    const describedErrors = [...document.querySelectorAll('[aria-invalid="true"][aria-describedby]')]
+      .flatMap((control) => (control.getAttribute("aria-describedby") ?? "").split(/\s+/))
+      .map((id) => document.getElementById(id)?.textContent?.trim());
+    const alerts = screen.queryAllByRole("alert").map((alert) => alert.textContent?.trim());
+    return [...new Set([...describedErrors, ...alerts].filter(Boolean))];
+  }
+
+  async function addressEdit(
+    { projection, type, price, years }: (typeof rows)[number],
+    contractPrefill: Record<string, unknown>,
+  ) {
+    store.getState().reset();
+    mockUpdateClient.mockClear();
+    mockBuildClientEditPrefill.mockClear();
+    mockUseVoucherPriceQuery = true;
+    mockUseRealProviderPicker = true;
+    const contract = signedContract(contractPrefill);
+    const common = { ...contract, type, secondaryEmployee: null, providers: [providers[0]] };
+    const client = projection === "unconfirmed" ? unconfirmed(common) : confirmed({
+      ...common,
+      babyAssignments: twins.map((baby) => ({ ...baby, providerSlot: 0 })),
+      ...(projection === "none" ? {
+        fetalType: undefined, fetalConfirmation: undefined, babyCount: undefined,
+        babies: undefined, providers: undefined, historicalMaxOrdinal: undefined,
+        babyAssignments: undefined, allocationVersion: undefined,
+      } : {}),
+    });
+
+    // Seed settled query results before opening the form. The pending queries
+    // stay in flight through save, so neither response changes the row mid-test.
+    const queryClient = newWizardQueryClient();
+    const effectiveYear = years === "pending" ? 2026 : 2025;
+    const priceKey = voucherQueryKeys.voucherPriceInfos(type, effectiveYear);
+    if (years === "pending") getYears.mockImplementation(() => new Promise(() => {}));
+    else queryClient.setQueryData(voucherQueryKeys.voucherYears, [effectiveYear]);
+    if (price === "pending") getPrice.mockImplementation(() => new Promise(() => {}));
+    else queryClient.setQueryData(priceKey, price === "empty" ? [] : mockPrices[type]);
+
+    const { unmount } = await open(client, queryClient);
+    try {
+      await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalled());
+      expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status)
+        .toBe(years === "pending" ? "pending" : "success");
+      expect(queryClient.getQueryState(priceKey)?.status).toBe(price === "pending" ? "pending" : "success");
+      choose(field("address"), editedAddress);
+      next();
+      expect(provider(0)).toHaveDisplayValue("박주");
+      // The picker unmounts on the save step. Observe it just before leaving this step.
+      const picker = screen.queryByRole<HTMLInputElement>("combobox", { name: "보조 제공인력 1" });
+      const shownSecondary = picker?.matches(":enabled") ? picker.value : undefined;
+      next();
+      await act(async () => {
+        const button = screen.queryByRole("button", { name: "저장" });
+        if (button) fireEvent.click(button);
+      });
+      const body: UpdateClientDto | undefined = dto();
+      if (body) expect(body.address).toBe(editedAddress);
+      return { body, patched: mockUpdateClient.mock.calls.length > 0, refusals: refusalMessages(), shownSecondary };
+    } finally {
+      unmount();
+      queryClient.clear();
+    }
+  }
+
+  it.each(rows)("$projection / $type / price $price / years $years", async (row) => {
+    const control = await addressEdit(row, {});
+    const prefilled = await addressEdit(row, { secondaryEmployeeName: "이보조" });
+
+    // I1: prefill cannot turn an address-only save into a refusal.
+    expect(prefilled.patched).toBe(control.patched);
+    expect(control.refusals).toEqual(expect.arrayContaining(prefilled.refusals));
+
+    // I2: check both the legacy key and slot 1 of a version-guarded allocation.
+    const secondarySlot = prefilled.body?.providers?.find(({ slot }) => slot === 1);
+    const secondaryId = prefilled.body?.secondaryEmployeeId ?? secondarySlot?.employeeId;
+    if (secondaryId != null) {
+      const employee = mockEmployees.find(({ id }) => id === secondaryId);
+      expect(employee).toBeDefined();
+      expect(prefilled.shownSecondary).toBe(employee?.name);
+    }
+    if (row.type === "B가1형" && row.projection !== "none") {
+      expect(prefilled.body ?? {}).not.toHaveProperty("secondaryEmployeeId");
+      expect(secondarySlot).toBeUndefined();
+    }
+  });
 });
 
 it("prefills and saves a legacy contract secondary without waiting for voucher prices", async () => {
