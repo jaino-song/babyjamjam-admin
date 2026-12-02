@@ -106,17 +106,21 @@ export interface ClientAllocationWrite {
 }
 
 type AllocationProviders = ClientAllocationWrite & { primaryEmployeeId?: never; secondaryEmployeeId?: never };
+type LegacyClientProviders = {
+    [Key in keyof ClientAllocationWrite | "expectedAllocationVersion"]?: never;
+} & {
+    primaryEmployeeId?: number | null;
+    secondaryEmployeeId?: number | null;
+};
 
 // Create client DTO - Frontend sends employeeId, backend converts to scheduleId
-interface CreateClientLegacyDto {
+interface CreateClientFields {
     name: string;
     birthday?: string | null;
     dueDate?: string | null;
     birthDate?: string | null;
     address?: string | null;
     phone?: string | null;
-    primaryEmployeeId: number | null;  // Employee ID (backend converts to schedule)
-    secondaryEmployeeId?: number | null; // Employee ID (backend converts to schedule)
     type?: string | null;
     duration?: number | null;
     fullPrice?: string | null;
@@ -139,19 +143,18 @@ interface CreateClientLegacyDto {
 }
 
 export type CreateClientAllocationDto =
-    Omit<CreateClientLegacyDto, "primaryEmployeeId" | "secondaryEmployeeId"> & AllocationProviders;
-export type CreateClientDto = (CreateClientLegacyDto & { providers?: never }) | CreateClientAllocationDto;
+    Omit<CreateClientFields, "voucherClient" | "type"> & AllocationProviders & { voucherClient: true; type: string };
+export type CreateClientDto =
+    (CreateClientFields & LegacyClientProviders & { primaryEmployeeId: number | null }) | CreateClientAllocationDto;
 
 // Update client DTO - Frontend sends employeeId, backend converts to scheduleId
-interface UpdateClientLegacyDto {
+interface UpdateClientFields {
     name?: string;
     birthday?: string | null;
     dueDate?: string | null;
     birthDate?: string | null;
     address?: string | null;
     phone?: string | null;
-    primaryEmployeeId?: number | null;  // Employee ID (backend converts to schedule)
-    secondaryEmployeeId?: number | null; // Employee ID (backend converts to schedule)
     type?: string | null;
     duration?: number | null;
     fullPrice?: string | null;
@@ -177,9 +180,9 @@ interface UpdateClientLegacyDto {
 }
 
 export type UpdateClientAllocationDto =
-    Omit<UpdateClientLegacyDto, "primaryEmployeeId" | "secondaryEmployeeId"> &
-    AllocationProviders & { expectedAllocationVersion: string };
-export type UpdateClientDto = (UpdateClientLegacyDto & { providers?: never }) | UpdateClientAllocationDto;
+    Omit<UpdateClientFields, "voucherClient" | "type"> &
+    AllocationProviders & { expectedAllocationVersion: string; voucherClient?: true; type?: string };
+export type UpdateClientDto = (UpdateClientFields & LegacyClientProviders) | UpdateClientAllocationDto;
 
 // DTO for terminating service
 export interface TerminateServiceDto {

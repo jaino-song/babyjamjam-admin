@@ -1569,18 +1569,13 @@ export default function NewClientPage() {
       setPendingDurationConfirmation(null);
       const durationConfirmation = hasMismatch && confirmedPeriod === periodKey
         ? { allowBusinessDayMismatch: true } : {};
-      const dto: CreateClientDto = {
+      const createFields = {
         name: store.name,
         birthday: store.birthday || null,
         dueDate: isoOrNull(store.dueDate),
         birthDate: isoOrNull(store.birthDate),
         address: store.address || null,
         phone: store.phone || null,
-        ...(submittedAllocation ?? {
-          primaryEmployeeId: store.primaryEmployeeId,
-          secondaryEmployeeId: store.secondaryEmployeeId,
-        }),
-        type: store.voucherClient ? store.type || null : null,
         duration: chosenDuration || null,
         ...durationConfirmation,
         ...(confirmedUnavailableEmployeeIds
@@ -1600,7 +1595,7 @@ export default function NewClientPage() {
         // 고객-04: creating always starts at 예약 전, whatever a prefill carried.
         serviceStatus: "pre_booking",
         areaId: store.areaId || null,
-      };
+      } satisfies Omit<CreateClientDto, "primaryEmployeeId" | "secondaryEmployeeId" | "type">;
       if (editingClientId !== null && editBaseline) {
         // Send only what the user changed since the form was opened; see `editBaselineRef`.
         updateDto = buildClientUpdatePayload({
@@ -1614,6 +1609,19 @@ export default function NewClientPage() {
         endDateGuardSent = updateDto.expectedEndDate !== undefined;
         await updateClient.mutateAsync({ id: editingClientId, dto: updateDto });
       } else {
+        const voucherType = store.voucherClient ? store.type || null : null;
+        if (submittedAllocation && !voucherType) {
+          setAllocationSaveMessage(CLIENT_ALLOCATION_STALE_MESSAGE);
+          return;
+        }
+        const dto: CreateClientDto = submittedAllocation && voucherType
+          ? { ...createFields, ...submittedAllocation, voucherClient: true, type: voucherType }
+          : {
+              ...createFields,
+              primaryEmployeeId: store.primaryEmployeeId,
+              secondaryEmployeeId: store.secondaryEmployeeId,
+              type: voucherType,
+            };
         await createClient.mutateAsync(dto);
       }
       setErrorState(null);
