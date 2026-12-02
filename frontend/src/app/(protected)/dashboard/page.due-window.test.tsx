@@ -239,7 +239,7 @@ describe("DashboardPage due window", () => {
 
     await waitFor(() => expect(statValues(container)[1]).toBe("8"));
     expect(rowTexts(container, "title")).toEqual(["시작이틀"]);
-    await waitFor(() => expect(getDue).toHaveBeenNthCalledWith(3, "/dashboard/due", { params: { page: 2, limit: 50 } }));
+    await waitFor(() => expect(getDue).toHaveBeenNthCalledWith(3, "/dashboard/due", { params: { page: 2, limit: 50 }, transformRequest: [expect.any(Function)] }));
 
     await act(async () => { releaseNextPage({ data: second }); });
     await waitFor(() => expect(rowTexts(container, "title")).toEqual(["시작이틀", "종료내일"]));
@@ -279,13 +279,13 @@ describe("DashboardPage due window", () => {
     const { container, rerender } = render(dashboard());
     await screen.findByText("시작오늘");
     act(() => intersect());
-    expect(getDue).toHaveBeenNthCalledWith(2, "/dashboard/due", { params: { page: 2, limit: 50 } });
+    expect(getDue).toHaveBeenNthCalledWith(2, "/dashboard/due", { params: { page: 2, limit: 50 }, transformRequest: [expect.any(Function)] });
 
     jest.mocked(useKoreaToday).mockReturnValue(new Date("2026-06-10T15:00:00Z"));
     rerender(dashboard());
     await waitFor(() => expect(statValues(container)[1]).toBe("6"));
-    expect(getDue).toHaveBeenNthCalledWith(3, "/dashboard/due", { params: { page: 1, limit: 50 } });
-    await waitFor(() => expect(getDue).toHaveBeenNthCalledWith(4, "/dashboard/due", { params: { page: 2, limit: 50 } }));
+    expect(getDue).toHaveBeenNthCalledWith(3, "/dashboard/due", { params: { page: 1, limit: 50 }, transformRequest: [expect.any(Function)] });
+    await waitFor(() => expect(getDue).toHaveBeenNthCalledWith(4, "/dashboard/due", { params: { page: 2, limit: 50 }, transformRequest: [expect.any(Function)] }));
     await waitFor(() => expect(rowTexts(container, "title")).toEqual(["시작이틀", "종료내일"]));
     const previousKey = dashboardQueryKeys.due(50, previousDay);
     expect(client.getQueryState(previousKey)?.fetchStatus).toBe("fetching");

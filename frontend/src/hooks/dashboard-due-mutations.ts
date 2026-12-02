@@ -64,16 +64,22 @@ export function isProjectedUpdate(variables: unknown): variables is { id: number
 const acknowledgedEditSources = new WeakMap<object, WeakMap<Query, number>>();
 const dueRequests = new WeakMap<Query, { issued: number; answered: number }>();
 
-export function trackDashboardDueRequest(queryClient: QueryClient, queryKey: QueryKey): () => void {
+export function trackDashboardDueRequest(queryClient: QueryClient, queryKey: QueryKey): { sent: () => void; answered: () => void } {
   const query = queryClient.getQueryCache().find({ queryKey, exact: true });
-  if (!query) return () => {};
+  if (!query) return { sent: () => {}, answered: () => {} };
   let requests = dueRequests.get(query);
   if (!requests) {
     requests = { issued: 0, answered: 0 };
     dueRequests.set(query, requests);
   }
-  const ordinal = ++requests.issued;
-  return () => { requests.answered = ordinal; };
+  let ordinal = ++requests.issued;
+  let sends = 0;
+  return {
+    sent: () => {
+      if (++sends > 1) ordinal = ++requests.issued;
+    },
+    answered: () => { requests.answered = ordinal; },
+  };
 }
 
 function isColdInFlight(query: Query): boolean {
