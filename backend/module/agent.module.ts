@@ -30,7 +30,7 @@ import { ConsultationInquiryModule } from "module/consultation-inquiry.module";
 import { DocumentModule } from "module/document.module";
 import { AgentReleaseEvidenceService } from "application/agent/agent-release-evidence.service";
 import { AgentFeedbackService } from "application/agent/agent-feedback.service";
-import { AGENT_TASK_REVIEW } from "application/agent/agent-task-review.port";
+import { AGENT_TASK_REVIEW, type AgentTaskReviewPort } from "application/agent/agent-task-review.port";
 import { AgentTaskService } from "application/agent/agent-task.service";
 import { AGENT_TASK_AUTOMATION, AgentTaskAutomationService } from "application/agent/agent-task-automation.service";
 import { AgentTaskPolicyService } from "application/agent/agent-task-policy.service";
@@ -54,7 +54,14 @@ import { HolidayModule } from "./holiday.module";
         { provide: AGENT_DECISION_PORT, useExisting: TypeSafeJevDecisionService },
         AgentDecisionService,
         ActionCoordinatorService,
-        { provide: AGENT_TASK_REVIEW, useExisting: ActionCoordinatorService },
+        // A useExisting alias makes @nestjs/schedule register the coordinator's @Cron methods a second time.
+        {
+            provide: AGENT_TASK_REVIEW,
+            inject: [ActionCoordinatorService],
+            useFactory: (coordinator: ActionCoordinatorService): AgentTaskReviewPort => ({
+                prepareTaskReview: (task, principal) => coordinator.prepareTaskReview(task, principal),
+            }),
+        },
         AgentActionSweepLockService,
         ExtendedReadAgentCapabilitiesProvider,
         AgentIntelligenceService,
