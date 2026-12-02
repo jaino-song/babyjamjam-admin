@@ -36,7 +36,7 @@ overrides:
   source-map-js@<1.2.2: 1.2.2
   follow-redirects@<1.16.2: 1.16.2
   cross-spawn@>=7.0.0 <7.1.0: 7.1.0
-  ws@>=8.0.0 <8.23.0: 8.23.0
+  ws@>=8.0.0 <8.23.1: 8.23.1
   glob@>=13.0.0 <14.0.6: 14.0.6
 
 importers:
@@ -406,7 +406,7 @@ importers:
     devDependencies:
       '@openai/agents':
         specifier: ^0.5.4
-        version: 0.5.4(ws@8.23.0)(zod@4.6.7)
+        version: 0.5.4(ws@8.23.1)(zod@4.6.7)
       '@openai/codex-sdk':
         specifier: ^0.111.0
         version: 0.111.0
@@ -7015,7 +7015,7 @@ packages:
     resolution: {integrity: sha512-osTKySlrdYrLYTt0zjhY8yp0JUBmWDCN+Q+QxsV4xMQnnoVFpylgKGgxwN8sSdTNw0G4y+WUXs4eCMWpyDNWZQ==}
     hasBin: true
     peerDependencies:
-      ws: 8.23.0
+      ws: 8.23.1
       zod: ^3.25 || ^4.0
     peerDependenciesMeta:
       ws:
@@ -8373,8 +8373,8 @@ packages:
     resolution: {integrity: sha512-+QU2zd6OTD8XWIJCbffaiQeH9U73qIqafo1x6V1snCWYGJf6cVE0cDR4D8xRzcEnfI21IFrUPzPGtcPf8AC+Rw==}
     engines: {node: ^14.17.0 || ^16.13.0 || >=18.0.0}
 
-  ws@8.23.0:
-    resolution: {integrity: sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ==}
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -9886,10 +9886,10 @@ snapshots:
 
   '@nolyfill/is-core-module@1.0.39': {}
 
-  '@openai/agents-core@0.5.4(ws@8.23.0)(zod@4.6.7)':
+  '@openai/agents-core@0.5.4(ws@8.23.1)(zod@4.6.7)':
     dependencies:
       debug: 4.4.3
-      openai: 6.27.0(ws@8.23.0)(zod@4.6.7)
+      openai: 6.27.0(ws@8.23.1)(zod@4.6.7)
     optionalDependencies:
       '@modelcontextprotocol/sdk': 1.32.2(zod@4.6.7)
       zod: 4.6.7
@@ -9898,11 +9898,11 @@ snapshots:
       - supports-color
       - ws
 
-  '@openai/agents-openai@0.5.4(ws@8.23.0)(zod@4.6.7)':
+  '@openai/agents-openai@0.5.4(ws@8.23.1)(zod@4.6.7)':
     dependencies:
-      '@openai/agents-core': 0.5.4(ws@8.23.0)(zod@4.6.7)
+      '@openai/agents-core': 0.5.4(ws@8.23.1)(zod@4.6.7)
       debug: 4.4.3
-      openai: 6.27.0(ws@8.23.0)(zod@4.6.7)
+      openai: 6.27.0(ws@8.23.1)(zod@4.6.7)
       zod: 4.6.7
     transitivePeerDependencies:
       - '@cfworker/json-schema'
@@ -9911,10 +9911,10 @@ snapshots:
 
   '@openai/agents-realtime@0.5.4(zod@4.6.7)':
     dependencies:
-      '@openai/agents-core': 0.5.4(ws@8.23.0)(zod@4.6.7)
+      '@openai/agents-core': 0.5.4(ws@8.23.1)(zod@4.6.7)
       '@types/ws': 8.18.1
       debug: 4.4.3
-      ws: 8.23.0
+      ws: 8.23.1
       zod: 4.6.7
     transitivePeerDependencies:
       - '@cfworker/json-schema'
@@ -9922,13 +9922,13 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@openai/agents@0.5.4(ws@8.23.0)(zod@4.6.7)':
+  '@openai/agents@0.5.4(ws@8.23.1)(zod@4.6.7)':
     dependencies:
-      '@openai/agents-core': 0.5.4(ws@8.23.0)(zod@4.6.7)
-      '@openai/agents-openai': 0.5.4(ws@8.23.0)(zod@4.6.7)
+      '@openai/agents-core': 0.5.4(ws@8.23.1)(zod@4.6.7)
+      '@openai/agents-openai': 0.5.4(ws@8.23.1)(zod@4.6.7)
       '@openai/agents-realtime': 0.5.4(zod@4.6.7)
       debug: 4.4.3
-      openai: 6.27.0(ws@8.23.0)(zod@4.6.7)
+      openai: 6.27.0(ws@8.23.1)(zod@4.6.7)
       zod: 4.6.7
     transitivePeerDependencies:
       - '@cfworker/json-schema'
@@ -11368,7 +11368,7 @@ snapshots:
       '@types/phoenix': 1.6.7
       '@types/ws': 8.18.1
       tslib: 2.8.1
-      ws: 8.23.0
+      ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -14852,7 +14852,7 @@ snapshots:
       whatwg-encoding: 2.0.0
       whatwg-mimetype: 3.0.0
       whatwg-url: 11.0.0
-      ws: 8.23.0
+      ws: 8.23.1
       xml-name-validator: 4.0.0
     transitivePeerDependencies:
       - bufferutil
@@ -15680,9 +15680,9 @@ snapshots:
     dependencies:
       mimic-fn: 2.1.0
 
-  openai@6.27.0(ws@8.23.0)(zod@4.6.7):
+  openai@6.27.0(ws@8.23.1)(zod@4.6.7):
     optionalDependencies:
-      ws: 8.23.0
+      ws: 8.23.1
       zod: 4.6.7
 
   optionator@0.9.4:
@@ -17377,7 +17377,7 @@ snapshots:
       imurmurhash: 0.1.4
       signal-exit: 4.1.0
 
-  ws@8.23.0: {}
+  ws@8.23.1: {}
 
   xml-name-validator@4.0.0: {}
 
