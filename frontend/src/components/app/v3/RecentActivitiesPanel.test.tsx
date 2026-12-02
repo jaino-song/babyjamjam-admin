@@ -45,8 +45,10 @@ it("replaces both the status badge and overflow count without intercepting row s
   const symbol = within(row).getByRole("img", { name: warningTitle });
   expect(symbol).toHaveAttribute("data-component", `${statusPath}_period-mismatch-warning`);
   expect(symbol.parentElement).toHaveAttribute("data-component", statusPath);
+  expect(symbol.parentElement?.children).toHaveLength(1);
   expect(row.querySelector('[data-slot="status-badge"]')).not.toBeInTheDocument();
   expect(within(row).queryByText("+1")).not.toBeInTheDocument();
+  expect(within(row).queryByText(/^\+\d+$/)).not.toBeInTheDocument();
   expect(within(row).getByText("서비스 종료 1 영업일 남음")).toBeVisible();
 
   fireEvent.click(symbol);
