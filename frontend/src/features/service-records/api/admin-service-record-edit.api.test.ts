@@ -113,6 +113,9 @@ describe("admin service-record edit API adapter", () => {
         ["invalid schedule date", { ...household, schedules: [
             { ...householdSchedule, after: { ...householdSchedule.after, endDate: "2026-02-30" } },
         ] }],
+        ["zero schedule ID", { ...household, schedules: [{ ...householdSchedule, scheduleId: 0 }] }],
+        ["fractional schedule ID", { ...household, schedules: [{ ...householdSchedule, scheduleId: 7.5 }] }],
+        ["non-string schedule employee name", { ...household, schedules: [{ ...householdSchedule, employeeName: 7 }] }],
         ["missing fingerprint", { ...household, records: [{
             record: editedHouseholdRecord.record,
             edited: true,
@@ -120,6 +123,12 @@ describe("admin service-record edit API adapter", () => {
             assignmentPeriods: [],
             storesPlan: false,
         }] }],
+        ["empty fingerprint", { ...household, records: [
+            editedHouseholdRecord, { ...otherHouseholdRecord, fingerprint: "" },
+        ] }],
+        ["non-boolean storesPlan", { ...household, records: [
+            editedHouseholdRecord, { ...otherHouseholdRecord, storesPlan: "true" },
+        ] }],
         ["records is not an array", { ...household, records: {} }],
         ["no edited record", { ...household, records: [otherHouseholdRecord] }],
         ["more than one edited record", { ...household, records: [
