@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { Prisma } from "@prisma/client";
 import {
     getClientAutomationIntentDedupeKey,
@@ -7,6 +8,7 @@ import {
 import type { AgentAutomationTaskCommitReference } from "domain/entities/agent-automation-consent";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { withoutEntityChangeHints } from "infrastructure/database/entity-change-suppression";
+import { readTaskAutomationReference, readTemplateVariables } from "./message-automation-intent-writer";
 import { MessageTriggerService } from "./message-trigger.service";
 
 const CLAIM_LEASE_MINUTES = 10;
@@ -26,13 +28,14 @@ export async function fulfillClientMessageAutomationIntent(params: {
     // Internal intent rows start at attempts=0. The first approved claim promotes the row to 1
     // while persisting its batch anchor; later claims retain that anchor for deterministic retries.
     // Lease claim on an internal intent row (rule MESSAGE_AUTOMATION_INTENT_RULE_ID, which every user-facing
-    // job list excludes): it only moves scheduled_for / attempts / next_attempt_at / updated_at, none of
-    // which a screen renders, so it emits no realtime hint. The deletes and the jobs this fulfilment creates
-    // (syncClientRulesForClient) are not wrapped.
+    // job list excludes): the lease fields and batch anchor are internal, so it emits no realtime hint.
+    // The deletes and the jobs this fulfilment creates (syncClientRulesForClient) are not wrapped.
     const claimed = await withoutEntityChangeHints(() => params.prisma.$queryRaw<Array<{
         id: string;
         scheduled_for: Date | string;
         updated_at: Date | string;
+        payload: Prisma.JsonValue;
+        claim_token: string;
     }>>(Prisma.sql`
         WITH claim_clock AS (
             SELECT date_trunc('milliseconds', clock_timestamp()) AS claimed_at
@@ -72,12 +75,13 @@ export async function fulfillClientMessageAutomationIntent(params: {
                     ELSE candidate.claimed_at
                         + (${RETRY_DELAY_MS} * interval '1 millisecond')
                 END,
-                updated_at = candidate.claimed_at
+                updated_at = candidate.claimed_at,
+                claim_token = gen_random_uuid()::text
             FROM candidate
             WHERE job.id = candidate.id
-            RETURNING job.id, job.scheduled_for, job.updated_at, candidate.is_approved
+            RETURNING job.id, job.scheduled_for, job.updated_at, job.payload, job.claim_token, candidate.is_approved
         )
-        SELECT id, scheduled_for, updated_at
+        SELECT id, scheduled_for, updated_at, payload, claim_token
         FROM updated
         WHERE is_approved;
     `));
@@ -86,7 +90,18 @@ export async function fulfillClientMessageAutomationIntent(params: {
 
     try {
         if (!(await isBranchApproved(params.prisma, params.branchId))) {
-            await releaseClientIntent(params.prisma, claim.id, true);
+            await releaseClientIntent(params.prisma, claim.id, claim.claim_token, true);
+            return false;
+        }
+        const claimedVariables = readTemplateVariables(claim.payload);
+        if (
+            Boolean(params.includePast) !== (claimedVariables["includePast"] === "true")
+            || Boolean(params.suppressGreeting) !== (claimedVariables["suppressGreeting"] === "true")
+            || Boolean(params.taskOrigin) !== (claimedVariables["taskOrigin"] === "true")
+            || !isDeepStrictEqual(params.taskAutomationReference, readTaskAutomationReference(claim.payload))
+        ) {
+            // Let reconciliation validate the newer payload before materializing any rules.
+            await releaseClientIntent(params.prisma, claim.id, claim.claim_token, true);
             return false;
         }
         // Task-origin intents may only consume rules that were present in the
@@ -113,7 +128,7 @@ export async function fulfillClientMessageAutomationIntent(params: {
             intentOptions,
         );
         if (!(await isBranchApproved(params.prisma, params.branchId))) {
-            await releaseClientIntent(params.prisma, claim.id, true);
+            await releaseClientIntent(params.prisma, claim.id, claim.claim_token, true);
             return false;
         }
         await params.prisma.message_trigger_job.deleteMany({
@@ -125,12 +140,13 @@ export async function fulfillClientMessageAutomationIntent(params: {
                 canceledByUser: false,
                 updatedAt: claim.updated_at instanceof Date ? claim.updated_at : new Date(claim.updated_at),
                 attempts: { gt: 0 },
+                claimToken: claim.claim_token,
             },
         });
         return true;
     } catch (error) {
         try {
-            await releaseClientIntent(params.prisma, claim.id);
+            await releaseClientIntent(params.prisma, claim.id, claim.claim_token);
         } catch {
             // The bounded DB lease still makes the intent eligible again.
         }
@@ -149,12 +165,14 @@ async function isBranchApproved(prisma: PrismaService, branchId: string): Promis
 async function releaseClientIntent(
     prisma: PrismaService,
     id: string,
+    claimToken: string,
     resetStableBatch = false,
 ): Promise<void> {
     // Releasing the lease: same invisible fields as the claim, so no realtime hint.
     await withoutEntityChangeHints(() => prisma.message_trigger_job.updateMany({
         where: {
             id,
+            claimToken,
             ruleId: MESSAGE_AUTOMATION_INTENT_RULE_ID,
             status: "failed",
             cancelReason: MESSAGE_AUTOMATION_INTENT_RETRY_REASON,
