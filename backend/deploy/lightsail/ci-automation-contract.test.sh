@@ -889,6 +889,8 @@ def check_line_delimiters(lines, index, resource):
         key = QUOTED_KEY.fullmatch(line)
         if key is None:
             offender, message = quote_form_error(line, quote)
+            if refusal := pinned_form_error(line):
+                message += f"; fixing the quotes will not be enough: {refusal[1]}"
             reject("G1.QuoteForm", lines, index, resource, f"column {offender + 1}: {message}")
             return
         value_start = key.start("value")
@@ -922,16 +924,10 @@ def check_value_delimiters(lines, index, resource, start):
         reject("G1.Indicator", lines, index, resource,
                f"column {start + 1}: {char} is not accepted at the start of a value")
 
-def check_template_line(lines, index, resource, section="Resources:"):
-    line = lines[index]
-    if "\\" in line:
-        where = ("Resources outside the upgrade script" if section == "Resources:"
-                 else "the template outside the upgrade script and pinned Parameters line")
-        reject("F3.Backslash", lines, index, resource, f"expected no backslash in {where}", allowlist=True)
+def pinned_form_error(line):
     content = line.strip()
     if "AWS::SSM::" in line and line != SSM_DOCUMENT_TYPE:
-        reject("R1.Type", lines, index, resource,
-               f"unsupported AWS::SSM:: type line form; expected {SSM_DOCUMENT_TYPE!r}", allowlist=True)
+        return "R1.Type", f"unsupported AWS::SSM:: type line form; expected {SSM_DOCUMENT_TYPE!r}"
     exact_forms = (
         ("R1.RunShellScript", "runShellScript", SHELL_ACTION, "aws:runShellScript line"),
         ("R1.RunCommand", "runCommand", "runCommand:", "runCommand key"),
@@ -939,10 +935,19 @@ def check_template_line(lines, index, resource, section="Resources:"):
     )
     for guard, keyword, required, label in exact_forms:
         if keyword in line and content != required:
-            reject(guard, lines, index, resource, f"unsupported {label} form; expected {required!r}", allowlist=True)
+            return guard, f"unsupported {label} form; expected {required!r}"
     if re.match(r"""^(-\s+)?["']?action["']?\s*:""", content) and content != SHELL_ACTION:
-        reject("R1.Action", lines, index, resource, f"unsupported action key form; expected {SHELL_ACTION!r}",
-               allowlist=True)
+        return "R1.Action", f"unsupported action key form; expected {SHELL_ACTION!r}"
+
+def check_template_line(lines, index, resource, section="Resources:"):
+    line = lines[index]
+    if "\\" in line:
+        where = ("Resources outside the upgrade script" if section == "Resources:"
+                 else "the template outside the upgrade script and pinned Parameters line")
+        reject("F3.Backslash", lines, index, resource, f"expected no backslash in {where}", allowlist=True)
+    if refusal := pinned_form_error(line):
+        guard, message = refusal
+        reject(guard, lines, index, resource, message, allowlist=True)
 
 def is_yaml_content(line):
     return bool(line.strip()) and not line.lstrip().startswith("#")
@@ -1518,6 +1523,7 @@ def check_mutations(lines):
     nested_item = "a quote is not accepted in a nested item (- - …); use a single-level item or text without quotes"
     unclosed = "this quote is not closed on the same line"
     one_space = "exactly one space is accepted here"
+    pinned_form = "; fixing the quotes will not be enough: "
     quote_diagnostics = (
         ("nested-quoted-item", '    - - "x"', 7, nested_item),
         ("nested-item-marker-boundaries", '    -  - "x"', 8, nested_item),
@@ -1597,6 +1603,17 @@ def check_mutations(lines):
         ("quoted-key-and-padded-plain-value-with-comment", "    \"k\":  value # it's", 21, comment_quote),
         ("quoted-key-and-padded-comment", '    "k":  # "c"', 13, comment_quote),
         ("quoted-key-and-padded-tagged-plain-value", '    "k": !Sub  x "y"', 18, f'" {generic}'),
+        ("quoted-action-and-value", '    "action": "x"', 15,
+         unquoted_value + pinned_form + "unsupported action key form; expected '- action: aws:runShellScript'"),
+        ("quoted-run-command-and-value", '    "runCommand": "x"', 19,
+         unquoted_value + pinned_form + "unsupported runCommand key form; expected 'runCommand:'"),
+        ("quoted-main-steps-and-value", '    "mainSteps": "x"', 18,
+         unquoted_value + pinned_form + "unsupported mainSteps key form; expected 'mainSteps:'"),
+        ("quoted-ssm-type-and-value", '    "AWS::SSM::Document": "x"', 27,
+         unquoted_value + pinned_form + "unsupported AWS::SSM:: type line form; expected '    Type: AWS::SSM::Document'"),
+        ("quoted-run-shell-script-with-tail", '    Key: "runShellScript" tail', 26,
+         value_tail + pinned_form + "unsupported aws:runShellScript line form; expected '- action: aws:runShellScript'"),
+        ("plain-quoted-value-with-tail", '    Key: "x" tail', 13, value_tail),
     )
     quote_index = iam_start + 2
     for name, line, column, message in quote_diagnostics:
