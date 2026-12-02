@@ -805,7 +805,7 @@ it("shows the stale message and refetches the client on a 409 for expectedAlloca
   expect(store.getState().name).toBe("테스트 고객");
 });
 
-it("retries a start-date lock with the providers body intact", async () => {
+async function openStartDateRetryForAllocation() {
   mockUpdateClient.mockRejectedValueOnce({
     response: {
       status: 409,
@@ -822,7 +822,11 @@ it("retries a start-date lock with the providers body intact", async () => {
   choose(field("startDate"), "2026-11-03");
   choose(field("endDate"), "2026-11-16");
   save();
-  const modal = await screen.findByRole("dialog", { name: "서비스 시작 후 변경" });
+  return screen.findByRole("dialog", { name: "서비스 시작 후 변경" });
+}
+
+it("retries a start-date lock with the providers body intact", async () => {
+  const modal = await openStartDateRetryForAllocation();
   expect(dto()).toMatchObject({
     providers: [{ slot: 0, employeeId: 11 }, { slot: 1, employeeId: 15 }],
     expectedAllocationVersion: "opening-version",
@@ -832,6 +836,27 @@ it("retries a start-date lock with the providers body intact", async () => {
   fireEvent.click(within(modal).getByRole("button", { name: "진행" }));
   await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(2));
   expect(mockUpdateClient.mock.calls[1][0]).toEqual({ id: 7, dto: { ...dto(), startDateChangeMode: "CONFIRM_STARTED" } });
+});
+
+it("maps a rejected start-date retry to the submitted secondary provider field", async () => {
+  const modal = await openStartDateRetryForAllocation();
+  const data = createProblemDetails({
+    code: "VALIDATION_FAILED",
+    requestId: "req-allocation-retry",
+    outcome: "NOT_APPLIED",
+    errors: [{
+      pointer: "/providers/1/employeeId",
+      code: "INVALID_VALUE",
+      detail: "보조 제공인력 배정을 확인해 주세요.",
+      location: "body",
+    }],
+  });
+  mockUpdateClient.mockRejectedValueOnce({ response: { status: 400, data } });
+  fireEvent.click(within(modal).getByRole("button", { name: "진행" }));
+  await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(2));
+
+  const secondary = await screen.findByRole("combobox", { name: "보조 제공인력 1" });
+  expect(secondary).toHaveAccessibleDescription("허용되지 않는 값이에요.");
 });
 
 it("returns to the allocation field without sending a PATCH when a version is missing", async () => {
