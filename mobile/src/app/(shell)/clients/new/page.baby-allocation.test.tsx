@@ -181,6 +181,27 @@ it("asks for 실제 아기 수 for a D type and rejects non-digits, too few and 
   expect(store.getState().currentStep).toBe(2);
 });
 
+it("clears the baby-count message on edit even when the count is still below the minimum", () => {
+  openWizard({ type: "D가2형" });
+  choose(fetalSelect(), "SEVERE_TRIPLETS_PLUS");
+  const count = screen.getByRole("spinbutton", { name: "실제 아기 수" });
+  const minimumMessage = "실제 아기 수를 3명 이상 입력해 주세요.";
+
+  expect(count).toHaveValue(null);
+  next();
+  expect(count).toHaveAccessibleDescription(minimumMessage);
+  expect(count).toHaveAttribute("aria-invalid", "true");
+
+  choose(count, "2");
+  expect(count).toHaveValue(2);
+  expect(count).not.toHaveAccessibleDescription();
+  expect(count).not.toHaveAttribute("aria-invalid", "true");
+
+  next();
+  expect(count).toHaveAccessibleDescription(minimumMessage);
+  expect(count).toHaveAttribute("aria-invalid", "true");
+});
+
 it.each(["A가1형", "B가1형"])("disables 보조 제공인력 1 for the capacity-1 grade %s", (type) => {
   openWizard({ type, secondaryEmployeeId: 12 });
   const disabled = screen.getByRole("textbox", { name: "보조 제공인력 1" });
