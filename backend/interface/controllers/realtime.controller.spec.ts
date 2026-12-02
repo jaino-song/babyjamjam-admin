@@ -162,6 +162,24 @@ describe("RealtimeController", () => {
             a.subscription.unsubscribe();
         });
 
+        it("sends distinct client-valid ids for ready, merged replay and ping on resume", async () => {
+            jest.useFakeTimers();
+            const { subject, subscribe, cursor, cursorOf, token } = setup();
+            subject.next({ branchId: "branch-a", entities: ["client"] });
+            subject.next({ branchId: null, entities: ["message"] });
+
+            const a = subscribe("branch-a", token(0));
+            await settle();
+            jest.advanceTimersByTime(30000);
+
+            expect(a.received.map((e) => e.type)).toEqual(["ready", "entity-changed", "ping"]);
+            const ids = a.received.map((e) => e.id);
+            for (const id of ids) expect(id).toMatch(CLIENT_CURSOR);
+            expect(ids.map(cursorOf)).toEqual([cursor(0), cursor(2), cursor(2)]);
+            expect(new Set(ids).size).toBe(ids.length);
+            a.subscription.unsubscribe();
+        });
+
         it("a token does not expose the raw cursor or the epoch, and decodes back to the cursor", () => {
             const { subject, subscribe, epoch, cursor, cursorOf } = setup();
             const a = subscribe("branch-a");
@@ -323,7 +341,7 @@ describe("RealtimeController", () => {
             subject.next({ branchId: "branch-a", entities: ["document"] }); // 4
         }
 
-        it("replays the retained batches after the cursor that this branch may see, in order, each with its own id", async () => {
+        it("merges the visible retained batches after the cursor and uses the last visible cursor", async () => {
             const { subject, subscribe, cursor, token, view } = setup();
             seedFour(subject);
 
@@ -332,8 +350,7 @@ describe("RealtimeController", () => {
 
             expect(view(a.received)).toEqual([
                 { id: cursor(1), type: "ready", data: { resumed: true } },
-                { id: cursor(3), type: "entity-changed", data: { entities: ["message"] } },
-                { id: cursor(4), type: "entity-changed", data: { entities: ["document"] } },
+                { id: cursor(4), type: "entity-changed", data: { entities: ["message", "document"] } },
             ]);
             a.subscription.unsubscribe();
         });
@@ -345,12 +362,67 @@ describe("RealtimeController", () => {
             const b = subscribe("branch-b", token(0));
             await settle();
 
-            expect(view(b.received).map((e) => [e.id, e.type])).toEqual([
-                [cursor(0), "ready"],
-                [cursor(2), "entity-changed"],
-                [cursor(3), "entity-changed"],
+            expect(view(b.received)).toEqual([
+                { id: cursor(0), type: "ready", data: { resumed: true } },
+                { id: cursor(3), type: "entity-changed", data: { entities: ["employee", "message"] } },
             ]);
             b.subscription.unsubscribe();
+        });
+
+        it("merges fifty retained batches of the same kind into one change with that kind once", async () => {
+            const { subject, subscribe, cursor, token, view } = setup();
+            for (let index = 0; index < 50; index += 1) {
+                subject.next({ branchId: "branch-a", entities: ["client"] });
+            }
+
+            const a = subscribe("branch-a", token(0));
+            await settle();
+
+            expect(view(a.received)).toEqual([
+                { id: cursor(0), type: "ready", data: { resumed: true } },
+                { id: cursor(50), type: "entity-changed", data: { entities: ["client"] } },
+            ]);
+            a.subscription.unsubscribe();
+        });
+
+        it("keeps first-appearance order in replay and delivers later live batches separately", async () => {
+            const { subject, subscribe, cursor, token, view } = setup();
+            subject.next({ branchId: "branch-a", entities: ["document"] });
+            subject.next({ branchId: "branch-a", entities: ["client", "document"] });
+            subject.next({ branchId: "branch-a", entities: ["message"] });
+
+            const a = subscribe("branch-a", token(0));
+            await settle();
+            subject.next({ branchId: "branch-a", entities: ["call"] });
+            subject.next({ branchId: "branch-a", entities: ["document"] });
+
+            expect(view(a.received)).toEqual([
+                { id: cursor(0), type: "ready", data: { resumed: true } },
+                { id: cursor(3), type: "entity-changed", data: { entities: ["document", "client", "message"] } },
+                { id: cursor(4), type: "entity-changed", data: { entities: ["call"] } },
+                { id: cursor(5), type: "entity-changed", data: { entities: ["document"] } },
+            ]);
+            a.subscription.unsubscribe();
+        });
+
+        it("resumes from the merged message id without replaying any of its batches again", async () => {
+            const { subject, subscribe, cursor, token, view } = setup();
+            seedFour(subject);
+
+            const first = subscribe("branch-a", token(1));
+            await settle();
+            expect(view(first.received)).toEqual([
+                { id: cursor(1), type: "ready", data: { resumed: true } },
+                { id: cursor(4), type: "entity-changed", data: { entities: ["message", "document"] } },
+            ]);
+            const mergedId = first.received[1]?.id;
+            first.subscription.unsubscribe();
+
+            const second = subscribe("branch-a", mergedId);
+            await settle();
+
+            expect(view(second.received)).toEqual([{ id: cursor(4), type: "ready", data: { resumed: true } }]);
+            second.subscription.unsubscribe();
         });
 
         it("continues live after the replay", async () => {
@@ -431,10 +503,9 @@ describe("RealtimeController", () => {
             await settle();
 
             expect(view(expired.received)).toEqual([{ id: cursor(4), type: "ready", data: { resumed: false } }]);
-            expect(view(oldestHonourable.received).map((e) => [e.id, e.type])).toEqual([
-                [cursor(2), "ready"],
-                [cursor(3), "entity-changed"],
-                [cursor(4), "entity-changed"],
+            expect(view(oldestHonourable.received)).toEqual([
+                { id: cursor(2), type: "ready", data: { resumed: true } },
+                { id: cursor(4), type: "entity-changed", data: { entities: ["message", "document"] } },
             ]);
             expired.subscription.unsubscribe();
             oldestHonourable.subscription.unsubscribe();
@@ -483,7 +554,7 @@ describe("RealtimeController", () => {
             return { subject, controller, release, cursor, token, view, received };
         }
 
-        it("a batch emitted while the retained range is read and also contained in it is delivered once", async () => {
+        it("delivers a held batch that is also in the retained range only in the merged replay", async () => {
             const { subject, controller, release, cursor, token, view, received } = build(false);
             subject.next({ branchId: "branch-a", entities: ["client"] }); // 1
             subject.next({ branchId: "branch-a", entities: ["message"] }); // 2
@@ -495,9 +566,9 @@ describe("RealtimeController", () => {
 
             expect(view(received)).toEqual([
                 [cursor(1), "ready"],
-                [cursor(2), "entity-changed"],
                 [cursor(3), "entity-changed"],
             ]);
+            expect(received.map((e) => e.data)).toEqual([{ resumed: true }, { entities: ["message", "document"] }]);
             subscription.unsubscribe();
         });
 
