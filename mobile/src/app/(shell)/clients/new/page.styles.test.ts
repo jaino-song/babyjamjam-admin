@@ -10,6 +10,94 @@ const rule = (selector: string) => {
   return css.slice(start, css.indexOf("}", start));
 };
 
+type CssRule = {
+  selector: string;
+  depth: number;
+  declarations: { name: string; value: string }[];
+};
+
+function scanRules(stylesheet: string): CssRule[] {
+  const rules: CssRule[] = [];
+  const blocks: (CssRule | undefined)[] = [];
+  const groupEnds: string[] = [];
+  let text = "";
+  let selector = "";
+  let gap = "";
+  let colon = -1;
+  let quote = "";
+
+  const append = (character: string) => {
+    if (text && gap) {
+      text += " ";
+      selector += gap;
+    }
+    gap = "";
+    text += character;
+    selector += character;
+  };
+
+  const finishDeclaration = () => {
+    const block = blocks.at(-1);
+    if (!block || !text || text.startsWith("@")) return;
+    block.declarations.push({
+      name: colon < 0 ? text : text.slice(0, colon).trimEnd(),
+      value: colon < 0 ? "" : text.slice(colon + 1).trimStart(),
+    });
+  };
+
+  for (let index = 0; index < stylesheet.length; index++) {
+    const character = stylesheet[index];
+    if (character === "\\") {
+      append(character + (stylesheet[++index] ?? ""));
+      continue;
+    }
+    if (quote) {
+      append(character);
+      if (character === quote) quote = "";
+      continue;
+    }
+    if (character === "/" && stylesheet[index + 1] === "*") {
+      index += 2;
+      while (index < stylesheet.length && !(stylesheet[index] === "*" && stylesheet[index + 1] === "/")) index++;
+      if (index === stylesheet.length) throw new Error("Unclosed CSS comment");
+      index++;
+      // Separate declaration tokens without inventing a descendant combinator in selectors.
+      gap ||= "/**/";
+      continue;
+    }
+    if (/[\t\n\f\r ]/.test(character)) {
+      gap = " ";
+      continue;
+    }
+
+    if (groupEnds.length === 0 && (character === "{" || character === "}" || character === ";")) {
+      if (character === "{") {
+        const block = selector.startsWith("@") ? undefined : { selector, depth: blocks.length, declarations: [] };
+        if (block) rules.push(block);
+        blocks.push(block);
+      } else {
+        finishDeclaration();
+        if (character === "}") {
+          if (blocks.length === 0) throw new Error("Unexpected CSS block end");
+          blocks.pop();
+        }
+      }
+      text = selector = gap = "";
+      colon = -1;
+      continue;
+    }
+
+    append(character);
+    if (character === '"' || character === "'") quote = character;
+    if (character === "(" || character === "[") groupEnds.push(character === "(" ? ")" : "]");
+    if ((character === ")" || character === "]") && groupEnds.pop() !== character) throw new Error("Unexpected CSS group end");
+    if (character === ":" && colon < 0 && groupEnds.length === 0) colon = text.length - 1;
+  }
+
+  if (blocks.length || groupEnds.length || quote) throw new Error("Unclosed CSS block, group or string");
+  return rules;
+}
+
 describe("mobile clients form unified styles", () => {
   it("keeps the navbar class with a 32px face and 44px hit area", () => {
     expect(source).toContain("styles.navbarIconButton");
@@ -40,10 +128,10 @@ describe("mobile clients form unified styles", () => {
   });
 
   it("sets only the font size to 14px on wizard inputs, including autocomplete, and selects", () => {
-    // A rule boundary also rules out a selector prefix on the previous line.
-    const matches = [...withoutComments(css).matchAll(/(?:^|(?<=\}))\s*\.pageRoot :is\(input, select\)\s*\{([^{}]*)\}/gu)];
+    const matches = scanRules(css).filter(({ selector }) => selector === ".pageRoot :is(input, select)");
     expect(matches).toHaveLength(1);
-    expect(matches[0]?.[1]?.trim()).toBe("font-size: 14px;");
+    expect(matches[0].depth).toBe(0);
+    expect(matches[0].declarations).toEqual([{ name: "font-size", value: "14px" }]);
   });
 
   it.each(['.pageRoot [data-slot="autocomplete-input"]'])("keeps %s as a 44px control without overriding the shared wizard font size", (selector) => {
