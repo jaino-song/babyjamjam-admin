@@ -1,13 +1,10 @@
 "use client";
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useCallback } from "react";
+
 import { api } from "@/lib/api/client";
-import {
-    dashboardQueryKeys,
-    patchClientInDashboardDue,
-    removeClientFromDashboardDue,
-    writeConfirmedDashboardDue,
-} from "@/hooks/useDashboardDue";
+import { acknowledgeDashboardDueEdit, confirmClientDeleted, dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
 import { serviceRecordQueryKeys } from "@/hooks/useServiceRecords";
 import {
@@ -137,18 +134,16 @@ export function useCreateClient() {
 export function useUpdateClient() {
     const queryClient = useQueryClient();
 
-    return useMutation({
+    const mutation = useMutation({
         mutationKey: clientMutationKeys.update(),
         mutationFn: async ({ id, dto }: { id: number; dto: UpdateClientDto }) => {
             const { data } = await api.patch(`/clients/${id}`, dto);
             return data as Client;
         },
         onSuccess: (_, variables) => {
-            const { id, dto: { name, type } } = variables;
-            if (name !== undefined || type !== undefined) {
-                // Write before invalidation so setQueryData does not clear the stale mark.
-                writeConfirmedDashboardDue(queryClient, (current) => patchClientInDashboardDue(current, id, { name, type }));
-            }
+            // Capture before invalidation can land post-commit data. The first
+            // render that sees success may already be displaying that data.
+            acknowledgeDashboardDueEdit(queryClient, variables);
             queryClient.invalidateQueries({ queryKey: messageTriggerKeys.upcoming() });
             queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(variables.id) });
             // Invalidate all client queries (lists + details) using prefix match
@@ -160,6 +155,14 @@ export function useUpdateClient() {
             queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
         },
     });
+
+    // Give each mutation its own WeakMap key even if callers reuse the input object.
+    const { mutate, mutateAsync } = mutation;
+    const submit = useCallback<typeof mutate>((variables, options) => mutate({ ...variables }, options), [mutate]);
+    const submitAsync = useCallback<typeof mutateAsync>(
+        (variables, options) => mutateAsync({ ...variables }, options), [mutateAsync],
+    );
+    return { ...mutation, mutate: submit, mutateAsync: submitAsync };
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -221,8 +224,8 @@ export function useDeleteClient() {
             if (context?.previous) restoreQueries(queryClient, context.previous);
         },
         onSuccess: (_data, id) => {
-            // The pending projection bridges this confirmed write and the invalidation in onSettled.
-            writeConfirmedDashboardDue(queryClient, (current) => removeClientFromDashboardDue(current, id));
+            // Keep the row hidden before the mutation stops being pending.
+            confirmClientDeleted(queryClient, id);
         },
         onSettled: () => {
             queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
