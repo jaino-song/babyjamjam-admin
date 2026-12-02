@@ -97,6 +97,8 @@ import { getPrismaErrorCode, markPrismaTransactionBudgetExceeded } from "infrast
 import { recordPrismaTransactionStages } from "infrastructure/observability/service-record-sentry";
 
 
+export const HOUSEHOLD_SCREEN_OUTDATED = "HOUSEHOLD_SCREEN_OUTDATED";
+
 const EDITABLE_HEADER_KEYS = new Set([
     "momName",
     "momBirth",
@@ -884,6 +886,7 @@ export class AdminServiceRecordEditService {
         draftId: string,
         _actorUserId: string,
         dto: PreviewServiceRecordEditDraftDto,
+        options?: { householdDisplay?: boolean },
     ): Promise<ServiceRecordEditPreviewWithResume> {
         const target = await this.resolveDraftTarget(branchId, draftId);
         if (target.draft.status !== "ACTIVE") {
@@ -923,7 +926,9 @@ export class AdminServiceRecordEditService {
             changes: effectivePreviewChanges(source, changes),
             previewId: "pending",
         }), source, changes);
-        const { preview: provisional } = this.applyHouseholdEdit(serviceDaysPreview, source, target.household, calendar);
+        const { preview: provisional } = this.applyHouseholdEdit(
+            serviceDaysPreview, source, target.household, calendar, options?.householdDisplay ?? true,
+        );
         const preview = { ...provisional, previewId: serviceRecordEditPreviewId(provisional) };
         if (preview.blockingReasons.length > 0) return preview;
 
@@ -990,16 +995,23 @@ export class AdminServiceRecordEditService {
         source: SourceSnapshot,
         household: ServiceRecordEditHouseholdSnapshot | undefined,
         calendar: KrBusinessDayCalendar,
+        householdDisplay: boolean,
     ): { preview: ServiceRecordEditPreviewWithResume; plan?: ServiceRecordEditConfirmHouseholdPlan } {
         const result = planServiceRecordHouseholdEdit({ source, preview, household, calendar });
-        if (result.blockingReasons.length > 0) {
+        const blockingReasons = !householdDisplay && (result.preview || result.blockingReasons.length > 0)
+            ? [{
+                code: HOUSEHOLD_SCREEN_OUTDATED,
+                message: "화면이 오래되어 이 변경을 확인할 수 없어요. 페이지를 새로 고친 뒤 다시 시도해 주세요.",
+            }]
+            : result.blockingReasons;
+        if (blockingReasons.length > 0) {
             const { period: _period, assignmentPeriods: _assignmentPeriods, household: _household, ...response } = preview;
             void _period;
             void _assignmentPeriods;
             void _household;
             return { preview: {
                 ...response,
-                blockingReasons: [...preview.blockingReasons, ...result.blockingReasons],
+                blockingReasons: [...preview.blockingReasons, ...blockingReasons],
                 signatureMetadata: { ...preview.signatureMetadata, treatment: "manual_review" },
             } };
         }
@@ -1032,6 +1044,7 @@ export class AdminServiceRecordEditService {
         draftId: string,
         actorUserId: string,
         dto: ConfirmServiceRecordEditDraftDto,
+        options?: { householdDisplay?: boolean },
     ): Promise<ServiceRecordEditConfirmResponse> {
         if (!UUID_PATTERN.test(draftId) || !UUID_PATTERN.test(dto.idempotencyKey)) {
             throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
@@ -1089,6 +1102,7 @@ export class AdminServiceRecordEditService {
                     actorUserId,
                     previewId: dto.previewId,
                     calendar,
+                    householdDisplay: options?.householdDisplay ?? true,
                 }),
             });
         } catch (error) {
@@ -1338,8 +1352,11 @@ export class AdminServiceRecordEditService {
         actorUserId: string;
         previewId?: string;
         calendar: KrBusinessDayCalendar;
+        householdDisplay?: boolean;
     }): ServiceRecordEditConfirmPlan {
-        const { draft, source, revisionFactsSource, household, branchId, draftId, actorUserId, previewId, calendar } = args;
+        const {
+            draft, source, revisionFactsSource, household, branchId, draftId, actorUserId, previewId, calendar, householdDisplay = true,
+        } = args;
         if (draft.status !== "ACTIVE") {
             throw new ConflictException(codeOnlyProblemBody("REQUEST_NOT_PENDING"));
         }
@@ -1386,7 +1403,9 @@ export class AdminServiceRecordEditService {
 
         provisional ??= buildProvisional();
         provisional = this.applySharedHouseholdServiceDaysBlock(provisional, source, draft.changes);
-        const { preview: householdPreview, plan: householdPlan } = this.applyHouseholdEdit(provisional, source, household, calendar);
+        const { preview: householdPreview, plan: householdPlan } = this.applyHouseholdEdit(
+            provisional, source, household, calendar, householdDisplay,
+        );
         provisional = householdPreview;
         const computedPreviewId = serviceRecordEditPreviewId(provisional);
         if (previewId !== undefined && computedPreviewId !== previewId) {
