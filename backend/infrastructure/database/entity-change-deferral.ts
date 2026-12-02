@@ -68,9 +68,9 @@ export async function deferEntityChangeHints<T>(fn: () => Promise<T>): Promise<T
             for (const { bus, hint } of deferral.hints) {
                 try {
                     bus.emit(hint);
-                } catch {
+                } catch (error) {
                     try {
-                        logger.warn(`deferred entity-change emit failed for ${hint.kind}`);
+                        logger.warn(`deferred entity-change emit failed for ${hint.kind}: ${error instanceof Error ? error.message : String(error)}`);
                     } catch {
                         // Reporting must not change the batch outcome or interrupt the flush.
                     }

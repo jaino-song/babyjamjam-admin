@@ -58,6 +58,29 @@ describe("deferEntityChangeHints", () => {
         ]);
     });
 
+    it("settles before draining so a hint offered during flush is emitted immediately", async () => {
+        const bus = { emit: jest.fn<void, [EntityChangeInput]>() };
+        const duringFlush: EntityChangeInput = { branchId: "branch-b", kind: "employee" };
+        let collectedDuringFlush: boolean | undefined;
+        bus.emit.mockImplementationOnce(() => {
+            collectedDuringFlush = collectDeferredEntityChangeHint(bus, duringFlush.branchId, duringFlush.kind);
+            if (!collectedDuringFlush) bus.emit(duringFlush);
+        });
+
+        await deferEntityChangeHints(async () => {
+            expect(collectDeferredEntityChangeHint(bus, null, "document")).toBe(true);
+            expect(collectDeferredEntityChangeHint(bus, "branch-a", "client")).toBe(true);
+            expect(bus.emit).not.toHaveBeenCalled();
+        });
+
+        expect(collectedDuringFlush).toBe(false);
+        expect(bus.emit.mock.calls).toEqual([
+            [{ branchId: null, kind: "document" }],
+            [duringFlush],
+            [{ branchId: "branch-a", kind: "client" }],
+        ]);
+    });
+
     it("flushes before rethrowing the original error", async () => {
         const bus = { emit: jest.fn() };
         const failure = new Error("page failed");
@@ -96,6 +119,7 @@ describe("deferEntityChangeHints", () => {
             [{ branchId: "branch-a", kind: "client" }],
         ]);
         expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith("deferred entity-change emit failed for document: bus unavailable");
     });
 
     it("joins a nested deferral without flushing until the outer one ends", async () => {
