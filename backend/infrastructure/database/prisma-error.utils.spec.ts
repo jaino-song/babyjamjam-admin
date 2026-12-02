@@ -3,7 +3,24 @@ import { Prisma } from "@prisma/client";
 import {
     getPrismaErrorCode,
     isPrismaFailoverEligible,
+    isPrismaTransactionBudgetExceeded,
+    markPrismaTransactionBudgetExceeded,
 } from "./prisma-error.utils";
+
+describe("Prisma transaction budget marker", () => {
+    it("marks only the supplied error object", () => {
+        const error = Object.freeze(new Error("transaction closed"));
+        expect(isPrismaTransactionBudgetExceeded(error)).toBe(false);
+        markPrismaTransactionBudgetExceeded(error);
+        expect(isPrismaTransactionBudgetExceeded(error)).toBe(true);
+        expect(isPrismaTransactionBudgetExceeded(new Error(error.message))).toBe(false);
+    });
+
+    it.each([null, undefined, "P2028", 2028, false, Symbol("P2028")])("ignores non-object %p", (value) => {
+        expect(() => markPrismaTransactionBudgetExceeded(value)).not.toThrow();
+        expect(isPrismaTransactionBudgetExceeded(value)).toBe(false);
+    });
+});
 
 describe("Prisma failover eligibility", () => {
     it.each(["P1001", "P1017"])("accepts %s", (code) => {

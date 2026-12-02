@@ -347,7 +347,7 @@ function ClientServiceRecordsContent({
                                 <AlertDescription data-component={`${alertDataComponent}_content_description`}>
                                     {[...unkept.map((session) =>
                                         `${session.sessionIndex}회차 서비스 제공일(${displayPeriodDate(session.serviceDate)})이 고객의 서비스 기간(${displayPeriodDate(periodStart)} ~ ${displayPeriodDate(periodEnd)})보다 ${session.serviceDate.slice(0, 10) < periodStart.slice(0, 10) ? "앞이에요." : "뒤예요."}`,
-                                    ), periodMismatchQuestion(unkept, periodStart, periodEnd)].join(" ")}
+                                    ), periodMismatchQuestion(unkept, periodStart, periodEnd, record.plannedEndDate)].join(" ")}
                                 </AlertDescription>
                                 {canEditServiceRecord ? (
                                     <div className="flex gap-2 mt-2.5" data-component={`${alertDataComponent}_content_actions`}>

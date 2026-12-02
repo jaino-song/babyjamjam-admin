@@ -452,6 +452,7 @@ function ClientServiceRecordsTabContent({
                             periodMismatchActionsLocked={PERIOD_MISMATCH_ACTIONS_LOCKED_STATUSES.has(record.status)}
                             startDate={record.startDate}
                             endDate={record.endDate}
+                            plannedEndDate={record.plannedEndDate}
                             totalSessions={record.totalSessions}
                             sessions={record.sessions}
                             plannedSessions={hasAuthoritativeProjection ? projectionEntries : undefined}
@@ -1315,6 +1316,7 @@ function ServiceSessionsCard({
     periodMismatchActionsLocked = false,
     startDate,
     endDate,
+    plannedEndDate,
     totalSessions: configuredSessions,
     sessions,
     plannedSessions,
@@ -1331,6 +1333,7 @@ function ServiceSessionsCard({
     periodMismatchActionsLocked?: boolean;
     startDate: string | null;
     endDate: string | null;
+    plannedEndDate?: string | null;
     totalSessions: number;
     sessions: ServiceRecordSession[];
     plannedSessions?: ReadonlyArray<ServiceRecordPlannedSession>;
@@ -1388,7 +1391,7 @@ function ServiceSessionsCard({
         : [];
     const unkeptSessions = mismatchSessions.filter((session) => session.periodMismatchKeptAt == null);
     const mismatchIndexes = new Set(mismatchSessions.map((session) => session.sessionIndex));
-    const question = getPeriodMismatchQuestion(unkeptSessions, startDate, endDate);
+    const question = getPeriodMismatchQuestion(unkeptSessions, startDate, endDate, plannedEndDate);
 
     const updatePeriod = async (action: "keep" | "fit") => {
         if (periodRequestInFlight.current || isPeriodPending || !canManagePeriod) return;
@@ -2066,10 +2069,19 @@ function isPeriodMismatch(session: ServiceRecordSession, start: string | null, e
     return Boolean(session.locked && date && first && last && (date < first || date > last));
 }
 
-function getPeriodMismatchQuestion(sessions: ServiceRecordSession[], start: string | null, end: string | null): string {
+function getPeriodMismatchQuestion(
+    sessions: ServiceRecordSession[],
+    start: string | null,
+    end: string | null,
+    plannedEndDate?: string | null,
+): string {
     const dates = sessions.map((session) => datePartOf(session.serviceDate)!).sort();
     const early = dates.find((date) => date < (datePartOf(start) ?? ""));
-    const late = dates.findLast((date) => date > (datePartOf(end) ?? "9999"));
+    const storedEnd = datePartOf(end) ?? "9999";
+    const latestLate = dates.findLast((date) => date > storedEnd);
+    const late = typeof plannedEndDate === "string" && plannedEndDate > storedEnd && (!latestLate || plannedEndDate > latestLate)
+        ? plannedEndDate
+        : latestLate;
     const target = (date: string) => `${formatDateKo(date)}${dateDirectionParticle(date)}`;
     if (early && late) return `고객 정보의 서비스 시작일을 ${target(early)}, 종료일을 ${target(late)} 바꿀까요?`;
     if (early) return `고객 정보의 서비스 시작일을 ${target(early)} 바꿀까요?`;

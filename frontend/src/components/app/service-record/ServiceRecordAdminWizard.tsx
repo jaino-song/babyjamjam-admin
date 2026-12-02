@@ -859,6 +859,7 @@ export function ServiceRecordAdminWizard({
             }
             setError(failure.status === 403 ? "수정 권한이 없습니다. 수정사항은 이 화면에 남아 있어요."
                 : failure.status === 401 ? "로그인이 필요합니다. 수정사항은 이 화면에 남아 있어요."
+                : failure.status === 503 ? "서버 응답이 늦어 저장을 확인하지 못했어요. 잠시 후 다시 시도해 주세요. 수정사항은 이 화면에 남아 있어요."
                 : "저장 결과를 확인하지 못했습니다. 수정사항은 이 화면에 남아 있어요.");
             return;
         }

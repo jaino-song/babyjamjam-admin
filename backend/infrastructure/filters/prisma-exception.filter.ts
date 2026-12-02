@@ -20,6 +20,7 @@ import { getDatabaseConnectionMode } from "infrastructure/database/prisma-url.ut
 import {
     getPrismaErrorCode,
     isPrismaFailoverEligible,
+    isPrismaTransactionBudgetExceeded,
 } from "infrastructure/database/prisma-error.utils";
 import {
     capturePrismaError,
@@ -63,7 +64,8 @@ export class PrismaExceptionFilter implements ExceptionFilter {
         const request = ctx.getRequest<Request>();
         const code = getPrismaErrorCode(exception);
         const prismaCode = code ?? "unknown";
-        const unavailable = code !== null && PRISMA_UNAVAILABLE_CODES.has(code);
+        const unavailable = code !== null && (PRISMA_UNAVAILABLE_CODES.has(code)
+            || (code === "P2028" && isPrismaTransactionBudgetExceeded(exception)));
         const problemCode = unavailable
             ? "DEPENDENCY_UNAVAILABLE" as const
             : code ? PRISMA_PROBLEM_CODES[code] : undefined;

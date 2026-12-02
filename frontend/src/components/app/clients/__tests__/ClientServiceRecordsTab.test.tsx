@@ -1741,6 +1741,49 @@ describe("ClientServiceRecordsTab", () => {
             }
         });
 
+        function decemberOverview(sessions: ServiceRecordSession[], plan: { plannedEndDate?: string | null } = {}): ServiceRecordOverview {
+            return {
+                assignments: [createAssignment(1, "none")],
+                record: { ...createCaseRecord("case-1", sessions), startDate: "2026-12-01", endDate: "2026-12-07", ...plan },
+            };
+        }
+
+        it("proposes the later planned end without changing the submitted session line", () => {
+            render(tab(decemberOverview([session(1, "2026-12-08")], { plannedEndDate: "2026-12-16" })));
+            const alert = within(screen.getByText(title).closest<HTMLElement>('[role="alert"]')!);
+            expect(alert.getByText("고객 정보의 서비스 종료일을 2026.12.16으로 바꿀까요?")).toBeInTheDocument();
+            expect(alert.queryByText("고객 정보의 서비스 종료일을 2026.12.08로 바꿀까요?")).not.toBeInTheDocument();
+            expect(alert.getByText("1회차 서비스 제공일(2026.12.08)이 고객의 서비스 기간(2026.12.01 ~ 2026.12.07)보다 뒤예요.")).toBeInTheDocument();
+        });
+
+        it.each([
+            { plan: { plannedEndDate: "2026-12-09" }, state: "earlier than the latest session" },
+            { plan: { plannedEndDate: null }, state: "null" },
+            { plan: {}, state: "absent" },
+        ])("uses the latest submitted date when the planned end is $state", ({ plan }) => {
+            render(tab(decemberOverview([session(1, "2026-12-10"), session(2, "2026-12-08")], plan)));
+            expect(screen.getByText("고객 정보의 서비스 종료일을 2026.12.10으로 바꿀까요?")).toBeInTheDocument();
+        });
+
+        it.each([
+            ["2026-12-16", "고객 정보의 서비스 시작일을 2026.11.30으로, 종료일을 2026.12.16으로 바꿀까요?"],
+            ["2026-12-07", "고객 정보의 서비스 시작일을 2026.11.30으로 바꿀까요?"],
+            ["2026-12-04", "고객 정보의 서비스 시작일을 2026.11.30으로 바꿀까요?"],
+        ])("uses the planned end %s only if it extends the period when all mismatches are early", (plannedEndDate, question) => {
+            render(tab(decemberOverview([session(1, "2026-11-30")], { plannedEndDate })));
+            expect(screen.getByText(question)).toBeInTheDocument();
+        });
+
+        it("does not show the notice for a planned end with only in-period or kept sessions", () => {
+            render(tab(decemberOverview([
+                session(1, "2026-12-04"),
+                session(2, "2026-12-08", "2026-12-09T00:00:00Z"),
+            ], { plannedEndDate: "2026-12-16" })));
+            expect(screen.queryByText(title)).not.toBeInTheDocument();
+            expect(screen.queryByRole("button", { name: "유지" })).not.toBeInTheDocument();
+            expect(screen.queryByRole("button", { name: "변경" })).not.toBeInTheDocument();
+        });
+
         it.each(["FINALIZING", "FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"])(
             "hides mismatch actions for %s while keeping the out-of-period mark",
             (status) => {

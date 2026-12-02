@@ -20,6 +20,7 @@ jest.mock("@sentry/nestjs", () => ({
 }));
 
 import { PrismaExceptionFilter } from "./prisma-exception.filter";
+import { markPrismaTransactionBudgetExceeded } from "infrastructure/database/prisma-error.utils";
 
 interface MockResponse {
     locals: Record<string, unknown>;
@@ -167,6 +168,38 @@ describe("PrismaExceptionFilter database failover telemetry", () => {
         expect(mockCaptureException).toHaveBeenCalledTimes(1);
         expect(mockScope.setTag).toHaveBeenCalledWith("feature", "database-failover");
         expect(mockScope.setTag).not.toHaveBeenCalledWith("feature", "service-records");
+    });
+
+    it.each([
+        ["P2028", 500, "INTERNAL_ERROR"],
+        ["P2024", 503, "DEPENDENCY_UNAVAILABLE"],
+        ["P2034", 500, "INTERNAL_ERROR"],
+    ])("maps %s on a POST to %i %s with an unknown outcome", (prismaCode, status, code) => {
+        const { host, response } = createHost();
+        new PrismaExceptionFilter().catch(knownError(prismaCode), host);
+
+        expect(response.status).toHaveBeenCalledWith(status);
+        expect(response.json).toHaveBeenCalledWith(expect.objectContaining({
+            code,
+            outcome: "UNKNOWN",
+            recovery: expect.objectContaining({ action: "CHECK_STATUS" }),
+        }));
+        expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    });
+
+    it("maps a budget-marked P2028 to dependency unavailable", () => {
+        const { host, response } = createHost();
+        const error = knownError("P2028");
+        markPrismaTransactionBudgetExceeded(error);
+        new PrismaExceptionFilter().catch(error, host);
+
+        expect(response.status).toHaveBeenCalledWith(503);
+        expect(response.json).toHaveBeenCalledWith(expect.objectContaining({
+            code: "DEPENDENCY_UNAVAILABLE",
+            outcome: "UNKNOWN",
+            recovery: expect.objectContaining({ action: "CHECK_STATUS" }),
+        }));
+        expect(mockCaptureException).toHaveBeenCalledTimes(1);
     });
     it.each([
         ["P2002", 409, "REQUEST_CONFLICT"],

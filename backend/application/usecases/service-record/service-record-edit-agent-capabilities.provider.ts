@@ -15,7 +15,10 @@ import type {
     CapabilityDefinition,
 } from "application/agent/capability.types";
 import type { AgentContext } from "application/agent/agent-context";
-import type { ServiceRecordEditPreviewWithResume } from "application/policies/service-record-edit-preview.policy";
+import {
+    serviceRecordEditPreviewIdentity,
+    type ServiceRecordEditPreviewWithResume,
+} from "application/policies/service-record-edit-preview.policy";
 import { classifyPeriodOwnership, isSupersededAssignment } from "application/policies/service-record-period-ownership.policy";
 import { AdminServiceRecordEditService } from "application/services/admin-service-record-edit.service";
 import { agentBindingHash } from "domain/repositories/agent-linked-action.types";
@@ -565,12 +568,11 @@ function operationSummary(operation: Operation): string {
 }
 
 /** The preview the editor produced minus the draft identity, so two drafts of the same change compare equal. */
-function approvedContentVersion(
+export function approvedContentVersion(
     preview: Preview,
     sections: AgentActionPreview["sections"],
 ): string {
-    const { previewId: _previewId, draftId: _draftId, draftVersion: _draftVersion, ...content } = preview;
-    void _previewId;
+    const { draftId: _draftId, draftVersion: _draftVersion, ...content } = serviceRecordEditPreviewIdentity(preview);
     void _draftId;
     void _draftVersion;
     return agentBindingHash({

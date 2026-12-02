@@ -204,7 +204,10 @@ describeE2E("case-bound administration using the real app and PostgreSQL", () =>
             db.service_record_case.findMany({
                 where: { branchId, clientId },
                 orderBy: { baby: { ordinal: "asc" } },
-                include: { days: { orderBy: [{ caseSessionIndex: "asc" }, { id: "asc" }] } },
+                include: {
+                    days: { orderBy: [{ caseSessionIndex: "asc" }, { id: "asc" }] },
+                    assignments: { orderBy: { id: "asc" } },
+                },
             }),
             db.service_record_token.findMany({
                 where: { OR: [{ scheduleId: schedule.id }, { serviceRecordCase: { branchId, clientId } }] },
@@ -534,25 +537,28 @@ describeE2E("case-bound administration using the real app and PostgreSQL", () =>
             expect(after.tokens).toEqual(before.tokens);
         });
 
-        it("fitting an explicit second case preserves sibling days and household dates", async () => {
+        it("fitting an explicit second case widens the household period without changing either case's sessions", async () => {
             const { fixture, before, http } = await periodScenario();
             const { body } = await http.post(path(fixture, "/period-mismatch/fit"))
                 .query({ caseId: before.second.id }).send({}).expect(200);
             expect(body).toEqual({ startDate: "2026-09-07", endDate: "2026-09-14" });
 
             const after = await periodSnapshot(fixture);
-            expect(after.second).toMatchObject({
-                id: before.second.id, startDate: START, endDate: MISMATCH_DATE, requiredSessionCount: 5,
-            });
-            expect(after.second.days).toEqual(before.second.days);
-            expect(after.first).toEqual(before.first);
-            expect(after.client).toEqual(before.client);
-            expect(after.schedule).toEqual(before.schedule);
-            expect(after.tokens).toHaveLength(2);
-            expect(after.tokens).toEqual([
-                before.tokens[0],
-                { ...before.tokens[1], expiresAt: FITTED_TOKEN_EXPIRY },
-            ]);
+            const fittedPeriod = { startDate: START, endDate: MISMATCH_DATE };
+            expect(after.client).toMatchObject(fittedPeriod);
+            expect(after.schedule).toMatchObject(fittedPeriod);
+            for (const key of ["first", "second"] as const) {
+                expect(after[key]).toMatchObject({
+                    id: before[key].id, ...fittedPeriod, requiredSessionCount: before[key].requiredSessionCount,
+                    finalizationDueAt: new Date("2026-09-14T11:00:00.000Z"),
+                });
+                expect(after[key].version).toBeGreaterThan(before[key].version);
+                expect(after[key].days).toEqual(before[key].days);
+                expect(after[key].assignments).toMatchObject(before[key].assignments.map(({ id, scheduleId }) => ({
+                    id, scheduleId, ...fittedPeriod,
+                })));
+            }
+            expect(after.tokens).toEqual(before.tokens.map((token) => ({ ...token, expiresAt: FITTED_TOKEN_EXPIRY })));
         });
 
         it("ambiguous and foreign period mutations leave the household untouched", async () => {

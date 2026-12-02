@@ -521,6 +521,21 @@ export interface ServiceRecordEditConfirmPlan {
     tokenExpiryMode?: "raise_only";
 }
 
+export const SERVICE_RECORD_EDIT_CONFIRM_STAGES = [
+    "draft-found",
+    "source-loaded",
+    "source-locked",
+    "draft-locked",
+    "source-reloaded",
+    "facts-loaded",
+    "plan-prepared",
+    "rows-written",
+    "documents-prepared",
+    "finished",
+] as const;
+
+export type ServiceRecordEditConfirmStage = (typeof SERVICE_RECORD_EDIT_CONFIRM_STAGES)[number];
+
 export interface ServiceRecordEditConfirmInput {
     branchId: string;
     draftId: string;
@@ -534,6 +549,7 @@ export interface ServiceRecordEditConfirmInput {
      * when capturing receipt facts. Omitted means none are configured.
      */
     serviceRecordTemplateIds?: readonly string[];
+    onStage?: (stage: ServiceRecordEditConfirmStage) => void;
     prepare: (snapshot: ServiceRecordEditConfirmSnapshot) =>
         | ServiceRecordEditConfirmPlan
         | Promise<ServiceRecordEditConfirmPlan>;

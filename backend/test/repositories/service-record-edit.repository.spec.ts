@@ -975,7 +975,7 @@ describe("ServiceRecordEditRepository", () => {
     });
 
     describe("client service-day toggles", () => {
-        async function confirmWith(planOverrides: Partial<ServiceRecordEditConfirmPlan>) {
+        async function confirmWith(planOverrides: Partial<ServiceRecordEditConfirmPlan>, onStage?: jest.Mock) {
             const source = futureSource();
             const activeDraft = draftRow({ sourceCaseVersion: source.caseVersion });
             const order: string[] = [];
@@ -1043,10 +1043,35 @@ describe("ServiceRecordEditRepository", () => {
                 idempotencyKey: "66666666-6666-4666-8666-666666666666",
                 requestFingerprint: "b".repeat(64),
                 actorUserId: actorId,
+                onStage,
                 prepare: () => plan,
             });
             return { tx, prisma, order, response, source };
         }
+
+        const readAndPlanStages = [
+            "draft-found", "source-loaded", "source-locked", "draft-locked",
+            "source-reloaded", "facts-loaded", "plan-prepared",
+        ];
+
+        it.each([
+            { status: "confirmed" as const, stages: [...readAndPlanStages, "rows-written", "documents-prepared", "finished"] },
+            { status: "no_changes" as const, stages: [...readAndPlanStages, "finished"] },
+        ])("bounds the transaction and reports each stage for $status", async ({ status, stages }) => {
+            const onStage = jest.fn();
+            const { prisma, response } = await confirmWith({ status }, onStage);
+            expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+            expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { maxWait: 5000, timeout: 20000 });
+            expect(onStage.mock.calls).toEqual(stages.map((stage) => [stage]));
+            expect(response.status).toBe(status);
+        });
+
+        it("confirms even when every stage callback throws", async () => {
+            const onStage = jest.fn(() => { throw new Error("diagnostics failed"); });
+            const { response } = await confirmWith({}, onStage);
+            expect(onStage).toHaveBeenCalledTimes(10);
+            expect(response.status).toBe("confirmed");
+        });
 
         it.each(["2026-09-01", "2026-09-02"])("clears confirmation only when the admin-confirm date changes to %s", async (serviceDate) => {
             const session = futureSource().sessions[0]!;

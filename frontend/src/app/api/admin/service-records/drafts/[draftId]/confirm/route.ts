@@ -13,6 +13,8 @@ import {
 import { jsonResponse } from "@/app/api/admin/service-records/_lib/proxy";
 import { pickServiceRecordScheduleErrorExtension } from "@/features/service-records/types/admin-edit";
 
+export const maxDuration = 60;
+
 type RouteParams = { params: Promise<{ draftId: string }> };
 
 const BLOCKING_OPERATIONS = new Set(["contract_period", "receipt_refresh", "record_snapshot"]);
