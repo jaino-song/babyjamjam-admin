@@ -438,8 +438,8 @@ test.describe('Complete Client Creation Flow', () => {
         await expect(records.getByText('아기 기록지', { exact: true })).toBeVisible();
         await expect(records.getByText('둘째 기록지', { exact: true })).toHaveCount(0);
         await expect(panel.getByRole('switch', { name: '메시지 자동 전송' })).toHaveCount(0);
-        await records.getByRole('button', { name: '담당 변경' }).click();
         const owner = records.getByRole('combobox', { name: '아기 기록지 담당자' });
+        await expect(owner).toBeVisible();
         await expect(owner).toHaveValue('0');
         await owner.selectOption({ label: '보조 제공인력 1 · 김보조' });
         await expect(owner).toHaveValue('1');
@@ -447,8 +447,8 @@ test.describe('Complete Client Creation Flow', () => {
         await panel.getByRole('button', { name: '이전' }).click();
         await expect(fetalType).toHaveValue('SEVERE_SINGLETON');
         await goToNextStep(panel);
-        await expect(records.getByText('보조 제공인력 1 · 김보조', { exact: true })).toBeVisible();
-        await records.getByRole('button', { name: '담당 변경' }).click();
+        await expect(owner).toBeVisible();
+        await expect(owner.locator('option:checked')).toHaveText('보조 제공인력 1 · 김보조');
         await expect(owner).toHaveValue('1');
 
         await goToNextStep(panel);
