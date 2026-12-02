@@ -1,14 +1,15 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { keepPreviousData, QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
+import { onlineManager } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { createContext, useContext, useLayoutEffect } from "react";
 
 import { api } from "@/lib/api/client";
 import { dashboardQueryKeys, fetchDashboardDue, patchClientInDashboardDue, removeClientFromDashboardDue, useDashboardDue } from "../useDashboardDue";
-import { useDeleteClient, useUpdateClient } from "../useClients";
+import { useCreateClient, useDeleteClient, useUpdateClient } from "../useClients";
 import { useKoreaToday } from "../useKoreaToday";
 
-jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn(), delete: jest.fn(), patch: jest.fn() } }));
+jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn(), delete: jest.fn(), patch: jest.fn(), post: jest.fn() } }));
 jest.mock("../useKoreaToday", () => ({ useKoreaToday: jest.fn() }));
 
 const get = jest.mocked(api.get);
@@ -70,7 +71,7 @@ it("requests all three pages in order, keeping the first summary and first copy 
   const signal = get.mock.calls[0]?.[1]?.signal;
   expect(signal).toBeInstanceOf(AbortSignal);
   expect(get.mock.calls).toEqual([
-    ["/dashboard/due", { params: { page: 1, limit: 100 }, signal }],
+    ["/dashboard/due", { params: { page: 1, limit: 100 }, signal, transformRequest: [expect.any(Function)] }],
     ["/dashboard/due", { params: { page: 2, limit: 100 }, signal }],
     ["/dashboard/due", { params: { page: 3, limit: 100 }, signal }],
   ]);
@@ -88,7 +89,7 @@ it("makes one request when the server returns zero pages", async () => {
   const { result } = renderDue();
 
   await waitFor(() => expect(result.current.data?.rows).toEqual([]));
-  expect(get.mock.calls).toEqual([["/dashboard/due", { params: { page: 1, limit: 100 }, signal: expect.any(AbortSignal) }]]);
+  expect(get.mock.calls).toEqual([["/dashboard/due", { params: { page: 1, limit: 100 }, signal: expect.any(AbortSignal), transformRequest: [expect.any(Function)] }]]);
 });
 
 it("reports a page-two failure without publishing a partial result", async () => {
@@ -1191,6 +1192,7 @@ describe("dashboard projection during the first load and day change", () => {
     expect(newDayRequest.signal?.aborted).toBe(false);
 
     const fetched = { ...confirmed, asOf: nextDay, stats: { ...confirmed.stats, activeClients: 42 } };
+    get.mockResolvedValueOnce(asPage(fetched));
     act(() => newDayRequest.resolve(asPage(fetched)));
     await waitFor(() => expect(result.current.data).toEqual(fetched));
     expect(result.current.data).toBe(queryClient.getQueryData(nextDueKey));
@@ -1213,6 +1215,7 @@ describe("dashboard projection during the first load and day change", () => {
     expect(dashboard.result.current.data).toBe(serverDue);
 
     const fetched = { ...serverDue, asOf: nextDay };
+    get.mockResolvedValueOnce(asPage(fetched));
     act(() => newDayRequest.resolve(asPage(fetched)));
     await waitFor(() => expect(dashboard.result.current.data).toEqual(fetched));
   });
@@ -1254,6 +1257,7 @@ describe("dashboard projection during the first load and day change", () => {
     change.succeed();
     await waitFor(() => expect(change.mutation().isSuccess).toBe(true));
     const reconciled = { ...editedDue, asOf: nextDay };
+    get.mockResolvedValueOnce(asPage(reconciled));
     act(() => newDayRequest.resolve(asPage(reconciled)));
     await waitFor(() => expect(dashboard.result.current.data).toEqual(reconciled));
     await refetchNewerName(dashboard, nextDay);
@@ -1278,6 +1282,7 @@ describe("dashboard projection during the first load and day change", () => {
     expect(result.current.data?.asOf).toBe(summary.asOf);
 
     const reconciled = { ...editedDue, asOf: nextDay };
+    get.mockResolvedValueOnce(asPage(reconciled));
     act(() => dayTwoRequest.resolve(asPage(reconciled)));
     await waitFor(() => expect(result.current.data?.asOf).toBe(nextDay));
     expect(displayedName()).toBe(editedName);
@@ -1288,7 +1293,7 @@ describe("dashboard projection during the first load and day change", () => {
     deferGet();
     koreaToday.mockReturnValue(new Date("2026-06-11T15:00:00Z"));
     rerender();
-    expect(get).toHaveBeenCalledTimes(3);
+    expect(get).toHaveBeenCalledTimes(4);
     expect(queryClient.getQueryState(dashboardQueryKeys.due(dayThree))).toMatchObject({
       data: undefined, status: "pending", fetchStatus: "fetching",
     });
@@ -1309,6 +1314,463 @@ describe("dashboard projection during the first load and day change", () => {
     const fetched = { ...newer, asOf: nextDay };
     act(() => newDayRequest.resolve(asPage(fetched)));
     await waitFor(() => expect(dashboard.result.current.data).toEqual(fetched));
+  });
+});
+
+describe("client writes during a first dashboard request", () => {
+  const dayThree = "2026-06-12";
+  const nameOnDashboard = (data: Displayed) => data?.rows.find(({ id }) => id === 2)?.name;
+  const post = jest.mocked(api.post);
+
+  beforeEach(() => {
+    pendingDelete.mockReset();
+    pendingPatch.mockReset();
+    post.mockReset();
+  });
+
+  async function saveRename(wrapper: DashboardFixture["wrapper"]) {
+    const { result } = renderHook(useUpdateClient, { wrapper });
+    const patch = deferPatch();
+    const input = { id: 2, dto: { name: "Confirmed edit" } };
+    const saved = result.current.mutateAsync(input);
+    await waitFor(() => expect(pendingPatch).toHaveBeenCalledWith("/clients/2", input.dto));
+    await act(async () => {
+      patch.resolve({ data: { id: 2 } });
+      await saved;
+    });
+  }
+
+  it("keeps the saved name through the first load until a second request lands", async () => {
+    const first = deferGet();
+    const { result, wrapper } = dashboardFixture(undefined, false);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    await saveRename(wrapper);
+    expect(result.current.data).toBeUndefined();
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const second = deferGet();
+    act(() => first.resolve(asPage(serverDue)));
+    await waitFor(() => expect(nameOnDashboard(result.current.data)).toBe("Confirmed edit"));
+    expect(get).toHaveBeenCalledTimes(2);
+
+    act(() => second.resolve(asPage(newerDue)));
+    await waitFor(() => expect(nameOnDashboard(result.current.data)).toBe("Newer server name"));
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the saved name through rollover and the new day's first response", async () => {
+    const dashboard = dashboardFixture();
+    const { result, wrapper } = dashboard;
+    const first = rollOver(dashboard);
+
+    await saveRename(wrapper);
+    await waitFor(() => expect(nameOnDashboard(result.current.data)).toBe("Confirmed edit"));
+    expect(result.current.data?.asOf).toBe(summary.asOf);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const second = deferGet();
+    act(() => first.resolve(asPage({ ...serverDue, asOf: nextDay })));
+    await waitFor(() => expect(result.current.data?.asOf).toBe(nextDay));
+    expect(nameOnDashboard(result.current.data)).toBe("Confirmed edit");
+    expect(get).toHaveBeenCalledTimes(2);
+
+    act(() => second.resolve(asPage({ ...newerDue, asOf: nextDay })));
+    await waitFor(() => expect(nameOnDashboard(result.current.data)).toBe("Newer server name"));
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses the server name when the first request fails and the second lands", async () => {
+    const first = deferGet();
+    const { result, wrapper } = dashboardFixture(undefined, false);
+    await saveRename(wrapper);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const second = deferGet();
+    act(() => first.reject(new Error("first dashboard request failed")));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+
+    act(() => second.resolve(asPage(newerDue)));
+    await waitFor(() => expect(nameOnDashboard(result.current.data)).toBe("Newer server name"));
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("hides a confirmed deletion in the first response and requests a second", async () => {
+    const first = deferGet();
+    const { result, wrapper } = dashboardFixture(undefined, false);
+    const { result: removal } = renderHook(useDeleteClient, { wrapper });
+    const request = deferDelete();
+
+    await act(async () => {
+      const deleted = removal.current.mutateAsync(2);
+      request.resolve({ data: undefined });
+      await deleted;
+    });
+    expect(pendingDelete).toHaveBeenCalledWith("/clients/2");
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const second = deferGet();
+    act(() => first.resolve(asPage(serverDue)));
+    await waitFor(() => expectClientTwoHidden(result.current.data));
+    expect(get).toHaveBeenCalledTimes(2);
+
+    act(() => second.resolve(asPage(deletedDue)));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows a created client when the second request lands", async () => {
+    const first = deferGet();
+    const { result, wrapper } = dashboardFixture(undefined, false);
+    const { result: creation } = renderHook(useCreateClient, { wrapper });
+    const input = {
+      name: "New client", primaryEmployeeId: null, careCenter: false, voucherClient: false, breastPump: false,
+    };
+    const newClient = { ...row1, id: 4, name: "New client" };
+    post.mockResolvedValueOnce({ data: newClient });
+
+    await act(async () => { await creation.current.mutateAsync(input); });
+    expect(post).toHaveBeenCalledWith("/clients", input);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const second = deferGet();
+    act(() => first.resolve(asPage(serverDue)));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+
+    act(() => second.resolve(asPage({
+      ...serverDue,
+      rows: [row1, clientWithType, row3, newClient],
+      counts: { starting: 3, ending: 1, total: 4 },
+    })));
+    await waitFor(() => expect(result.current.data?.rows.map(({ id }) => id)).toEqual([1, 2, 3, 4]));
+    expect(result.current.data?.rows.find(({ id }) => id === 4)?.name).toBe("New client");
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses the server name on remount when the dashboard unmounted before the save", async () => {
+    const first = deferGet();
+    const queryClient = createDashboardQueryClient();
+    const wrapper = dashboardWrapper(queryClient);
+    const dashboard = mountDashboard(wrapper);
+    expect(get).toHaveBeenCalledTimes(1);
+    const signal = get.mock.calls[0]?.[1]?.signal;
+    expect(signal).toBeInstanceOf(AbortSignal);
+
+    dashboard.unmount();
+    expect(signal?.aborted).toBe(true);
+    expect(queryClient.getQueryState(dueKey)).toMatchObject({
+      data: undefined, fetchStatus: "idle", dataUpdateCount: 0,
+    });
+    await saveRename(wrapper);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const second = deferGet();
+    const remounted = mountDashboard(wrapper);
+    expect(get).toHaveBeenCalledTimes(2);
+    act(() => second.resolve(asPage(newerDue)));
+    await waitFor(() => expect(nameOnDashboard(remounted.result.current.data)).toBe("Newer server name"));
+    await act(async () => { first.resolve(asPage(serverDue)); });
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses the server name on remount when the first request was cancelled after the save", async () => {
+    const first = deferGet();
+    const wrapper = dashboardWrapper(createDashboardQueryClient());
+    const dashboard = mountDashboard(wrapper);
+    await saveRename(wrapper);
+    expect(get).toHaveBeenCalledTimes(1);
+    const signal = get.mock.calls[0]?.[1]?.signal;
+    expect(signal).toBeInstanceOf(AbortSignal);
+
+    dashboard.unmount();
+    expect(signal?.aborted).toBe(true);
+    await act(async () => {});
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const second = deferGet();
+    const remounted = mountDashboard(wrapper);
+    expect(get).toHaveBeenCalledTimes(2);
+    act(() => second.resolve(asPage(newerDue)));
+    await waitFor(() => expect(nameOnDashboard(remounted.result.current.data)).toBe("Newer server name"));
+
+    await act(async () => { first.resolve(asPage(serverDue)); });
+    expect(nameOnDashboard(remounted.result.current.data)).toBe("Newer server name");
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not refetch the abandoned day when the day changes again after the save", async () => {
+    const dashboard = dashboardFixture();
+    const { result, rerender, wrapper } = dashboard;
+    const first = rollOver(dashboard);
+    await saveRename(wrapper);
+    await waitFor(() => expect(nameOnDashboard(result.current.data)).toBe("Confirmed edit"));
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const next = deferGet();
+    koreaToday.mockReturnValue(new Date("2026-06-11T15:00:00Z"));
+    rerender();
+    await act(async () => {});
+    expect(first.signal?.aborted).toBe(true);
+    expect(get).toHaveBeenCalledTimes(2);
+
+    act(() => next.resolve(asPage({ ...newerDue, asOf: dayThree })));
+    await waitFor(() => expect(nameOnDashboard(result.current.data)).toBe("Newer server name"));
+    expect(result.current.data?.asOf).toBe(dayThree);
+    await act(async () => { first.resolve(asPage({ ...serverDue, asOf: nextDay })); });
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the saved name on first display after an unobserved shell prefetch", async () => {
+    const first = deferGet();
+    const queryClient = createDashboardQueryClient();
+    const wrapper = dashboardWrapper(queryClient);
+    void queryClient.prefetchQuery({ queryKey: dueKey, queryFn: fetchDashboardDue, staleTime: 60_000 });
+    expect(get).toHaveBeenCalledTimes(1);
+
+    await saveRename(wrapper);
+    first.resolve(asPage(serverDue));
+    await act(async () => {});
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const second = deferGet();
+    const displayed: Displayed[] = [];
+    const { result } = mountDashboard(wrapper, (data) => displayed.push(data));
+    expect(nameOnDashboard(displayed[0])).toBe("Confirmed edit");
+    expect(get).toHaveBeenCalledTimes(2);
+
+    act(() => second.resolve(asPage(newerDue)));
+    await waitFor(() => expect(nameOnDashboard(result.current.data)).toBe("Newer server name"));
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  function createRetryQueryClient() {
+    return new QueryClient({
+      defaultOptions: {
+        queries: {
+          retry: (failureCount: number, error: Error) => failureCount < 1 && error.message === "retryable",
+          retryDelay: 0,
+        },
+        mutations: { retry: false },
+      },
+    });
+  }
+
+  it("displays the first-load retry issued after the save even when the follow-up fails", async () => {
+    const first = deferGet();
+    const displayed: Displayed[] = [];
+    const queryClient = createRetryQueryClient();
+    const { result, wrapper } = dashboardFixture((data) => displayed.push(data), false, queryClient);
+    expect(get).toHaveBeenCalledTimes(1);
+    await saveRename(wrapper);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const retry = deferGet();
+    act(() => first.reject(new Error("retryable")));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    get.mockRejectedValueOnce(new Error("follow-up failed"));
+    act(() => retry.resolve(asPage(newerDue)));
+
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(displayed.some((data) => data?.rows.length)).toBe(true));
+    expect(nameOnDashboard(displayed.find((data) => data?.rows.length))).toBe("Newer server name");
+
+    await waitFor(() => expect(queryClient.getQueryState(dueKey)?.fetchStatus).toBe("idle"));
+    await waitFor(() => expect(result.current.error?.message).toBe("follow-up failed"));
+    expect(nameOnDashboard(result.current.data)).toBe("Newer server name");
+    expect(displayed.map(nameOnDashboard)).not.toContain("Confirmed edit");
+    expect(get).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the edited placeholder but displays the new day's retry issued after the save", async () => {
+    const displayed: Displayed[] = [];
+    const dashboard = dashboardFixture((data) => displayed.push(data), true, createRetryQueryClient());
+    const { result, wrapper } = dashboard;
+    expect(result.current.data?.asOf).toBe(summary.asOf);
+    expect(get).not.toHaveBeenCalled();
+    const first = rollOver(dashboard);
+    await saveRename(wrapper);
+    await waitFor(() => expect(nameOnDashboard(result.current.data)).toBe("Confirmed edit"));
+    expect(result.current.data?.asOf).toBe(summary.asOf);
+    expect(result.current).not.toHaveProperty("isPlaceholderData");
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const retry = deferGet();
+    act(() => first.reject(new Error("retryable")));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    const followUp = deferGet();
+    const newDayDue = { ...newerDue, asOf: nextDay };
+    act(() => retry.resolve(asPage(newDayDue)));
+
+    await waitFor(() => expect(result.current.data?.asOf).toBe(nextDay));
+    expect(nameOnDashboard(displayed.find((data) => data?.asOf === nextDay))).toBe("Newer server name");
+    expect(get).toHaveBeenCalledTimes(3);
+
+    act(() => followUp.resolve(asPage(newDayDue)));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    expect(nameOnDashboard(result.current.data)).toBe("Newer server name");
+    expect(get).toHaveBeenCalledTimes(3);
+  });
+
+  it("displays the first request from a cold query that was paused at the save", async () => {
+    onlineManager.setOnline(false);
+    try {
+      const queryClient = createDashboardQueryClient();
+      const wrapper = dashboardWrapper(queryClient);
+      const { result: mutation } = renderHook(useUpdateClient, { wrapper });
+      const patch = deferPatch();
+      const input = { id: 2, dto: { name: "Confirmed edit" } };
+      let saved: Promise<unknown> | undefined;
+      act(() => {
+        onlineManager.setOnline(true);
+        saved = mutation.current.mutateAsync(input);
+      });
+      await waitFor(() => expect(pendingPatch).toHaveBeenCalledWith("/clients/2", input.dto));
+      act(() => onlineManager.setOnline(false));
+
+      const first = deferGet();
+      const followUp = deferGet();
+      const displayed: Displayed[] = [];
+      const { result } = mountDashboard(wrapper, (data) => displayed.push(data));
+      expect(get).not.toHaveBeenCalled();
+      expect(queryClient.getQueryState(dueKey)?.fetchStatus).toBe("paused");
+
+      expect(saved).toBeDefined();
+      await act(async () => {
+        patch.resolve({ data: { id: 2 } });
+        await saved;
+      });
+      expect(get).not.toHaveBeenCalled();
+
+      act(() => onlineManager.setOnline(true));
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+      act(() => first.resolve(asPage(newerDue)));
+      await waitFor(() => expect(displayed.some((data) => data?.rows.length)).toBe(true));
+      expect(nameOnDashboard(displayed.find((data) => data?.rows.length))).toBe("Newer server name");
+      expect(get).toHaveBeenCalledTimes(2);
+
+      act(() => followUp.resolve(asPage(newerDue)));
+      await waitFor(() => expect(result.current.isFetching).toBe(false));
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
+
+  it("displays the unobserved shell prefetch retry issued after the save on first mount", async () => {
+    const first = deferGet();
+    const queryClient = createRetryQueryClient();
+    const wrapper = dashboardWrapper(queryClient);
+    void queryClient.prefetchQuery({ queryKey: dueKey, queryFn: fetchDashboardDue, staleTime: 60_000 });
+    expect(get).toHaveBeenCalledTimes(1);
+    await saveRename(wrapper);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const retry = deferGet();
+    act(() => first.reject(new Error("retryable")));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    await act(async () => { retry.resolve(asPage(newerDue)); });
+    expect(queryClient.getQueryState(dueKey)?.fetchStatus).toBe("idle");
+    expect(get).toHaveBeenCalledTimes(2);
+
+    const followUp = deferGet();
+    const displayed: Displayed[] = [];
+    const { result } = mountDashboard(wrapper, (data) => displayed.push(data));
+    expect(nameOnDashboard(displayed[0])).toBe("Newer server name");
+    expect(get).toHaveBeenCalledTimes(3);
+
+    act(() => followUp.resolve(asPage(newerDue)));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+  });
+});
+
+describe("multiple client writes during a first dashboard request", () => {
+  const reconciled = {
+    ...serverDue,
+    rows: [{ ...row1, name: "First server name" }, { ...clientWithType, name: "Second server name" }, row3],
+  };
+  const names = (data: Displayed) => data?.rows.map(({ id, name }) => [id, name]);
+
+  beforeEach(() => {
+    pendingDelete.mockReset();
+    pendingPatch.mockReset();
+  });
+
+  async function saveName(wrapper: DashboardFixture["wrapper"], id: number, name: string) {
+    const { result } = renderHook(useUpdateClient, { wrapper });
+    const patch = deferPatch();
+    const input = { id, dto: { name } };
+    const saved = result.current.mutateAsync(input);
+    await waitFor(() => expect(pendingPatch).toHaveBeenCalledWith(`/clients/${id}`, input.dto));
+    await act(async () => {
+      patch.resolve({ data: { id } });
+      await saved;
+    });
+  }
+
+  it("reconciles two saves from one cold load with one follow-up", async () => {
+    const first = deferGet();
+    const { result, wrapper } = dashboardFixture(undefined, false);
+    await saveName(wrapper, 1, "First edit");
+    await saveName(wrapper, 2, "Second edit");
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const second = deferGet();
+    act(() => first.resolve(asPage(serverDue)));
+    await waitFor(() => expect(names(result.current.data)).toEqual([[1, "First edit"], [2, "Second edit"], [3, row3.name]]));
+    expect(get).toHaveBeenCalledTimes(2);
+
+    act(() => second.resolve(asPage(reconciled)));
+    await waitFor(() => expect(names(result.current.data)).toEqual([[1, "First server name"], [2, "Second server name"], [3, row3.name]]));
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not abort or discard the follow-up when an extra request would fail", async () => {
+    const first = deferGet();
+    const { queryClient, result, wrapper } = dashboardFixture(undefined, false);
+    await saveName(wrapper, 1, "First edit");
+    await saveName(wrapper, 2, "Second edit");
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const second = deferGet();
+    get.mockRejectedValueOnce(new Error("third request failed"));
+    act(() => first.resolve(asPage(serverDue)));
+    await waitFor(() => expect(names(result.current.data)).toEqual([[1, "First edit"], [2, "Second edit"], [3, row3.name]]));
+    expect(get).toHaveBeenCalledTimes(2);
+    const signal = get.mock.calls[1]?.[1]?.signal;
+
+    act(() => second.resolve(asPage(reconciled)));
+    await waitFor(() => expect(names(result.current.data)).toEqual([[1, "First server name"], [2, "Second server name"], [3, row3.name]]));
+    expect(queryClient.getQueryState(dueKey)?.status).toBe("success");
+    expect(result.current.isError).toBe(false);
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal?.aborted).toBe(false);
+  });
+
+  it("reconciles a delete and an edit from one cold load with one follow-up", async () => {
+    const first = deferGet();
+    const { result, wrapper } = dashboardFixture(undefined, false);
+    const removal = startClientChange("delete", wrapper, 3);
+    await removal.started();
+    expect(pendingDelete).toHaveBeenCalledWith("/clients/3");
+    removal.succeed();
+    await waitFor(() => expect(removal.mutation().isSuccess).toBe(true));
+    await saveName(wrapper, 1, "First edit");
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const second = deferGet();
+    act(() => first.resolve(asPage(serverDue)));
+    await waitFor(() => expect(names(result.current.data)).toEqual([[1, "First edit"], [2, clientWithType.name]]));
+    expect(result.current.data?.counts).toEqual({ starting: 2, ending: 0, total: 2 });
+    expect(get).toHaveBeenCalledTimes(2);
+
+    const confirmed = {
+      ...serverDue,
+      rows: [{ ...row1, name: "First server name" }, clientWithType],
+      counts: { starting: 2, ending: 0, total: 2 },
+    };
+    act(() => second.resolve(asPage(confirmed)));
+    await waitFor(() => expect(result.current.data).toEqual(confirmed));
+    expect(get).toHaveBeenCalledTimes(2);
   });
 });
 
