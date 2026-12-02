@@ -38,10 +38,16 @@ describe("mobile clients form unified styles", () => {
     expect(rule(".primaryButton")).toContain("flex: 2 1 0;");
   });
 
-  it.each(['.pageRoot [data-slot="autocomplete-input"]'])("sizes %s as a 44px control with 16px type", (selector) => {
-    for (const declaration of ["height: 44px;", "font-size: 16px;", "border-radius: 12px;", "background: white;"]) {
+  it("sets only the font size to 14px on wizard inputs, including autocomplete, and selects", () => {
+    const declarations = rule(".pageRoot :is(input, select)").split("{")[1];
+    expect(declarations?.trim()).toBe("font-size: 14px;");
+  });
+
+  it.each(['.pageRoot [data-slot="autocomplete-input"]'])("keeps %s as a 44px control without overriding the shared wizard font size", (selector) => {
+    for (const declaration of ["height: 44px;", "border-radius: 12px;", "background: white;"]) {
       expect(rule(selector)).toContain(declaration);
     }
+    expect(rule(selector)).not.toContain("font-size:");
   });
 });
 
