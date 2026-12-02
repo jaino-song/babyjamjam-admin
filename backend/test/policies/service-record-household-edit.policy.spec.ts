@@ -336,6 +336,27 @@ describe("planServiceRecordHouseholdEdit", () => {
         }]);
     });
 
+    it.each([
+        {
+            kind: "submitted-only",
+            evidence: { submittedAt: siblingSignatureTime },
+            expected: { hasSignature: false, signedAt: null, submittedAt: siblingSignatureTime },
+        },
+        {
+            kind: "signed-only",
+            evidence: { clientSignature: "test-signature", clientSignedAt: siblingSignatureTime },
+            expected: { hasSignature: true, signedAt: siblingSignatureTime, submittedAt: null },
+        },
+    ])("lists the moved $kind sibling session but not an unmoved signed session", ({ evidence, expected }) => {
+        const twin = withGap(signedTwinB());
+        const sibling = {
+            ...twin,
+            sessions: twin.sessions.map((row) => row.sessionIndex === 3 ? { ...row, ...evidence } : row),
+        };
+        const { preview } = plannedResult(inputFor(withGap(source()), sibling, { index: 3, date: "2026-09-10" }));
+        expect(preview.records[1]?.signedSessions).toEqual([{ sessionIndex: 3, ...expected }]);
+    });
+
     it("a written sibling session outside the window blocks", () => {
         const sibling = signedTwinB();
         expect(planServiceRecordHouseholdEdit(inputFor(source(), sibling, { index: 5, date: "2026-09-21" }))).toEqual({
