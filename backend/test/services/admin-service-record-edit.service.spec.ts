@@ -4628,7 +4628,7 @@ describe("AdminServiceRecordEditService resume replan", () => {
 
                 expect([hashConfirmPlan(singlePlan), hashConfirmPlan(twinPlan)]).toEqual([
                     "4cf8b2c7db4a75aaac0f352606627b5d7a9a743fbd4aafb3deed27621e8237d1",
-                    "7c1c05234540570f65b48f613989bf2734bb1ac10f787b2aa111b03260e854dc",
+                    "f5f679884e3aa27fc7fc51505ff29110c618ec43f1ec570a26072261bc0817fb",
                 ]);
             });
 
@@ -4755,6 +4755,20 @@ describe("AdminServiceRecordEditService resume replan", () => {
             const changedSibling = {
                 ...sibling,
                 sessions: sibling.sessions.map((session, index) => index === 0 ? { ...session, locked: false } : session),
+            };
+
+            const conflict = await conflictBody(async () =>
+                prepare({ ...household, participants: [{ source: changedSibling }] }));
+            expect(conflict["code"]).toBe("REQUEST_STALE");
+        });
+
+        it("refuses a stale preview when a sibling's header is saved before confirm", async () => {
+            const { source, sibling, household } = householdFixture();
+            const { prepare } = await previewAndConfirmHousehold(source, moveHouseholdSession, household);
+            const changedSibling = {
+                ...sibling,
+                caseVersion: sibling.caseVersion + 1,
+                header: { ...sibling.header, momName: "수정산모" },
             };
 
             const conflict = await conflictBody(async () =>
