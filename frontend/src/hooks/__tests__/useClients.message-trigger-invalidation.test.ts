@@ -22,6 +22,7 @@ describe("legacy client mutation message job invalidation", () => {
         jest.clearAllMocks();
         (useMutation as jest.Mock).mockImplementation((options) => options);
         (useQueryClient as jest.Mock).mockReturnValue({
+            getQueryCache: () => ({ findAll: () => [] }),
             invalidateQueries,
             setQueriesData,
             setQueryData,

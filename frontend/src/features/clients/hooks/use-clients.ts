@@ -3,8 +3,8 @@
 import { useInfiniteQuery, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { messageTriggerKeys } from '@/features/message-triggers/hooks/keys';
 import { serviceRecordKeys } from '@/features/service-records/hooks/keys';
-import { clientMutationKeys, dashboardQueryKeys } from '@/hooks/dashboard-due-keys';
-import { acknowledgeDashboardDueEdit, confirmClientDeleted } from '@/hooks/dashboard-due-mutations';
+import { clientMutationKeys } from '@/hooks/dashboard-due-keys';
+import { acknowledgeDashboardDueEdit, confirmClientDeleted, invalidateDashboardAfterClientWrite } from '@/hooks/dashboard-due-mutations';
 import {
   getActiveBranchId,
   isBranchContextAligned,
@@ -363,8 +363,8 @@ export function useUpdateClient() {
       clientsApi.update(id, dto).then(r => r.data),
     onMutate: () => ({ branchId: getActiveBranchId() }),
     onSuccess: async (updatedClient, variables, mutationContext) => {
-      acknowledgeDashboardDueEdit(queryClient, variables);
-      void queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.overviewAll() });
+      const sources = acknowledgeDashboardDueEdit(queryClient, variables);
+      invalidateDashboardAfterClientWrite(queryClient, sources);
       const { id } = variables;
       const capturedBranchId = mutationContext?.branchId ?? null;
       if (capturedBranchId && isBranchContextAligned(capturedBranchId)) {
@@ -471,7 +471,7 @@ export function useDeleteClient() {
       confirmClientDeleted(queryClient, id);
     },
     onSettled: async () => {
-      void queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.overviewAll() });
+      invalidateDashboardAfterClientWrite(queryClient);
       await queryClient.invalidateQueries({ queryKey: clientKeys.all });
       await queryClient.invalidateQueries({ queryKey: messageTriggerKeys.upcoming() });
     },

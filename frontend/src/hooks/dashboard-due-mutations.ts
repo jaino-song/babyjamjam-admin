@@ -6,7 +6,7 @@ import type { Client } from "@/lib/client/types";
 import { dashboardQueryKeys } from "./dashboard-due-keys";
 
 export type ClientPatch = Partial<Pick<Client, "name" | "type">>;
-export type DisplayedDueSource = { query: Query; dataUpdateCount: number };
+export type DisplayedDueSource = { query: Query; dataUpdateCount: number; isPlaceholderData: boolean };
 
 const emptyDeletedIds: ReadonlySet<number> = new Set();
 const getServerDeletedIds = () => emptyDeletedIds;
@@ -63,14 +63,39 @@ export function isProjectedUpdate(variables: unknown): variables is { id: number
 
 const acknowledgedEditSources = new WeakMap<object, WeakMap<Query, number>>();
 
-export function acknowledgeDashboardDueEdit(queryClient: QueryClient, variables: unknown): void {
+function isColdInFlight(query: Query): boolean {
+  return query.state.data === undefined && query.state.fetchStatus !== "idle";
+}
+
+export function acknowledgeDashboardDueEdit(queryClient: QueryClient, variables: unknown): WeakMap<Query, number> | undefined {
   if (!isProjectedUpdate(variables)) return;
   const sources = new WeakMap<Query, number>();
   // A query rebuilt after GC can repeat its key and count, but not its identity.
   for (const query of queryClient.getQueryCache().findAll({ queryKey: dashboardQueryKeys.dueAll() })) {
-    sources.set(query, query.state.dataUpdateCount);
+    // An in-flight first response may still contain pre-save data.
+    sources.set(query, query.state.dataUpdateCount + (isColdInFlight(query) ? 1 : 0));
   }
   acknowledgedEditSources.set(variables, sources);
+  return sources;
+}
+
+export function invalidateDashboardAfterClientWrite(queryClient: QueryClient, sources?: WeakMap<Query, number>): void {
+  const cache = queryClient.getQueryCache();
+  for (const query of cache.findAll({ queryKey: dashboardQueryKeys.dueAll() })) {
+    if (!isColdInFlight(query)) continue;
+    const { dataUpdateCount } = query.state;
+    const promise = query.promise;
+    if (!promise) continue;
+    const exactKey = { queryKey: query.queryKey, exact: true };
+    const after = () => {
+      if (cache.find(exactKey) !== query) return;
+      if (query.state.dataUpdateCount <= dataUpdateCount) sources?.delete(query);
+      void queryClient.invalidateQueries(exactKey);
+    };
+    // The overview invalidation joins an active first fetch but does not wait for inactive or paused ones.
+    void promise.then(after, after);
+  }
+  void queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.overviewAll() });
 }
 
 // A second pending dispatch may add context but doesn't change the operation.
