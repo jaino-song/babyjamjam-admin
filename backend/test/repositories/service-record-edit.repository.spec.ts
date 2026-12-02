@@ -3350,6 +3350,7 @@ describe("ServiceRecordEditRepository household snapshots", () => {
     const edited = { id: caseId, babyId: "baby-1", status: "IN_PROGRESS", babyName: "첫째" };
     const sibling = { id: "77777777-7777-4777-8777-777777777777", babyId: "baby-2", status: "IN_PROGRESS", babyName: "둘째" };
     const excludedEdit = { editedParticipates: false, participants: [], nonParticipants: [] };
+    const soleRecordSnapshot = { editedParticipates: false, soleRecord: true, participants: [], nonParticipants: [] };
 
     function householdFixture({
         editedCaseId = caseId,
@@ -3424,6 +3425,22 @@ describe("ServiceRecordEditRepository household snapshots", () => {
         });
     });
 
+    it("an unbound sole record of a two-baby client gives the sole snapshot", async () => {
+        const { repository } = householdFixture({ records: [{ ...edited, babyId: null }] });
+
+        const result = await repository.loadDraftWithSource(branchId, draftId);
+
+        expect(result).toHaveProperty("household", soleRecordSnapshot);
+    });
+
+    it("a sole record of an unconfirmed two-baby client gives the sole snapshot", async () => {
+        const { repository } = householdFixture({ records: [edited], fetalConfirmation: "UNCONFIRMED" });
+
+        const result = await repository.loadDraftWithSource(branchId, draftId);
+
+        expect(result).toHaveProperty("household", soleRecordSnapshot);
+    });
+
     it.each([
         { status: "COMPLETED", activeBabyIds: [edited.babyId, sibling.babyId], reason: "finalized" },
         { status: "MIGRATION_REVIEW_REQUIRED", activeBabyIds: [edited.babyId, sibling.babyId], reason: "migration_review" },
@@ -3457,27 +3474,30 @@ describe("ServiceRecordEditRepository household snapshots", () => {
             fetalConfirmation: "CONFIRMED",
             activeBabyIds: [edited.babyId, sibling.babyId],
             boundSiblings: [sibling],
+            expected: excludedEdit,
         },
         {
             scenario: "the confirmed client has no active babies or bound cases",
             fetalConfirmation: "CONFIRMED",
             activeBabyIds: [],
             boundSiblings: [],
+            expected: soleRecordSnapshot,
         },
         {
             scenario: "the unconfirmed client has a bound sibling case",
             fetalConfirmation: "UNCONFIRMED",
             activeBabyIds: [],
             boundSiblings: [sibling],
+            expected: excludedEdit,
         },
-    ] as const)("excludes the edited unbound record when $scenario", async ({ fetalConfirmation, activeBabyIds, boundSiblings }) => {
+    ] as const)("excludes the edited unbound record when $scenario", async ({ fetalConfirmation, activeBabyIds, boundSiblings, expected }) => {
         const { repository } = householdFixture({
             records: [{ ...edited, babyId: null }, ...boundSiblings],
             fetalConfirmation,
             activeBabyIds: [...activeBabyIds],
         });
 
-        expect(await repository.loadDraftWithSource(branchId, draftId)).toHaveProperty("household", excludedEdit);
+        expect(await repository.loadDraftWithSource(branchId, draftId)).toHaveProperty("household", expected);
     });
 
     it("omits the household if a participating sibling cannot be read", async () => {
