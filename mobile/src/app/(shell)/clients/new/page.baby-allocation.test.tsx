@@ -110,10 +110,15 @@ function readyTwins() {
   choose(fetalSelect(), "TWINS");
 }
 
+const { isClientAllocationBodyTooLarge: realAllocationBodySizeCheck } = jest.requireActual<
+  typeof import("@/components/app/clients/client-baby-allocation")
+>("@/components/app/clients/client-baby-allocation");
+
 beforeEach(() => {
   store.getState().reset();
   mockCreateClient.mockReset().mockResolvedValue({ id: 1 });
   mockPush.mockClear();
+  jest.mocked(isClientAllocationBodyTooLarge).mockReset().mockImplementation(realAllocationBodySizeCheck);
 });
 
 it("shows 태아 유형 under 바우처 유형, disabled as 단태아 for an A code", () => {

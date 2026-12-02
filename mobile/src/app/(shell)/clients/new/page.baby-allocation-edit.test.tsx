@@ -88,6 +88,9 @@ const get = jest.fn<ReturnType<typeof api.get>, Parameters<typeof api.get>>();
 const getYears = jest.fn<ReturnType<typeof api.get>, []>();
 const getContract = jest.mocked(eformsignApi.getDocument);
 const allocationBodySizeCheck = jest.mocked(isClientAllocationBodyTooLarge);
+const { isClientAllocationBodyTooLarge: realAllocationBodySizeCheck } = jest.requireActual<
+  typeof import("@/components/app/clients/client-baby-allocation")
+>("@/components/app/clients/client-baby-allocation");
 const key = clientQueryKeys.detail(7);
 
 const household = (count: number) => Array.from({ length: count }, (_, i) => ({ babyId: `saved-${i + 1}`, ordinal: i + 1 }));
@@ -214,7 +217,7 @@ beforeEach(() => {
   mockLoadingPriceType = undefined;
   mockMissingCatalogYear = undefined;
   mockBuildClientEditPrefill.mockClear();
-  allocationBodySizeCheck.mockClear();
+  allocationBodySizeCheck.mockReset().mockImplementation(realAllocationBodySizeCheck);
   mockUpdateClient.mockReset().mockResolvedValue({ id: 7 });
   mockPush.mockClear();
 });
