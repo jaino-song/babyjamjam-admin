@@ -427,11 +427,8 @@ test.describe('Complete Client Creation Flow', () => {
         await goToNextStep(panel);
 
         for (const label of ['보조 제공인력 2', '보조 제공인력 3']) {
-            const field = panel.getByRole('textbox', { name: label, exact: true });
-            await expect(field).toBeVisible();
-            await expect(field).toBeDisabled();
-            await expect(field).toHaveValue('');
-            expect(await field.getAttribute('placeholder')).toBeNull();
+            await expect(panel.getByText(label, { exact: true })).toHaveCount(0);
+            await expect(panel.getByRole('textbox', { name: label, exact: true })).toHaveCount(0);
         }
         await selectProvider(page, panel, '주 제공인력', '김제공');
         await selectProvider(page, panel, '보조 제공인력 1', '김보조');
@@ -476,13 +473,11 @@ test.describe('Complete Client Creation Flow', () => {
         await selectProvider(page, panel, '주 제공인력', '김제공');
 
         const records = panel.locator('[data-slot="baby-record-owners"]');
-        const rows = records.locator('[data-source-component="FormField"]');
-        await expect(rows).toHaveText([
-            /첫째 기록지\s*주 제공인력 · 김제공/,
-            /둘째 기록지\s*주 제공인력 · 김제공/,
-        ]);
-        await expect(rows.nth(0)).toBeVisible();
-        await expect(rows.nth(1)).toBeVisible();
+        for (const record of ['첫째 기록지', '둘째 기록지']) {
+            const owner = records.getByRole('textbox', { name: `${record} 담당자` });
+            await expect(owner).toBeVisible();
+            await expect(owner).toHaveValue('주 제공인력 · 김제공');
+        }
 
         await goToNextStep(panel);
         const body = await submitClientForm(page, panel);
