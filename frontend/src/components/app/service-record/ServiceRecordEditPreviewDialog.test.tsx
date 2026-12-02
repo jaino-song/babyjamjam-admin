@@ -92,7 +92,7 @@ const preview: ServiceRecordEditPreviewResponse = {
 describe("ServiceRecordEditPreviewDialog", () => {
     it("groups changed dates and content into ascending primary-bordered session boxes", () => {
         const onOpenChange = jest.fn();
-        render(<ServiceRecordEditPreviewDialog open onOpenChange={onOpenChange} preview={preview}
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={onOpenChange} onConfirm={jest.fn()} preview={preview}
             sessionChanges={[
                 { sessionIndex: 2, rows: [{ key: "notes", label: "특이사항", before: "입력 없음", after: "간식 시간 변경" }] },
                 { sessionIndex: 1, rows: [{ key: "breast", label: "② 유방상태", before: "이상없음", after: "울혈" }] },
@@ -100,7 +100,8 @@ describe("ServiceRecordEditPreviewDialog", () => {
             headerChanges={[{ key: "momName", label: "산모 성명", before: "기존", after: "변경" }]}
             data-component={DATA_COMPONENT} />);
         expect(screen.getByRole("dialog", { name: "수정 내용 확인" })).toHaveAttribute("data-side", "bottom");
-        expect(screen.getByText("확인 후 수정 확정을 눌러주세요.")).toBeVisible();
+        expect(screen.getByText("지금은 확정할 수 없어요. 아래 사유를 확인해 주세요.")).toBeVisible();
+        expect(screen.queryByText("확인 후 수정 확정을 눌러주세요.")).not.toBeInTheDocument();
         expect(screen.queryByRole("status")).not.toBeInTheDocument();
         const boxes = document.querySelectorAll('[data-slot="session-change"]');
         expect(boxes).toHaveLength(2);
@@ -381,6 +382,7 @@ describe("ServiceRecordEditPreviewDialog", () => {
         }} />);
         expect(document.querySelector('[data-slot="content"]')).toHaveTextContent(/^변경된 내용이 없어요\.$/);
         expect(screen.getByText("변경된 내용이 없어요.")).toHaveClass("text-v3-text-muted");
+        expect(screen.getByText("확인 후 수정 확정을 눌러주세요.")).toBeVisible();
         fireEvent.click(screen.getByRole("button", { name: "수정 확정" }));
         expect(onConfirm).toHaveBeenCalledTimes(1);
     });

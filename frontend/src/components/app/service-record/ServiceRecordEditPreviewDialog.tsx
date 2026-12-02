@@ -227,7 +227,11 @@ export function ServiceRecordEditPreviewDialog({
                     className="gap-[calc(2px*var(--glint-ui-scale,1))] px-[calc(22px*var(--glint-ui-scale,1))] pb-[calc(8px*var(--glint-ui-scale,1))] pt-[calc(12px*var(--glint-ui-scale,1))] pr-[calc(64px*var(--glint-ui-scale,1))]">
                     <SheetTitle data-component={`${dataComponent}_header_title`} className="text-[length:calc(24px*var(--glint-ui-scale,1))] leading-[calc(32px*var(--glint-ui-scale,1))] font-bold text-v3-dark">수정 내용 확인</SheetTitle>
                     <SheetDescription data-component={`${dataComponent}_header_description`} className="text-[length:calc(14px*var(--glint-ui-scale,1))] leading-[calc(20px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted">
-                        {loading ? "바뀌는 내용을 확인하고 있어요. 창을 닫거나 새로고침하지 마세요." : "확인 후 수정 확정을 눌러주세요."}
+                        {loading
+                            ? "바뀌는 내용을 확인하고 있어요. 창을 닫거나 새로고침하지 마세요."
+                            : hasBlockingReasons
+                                ? "지금은 확정할 수 없어요. 아래 사유를 확인해 주세요."
+                                : "확인 후 수정 확정을 눌러주세요."}
                     </SheetDescription>
                     <Button type="button" variant="ghost" size="icon" aria-label="닫기" disabled={closeDisabled}
                         data-component={`${dataComponent}_header_close`} onClick={() => onOpenChange(false)}

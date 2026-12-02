@@ -3835,6 +3835,25 @@ describe("service-record-edit-preview.policy resume replan", () => {
     });
 
     describe("preview warnings", () => {
+        it("keeps resume warnings but clears assignment periods when the case is finalized", () => {
+            const src = goldenSource();
+            src.sessions = src.sessions.map((session) => session.sessionIndex === 2
+                ? { ...session, submittedAt: "2026-10-02T09:00:00.000Z" }
+                : session);
+            const changes = resumeOf(src, golden).changes;
+            const unblocked = previewOf(src, changes);
+            expect(unblocked.blockingReasons).toEqual([]);
+            expect(unblocked.assignmentPeriods).toHaveLength(2);
+            expect(unblocked.warnings).toEqual([
+                expect.objectContaining({ code: "SUBMITTED_BEFORE_NEW_DATE", sessionIndex: 2 }),
+            ]);
+
+            const blocked = previewOf({ ...src, caseLifecycle: { ...src.caseLifecycle, status: "FINALIZING" } }, changes);
+            expect(blocked.blockingReasons.map(({ code }) => code)).toEqual(["CASE_FINALIZED"]);
+            expect(blocked.assignmentPeriods).toEqual([]);
+            expect(blocked.warnings).toEqual(unblocked.warnings);
+        });
+
         it("warns, without blocking, about a submission that now precedes its new date", () => {
             const src = goldenSource();
             src.sessions = src.sessions.map((session) => (session.sessionIndex === 2
