@@ -1,5 +1,7 @@
 import { EntityChangeEventBus, type EntityChangedEvent } from "application/services/entity-change-event-bus.service";
 import { tenantContextStore } from "../tenant/tenant-context.store";
+import { deferEntityChangeHints } from "./entity-change-deferral";
+import { withoutEntityChangeHints } from "./entity-change-suppression";
 import {
     handleEntityModelOperation,
     handleEntityRawOperation,
@@ -26,6 +28,36 @@ describe("entity-change extension (model operations)", () => {
 
     afterEach(() => {
         jest.useRealTimers();
+    });
+
+    it("emits watched writes immediately outside deferral and once after deferral ends", async () => {
+        const { bus, write } = setup();
+        const emit = jest.spyOn(bus, "emit");
+        const row = { id: 1, branchId: "b1" };
+        const hint = { branchId: "b1", kind: "client" };
+
+        await write("client", "update", row);
+        expect(emit.mock.calls).toEqual([[hint]]);
+        emit.mockClear();
+
+        await deferEntityChangeHints(async () => {
+            await write("client", "update", row);
+            await write("client", "update", row);
+            expect(emit).not.toHaveBeenCalled();
+        });
+        expect(emit.mock.calls).toEqual([[hint]]);
+    });
+
+    it("never collects a suppressed write inside deferral", async () => {
+        const { bus, write } = setup();
+        const emit = jest.spyOn(bus, "emit");
+
+        await deferEntityChangeHints(async () => {
+            await withoutEntityChangeHints(() => write("client", "update", { id: 1, branchId: "b1" }));
+            expect(emit).not.toHaveBeenCalled();
+            await write("employee", "update", { id: 2, branchId: "b1" });
+        });
+        expect(emit.mock.calls).toEqual([[{ branchId: "b1", kind: "employee" }]]);
     });
 
     it("a watched write emits exactly one coalesced event, with the row's branch", async () => {
