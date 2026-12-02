@@ -34,6 +34,7 @@ import {
     type ServiceRecordEditResumeReplan,
     type ServiceRecordEditScheduleReplacement,
 } from "application/policies/service-record-edit-preview.policy";
+import { planServiceRecordHouseholdEdit } from "application/policies/service-record-household-edit.policy";
 import { isSupersededAssignment } from "application/policies/service-record-period-ownership.policy";
 import {
     ServiceRecordEditConflictError,
@@ -56,11 +57,13 @@ import {
     type CreateServiceRecordEditDraftInput,
     type IServiceRecordEditRepository,
     type ServiceRecordEditDraft,
+    type ServiceRecordEditConfirmHouseholdPlan,
     type ServiceRecordEditConfirmPlan,
     type ServiceRecordEditConfirmStage,
     type ServiceRecordEditConfirmOperationPlan,
     type ServiceRecordEditConfirmNewSession,
     type ServiceRecordEditConfirmSessionUpdate,
+    type ServiceRecordEditHouseholdSnapshot,
     type ServiceRecordEditJsonObject,
     type ServiceRecordEditJsonValue,
     type ServiceRecordEditSource,
@@ -906,7 +909,7 @@ export class AdminServiceRecordEditService {
         const calendar = await this.holidayCalendar.forBranch(branchId, { fresh: true });
         const { source } = target.loaded;
         const { changes } = target.draft;
-        const provisional = this.applySharedHouseholdServiceDaysBlock(buildServiceRecordEditPreview({
+        const serviceDaysPreview = this.applySharedHouseholdServiceDaysBlock(buildServiceRecordEditPreview({
             calendar,
             draftId,
             draftVersion: target.draft.draftVersion,
@@ -916,6 +919,7 @@ export class AdminServiceRecordEditService {
             changes: effectivePreviewChanges(source, changes),
             previewId: "pending",
         }), source, changes);
+        const { preview: provisional } = this.applyHouseholdEdit(serviceDaysPreview, source, target.household, calendar);
         const preview = { ...provisional, previewId: serviceRecordEditPreviewId(provisional) };
         if (preview.blockingReasons.length > 0) return preview;
 
@@ -975,6 +979,28 @@ export class AdminServiceRecordEditService {
         return Boolean(clientServiceDays && source.sharedHousehold);
     }
 
+    private applyHouseholdEdit(
+        preview: ServiceRecordEditPreviewWithResume,
+        source: SourceSnapshot,
+        household: ServiceRecordEditHouseholdSnapshot | undefined,
+        calendar: KrBusinessDayCalendar,
+    ): { preview: ServiceRecordEditPreviewWithResume; plan?: ServiceRecordEditConfirmHouseholdPlan } {
+        const result = planServiceRecordHouseholdEdit({ source, preview, household, calendar });
+        if (result.blockingReasons.length > 0) {
+            const { period: _period, assignmentPeriods: _assignmentPeriods, household: _household, ...response } = preview;
+            void _period;
+            void _assignmentPeriods;
+            void _household;
+            return { preview: {
+                ...response,
+                blockingReasons: [...preview.blockingReasons, ...result.blockingReasons],
+                signatureMetadata: { ...preview.signatureMetadata, treatment: "manual_review" },
+            } };
+        }
+        if (!result.preview) return { preview };
+        return { preview: { ...preview, household: result.preview }, plan: result.plan };
+    }
+
     /**
      * Confirm a server-produced preview. The repository owns the transaction,
      * lock order, fresh reread, idempotency replay, and all durable writes;
@@ -1032,10 +1058,11 @@ export class AdminServiceRecordEditService {
                 actorUserId,
                 serviceRecordTemplateIds: [...configuredServiceRecordTemplateIds(this.configService)],
                 onStage: (stage) => { stages[stage] = Math.round(performance.now() - startedAt); },
-                prepare: ({ draft, source, revisionFactsSource }) => this.buildConfirmPlan({
+                prepare: ({ draft, source, revisionFactsSource, household }) => this.buildConfirmPlan({
                     draft,
                     source,
                     revisionFactsSource,
+                    ...(household !== undefined ? { household } : {}),
                     branchId,
                     draftId,
                     actorUserId,
@@ -1177,6 +1204,7 @@ export class AdminServiceRecordEditService {
                 draft: snapshot.draft,
                 source: snapshot.source,
                 ...(snapshot.revisionFactsSource ? { revisionFactsSource: snapshot.revisionFactsSource } : {}),
+                ...(snapshot.household !== undefined ? { household: snapshot.household } : {}),
                 branchId,
                 draftId,
                 actorUserId,
@@ -1263,13 +1291,14 @@ export class AdminServiceRecordEditService {
         draft: ServiceRecordEditDraft;
         source: SourceSnapshot;
         revisionFactsSource?: ServiceRecordEditRevisionFactsSource;
+        household?: ServiceRecordEditHouseholdSnapshot;
         branchId: string;
         draftId: string;
         actorUserId: string;
         previewId?: string;
         calendar: KrBusinessDayCalendar;
     }): ServiceRecordEditConfirmPlan {
-        const { draft, source, revisionFactsSource, branchId, draftId, actorUserId, previewId, calendar } = args;
+        const { draft, source, revisionFactsSource, household, branchId, draftId, actorUserId, previewId, calendar } = args;
         if (draft.status !== "ACTIVE") {
             throw new ConflictException(codeOnlyProblemBody("REQUEST_NOT_PENDING"));
         }
@@ -1316,6 +1345,8 @@ export class AdminServiceRecordEditService {
 
         provisional ??= buildProvisional();
         provisional = this.applySharedHouseholdServiceDaysBlock(provisional, source, draft.changes);
+        const { preview: householdPreview, plan: householdPlan } = this.applyHouseholdEdit(provisional, source, household, calendar);
+        provisional = householdPreview;
         const computedPreviewId = serviceRecordEditPreviewId(provisional);
         if (previewId !== undefined && computedPreviewId !== previewId) {
             // 제출된 미리보기가 현재 원본/변경 내용과 어긋난 요청이라 등록된
@@ -1760,6 +1791,7 @@ export class AdminServiceRecordEditService {
             ...(materializedPlannedSessions ? { materializedPlannedSessions } : {}),
             ...(finalizationDueAt && (changed || resumePlan || materializedPlannedSessions) ? { finalizationDueAt } : {}),
             ...(resumePlan ? { tokenExpiryMode: "raise_only" as const } : {}),
+            ...(householdPlan ? { household: householdPlan } : {}),
         };
     }
 
@@ -2180,7 +2212,7 @@ export class AdminServiceRecordEditService {
     private async resolveDraftTarget(
         branchId: string,
         draftId: string,
-    ): Promise<{ loaded: LoadedSource; draft: ServiceRecordEditDraft }> {
+    ): Promise<{ loaded: LoadedSource; draft: ServiceRecordEditDraft; household?: ServiceRecordEditHouseholdSnapshot }> {
         if (!UUID_PATTERN.test(draftId)) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
         if (typeof this.repository.loadDraftWithSource === "function") {
             const target = await this.repository.loadDraftWithSource(branchId, draftId);
@@ -2188,6 +2220,7 @@ export class AdminServiceRecordEditService {
             return {
                 draft: target.draft,
                 loaded: { source: target.source, fingerprint: sourceFingerprint(target.source) },
+                household: target.household,
             };
         }
         const draft = await this.repository.findDraftById(branchId, draftId);
