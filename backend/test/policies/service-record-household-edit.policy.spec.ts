@@ -366,6 +366,36 @@ describe("planServiceRecordHouseholdEdit", () => {
         expect(result.blockingReasons[0]).not.toHaveProperty("assignmentId");
     });
 
+    it("11. allows a changed replaced schedule to overlap another active schedule", () => {
+        const withReplacedWrite = (record: FixtureSource): FixtureSource => {
+            const overlapping = withOverlaps(record, laterEnd);
+            return {
+                ...overlapping,
+                assignments: overlapping.assignments.map((row) =>
+                    row.scheduleId === assignment.scheduleId ? { ...row, replaced: true } : row),
+            };
+        };
+        const { plan } = plannedResult(inputFor(withReplacedWrite(source()), withReplacedWrite(twinB())));
+        expect(plan.schedules).toEqual([
+            { scheduleId: 55, startDate: firstDay, endDate: laterEnd, datesChanged: true },
+        ]);
+    });
+
+    it("11. ignores an overlapping terminated schedule with no assignment row", () => {
+        const withTerminatedOverlap = (record: FixtureSource): FixtureSource => {
+            const overlapping = withOverlaps(record, laterEnd);
+            return {
+                ...overlapping,
+                assignments: overlapping.assignments.map((row) =>
+                    row.id === null ? { ...row, scheduleTerminatedAt: "2026-09-14T00:00:00.000Z" } : row),
+            };
+        };
+        const { plan } = plannedResult(inputFor(withTerminatedOverlap(source()), withTerminatedOverlap(twinB())));
+        expect(plan.schedules).toEqual([
+            { scheduleId: 55, startDate: firstDay, endDate: laterEnd, datesChanged: true },
+        ]);
+    });
+
     it("9. does not block on pre-existing overlaps between unwritten schedules or create their assignment rows", () => {
         const start = "2026-09-15";
         const { plan } = plannedResult(inputFor(withOverlaps(source(), start, true), withOverlaps(twinB(), start, true)));
@@ -492,6 +522,23 @@ describe("planServiceRecordHouseholdEdit", () => {
             { scheduleId: 56, startDate: firstOfSecondSchedule, endDate: laterEnd, datesChanged: true },
         ]);
         expect(plan.participants.map(({ assignments }) => assignments.map(({ scheduleId }) => scheduleId))).toEqual([[55, 56], [55, 56]]);
+    });
+
+    it("11. uses the other schedule's planned union even when its stored dates overlap", () => {
+        const withStaleScheduleEnd = (record: FixtureSource): FixtureSource => {
+            const handover = withHandover(record);
+            return {
+                ...handover,
+                assignments: handover.assignments.map((row) => row.scheduleId === assignment.scheduleId
+                    ? { ...row, replaced: false, scheduleEndDate: firstOfSecondSchedule }
+                    : row),
+            };
+        };
+        const { plan } = plannedResult(inputFor(withStaleScheduleEnd(source()), withStaleScheduleEnd(twinB())));
+        expect(plan.schedules).toEqual([
+            { scheduleId: 55, startDate: firstDay, endDate: lastOfFirstSchedule, datesChanged: true },
+            { scheduleId: 56, startDate: firstOfSecondSchedule, endDate: laterEnd, datesChanged: true },
+        ]);
     });
 
     it("20. keeps the later household end when only the edited record's last session shrinks", () => {
