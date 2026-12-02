@@ -1648,6 +1648,69 @@ describe.each(clientHookFamilies)("$family client mutations during a first dashb
     });
   }
 
+  async function saveClientName(wrapper: DashboardFixture["wrapper"], id: number, name: string) {
+    const edit = renderHook(useEdit, { wrapper });
+    pendingPatch.mockResolvedValueOnce({ data: { id } });
+    await act(async () => { await edit.result.current.mutateAsync({ id, dto: { name } }); });
+    expect(pendingPatch).toHaveBeenLastCalledWith(`/clients/${id}`, { name });
+    edit.unmount();
+  }
+
+  it.each([
+    { scenario: "shares one reconciliation request for two saved renames", rejectThird: false },
+    { scenario: "keeps the successful reconciliation even if a third GET would fail", rejectThird: true },
+  ])("$scenario", async ({ rejectThird }) => {
+    const first = deferGet();
+    const { result, wrapper } = dashboardFixture(undefined, false);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    await saveClientName(wrapper, 1, "First edited name");
+    await saveClientName(wrapper, 2, "Second edited name");
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const second = deferGet();
+    if (rejectThird) get.mockRejectedValueOnce(new Error("unexpected third dashboard GET"));
+    act(() => first.resolve(asPage(serverDue)));
+    const names = () => result.current.data?.pages[0].data.map((row) => row.name);
+    await waitFor(() => expect(names()).toEqual(["First edited name", "Second edited name", "셋째 고객"]));
+    if (!rejectThird) expect(get).toHaveBeenCalledTimes(2);
+
+    act(() => second.resolve(asPage({
+      ...serverDue,
+      rows: [{ ...row1, name: "First server name" }, { ...clientWithType, name: "Second server name" }, row3],
+    })));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    expect({ names: names(), isError: result.current.isError, gets: get.mock.calls.length }).toEqual({
+      names: ["First server name", "Second server name", "셋째 고객"], isError: false, gets: 2,
+    });
+  });
+
+  it("shares one reconciliation request for a delete and a saved rename", async () => {
+    const first = deferGet();
+    const { result, wrapper } = dashboardFixture(undefined, false);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const removal = renderHook(useRemove, { wrapper });
+    pendingDelete.mockResolvedValueOnce({ data: undefined });
+    await act(async () => { await removal.result.current.mutateAsync(2); });
+    expect(pendingDelete).toHaveBeenCalledWith("/clients/2");
+    removal.unmount();
+    await saveClientName(wrapper, 1, "First edited name");
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const second = deferGet();
+    act(() => first.resolve(asPage(serverDue)));
+    const names = () => result.current.data?.pages[0].data.map((row) => row.name);
+    await waitFor(() => expect(names()).toEqual(["First edited name", "셋째 고객"]));
+    expectClientTwoHidden(result.current.data);
+    expect(get).toHaveBeenCalledTimes(2);
+
+    act(() => second.resolve(asPage({ ...deletedDue, rows: [{ ...row1, name: "First server name" }, row3] })));
+    await waitFor(() => expect(names()).toEqual(["First server name", "셋째 고객"]));
+    expectClientTwoHidden(result.current.data);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps the saved name through the first load until a second request lands", async () => {
     const first = deferGet();
     const { result, wrapper } = dashboardFixture(undefined, false);
