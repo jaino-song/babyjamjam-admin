@@ -131,6 +131,8 @@ jobs:
 
       - name: Run message-automation cron E2E against local vendor stubs
         run: pnpm --filter ./backend run e2e:message-automation-cron
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
 
   call-inbox:
     name: backend call-inbox e2e · local stubs
