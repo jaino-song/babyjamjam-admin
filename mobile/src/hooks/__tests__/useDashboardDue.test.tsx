@@ -761,6 +761,76 @@ describe("dashboard reconciliation without client cache writes", () => {
     expect(new Set(afterAcknowledgement)).toEqual(new Set([nameB]));
   });
 
+  it("keeps another client's pending name after a later edit succeeds and reconciles", async () => {
+    const displayedNames: (string | undefined)[] = [];
+    const { queryClient, result, wrapper } = dashboardFixture((value) => displayedNames.push(value?.rows[1]?.name));
+    const first = renderHook(useUpdateClient, { wrapper });
+    const second = renderHook(useUpdateClient, { wrapper });
+    const requestA = deferPatch();
+    const requestB = deferPatch();
+    const nameA = "Pending client two";
+    const nameB = "Confirmed client one";
+    const reconciled = { ...serverDue, rows: [{ ...row1, name: nameB }, clientWithType, row3] };
+
+    act(() => first.result.current.mutate({ id: 2, dto: { name: nameA } }));
+    await waitFor(() => expect(result.current.data?.rows[1]?.name).toBe(nameA));
+    act(() => second.result.current.mutate({ id: 1, dto: { name: nameB } }));
+    await waitFor(() => expect(result.current.data?.rows[0]?.name).toBe(nameB));
+    expect(second.result.current.isPending).toBe(true);
+
+    const refresh = deferGet();
+    const firstAcknowledgedRender = displayedNames.length;
+    act(() => requestB.resolve({ data: { id: 1 } }));
+    await waitFor(() => {
+      expect(second.result.current.isSuccess).toBe(true);
+      expect(result.current.isFetching).toBe(true);
+    });
+    expect(first.result.current.isPending).toBe(true);
+
+    act(() => refresh.resolve(asPage(reconciled)));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    expect(queryClient.getQueryData(dueKey)).toEqual(reconciled);
+    expect(first.result.current.isPending).toBe(true);
+    expect(new Set(displayedNames.slice(firstAcknowledgedRender))).toEqual(new Set([nameA]));
+
+    act(() => requestA.reject(new Error("first PATCH failed")));
+    await waitFor(() => expectProjection(result.current.data, reconciled));
+  });
+
+  it("keeps a later acknowledged null type over an older pending type through reconciliation", async () => {
+    const displayedTypes: (string | null | undefined)[] = [];
+    const { queryClient, result, wrapper } = dashboardFixture((value) => displayedTypes.push(value?.rows[1]?.type));
+    const first = renderHook(useUpdateClient, { wrapper });
+    const second = renderHook(useUpdateClient, { wrapper });
+    const requestA = deferPatch();
+    const requestB = deferPatch();
+    const reconciled = { ...serverDue, rows: [row1, { ...clientWithType, type: null }, row3] };
+
+    act(() => first.result.current.mutate({ id: 2, dto: { type: "premium" } }));
+    await waitFor(() => expect(result.current.data?.rows[1]?.type).toBe("premium"));
+    act(() => second.result.current.mutate({ id: 2, dto: { type: null } }));
+    await waitFor(() => expect(result.current.data?.rows[1]?.type).toBeNull());
+    expect(second.result.current.isPending).toBe(true);
+
+    const refresh = deferGet();
+    const firstAcknowledgedRender = displayedTypes.length;
+    act(() => requestB.resolve({ data: { id: 2 } }));
+    await waitFor(() => {
+      expect(second.result.current.isSuccess).toBe(true);
+      expect(result.current.isFetching).toBe(true);
+    });
+    expect(first.result.current.isPending).toBe(true);
+
+    act(() => refresh.resolve(asPage(reconciled)));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    expect(queryClient.getQueryData(dueKey)).toEqual(reconciled);
+    expect(first.result.current.isPending).toBe(true);
+    expect(new Set(displayedTypes.slice(firstAcknowledgedRender))).toEqual(new Set([null]));
+
+    act(() => requestA.reject(new Error("first PATCH failed")));
+    await waitFor(() => expect(first.result.current.isError).toBe(true));
+  });
+
   it("keeps an older pending type when the later acknowledged edit only sent a name", async () => {
     const { result, wrapper } = dashboardFixture();
     const first = renderHook(useUpdateClient, { wrapper });
