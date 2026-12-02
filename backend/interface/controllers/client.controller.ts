@@ -152,6 +152,18 @@ export class ClientController {
         );
     }
 
+    @Get("dashboard-due")
+    getDashboardDue(
+        @CurrentTenant() tenant: { branchId?: string },
+        @Query("page") page?: string,
+        @Query("limit") limit?: string,
+    ) {
+        return this.clientService.getDashboardDue(tenant.branchId ?? "", {
+            page: parseInteger(page, "page", { defaultValue: 1, min: 1 }),
+            limit: parseInteger(limit, "limit", { defaultValue: 50, min: 1, max: 100 }),
+        });
+    }
+
     @Get("alerts")
     getActionRequiredAlerts(
         @CurrentTenant() tenant: { branchId?: string },

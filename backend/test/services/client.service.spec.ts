@@ -252,6 +252,8 @@ describe("ClientService", () => {
         findByIdForUpdate: jest.fn(),
         findAll: jest.fn(),
         findAllPaginated: jest.fn(),
+        findByIds: jest.fn(),
+        findDashboardDueCandidates: jest.fn(),
         getListSummary: jest.fn(),
         create: jest.fn(),
         createWithInitialSchedule: jest.fn(),
@@ -5905,6 +5907,253 @@ describe("ClientService", () => {
 
             expect(alerts).toEqual([
                 expect.objectContaining({ id: 2, reason: "교체 요청", priority: 1 }),
+            ]);
+        });
+    });
+
+    // ============================================
+    // getDashboardDue (dashboard due list and counts)
+    // ============================================
+    describe("getDashboardDue", () => {
+        const now = new Date("2026-12-01T15:30:00.000Z");
+        const counts = { starting: 4, ending: 2, total: 6 };
+        const stats = {
+            activeClients: 8,
+            contractsNotSent: 2,
+            contractsPendingSignature: 1,
+            upcomingThisMonth: 4,
+            upcomingNextMonth: 3,
+        };
+
+        const candidate = (
+            id: number,
+            serviceStatus: string,
+            startDate: string,
+            endDate: string,
+            { confirmed = true, saturday = false } = {},
+        ) => ({
+            id,
+            serviceStatus,
+            startDate: new Date(startDate),
+            endDate: new Date(endDate),
+            bookingConfirmedAt: confirmed ? new Date("2026-11-01") : null,
+            allowSaturdayService: saturday,
+            allowSundayService: false,
+            allowHolidayService: false,
+        });
+
+        const candidates = [
+            candidate(12, "waiting", "2026-12-07", "2026-12-20"),
+            candidate(11, "waiting", "2026-12-04", "2026-12-18"),
+            candidate(10, "waiting", "2026-12-03", "2026-12-17", { confirmed: false }),
+            candidate(9, "waiting", "2026-12-02", "2026-12-04"),
+            candidate(7, "waiting", "2026-12-08", "2026-12-22"),
+            candidate(6, "waiting", "2026-11-20", "2026-12-07"),
+            candidate(5, "active", "2026-11-20", "2026-12-07", { saturday: true }),
+            candidate(4, "active", "2026-11-20", "2026-12-05"),
+            candidate(2, "terminated", "2026-12-03", "2026-12-17"),
+        ];
+
+        let getStats: jest.SpiedFunction<ClientService["getStats"]>;
+        let fullRecords: ClientEntity[];
+
+        beforeEach(() => {
+            jest.useFakeTimers().setSystemTime(now);
+            getStats = jest.spyOn(service, "getStats").mockResolvedValue(stats);
+            jest.mocked(holidayCalendar.forBranch).mockResolvedValue(branchCalendar2026([]));
+            clientRepository.findDashboardDueCandidates.mockResolvedValue(candidates);
+            fullRecords = candidates.map((row) => ClientMapper.toDomain({
+                ...createClientEntity(),
+                ...row,
+                name: `Client ${row.id}`,
+                branchId,
+                copaymentReceivedDate: null,
+            }));
+            clientRepository.findByIds.mockImplementation(async (_branchId, ids) =>
+                fullRecords.filter((client) => ids.includes(client.id)),
+            );
+        });
+
+        afterEach(() => {
+            getStats.mockRestore();
+            jest.useRealTimers();
+        });
+
+        it("returns branch-wide counts and ordered due rows using the effective status", async () => {
+            const result = await service.getDashboardDue(branchId, { page: 1, limit: 50 });
+
+            expect(result).toMatchObject({
+                asOf: "2026-12-02",
+                windowBusinessDays: 3,
+                stats,
+                counts,
+                total: 6,
+                page: 1,
+                limit: 50,
+                totalPages: 1,
+            });
+            expect(getStats).toHaveBeenCalledWith(branchId);
+            expect(clientRepository.findDashboardDueCandidates).toHaveBeenCalledWith(branchId, now);
+            expect(result.data.map(({ id, due }) => ({ id, due }))).toEqual([
+                { id: 9, due: { group: "starting", date: "2026-12-02", businessDaysLeft: 0 } },
+                { id: 10, due: { group: "starting", date: "2026-12-03", businessDaysLeft: 1 } },
+                { id: 11, due: { group: "starting", date: "2026-12-04", businessDaysLeft: 2 } },
+                { id: 12, due: { group: "starting", date: "2026-12-07", businessDaysLeft: 3 } },
+                { id: 4, due: { group: "ending", date: "2026-12-05", businessDaysLeft: 2 } },
+                { id: 6, due: { group: "ending", date: "2026-12-07", businessDaysLeft: 3 } },
+            ]);
+        });
+
+        it("loads only the requested page and keeps selection order when records arrive out of order", async () => {
+            const result = await service.getDashboardDue(branchId, { page: 2, limit: 4 });
+
+            expect(clientRepository.findByIds).toHaveBeenCalledTimes(1);
+            expect(clientRepository.findByIds).toHaveBeenCalledWith(branchId, [4, 6]);
+            expect(result.data.map((client) => client.id)).toEqual([4, 6]);
+            expect(result).toMatchObject({ counts, total: 6, page: 2, limit: 4, totalPages: 2 });
+        });
+
+        it("returns an empty page past the end with the same counts", async () => {
+            const result = await service.getDashboardDue(branchId, { page: 3, limit: 4 });
+
+            expect(result).toMatchObject({ counts, data: [], total: 6, page: 3, limit: 4, totalPages: 2 });
+            expect(clientRepository.findByIds).not.toHaveBeenCalled();
+        });
+
+        it("omits a record that disappears after selection and preserves the counts", async () => {
+            fullRecords = fullRecords.filter((client) => client.id === 6);
+
+            const result = await service.getDashboardDue(branchId, { page: 2, limit: 4 });
+
+            expect(result.data.map((client) => client.id)).toEqual([6]);
+            expect(result).toMatchObject({ counts, total: 6, totalPages: 2 });
+        });
+
+        it("returns the client list row with its due information", async () => {
+            listClientsPaginatedUsecase.execute.mockResolvedValue({
+                data: fullRecords.filter((client) => client.id === 6),
+                total: 1,
+                page: 1,
+                limit: 10,
+                totalPages: 1,
+            });
+            const list = await service.findAllPaginated(branchId, 1, 10);
+
+            const result = await service.getDashboardDue(branchId, { page: 2, limit: 4 });
+
+            const row = result.data.find((client) => client.id === 6);
+            expect(row).toMatchObject({
+                id: 6,
+                name: "Client 6",
+                serviceStatus: "active",
+                badges: expect.any(Array),
+            });
+            expect(row).toEqual({
+                ...list.data[0],
+                due: { group: "ending", date: "2026-12-07", businessDaysLeft: 3 },
+            });
+        });
+
+        it("uses branch holidays when selecting and counting business days", async () => {
+            jest.mocked(holidayCalendar.forBranch).mockResolvedValue(branchCalendar2026(["2026-12-03"]));
+
+            const result = await service.getDashboardDue(branchId, { page: 1, limit: 50 });
+
+            expect(holidayCalendar.forBranch).toHaveBeenCalledWith(branchId);
+            expect(result.data.find((client) => client.id === 7)?.due)
+                .toEqual({ group: "starting", date: "2026-12-08", businessDaysLeft: 3 });
+            expect(result.data.find((client) => client.id === 11)?.due)
+                .toEqual({ group: "starting", date: "2026-12-04", businessDaysLeft: 1 });
+        });
+
+        it("returns zero counts and zero pages for an empty branch", async () => {
+            clientRepository.findDashboardDueCandidates.mockResolvedValue([]);
+
+            const result = await service.getDashboardDue(branchId, { page: 1, limit: 50 });
+
+            expect(result).toMatchObject({
+                counts: { starting: 0, ending: 0, total: 0 },
+                data: [],
+                total: 0,
+                totalPages: 0,
+            });
+            expect(clientRepository.findByIds).not.toHaveBeenCalled();
+        });
+
+        const mockDueCandidates = (rows: typeof candidates) => {
+            clientRepository.findDashboardDueCandidates.mockResolvedValue(rows);
+            fullRecords = rows.map((row) => ClientMapper.toDomain({
+                ...createClientEntity(),
+                ...row,
+                name: `Client ${row.id}`,
+                branchId,
+                copaymentReceivedDate: null,
+            }));
+        };
+
+        it("returns listed start and end business-day counts for clients with Saturday service", async () => {
+            jest.setSystemTime(new Date("2026-12-02T15:30:00.000Z"));
+            mockDueCandidates([
+                candidate(1, "active", "2026-11-20", "2026-12-07", { saturday: true }),
+                candidate(2, "waiting", "2026-12-07", "2026-12-20", { saturday: true }),
+            ]);
+
+            const result = await service.getDashboardDue(branchId, { page: 1, limit: 50 });
+
+            expect(result.asOf).toBe("2026-12-03");
+            expect(result.counts).toEqual({ starting: 1, ending: 1, total: 2 });
+            expect(result.data.map(({ id, due }) => ({ id, due }))).toEqual([
+                { id: 2, due: { group: "starting", date: "2026-12-07", businessDaysLeft: 2 } },
+                { id: 1, due: { group: "ending", date: "2026-12-07", businessDaysLeft: 3 } },
+            ]);
+        });
+
+        it("excludes a past-start waiting client until booking is confirmed", async () => {
+            const unconfirmed = candidate(13, "waiting", "2026-11-20", "2026-12-07", { confirmed: false });
+            mockDueCandidates([...candidates, unconfirmed]);
+
+            const withoutConfirmation = await service.getDashboardDue(branchId, { page: 1, limit: 50 });
+
+            expect(withoutConfirmation.counts).toEqual(counts);
+            expect(withoutConfirmation.data.map(({ id }) => id)).toEqual([9, 10, 11, 12, 4, 6]);
+
+            const confirmed = candidate(13, "waiting", "2026-11-20", "2026-12-07");
+            mockDueCandidates([...candidates, confirmed]);
+
+            const withConfirmation = await service.getDashboardDue(branchId, { page: 1, limit: 50 });
+
+            expect(withConfirmation.counts).toEqual({ starting: 4, ending: 3, total: 7 });
+            expect(withConfirmation.data.find(({ id }) => id === confirmed.id)?.due)
+                .toEqual({ group: "ending", date: "2026-12-07", businessDaysLeft: 3 });
+        });
+
+        it("selects due starts using the requested branch's calendar", async () => {
+            const requestedCalendar = branchCalendar2026(["2026-12-03"]);
+            const otherCalendar = branchCalendar2026([]);
+            jest.mocked(holidayCalendar.forBranch).mockImplementation(async (requestedBranchId) =>
+                requestedBranchId === branchId ? requestedCalendar : otherCalendar,
+            );
+
+            const result = await service.getDashboardDue(branchId, { page: 1, limit: 50 });
+
+            expect(result.data.find(({ id }) => id === 7)?.due)
+                .toEqual({ group: "starting", date: "2026-12-08", businessDaysLeft: 3 });
+        });
+
+        it.each([
+            { day: "Sunday", serviceDays: { allowSundayService: true }, endDate: "2026-12-07", holidays: [] },
+            { day: "holiday", serviceDays: { allowHolidayService: true }, endDate: "2026-12-08", holidays: ["2026-12-03"] },
+        ])("counts $day service days when selecting due ends", async ({ serviceDays, endDate, holidays }) => {
+            jest.mocked(holidayCalendar.forBranch).mockResolvedValue(branchCalendar2026(holidays));
+            const withServiceDay = { ...candidate(13, "active", "2026-11-20", endDate), ...serviceDays };
+            const withoutServiceDay = candidate(14, "active", "2026-11-20", endDate);
+            mockDueCandidates([withServiceDay, withoutServiceDay]);
+
+            const result = await service.getDashboardDue(branchId, { page: 1, limit: 50 });
+
+            expect(result.counts).toEqual({ starting: 0, ending: 1, total: 1 });
+            expect(result.data.map(({ id, due }) => ({ id, due }))).toEqual([
+                { id: 14, due: { group: "ending", date: endDate, businessDaysLeft: 3 } },
             ]);
         });
     });

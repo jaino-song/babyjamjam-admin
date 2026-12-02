@@ -21,6 +21,7 @@
         "src/client/baby-record-allocation.ts",
         "src/constants/service-record-form-layout.ts",
         "src/utils/business-days.ts",
+        "src/utils/dashboard-due-window.ts",
         "src/utils/holiday-calendar.ts",
         "src/utils/birthday.ts",
         "src/utils/service-record-input.ts",

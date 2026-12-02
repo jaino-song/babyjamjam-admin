@@ -85,6 +85,11 @@ import {
 import { EformsignApiDocumentResponse } from "domain/repositories/eformsign.client.interface";
 import { normalizeClientPricing } from "domain/services/client-pricing";
 import { isoDateInKorea, type KrBusinessDayCalendar } from "domain/utils/business-days";
+import {
+    DASHBOARD_DUE_WINDOW_BUSINESS_DAYS,
+    selectDashboardDueClients,
+    type DashboardDueInfo,
+} from "domain/utils/dashboard-due-window";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import {
     computeServiceStatus,
@@ -273,6 +278,18 @@ export interface DashboardOverview {
         upcomingNextMonth: number;
     };
     clients: PaginatedClientWithEmployees;
+}
+
+export interface DashboardDue {
+    asOf: string;
+    windowBusinessDays: number;
+    stats: DashboardOverview["stats"];
+    counts: { starting: number; ending: number; total: number };
+    data: Array<ClientWithEmployees & { due: DashboardDueInfo }>;
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
 }
 
 @Injectable()
@@ -3541,6 +3558,58 @@ export class ClientService {
         ]);
 
         return { stats, clients };
+    }
+
+    async getDashboardDue(
+        branchid: string,
+        { page, limit }: { page: number; limit: number },
+    ): Promise<DashboardDue> {
+        const now = new Date();
+        const [candidates, stats] = await Promise.all([
+            this.clientRepository.findDashboardDueCandidates(branchid, now),
+            this.getStats(branchid),
+        ]);
+        const dueCandidates = candidates.map((candidate) => ({
+            id: candidate.id,
+            serviceStatus: getEffectiveClientServiceStatus(
+                candidate.serviceStatus,
+                candidate.startDate,
+                candidate.endDate,
+                candidate.bookingConfirmedAt,
+                now,
+            ),
+            startDate: candidate.startDate?.toISOString() ?? null,
+            endDate: candidate.endDate?.toISOString() ?? null,
+            allowSaturdayService: candidate.allowSaturdayService,
+            allowSundayService: candidate.allowSundayService,
+            allowHolidayService: candidate.allowHolidayService,
+        }));
+        const calendar = await this.holidayCalendar.forBranch(branchid);
+        const { asOf, starting, ending } = selectDashboardDueClients(dueCandidates, now, calendar);
+        const total = starting.length + ending.length;
+        const offset = (page - 1) * limit;
+        const entries = [...starting, ...ending].slice(offset, offset + limit);
+        const clients = entries.length > 0
+            ? await this.clientRepository.findByIds(branchid, entries.map(({ client }) => client.id))
+            : [];
+        const rows = await this.attachEmployeesToClients(clients, branchid);
+        const rowsById = new Map(rows.map((row) => [row.id, row]));
+        const data = entries.flatMap(({ client, due }) => {
+            const row = rowsById.get(client.id);
+            return row ? [{ ...row, due }] : [];
+        });
+
+        return {
+            asOf,
+            windowBusinessDays: DASHBOARD_DUE_WINDOW_BUSINESS_DAYS,
+            stats,
+            counts: { starting: starting.length, ending: ending.length, total },
+            data,
+            total,
+            page,
+            limit,
+            totalPages: Math.ceil(total / limit),
+        };
     }
 
     async getActionRequiredAlerts(
