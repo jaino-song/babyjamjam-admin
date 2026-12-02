@@ -140,11 +140,43 @@ describe("Autocomplete completed activation", () => {
     expect(onSelect).not.toHaveBeenCalled();
     expect(screen.queryByTestId("test_autocomplete_dropdown")).not.toBeInTheDocument();
   });
+
+  it("keeps the list closed after disabling and re-enabling an open field", () => {
+    const { rerender } = renderAutocomplete();
+    const input = screen.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "김" } });
+    expect(screen.getByRole("listbox")).toBeVisible();
+
+    rerender(<TestAutocomplete disabled />);
+    expect(input).toBeDisabled();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+
+    rerender(<TestAutocomplete />);
+    expect(input).toBeEnabled();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(input).toHaveValue("");
+  });
 });
 
 describe("Autocomplete pick-only search", () => {
   const secondItem = { id: 2, name: "이산모" };
   const availableItems = [...items, secondItem];
+  const scrollItems = Array.from({ length: 8 }, (_, index) => ({ id: index + 1, name: `산모 ${index + 1}` }));
+  const rowHeight = 36;
+  const listboxHeight = 200;
+
+  function mockOptionGeometry() {
+    const offsetTop = jest.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+      return this.parentElement ? Array.from(this.parentElement.children).indexOf(this) * rowHeight : 0;
+    });
+    const offsetHeight = jest.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(rowHeight);
+    const clientHeight = jest.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(listboxHeight);
+    return () => {
+      offsetTop.mockRestore();
+      offsetHeight.mockRestore();
+      clientHeight.mockRestore();
+    };
+  }
 
   it("opens the full list and previews the selection as a placeholder", () => {
     renderAutocomplete({ value: secondItem, items: availableItems });
@@ -165,18 +197,18 @@ describe("Autocomplete pick-only search", () => {
   });
 
   it("scrolls the options container to reveal the selected row", () => {
-    const offsetTop = jest.spyOn(HTMLElement.prototype, "offsetTop", "get").mockReturnValue(240);
-    const offsetHeight = jest.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(36);
-    const clientHeight = jest.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(200);
+    const restoreGeometry = mockOptionGeometry();
     try {
-      renderAutocomplete({ value: secondItem, items: availableItems });
+      const selectedItem = scrollItems[6];
+      renderAutocomplete({ value: selectedItem, items: scrollItems });
       fireEvent.focus(screen.getByRole("combobox"));
 
-      expect(screen.getByRole("listbox").scrollTop).toBe(76);
+      const listbox = screen.getByRole("listbox");
+      const selectedOption = within(listbox).getByRole("option", { name: selectedItem.name, selected: true });
+      expect(listbox.scrollTop).toBeGreaterThan(0);
+      expect(listbox.scrollTop).toBe(selectedOption.offsetTop + rowHeight - listboxHeight);
     } finally {
-      offsetTop.mockRestore();
-      offsetHeight.mockRestore();
-      clientHeight.mockRestore();
+      restoreGeometry();
     }
   });
 
@@ -285,6 +317,31 @@ describe("Autocomplete pick-only search", () => {
     expect(second).toHaveAttribute("aria-expanded", "false");
   });
 
+  it("closes and restores the selection when tabbing out after a cancelled press", async () => {
+    jest.useFakeTimers();
+    try {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+      renderAutocomplete({ value: secondItem, items: availableItems });
+      const input = screen.getByRole("combobox");
+      await user.tab();
+      fireEvent.change(input, { target: { value: "김" } });
+      const option = screen.getByRole("option", { name: items[0].name });
+      fireEvent.pointerDown(option, { pointerType: "touch" });
+      fireEvent.pointerCancel(option, { pointerType: "touch" });
+      act(() => jest.advanceTimersByTime(80));
+      expect(input).toHaveFocus();
+      expect(screen.getByRole("listbox")).toBeVisible();
+
+      await user.tab({ shift: true });
+
+      expect(input).not.toHaveFocus();
+      expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+      expect(input).toHaveValue(secondItem.name);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it("selects the top-ranked match with Enter", () => {
     const onChange = jest.fn();
     renderAutocomplete({ items: availableItems, onChange, getMatchRank: (item) => -item.id });
@@ -318,16 +375,10 @@ describe("Autocomplete pick-only search", () => {
   });
 
   it.each(["keyboard", "mouse"])("reveals the %s-highlighted option when results move it below the viewport", (inputMethod) => {
-    const results = Array.from({ length: 8 }, (_, index) => ({ id: index + 1, name: `산모 ${index + 1}` }));
-    const [firstItem, ...otherItems] = results;
-    const rowHeight = 36;
-    const offsetTop = jest.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-      return this.parentElement ? Array.from(this.parentElement.children).indexOf(this) * rowHeight : 0;
-    });
-    const offsetHeight = jest.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(rowHeight);
-    const clientHeight = jest.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(200);
+    const [firstItem, ...otherItems] = scrollItems;
+    const restoreGeometry = mockOptionGeometry();
     try {
-      const { rerender } = renderAutocomplete({ items: results });
+      const { rerender } = renderAutocomplete({ items: scrollItems });
       const input = screen.getByRole("combobox");
       fireEvent.focus(input);
       const listbox = screen.getByRole("listbox");
@@ -347,9 +398,73 @@ describe("Autocomplete pick-only search", () => {
       expect(movedOption.offsetTop).toBeGreaterThan(listbox.clientHeight);
       expect(listbox.scrollTop).toBe(movedOption.offsetTop + rowHeight - listbox.clientHeight);
     } finally {
-      offsetTop.mockRestore();
-      offsetHeight.mockRestore();
-      clientHeight.mockRestore();
+      restoreGeometry();
+    }
+  });
+
+  it.each([
+    ["moves to the last row", "ArrowDown", 0],
+    ["stays on the last row", "ArrowUp", scrollItems.length - 1],
+  ] as const)("reveals the keyboard-highlighted option after loading when it %s", (_, arrow, initialIndex) => {
+    const restoreGeometry = mockOptionGeometry();
+    try {
+      const activeItem = scrollItems[initialIndex];
+      const { rerender } = renderAutocomplete({ items: scrollItems });
+      const input = screen.getByRole("combobox");
+      fireEvent.focus(input);
+      const listbox = screen.getByRole("listbox");
+      fireEvent.keyDown(input, { key: arrow });
+
+      const activeOption = within(listbox).getByRole("option", { name: activeItem.name });
+      expect(input).toHaveAttribute("aria-activedescendant", activeOption.id);
+      expect(listbox.scrollTop).toBe(Math.max(0, activeOption.offsetTop + rowHeight - listboxHeight));
+
+      rerender(<TestAutocomplete items={scrollItems} isLoading />);
+      expect(screen.getByRole("listbox")).toBe(listbox);
+      expect(listbox).toHaveAttribute("aria-busy", "true");
+      expect(within(listbox).queryByRole("option")).not.toBeInTheDocument();
+      // jsdom does not reset scrollTop when the listbox empties.
+      listbox.scrollTop = 0;
+
+      const reloadedItems = [...scrollItems.filter((item) => item.id !== activeItem.id), activeItem];
+      rerender(<TestAutocomplete items={reloadedItems} />);
+
+      const returnedOption = within(listbox).getByRole("option", { name: activeItem.name });
+      expect(input).toHaveAttribute("aria-activedescendant", returnedOption.id);
+      expect(listbox.scrollTop).toBe(scrollItems.length * rowHeight - listboxHeight);
+    } finally {
+      restoreGeometry();
+    }
+  });
+
+  it("keeps the scroll position when a later update returns an option missing after loading", () => {
+    const [activeItem, ...otherItems] = scrollItems;
+    const restoreGeometry = mockOptionGeometry();
+    try {
+      const { rerender } = renderAutocomplete({ items: scrollItems });
+      const input = screen.getByRole("combobox");
+      fireEvent.focus(input);
+      const listbox = screen.getByRole("listbox");
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+
+      const activeOption = within(listbox).getByRole("option", { name: activeItem.name });
+      expect(input).toHaveAttribute("aria-activedescendant", activeOption.id);
+      expect(listbox.scrollTop).toBe(0);
+
+      rerender(<TestAutocomplete items={scrollItems} isLoading />);
+      expect(listbox).toHaveAttribute("aria-busy", "true");
+
+      rerender(<TestAutocomplete items={otherItems} />);
+      expect(listbox).not.toHaveAttribute("aria-busy");
+      expect(within(listbox).queryByRole("option", { name: activeItem.name })).not.toBeInTheDocument();
+
+      rerender(<TestAutocomplete items={[...otherItems, activeItem]} />);
+
+      const returnedOption = within(listbox).getByRole("option", { name: activeItem.name });
+      expect(input).toHaveAttribute("aria-activedescendant", returnedOption.id);
+      expect(listbox.scrollTop).toBe(0);
+    } finally {
+      restoreGeometry();
     }
   });
 
@@ -378,7 +493,8 @@ describe("Autocomplete pick-only search", () => {
       fireEvent.change(input, { target: { value: "새 이름" } });
 
       expect(input).not.toHaveAttribute("aria-activedescendant");
-      fireEvent.keyDown(input, { key: "Enter" });
+      // Cancelling the keydown prevents implicit submission in an enclosing form.
+      expect(fireEvent.keyDown(input, { key: "Enter" })).toBe(false);
       act(() => jest.advanceTimersByTime(100));
       expect(onChange).not.toHaveBeenCalled();
       expect(onSelect).not.toHaveBeenCalled();
@@ -426,6 +542,30 @@ describe("Autocomplete pick-only search", () => {
     fireEvent.pointerMove(lastOption, { pointerType: "mouse" });
     expect(input).toHaveAttribute("aria-activedescendant", lastOption.id);
     expect(lastOption).toHaveClass("bg-v3-primary/10");
+  });
+
+  it("highlights a partly visible option on hover without scrolling", () => {
+    const restoreGeometry = mockOptionGeometry();
+    try {
+      renderAutocomplete({ items: scrollItems });
+      const input = screen.getByRole("combobox");
+      fireEvent.focus(input);
+      const listbox = screen.getByRole("listbox");
+      const firstOption = within(listbox).getByRole("option", { name: scrollItems[0].name });
+      fireEvent.pointerMove(firstOption, { pointerType: "mouse" });
+      expect(input).toHaveAttribute("aria-activedescendant", firstOption.id);
+      expect(listbox.scrollTop).toBe(0);
+
+      const partlyVisibleOption = within(listbox).getByRole("option", { name: scrollItems[5].name });
+      expect(partlyVisibleOption.offsetTop).toBeLessThan(listbox.clientHeight);
+      expect(partlyVisibleOption.offsetTop + partlyVisibleOption.offsetHeight).toBeGreaterThan(listbox.clientHeight);
+      fireEvent.pointerMove(partlyVisibleOption, { pointerType: "mouse" });
+
+      expect(input).toHaveAttribute("aria-activedescendant", partlyVisibleOption.id);
+      expect(listbox.scrollTop).toBe(0);
+    } finally {
+      restoreGeometry();
+    }
   });
 
   it.each([secondItem, null])("toggles the list and never invokes manual entry with selection %p", async (value) => {
