@@ -1981,6 +1981,14 @@
         "replaces": [
           "message page-local statistics and section navigation layout"
         ]
+      },
+      {
+        "name": "PeriodMismatchIndicator",
+        "layer": "molecule",
+        "import": "@/components/app/ui/period-mismatch-indicator",
+        "file": "frontend/src/components/app/ui/period-mismatch-indicator.tsx",
+        "exports": ["PeriodMismatchIndicator"],
+        "requiredFor": ["service-period mismatch marker in client list rows"]
       }
     ],
     "mobile": [
