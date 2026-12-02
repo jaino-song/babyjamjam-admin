@@ -27,18 +27,6 @@ apply() {
 }
 for migration in prisma/migrations/*/migration.sql; do
   case "$migration" in
-    */20260706100001_*/migration.sql)
-      # Match the existing replay regression's PG18 catalog compatibility.
-      sql <<'SQL'
-SELECT format('ALTER TABLE %s RENAME CONSTRAINT %I TO %I', conrelid::regclass, conname,
-              replace(conname, 'alimtalk', 'message'))
-FROM pg_constraint
-WHERE contype = 'n' AND conrelid IN ('message_log'::regclass,
-    'alimtalk_trigger_rule'::regclass, 'alimtalk_trigger_job'::regclass)
-  AND conname LIKE 'alimtalk%'
-\gexec
-SQL
-      ;;
     */20261126010000_*/migration.sql) break ;;
   esac
   apply "$migration"
