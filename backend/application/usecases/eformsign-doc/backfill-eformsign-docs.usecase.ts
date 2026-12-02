@@ -22,6 +22,7 @@ import {
     isEformsignDocumentAbsentError,
 } from "infrastructure/api/eformsign-api.error";
 import { normalizeEformsignStatusCode } from "domain/utils/eformsign-status-code";
+import { deferEntityChangeHints } from "infrastructure/database/entity-change-deferral";
 
 import { MirrorUnassignedEformsignDocUsecase } from "./mirror-unassigned-eformsign-doc.usecase";
 import {
@@ -475,26 +476,28 @@ export class BackfillEformsignDocsUsecase {
                 );
             }
 
-            for (const document of newDocuments) {
-                seenDocumentIds.add(document.id);
-                this.assertCanContinue(params.options, params.summary);
-                const mirroredAt = params.mirroredUpdatedDates.get(document.id);
-                if (mirroredAt !== undefined && document.updated_date <= mirroredAt) {
-                    params.summary.duplicates += 1;
-                    params.typeSummary.duplicates += 1;
-                    continue;
-                }
+            await deferEntityChangeHints(async () => {
+                for (const document of newDocuments) {
+                    seenDocumentIds.add(document.id);
+                    this.assertCanContinue(params.options, params.summary);
+                    const mirroredAt = params.mirroredUpdatedDates.get(document.id);
+                    if (mirroredAt !== undefined && document.updated_date <= mirroredAt) {
+                        params.summary.duplicates += 1;
+                        params.typeSummary.duplicates += 1;
+                        continue;
+                    }
 
-                params.mirroredUpdatedDates.set(document.id, document.updated_date);
-                await this.persistDocument(
-                    document,
-                    params.accessToken,
-                    params.refreshAccessToken,
-                    params.summary,
-                    params.typeSummary,
-                    params.options.suppressOutboundAutomation === true,
-                );
-            }
+                    params.mirroredUpdatedDates.set(document.id, document.updated_date);
+                    await this.persistDocument(
+                        document,
+                        params.accessToken,
+                        params.refreshAccessToken,
+                        params.summary,
+                        params.typeSummary,
+                        params.options.suppressOutboundAutomation === true,
+                    );
+                }
+            });
 
             const nextSkip = skip + page.documents.length;
             if (nextSkip <= skip) {

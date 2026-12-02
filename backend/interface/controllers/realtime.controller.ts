@@ -68,7 +68,9 @@ export class RealtimeController {
             const idOfPosition = (): string => codec.encode(position);
 
             let ready = false;
-            // Highest cursor already sent through replay; live batches at or below it are duplicates.
+            // Highest cursor already covered by replay (including batches invisible to this
+            // connection) or by a fresh open's starting position. Batches at or below it are
+            // duplicates and are dropped.
             let dedupeUpTo: string | null = null;
             const held: TransportSignal[] = [];
 
