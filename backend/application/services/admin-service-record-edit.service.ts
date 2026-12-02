@@ -884,7 +884,7 @@ export class AdminServiceRecordEditService {
         draftId: string,
         _actorUserId: string,
         dto: PreviewServiceRecordEditDraftDto,
-    ) {
+    ): Promise<ServiceRecordEditPreviewWithResume> {
         const target = await this.resolveDraftTarget(branchId, draftId);
         if (target.draft.status !== "ACTIVE") {
             throw new ConflictException(codeOnlyProblemBody("REQUEST_NOT_PENDING"));
@@ -927,11 +927,13 @@ export class AdminServiceRecordEditService {
         const preview = { ...provisional, previewId: serviceRecordEditPreviewId(provisional) };
         if (preview.blockingReasons.length > 0) return preview;
 
+        const keepsStored = this.keepsStoredPeriod(source, preview);
         const { changed, materializedEndDate } = this.resolveConfirmChanges(changes, source, preview, calendar);
-        if (changed) return preview;
+        if (changed && !keepsStored) return preview;
 
         const { period: _period, assignmentPeriods, ...response } = preview;
         void _period;
+        if (keepsStored) return response;
         const resumeExtras = response.warnings === undefined || assignmentPeriods === undefined
             ? {}
             : { assignmentPeriods };
@@ -1272,12 +1274,22 @@ export class AdminServiceRecordEditService {
             : undefined;
     }
 
+    private keepsStoredPeriod(
+        source: SourceSnapshot,
+        preview: ServiceRecordEditPreviewWithResume,
+        mirrorChanges?: ReturnType<typeof serviceRecordHouseholdMirrorChanges>,
+    ): boolean {
+        return source.sharedHousehold === true
+            && preview.warnings === undefined
+            && (mirrorChanges ?? serviceRecordHouseholdMirrorChanges(preview)).sessions.length === 0;
+    }
+
     private resolveConfirmChanges(
         changes: ServiceRecordEditJsonValue,
         source: SourceSnapshot,
         preview: ServiceRecordEditPreviewWithResume,
         calendar: KrBusinessDayCalendar,
-        effectiveEndDate?: string,
+        effectiveEndDate?: string | null,
     ) {
         const bySession = sessionChangeMap(asJsonRecord(changes)?.["sessions"]);
         const contentChanged = [...bySession.values()].some((patch) => {
@@ -1287,7 +1299,7 @@ export class AdminServiceRecordEditService {
                 : hasEffectiveFutureContent(patch);
         });
         const resumePlan = resolveResumeReplan(source, changes, calendar)?.plan ?? null;
-        const endDate = effectiveEndDate ?? preview.after.endDate;
+        const endDate = effectiveEndDate !== undefined ? effectiveEndDate : preview.after.endDate;
         const endDateChanged = endDate !== source.endDate;
         const finalizationDueAt = !IMMUTABLE_FINALIZATION_STATUSES.has(source.caseLifecycle.status)
             && endDate && (resumePlan !== null || endDateChanged)
@@ -1409,10 +1421,13 @@ export class AdminServiceRecordEditService {
             }
         }
 
-        const effectiveStart = householdPlan?.startDate ?? provisional.after.startDate;
-        const effectiveEnd = householdPlan?.endDate ?? provisional.after.endDate;
+        const mirrorChanges = serviceRecordHouseholdMirrorChanges(provisional);
+        const keepsStored = !householdPlan && this.keepsStoredPeriod(source, provisional, mirrorChanges);
+        const effectiveStart = keepsStored ? source.startDate : householdPlan?.startDate ?? provisional.after.startDate;
+        const effectiveEnd = keepsStored ? source.endDate : householdPlan?.endDate ?? provisional.after.endDate;
+        const endForConfirm = householdPlan?.endDate ?? (keepsStored ? source.endDate : undefined);
         const { changed, bySession, resumePlan, finalizationDueAt, clientServiceDays, materializedEndDate } =
-            this.resolveConfirmChanges(draft.changes, source, provisional, calendar, householdPlan?.endDate);
+            this.resolveConfirmChanges(draft.changes, source, provisional, calendar, endForConfirm);
         if (isResumeDraft && !resumePlan) {
             throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
         }
@@ -1435,7 +1450,6 @@ export class AdminServiceRecordEditService {
         }
 
         const siblingCasePlans = new Map<string, ServiceRecordEditConfirmCasePlan>();
-        const mirrorChanges = serviceRecordHouseholdMirrorChanges(provisional);
         for (const { edited, record, sessions } of provisional.household?.records ?? []) {
             if (edited || !sessions?.length) continue;
             const sibling = household?.participants.find(({ source }) => source.caseId === record.caseId)?.source;
@@ -1495,9 +1509,11 @@ export class AdminServiceRecordEditService {
                 endDate,
                 datesChanged: datesChanged || changedScheduleIds.has(scheduleId),
             }));
+        } else if (resumePlan) {
+            // A resume replan writes the boundary the preview showed.
+            assignments = resumePlan.assignmentWrites;
         } else {
-            // A resume replan writes the boundary the preview showed; other edits keep the outer-edge rule.
-            assignments = resumePlan ? resumePlan.assignmentWrites : confirmAssignmentWrites(source, provisional.after.sessions);
+            assignments = keepsStored ? [] : confirmAssignmentWrites(source, provisional.after.sessions);
         }
 
         return {

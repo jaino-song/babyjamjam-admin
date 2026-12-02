@@ -4901,27 +4901,24 @@ describe("AdminServiceRecordEditService resume replan", () => {
         it.each([
             ["without a service-day toggle", {}],
             ["with the stored service-day toggle", { serviceDays: { saturday: false, sunday: false, holiday: false } }],
-        ])("keeps the shared-household periods for a header edit %s", async (_description, toggleChanges) => {
+        ])("omits both periods for a shared-household header edit %s", async (_description, toggleChanges) => {
             const source = { ...legacyPeriodSource(), sharedHousehold: true };
             const { preview, prepare } = await previewAndConfirm(source, {
                 header: { momName: "수정" },
                 ...toggleChanges,
             });
 
-            expect(prepare()).toMatchObject({ status: "confirmed", header: { momName: "수정" } });
-            expect(preview.blockingReasons).toEqual([]);
-            const { previewId, period, assignmentPeriods, ...basePayload } = preview;
-            expect(previewId).toBe(hashPreviewPayload(basePayload));
-            expect(preview.period).toEqual({
-                before: { startDate: "2026-09-09", endDate: "2026-09-14" },
-                after: { startDate: "2026-09-09", endDate: "2026-09-11" },
+            expect(prepare()).toMatchObject({
+                status: "confirmed",
+                header: { momName: "수정" },
+                startDate: "2026-09-09",
+                endDate: "2026-09-14",
             });
-            expect(preview.assignmentPeriods).toEqual([{
-                assignmentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-                employeeName: "제공자",
-                before: { startDate: "2026-09-01", endDate: "2026-09-15" },
-                after: { startDate: "2026-09-09", endDate: "2026-09-11" },
-            }]);
+            expect(preview.blockingReasons).toEqual([]);
+            expect(preview).not.toHaveProperty("period");
+            expect(preview).not.toHaveProperty("assignmentPeriods");
+            const { previewId, ...basePayload } = preview;
+            expect(previewId).toBe(hashPreviewPayload(basePayload));
         });
 
         it("omits the materialized period when a legacy case has no stored start date", async () => {
@@ -4942,6 +4939,115 @@ describe("AdminServiceRecordEditService resume replan", () => {
             expect(plan.materializedPlannedSessions?.endDate).toBe("2026-09-03");
             expect(plan.materializedPlannedSessions?.endDate).not.toBe(source.endDate);
             expect(preview).not.toHaveProperty("period");
+        });
+
+        function withHouseholdEnd(source: ServiceRecordEditSource, endDate: string): ServiceRecordEditSource {
+            return {
+                ...source,
+                endDate,
+                client: { ...source.client, endDate },
+                assignments: source.assignments.map((assignment) => ({ ...assignment, endDate, scheduleEndDate: endDate })),
+            };
+        }
+
+        it("a kept-period preview keeps its id", async () => {
+            const source = withHouseholdEnd(householdFixture().source, "2026-09-04");
+            const { preview } = await previewAndConfirm(source, { sessions: [{ sessionIndex: 1, notes: "수정" }] });
+
+            expect(preview.previewId).toBe("srp_42001c8074b3ab30848145db915c91007a8f6d51a9a1868f7ff104cbb77f9538");
+        });
+
+        it("a single-record client has no household part and keeps its preview id", async () => {
+            const { preview, prepare } = await previewAndConfirm(previewSourceSnapshot(), moveHouseholdSession);
+
+            expect(preview).not.toHaveProperty("household");
+            expect(prepare()).not.toHaveProperty("household");
+            expect(preview.previewId).toBe("srp_de632c3193078914b4ba08e3440a6c988092b158aaa729bf155e04e4d5f4b4e5");
+        });
+
+        function expectKeptHouseholdPeriod({ preview, prepare }: Awaited<ReturnType<typeof previewAndConfirm>>) {
+            expect(preview).not.toHaveProperty("period");
+            expect(preview).not.toHaveProperty("assignmentPeriods");
+            expect(preview).not.toHaveProperty("household");
+
+            const plan = prepare();
+            expect(plan).toMatchObject({
+                status: "confirmed",
+                startDate: "2026-09-01",
+                endDate: "2026-09-04",
+                assignments: [],
+            });
+            expect(plan).not.toHaveProperty("finalizationDueAt");
+            expect(plan).not.toHaveProperty("tokenExpiryMode");
+            expect(plan.revision?.payload).toMatchObject({ endDate: "2026-09-04" });
+            return plan;
+        }
+
+        it("a shared-household notes edit keeps the stored period", async () => {
+            const source = withHouseholdEnd(householdFixture().source, "2026-09-04");
+            const result = await previewAndConfirm(source, { sessions: [{ sessionIndex: 1, notes: "수정" }] });
+
+            expectKeptHouseholdPeriod(result);
+        });
+
+        it("a shared-household header edit keeps the stored period", async () => {
+            const source = withHouseholdEnd(householdFixture().source, "2026-09-04");
+            const result = await previewAndConfirm(source, { header: { momName: "수정" } });
+
+            const plan = expectKeptHouseholdPeriod(result);
+            expect(plan.header.momName).toBe("수정");
+        });
+
+        it("a single-record notes edit still plans its own period", async () => {
+            const source = withHouseholdEnd(previewSourceSnapshot(), "2026-09-04");
+            const { preview, prepare } = await previewAndConfirm(source, { sessions: [{ sessionIndex: 1, notes: "수정" }] });
+
+            expect(preview).toHaveProperty("period");
+            expect(prepare().endDate).toBe("2026-09-03");
+        });
+
+        it("a resume replan on a shared-household record plans as before", async () => {
+            const source = goldenSource();
+            const changes = await goldenChanges(source);
+            const single = (await previewAndConfirm(source, changes)).prepare();
+            const shared = (await previewAndConfirm({ ...source, sharedHousehold: true }, changes)).prepare();
+
+            expect(shared.startDate).toBe(single.startDate);
+            expect(shared.endDate).toBe(single.endDate);
+            expect(shared.assignments).toEqual(single.assignments);
+            expect(shared.finalizationDueAt).toBe(single.finalizationDueAt);
+            expect(shared.tokenExpiryMode).toBe(single.tokenExpiryMode);
+        });
+
+        it("a shared-household resume replan corrects periods without moving session dates", async () => {
+            // Session dates were already corrected, but the outgoing assignment still needs its boundary fixed.
+            const source = {
+                ...withHouseholdEnd(datesOnlyCorrectedSource(), "2026-11-03"),
+                sharedHousehold: true,
+            };
+            const { preview, prepare } = await previewAndConfirm(source, await goldenChanges(source));
+            const sessionDates = (sessions: typeof preview.before.sessions) =>
+                sessions.map(({ sessionIndex, serviceDate }) => ({ sessionIndex, serviceDate }));
+
+            expect(preview.blockingReasons).toEqual([]);
+            expect(preview.warnings).toEqual([]);
+            expect(sessionDates(preview.after.sessions)).toEqual(sessionDates(preview.before.sessions));
+            expect(preview.assignmentPeriods?.find(({ assignmentId }) => assignmentId === A_ID)).toMatchObject({
+                before: { endDate: "2026-11-03" },
+                after: { endDate: "2026-10-01" },
+            });
+
+            const plan = prepare();
+            expect(plan).toMatchObject({
+                status: "confirmed",
+                endDate: "2026-11-02",
+                finalizationDueAt: "2026-11-02T11:00:00.000Z",
+                tokenExpiryMode: "raise_only",
+            });
+            expect(plan.assignments.find(({ assignmentId }) => assignmentId === A_ID)).toMatchObject({
+                endDate: "2026-10-01",
+                datesChanged: true,
+            });
         });
     });
 
