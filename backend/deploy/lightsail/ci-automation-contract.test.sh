@@ -837,26 +837,30 @@ def quote_form_error(line, quote):
 
         # The quoted key is the only quoted text that can precede a generic value error.
         plain_start = offender
-        value_start = offender + 2
-        if line.startswith(" ", value_start):
-            return value_start, "exactly one space is accepted here"
+        separator_end = offender + 2
+        value_start = len(line) - len(line[separator_end:].lstrip(" "))
         value_quote = quote.re.search(line, value_start)
         if value_quote is None:
             return offender, item_message
         offender = value_quote.start()
+        if offender == value_start and value_start > separator_end:
+            return separator_end, "exactly one space is accepted here"
         tag = VALUE_TAG.match(line, value_start)
         if tag:
             gap = tag[0].find("  ")
-            if gap != -1:
+            if gap != -1 and offender == tag.end():
                 return value_start + gap + 1, "exactly one space is accepted here"
             value_start = tag.end()
         if offender == value_start:
             tail_offender, message = quoted_tail_error(line, offender)
             if message:
                 return tail_offender, message
+            key = line[opener + 1:plain_start - 1]
+            remedy = ("reword the value (this key must stay quoted)"
+                      if key.lower() in YAML_SCALAR_KEYS else "use an unquoted key")
             return offender, (
                 'a quoted key takes an unquoted value ("key": value); '
-                'remove the quotes if the value reads the same without them, otherwise use an unquoted key'
+                f'remove the quotes if the value reads the same without them, otherwise {remedy}'
             )
     if " #" in line[plain_start:offender]:
         return offender, """comments may not contain ' or "; remove it"""
@@ -1498,6 +1502,10 @@ def check_mutations(lines):
         'a quoted key takes an unquoted value ("key": value); '
         'remove the quotes if the value reads the same without them, otherwise use an unquoted key'
     )
+    scalar_key_unquoted_value = (
+        'a quoted key takes an unquoted value ("key": value); '
+        'remove the quotes if the value reads the same without them, otherwise reword the value (this key must stay quoted)'
+    )
     nested_item = "a quote is not accepted in a nested item (- - …); use a single-level item or text without quotes"
     unclosed = "this quote is not closed on the same line"
     one_space = "exactly one space is accepted here"
@@ -1558,6 +1566,14 @@ def check_mutations(lines):
         ("quote-after-unspaced-hash", '    Key: a#"x', 12, f'" {generic}'),
         ("quote-in-flow-value", '    Key: [a, "b"]', 14, f'" {generic}'),
         ("unclosed-quote-column", '    Key: "abc', 10, unclosed),
+        ("hash-inside-quoted-key", '      "Support #1": Contact "Ops"', 29, f'" {generic}'),
+        ("comment-after-quoted-key", '      "Support Team": Ops # "primary"', 29, comment_quote),
+        ("quoted-boolean-key-and-value", '    "On": "x"', 11, scalar_key_unquoted_value),
+        ("quoted-uppercase-boolean-key-and-value", '    "TRUE": "x"', 13, scalar_key_unquoted_value),
+        ("quoted-near-scalar-key-and-value", '    "Online": "x"', 15, unquoted_value),
+        ("quoted-key-and-padded-plain-value-with-comment", "    \"k\":  value # it's", 21, comment_quote),
+        ("quoted-key-and-padded-comment", '    "k":  # "c"', 13, comment_quote),
+        ("quoted-key-and-padded-tagged-plain-value", '    "k": !Sub  x "y"', 18, f'" {generic}'),
     )
     quote_index = iam_start + 2
     for name, line, column, message in quote_diagnostics:
