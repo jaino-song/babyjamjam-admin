@@ -183,6 +183,29 @@ describe("EntityChangeEventBus", () => {
         }
     });
 
+    it("opens a long window when the previous window's last write was exactly 0ms ago", () => {
+        const bus = new EntityChangeEventBus();
+        const events = collect(bus);
+
+        publishShortWindows(bus, events, { count: 7 });
+        // Register the joining write first so it runs at the same time as, but before, the flush.
+        setTimeout(() => bus.emit({ branchId: "b1", kind: "document" }), 300);
+        bus.emit({ branchId: "b1", kind: "client" });
+        jest.advanceTimersByTime(300);
+        expect(events).toHaveLength(8);
+        expect(events[7]).toEqual({ branchId: "b1", entities: ["client", "document"] });
+
+        bus.emit({ branchId: "b1", kind: "message" });
+        jest.advanceTimersByTime(300);
+        expect(events).toHaveLength(8);
+
+        jest.advanceTimersByTime(4_699);
+        expect(events).toHaveLength(8);
+        jest.advanceTimersByTime(1);
+        expect(events).toHaveLength(9);
+        expect(events[8]).toEqual({ branchId: "b1", entities: ["message"] });
+    });
+
     it("continues the streak when each window opens exactly 2000ms after the last write", () => {
         const bus = new EntityChangeEventBus();
         const events = collect(bus);
