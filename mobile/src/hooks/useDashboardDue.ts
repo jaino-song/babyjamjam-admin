@@ -29,6 +29,53 @@ export interface DashboardDueData {
 
 type DashboardDuePage = Omit<DashboardDueData, "rows"> & PaginatedResponse<DashboardDueClient>;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasDashboardDueRows(value: unknown): value is Pick<DashboardDueData, "rows" | "counts"> {
+  return isRecord(value) && Array.isArray(value.rows) && isRecord(value.counts);
+}
+
+export function removeClientFromDashboardDue(current: unknown, id: number): unknown {
+  if (!hasDashboardDueRows(current)) return current;
+  const index = current.rows.findIndex((row) => row?.id === id);
+  if (index === -1) return current;
+
+  const { group } = current.rows[index].due;
+  return {
+    ...current,
+    counts: {
+      ...current.counts,
+      [group]: Math.max(0, current.counts[group] - 1),
+      total: Math.max(0, current.counts.total - 1),
+    },
+    rows: [...current.rows.slice(0, index), ...current.rows.slice(index + 1)],
+  };
+}
+
+export function patchClientInDashboardDue(
+  current: unknown,
+  id: number,
+  patch: Partial<Pick<Client, "name" | "type">>,
+): unknown {
+  if (!hasDashboardDueRows(current)) return current;
+  const index = current.rows.findIndex((row) => row?.id === id);
+  if (index === -1) return current;
+
+  const row = current.rows[index];
+  const { name, type } = patch;
+  if ((name === undefined || name === row.name) && (type === undefined || type === row.type)) return current;
+
+  const rows = [...current.rows];
+  rows[index] = {
+    ...row,
+    ...(name !== undefined ? { name } : {}),
+    ...(type !== undefined ? { type } : {}),
+  };
+  return { ...current, rows };
+}
+
 export const dashboardQueryKeys = {
   dueAll: () => ["dashboard", "due"] as const,
   due: (day: string) => [...dashboardQueryKeys.dueAll(), { day }] as const,

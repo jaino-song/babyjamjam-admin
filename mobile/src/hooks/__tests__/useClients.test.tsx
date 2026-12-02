@@ -151,3 +151,147 @@ describe("client mutations", () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["dashboard", "due"] });
   });
 });
+
+describe("useUpdateClient dashboard due cache", () => {
+  const dueKey = ["dashboard", "due", { day: "2026-12-02" }] as const;
+  const previousDue = {
+    asOf: "2026-12-02",
+    stats: { activeClients: 1 },
+    counts: { starting: 1, ending: 0, total: 1 },
+    rows: [{
+      id: 7,
+      name: "Old name",
+      type: "standard",
+      due: { group: "starting", date: "2026-12-03", businessDaysLeft: 1 },
+    }],
+  };
+
+  function setup() {
+    const { result } = renderHook(() => ({
+      mutation: useUpdateClient(),
+      queryClient: useQueryClient(),
+    }), { wrapper: createWrapper() });
+    const { queryClient } = result.current;
+    queryClient.setQueryData(dueKey, previousDue);
+    return { result, queryClient };
+  }
+
+  function deferPatch() {
+    let resolvePatch: (() => void) | undefined;
+    let rejectPatch: ((error: Error) => void) | undefined;
+    const patch = jest.mocked(api.patch);
+    patch.mockClear();
+    patch.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      resolvePatch = () => resolve({ data: { id: 7 } });
+      rejectPatch = reject;
+    }));
+    return {
+      patch,
+      resolve: () => resolvePatch?.(),
+      reject: (error: Error) => rejectPatch?.(error),
+    };
+  }
+
+  it("shows the new name while PATCH is in flight without changing due data", async () => {
+    const { patch, resolve } = deferPatch();
+    const { queryClient, result } = setup();
+    const variables = { id: 7, dto: { name: "New name" } };
+
+    act(() => result.current.mutation.mutate(variables));
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("/clients/7", variables.dto));
+
+    const current = queryClient.getQueryData<typeof previousDue>(dueKey);
+    expect(current?.rows[0]?.name).toBe("New name");
+    expect(current?.rows[0]?.due).toBe(previousDue.rows[0]?.due);
+    expect(current?.counts).toBe(previousDue.counts);
+
+    act(resolve);
+    await waitFor(() => expect(result.current.mutation.isSuccess).toBe(true));
+  });
+
+  it.each([{ type: null }, { type: "premium" }])(
+    "shows dashboard client type $type while PATCH is in flight",
+    async (dto) => {
+      const { patch, resolve } = deferPatch();
+      const { queryClient, result } = setup();
+
+      act(() => result.current.mutation.mutate({ id: 7, dto }));
+      await waitFor(() => expect(patch).toHaveBeenCalledWith("/clients/7", dto));
+
+      const current = queryClient.getQueryData<typeof previousDue>(dueKey);
+      const row = current?.rows[0];
+      if (dto.type === null) {
+        expect(row?.type).toBeNull();
+      } else {
+        expect(row?.type).toBe(dto.type);
+      }
+      expect(row?.name).toBe(previousDue.rows[0]?.name);
+      expect(row?.due).toBe(previousDue.rows[0]?.due);
+      expect(current?.counts).toBe(previousDue.counts);
+
+      act(resolve);
+      await waitFor(() => expect(result.current.mutation.isSuccess).toBe(true));
+    },
+  );
+
+  it("does not let a dashboard load already in flight overwrite the optimistic name", async () => {
+    const { queryClient, result } = setup();
+    let resolveLoad: (() => void) | undefined;
+    const queryFn = jest.fn(() => new Promise<typeof previousDue>((resolve) => {
+      resolveLoad = () => resolve(previousDue);
+    }));
+    const fetch = queryClient.fetchQuery({ queryKey: dueKey, queryFn });
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryState(dueKey)?.fetchStatus).toBe("fetching");
+
+    const { patch, resolve } = deferPatch();
+    const variables = { id: 7, dto: { name: "New name" } };
+    act(() => result.current.mutation.mutate(variables));
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("/clients/7", variables.dto));
+    expect(queryClient.getQueryData<typeof previousDue>(dueKey)?.rows[0]?.name).toBe(variables.dto.name);
+
+    await act(async () => {
+      resolveLoad?.();
+      await fetch;
+    });
+    expect(queryClient.getQueryData<typeof previousDue>(dueKey)?.rows[0]?.name).toBe(variables.dto.name);
+    expect(result.current.mutation.isPending).toBe(true);
+
+    act(resolve);
+    await waitFor(() => expect(result.current.mutation.isSuccess).toBe(true));
+  });
+
+  it("restores the previous name and leaves the unobserved dashboard entry invalidated on failure", async () => {
+    const { patch, reject } = deferPatch();
+    const { queryClient, result } = setup();
+    const invalidate = jest.spyOn(queryClient, "invalidateQueries");
+    const variables = { id: 7, dto: { name: "New name" } };
+
+    act(() => result.current.mutation.mutate(variables));
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("/clients/7", variables.dto));
+    expect(queryClient.getQueryData<typeof previousDue>(dueKey)?.rows[0]?.name).toBe("New name");
+
+    act(() => reject(new Error("PATCH failed")));
+    await waitFor(() => expect(result.current.mutation.isError).toBe(true));
+
+    expect(queryClient.getQueryData(dueKey)).toEqual(previousDue);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["dashboard", "due"] });
+    expect(queryClient.getQueryState(dueKey)?.isInvalidated).toBe(true);
+  });
+
+  it("does not cancel or change the dashboard cache for a date-only update", async () => {
+    const { patch, resolve } = deferPatch();
+    const { queryClient, result } = setup();
+    const cancel = jest.spyOn(queryClient, "cancelQueries");
+    const variables = { id: 7, dto: { startDate: "2026-12-15" } };
+
+    act(() => result.current.mutation.mutate(variables));
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("/clients/7", variables.dto));
+
+    expect(queryClient.getQueryData(dueKey)).toBe(previousDue);
+    expect(cancel).not.toHaveBeenCalledWith({ queryKey: ["dashboard", "due"] });
+
+    act(resolve);
+    await waitFor(() => expect(result.current.mutation.isSuccess).toBe(true));
+  });
+});
