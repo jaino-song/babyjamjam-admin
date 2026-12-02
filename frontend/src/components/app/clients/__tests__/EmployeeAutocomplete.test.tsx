@@ -181,9 +181,10 @@ describe("EmployeeAutocomplete", () => {
   });
 
   it.each([
-    { typed: undefined, expected: "" },
-    { typed: " 홍길 ", expected: "홍길" },
-  ])("uses the typed search ($typed) instead of the selected provider for registration", async ({ typed, expected }) => {
+    { action: "no typing", typed: undefined },
+    { action: "appending a key", typed: `${employee.name}길` },
+    { action: "replacing all text", typed: "홍길" },
+  ])("uses an empty registration name with a selected provider after $action", async ({ typed }) => {
     const onManualEntry = jest.fn();
     render(
       <EmployeeAutocomplete
@@ -199,11 +200,32 @@ describe("EmployeeAutocomplete", () => {
     expect(search).toHaveValue(employee.name);
     if (typed !== undefined) fireEvent.change(search, { target: { value: typed } });
     expect(search).toHaveValue(employee.name);
+    expect(screen.getByRole("option", { name: new RegExp(employee.name) })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "새 제공인력 등록" }));
     await waitFor(() => expect(onManualEntry).toHaveBeenCalledTimes(1));
-    expect([mockSetPrefillName.mock.calls[0], onManualEntry.mock.calls[0]])
-      .toEqual([[expected], [expected]]);
+    expect([mockSetPrefillName.mock.calls, onManualEntry.mock.calls]).toEqual([[[""]], [[""]]]);
+  });
+
+  it.each(["홍길", " 홍길 "])("trims the registration name %j when no provider is selected", async (typed) => {
+    const onManualEntry = jest.fn();
+    render(
+      <EmployeeAutocomplete
+        value={null}
+        onChange={jest.fn()}
+        label="제공인력 1 성함"
+        onManualEntry={onManualEntry}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("combobox", { name: "제공인력 1 성함" }));
+    const search = await screen.findByRole("combobox", { name: "제공인력 1 성함 검색" });
+    fireEvent.change(search, { target: { value: typed } });
+    expect(search).toHaveValue(typed);
+
+    fireEvent.click(screen.getByRole("button", { name: "새 제공인력 등록" }));
+    await waitFor(() => expect(onManualEntry).toHaveBeenCalledWith("홍길"));
+    expect(mockSetPrefillName).toHaveBeenCalledWith("홍길");
   });
 
   it("keeps an unregistered manual name as the registration prefill", async () => {

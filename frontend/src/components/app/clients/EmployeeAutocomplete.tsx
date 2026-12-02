@@ -213,7 +213,7 @@ export function EmployeeAutocomplete({
     };
 
     const handleManualEntry = () => {
-        const registrationName = typedSearchRef.current?.trim() ?? (selectedEmployee ? "" : manualDisplayValue);
+        const registrationName = selectedEmployee ? "" : (typedSearchRef.current?.trim() ?? manualDisplayValue);
         setPrefillName(registrationName);
         setIsOpen(false);
         setTimeout(() => {

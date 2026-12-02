@@ -95,6 +95,11 @@ describe("ClientFormDialog provider registration", () => {
         document.cookie = "selected_branch_id=; max-age=0; path=/";
     });
 
+    it("opens registration with an empty name after typing with a selected provider", async () => {
+        const dialog = await openRegistration(primaryLabel, `${primary.name}길`);
+        expect(within(dialog).getByPlaceholderText("홍길동")).toHaveValue("");
+    });
+
     it.each(["취소", "Close", "Escape"])("clears the typed name on %s without closing the client form", async (exit) => {
         function close(dialog: HTMLElement) {
             if (exit === "Escape") fireEvent.keyDown(dialog, { key: "Escape" });
@@ -105,7 +110,7 @@ describe("ClientFormDialog provider registration", () => {
         expect(within(selected).getByPlaceholderText("홍길동")).toHaveValue("");
         close(selected);
 
-        const typed = await openRegistration(primaryLabel, "홍길");
+        const typed = await openRegistration(secondaryLabel, "홍길");
         await waitFor(() => expect(within(typed).getByPlaceholderText("홍길동")).toHaveValue("홍길"));
         close(typed);
 
@@ -114,7 +119,7 @@ describe("ClientFormDialog provider registration", () => {
         expect(picker(primaryLabel)).toHaveTextContent(primary.name);
         // Snapshot the state before a new picker writes its own empty prefill.
         const prefillAfterClose = useEmployeeDialogStore.getState().prefillName;
-        const other = await openRegistration(secondaryLabel);
+        const other = await openRegistration(primaryLabel);
         expect(within(other).getByPlaceholderText("홍길동")).toHaveValue("");
         expect(prefillAfterClose).toBe("");
         close(other);
