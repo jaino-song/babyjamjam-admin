@@ -635,6 +635,26 @@ describe("RealtimeController", () => {
         });
         const idsAndTypes = (received: Received) => received.map((e) => [codec.decode(e.id as string), e.type]);
 
+        it("excludes the resume cursor's batch from the merged replay", async () => {
+            const since = "100-8@0123456789abcdef";
+            const nextCursor = "100-9@0123456789abcdef";
+            const transport = new ScriptedTransport();
+            transport.result = {
+                honoured: true,
+                batches: [batch(since), { ...batch(nextCursor), entities: ["call"] }],
+            };
+            const controller = new RealtimeController({ events$: new Subject() } as unknown as EntityChangeEventBus, transport);
+            const received: Received = [];
+            const subscription = controller.events({ branchId: "branch-a" }, codec.encode(since)).subscribe((e) => received.push(e));
+            await settle();
+            subscription.unsubscribe();
+
+            expect(received.map((e) => [codec.decode(e.id as string), e.type, e.data])).toEqual([
+                [since, "ready", { resumed: true }],
+                [nextCursor, "entity-changed", { entities: ["call"] }],
+            ]);
+        });
+
         it("compares cursors numerically: 100-10 follows 100-9 and is not dropped as a duplicate, 100-9 is", async () => {
             const transport = new ScriptedTransport();
             transport.result = { honoured: true, batches: [batch("100-9@0123456789abcdef")] };
