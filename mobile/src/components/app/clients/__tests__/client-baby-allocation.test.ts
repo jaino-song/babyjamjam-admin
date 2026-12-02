@@ -224,6 +224,8 @@ describe("resolveClientAllocationIntent", () => {
         ["toggled back to voucher with cleared type", { current: { ...baseline, type: "" } }, true],
         // ClientFormDialog.tsx:1357,1364–1366: unconfirmed edits ignore legacy slot changes.
         ["unconfirmed with unchanged draft", { fetalConfirmation: "UNCONFIRMED", current: { ...baseline, primaryEmployeeId: 99 } }, false],
+        // ClientFormDialog.tsx:1352–1367: without a saved projection, a slot change alone does not write an allocation.
+        ["missing confirmation with only primary changed", { fetalConfirmation: undefined, current: { ...baseline, primaryEmployeeId: 99 } }, false],
         // ClientFormDialog.tsx:1357,1364–1366: unconfirmed edits write after a draft change.
         ["unconfirmed with changed draft", { fetalConfirmation: "UNCONFIRMED", baselineDraft: draftFor() }, true],
         // ClientFormDialog.tsx:1357–1366: a confirmed allocation also honors draft-only edits.
@@ -376,8 +378,10 @@ describe("isFirstMultiBabyAllocation", () => {
     it.each([
         // ClientFormDialog.tsx:1372–1376: confirmed booking, active legacy client, resolving a multi-baby allocation.
         ["first multi-baby save", {}, true],
-        // ClientFormDialog.tsx:1372: requires an initialized edit client.
-        ["create", { isEditMode: false, client: undefined }, false],
+        // ClientFormDialog.tsx:1372–1376: create cannot qualify even with an otherwise eligible snapshot and allocation.
+        ["create", { isEditMode: false }, false],
+        // ClientFormDialog.tsx:1372–1373: edit mode alone does not substitute for an existing client.
+        ["missing client", { client: undefined }, false],
         // ClientFormDialog.tsx:1373: requires active service.
         ["pre-booking", { client: { ...existing, serviceStatus: "pre_booking" } }, false],
         // ClientFormDialog.tsx:1373: requires a confirmed booking.
