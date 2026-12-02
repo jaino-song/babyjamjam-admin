@@ -71,7 +71,7 @@ it("requests all three pages in order, keeping the first summary and first copy 
   const signal = get.mock.calls[0]?.[1]?.signal;
   expect(signal).toBeInstanceOf(AbortSignal);
   expect(get.mock.calls).toEqual([
-    ["/dashboard/due", { params: { page: 1, limit: 100 }, signal }],
+    ["/dashboard/due", { params: { page: 1, limit: 100 }, signal, transformRequest: [expect.any(Function)] }],
     ["/dashboard/due", { params: { page: 2, limit: 100 }, signal }],
     ["/dashboard/due", { params: { page: 3, limit: 100 }, signal }],
   ]);
@@ -89,7 +89,7 @@ it("makes one request when the server returns zero pages", async () => {
   const { result } = renderDue();
 
   await waitFor(() => expect(result.current.data?.rows).toEqual([]));
-  expect(get.mock.calls).toEqual([["/dashboard/due", { params: { page: 1, limit: 100 }, signal: expect.any(AbortSignal) }]]);
+  expect(get.mock.calls).toEqual([["/dashboard/due", { params: { page: 1, limit: 100 }, signal: expect.any(AbortSignal), transformRequest: [expect.any(Function)] }]]);
 });
 
 it("reports a page-two failure without publishing a partial result", async () => {

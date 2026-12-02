@@ -234,8 +234,16 @@ function latestSuccessfulFields(updates: readonly ReturnType<typeof selectUpdate
 // Reuse the result on quick dashboard revisits to avoid extra requests and contract sync work.
 export const DASHBOARD_DUE_STALE_TIME = 60_000;
 
-async function fetchDuePage(page: number, signal?: AbortSignal): Promise<DashboardDuePage> {
-  const { data } = await api.get<DashboardDuePage>("/dashboard/due", { params: { page, limit: PAGE_SIZE }, signal });
+async function fetchDuePage(page: number, signal?: AbortSignal, onSend?: () => void): Promise<DashboardDuePage> {
+  const config = { params: { page, limit: PAGE_SIZE }, signal };
+  // Axios runs request transforms once per actual send, including the client's replays.
+  const { data } = await api.get<DashboardDuePage>("/dashboard/due", onSend ? {
+    ...config,
+    transformRequest: [(body: unknown) => {
+      onSend();
+      return body;
+    }],
+  } : config);
   return data;
 }
 
@@ -248,9 +256,13 @@ export async function fetchDashboardDue({
     requests = { issued: 0, answered: 0 };
     dashboardDueRequests.set(query, requests);
   }
-  const ordinal = requests ? ++requests.issued : 0;
+  let ordinal = requests ? ++requests.issued : 0;
 
-  const firstPage = await fetchDuePage(1, signal);
+  let firstPageSends = 0;
+  const onSend = requests ? () => {
+    if (++firstPageSends > 1) ordinal = ++requests.issued;
+  } : undefined;
+  const firstPage = await fetchDuePage(1, signal, onSend);
   const rows = [...firstPage.data];
   const totalPages = Math.min(firstPage.totalPages, MAX_DUE_PAGES);
   for (let page = 2; page <= totalPages; page += 1) {
