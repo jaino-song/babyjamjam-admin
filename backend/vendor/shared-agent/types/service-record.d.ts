@@ -432,6 +432,7 @@ export interface ServiceRecordCase {
     status: string;
     startDate: string | null;
     endDate: string | null;
+    plannedEndDate?: string | null;
     totalSessions: number;
     completedAt: string | null;
     finalizationDueAt: string | null;

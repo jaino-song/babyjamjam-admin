@@ -32,7 +32,13 @@ import {
     SERVICE_RECORD_EDIT_REPOSITORY,
     type IServiceRecordEditRepository,
 } from "domain/repositories/service-record-edit.repository.interface";
-import { PERIOD_MISMATCH_FIT_TRANSACTION_OPTIONS, ServiceRecordPeriodMismatchService, hasAuthoritativeServiceRecordCount, servicePeriodSessionCount } from "./service-record-period-mismatch.service";
+import {
+    PERIOD_MISMATCH_FIT_TRANSACTION_OPTIONS,
+    ServiceRecordPeriodMismatchService,
+    hasAuthoritativeServiceRecordCount,
+    plannedEndAfterPeriod,
+    servicePeriodSessionCount,
+} from "./service-record-period-mismatch.service";
 import {
     ServiceRecordLinkGroupService, type RecordLinkPrepareSelection, type RecordLinkSelection, type RecordLinkSendSelection,
 } from "./service-record-link-group.service";
@@ -644,6 +650,7 @@ export class AdminServiceRecordService {
             status: record.status,
             startDate: record.startDate,
             endDate: record.endDate,
+            plannedEndDate: plannedEndAfterPeriod(record, calendar),
             totalSessions: servicePeriodSessionCount(
                 record.startDate,
                 record.endDate,
