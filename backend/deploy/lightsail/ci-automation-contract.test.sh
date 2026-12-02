@@ -890,7 +890,7 @@ def check_line_delimiters(lines, index, resource):
         if key is None:
             offender, message = quote_form_error(line, quote)
             # Only add the pinned-form message if both versions of the line are refused.
-            if pinned_form_error(line) and (refusal := pinned_form_error(line.replace('"', "").replace("'", ""))):
+            if (refusal := pinned_form_error(line)) and pinned_form_error(line.replace('"', "").replace("'", "")):
                 message += f"; fixing the quotes will not be enough: {refusal[1]}"
             reject("G1.QuoteForm", lines, index, resource, f"column {offender + 1}: {message}")
             return
@@ -928,7 +928,7 @@ def check_value_delimiters(lines, index, resource, start):
 def pinned_form_error(line):
     content = line.strip()
     if "AWS::SSM::" in line and line != SSM_DOCUMENT_TYPE:
-        return "R1.Type", f"AWS::SSM:: is only accepted in the exact line {SSM_DOCUMENT_TYPE!r}"
+        return "R1.Type", f"this line contains AWS::SSM::, so it must be exactly {SSM_DOCUMENT_TYPE!r}"
     exact_forms = (
         ("R1.RunShellScript", "runShellScript", SHELL_ACTION),
         ("R1.RunCommand", "runCommand", "runCommand:"),
@@ -936,9 +936,9 @@ def pinned_form_error(line):
     )
     for guard, keyword, required in exact_forms:
         if keyword in line and content != required:
-            return guard, f"{keyword} is only accepted in the exact line {required!r}"
+            return guard, f"this line contains {keyword}, so it must be exactly {required!r}"
     if re.match(r"""^(-\s+)?["']?action["']?\s*:""", content) and content != SHELL_ACTION:
-        return "R1.Action", f"an action key is only accepted in the exact line {SHELL_ACTION!r}"
+        return "R1.Action", f"this line has an action key, so it must be exactly {SHELL_ACTION!r}"
 
 def check_template_line(lines, index, resource, section="Resources:"):
     line = lines[index]
@@ -1493,22 +1493,38 @@ def check_mutations(lines):
         mutated[location] = replacement
         check_rejected(name, want, check_template_bytes, "\n".join(mutated).encode("utf-8"))
 
-    pinned_type = f"AWS::SSM:: is only accepted in the exact line {SSM_DOCUMENT_TYPE!r}"
-    pinned_shell = f"runShellScript is only accepted in the exact line {SHELL_ACTION!r}"
-    pinned_command = "runCommand is only accepted in the exact line 'runCommand:'"
-    pinned_steps = "mainSteps is only accepted in the exact line 'mainSteps:'"
-    pinned_action = f"an action key is only accepted in the exact line {SHELL_ACTION!r}"
+    # Keep the expected wording, found line, and hint independent of the checker.
     pinned_diagnostics = (
-        ("quoted-ssm-type", "R1.Type", '    Type: "AWS::SSM::Document"', pinned_type),
-        ("run-document-action", "R1.Action", "    - action: aws:runDocument", pinned_action),
-        ("note", "R1.RunShellScript", "    note: aws:runShellScript", pinned_shell),
-        ("run-command-in-comment", "R1.RunCommand", "    Key: x # runCommand", pinned_command),
-        ("quoted-main-steps-key", "R1.MainSteps", '    "mainSteps": fixture', pinned_steps),
+        ("quoted-ssm-type", "R1.Type", '    Type: "AWS::SSM::Document"',
+         "this line contains AWS::SSM::, so it must be exactly '    Type: AWS::SSM::Document'"
+         '; found:     Type: "AWS::SSM::Document"'
+         "; this contract test pins the SSM documents — if the change is intended, "
+         "update the allowlist in this test in the same change"),
+        ("run-document-action", "R1.Action", "    - action: aws:runDocument",
+         "this line has an action key, so it must be exactly '- action: aws:runShellScript'"
+         "; found:     - action: aws:runDocument"
+         "; this contract test pins the SSM documents — if the change is intended, "
+         "update the allowlist in this test in the same change"),
+        ("note", "R1.RunShellScript", "    note: aws:runShellScript",
+         "this line contains runShellScript, so it must be exactly '- action: aws:runShellScript'"
+         "; found:     note: aws:runShellScript"
+         "; this contract test pins the SSM documents — if the change is intended, "
+         "update the allowlist in this test in the same change"),
+        ("run-command-in-comment", "R1.RunCommand", "    Key: x # runCommand",
+         "this line contains runCommand, so it must be exactly 'runCommand:'"
+         "; found:     Key: x # runCommand"
+         "; this contract test pins the SSM documents — if the change is intended, "
+         "update the allowlist in this test in the same change"),
+        ("quoted-main-steps-key", "R1.MainSteps", '    "mainSteps": fixture',
+         "this line contains mainSteps, so it must be exactly 'mainSteps:'"
+         '; found:     "mainSteps": fixture'
+         "; this contract test pins the SSM documents — if the change is intended, "
+         "update the allowlist in this test in the same change"),
     )
     pinned_index = iam_start + 1
-    for name, guard, line, message in pinned_diagnostics:
+    for name, guard, line, expected_text in pinned_diagnostics:
         mutated = lines[:pinned_index] + [line] + lines[pinned_index:]
-        expected = f"{iam_role}: line {pinned_index + 1}: {message}; found: {line}{ALLOWLIST_HINT}"
+        expected = f"{iam_role}: line {pinned_index + 1}: {expected_text}"
         check_rejected(name, guard, check_template, mutated, expected_diagnostic=expected)
 
     generic = (
@@ -1619,22 +1635,29 @@ def check_mutations(lines):
         ("quoted-key-and-padded-comment", '    "k":  # "c"', 13, comment_quote),
         ("quoted-key-and-padded-tagged-plain-value", '    "k": !Sub  x "y"', 18, f'" {generic}'),
         ("quoted-action-and-value", '    "action": "x"', 15,
-         unquoted_value + pinned_form + pinned_action),
+         unquoted_value + pinned_form +
+         "this line has an action key, so it must be exactly '- action: aws:runShellScript'"),
         ("quoted-run-command-and-value", '    "runCommand": "x"', 19,
-         unquoted_value + pinned_form + pinned_command),
+         unquoted_value + pinned_form + "this line contains runCommand, so it must be exactly 'runCommand:'"),
         ("quoted-main-steps-and-value", '    "mainSteps": "x"', 18,
-         unquoted_value + pinned_form + pinned_steps),
+         unquoted_value + pinned_form + "this line contains mainSteps, so it must be exactly 'mainSteps:'"),
         ("quoted-ssm-type-and-value", '    "AWS::SSM::Document": "x"', 27,
-         unquoted_value + pinned_form + pinned_type),
+         unquoted_value + pinned_form +
+         "this line contains AWS::SSM::, so it must be exactly '    Type: AWS::SSM::Document'"),
         ("quoted-run-shell-script-with-tail", '    Key: "runShellScript" tail', 26,
-         value_tail + pinned_form + pinned_shell),
+         value_tail + pinned_form +
+         "this line contains runShellScript, so it must be exactly '- action: aws:runShellScript'"),
         ("plain-quoted-value-with-tail", '    Key: "x" tail', 13, value_tail),
         ("quoted-pinned-type", '    "Type": "AWS::SSM::Document"', 13, unquoted_value),
         ("quoted-pinned-main-steps", '        "mainSteps":', 20, key_needs_value),
         ("quoted-pinned-action", '          - "action": "aws:runShellScript"', 23, unquoted_value),
         ("single-quoted-pinned-type-key", "    'Type': AWS::SSM::Document", 5, key_quote),
         ("quoted-padded-pinned-type", '    "Type":  "AWS::SSM::Document"', 13,
-         one_space + pinned_form + pinned_type),
+         one_space + pinned_form +
+         "this line contains AWS::SSM::, so it must be exactly '    Type: AWS::SSM::Document'"),
+        ("action-with-split-main-steps", "    - action: the first mainStep's", 33,
+         f"' {generic}" + pinned_form +
+         "this line has an action key, so it must be exactly '- action: aws:runShellScript'"),
         ("quote-splits-main-steps", "      Description: Runs the first mainStep's command", 43, f"' {generic}"),
         ("quote-splits-run-command", '    Key: run"Command" x', 13, f'" {generic}'),
     )
