@@ -340,6 +340,32 @@ describe("planServiceRecordHouseholdEdit", () => {
         expect(preview.records.map(({ storesPlan }) => storesPlan)).toEqual([false, true]);
     });
 
+    it.each([
+        {
+            scenario: "the household start stays unchanged",
+            makeInput: () => inputFor(source(), { ...twinB(), plannedSessions: null }),
+            startDate: firstDay,
+        },
+        {
+            scenario: "the sibling already has a stored plan",
+            makeInput: () => inputFor(source(), twinB(), { index: 1, date: earlierStart }),
+            startDate: earlierStart,
+        },
+        {
+            scenario: "only the edited record lacks a stored plan",
+            makeInput: () => {
+                const input = inputFor(source(), twinB(), { index: 1, date: earlierStart });
+                return { ...input, source: { ...input.source, plannedSessions: null } };
+            },
+            startDate: earlierStart,
+        },
+    ])("does not materialize a plan when $scenario", ({ makeInput, startDate }) => {
+        const { plan, preview } = plannedResult(makeInput());
+        expect(plan.startDate).toBe(startDate);
+        expect(preview.records.map(({ storesPlan }) => storesPlan)).toEqual([false, false]);
+        for (const participant of plan.participants) expect(participant).not.toHaveProperty("materializedPlannedSessions");
+    });
+
     it("6. names a finalized non-participant only when a session moves", () => {
         const { caseId, babyName } = excluded("finalized");
         const nonParticipants = [excluded("finalized")];
@@ -524,6 +550,69 @@ describe("planServiceRecordHouseholdEdit", () => {
         expect(plan.participants.map(({ assignments }) => assignments.map(({ scheduleId }) => scheduleId))).toEqual([[55, 56], [55, 56]]);
     });
 
+    it("blocks both records when diverged handover rows would newly overlap", () => {
+        const edited = withHandover(source());
+        const handover = withHandover(twinB());
+        const firstOwner = handover.plannedSessions[0];
+        if (!firstOwner) throw new Error("Expected a session owned by the first caregiver");
+        const { assignmentId, scheduleId, employeeId } = firstOwner;
+        const sibling = {
+            ...handover,
+            assignments: handover.assignments.map((row) => row.scheduleId === scheduleId
+                ? { ...row, endDate: firstOfSecondSchedule }
+                : { ...row, startDate: lastDay }),
+            sessions: handover.sessions.map((row) => row.sessionIndex === 4 ? { ...row, scheduleId, employeeId } : row),
+            plannedSessions: handover.plannedSessions.map((row) => row.sessionIndex === 4
+                ? { ...row, assignmentId, scheduleId, employeeId }
+                : row),
+        };
+        const projection = resolveServiceRecordScheduleProjection(
+            sibling, KR_BUILTIN_CALENDAR.withServiceDays(storedServiceDays(sibling)),
+        );
+        expect(projection.blockingReasons).toEqual([]);
+
+        const result = planServiceRecordHouseholdEdit(inputFor(edited, sibling));
+        expect(result).toEqual({ blockingReasons: [
+            expect.objectContaining({ code: "HOUSEHOLD_SIBLING_BLOCKED" }),
+            expect.objectContaining({ code: "HOUSEHOLD_SIBLING_BLOCKED", record: recordRef(sibling) }),
+        ] });
+        expect(result.blockingReasons[0]).not.toHaveProperty("record");
+    });
+
+    it("keeps planning a shared-day handover", () => {
+        const withSharedDay = (record: FixtureSource): FixtureSource => {
+            const handover = withHandover(record);
+            return {
+                ...handover,
+                assignments: handover.assignments.map((row) => row.scheduleId === assignment.scheduleId
+                    ? { ...row, endDate: firstOfSecondSchedule, scheduleEndDate: firstOfSecondSchedule }
+                    : row),
+            };
+        };
+        const { plan } = plannedResult(inputFor(withSharedDay(source()), withSharedDay(twinB())));
+        expect(plan.schedules).toEqual([
+            { scheduleId: 55, startDate: firstDay, endDate: firstOfSecondSchedule, datesChanged: false },
+            { scheduleId: 56, startDate: firstOfSecondSchedule, endDate: laterEnd, datesChanged: true },
+        ]);
+    });
+
+    it("keeps planning when only the stored assignment rows share the handover day", () => {
+        const withRowOnlySharedDay = (record: FixtureSource): FixtureSource => {
+            const handover = withHandover(record);
+            return {
+                ...handover,
+                assignments: handover.assignments.map((row) => row.scheduleId === assignment.scheduleId
+                    ? { ...row, endDate: firstOfSecondSchedule }
+                    : row),
+            };
+        };
+        const { plan } = plannedResult(inputFor(withRowOnlySharedDay(source()), withRowOnlySharedDay(twinB())));
+        expect(plan.schedules).toEqual([
+            { scheduleId: 55, startDate: firstDay, endDate: firstOfSecondSchedule, datesChanged: true },
+            { scheduleId: 56, startDate: firstOfSecondSchedule, endDate: laterEnd, datesChanged: true },
+        ]);
+    });
+
     it("11. uses the other schedule's planned union even when its stored dates overlap", () => {
         const withStaleScheduleEnd = (record: FixtureSource): FixtureSource => {
             const handover = withHandover(record);
@@ -573,18 +662,35 @@ describe("planServiceRecordHouseholdEdit", () => {
         expect(planServiceRecordHouseholdEdit(makeInput()).blockingReasons).toEqual([expect.objectContaining({ code, message })]);
     });
 
-    it("unions divergent writes, preserves a missing assignment row, and compares each row with its own stored dates", () => {
+    it("blocks the edited record when the sibling's missing assignment would create a new overlap", () => {
         const edited = withHandover(withStoredDate(source({ endDate: laterEnd }), 5, laterEnd));
         const sibling = withHandover(twinB(), false);
-        const { plan, preview } = plannedResult(inputFor(edited, sibling, { index: 5, date: lastDay }));
-        const period = { startDate: firstDay, endDate: lastDay };
-        expect(plan.schedules[1]).toEqual({ scheduleId: 56, ...period, datesChanged: true });
-        expect(plan.participants[0]?.assignments[1]).toMatchObject({ scheduleId: 56, ...period, datesChanged: true });
+        const result = planServiceRecordHouseholdEdit(inputFor(edited, sibling, { index: 5, date: lastDay }));
+        expect(result).toEqual({ blockingReasons: [expect.objectContaining({ code: "HOUSEHOLD_SIBLING_BLOCKED" })] });
+        expect(result.blockingReasons[0]).not.toHaveProperty("record");
+    });
+
+    it("compares each row with its own stored dates", () => {
+        const twin = twinB();
+        const sibling = { ...twin, assignments: twin.assignments.map((row) => ({ ...row, endDate: laterEnd })) };
+        const { plan, preview } = plannedResult(inputFor(source(), sibling));
+        const period = { startDate: firstDay, endDate: laterEnd };
+        expect(plan.schedules[0]).toEqual({ scheduleId: 55, ...period, datesChanged: true });
+        expect(plan.participants[0]?.assignments[0]).toMatchObject({ scheduleId: 55, ...period, datesChanged: true });
         expect(plan.participants[1]?.assignments).toEqual([{
-            assignmentId: sibling.plannedSessions[0]?.assignmentId, scheduleId: 56, ...period, datesChanged: false,
+            assignmentId: sibling.plannedSessions[0]?.assignmentId, scheduleId: 55, ...period, datesChanged: false,
         }]);
         expect(preview.schedules[0]?.after).toEqual(period);
         expect(preview.records[1]?.assignmentPeriods).toEqual([]);
+    });
+
+    it("falls back to the household period when all edited sessions are historical writer slots", () => {
+        const edited = source({ assignments: [{
+            ...assignment, replaced: true, startDate: "2026-08-24", endDate: "2026-08-28",
+        }] });
+        const { plan } = plannedResult(inputFor(edited));
+        expect(plan.schedules[0]?.endDate).toBe(laterEnd);
+        expect(plan.participants[1]?.assignments[0]).toMatchObject({ endDate: laterEnd, datesChanged: true });
     });
 
     it("hashes the canonical payload with code-unit object order and unchanged array order", () => {
