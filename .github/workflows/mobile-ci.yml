@@ -349,6 +349,7 @@ jobs:
       - name: Run mobile operational copilot against the real backend
         env:
           RUN_AGENT_REAL_E2E: '1'
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report-agent-real
         run: pnpm --filter ./mobile exec playwright test tests/agent-real-backend.spec.ts
 
       - name: Upload Playwright report
@@ -357,6 +358,14 @@ jobs:
         with:
           name: mobile-playwright-report
           path: mobile/playwright-report/
+          retention-days: 30
+
+      - name: Upload operational copilot Playwright report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: mobile-playwright-report-agent-real
+          path: mobile/playwright-report-agent-real/
           retention-days: 30
 
       - name: Upload backend log

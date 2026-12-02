@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 
-import { useDashboardOverview, type DashboardOverview } from "@/hooks/useDashboardStats";
+import { useClient } from "@/hooks/useClients";
+import { useDashboardDue, type DashboardDue } from "@/hooks/useDashboardStats";
 import type { Client } from "@/lib/client/types";
 import DashboardPage from "./page";
 
@@ -11,9 +12,9 @@ jest.mock("next/navigation", () => ({
   useSearchParams: () => mockSearchParams,
   redirect: jest.fn(),
 }));
-jest.mock("@/hooks/useDashboardStats", () => ({ useDashboardOverview: jest.fn() }));
+jest.mock("@/hooks/useDashboardStats", () => ({ useDashboardDue: jest.fn() }));
+jest.mock("@/hooks/useClients", () => ({ useClient: jest.fn() }));
 jest.mock("@/providers/UserProvider", () => ({ useInitialUser: () => ({ id: "test" }) }));
-jest.mock("@/hooks/useBusinessDayCalendar", () => ({ useBusinessDayCalendar: () => ({}) }));
 jest.mock("@/components/app/clients/ClientDetailPanel", () => ({
   ClientDetailPanel: ({ client: selected, onBookingConfirmed }: {
     client: Client;
@@ -23,12 +24,6 @@ jest.mock("@/components/app/clients/ClientDetailPanel", () => ({
     <button onClick={() => onBookingConfirmed({ id: selected.id, bookingConfirmedAt: "2026-10-13T00:00:00.000Z", serviceStatus: "waiting" })}>확정 응답 적용</button>
   </div>,
 }));
-jest.mock("@babyjamjam/shared/utils/dashboard-due-window", () => ({
-  ...jest.requireActual("@babyjamjam/shared/utils/dashboard-due-window"),
-  isServiceEndingWithinDueWindow: () => true,
-  isServiceStartingWithinDueWindow: () => false,
-}));
-
 const client: Client = {
   id: 1, name: "캐시 고객", birthday: null, dueDate: null, birthDate: null,
   address: null, phone: null, primaryEmployee: null, secondaryEmployee: null,
@@ -39,15 +34,31 @@ const client: Client = {
   documentStatus: null,
 };
 
-function overview(rows: Client[]): DashboardOverview {
-  return {
-    stats: { activeClients: 0, contractsNotSent: 0, contractsPendingSignature: 0, upcomingThisMonth: 0, upcomingNextMonth: 0 },
-    clients: { data: rows, total: rows.length, page: 1, limit: 50, totalPages: 1 },
+type DueQuery = ReturnType<typeof useDashboardDue>;
+type ClientQuery = ReturnType<typeof useClient>;
+
+function dashboardData(rows: Client[]): NonNullable<DueQuery["data"]> {
+  const first: DashboardDue = {
+    asOf: "2026-06-10",
+    windowBusinessDays: 3,
+    stats: { activeClients: rows.length, contractsNotSent: 0, contractsPendingSignature: 0, upcomingThisMonth: 0, upcomingNextMonth: 0 },
+    counts: { starting: 0, ending: rows.length, total: rows.length },
+    data: rows.map((row) => ({ ...row, due: { group: "ending", date: "2026-06-11", businessDaysLeft: 1 } })),
+    total: rows.length, page: 1, limit: 50, totalPages: rows.length ? 1 : 0,
   };
+  return { pages: [first], pageParams: [1] };
 }
 
 const refetch = jest.fn();
-let state: { data: DashboardOverview | undefined; isError: boolean; isLoading: boolean; isFetching: boolean; isPaused?: boolean; status?: string; fetchStatus?: string; refetch: typeof refetch };
+let state: {
+  data: DueQuery["data"];
+  isError: boolean;
+  isLoading: boolean;
+  isFetching: boolean;
+  isPaused?: boolean;
+  refetch: typeof refetch;
+};
+let lookup: Partial<Omit<ClientQuery, "data">> & { data?: Client | "" };
 
 function statValues(container: HTMLElement) {
   return Array.from(container.querySelectorAll('[data-slot="stat-mini-value"]'), (node) => node.textContent);
@@ -59,12 +70,14 @@ beforeEach(() => {
   refetch.mockReset();
   state = { data: undefined, isError: true, isLoading: false, isFetching: false, refetch };
   // Only the query fields consumed by this page are mocked; components render unchanged.
-  jest.mocked(useDashboardOverview).mockImplementation(() => state as unknown as ReturnType<typeof useDashboardOverview>);
+  jest.mocked(useDashboardDue).mockImplementation(() => state as unknown as DueQuery);
+  lookup = { isPending: true, isLoading: true, fetchStatus: "fetching" };
+  jest.mocked(useClient).mockReset().mockImplementation(() => lookup as ClientQuery);
 });
 
 describe("DashboardPage load failure", () => {
   it("patches the selected booking snapshot while cached list data remains unconfirmed", () => {
-    state = { ...state, data: overview([client]), isError: false };
+    state = { ...state, data: dashboardData([client]), isError: false };
     mockSearchParams = new URLSearchParams("clientId=1");
     render(<DashboardPage />);
     fireEvent.click(screen.getByRole("button", { name: "확정 응답 적용" }));
@@ -73,7 +86,7 @@ describe("DashboardPage load failure", () => {
     expect(screen.getByTestId("selected-client")).toHaveTextContent("캐시 고객 상세");
   });
   it("keeps paused unknown data loading without stripping a client deep link", () => {
-    state = { ...state, isError: false, isPaused: true, status: "pending", fetchStatus: "paused" };
+    state = { ...state, isError: false, isPaused: true };
     mockSearchParams = new URLSearchParams("clientId=1");
     const { container } = render(<DashboardPage />);
     expect(statValues(container)).not.toContain("0");
@@ -84,7 +97,7 @@ describe("DashboardPage load failure", () => {
   });
 
   it("keeps cached data visible during a paused refetch", () => {
-    state = { ...state, data: overview([client]), isError: false, isPaused: true };
+    state = { ...state, data: dashboardData([client]), isError: false, isPaused: true };
     const { container } = render(<DashboardPage />);
     expect(statValues(container)).toEqual(["1", "0", "0"]);
     expect(screen.getByText("캐시 고객")).toBeVisible();
@@ -92,14 +105,110 @@ describe("DashboardPage load failure", () => {
     expect(container.querySelector('[data-slot="skeleton"]')).not.toBeInTheDocument();
   });
 
-  it("does not strip a paused deep link until a successful empty overview arrives", () => {
-    state = { ...state, isError: false, isPaused: true, status: "pending", fetchStatus: "paused" };
-    mockSearchParams = new URLSearchParams("clientId=1");
+  it("keeps a paused deep link until the client lookup finishes without a client", () => {
+    state = { ...state, isError: false, isPaused: true };
+    lookup = { isPending: true, isPaused: true, fetchStatus: "paused" };
+    mockSearchParams = new URLSearchParams("clientId=99");
     const { rerender } = render(<DashboardPage />);
     expect(mockReplace).not.toHaveBeenCalled();
-    state = { ...state, data: overview([]), isPaused: false, status: "success", fetchStatus: "idle" };
+
+    state = { ...state, data: dashboardData([]), isPaused: false };
+    rerender(<DashboardPage />);
+    expect(mockReplace).not.toHaveBeenCalled();
+
+    lookup = { isSuccess: true, data: "", fetchStatus: "idle" };
     rerender(<DashboardPage />);
     expect(mockReplace).toHaveBeenCalledWith("/dashboard", { scroll: false });
+  });
+
+  it("selects the listed client for a deep link without requesting its detail", () => {
+    state = { ...state, data: dashboardData([client]), isError: false };
+    mockSearchParams = new URLSearchParams("clientId=1");
+    render(<DashboardPage />);
+    expect(screen.getByTestId("selected-client")).toHaveTextContent("캐시 고객 상세");
+    expect(useClient).toHaveBeenCalledWith(0);
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it("keeps the selected snapshot if its row disappears while the detail lookup is pending", () => {
+    state = { ...state, data: dashboardData([client]), isError: false };
+    mockSearchParams = new URLSearchParams("clientId=1");
+    const { rerender } = render(<DashboardPage />);
+    expect(screen.getByTestId("selected-client")).toHaveTextContent("캐시 고객 상세");
+
+    state = { ...state, data: dashboardData([]) };
+    rerender(<DashboardPage />);
+    expect(useClient).toHaveBeenCalledWith(1);
+    expect(screen.getByTestId("selected-client")).toHaveTextContent("캐시 고객 상세");
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it("loads a deep linked client outside the list and uses its updated detail", () => {
+    state = { ...state, data: dashboardData([client]), isError: false };
+    mockSearchParams = new URLSearchParams("clientId=99");
+    const { rerender } = render(<DashboardPage />);
+    expect(useClient).toHaveBeenCalledWith(99);
+    expect(screen.queryByTestId("selected-client")).not.toBeInTheDocument();
+
+    lookup = { isSuccess: true, fetchStatus: "idle", data: { ...client, id: 99, name: "다른 고객" } };
+    rerender(<DashboardPage />);
+    expect(screen.getByTestId("selected-client")).toHaveTextContent("다른 고객 상세");
+
+    lookup = { ...lookup, data: { ...client, id: 99, name: "갱신 고객" } };
+    rerender(<DashboardPage />);
+    expect(screen.getByTestId("selected-client")).toHaveTextContent("갱신 고객 상세");
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["empty success", { isSuccess: true, data: "", fetchStatus: "idle" }],
+    ["404", { isError: true, error: { response: { status: 404 } }, fetchStatus: "idle" }],
+    ["403", { isError: true, error: { response: { status: 403 } }, fetchStatus: "idle" }],
+  ])("clears an unavailable deep link after %s", (_label, result) => {
+    mockSearchParams = new URLSearchParams("clientId=99&view=all");
+    state = { ...state, data: dashboardData([]), isError: false };
+    lookup = result as typeof lookup;
+
+    render(<DashboardPage />);
+    expect(mockReplace).toHaveBeenCalledWith("/dashboard?view=all", { scroll: false });
+    expect(screen.queryByTestId("selected-client")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["500", { isError: true, error: { response: { status: 500 } }, fetchStatus: "idle" }],
+    ["loading", { isPending: true, isLoading: true, fetchStatus: "fetching" }],
+    ["paused", { isPending: true, isPaused: true, fetchStatus: "paused" }],
+  ])("keeps a deep link while its lookup reports %s", (_label, result) => {
+    mockSearchParams = new URLSearchParams("clientId=99");
+    state = { ...state, data: dashboardData([]), isError: false };
+    lookup = result as typeof lookup;
+
+    render(<DashboardPage />);
+    expect(useClient).toHaveBeenCalledWith(99);
+    expect(mockReplace).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("selected-client")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["fetching", { isFetching: true, fetchStatus: "fetching" }],
+    ["paused", { isFetching: false, isPaused: true, fetchStatus: "paused" }],
+  ] as const)("keeps an unavailable deep link while its refetch is %s", (_label, result) => {
+    mockSearchParams = new URLSearchParams("clientId=99");
+    state = { ...state, data: dashboardData([]), isError: false };
+    lookup = { isSuccess: true, data: "", ...result };
+
+    render(<DashboardPage />);
+    expect(useClient).toHaveBeenCalledWith(99);
+    expect(mockReplace).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("selected-client")).not.toBeInTheDocument();
+  });
+
+  it.each(["", "0", "-1", "1.5", "abc"])("clears an invalid clientId %j without a lookup", (id) => {
+    mockSearchParams = new URLSearchParams({ clientId: id });
+    render(<DashboardPage />);
+    expect(useClient).toHaveBeenCalledWith(0);
+    expect(mockReplace).toHaveBeenCalledWith("/dashboard", { scroll: false });
+    expect(screen.queryByTestId("selected-client")).not.toBeInTheDocument();
   });
 
   it("keeps the existing retry UI and shows unknown stats without cached data", () => {
@@ -112,7 +221,7 @@ describe("DashboardPage load failure", () => {
   });
 
   it("renders successful empty data as empty with real zeroes and no alert", () => {
-    state = { ...state, data: overview([]), isError: false };
+    state = { ...state, data: dashboardData([]), isError: false };
     const { container } = render(<DashboardPage />);
     expect(screen.getByText("3영업일 내 시작·종료 예정인 고객이 없습니다")).toBeVisible();
     expect(statValues(container)).toEqual(["0", "0", "0"]);
@@ -121,7 +230,7 @@ describe("DashboardPage load failure", () => {
   });
 
   it("keeps cached rows and stats above a failed refetch and disables the inline retry in flight", () => {
-    state = { ...state, data: overview([client]), isError: false };
+    state = { ...state, data: dashboardData([client]), isError: false };
     const { container, rerender } = render(<DashboardPage />);
     state = { ...state, isError: true };
     rerender(<DashboardPage />);
@@ -142,7 +251,7 @@ describe("DashboardPage load failure", () => {
   });
 
   it("keeps a cached empty result with an inline notice rather than a blocking error", () => {
-    state = { ...state, data: overview([]) };
+    state = { ...state, data: dashboardData([]) };
     const { container } = render(<DashboardPage />);
     expect(screen.getByRole("alert")).toHaveAttribute("data-size", "inline");
     expect(screen.getByText("3영업일 내 시작·종료 예정인 고객이 없습니다")).toBeVisible();

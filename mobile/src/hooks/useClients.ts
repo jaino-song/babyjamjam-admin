@@ -2,7 +2,7 @@
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api/client";
-import { dashboardQueryKeys } from "@/hooks/useDashboardAnalytics";
+import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
 import { serviceRecordQueryKeys } from "@/hooks/useServiceRecords";
 import {
@@ -121,7 +121,7 @@ export function useCreateClient() {
             queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
             // Dashboard summary counters derive from clients (review finding:
             // with staleTime 60s they otherwise show stale counts post-mutation).
-            queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.analytics() });
+            queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
         },
     });
 }
@@ -144,7 +144,7 @@ export function useUpdateClient() {
             queryClient.invalidateQueries({ 
                 queryKey: clientQueryKeys.detail(variables.id) 
             });
-            queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.analytics() });
+            queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
         },
     });
 }
@@ -208,7 +208,7 @@ export function useDeleteClient() {
         },
         onSettled: () => {
             queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
-            queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.analytics() });
+            queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
             // Backend client deletion also cancels that client's pending jobs.
             queryClient.invalidateQueries({ queryKey: messageTriggerKeys.upcoming() });
         },

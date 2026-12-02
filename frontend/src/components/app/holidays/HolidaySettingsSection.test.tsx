@@ -1,6 +1,7 @@
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
+import { dashboardQueryKeys } from "@/hooks/useDashboardStats";
 import { holidaySettingsApi } from "@/services/holiday-settings";
 import type { BranchHolidayYear } from "@/services/holidays";
 import { PROBLEM_CATALOG } from "@babyjamjam/shared";
@@ -175,7 +176,7 @@ describe("HolidaySettingsSection", () => {
     expect(within(weekendRow).queryByRole("button")).not.toBeInTheDocument();
   });
 
-  it("제외 creates an exclude override and refreshes both caches", async () => {
+  it("제외 creates an exclude override and refreshes the holiday and dashboard queries", async () => {
     const { invalidate } = renderSection();
     await screen.findByText("한글날");
 
@@ -187,6 +188,7 @@ describe("HolidaySettingsSection", () => {
     await waitFor(() => {
       expect(invalidate).toHaveBeenCalledWith({ queryKey: ["holiday-settings", "branch-1"] });
       expect(invalidate).toHaveBeenCalledWith({ queryKey: ["holidays", "branch-1"] });
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: dashboardQueryKeys.overviewAll() });
     });
   });
 

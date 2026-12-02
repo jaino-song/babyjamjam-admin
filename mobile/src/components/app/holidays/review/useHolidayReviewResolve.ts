@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { clientKeys } from "@/features/clients/hooks/keys";
-import { dashboardQueryKeys } from "@/hooks/useDashboardAnalytics";
+import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import {
   holidayReviewApi,
   holidayReviewKeys,
@@ -70,8 +70,8 @@ export function useHolidayReviewResolve(branchId: string) {
         queryClient.invalidateQueries({ queryKey: holidayReviewKeys.events(branchId) }),
         queryClient.invalidateQueries({ queryKey: holidayReviewKeys.itemsAll(branchId) }),
         queryClient.invalidateQueries({ queryKey: clientKeys.all }),
-        // The mobile dashboard caches its client/end-date numbers under one analytics key.
-        queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.analytics() }),
+        // The mobile dashboard's due list depends on client dates and the holiday calendar.
+        queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() }),
       ]);
     },
   });

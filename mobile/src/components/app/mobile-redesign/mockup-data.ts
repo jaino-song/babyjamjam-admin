@@ -2,13 +2,11 @@ import {
   Bell,
   Calendar,
   Calculator,
-  File,
   FileText,
   MessageCircle,
   MessageSquareText,
   Send,
   UserCheck,
-  User,
   Users,
   type LucideIcon,
 } from "lucide-react";
@@ -70,13 +68,6 @@ export interface MenuGroup {
   title: string;
   rows: MenuRow[];
 }
-
-export const dashboardAnalytics: DashboardAnalytic[] = [
-  { label: "서비스 진행 중", value: "0", tone: "primary", icon: User },
-  { label: "7일 내 시작 예정", value: "1", tone: "orange", icon: Calendar },
-  { label: "검토 필요 문서", value: "2", tone: "green", icon: File, urgent: true },
-  { label: "계약서 미완료", value: "3", tone: "burgundy", icon: Send },
-];
 
 export const dashboardSections: SectionRows[] = [
   {

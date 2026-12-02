@@ -883,7 +883,15 @@ export function ClientLikeRow({
     >
       <div className={`list-avatar ${avatarToneClass[row.avatarTone ?? "primary"]}`}>{row.initial}</div>
       <div className="list-info flex flex-col">
-        <div className="list-name">{row.name}</div>
+        <div className="list-name">
+          <span
+            className="list-name-text"
+            data-component={`${dataComponent}_name`}
+            data-slot="list-name-text"
+          >
+            {row.name}
+          </span>
+        </div>
         <div className={hasDue ? "list-meta list-meta-due" : "list-meta"}>
           {hasDue ? (
             <>

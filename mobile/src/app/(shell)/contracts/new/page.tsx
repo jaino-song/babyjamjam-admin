@@ -22,6 +22,7 @@ import { toast } from "@/hooks/use-toast";
 import { openAuthenticatedEventSource } from "@/lib/api/authenticated-fetch";
 import { useVoucherYears, useVoucherPriceInfos, useAreaTemplates, useAllVoucherPrices } from "@/hooks";
 import { clientQueryKeys, useAllClients, useCreateClient, useUpdateClient } from "@/hooks/useClients";
+import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import { useEmployees, type Employee } from "@/hooks/useEmployees";
 import { eformsignQueryKeys } from "@/hooks/useEformsignDocuments";
 import { eformsignApi, type ContractDataDto } from "@/services/api";
@@ -1351,6 +1352,7 @@ export default function ContractCreationPage() {
           // 다시 제출할 때 현재 저장된 종료일을 보여 주고 다시 확인받아요. 그대로 두면 매번 거절돼요.
           if (identityBaseline && isRecord(error) && isRecord(error.response) && error.response.status === 409) {
             await queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
+            await queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
           }
           // 고객 저장은 계약서 발송보다 앞서요. 여기서 실패하면 계약서는 만들어지지 않았으니 다시 제출할 수 있어야 해요.
           showSubmissionFailure(error, "NOT_APPLIED");
@@ -1603,6 +1605,7 @@ export default function ContractCreationPage() {
         progressSource?.close();
         progressSourceRef.current = null;
         void queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
+        void queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
       }
     } catch (error: unknown) {
       setIsProgressModalOpen(false);

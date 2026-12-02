@@ -1,7 +1,14 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { dashboardQueryKeys, useDashboardStats } from "./useDashboardStats";
+import type { Client } from "@/lib/client/types";
+import { api } from "@/lib/api/client";
+import { isoDateInKorea } from "@/lib/date/business-days";
+import { useKoreaToday } from "./useKoreaToday";
+import { dashboardQueryKeys, useDashboardDue, useDashboardStats, type DashboardDue } from "./useDashboardStats";
+
+jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn() } }));
+jest.mock("./useKoreaToday");
 
 const data = (count: number) => ({ activeClients: 1, contractsNotSent: count, contractsPendingSignature: 0, upcomingThisMonth: 0, upcomingNextMonth: 0 });
 const branch = (id: string) => { document.cookie = `selected_branch_id=${id}; path=/`; };
@@ -67,5 +74,112 @@ describe("useDashboardStats optional branch isolation", () => {
         const { result } = renderHook(() => useDashboardStats({ branchId: "a" }), { wrapper });
         await waitFor(() => expect(result.current.isError).toBe(true));
         expect(result.current.data).toBeUndefined();
+    });
+});
+
+function duePage(page: number, totalPages: number, asOf = "2026-06-10"): DashboardDue {
+    const hasRows = totalPages > 0;
+    const client = { id: page, name: `고객 ${asOf}` } as Client;
+    return {
+        asOf,
+        windowBusinessDays: 3,
+        stats: data(0),
+        counts: { starting: hasRows ? 1 : 0, ending: 0, total: hasRows ? 1 : 0 },
+        data: hasRows ? [{ ...client, due: { group: "starting", date: asOf, businessDaysLeft: 0 } }] : [],
+        page,
+        limit: 50,
+        total: hasRows ? totalPages * 50 : 0,
+        totalPages,
+    };
+}
+
+function useDashboardDueToday() {
+    return useDashboardDue(isoDateInKorea(useKoreaToday()));
+}
+
+describe("useDashboardDue", () => {
+    const getDue = jest.mocked(api.get);
+
+    beforeEach(() => {
+        getDue.mockReset();
+        jest.mocked(useKoreaToday).mockReturnValue(new Date("2026-06-09T15:00:00Z"));
+    });
+
+    it("caches dues under the overview prefix and the date in Korea", async () => {
+        getDue.mockResolvedValue({ data: duePage(1, 1) });
+        const { client, wrapper } = setup();
+        const { result } = renderHook(useDashboardDueToday, { wrapper });
+
+        await waitFor(() => expect(result.current.isSuccess).toBe(true));
+        const key = dashboardQueryKeys.due(50, "2026-06-10");
+        expect(key).toEqual(["dashboard", "overview", "due", { limit: 50, day: "2026-06-10" }]);
+        expect(key.slice(0, 2)).toEqual(dashboardQueryKeys.overviewAll());
+        expect(client.getQueryData(key)).toEqual({ pages: [duePage(1, 1)], pageParams: [1] });
+        expect(getDue).toHaveBeenCalledWith("/dashboard/due", { params: { page: 1, limit: 50 } });
+    });
+
+    it("fetches page + 1 and stops when page equals totalPages", async () => {
+        getDue.mockResolvedValueOnce({ data: duePage(1, 2) }).mockResolvedValueOnce({ data: duePage(2, 2) });
+        const { wrapper } = setup();
+        const { result } = renderHook(useDashboardDueToday, { wrapper });
+        await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+
+        await act(async () => { await result.current.fetchNextPage(); });
+
+        expect(getDue).toHaveBeenNthCalledWith(2, "/dashboard/due", { params: { page: 2, limit: 50 } });
+        await waitFor(() => expect(result.current.hasNextPage).toBe(false));
+        expect(result.current.data?.pageParams).toEqual([1, 2]);
+    });
+
+    it("has no next page for an empty response with totalPages zero", async () => {
+        getDue.mockResolvedValue({ data: duePage(1, 0) });
+        const { wrapper } = setup();
+        const { result } = renderHook(useDashboardDueToday, { wrapper });
+
+        await waitFor(() => expect(result.current.isSuccess).toBe(true));
+        expect(result.current.hasNextPage).toBe(false);
+        expect(getDue).toHaveBeenCalledTimes(1);
+    });
+
+    it("requests the new Korea day and displays the previous rows until it arrives", async () => {
+        const yesterday = duePage(1, 1);
+        const today = duePage(1, 1, "2026-06-11");
+        let releaseToday!: (response: { data: DashboardDue }) => void;
+        getDue.mockResolvedValueOnce({ data: yesterday }).mockImplementationOnce(
+            () => new Promise((resolve) => { releaseToday = resolve; }),
+        );
+        const { client, wrapper } = setup();
+        const { result, rerender } = renderHook(useDashboardDueToday, { wrapper });
+        await waitFor(() => expect(result.current.data?.pages).toEqual([yesterday]));
+
+        jest.mocked(useKoreaToday).mockReturnValue(new Date("2026-06-10T15:00:00Z"));
+        rerender();
+
+        await waitFor(() => expect(getDue).toHaveBeenCalledTimes(2));
+        expect(getDue).toHaveBeenNthCalledWith(2, "/dashboard/due", { params: { page: 1, limit: 50 } });
+        expect(result.current.isLoading).toBe(false);
+        expect(result.current.isPlaceholderData).toBe(true);
+        expect(result.current.data?.pages).toEqual([yesterday]);
+
+        await act(async () => { releaseToday({ data: today }); });
+        await waitFor(() => expect(result.current.data?.pages).toEqual([today]));
+        expect(result.current.isPlaceholderData).toBe(false);
+        expect(client.getQueryData(dashboardQueryKeys.due(50, "2026-06-11"))).toEqual({ pages: [today], pageParams: [1] });
+    });
+
+    it("refetches the loaded pages when the overview prefix is invalidated", async () => {
+        getDue.mockResolvedValueOnce({ data: duePage(1, 2) }).mockResolvedValueOnce({ data: duePage(2, 2) });
+        const { client, wrapper } = setup();
+        const { result } = renderHook(useDashboardDueToday, { wrapper });
+        await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+        await act(async () => { await result.current.fetchNextPage(); });
+        await waitFor(() => expect(result.current.data?.pageParams).toEqual([1, 2]));
+
+        getDue.mockResolvedValueOnce({ data: duePage(1, 2) }).mockResolvedValueOnce({ data: duePage(2, 2) });
+        await act(async () => { await client.invalidateQueries({ queryKey: dashboardQueryKeys.overviewAll() }); });
+
+        expect(getDue).toHaveBeenCalledTimes(4);
+        expect(getDue).toHaveBeenNthCalledWith(3, "/dashboard/due", { params: { page: 1, limit: 50 } });
+        expect(getDue).toHaveBeenNthCalledWith(4, "/dashboard/due", { params: { page: 2, limit: 50 } });
     });
 });

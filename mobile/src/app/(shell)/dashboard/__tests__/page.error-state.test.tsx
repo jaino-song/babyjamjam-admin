@@ -1,25 +1,26 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import DashboardPage from "../page";
-import { useInfiniteClients } from "@/hooks/useInfiniteClients";
-import { useDashboardAnalytics } from "@/hooks/useDashboardAnalytics";
+import { dashboardQueryKeys, useDashboardDue, type DashboardDueData } from "@/hooks/useDashboardDue";
+import { useQueryClient } from "@tanstack/react-query";
 import { useClientMessageHistory } from "@/hooks/useClientMessageHistory";
 import { ClientDetailContent } from "@/components/app/clients/client-detail";
 
-jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("@/hooks/useIssueContract", () => ({ useIssueContract: () => jest.fn() }));
 
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push: jest.fn() }), redirect: jest.fn() }));
-jest.mock("@tanstack/react-query", () => ({ useQueryClient: () => ({}) }));
+jest.mock("@tanstack/react-query", () => ({ useQueryClient: jest.fn() }));
 jest.mock("@/providers/UserProvider", () => ({ useInitialUser: () => ({ id: "qa-user" }) }));
 jest.mock("@/providers/LocaleProvider", () => ({ useLocale: () => "ko" }));
 jest.mock("@/hooks/useClients", () => ({
   useDeleteClient: () => ({}),
-  clientQueryKeys: { detail: jest.fn(), lists: jest.fn() },
+  clientQueryKeys: { detail: (id: number) => ["clients", "detail", id], lists: () => ["clients", "list"] },
 }));
-jest.mock("@/hooks/useInfiniteClients", () => ({ useInfiniteClients: jest.fn() }));
-jest.mock("@/hooks/useDashboardAnalytics", () => ({ useDashboardAnalytics: jest.fn() }));
+jest.mock("@/hooks/useDashboardDue", () => ({
+  ...jest.requireActual("@/hooks/useDashboardDue"),
+  useDashboardDue: jest.fn(),
+}));
 jest.mock("@/hooks/useClientMessageHistory", () => ({ useClientMessageHistory: jest.fn() }));
 jest.mock("@/hooks/useListInfiniteScroll", () => ({ useListInfiniteScroll: () => ({ visibleCount: 8, isInitialLoad: true, hasMore: false }) }));
 jest.mock("@/components/app/clients/ClientFormDialog", () => ({ ClientFormDialog: () => null }));
@@ -27,189 +28,186 @@ jest.mock("@/components/app/clients/client-detail", () => ({ ClientDetailContent
 jest.mock("@/components/app/ui/MobileTwoButtonModal", () => ({ MobileTwoButtonModal: () => null }));
 jest.mock("@/components/app/mobile-redesign/detail-sheet", () => ({ MobileDetailSheet: ({ list, detail }: { list: ReactNode; detail: ReactNode }) => <>{list}{detail}</> }));
 
-const clientsQuery = jest.mocked(useInfiniteClients);
-const analyticsQuery = jest.mocked(useDashboardAnalytics);
+const dueQuery = jest.mocked(useDashboardDue);
 const historyQuery = jest.mocked(useClientMessageHistory);
 const detailContent = jest.mocked(ClientDetailContent);
-const retryClients = jest.fn();
-const retryAnalytics = jest.fn();
+const refetch = jest.fn();
+const invalidateQueries = jest.fn();
+const setQueryData = jest.fn();
+const setQueriesData = jest.fn();
+const emptyMessage = "3영업일 내 시작·종료 예정인 고객이 없습니다.";
 
-const cachedClient = { id: 1, name: "홍길동", serviceStatus: "active", endDate: "2026-06-10" };
-const cachedAnalytics = { activeClients: 7, upcomingWithinWeek: 3, contractsPendingSignature: 2, contractsNotSent: 1 };
+const emptyDue: DashboardDueData = {
+  asOf: "2026-06-10",
+  stats: {
+    activeClients: 0,
+    contractsNotSent: 0,
+    contractsPendingSignature: 0,
+    upcomingThisMonth: 0,
+    upcomingNextMonth: 0,
+  },
+  rows: [],
+  counts: { total: 0, starting: 0, ending: 0 },
+};
+const cachedClient = {
+  id: 1,
+  name: "홍길동",
+  serviceStatus: "active",
+  endDate: "2026-06-10",
+  due: { group: "ending", date: "2026-06-10", businessDaysLeft: 0 },
+} as DashboardDueData["rows"][number];
+
+const cachedDue: DashboardDueData = {
+  ...emptyDue,
+  rows: [cachedClient],
+  counts: { total: 1, starting: 0, ending: 1 },
+  stats: { ...emptyDue.stats, activeClients: 7, contractsNotSent: 1, contractsPendingSignature: 2 },
+};
+
+function mockDue(
+  data: DashboardDueData | undefined,
+  state: Partial<Pick<ReturnType<typeof useDashboardDue>, "isLoading" | "isError" | "isFetching" | "isPaused">> = {},
+) {
+  dueQuery.mockReturnValue({
+    data,
+    error: state.isError ? new Error("dashboard due load failed") : null,
+    isLoading: false,
+    isError: false,
+    isFetching: false,
+    isPaused: false,
+    refetch,
+    ...state,
+  });
+}
+
+function tileValues() {
+  return Array.from(document.querySelectorAll('[data-slot="stat-mini-value"]'), (tile) => tile.textContent);
+}
 
 beforeEach(() => {
-  jest.useFakeTimers();
-  jest.setSystemTime(new Date("2026-06-10T03:00:00Z"));
   jest.clearAllMocks();
+  jest.mocked(useQueryClient).mockReturnValue({
+    invalidateQueries, setQueryData, setQueriesData,
+  } as unknown as ReturnType<typeof useQueryClient>);
   historyQuery.mockReturnValue({ notificationLogs: [], hasMore: false, isLoading: false, isError: false, isFetching: false, refetch: jest.fn() } as unknown as ReturnType<typeof useClientMessageHistory>);
-  clientsQuery.mockReturnValue({ allClients: [], isLoading: false, isError: false, isFetching: false, refetch: retryClients } as unknown as ReturnType<typeof useInfiniteClients>);
-  analyticsQuery.mockReturnValue({ data: { activeClients: 0, upcomingThisMonth: 0, contractsPendingSignature: 0, contractsNotSent: 0 }, isLoading: false, isError: false, isFetching: false, refetch: retryAnalytics } as unknown as ReturnType<typeof useDashboardAnalytics>);
+  mockDue(emptyDue);
 });
 
-afterEach(() => {
-  jest.useRealTimers();
-});
-
-it("retries the failed client query and recovers to a real empty result", () => {
-  clientsQuery.mockReturnValue({ allClients: [], isLoading: false, isError: true, isFetching: false, refetch: retryClients } as unknown as ReturnType<typeof useInfiniteClients>);
+it("shows one first-load failure and unknown tile values, and recovers after retry", () => {
+  mockDue(undefined, { isError: true });
   const { rerender } = render(<DashboardPage />);
-  expect(screen.getByRole("alert")).toHaveTextContent("최근 현황을 불러오지 못했습니다.");
+
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent("최근 현황을 불러오지 못했습니다.");
   expect(screen.getByRole("button", { name: /전체/ })).toHaveTextContent("—");
-  fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
-  expect(retryClients).toHaveBeenCalledTimes(1);
-  expect(retryAnalytics).not.toHaveBeenCalled();
-  clientsQuery.mockReturnValue({ allClients: [], isLoading: false, isError: false, isFetching: false, refetch: retryClients } as unknown as ReturnType<typeof useInfiniteClients>);
+  expect(tileValues()).toEqual(["-", "-", "-", "-"]);
+  expect(screen.queryByText(emptyMessage)).not.toBeInTheDocument();
+  fireEvent.click(within(alert).getByRole("button", { name: "다시 시도" }));
+  expect(refetch).toHaveBeenCalledTimes(1);
+
+  mockDue(emptyDue);
   rerender(<DashboardPage />);
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  expect(screen.getByText("3영업일 내 시작·종료 예정인 고객이 없습니다.")).toBeInTheDocument();
+  expect(screen.getByText(emptyMessage)).toBeInTheDocument();
 });
 
-it("retries only the failed summary without presenting guessed counts", () => {
-  analyticsQuery.mockReturnValue({ data: undefined, isLoading: false, isError: true, isFetching: false, refetch: retryAnalytics } as unknown as ReturnType<typeof useDashboardAnalytics>);
+it("keeps the cached rows, chip counts and tile values with one inline retry notice", () => {
+  mockDue(cachedDue, { isError: true });
+  const { rerender } = render(<DashboardPage />);
+
+  expect(tileValues()).toEqual(["7", "0", "2", "1"]);
+  const row = screen.getByText(cachedClient.name);
+  expect(screen.getByRole("button", { name: "전체 1" })).toBeInTheDocument();
+  expect(screen.queryByText(emptyMessage)).not.toBeInTheDocument();
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent("최신 정보를 불러오지 못했습니다");
+  expect(alert.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(within(alert).getByRole("button", { name: /다시 시도/ }));
+  expect(refetch).toHaveBeenCalledTimes(1);
+
+  mockDue(cachedDue, { isError: true, isFetching: true });
+  rerender(<DashboardPage />);
+  const retryButton = within(screen.getByRole("alert")).getByRole("button", { name: /다시 시도/ });
+  expect(retryButton).toBeDisabled();
+  fireEvent.click(retryButton);
+  expect(refetch).toHaveBeenCalledTimes(1);
+});
+
+it("shows the rows and tile values with no alert after a successful load", () => {
+  mockDue(cachedDue);
   render(<DashboardPage />);
-  expect(screen.getByRole("alert")).toHaveTextContent("요약 정보를 불러오지 못했습니다.");
-  expect(screen.queryByText("서비스 진행 중")).not.toBeInTheDocument();
-  expect(screen.getByText("3영업일 내 시작·종료 예정인 고객이 없습니다.")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
-  expect(retryAnalytics).toHaveBeenCalledTimes(1);
-  expect(retryClients).not.toHaveBeenCalled();
+  expect(screen.getByText(cachedClient.name)).toBeInTheDocument();
+  expect(tileValues()).toEqual(["7", "0", "2", "1"]);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
-it("shows both failures without zero counts when both queries fail", () => {
-  clientsQuery.mockReturnValue({ allClients: [], data: undefined, isLoading: false, isError: true, refetch: retryClients } as unknown as ReturnType<typeof useInfiniteClients>);
-  analyticsQuery.mockReturnValue({ data: undefined, isLoading: false, isError: true, refetch: retryAnalytics } as unknown as ReturnType<typeof useDashboardAnalytics>);
+it.each([
+  { isLoading: true, isFetching: true },
+  { isPaused: true },
+])("shows skeleton tiles and chips with no data in state %j", (state) => {
+  mockDue(undefined, state);
+  const { container } = render(<DashboardPage />);
+
+  expect(tileValues()).toEqual(["", "", "", ""]);
+  expect(container.querySelectorAll(".mini-stat-skeleton")).toHaveLength(4);
+  expect(container.querySelectorAll(".filter-pill-skeleton")).toHaveLength(3);
+  expect(container.querySelector('[data-component$="_loading-skeleton"]')).not.toBeNull();
+  expect(screen.queryByRole("button", { name: /전체/ })).not.toBeInTheDocument();
+  expect(screen.queryByText(emptyMessage)).not.toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("keeps showing cached rows and tile values when a refetch is paused", () => {
+  mockDue(cachedDue, { isPaused: true });
   render(<DashboardPage />);
-  expect(screen.getAllByRole("alert")).toHaveLength(2);
-  expect(screen.queryByText("0")).not.toBeInTheDocument();
-  expect(screen.queryByText("3영업일 내 시작·종료 예정인 고객이 없습니다.")).not.toBeInTheDocument();
+  expect(screen.getByText(cachedClient.name)).toBeInTheDocument();
+  expect(tileValues()).toEqual(["7", "0", "2", "1"]);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
-describe("cached data survives a failed refetch", () => {
-  it("keeps the cached summary numbers and shows one inline notice that retries only the summary", () => {
-    analyticsQuery.mockReturnValue({ data: cachedAnalytics, isLoading: false, isError: true, isFetching: false, refetch: retryAnalytics } as unknown as ReturnType<typeof useDashboardAnalytics>);
-    render(<DashboardPage />);
-    expect(screen.getByText("서비스 진행 중")).toBeInTheDocument();
-    expect(screen.getByText("7")).toBeInTheDocument();
-    expect(screen.queryByText("요약 정보를 불러오지 못했습니다.")).not.toBeInTheDocument();
-    const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent("최신 정보를 불러오지 못했습니다");
-    fireEvent.click(within(alert).getByRole("button", { name: /다시 시도/ }));
-    expect(retryAnalytics).toHaveBeenCalledTimes(1);
-    expect(retryClients).not.toHaveBeenCalled();
-  });
-
-  it("disables the summary notice's retry while the refetch is in flight", () => {
-    analyticsQuery.mockReturnValue({ data: cachedAnalytics, isLoading: false, isError: true, isFetching: true, refetch: retryAnalytics } as unknown as ReturnType<typeof useDashboardAnalytics>);
-    render(<DashboardPage />);
-    expect(screen.getByText("7")).toBeInTheDocument();
-    expect(within(screen.getByRole("alert")).getByRole("button", { name: /다시 시도/ })).toBeDisabled();
-  });
-
-  it("shows no alert after a successful summary load", () => {
-    analyticsQuery.mockReturnValue({ data: cachedAnalytics, isLoading: false, isError: false, isFetching: false, refetch: retryAnalytics } as unknown as ReturnType<typeof useDashboardAnalytics>);
-    render(<DashboardPage />);
-    expect(screen.getByText("7")).toBeInTheDocument();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  });
-
-  it("keeps the cached rows and pill counts and shows one inline notice that retries only the clients", () => {
-    clientsQuery.mockReturnValue({ allClients: [cachedClient], hasData: true, isLoading: false, isError: true, isFetching: false, refetch: retryClients } as unknown as ReturnType<typeof useInfiniteClients>);
-    render(<DashboardPage />);
-    expect(screen.getByText("홍길동")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /전체/ })).toHaveTextContent("1");
-    expect(screen.getByRole("button", { name: /전체/ })).not.toHaveTextContent("—");
-    expect(screen.queryByText("최근 현황을 불러오지 못했습니다.")).not.toBeInTheDocument();
-    expect(screen.queryByText("3영업일 내 시작·종료 예정인 고객이 없습니다.")).not.toBeInTheDocument();
-    const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent("최신 정보를 불러오지 못했습니다");
-    fireEvent.click(within(alert).getByRole("button", { name: /다시 시도/ }));
-    expect(retryClients).toHaveBeenCalledTimes(1);
-    expect(retryAnalytics).not.toHaveBeenCalled();
-  });
-
-  it("disables the clients notice's retry while the refetch is in flight", () => {
-    clientsQuery.mockReturnValue({ allClients: [cachedClient], hasData: true, isLoading: false, isError: true, isFetching: true, refetch: retryClients } as unknown as ReturnType<typeof useInfiniteClients>);
-    render(<DashboardPage />);
-    expect(screen.getByText("홍길동")).toBeInTheDocument();
-    expect(within(screen.getByRole("alert")).getByRole("button", { name: /다시 시도/ })).toBeDisabled();
-  });
-
-  it("shows the rows with no alert after a successful clients load", () => {
-    clientsQuery.mockReturnValue({ allClients: [cachedClient], isLoading: false, isError: false, isFetching: false, refetch: retryClients } as unknown as ReturnType<typeof useInfiniteClients>);
-    render(<DashboardPage />);
-    expect(screen.getByText("홍길동")).toBeInTheDocument();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  });
+it("keeps a cached empty result as a real empty state with zeros when a refetch fails", () => {
+  mockDue(emptyDue, { isError: true });
+  render(<DashboardPage />);
+  expect(screen.getByText(emptyMessage)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "전체 0" })).toBeInTheDocument();
+  expect(tileValues()).toEqual(["0", "0", "0", "0"]);
+  expect(screen.getByRole("alert")).toHaveTextContent("최신 정보를 불러오지 못했습니다");
 });
 
-describe("a paused load is loading, and a cached empty list is not a first-load failure", () => {
-  const pausedNoData = { data: undefined, isPending: true, isLoading: false, isError: false, isFetching: false, isPaused: true, status: "pending", fetchStatus: "paused" };
-
-  it("shows loading placeholders, no zeros, no empty text and no alert while both queries are paused with no data", () => {
-    clientsQuery.mockReturnValue({ ...pausedNoData, allClients: [], hasData: false, refetch: retryClients } as unknown as ReturnType<typeof useInfiniteClients>);
-    analyticsQuery.mockReturnValue({ ...pausedNoData, refetch: retryAnalytics } as unknown as ReturnType<typeof useDashboardAnalytics>);
-    const { container } = render(<DashboardPage />);
-    expect(screen.queryByText("0")).not.toBeInTheDocument();
-    expect(screen.queryByText("3영업일 내 시작·종료 예정인 고객이 없습니다.")).not.toBeInTheDocument();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(container.querySelector('[data-component$="_loading-skeleton"]')).not.toBeNull();
-    expect(container.querySelector(".filter-pill-skeleton")).not.toBeNull();
-    expect(screen.queryByRole("button", { name: /전체/ })).not.toBeInTheDocument();
-  });
-
-  it("shows the summary as loading, not as counts derived from the list, while only the summary query is paused with no data", () => {
-    clientsQuery.mockReturnValue({ allClients: [cachedClient], hasData: true, isLoading: false, isError: false, isFetching: false, refetch: retryClients } as unknown as ReturnType<typeof useInfiniteClients>);
-    analyticsQuery.mockReturnValue({ ...pausedNoData, refetch: retryAnalytics } as unknown as ReturnType<typeof useDashboardAnalytics>);
-    render(<DashboardPage />);
-    expect(screen.queryByText("서비스 진행 중")).not.toBeInTheDocument();
-    expect(screen.getByText("홍길동")).toBeInTheDocument();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  });
-
-  it("keeps showing cached rows when a refetch is paused", () => {
-    clientsQuery.mockReturnValue({ allClients: [cachedClient], hasData: true, isPaused: true, isLoading: false, isError: false, isFetching: false, refetch: retryClients } as unknown as ReturnType<typeof useInfiniteClients>);
-    analyticsQuery.mockReturnValue({ data: cachedAnalytics, isPaused: true, isLoading: false, isError: false, isFetching: false, refetch: retryAnalytics } as unknown as ReturnType<typeof useDashboardAnalytics>);
-    render(<DashboardPage />);
-    expect(screen.getByText("홍길동")).toBeInTheDocument();
-    expect(screen.getByText("7")).toBeInTheDocument();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  });
-
-  it("keeps a cached EMPTY client list as a real empty state with real zeros when its refetch fails", () => {
-    clientsQuery.mockReturnValue({ allClients: [], hasData: true, isLoading: false, isError: true, isFetching: false, refetch: retryClients } as unknown as ReturnType<typeof useInfiniteClients>);
-    render(<DashboardPage />);
-    expect(screen.getByText("3영업일 내 시작·종료 예정인 고객이 없습니다.")).toBeInTheDocument();
-    expect(screen.queryByText("최근 현황을 불러오지 못했습니다.")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /전체/ })).toHaveTextContent("0");
-    expect(screen.getByRole("button", { name: /전체/ })).not.toHaveTextContent("—");
-    expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(screen.getByRole("alert")).toHaveTextContent("최신 정보를 불러오지 못했습니다");
-  });
-
-  it("still treats a first-load failure as the failure panel with unknown counts", () => {
-    clientsQuery.mockReturnValue({ allClients: [], hasData: false, isLoading: false, isError: true, isFetching: false, refetch: retryClients } as unknown as ReturnType<typeof useInfiniteClients>);
-    render(<DashboardPage />);
-    expect(screen.getByRole("alert")).toHaveTextContent("최근 현황을 불러오지 못했습니다.");
-    expect(screen.getByRole("button", { name: /전체/ })).toHaveTextContent("—");
-    expect(screen.queryByText("3영업일 내 시작·종료 예정인 고객이 없습니다.")).not.toBeInTheDocument();
-  });
-
-  it("shows a successful empty list as an empty state with zeros and no alert", () => {
-    clientsQuery.mockReturnValue({ allClients: [], hasData: true, isLoading: false, isError: false, isFetching: false, refetch: retryClients } as unknown as ReturnType<typeof useInfiniteClients>);
-    render(<DashboardPage />);
-    expect(screen.getByText("3영업일 내 시작·종료 예정인 고객이 없습니다.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /전체/ })).toHaveTextContent("0");
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  });
+it("shows a successful empty result as an empty state with real zeros and no alert", () => {
+  render(<DashboardPage />);
+  expect(screen.getByText(emptyMessage)).toBeInTheDocument();
+  for (const name of ["전체 0", "시작 예정 0", "종료 예정 0"]) {
+    expect(screen.getByRole("button", { name })).toBeInTheDocument();
+  }
+  expect(tileValues()).toEqual(["0", "0", "0", "0"]);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 describe("client detail message history", () => {
   const openDetail = () => {
-    clientsQuery.mockReturnValue({ allClients: [cachedClient], isLoading: false, isError: false, isFetching: false, refetch: retryClients } as unknown as ReturnType<typeof useInfiniteClients>);
+    mockDue(cachedDue);
     render(<DashboardPage />);
-    fireEvent.click(screen.getByText("홍길동"));
+    fireEvent.click(screen.getByText(cachedClient.name));
   };
   const lastDetailProps = () => detailContent.mock.calls[detailContent.mock.calls.length - 1][0];
+
+  it("opens the detail with the client object from the tapped row", () => {
+    openDetail();
+    expect(lastDetailProps().client).toBe(cachedClient);
+  });
+
+  it("keeps the detail cache up to date and invalidates the due query after a client edit", () => {
+    openDetail();
+    const updatedClient = { ...cachedClient, name: "홍길동 수정" };
+
+    act(() => lastDetailProps().onClientUpdated?.(updatedClient));
+
+    expect(lastDetailProps().client).toBe(updatedClient);
+    expect(setQueryData).toHaveBeenCalledWith(expect.anything(), updatedClient);
+    expect(setQueriesData).toHaveBeenCalledWith(expect.anything(), expect.any(Function));
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: dashboardQueryKeys.dueAll() });
+  });
 
   it.each([
     { isPaused: true, hasData: false, isLoading: false, expected: true },

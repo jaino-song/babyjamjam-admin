@@ -1,3 +1,4 @@
+import { runInThisContext } from "node:vm";
 import { act, cleanup, renderHook } from "@testing-library/react";
 
 import { isoDateInKorea } from "@/lib/date/business-days";
@@ -81,4 +82,45 @@ it("removes the midnight timer and both event handlers on unmount", () => {
     document.dispatchEvent(new Event("visibilitychange"));
     window.dispatchEvent(new Event("focus"));
   }).not.toThrow();
+});
+
+it("checks a new Korea day only when visibility changes to visible", () => {
+  const visibility = jest.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const { result } = renderHook(useKoreaToday);
+  const first = result.current;
+
+  jest.setSystemTime(new Date("2026-06-10T15:01:00Z"));
+  visibility.mockReturnValue("hidden");
+  act(() => document.dispatchEvent(new Event("visibilitychange")));
+  expect(result.current).toBe(first);
+
+  visibility.mockReturnValue("visible");
+  act(() => document.dispatchEvent(new Event("visibilitychange")));
+  expect(isoDateInKorea(result.current)).toBe("2026-06-11");
+});
+
+it("refreshes at Korea midnight with the process time zone set to UTC", () => {
+  // Jest's process.env is a copy. Node's real environment changes the runtime time zone.
+  const nodeProcess = runInThisContext("process") as NodeJS.Process;
+  const previousZone = nodeProcess.env.TZ;
+  try {
+    nodeProcess.env.TZ = "UTC";
+    expect(new Date("2026-06-12T15:30:00Z").getHours()).toBe(15);
+
+    jest.setSystemTime(new Date("2026-06-12T14:59:00Z"));
+    const { result } = renderHook(useKoreaToday);
+    const beforeMidnight = result.current;
+    expect(isoDateInKorea(beforeMidnight)).toBe("2026-06-12");
+
+    act(() => jest.advanceTimersByTime(60_000));
+    const afterMidnight = result.current;
+    expect(afterMidnight).not.toBe(beforeMidnight);
+    expect(isoDateInKorea(afterMidnight)).toBe("2026-06-13");
+
+    act(() => jest.advanceTimersByTime(9 * 60 * 60 * 1000));
+    expect(result.current).toBe(afterMidnight);
+  } finally {
+    if (previousZone === undefined) delete nodeProcess.env.TZ;
+    else nodeProcess.env.TZ = previousZone;
+  }
 });

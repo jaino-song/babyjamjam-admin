@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
-import { KR_BUILTIN_HOLIDAYS, nextBusinessDayKr } from "../src/lib/date/business-days";
+import type { DashboardDueInfo } from "@babyjamjam/shared/utils/dashboard-due-window";
+import { KR_BUILTIN_HOLIDAYS } from "../src/lib/date/business-days";
 
 type MockEmployee = {
   id: number;
@@ -31,24 +32,18 @@ type MockClient = {
   documentStatus: string | null;
 };
 
-type ClientsApiResponse = {
-  data: MockClient[];
-  total: number;
-  page: number;
-  limit: number;
-  totalPages: number;
-};
+type DueClient = MockClient & { due: DashboardDueInfo };
 
-// Pin "today" so that the business-day window is deterministic.
-const TODAY_ISO = "2026-10-13"; // Tuesday, a business day
-const NEXT_BUSINESS_DAY = nextBusinessDayKr(TODAY_ISO);
+// The dashboard query uses the current Korea date in its cache key.
+const TODAY_ISO = "2026-10-13";
+const TOMORROW_ISO = "2026-10-14";
 
 const DEFAULT_STATS = {
-  activeClients: 1,
-  contractsNotSent: 2,
-  contractsPendingSignature: 3,
-  upcomingThisMonth: 4,
-  upcomingNextMonth: 5,
+  activeClients: 0,
+  contractsNotSent: 0,
+  contractsPendingSignature: 0,
+  upcomingThisMonth: 0,
+  upcomingNextMonth: 0,
 };
 
 function createMockClient({
@@ -83,32 +78,40 @@ function createMockClient({
   };
 }
 
-function createClientsResponse(clients: MockClient[], total = clients.length): ClientsApiResponse {
+function dueRow(client: Parameters<typeof createMockClient>[0], due: DashboardDueInfo): DueClient {
+  return { ...createMockClient(client), due };
+}
+
+function dueBody(data: DueClient[], {
+  page = 1,
+  total = data.length,
+  starting = data.filter(({ due }) => due.group === "starting").length,
+  stats = DEFAULT_STATS,
+} = {}) {
   return {
-    data: clients,
+    asOf: TODAY_ISO,
+    windowBusinessDays: 3,
+    stats,
+    counts: { starting, ending: total - starting, total },
+    data,
     total,
-    page: 1,
+    page,
     limit: 50,
-    totalPages: Math.max(1, Math.ceil(total / 50)),
+    totalPages: Math.ceil(total / 50),
   };
 }
 
-async function mockOverviewRoute(
+async function mockDueRoute(
   page: Page,
-  handler: () => { status?: number; body: unknown } | Promise<{ status?: number; body: unknown }>
+  handler: (params: URLSearchParams) => { status?: number; body: unknown },
 ) {
-  await page.route("**/api/dashboard/overview**", async (route) => {
-    const response = await handler();
+  await page.route("**/api/dashboard/due**", async (route) => {
+    const response = handler(new URL(route.request().url()).searchParams);
     await route.fulfill({
       status: response.status ?? 200,
-      contentType: "application/json",
-      body: JSON.stringify(response.body),
+      json: response.body,
     });
   });
-}
-
-function overviewBody(clients: MockClient[], total = clients.length) {
-  return { stats: DEFAULT_STATS, clients: createClientsResponse(clients, total) };
 }
 
 const ITEM = '[data-component="desktop_dashboard_split_activities-panel_list-panel_list_item"]';
@@ -116,7 +119,7 @@ const ITEM = '[data-component="desktop_dashboard_split_activities-panel_list-pan
 test.describe("Dashboard activities panel", () => {
   test.beforeEach(async ({ page }) => {
     await page.clock.setFixedTime(new Date(`${TODAY_ISO}T12:00:00+09:00`));
-    // Branch holiday calendar for the apps' business-day maths (built-in list, no branch changes).
+    // The customer detail panel still requests the branch holiday calendar.
     await page.route("**/api/branches/*/holidays**", async (route) => {
         const year = Number(new URL(route.request().url()).searchParams.get("year"));
         const holidays = KR_BUILTIN_HOLIDAYS
@@ -127,66 +130,61 @@ test.describe("Dashboard activities panel", () => {
   });
 
   test("lists upcoming starts before active service endings within three business days", async ({ page }) => {
-    await mockOverviewRoute(page, () => ({
-      body: overviewBody([
-        createMockClient({ id: 1, name: "내일종료", serviceStatus: "active", endDate: NEXT_BUSINESS_DAY }),
-        createMockClient({ id: 2, name: "오늘종료", serviceStatus: "active", endDate: TODAY_ISO }),
-        createMockClient({ id: 3, name: "교체요청", serviceStatus: "replacement_requested", endDate: NEXT_BUSINESS_DAY }),
-        createMockClient({ id: 4, name: "이미완료", serviceStatus: "completed", endDate: NEXT_BUSINESS_DAY }),
-        createMockClient({ id: 5, name: "금요일시작", serviceStatus: "waiting", startDate: "2026-10-16" }),
-        createMockClient({ id: 6, name: "오늘시작", serviceStatus: "waiting", startDate: TODAY_ISO }),
-        createMockClient({ id: 7, name: "월요일시작", serviceStatus: "waiting", startDate: "2026-10-19" }),
+    await mockDueRoute(page, () => ({
+      body: dueBody([
+        dueRow({ id: 6, name: "오늘시작", serviceStatus: "waiting", startDate: TODAY_ISO },
+          { group: "starting", date: TODAY_ISO, businessDaysLeft: 0 }),
+        dueRow({ id: 5, name: "금요일시작", serviceStatus: "waiting", startDate: "2026-10-16" },
+          { group: "starting", date: "2026-10-16", businessDaysLeft: 3 }),
+        dueRow({ id: 2, name: "오늘종료", endDate: TODAY_ISO },
+          { group: "ending", date: TODAY_ISO, businessDaysLeft: 0 }),
+        dueRow({ id: 1, name: "내일종료", endDate: TOMORROW_ISO },
+          { group: "ending", date: TOMORROW_ISO, businessDaysLeft: 1 }),
       ]),
     }));
 
     await page.goto("/dashboard");
-    await expect(page.getByRole("heading", { name: "최근 현황" })).toBeVisible();
 
-    const items = page.locator(ITEM);
-    await expect(items).toHaveCount(4);
-    await expect(items).toContainText(["오늘시작", "금요일시작", "오늘종료", "내일종료"]);
-    await expect(items).toContainText([
+    await expect(page.getByRole("heading", { name: "최근 현황" })).toBeVisible();
+    const rows = page.locator(ITEM);
+    await expect(rows.locator('[data-component$="_content-title"]')).toHaveText([
+      "오늘시작", "금요일시작", "오늘종료", "내일종료",
+    ]);
+    await expect(rows.locator('[data-component$="_content-subtitle"]')).toHaveText([
       "서비스 시작 오늘",
       "서비스 시작 3 영업일 남음",
       "서비스 종료 오늘",
       "서비스 종료 1 영업일 남음",
     ]);
-    await expect(page.getByText("교체요청")).toHaveCount(0);
-    await expect(page.getByText("이미완료")).toHaveCount(0);
-    await expect(page.getByText("월요일시작")).toHaveCount(0);
   });
 
-  test("derives the stat cards from the loaded clients", async ({ page }) => {
-    await mockOverviewRoute(page, () => ({
-      body: overviewBody([
-        createMockClient({ id: 1, name: "진행1", serviceStatus: "active", endDate: NEXT_BUSINESS_DAY }),
-        createMockClient({ id: 2, name: "진행2", serviceStatus: "active", endDate: "2026-11-30" }),
-        createMockClient({ id: 3, name: "대기", serviceStatus: "waiting", startDate: "2026-10-15" }),
-      ]),
+  test("shows the server counts in the stat cards", async ({ page }) => {
+    await mockDueRoute(page, () => ({
+      body: dueBody([
+        dueRow({ id: 1, name: "대기1", serviceStatus: "waiting", startDate: TODAY_ISO },
+          { group: "starting", date: TODAY_ISO, businessDaysLeft: 0 }),
+        dueRow({ id: 2, name: "대기2", serviceStatus: "waiting", startDate: TOMORROW_ISO },
+          { group: "starting", date: TOMORROW_ISO, businessDaysLeft: 1 }),
+      ], { total: 9, starting: 7, stats: { ...DEFAULT_STATS, activeClients: 31, contractsNotSent: 4 } }),
     }));
 
     await page.goto("/dashboard");
 
     const stat = (label: string) =>
-      page.locator('[data-slot="stat-mini-content"]').filter({ has: page.locator('[data-slot="stat-mini-label"]', { hasText: label }) });
-    await expect(stat("서비스 진행 중")).toContainText("2");
-    await expect(stat("3일 내 시작 예정").locator('[data-slot="stat-mini-value"]')).toHaveText("1");
-    await expect(stat("계약서 필요")).toContainText("0");
+      page.locator('[data-slot="stat-mini-content"]').filter({ has: page.locator('[data-slot="stat-mini-label"]', { hasText: label }) })
+        .locator('[data-slot="stat-mini-value"]');
+    await expect(stat("서비스 진행 중")).toHaveText("31");
+    await expect(stat("3일 내 시작 예정")).toHaveText("7");
+    await expect(stat("계약서 필요")).toHaveText("4");
   });
 
   test("detail panel opens when clicking an activity item", async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 812 });
 
-    await mockOverviewRoute(page, () => ({
-      body: overviewBody([
-        createMockClient({
-          id: 1,
-          name: "김종료",
-          address: "서울시 강남구",
-          phone: "010-1111-2222",
-          serviceStatus: "active",
-          endDate: NEXT_BUSINESS_DAY,
-        }),
+    await mockDueRoute(page, () => ({
+      body: dueBody([
+        dueRow({ id: 1, name: "김종료", endDate: TOMORROW_ISO },
+          { group: "ending", date: TOMORROW_ISO, businessDaysLeft: 1 }),
       ]),
     }));
 
@@ -215,21 +213,21 @@ test.describe("Dashboard activities panel", () => {
   test("shows error state with retry button on API failure", async ({ page }) => {
     let shouldFail = true;
 
-    await mockOverviewRoute(page, () => {
+    await mockDueRoute(page, () => {
       if (shouldFail) {
-        return { status: 500, body: { message: "Internal Server Error" } };
+        return { status: 422, body: { message: "Invalid request" } };
       }
       return {
-        body: overviewBody([
-          createMockClient({ id: 1, name: "김종료", serviceStatus: "active", endDate: NEXT_BUSINESS_DAY }),
+        body: dueBody([
+          dueRow({ id: 1, name: "김종료", endDate: TOMORROW_ISO },
+            { group: "ending", date: TOMORROW_ISO, businessDaysLeft: 1 }),
         ]),
       };
     });
 
     await page.goto("/dashboard");
 
-    // The overview retries 500 responses after 1, 2, and 4 seconds.
-    await expect(page.getByText("데이터를 불러올 수 없습니다")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText("데이터를 불러올 수 없습니다")).toBeVisible();
     const retryButton = page.getByRole("button", { name: "다시 시도" });
     await expect(retryButton).toBeVisible();
 
@@ -239,7 +237,7 @@ test.describe("Dashboard activities panel", () => {
   });
 
   test("shows empty state when no service starts or ends within the due window", async ({ page }) => {
-    await mockOverviewRoute(page, () => ({ body: overviewBody([]) }));
+    await mockDueRoute(page, () => ({ body: dueBody([]) }));
 
     await page.goto("/dashboard");
 
@@ -249,40 +247,30 @@ test.describe("Dashboard activities panel", () => {
 
   test("loads the next client page when more clients exist than the first page holds", async ({ page }) => {
     const pageRequests: string[] = [];
-    await mockOverviewRoute(page, () => ({
-      body: {
-        stats: DEFAULT_STATS,
-        clients: {
-          data: [createMockClient({ id: 1, name: "첫페이지", serviceStatus: "active", endDate: NEXT_BUSINESS_DAY })],
-          total: 100,
-          page: 1,
-          limit: 50,
-          totalPages: 2,
-        },
-      },
-    }));
-    await page.route("**/api/clients?*", async (route) => {
-      const url = new URL(route.request().url());
-      pageRequests.push(url.searchParams.get("page") ?? "");
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          data: [createMockClient({ id: 2, name: "둘째페이지", serviceStatus: "active", endDate: NEXT_BUSINESS_DAY })],
-          total: 100,
-          page: 2,
-          limit: 50,
-          totalPages: 2,
-        }),
-      });
+    const due = { group: "ending", date: TOMORROW_ISO, businessDaysLeft: 1 } as const;
+    const firstPage = Array.from({ length: 50 }, (_, index) =>
+      dueRow({ id: index + 1, name: `첫페이지 ${index + 1}`, endDate: TOMORROW_ISO }, due),
+    );
+    const secondPage = [dueRow({ id: 51, name: "둘째페이지", endDate: TOMORROW_ISO }, due)];
+
+    await mockDueRoute(page, (params) => {
+      const requestedPage = params.get("page") ?? "";
+      pageRequests.push(requestedPage);
+      const pageNumber = Number(requestedPage);
+      return { body: dueBody(pageNumber === 2 ? secondPage : firstPage, { total: 51, page: pageNumber }) };
     });
 
     await page.goto("/dashboard");
 
-    await expect(page.locator(ITEM).filter({ hasText: "첫페이지" })).toBeVisible();
-    await expect(page.locator(ITEM).filter({ hasText: "둘째페이지" })).toBeVisible();
-    expect(pageRequests).toEqual(["2"]);
-    // Infinite scroll replaced the old "전체 고객 보기" overflow link.
+    const rows = page.locator(ITEM);
+    await expect(rows.first()).toContainText("첫페이지 1");
+    expect(pageRequests).toEqual(["1"]);
+    const listContent = page.locator('[data-component="desktop_dashboard_split_activities-panel_list-panel"] [data-slot="list-panel-content"]');
+    await listContent.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+
+    await expect(rows).toHaveCount(51);
+    await expect(rows.last()).toContainText("둘째페이지");
+    expect(pageRequests).toEqual(["1", "2"]);
     await expect(page.getByRole("link", { name: /전체 고객 보기/ })).toHaveCount(0);
   });
 });

@@ -2,19 +2,13 @@
 
 import { redirect, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  isServiceEndingWithinDueWindow,
-  isServiceStartingWithinDueWindow,
-} from "@babyjamjam/shared/utils/dashboard-due-window";
+import type { DashboardDueInfo } from "@babyjamjam/shared/utils/dashboard-due-window";
 
-import {
-  fetchDashboardClientPage,
-  useDashboardOverview,
-} from "@/hooks/useDashboardStats";
-import { Client } from "@/lib/client/types";
-import { normalizeIsoDate } from "@/lib/dashboard/client-due";
-import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
+import { useClient } from "@/hooks/useClients";
+import { useDashboardDue } from "@/hooks/useDashboardStats";
 import { useKoreaToday } from "@/hooks/useKoreaToday";
+import type { Client } from "@/lib/client/types";
+import { isoDateInKorea } from "@/lib/date/business-days";
 import { useInitialUser } from "@/providers/UserProvider";
 import {
   StatsBar,
@@ -45,56 +39,56 @@ import { Block } from "@/components/app/v3/Block";
 
 const DASHBOARD_STAT_KEYS = [
   { icon: Users, valueKey: "activeClients" as const, label: "서비스 진행 중", colorIndex: 0, counter: "명" },
-  { icon: Calendar, valueKey: "upcomingSoon" as const, label: "3일 내 시작 예정", colorIndex: 1, counter: "건" },
-  { icon: Send, valueKey: "contractsRequired" as const, label: "계약서 필요", colorIndex: 3, counter: "건" },
+  { icon: Calendar, valueKey: "starting" as const, label: "3일 내 시작 예정", colorIndex: 1, counter: "건" },
+  { icon: Send, valueKey: "contractsNotSent" as const, label: "계약서 필요", colorIndex: 3, counter: "건" },
 ];
-
-function compareByServiceDate(dateKey: "startDate" | "endDate") {
-  return (a: Client, b: Client) => {
-    const aDate = normalizeIsoDate(a[dateKey]) ?? "";
-    const bDate = normalizeIsoDate(b[dateKey]) ?? "";
-    return aDate.localeCompare(bDate) || a.id - b.id;
-  };
-}
 
 export default function DashboardPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const day = isoDateInKorea(useKoreaToday());
   const {
-    data: overview,
-    isLoading: isOverviewLoading,
-    isPaused: overviewPaused,
-    isError: overviewError,
-    isFetching: overviewFetching,
-    refetch: refetchOverview,
-  } = useDashboardOverview(50);
-  const overviewLoading = isOverviewLoading || (overviewPaused && overview === undefined);
+    data,
+    isLoading,
+    isPaused,
+    isError,
+    isFetching,
+    hasNextPage,
+    isFetchingNextPage,
+    fetchNextPage,
+    refetch,
+  } = useDashboardDue(day);
+  const firstPage = data?.pages[0];
+  const dashboardLoading = !firstPage && (isLoading || isPaused);
   const user = useInitialUser();
-  // Display-only: the built-in calendar stands in until the branch calendar loads.
-  const { calendar } = useBusinessDayCalendar();
-  const [selectedClient, setSelectedClient] = useState<Client | null>(null);
-  const [extraClientPages, setExtraClientPages] = useState<Client[][]>([]);
-  const [isFetchingNextClients, setIsFetchingNextClients] = useState(false);
+  const [selection, setSelection] = useState<{ urlClientId: string | null; client: Client | null }>({
+    urlClientId: null,
+    client: null,
+  });
   const dashboardClientIdParam = searchParams.get("clientId");
+  const numericId = Number(dashboardClientIdParam);
+  const dashboardClientId = Number.isInteger(numericId) && numericId > 0 ? numericId : null;
 
-  const dashboardClientId = useMemo(() => {
-    if (!dashboardClientIdParam) {
-      return null;
+  const dueRows = useMemo(() => {
+    const rows = new Map<number, { client: Client; due: DashboardDueInfo }>();
+    for (const page of data?.pages ?? []) {
+      for (const { due, ...client } of page.data) {
+        if (!rows.has(client.id)) rows.set(client.id, { client, due });
+      }
     }
+    return [...rows.values()];
+  }, [data?.pages]);
 
-    const numericId = Number(dashboardClientIdParam);
-    return Number.isInteger(numericId) && numericId > 0 ? numericId : null;
-  }, [dashboardClientIdParam]);
-
-  const initialClientsPage = overview?.clients;
-
-  const clients = useMemo(() => {
-    const initialClients = initialClientsPage?.data ?? [];
-    return [...initialClients, ...extraClientPages.flat()];
-  }, [extraClientPages, initialClientsPage?.data]);
-
-  const hasMoreClients = Boolean(
-    initialClientsPage && 1 + extraClientPages.length < initialClientsPage.totalPages
+  const listedClientForLink = dueRows.find(({ client }) => client.id === dashboardClientId)?.client;
+  const lookupId = listedClientForLink ? 0 : dashboardClientId ?? 0;
+  const lookup = useClient(lookupId);
+  const lookupData = lookup.data;
+  const lookedUpClient = lookupId !== 0 && lookupData && typeof lookupData === "object"
+    && typeof lookupData.id === "number" && lookupData.id === lookupId ? lookupData : undefined;
+  const lookupStatus = (lookup.error as { response?: { status?: unknown } } | null)?.response?.status;
+  const lookupUnavailable = !lookup.isFetching && !lookup.isPaused && (
+    (lookup.isSuccess && !lookedUpClient) ||
+    (lookup.isError && (lookupStatus === 404 || lookupStatus === 403))
   );
 
   const updateDashboardClientQuery = useCallback((clientId: number | null) => {
@@ -117,122 +111,70 @@ export default function DashboardPage() {
     router.replace(nextQuery ? `/dashboard?${nextQuery}` : "/dashboard", { scroll: false });
   }, [router, searchParams]);
 
-  const fetchNextClients = useCallback(async () => {
-    if (!initialClientsPage || isFetchingNextClients || !hasMoreClients) return;
-
-    setIsFetchingNextClients(true);
-    try {
-      const nextPage = 2 + extraClientPages.length;
-      const page = await fetchDashboardClientPage(nextPage, initialClientsPage.limit);
-      setExtraClientPages((prev) => [...prev, page.data]);
-    } finally {
-      setIsFetchingNextClients(false);
-    }
-  }, [extraClientPages.length, hasMoreClients, initialClientsPage, isFetchingNextClients]);
-
-  const refetchClients = useCallback(async () => {
-    setExtraClientPages([]);
-    await refetchOverview();
-  }, [refetchOverview]);
-
-  const handleSelectClient = useCallback((client: Client) => {
-    setSelectedClient(client);
-    updateDashboardClientQuery(client.id);
-  }, [updateDashboardClientQuery]);
-
-  const handleClearSelectedClient = useCallback(() => {
-    setSelectedClient(null);
-    updateDashboardClientQuery(null);
-  }, [updateDashboardClientQuery]);
+  const [loadMoreRequest, setLoadMoreRequest] = useState<{
+    day: string;
+    promise: ReturnType<typeof fetchNextPage>;
+  }>();
+  const pendingLoadMore = loadMoreRequest?.day === day ? loadMoreRequest?.promise : undefined;
+  const loadMore = useCallback(() => {
+    setLoadMoreRequest({ day, promise: fetchNextPage({ cancelRefetch: false }) });
+  }, [day, fetchNextPage]);
+  const retry = useCallback(() => void refetch(), [refetch]);
 
   useEffect(() => {
-    if (!dashboardClientIdParam) {
-      return;
-    }
+    const promise = loadMoreRequest?.promise;
+    if (!promise) return;
+    // Let the sentinel disarm for a render even when Query batches fetch state changes.
+    void promise.then(() => {
+      setLoadMoreRequest((current) => current === loadMoreRequest ? undefined : current);
+    });
+  }, [loadMoreRequest]);
 
-    if (dashboardClientId === null) {
-      updateDashboardClientQuery(null);
-      return;
-    }
+  const handleSelectClient = useCallback((client: Client) => {
+    setSelection({ urlClientId: dashboardClientIdParam, client });
+    updateDashboardClientQuery(client.id);
+  }, [dashboardClientIdParam, updateDashboardClientQuery]);
 
-    const matchingClient = clients.find((client) => client.id === dashboardClientId);
-    if (matchingClient) {
-      setSelectedClient((current) => (
-        current?.id === matchingClient.id ? current : matchingClient
-      ));
-      return;
-    }
+  const handleClearSelectedClient = useCallback(() => {
+    setSelection({ urlClientId: dashboardClientIdParam, client: null });
+    updateDashboardClientQuery(null);
+  }, [dashboardClientIdParam, updateDashboardClientQuery]);
 
-    if (!overviewLoading && hasMoreClients && !isFetchingNextClients) {
-      void fetchNextClients();
-      return;
-    }
+  const removeClientLink = dashboardClientIdParam !== null
+    && (dashboardClientId === null || (!listedClientForLink && lookupUnavailable));
 
-    if (!overviewLoading && !overviewError && !hasMoreClients && !isFetchingNextClients) {
-      updateDashboardClientQuery(null);
-    }
-  }, [
-    clients,
-    dashboardClientId,
-    dashboardClientIdParam,
-    fetchNextClients,
-    hasMoreClients,
-    isFetchingNextClients,
-    overviewError,
-    overviewLoading,
-    updateDashboardClientQuery,
-  ]);
+  useEffect(() => {
+    if (removeClientLink) updateDashboardClientQuery(null);
+  }, [removeClientLink, updateDashboardClientQuery]);
 
-  const koreaToday = useKoreaToday();
-  const { dueRows, startingCount, now } = useMemo(() => {
-    const seenClientIds = new Set<number>();
-    const starting: Client[] = [];
-    const ending: Client[] = [];
+  const clientForLink = listedClientForLink ?? (lookup.isSuccess && !lookup.isPaused ? lookedUpClient : undefined);
+  // Keep the detail open during URL updates initiated by the list, and remember the
+  // resolved client if a later due response moves it off the loaded pages.
+  const selectionMatchesLink = selection.urlClientId === dashboardClientIdParam || selection.client?.id === dashboardClientId;
+  const selectedClient = selectionMatchesLink ? selection.client : clientForLink ?? null;
+  if (selection.urlClientId !== dashboardClientIdParam && (selectedClient || dashboardClientIdParam === null)) {
+    setSelection({ urlClientId: dashboardClientIdParam, client: selectedClient });
+  }
 
-    for (const client of clients) {
-      if (seenClientIds.has(client.id)) continue;
-      seenClientIds.add(client.id);
-      if (isServiceStartingWithinDueWindow(client, koreaToday, calendar)) {
-        starting.push(client);
-      } else if (isServiceEndingWithinDueWindow(client, koreaToday, calendar)) {
-        ending.push(client);
-      }
-    }
-
-    return {
-      dueRows: [
-        ...starting.sort(compareByServiceDate("startDate")).map((client) => ({ client, group: "start" as const })),
-        ...ending.sort(compareByServiceDate("endDate")).map((client) => ({ client, group: "end" as const })),
-      ],
-      startingCount: starting.length,
-      now: koreaToday,
-    };
-  }, [calendar, clients, koreaToday]);
-
-  const dashboardStats = useMemo(() => {
-    return {
-      activeClients: clients.filter((client) => client.serviceStatus === "active").length,
-      upcomingSoon: startingCount,
-      // Counts the same badge the clients page renders, so both surfaces agree.
-      contractsRequired: clients.filter((client) => (
-        client.badges?.some((badge) => badge.key === "contract_required")
-      )).length,
-    };
-  }, [clients, startingCount]);
+  const dashboardStats = {
+    activeClients: firstPage?.stats.activeClients,
+    starting: firstPage?.counts.starting,
+    contractsNotSent: firstPage?.stats.contractsNotSent,
+  };
 
   const selectedClientData = useMemo(() => {
-    if (!selectedClient) return null;
-    const listedClient = clients.find((client) => client.id === selectedClient.id);
+    if (!selectedClient || removeClientLink) return null;
+    const listedClient = dueRows.find(({ client }) => client.id === selectedClient.id)?.client;
     if (listedClient && listedClient.bookingConfirmedAt == null && selectedClient.bookingConfirmedAt != null) {
       return { ...listedClient, bookingConfirmedAt: selectedClient.bookingConfirmedAt, serviceStatus: selectedClient.serviceStatus };
     }
-    return listedClient ?? selectedClient;
-  }, [clients, selectedClient]);
+    return listedClient ?? (lookedUpClient?.id === selectedClient.id ? lookedUpClient : selectedClient);
+  }, [dueRows, lookedUpClient, removeClientLink, selectedClient]);
 
   const handleBookingConfirmed = useCallback((booking: Pick<Client, "id" | "bookingConfirmedAt" | "serviceStatus">) => {
-    setSelectedClient((currentClient) => currentClient?.id === booking.id
-      ? { ...currentClient, bookingConfirmedAt: booking.bookingConfirmedAt, serviceStatus: booking.serviceStatus }
-      : currentClient);
+    setSelection((current) => current.client?.id === booking.id
+      ? { ...current, client: { ...current.client, bookingConfirmedAt: booking.bookingConfirmedAt, serviceStatus: booking.serviceStatus } }
+      : current);
   }, []);
 
   if (!user) {
@@ -248,11 +190,11 @@ export default function DashboardPage() {
       <Block name="desktop_dashboard_stats" className="shrink-0">
         <StatsBar
           name="desktop_dashboard" showDocumentJobs="whenActive"
-          isLoading={overviewLoading}
+          isLoading={dashboardLoading}
           density="responsive-square"
           items={DASHBOARD_STAT_KEYS.map((s) => ({
             icon: s.icon,
-            value: overviewError && overview === undefined ? "—" : dashboardStats[s.valueKey],
+            value: dashboardStats[s.valueKey] ?? "—",
             label: s.label,
             counter: s.counter,
             colorIndex: s.colorIndex,
@@ -273,27 +215,26 @@ export default function DashboardPage() {
             data-slot="activities-panel"
             className="h-full min-h-0 flex flex-col"
           >
-            {overviewError && overview !== undefined ? (
+            {isError && firstPage ? (
               <QueryErrorState
                 dataComponent="desktop_dashboard_split_activities-panel_load-error"
                 size="inline"
                 title="최신 정보를 불러오지 못했습니다"
-                onRetry={() => void refetchOverview()}
-                isRetrying={overviewFetching}
+                onRetry={retry}
+                isRetrying={isFetching}
               />
             ) : null}
             <RecentActivitiesPanel
               items={dueRows}
-              calendar={calendar}
-              today={now}
-              isLoading={overviewLoading}
-              isError={overviewError && overview === undefined}
-              onRetry={() => refetchClients()}
+              asOf={firstPage?.asOf ?? ""}
+              isLoading={dashboardLoading}
+              isError={isError && !firstPage}
+              onRetry={retry}
               selectedId={selectedClientData?.id}
               onSelect={handleSelectClient}
-              hasMore={hasMoreClients}
-              onLoadMore={() => void fetchNextClients()}
-              isFetchingMore={isFetchingNextClients}
+              hasMore={hasNextPage && !isError && !pendingLoadMore}
+              onLoadMore={loadMore}
+              isFetchingMore={isFetchingNextPage}
             />
           </Block>
 
