@@ -1,7 +1,9 @@
 import { ClientDueDateSchedulerService } from "application/services/client-due-date-scheduler.service";
-import { MessageTriggerService } from "application/services/message-trigger.service";
+import { ClientAutomationSourceChangedError, MessageTriggerService } from "application/services/message-trigger.service";
 import { MessageAutomationIntentService } from "application/services/message-automation-intent.service";
 import { PrismaService } from "infrastructure/database/prisma.service";
+import { captureBackendError } from "infrastructure/observability/service-record-sentry";
+import { Logger } from "@nestjs/common";
 import { createSchedulerLeaseMock } from "../utils/mocks/scheduler-lease.mock";
 import { createLifecycleTransactionProbe } from "../utils/lifecycle-transaction-probe";
 
@@ -364,6 +366,46 @@ describe("ClientDueDateSchedulerService", () => {
             includePast: false,
             suppressGreeting: false,
         });
+    });
+
+    it.each([
+        [new ClientAutomationSourceChangedError(), false],
+        [new Error("trigger sync failed"), true],
+    ] as const)("warns for a source change and reports other fulfilment failures (%s)", async (error, report) => {
+        const dueDate = new Date("2026-06-19T00:00:00.000Z");
+        prismaService.client.findMany.mockResolvedValue([{ id: 17, branchId: "branch-1", dueDate }]);
+        const intent = { persistClientIntent: jest.fn(), fulfillClientIntent: jest.fn().mockRejectedValue(error) };
+        const prisma = {
+            ...prismaService,
+            $transaction: async (work: (tx: typeof prismaService) => Promise<unknown>) => work(prismaService),
+        };
+        const scheduler = new ClientDueDateSchedulerService(
+            prisma as unknown as PrismaService,
+            createSchedulerLeaseMock(),
+            undefined,
+            undefined,
+            intent as unknown as MessageAutomationIntentService,
+        );
+        const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+        const logError = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+        try {
+            await expect(scheduler.copyUpcomingDueDatesToStartDates(dueDate)).resolves.toBe(1);
+            expect(intent.fulfillClientIntent).toHaveBeenCalledTimes(1);
+            expect(captureBackendError).toHaveBeenCalledTimes(report ? 1 : 0);
+            if (report) {
+                expect(captureBackendError).toHaveBeenCalledWith(error, {
+                    handled: true, operation: "client-due-date-scheduler:sync-rules",
+                });
+                expect(logError).toHaveBeenCalledTimes(1);
+                expect(warn).not.toHaveBeenCalled();
+            } else {
+                expect(warn).toHaveBeenCalledWith(expect.stringContaining(error.message));
+                expect(logError).not.toHaveBeenCalled();
+            }
+        } finally {
+            warn.mockRestore();
+            logError.mockRestore();
+        }
     });
 
     it("skips the run when the scheduler lease is not held", async () => {

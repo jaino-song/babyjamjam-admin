@@ -17,13 +17,14 @@ import {
     persistClientMessageAutomationIntent,
     persistEmployeeProfileRefreshMessageAutomationIntent,
     persistScheduleMessageAutomationIntent,
+    readTaskAutomationReference,
+    readTemplateVariables,
 } from "./message-automation-intent-writer";
 import { fulfillClientMessageAutomationIntent } from "./client-message-automation-intent-fulfiller";
-import { MessageTriggerService } from "./message-trigger.service";
+import { ClientAutomationSourceChangedError, MessageTriggerService } from "./message-trigger.service";
 import { ServiceRecordLinkService } from "./service-record-link.service";
 import { SchedulerLeaseService } from "./scheduler-lease.service";
 import type { AgentAutomationTaskCommitReference } from "domain/entities/agent-automation-consent";
-import { parseAgentAutomationTaskCommitReference } from "application/agent/agent-automation-storage.schema";
 
 const CLAIM_LEASE_MINUTES = 10;
 const RETRY_DELAY_MS = 5 * 60 * 1000;
@@ -306,13 +307,15 @@ export class MessageAutomationIntentService {
             try {
                 if (await this.fulfillCandidate(candidate)) fulfilled += 1;
             } catch (error) {
-                try {
-                    captureBackendError(error instanceof Error ? error : new Error("Message automation intent retry failed"), {
-                        handled: true,
-                        operation: "message-automation-intent:retry",
-                    });
-                } catch {
-                    // Reporting must not interrupt background processing.
+                if (!(error instanceof ClientAutomationSourceChangedError)) {
+                    try {
+                        captureBackendError(error instanceof Error ? error : new Error("Message automation intent retry failed"), {
+                            handled: true,
+                            operation: "message-automation-intent:retry",
+                        });
+                    } catch {
+                        // Reporting must not interrupt background processing.
+                    }
                 }
                 this.logger.warn(
                     `[Message Automation Intent] Retry failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -436,12 +439,12 @@ export class MessageAutomationIntentService {
             await this.discardOrphanedIntent(candidate.id, expectedVersion);
             return false;
         }
-        const variables = this.readTemplateVariables(candidate.payload);
+        const variables = readTemplateVariables(candidate.payload);
         const kind = variables["intentKind"];
         const includePast = variables["includePast"] === "true";
         const replaceExisting = variables["replaceExisting"] === "true";
         const taskOrigin = variables["taskOrigin"] === "true";
-        const taskReference = this.readTaskAutomationReference(candidate.payload);
+        const taskReference = readTaskAutomationReference(candidate.payload);
         // Task-origin retries must carry a strict digest-only pointer to the
         // terminal records committed by the task. An unexpected or malformed
         // carrier is quarantined instead of reaching rule materialization.
@@ -574,37 +577,11 @@ export class MessageAutomationIntentService {
         }
     }
 
-    private readTemplateVariables(payload: Prisma.JsonValue): Record<string, string> {
-        if (!payload || Array.isArray(payload) || typeof payload !== "object") return {};
-        const variables = payload["templateVariables"];
-        if (!variables || Array.isArray(variables) || typeof variables !== "object") return {};
-        return Object.fromEntries(
-            Object.entries(variables).filter(
-                (entry): entry is [string, string] => typeof entry[1] === "string",
-            ),
-        );
-    }
-
     private readEmployeeId(payload: Prisma.JsonValue): number | null {
         if (!payload || Array.isArray(payload) || typeof payload !== "object") return null;
         const employeeId = payload["employeeId"];
         return typeof employeeId === "number" && Number.isSafeInteger(employeeId) && employeeId > 0
             ? employeeId
             : null;
-    }
-
-    /**
-     * Return undefined for a legacy payload with no carrier, null for an
-     * explicitly supplied but invalid carrier, and the strict parsed value for
-     * a valid task-origin reference. Keeping these cases separate lets legacy
-     * ordinary intents continue to reconcile while malformed task intents fail
-     * closed.
-     */
-    private readTaskAutomationReference(
-        payload: Prisma.JsonValue,
-    ): AgentAutomationTaskCommitReference | null | undefined {
-        if (!payload || Array.isArray(payload) || typeof payload !== "object") return undefined;
-        if (!Object.prototype.hasOwnProperty.call(payload, "taskAutomationReference")) return undefined;
-        return parseAgentAutomationTaskCommitReference(payload["taskAutomationReference"]);
     }
 }
