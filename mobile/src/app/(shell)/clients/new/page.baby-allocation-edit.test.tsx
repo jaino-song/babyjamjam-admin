@@ -4,6 +4,7 @@ import { createProblemDetails } from "@babyjamjam/shared";
 
 import { isClientAllocationBodyTooLarge } from "@/components/app/clients/client-baby-allocation";
 import { clientQueryKeys } from "@/hooks/useClients";
+import { voucherQueryKeys } from "@/hooks/useVoucherData";
 import { api } from "@/lib/api/client";
 import type { Client } from "@/lib/client/types";
 import { eformsignApi } from "@/services/api";
@@ -29,7 +30,6 @@ const mockEmpty: never[] = [];
 let mockContractPrefill: Record<string, unknown>;
 let mockEmployeesLoading: boolean;
 let mockLoadingPriceType: string | undefined;
-let mockVoucherYears: { data?: number[]; isPending: boolean; isError?: boolean };
 let mockMissingCatalogYear: number | undefined;
 const mockBuildClientEditPrefill = jest.fn(() => mockContractPrefill);
 
@@ -46,12 +46,12 @@ jest.mock("@/hooks/useEmployees", () => ({
   useEmployees: () => ({ data: mockEmployeesLoading ? undefined : mockEmployees, isLoading: mockEmployeesLoading }),
 }));
 jest.mock("@/hooks/useVoucherData", () => ({
+  ...jest.requireActual("@/hooks/useVoucherData"),
   useAllVoucherPrices: () => ({ data: mockEmpty }),
   useOutOfPocketPriceInfos: () => ({ data: mockEmpty }),
   useVoucherPriceInfos: (type: string, year: number) => type === mockLoadingPriceType
     ? { isLoading: true }
     : { data: year === mockMissingCatalogYear ? mockEmpty : mockPrices[type] },
-  useVoucherYears: () => mockVoucherYears,
 }));
 jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("@/hooks/useServiceRecords", () => ({}));
@@ -84,7 +84,8 @@ jest.mock("@/components/app/clients/EmployeeAutocomplete", () => ({
   ),
 }));
 
-const get = jest.mocked(api.get);
+const get = jest.fn<ReturnType<typeof api.get>, Parameters<typeof api.get>>();
+const getYears = jest.fn<ReturnType<typeof api.get>, []>();
 const getContract = jest.mocked(eformsignApi.getDocument);
 const allocationBodySizeCheck = jest.mocked(isClientAllocationBodyTooLarge);
 const key = clientQueryKeys.detail(7);
@@ -203,11 +204,14 @@ function rejectAllocation(pointer: string) {
 beforeEach(() => {
   store.getState().reset();
   get.mockReset();
+  getYears.mockReset().mockResolvedValue({ data: mockYears });
+  jest.mocked(api.get).mockReset().mockImplementation((...args) =>
+    args[0] === "/voucher-price-infos/years" ? getYears() : get(...args),
+  );
   getContract.mockReset();
   mockContractPrefill = {};
   mockEmployeesLoading = false;
   mockLoadingPriceType = undefined;
-  mockVoucherYears = { data: mockYears, isPending: false };
   mockMissingCatalogYear = undefined;
   mockBuildClientEditPrefill.mockClear();
   allocationBodySizeCheck.mockClear();
@@ -473,72 +477,71 @@ it.each([
   expect(await saved()).toEqual(body);
 });
 
-function renderWithVoucherYearsPending(client: Client) {
-  mockVoucherYears = { isPending: true };
-  get.mockResolvedValue({ data: client });
-  const { queryClient, rerender } = renderWizard();
-  return () => rerender(
-    <QueryClientProvider client={queryClient}><NewClientPage /></QueryClientProvider>,
-  );
+function deferVoucherYears() {
+  let resolveYears: (years: number[]) => void = () => { throw new Error("Voucher years were not requested"); };
+  getYears.mockImplementationOnce(() => new Promise((resolve) => {
+    resolveYears = (years) => resolve({ data: years });
+  }));
+  return (years: number[]) => resolveYears(years);
 }
 
-async function openWithContractAndVoucherYearsPending(type: string) {
-  const rerenderWizard = renderWithVoucherYearsPending(unconfirmed({
+async function openWithContractSecondary(type: string) {
+  const view = await open(unconfirmed({
     ...signedContract({ secondaryEmployeeName: "이보조" }),
     type,
     providers: [providers[0]],
   }));
   await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalled());
-  return rerenderWizard;
+  return view;
 }
 
-it("withholds the edit form until voucher years settle", async () => {
-  const client = confirmed();
-  const rerenderWizard = renderWithVoucherYearsPending(client);
+it("opens and saves an out-of-pocket address edit while voucher years are pending", async () => {
+  deferVoucherYears();
+  const client = unconfirmed({ voucherClient: false, type: null });
+  get.mockResolvedValue({ data: client });
+  const { queryClient } = renderWizard();
   await waitFor(() => expect(store.getState().name).toBe(client.name));
-
-  expect(screen.getByRole("status", { name: "불러오는 중" })).toBeVisible();
-  expect(screen.getByRole("heading", { name: "기본 정보" })).toBeVisible();
-  expect(document.querySelector("input, select, textarea")).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "다음" })).toBeDisabled();
-
-  mockVoucherYears = { data: [2025], isPending: false };
-  rerenderWizard();
-  expect(screen.queryByRole("status", { name: "불러오는 중" })).not.toBeInTheDocument();
-  expect(await screen.findByRole("textbox", { name: /^이름/ })).toBeVisible();
+  expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status).toBe("pending");
+  expect(field("name")).toBeVisible();
   expect(field("name")).toHaveValue(client.name);
+  expect(field("address")).toBeVisible();
   expect(screen.getByRole("button", { name: "다음" })).toBeEnabled();
-});
-
-it("shows the client retry state even while voucher years are pending", async () => {
-  get.mockRejectedValueOnce(new Error("Client request failed"));
-  const client = confirmed();
-  const rerenderWizard = renderWithVoucherYearsPending(client);
-
-  const retry = await screen.findByRole("button", { name: "다시 시도" });
-  expect(screen.queryByRole("status", { name: "불러오는 중" })).not.toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "기본 정보" })).toBeVisible();
-  fireEvent.click(retry);
-  await waitFor(() => expect(store.getState().name).toBe(client.name));
-  expect(screen.getByRole("status", { name: "불러오는 중" })).toBeVisible();
-
-  mockVoucherYears = { data: [2025], isPending: false };
-  rerenderWizard();
-  expect(await screen.findByRole("textbox", { name: /^이름/ })).toBeVisible();
-});
-
-it("saves the contract secondary with an address-only edit after voucher years settle", async () => {
-  const rerenderWizard = await openWithContractAndVoucherYearsPending("B가2형");
-
-  mockVoucherYears = { data: [2025], isPending: false };
-  rerenderWizard();
-  await screen.findByRole("textbox", { name: /^이름/ });
   choose(field("address"), "인천시 연수구");
   fireEvent.click(screen.getByRole("button", { name: "다음" }));
   fireEvent.click(screen.getByRole("button", { name: "다음" }));
   save();
+  expect(await saved()).toEqual({ address: "인천시 연수구" });
+});
 
+it("keeps an open out-of-pocket draft when failed voucher years are refetched", async () => {
+  getYears.mockRejectedValueOnce(new Error("Voucher years request failed"));
+  const { queryClient } = await open(unconfirmed({ voucherClient: false, type: null }));
+  await waitFor(() => expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status).toBe("error"));
+  const address = field("address");
+  choose(address, "인천시 연수구");
+
+  deferVoucherYears();
+  await act(async () => {
+    void queryClient.refetchQueries({ queryKey: voucherQueryKeys.voucherYears });
+    // Flush the query observer notification without settling the deferred request.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status).toBe("pending");
+  expect(address).toBeInTheDocument();
+  expect(address).toHaveValue("인천시 연수구");
+});
+
+it("saves the contract secondary with an address-only edit while voucher years are pending", async () => {
+  deferVoucherYears();
+  const { queryClient } = await openWithContractSecondary("B가2형");
+  expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status).toBe("pending");
+  choose(field("address"), "인천시 연수구");
+  fireEvent.click(screen.getByRole("button", { name: "다음" }));
+  const secondaryBeforeSave = provider(1).value;
+  fireEvent.click(screen.getByRole("button", { name: "다음" }));
+  save();
   expect(await saved()).toEqual({ address: "인천시 연수구", secondaryEmployeeId: 13 });
+  expect(secondaryBeforeSave).toBe("13");
 });
 
 it("prefills and saves a legacy contract secondary without waiting for voucher prices", async () => {
@@ -566,57 +569,66 @@ it("prefills and saves a legacy contract secondary without waiting for voucher p
 
 it("does not save a hidden contract secondary after voucher years reveal a one-provider type", async () => {
   mockMissingCatalogYear = 2026;
-  const rerenderWizard = await openWithContractAndVoucherYearsPending("B가1형");
+  const finishVoucherYears = deferVoucherYears();
+  const { queryClient } = await openWithContractSecondary("B가1형");
+  expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status).toBe("pending");
   const secondaryWhileYearsPending = store.getState().secondaryEmployeeId;
-
-  mockVoucherYears = { data: [2025], isPending: false };
-  rerenderWizard();
-  await screen.findByRole("textbox", { name: /^이름/ });
   go(1);
-  const secondary = screen.getByLabelText("보조 제공인력 1");
-  expect(secondary).toBeDisabled();
-  expect(secondary).toHaveValue("");
+  expect(provider(1)).toBeEnabled();
+
+  finishVoucherYears([2025]);
+  await waitFor(() => expect(screen.getByLabelText("보조 제공인력 1")).toBeDisabled());
+  expect(screen.getByLabelText("보조 제공인력 1")).toHaveValue("");
 
   go(2);
   save();
   // Check the PATCH first so a regression exposes the hidden write even if it also filled the picker early.
   expect(await saved()).not.toHaveProperty("secondaryEmployeeId");
   expect(secondaryWhileYearsPending).toBeNull();
+  expect(store.getState().secondaryEmployeeId).toBeNull();
 });
 
-it("prefills a contract secondary after the final voucher year admits a two-provider type", async () => {
-  mockMissingCatalogYear = 2026;
-  const rerenderWizard = await openWithContractAndVoucherYearsPending("B가2형");
-  expect(store.getState().secondaryEmployeeId).toBeNull();
+it("does not revive a refused contract secondary after switching to a two-provider type", async () => {
+  deferVoucherYears();
+  await openWithContractSecondary("B가1형");
+  go(1);
+  expect(screen.getByLabelText("보조 제공인력 1")).toBeDisabled();
 
-  mockVoucherYears = { data: [2025], isPending: false };
+  choose(screen.getByRole("combobox", { name: "바우처 유형" }), "B가2형");
+  expect(provider(1)).toHaveDisplayValue("미배정");
+});
+
+it("prefills a contract secondary when prices load while voucher years are still pending", async () => {
+  deferVoucherYears();
   mockLoadingPriceType = "B가2형";
-  rerenderWizard();
-  await screen.findByRole("textbox", { name: /^이름/ });
+  const { queryClient, rerender } = await openWithContractSecondary("B가2형");
+  expect(store.getState().secondaryEmployeeId).toBeNull();
   go(1);
   expect(provider(1)).toHaveValue("");
 
   mockLoadingPriceType = undefined;
-  rerenderWizard();
+  rerender(<QueryClientProvider client={queryClient}><NewClientPage /></QueryClientProvider>);
+  expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status).toBe("pending");
   expect(provider(1)).toHaveDisplayValue("이보조");
   go(2);
   save();
   expect(await saved()).toEqual({ secondaryEmployeeId: 13 });
 });
 
-it("prefills a contract secondary when voucher years fail and the fallback catalog still has no rules", async () => {
+it.each([
+  { type: "B가2형", secondary: "이보조", body: { secondaryEmployeeId: 13 } },
+  { type: "B가1형", secondary: "미배정", body: {} },
+])("uses the capacity of $type for contract prefill when voucher years fail", async ({ type, secondary, body }) => {
   mockMissingCatalogYear = 2026;
-  const rerenderWizard = await openWithContractAndVoucherYearsPending("B가1형");
-  expect(store.getState().secondaryEmployeeId).toBeNull();
-
-  mockVoucherYears = { isPending: false, isError: true };
-  rerenderWizard();
-  await screen.findByRole("textbox", { name: /^이름/ });
+  getYears.mockRejectedValueOnce(new Error("Voucher years request failed"));
+  const { queryClient } = await openWithContractSecondary(type);
+  await waitFor(() => expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status).toBe("error"));
   go(1);
-  expect(provider(1)).toHaveDisplayValue("이보조");
+  expect(provider(1)).toBeEnabled();
+  expect(provider(1)).toHaveDisplayValue(secondary);
   go(2);
   save();
-  expect(await saved()).toEqual({ secondaryEmployeeId: 13 });
+  expect(await saved()).toEqual(body);
 });
 
 it("waits for the picker capacity of the voucher type supplied by the contract", async () => {

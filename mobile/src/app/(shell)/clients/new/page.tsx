@@ -53,6 +53,7 @@ import {
   getInitialClientProviderIds,
   getProviderSlotView,
   getSavedClientBabyRows,
+  getVoucherTypeProviderCapacity,
   hasClientAllocationProjection,
   isClientAllocationBodyTooLarge,
   isFirstMultiBabyAllocation,
@@ -321,6 +322,7 @@ export default function NewClientPage() {
   // Do not replace the opening snapshot when the query refetches under an open draft.
   const [openedClient, setOpenedClient] = useState<Client>();
   const editingClient = openedClient?.id === editingClientId ? openedClient : undefined;
+  const isLoadingEditForm = isEditMode && !editingClient;
   const allocationSnapshot = editingClient && hasClientAllocationProjection(editingClient) ? editingClient : undefined;
   const allocationVersion = allocationSnapshot?.allocationVersion;
   const { data: employees = [], isLoading: isEmployeesLoading } = useEmployees({
@@ -405,8 +407,7 @@ export default function NewClientPage() {
   // The auto calculation reached a year the branch calendar does not cover. The end date is
   // cleared (never left stale), a notice is shown and saving is blocked until it is resolved.
   const [endDateUnsupported, setEndDateUnsupported] = useState(false);
-  const { data: voucherYears = [], isPending: areVoucherYearsPending } = useVoucherYears();
-  const isLoadingEditForm = isEditMode && (!editingClient || areVoucherYearsPending);
+  const { data: voucherYears = [] } = useVoucherYears();
   const resolvedVoucherYear = useMemo(
     () => voucherYear ?? resolveVoucherLookupYear(store.endDate, voucherYears),
     [store.endDate, voucherYear, voucherYears],
@@ -778,13 +779,16 @@ export default function NewClientPage() {
     const secondaryId = pendingContractSecondaryIdRef.current;
     if (secondaryId === null) return;
     const hydratedStore = useClientWizardStore.getState();
-    // Wait for the final year's capacity, not the fallback pickers shown during lookup.
+    // The rendered capacity must reflect any type and voucher lookup year the contract just filled.
     if (
       hydratedStore.type !== store.type || hydratedStore.endDate !== store.endDate ||
-      (showsVoucherAllocation && store.type && (areVoucherYearsPending || isPriceLoading))
+      (showsVoucherAllocation && store.type && isPriceLoading)
     ) return;
 
     pendingContractSecondaryIdRef.current = null;
+    // A fallback picker can still be visible before the catalog admits a one-provider type.
+    if (showsVoucherAllocation && getVoucherTypeProviderCapacity(hydratedStore.type) === 1) return;
+
     const assignedIds = [hydratedStore.primaryEmployeeId, ...Object.values(hydratedStore.babyDraft.extraProviders)];
     if (
       hydratedStore.primaryEmployeeId != null &&
@@ -798,7 +802,6 @@ export default function NewClientPage() {
     editingClient,
     editingContractDocument,
     allVoucherPrices,
-    areVoucherYearsPending,
     employees,
     isAllVoucherPricesFetching,
     isAllVoucherPricesLoading,
@@ -1917,7 +1920,7 @@ export default function NewClientPage() {
               ) : null}
 
               {isLoadingEditForm ? (
-                !editingClient && failedToLoadClient && !isFetchingClient ? (
+                failedToLoadClient && !isFetchingClient ? (
                   <QueryErrorState
                     dataComponent="mobile_clients-new_screen_root_page_wizard_form-scroll_client-load-error"
                     onRetry={() => { void refetchClient(); }}
