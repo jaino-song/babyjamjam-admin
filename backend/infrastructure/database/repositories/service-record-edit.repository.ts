@@ -1,8 +1,9 @@
 import { resolveAdminServiceRecordTarget } from "application/services/admin-service-record-target";
-import { Injectable } from "@nestjs/common";
+import { ConflictException, Injectable } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { createHash, randomUUID } from "node:crypto";
 
+import { assertNoActiveEmployeeScheduleOverlap } from "application/policies/employee-schedule-invariants.policy";
 import {
     INITIAL_FINALIZATION_REQUEST_PREFIX,
     initialFinalizationStateSql,
@@ -75,6 +76,8 @@ import { initialFinalizationSupersessionMarkerSql } from "infrastructure/databas
 import { readHolidayCalendarRows } from "./sb.holiday-calendar.repository";
 import { sha256CanonicalJson } from "application/services/eformsign-document-job.service";
 import { selectCurrentContractDocument } from "application/utils/current-contract-document";
+import { codeOnlyProblemBody } from "application/utils/problem-bodies";
+import { computeServiceStatus } from "domain/value-objects/service-status.vo";
 import {
     persistClientDateMessageAutomationIntent,
     persistScheduleMessageAutomationIntent,
@@ -3956,7 +3959,6 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 || plan.household.schedules.some(({ scheduleId }) => !lockedScheduleIds.has(scheduleId))) {
                 throw new ServiceRecordEditConflictError("Confirmation plan does not match the locked source");
             }
-            throw new ServiceRecordEditConflictError("Household confirmation writes are not available yet");
         }
         assertFutureSessionPlan(plan, source);
 
@@ -4032,7 +4034,39 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             // document, no case version bump. It shares this transaction with the draft closure.
             await writeActiveTokenExpiry(tx, input.branchId, source.caseId, plan.endDate, "raise_only");
         }
+        const siblings: NonNullable<ServiceRecordEditConfirmResponse["siblings"]> = [];
         if (plan.status === "confirmed") {
+            const householdPlan = plan.household;
+            const participants = householdPlan
+                ? [...householdPlan.participants].sort((a, b) => a.caseId.localeCompare(b.caseId)).map((participant) => {
+                    const stored = participant.caseId === source.caseId ? source
+                        : snapshot.household?.participants.find(({ source: sibling }) => sibling.caseId === participant.caseId)?.source;
+                    if (!stored) throw new ServiceRecordEditConflictError();
+                    return { participant, stored };
+                })
+                : [];
+            type Period = { startDate: string; endDate: string };
+            const overlaps = (a: Period, b: Period) => a.startDate <= b.endDate && b.startDate <= a.endDate;
+            for (const { participant, stored } of participants) {
+                const storedAssignments = new Map(stored.assignments.map((row) => [row.id, row]));
+                const rows = participant.assignments.map((after) => {
+                    const before = storedAssignments.get(after.assignmentId);
+                    if (!before) throw new ServiceRecordEditConflictError();
+                    return { before, after };
+                });
+                const newlyOverlaps = rows.some((left, index) => rows.slice(index + 1).some((right) =>
+                    overlaps(left.after, right.after) && !overlaps(left.before, right.before)));
+                if (newlyOverlaps) {
+                    throw new ConflictException({
+                        ...codeOnlyProblemBody("REQUEST_CONFLICT"),
+                        blockingReasons: [{
+                            code: "HOUSEHOLD_SIBLING_BLOCKED",
+                            message: "A record of this household cannot follow this change",
+                            ...(stored.caseId !== source.caseId ? { record: { caseId: stored.caseId, babyName: stored.header.babyName } } : {}),
+                        }],
+                    });
+                }
+            }
             if (plan.revision) {
                 revision = await this.appendRevisionWithClient(tx, plan.revision);
             }
@@ -4067,6 +4101,70 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             });
             caseVersion = caseUpdate.version;
 
+            if (householdPlan) {
+                const scheduleWrites = householdPlan.schedules.filter(({ datesChanged }) => datesChanged)
+                    .sort((a, b) => a.scheduleId - b.scheduleId)
+                    .map(({ scheduleId, startDate, endDate }) => ({
+                        scheduleId, startDate: dateValue(startDate)!, endDate: dateValue(endDate)!,
+                    }));
+                for (const { scheduleId, startDate, endDate } of scheduleWrites) {
+                    const written = await tx.employee_schedule.updateMany({
+                        where: { id: scheduleId, branchId: input.branchId, clientId: source.client.id },
+                        data: { startDate, endDate },
+                    });
+                    if (written.count !== 1) throw new ServiceRecordEditConflictError();
+                }
+                // Compare against every other schedule's planned period, not its old dates.
+                for (const { scheduleId, startDate, endDate } of scheduleWrites) {
+                    const schedule = source.assignments.find((row) => row.scheduleId === scheduleId);
+                    if (!schedule || schedule.primaryEmployeeId === null) throw new ServiceRecordEditConflictError();
+                    await assertNoActiveEmployeeScheduleOverlap(tx, {
+                        branchId: input.branchId,
+                        clientId: source.client.id,
+                        primaryEmployeeId: schedule.primaryEmployeeId,
+                        secondaryEmployeeId: schedule.secondaryEmployeeId,
+                        startDate,
+                        endDate,
+                        replaced: schedule.replaced,
+                        excludeScheduleId: scheduleId,
+                    });
+                }
+                if (householdPlan.clientDatesChanged) {
+                    const where = { id: source.client.id, branchId: input.branchId };
+                    const client = await tx.client.findFirst({ where, select: { serviceStatus: true, bookingConfirmedAt: true } });
+                    if (!client) throw new ServiceRecordEditConflictError();
+                    const startDate = dateValue(householdPlan.startDate);
+                    const endDate = dateValue(householdPlan.endDate);
+                    const written = await tx.client.updateMany({
+                        where,
+                        data: {
+                            startDate,
+                            endDate,
+                            serviceStatus: computeServiceStatus(client.serviceStatus, startDate, endDate, client.bookingConfirmedAt),
+                        },
+                    });
+                    if (written.count !== 1) throw new ServiceRecordEditConflictError();
+                }
+                for (const { participant, stored } of participants) {
+                    if (stored.caseId === source.caseId) continue;
+                    const { caseId, startDate, endDate, finalizationDueAt, materializedPlannedSessions } = participant;
+                    if (startDate === stored.startDate && endDate === stored.endDate && materializedPlannedSessions === undefined) continue;
+                    const written = await tx.service_record_case.updateMany({
+                        where: { id: caseId, branchId: input.branchId, clientId: source.client.id, version: stored.caseVersion },
+                        data: {
+                            startDate: dateValue(startDate),
+                            endDate: dateValue(endDate),
+                            ...(finalizationDueAt !== undefined ? { finalizationDueAt: new Date(finalizationDueAt) } : {}),
+                            ...(materializedPlannedSessions !== undefined ? {
+                                plannedSessions: materializedPlannedSessions === null ? Prisma.JsonNull : toPrismaJson(materializedPlannedSessions),
+                            } : {}),
+                            version: { increment: 1 },
+                        },
+                    });
+                    if (written.count !== 1) throw new ServiceRecordEditConflictError();
+                    siblings.push({ caseId, caseVersion: stored.caseVersion + 1, revisionId: null, revisionNumber: null, documentStatus: "not_required" });
+                }
+            }
             if (!contentOnly && !source.sharedHousehold) {
                 await tx.client.updateMany({
                     where: { id: source.client.id, branchId: input.branchId },
@@ -4122,7 +4220,17 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                     },
                 });
             }
-            for (const assignment of plan.assignments) {
+            for (const { participant } of participants) {
+                for (const { assignmentId, startDate, endDate, datesChanged } of participant.assignments) {
+                    if (!datesChanged) continue;
+                    const written = await tx.service_record_assignment.updateMany({
+                        where: { id: assignmentId, branchId: input.branchId, serviceRecordCaseId: participant.caseId },
+                        data: { startDate: dateValue(startDate)!, endDate: dateValue(endDate)! },
+                    });
+                    if (written.count !== 1) throw new ServiceRecordEditConflictError();
+                }
+            }
+            for (const assignment of householdPlan ? [] : plan.assignments) {
                 // An assignment whose two tables already hold the computed dates is emitted for
                 // message automation only; otherwise both tables are re-synced to those dates.
                 if (contentOnly || assignment.datesChanged === false) continue;
@@ -4147,6 +4255,13 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             }
             if (!contentOnly && plan.endDate) {
                 await writeActiveTokenExpiry(tx, input.branchId, source.caseId, plan.endDate, plan.tokenExpiryMode);
+            }
+            if (householdPlan) {
+                for (const { participant, stored } of participants) {
+                    if (stored.caseId !== source.caseId && participant.endDate !== stored.endDate) {
+                        await writeActiveTokenExpiry(tx, input.branchId, stored.caseId, householdPlan.endDate, plan.tokenExpiryMode);
+                    }
+                }
             }
             reportStage("rows-written");
             if (plan.documentJob) {
@@ -4283,7 +4398,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             reportStage("documents-prepared");
         }
 
-        if (!contentOnly && !source.sharedHousehold) {
+        if (!contentOnly && (!source.sharedHousehold || plan.household)) {
             await this.persistReevaluationIntents(tx, input.branchId, source, plan, `${input.draftId}:${draft.draftVersion}`, now);
         }
 
@@ -4298,6 +4413,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             revisionNumber: revision?.revisionNumber ?? null,
             documentStatus,
             confirmedAt: now.toISOString(),
+            ...(siblings.length > 0 ? { siblings } : {}),
         };
         const persisted = await tx.service_record_edit_draft.updateMany({
             where: {
@@ -4337,11 +4453,16 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         confirmation: string,
         intentAt: Date,
     ): Promise<void> {
-        const startDate = plan.status === "confirmed" ? plan.startDate : source.client.startDate;
-        const endDate = plan.status === "confirmed" ? plan.endDate
+        const householdPlan = plan.household;
+        const startDate = householdPlan ? householdPlan.startDate
+            : plan.status === "confirmed" ? plan.startDate : source.client.startDate;
+        const endDate = householdPlan ? householdPlan.endDate
+            : plan.status === "confirmed" ? plan.endDate
             : plan.clientServiceDays && plan.materializedPlannedSessions?.endDate
                 ? plan.materializedPlannedSessions.endDate : source.client.endDate;
-        const scheduleIds = plan.status === "confirmed" ? [...new Set(plan.assignments.filter((assignment) => {
+        const scheduleIds = householdPlan ? householdPlan.schedules.filter(({ datesChanged }) => datesChanged)
+            .map(({ scheduleId }) => scheduleId).sort((a, b) => a - b)
+            : plan.status === "confirmed" ? [...new Set(plan.assignments.filter((assignment) => {
             if (assignment.datesChanged === false || assignment.scheduleId === null) return false;
             const before = source.assignments.find((row) => row.scheduleId === assignment.scheduleId);
             return (dateValue(assignment.startDate) !== null && assignment.startDate !== before?.scheduleStartDate)

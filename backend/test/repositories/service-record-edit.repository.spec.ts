@@ -4,6 +4,8 @@ import {
     ServiceRecordRevisionOperationUnresolvedError,
 } from "domain/errors/service-record-edit.error";
 import { Prisma } from "@prisma/client";
+import { ConflictException } from "@nestjs/common";
+import { getServiceRecordTokenExpiresAt } from "domain/constants/service-record-link-message";
 import type {
     ServiceRecordEditConfirmPlan,
     ServiceRecordEditConfirmSnapshot,
@@ -2244,19 +2246,30 @@ describe("ServiceRecordEditRepository household confirmation locks", () => {
         const tokenWrites = jest.fn().mockResolvedValue({ count: 1 });
         const executeRaw = jest.fn().mockResolvedValue(1);
         const tx = {
+            ...automationDelegates(),
             $queryRaw: jest.fn(async (sql: unknown) => (
                 sqlText(sql).includes("WHERE id = ::uuid") ? [{ id: caseId }] : []
             )),
             $executeRaw: executeRaw,
-            service_record_case: { findMany: jest.fn().mockResolvedValue(caseRows), update: caseWrites },
-            service_record_assignment: { findMany: jest.fn().mockResolvedValue(employeeRows) },
+            service_record_case: {
+                findMany: jest.fn().mockResolvedValue(caseRows), update: caseWrites,
+                updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+            },
+            service_record_assignment: {
+                findMany: jest.fn().mockResolvedValue(employeeRows), updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+            },
             service_record_edit_draft: {
                 findFirst: jest.fn().mockResolvedValue(draftRow()),
                 updateMany: draftWrites,
             },
             service_record_revision: { findFirst: jest.fn().mockResolvedValue(null), create: revisionWrites },
             service_record_token: { updateMany: tokenWrites },
-            client: { updateMany: clientWrites },
+            service_record_day: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), create: jest.fn() },
+            employee_schedule: { findFirst: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+            client: {
+                findFirst: jest.fn().mockResolvedValue({ serviceStatus: "active", bookingConfirmedAt: new Date("2026-08-28") }),
+                updateMany: clientWrites,
+            },
         };
         const repository = new ServiceRecordEditRepository(transactionalPrisma(tx) as never);
         const internals = repository as unknown as {
@@ -2321,7 +2334,7 @@ describe("ServiceRecordEditRepository household confirmation locks", () => {
                 expect(write).not.toHaveBeenCalled();
             }
         };
-        return { tx, source, household, householdPlan, prepare, loadSource, loadHousehold, confirm, expectNoWrites };
+        return { tx, source, household, householdPlan, prepare, loadSource, loadHousehold, confirm, expectNoWrites, input };
     }
 
     it("locks every record of the household and the union of employees", async () => {
@@ -2449,13 +2462,6 @@ describe("ServiceRecordEditRepository household confirmation locks", () => {
         expectNoWrites();
     });
 
-    it("refuses an otherwise valid household plan until the household writes exist", async () => {
-        const { householdPlan, confirm, expectNoWrites } = setup();
-        await expect(confirm({ status: "confirmed", household: householdPlan }))
-            .rejects.toThrow("Household confirmation writes are not available yet");
-        expectNoWrites();
-    });
-
     it("a single-record confirm issues no household query", async () => {
         const { tx, prepare, confirm } = setup(false);
         await expect(confirm()).resolves.toMatchObject({ status: "no_changes" });
@@ -2463,6 +2469,344 @@ describe("ServiceRecordEditRepository household confirmation locks", () => {
         expect(tx.service_record_case.findMany).not.toHaveBeenCalled();
         expect(tx.service_record_assignment.findMany).not.toHaveBeenCalled();
         expect(prepare.mock.calls[0]?.[0]).not.toHaveProperty("household");
+    });
+
+    const storedDate = (date: string) => new Date(`${date}T00:00:00.000Z`);
+    const periods = (startDate: string, endDate: string) => ({ startDate, endDate });
+    const dbPeriod = (startDate: string, endDate: string) => ({ startDate: storedDate(startDate), endDate: storedDate(endDate) });
+    const revision = {
+        branchId, serviceRecordCaseId: caseId, actorUserId: actorId,
+        payload: {}, plannedSessions: [], provenance: {}, formVersionAtConfirm: 3,
+    };
+
+    function householdWritesFixture() {
+        const fixture = setup();
+        const { source, household, householdPlan, confirm } = fixture;
+        const editedRow = source.assignments[0]!;
+        const secondSchedule = {
+            ...editedRow, id: null, serviceRecordCaseId: null, scheduleId: 56,
+            ...periods("2026-09-04", "2026-09-04"), scheduleStartDate: "2026-09-04", scheduleEndDate: "2026-09-04",
+        };
+        source.assignments.push(secondSchedule, {
+            ...secondSchedule, scheduleId: 57,
+            ...periods("2026-09-06", "2026-09-07"), scheduleStartDate: "2026-09-06", scheduleEndDate: "2026-09-07",
+        });
+        const sibling = household.participants[0]!.source;
+        sibling.caseVersion = 12;
+        sibling.header = { ...sibling.header, babyName: "둘째" };
+        sibling.assignments = [
+            { ...editedRow, id: "sibling-assignment-55", serviceRecordCaseId: siblingId },
+            { ...secondSchedule, id: "sibling-assignment-56", serviceRecordCaseId: siblingId },
+        ];
+        const [siblingPlan, editedPlan] = householdPlan.participants;
+        const period = periods("2026-09-01", "2026-09-07");
+        const schedule55 = { scheduleId: 55, ...periods("2026-09-01", "2026-09-03"), datesChanged: true };
+        const schedule56 = { scheduleId: 56, ...periods("2026-09-04", "2026-09-05"), datesChanged: true };
+        Object.assign(householdPlan, period, {
+            clientDatesChanged: true,
+            schedules: [schedule56, { scheduleId: 57, ...periods("2026-09-06", "2026-09-07"), datesChanged: false }, schedule55],
+        });
+        Object.assign(siblingPlan!, period, {
+            finalizationDueAt: "2026-09-08T15:00:00.000Z",
+            assignments: [
+                { ...schedule55, assignmentId: sibling.assignments[0]!.id! },
+                { ...schedule56, assignmentId: sibling.assignments[1]!.id! },
+            ],
+        });
+        Object.assign(editedPlan!, period, { assignments: [{ ...schedule55, assignmentId: editedRow.id! }] });
+        const confirmHousehold = (overrides: Partial<ServiceRecordEditConfirmPlan> = {}) => confirm({
+            ...period, status: "confirmed", household: householdPlan,
+            assignments: editedPlan!.assignments, ...overrides,
+        });
+        return { ...fixture, sibling, siblingPlan: siblingPlan!, editedPlan: editedPlan!, confirmHousehold };
+    }
+
+    it("writes each household schedule once and no schedule from the assignment loop", async () => {
+        const { tx, source, confirmHousehold } = householdWritesFixture();
+        await confirmHousehold();
+
+        expect(tx.employee_schedule.updateMany.mock.calls).toEqual([
+            [{ where: { id: 55, branchId, clientId: source.client.id }, data: dbPeriod("2026-09-01", "2026-09-03") }],
+            [{ where: { id: 56, branchId, clientId: source.client.id }, data: dbPeriod("2026-09-04", "2026-09-05") }],
+        ]);
+    });
+
+    it.each([["active", "completed"], ["replacement_requested", "replacement_requested"]])(
+        "writes the client period with the recomputed status (%s → %s)", async (serviceStatus, expectedStatus) => {
+            const { tx, source, confirmHousehold } = householdWritesFixture();
+            tx.client.findFirst.mockResolvedValue({ serviceStatus, bookingConfirmedAt: storedDate("2026-08-28") });
+            jest.useFakeTimers({ now: storedDate("2026-09-08") });
+            try {
+                await confirmHousehold();
+            } finally {
+                jest.useRealTimers();
+            }
+
+            const where = { id: source.client.id, branchId };
+            expect(tx.client.findFirst.mock.calls).toEqual([[{ where, select: { serviceStatus: true, bookingConfirmedAt: true } }]]);
+            expect(tx.client.updateMany.mock.calls).toEqual([[{
+                where, data: { ...dbPeriod("2026-09-01", "2026-09-07"), serviceStatus: expectedStatus },
+            }]]);
+        },
+    );
+
+    it("writes the sibling's period, deadline and version under its snapshot version", async () => {
+        const { tx, source, sibling, siblingPlan, confirmHousehold } = householdWritesFixture();
+        await confirmHousehold();
+
+        expect(tx.service_record_case.updateMany.mock.calls).toEqual([[{
+            where: { id: siblingId, branchId, clientId: source.client.id, version: sibling.caseVersion },
+            data: {
+                ...dbPeriod("2026-09-01", "2026-09-07"), finalizationDueAt: new Date(siblingPlan.finalizationDueAt!),
+                version: { increment: 1 },
+            },
+        }]]);
+    });
+
+    it("stores a sibling's materialized vector even when its period did not change", async () => {
+        const { tx, sibling, siblingPlan, confirmHousehold } = householdWritesFixture();
+        Object.assign(sibling, periods(siblingPlan.startDate, siblingPlan.endDate));
+        delete siblingPlan.finalizationDueAt;
+        siblingPlan.materializedPlannedSessions = [{ sessionIndex: 1, serviceDate: "2026-09-01" }];
+        await confirmHousehold();
+
+        expect(tx.service_record_case.updateMany.mock.calls[0]?.[0].data).toEqual({
+            ...dbPeriod("2026-09-01", "2026-09-07"),
+            plannedSessions: [{ sessionIndex: 1, serviceDate: "2026-09-01" }],
+            version: { increment: 1 },
+        });
+    });
+
+    it("writes assignment rows of both records", async () => {
+        const { tx, editedPlan, siblingPlan, confirmHousehold } = householdWritesFixture();
+        const [first, second] = siblingPlan.assignments;
+        second!.datesChanged = false;
+        await confirmHousehold();
+
+        const assignmentWrite = (id: string, serviceRecordCaseId: string) => [{
+            where: { id, branchId, serviceRecordCaseId }, data: dbPeriod("2026-09-01", "2026-09-03"),
+        }];
+        expect(tx.service_record_assignment.updateMany.mock.calls).toEqual([
+            assignmentWrite(editedPlan.assignments[0]!.assignmentId, caseId),
+            assignmentWrite(first!.assignmentId, siblingId),
+        ]);
+    });
+
+    it.each([true, false])("moves the sibling's token expiry only when its end changes (%s)", async (endChanged) => {
+        const { tx, sibling, siblingPlan, confirmHousehold } = householdWritesFixture();
+        if (!endChanged) {
+            sibling.startDate = "2026-08-31";
+            sibling.endDate = siblingPlan.endDate;
+            delete siblingPlan.finalizationDueAt;
+        }
+        await confirmHousehold({ tokenExpiryMode: "raise_only" });
+
+        const expiresAt = getServiceRecordTokenExpiresAt(storedDate(siblingPlan.endDate));
+        expect(tx.service_record_token.updateMany.mock.calls).toEqual((endChanged ? [caseId, siblingId] : [caseId])
+            .map((serviceRecordCaseId) => [{
+                where: { branchId, serviceRecordCaseId, active: true, revokedAt: null, expiresAt: { lt: expiresAt } },
+                data: { expiresAt },
+            }]));
+    });
+
+    it("aborts before confirming the draft when a sibling was written by someone else", async () => {
+        const { tx, confirmHousehold } = householdWritesFixture();
+        tx.service_record_case.updateMany.mockResolvedValue({ count: 0 });
+        await expect(confirmHousehold()).rejects.toBeInstanceOf(ServiceRecordEditConflictError);
+        expect(tx.service_record_case.updateMany).toHaveBeenCalledTimes(1);
+        expect(tx.service_record_edit_draft.updateMany).not.toHaveBeenCalled();
+        expect(tx.message_trigger_job.upsert).not.toHaveBeenCalled();
+    });
+
+    describe.each(["employee_schedule", "client", "service_record_assignment"] as const)(
+        "household %s writes", (delegate) => {
+            it.each([0, 2])("aborts confirmation when updateMany affects %i rows", async (count) => {
+                const { tx, confirmHousehold } = householdWritesFixture();
+                const write = tx[delegate].updateMany;
+                write.mockResolvedValueOnce({ count });
+
+                await expect(confirmHousehold()).rejects.toBeInstanceOf(ServiceRecordEditConflictError);
+
+                expect(write).toHaveBeenCalledTimes(1);
+                expect(tx.service_record_token.updateMany).not.toHaveBeenCalled();
+                expect(tx.message_trigger_job.upsert).not.toHaveBeenCalled();
+                expect(tx.service_record_edit_draft.updateMany).not.toHaveBeenCalled();
+            });
+        },
+    );
+
+    it.each(["unknown", "owned by the edited case"] as const)(
+        "rejects a sibling assignment ID that is %s before any write", async (ownership) => {
+            const { tx, editedPlan, siblingPlan, confirmHousehold, expectNoWrites } = householdWritesFixture();
+            siblingPlan.assignments[0]!.assignmentId = ownership === "unknown"
+                ? "99999999-9999-4999-8999-999999999999"
+                : editedPlan.assignments[0]!.assignmentId;
+
+            await expect(confirmHousehold({ revision })).rejects.toBeInstanceOf(ServiceRecordEditConflictError);
+
+            expectNoWrites();
+            expect(tx.employee_schedule.updateMany).not.toHaveBeenCalled();
+            expect(tx.service_record_case.updateMany).not.toHaveBeenCalled();
+            expect(tx.service_record_assignment.updateMany).not.toHaveBeenCalled();
+            expect(tx.message_trigger_job.upsert).not.toHaveBeenCalled();
+        },
+    );
+
+    it("runs the overlap check after all schedule writes and lets its conflict through", async () => {
+        const { tx, source, confirmHousehold } = householdWritesFixture();
+        tx.employee_schedule.findFirst.mockResolvedValue({ id: 56, clientId: source.client.id });
+
+        const outcome = confirmHousehold();
+        await expect(outcome).rejects.toBeInstanceOf(ConflictException);
+        await expect(outcome).rejects.toMatchObject({ response: { code: "EMPLOYEE_SCHEDULE_OVERLAP" } });
+        expect(tx.employee_schedule.updateMany).toHaveBeenCalledTimes(2);
+        expect(tx.employee_schedule.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({
+                branchId, clientId: source.client.id, id: { not: 55 },
+                startDate: { lte: storedDate("2026-09-03") }, endDate: { gte: storedDate("2026-09-01") },
+            }),
+        }));
+        expect(tx.employee_schedule.findFirst.mock.invocationCallOrder[0])
+            .toBeGreaterThan(Math.max(...tx.employee_schedule.updateMany.mock.invocationCallOrder));
+        expect(tx.service_record_edit_draft.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("feeds reevaluation intents the household period and every written schedule", async () => {
+        const { tx, source, confirmHousehold } = householdWritesFixture();
+        await confirmHousehold();
+
+        const calls = tx.message_trigger_job.upsert.mock.calls.map(([call]) => call.create);
+        expect(calls.map((call) => call.employeeScheduleId)).toEqual([null, 55, 56]);
+        expect(calls[0]).toMatchObject({ branchId, clientId: source.client.id, payload: { templateVariables: {
+            intentKind: "client_dates", dateScope: JSON.stringify({ startDate: false, endDate: true, scheduleIds: [55, 56] }),
+        } } });
+        for (const schedule of calls.slice(1)) {
+            expect(schedule).toMatchObject({ branchId, clientId: source.client.id, payload: { templateVariables: {
+                refreshServiceRecordLink: "true",
+            } } });
+        }
+    });
+
+    it("stores the written siblings in the confirmation response and replays them", async () => {
+        const { tx, sibling, input, prepare, confirmHousehold } = householdWritesFixture();
+        const response = await confirmHousehold({ revision });
+        expect(response.siblings).toEqual([{
+            caseId: siblingId, caseVersion: sibling.caseVersion + 1,
+            revisionId: null, revisionNumber: null, documentStatus: "not_required",
+        }]);
+        expect(tx.service_record_revision.create).toHaveBeenCalledTimes(1);
+        const stored = tx.service_record_edit_draft.updateMany.mock.calls[0]?.[0].data;
+        expect(stored.confirmationResponse).toEqual(response);
+        tx.service_record_edit_draft.findFirst.mockResolvedValue(draftRow(stored));
+        const repository = new ServiceRecordEditRepository(transactionalPrisma(tx) as never);
+
+        await expect(repository.confirmDraft(input)).resolves.toEqual(response);
+        expect(prepare).toHaveBeenCalledTimes(1);
+        expect(tx.service_record_case.updateMany).toHaveBeenCalledTimes(1);
+        expect(tx.service_record_edit_draft.updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([false, true])("refuses assignment periods only when they newly overlap (stored overlap: %s)", async (alreadyOverlaps) => {
+        const { tx, sibling, siblingPlan, confirmHousehold, expectNoWrites } = householdWritesFixture();
+        siblingPlan.assignments[1]!.startDate = siblingPlan.assignments[0]!.endDate;
+        if (alreadyOverlaps) sibling.assignments[1]!.startDate = sibling.assignments[0]!.endDate;
+
+        const outcome = confirmHousehold({ revision });
+        if (alreadyOverlaps) {
+            await expect(outcome).resolves.toMatchObject({ status: "confirmed" });
+            return;
+        }
+        await expect(outcome).rejects.toBeInstanceOf(ConflictException);
+        await expect(outcome).rejects.toMatchObject({ response: {
+            code: "REQUEST_CONFLICT",
+            blockingReasons: [{
+                code: "HOUSEHOLD_SIBLING_BLOCKED", message: "A record of this household cannot follow this change",
+                record: { caseId: siblingId, babyName: sibling.header.babyName },
+            }],
+        } });
+        expectNoWrites();
+        expect(tx.employee_schedule.updateMany).not.toHaveBeenCalled();
+        expect(tx.service_record_assignment.updateMany).not.toHaveBeenCalled();
+        expect(tx.service_record_case.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("does not read or write client status when clientDatesChanged is false", async () => {
+        const { tx, source, householdPlan, confirmHousehold } = householdWritesFixture();
+        householdPlan.clientDatesChanged = false;
+        Object.assign(source.client, periods(householdPlan.startDate, householdPlan.endDate));
+        await confirmHousehold();
+
+        expect(tx.client.findFirst).not.toHaveBeenCalled();
+        expect(tx.client.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("does not update or report an unchanged sibling with no materialized plan, even when its assignments change", async () => {
+        const { tx, sibling, siblingPlan, confirmHousehold } = householdWritesFixture();
+        Object.assign(sibling, periods(siblingPlan.startDate, siblingPlan.endDate));
+        delete siblingPlan.finalizationDueAt;
+        const response = await confirmHousehold();
+
+        expect(tx.service_record_case.updateMany).not.toHaveBeenCalled();
+        expect(tx.service_record_assignment.updateMany.mock.calls.map(([call]) => call.where.serviceRecordCaseId))
+            .toEqual([caseId, siblingId, siblingId]);
+        expect(response).not.toHaveProperty("siblings");
+    });
+
+    it("writes no client or schedule row for a shared-household plan without household", async () => {
+        const { tx, source, confirm } = setup();
+        await confirm({ status: "confirmed", endDate: "2026-09-03", assignments: [{
+            ...periods("2026-09-01", "2026-09-03"), assignmentId: source.assignments[0]!.id, scheduleId: 55, datesChanged: true,
+        }] });
+
+        expect(tx.service_record_assignment.updateMany).toHaveBeenCalledTimes(1);
+        expect(tx.client.findFirst).not.toHaveBeenCalled();
+        expect(tx.client.updateMany).not.toHaveBeenCalled();
+        expect(tx.employee_schedule.updateMany).not.toHaveBeenCalled();
+        expect(tx.message_trigger_job.upsert).not.toHaveBeenCalled();
+    });
+
+    it("issues exactly the ordered write statements of a single-record confirmation", async () => {
+        const { tx, source, confirm } = setup(false);
+        await confirm({
+            status: "confirmed", endDate: "2026-09-03", revision,
+            clientServiceDays: { saturday: true, sunday: false, holiday: false },
+            sessions: [{ ...source.sessions[0]!, notes: "updated note" }],
+            assignments: [{
+                ...periods("2026-09-01", "2026-09-03"), assignmentId: source.assignments[0]!.id, scheduleId: 55, datesChanged: true,
+            }],
+            documentJob: {
+                requestKey: "service-record-revision:period", activeKey: "period",
+                payload: { kind: "service_record_revision", periodChanged: true }, payloadFingerprint: "c".repeat(64),
+            },
+        });
+
+        const delegates: Array<[string, jest.Mock]> = [
+            ["client.updateMany", tx.client.updateMany],
+            ["service_record_revision.create", tx.service_record_revision.create],
+            ["service_record_case.update", tx.service_record_case.update],
+            ["service_record_case.updateMany", tx.service_record_case.updateMany],
+            ["service_record_day.updateMany", tx.service_record_day.updateMany],
+            ["service_record_day.create", tx.service_record_day.create],
+            ["service_record_assignment.updateMany", tx.service_record_assignment.updateMany],
+            ["employee_schedule.updateMany", tx.employee_schedule.updateMany],
+            ["service_record_token.updateMany", tx.service_record_token.updateMany],
+            ["message_trigger_job.upsert", tx.message_trigger_job.upsert],
+            ["message_trigger_job.updateMany", tx.message_trigger_job.updateMany],
+            ["service_record_edit_draft.updateMany", tx.service_record_edit_draft.updateMany],
+        ];
+        const rawWrites = [tx.$queryRaw, tx.$executeRaw].flatMap((delegate) => delegate.mock.calls.flatMap(([sql], i) => {
+            const operation = sqlText(sql).trim().match(/^(?:UPDATE|INSERT INTO|DELETE FROM)\s+"?[a-z_]+"?/);
+            return operation ? [{ order: delegate.mock.invocationCallOrder[i]!, name: operation[0] }] : [];
+        }));
+        const writes = [...rawWrites, ...delegates.flatMap(([name, delegate]) => delegate.mock.invocationCallOrder
+            .map((order) => ({ order, name })))].sort((a, b) => a.order - b.order);
+
+        expect(writes.map(({ name }) => name)).toEqual([
+            "client.updateMany", "service_record_revision.create", "service_record_case.update", "client.updateMany",
+            "service_record_day.updateMany", "service_record_assignment.updateMany", "employee_schedule.updateMany",
+            "service_record_token.updateMany", 'UPDATE "eformsign_document_job"',
+            "message_trigger_job.upsert", "message_trigger_job.upsert", "service_record_edit_draft.updateMany",
+        ]);
     });
 });
 
