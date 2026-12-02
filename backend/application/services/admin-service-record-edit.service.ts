@@ -946,19 +946,26 @@ export class AdminServiceRecordEditService {
         source: SourceSnapshot,
         changes: ServiceRecordEditJsonValue,
     ): ServiceRecordEditPreviewWithResume {
-        const clientServiceDays = this.resolveClientServiceDays(changes, source);
-        if (!this.hasSharedHouseholdServiceDaysConflict(source, clientServiceDays)) return preview;
+        const blockingReason = this.sharedHouseholdServiceDaysBlockingReason(source, changes);
+        if (!blockingReason) return preview;
 
         const { period: _period, assignmentPeriods, ...response } = preview;
         void _period;
         return {
             ...response,
-            ...(response.warnings !== undefined && assignmentPeriods !== undefined ? { assignmentPeriods } : {}),
-            blockingReasons: [...preview.blockingReasons, {
-                code: "SHARED_HOUSEHOLD_SERVICE_DAYS",
-                message: "Service days cannot be changed from one record of a household with several records",
-            }],
+            ...(response.warnings !== undefined && assignmentPeriods !== undefined ? { assignmentPeriods: [] } : {}),
+            blockingReasons: [...preview.blockingReasons, blockingReason],
+            signatureMetadata: { ...preview.signatureMetadata, treatment: "manual_review" },
         };
+    }
+
+    private sharedHouseholdServiceDaysBlockingReason(source: SourceSnapshot, changes: ServiceRecordEditJsonValue) {
+        const clientServiceDays = this.resolveClientServiceDays(changes, source);
+        if (!this.hasSharedHouseholdServiceDaysConflict(source, clientServiceDays)) return undefined;
+        return {
+            code: "SHARED_HOUSEHOLD_SERVICE_DAYS",
+            message: "Service days cannot be changed from one record of a household with several records",
+        } as const;
     }
 
     private hasSharedHouseholdServiceDaysConflict(
@@ -1291,9 +1298,10 @@ export class AdminServiceRecordEditService {
             const hardStops = provisional.blockingReasons.filter((entry) =>
                 entry.code === "LOCKED_SESSION_DATE_CHANGED" || entry.code === "CASE_FINALIZED");
             if (hardStops.length > 0) {
+                const householdBlock = this.sharedHouseholdServiceDaysBlockingReason(source, draft.changes);
                 throw new ConflictException({
                     ...codeOnlyProblemBody("REQUEST_CONFLICT"),
-                    blockingReasons: hardStops,
+                    blockingReasons: householdBlock ? [...hardStops, householdBlock] : hardStops,
                 });
             }
         }

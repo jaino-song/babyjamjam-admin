@@ -4203,6 +4203,7 @@ describe("AdminServiceRecordEditService resume replan", () => {
                 },
             });
             expect(preview.blockingReasons).toEqual([expect.objectContaining({ code: "SHARED_HOUSEHOLD_SERVICE_DAYS" })]);
+            expect(preview.signatureMetadata.treatment).toBe("manual_review");
             expect(preview).not.toHaveProperty("period");
             expect(preview).not.toHaveProperty("assignmentPeriods");
         });
@@ -4255,8 +4256,34 @@ describe("AdminServiceRecordEditService resume replan", () => {
                 },
             });
             expect(preview.blockingReasons).toEqual([expect.objectContaining({ code: "SHARED_HOUSEHOLD_SERVICE_DAYS" })]);
+            expect(preview.signatureMetadata).toEqual({ ...unsharedPreview.signatureMetadata, treatment: "manual_review" });
             expect(preview).not.toHaveProperty("period");
             expect(preview).not.toHaveProperty("assignmentPeriods");
+        });
+
+        it("preserves the policy's signature treatment for a shared-household date edit without a service-day change", async () => {
+            const source = { ...previewSourceSnapshot(), sharedHousehold: true };
+            const { preview } = await previewAndConfirm(source, {
+                sessions: [{ sessionIndex: 3, serviceDate: "2026-09-04" }],
+            });
+            expect(preview.blockingReasons).toEqual([]);
+            expect(preview.signatureMetadata.treatment).toBe("preserve_existing");
+        });
+
+        it("reports the locked-session hard stop before the shared-household service-day conflict on confirm", async () => {
+            const source = { ...previewSourceSnapshot(), sharedHousehold: true };
+            const { preview, prepare } = await previewAndConfirm(source, {
+                serviceDays: { saturday: true, sunday: false, holiday: false },
+                sessions: [{ sessionIndex: 1, serviceDate: "2026-08-31" }],
+            });
+            const codes = ["LOCKED_SESSION_DATE_CHANGED", "SHARED_HOUSEHOLD_SERVICE_DAYS"];
+            expect(preview.blockingReasons.map(({ code }) => code)).toEqual(codes);
+
+            const body = await conflictBody(async () => prepare());
+            expect(body["code"]).toBe("REQUEST_CONFLICT");
+            const blockingReasons = body["blockingReasons"] as typeof preview.blockingReasons;
+            expect(blockingReasons.map(({ code }) => code)).toEqual(codes);
+            expect(blockingReasons).toEqual(preview.blockingReasons);
         });
 
         it.each([
@@ -4562,6 +4589,23 @@ describe("AdminServiceRecordEditService resume replan", () => {
     });
 
     describe("preview and confirm", () => {
+        it("keeps an empty assignment-period key when a stored resume draft is blocked by a shared-household toggle", async () => {
+            const source = resumeDaySource();
+            // PATCH rejects this combination. Exercise the preview of already-persisted changes.
+            const changes = {
+                ...await goldenChanges(source),
+                serviceDays: { saturday: true, sunday: false, holiday: false },
+            };
+            const { preview: unshared } = await previewAndConfirm(source, changes);
+            expect(unshared.blockingReasons).toEqual([]);
+            expect(unshared.assignmentPeriods).toHaveLength(2);
+
+            const { preview } = await previewAndConfirm({ ...source, sharedHousehold: true }, changes);
+            expect(preview.blockingReasons.map(({ code }) => code)).toEqual(["SHARED_HOUSEHOLD_SERVICE_DAYS"]);
+            expect(preview.assignmentPeriods).toEqual([]);
+            expect(preview.warnings).toEqual(unshared.warnings);
+        });
+
         it("confirms the golden incident with every write the preview showed", async () => {
             const source = goldenSource();
             const { preview, prepare } = await previewAndConfirm(source, await goldenChanges(source));

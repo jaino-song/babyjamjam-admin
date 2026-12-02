@@ -2272,7 +2272,7 @@ export function buildServiceRecordEditPreview(
             } else {
                 resumeExtras = {
                     warnings: resumeReplanWarnings(input.source, after, plan, resumeMarker.fromSessionIndex),
-                    assignmentPeriods: plan.assignmentPeriods,
+                    assignmentPeriods: blockingReasons.length === 0 ? plan.assignmentPeriods : [],
                 };
             }
         }
