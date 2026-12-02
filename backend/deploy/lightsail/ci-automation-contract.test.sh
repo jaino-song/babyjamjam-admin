@@ -723,6 +723,7 @@ QUOTED_VALUE = re.compile(
 )
 QUOTED_VALUE_START = re.compile(rf''' *(?:- +)?(?:{PLAIN_KEY}: +)?(?:{TAG} +)?(?P<quote>["'])''')
 QUOTED_KEY = re.compile(r''' *(?:- )?"[^"]*": (?P<value>[^"']*)''')
+NESTED_ITEM_START = re.compile(r" *- +(?P<second_item>-)(?= )")
 VALUE_PREFIX = re.compile(r" *(?:- +)*")
 VALUE_SEPARATOR = re.compile(r":(?: +|$)")
 VALUE_TAG = re.compile(rf"{TAG}(?: +|$)")
@@ -789,25 +790,65 @@ def check_trailing_space(lines, index, resource):
         reject("G1.TrailingSpace", lines, index, resource,
                f"column {column}: trailing whitespace; remove it", show_whitespace=True)
 
+def quoted_tail_error(line, opener):
+    closer = line.find(line[opener], opener + 1)
+    if closer == -1:
+        return opener, "this quote is not closed on the same line"
+    tail_start = closer + 1
+    tail = line[tail_start:]
+    if tail.startswith(line[opener]):
+        return tail_start, "a doubled quote is not accepted; reword the text or use the other kind of quote"
+    if re.match(r" *#", tail):
+        return tail_start, "a comment may not follow a quoted value; put it on its own line"
+    return tail_start, None
+
 def quote_form_error(line, quote):
+    nested_item = NESTED_ITEM_START.match(line)
+    if nested_item:
+        return nested_item.start("second_item"), (
+            "a quote is not accepted in a nested item (- - …); use a single-level item or text without quotes"
+        )
+
     offender = quote.start()
-    key = QUOTED_KEY.match(line)
-    if key:
-        offender = key.end()
-        if offender == key.start("value"):
-            return offender, 'a quoted key takes an unquoted value ("key": value); remove the quotes around the value'
-    else:
-        value = QUOTED_VALUE_START.match(line)
-        if value:
-            opener = value.start("quote")
-            indent = indentation(line)
-            gap = re.search(r" {2,}", line[indent:opener])
-            if gap:
-                return indent + gap.start() + 1, "exactly one space is accepted here"
-            closer = line.find(line[opener], opener + 1)
-            if closer == -1:
-                return opener, "this quote is not closed on the same line"
-            return closer + 1, "nothing may follow the closing quote; remove the rest of the line"
+    value = QUOTED_VALUE_START.match(line)
+    if value:
+        opener = value.start("quote")
+        indent = indentation(line)
+        gap = re.search(r" {2,}", line[indent:opener])
+        if gap:
+            return indent + gap.start() + 1, "exactly one space is accepted here"
+        offender, message = quoted_tail_error(line, opener)
+        if message:
+            return offender, message
+        if opener != VALUE_PREFIX.match(line).end():
+            return offender, "text follows the closing quote; quote the whole value or reword it"
+
+        tail = line[offender:]
+        item_message = "text follows the closing quote; reword it so that the whole item is one quoted text"
+        if not re.match(r" *:", tail):
+            return offender, item_message
+        if line[opener] == "'":
+            return opener, 'a key may only be quoted with double quotes ("key": value)'
+        if tail == ":":
+            return offender, 'a quoted key needs a value on the same line ("key": value)'
+        if not tail.startswith(": "):
+            return offender, 'a quoted key must be followed directly by a colon and one space ("key": value)'
+
+        value_start = offender + 2
+        value_quote = quote.re.search(line, value_start)
+        if value_quote is None:
+            return offender, item_message
+        offender = value_quote.start()
+        tag = VALUE_TAG.match(line, value_start)
+        if tag:
+            value_start = tag.end()
+        if offender == value_start:
+            tail_offender, message = quoted_tail_error(line, offender)
+            if message:
+                return tail_offender, message
+            return offender, (
+                'a quoted key takes an unquoted value ("key": value); remove the quotes around the value'
+            )
     return offender, (
         f"{line[offender]} is only accepted as one whole quoted value ending the line "
         '''(key: "text", - 'text', or "key": value); reword the text or quote the whole value'''
@@ -1044,8 +1085,13 @@ def check_section_keys(lines):
                 continue
             name = match[1]
             if name[0].isdigit() or name.lower() in YAML_SCALAR_KEYS:
-                reject("G2.ScalarKey", lines, index, name,
-                       f"{name} is read by YAML as a boolean, null or number, not as a name; rename it")
+                if name[0].isdigit():
+                    message = "a section key must start with a letter; rename it"
+                elif name.lower() == "null":
+                    message = f"{name} is the YAML null word, refused in any letter case; rename it"
+                else:
+                    message = f"{name} is a YAML boolean word, refused in any letter case; rename it"
+                reject("G2.ScalarKey", lines, index, name, message)
             if name in headers[section]:
                 if section == "Resources:":
                     reject("G2.DuplicateResource", lines, index, name, "expected a unique Resources logical id")
@@ -1231,14 +1277,14 @@ def check_template(lines):
                "expected exactly one runCommand item in the upgrade document")
     return scripts, upgrade_body_start
 
-def check_rejected(name, guard, check, *args, diagnostic_fragment=None):
+def check_rejected(name, guard, check, *args, expected_diagnostic=None):
     try:
         check(*args)
     except AllowlistError as error:
         if error.guard != guard:
             sys.exit(f"SSM allowlist self-test: {name} was rejected by {error.guard}, expected {guard}")
-        if diagnostic_fragment and diagnostic_fragment not in str(error):
-            sys.exit(f"SSM allowlist self-test: {name} expected {diagnostic_fragment!r}, got {error}")
+        if expected_diagnostic is not None and str(error) != expected_diagnostic:
+            sys.exit(f"SSM allowlist self-test: {name} expected {expected_diagnostic!r}, got {error}")
     else:
         sys.exit(f"SSM allowlist self-test: {name} ({guard}) was not rejected")
 
@@ -1360,8 +1406,6 @@ def check_mutations(lines):
         ("indent-three-after-entry-start", "G2.OddIndent",
          before(iam_end, f"  {indent_fixture}:", "    Type: AWS::CloudFormation::WaitConditionHandle",
                 "   DeletionPolicy: Retain")),
-        ("yaml-boolean-section-key", "G2.ScalarKey",
-         before(iam_end, "  On:", "    Type: AWS::CloudFormation::WaitConditionHandle")),
         ("duplicate-ssm-resource", "G2.DuplicateResource", before(end, *lines[start:end])),
         ("duplicate-iam-resource", "G2.DuplicateResource", before(iam_end, *lines[iam_start:iam_end])),
         ("duplicate-parameters-key", "G2.DuplicateParameter", before(rules, f"  {iam_role}:", f"  {iam_role}:")),
@@ -1427,20 +1471,80 @@ def check_mutations(lines):
         mutated[location] = replacement
         check_rejected(name, want, check_template_bytes, "\n".join(mutated).encode("utf-8"))
 
-    quote_diagnostics = (
-        ("plain-key-quote-column", '      Note"x: "open', 'column 11: " is only accepted'),
-        ("plain-description-quote-column", "      Description: Lets the node's agent talk",
-         "column 33: ' is only accepted"),
-        ("comment-after-quoted-value", '    Key: "a" # c', "column 13: nothing may follow the closing quote"),
-        ("doubled-single-quote", "    Key: 'it''s'", "column 14: nothing may follow the closing quote"),
-        ("space-before-quoted-value", '    Key:  "a"', "column 10: exactly one space is accepted here"),
-        ("quoted-key-and-value", '      "a:b": "c"', "column 14: a quoted key takes an unquoted value"),
-        ("quote-in-flow-value", '    Key: [a, "b"]', 'column 14: " is only accepted'),
-        ("unclosed-quote-column", '    Key: "abc', "column 10: this quote is not closed on the same line"),
+    generic = (
+        "is only accepted as one whole quoted value ending the line "
+        '''(key: "text", - 'text', or "key": value); reword the text or quote the whole value'''
     )
-    for name, line, fragment in quote_diagnostics:
-        mutated = lines[:iam_start + 2] + [line] + lines[iam_start + 2:]
-        check_rejected(name, "G1.QuoteForm", check_template, mutated, diagnostic_fragment=fragment)
+    comment = "a comment may not follow a quoted value; put it on its own line"
+    doubled = "a doubled quote is not accepted; reword the text or use the other kind of quote"
+    value_tail = "text follows the closing quote; quote the whole value or reword it"
+    item_tail = "text follows the closing quote; reword it so that the whole item is one quoted text"
+    key_separator = 'a quoted key must be followed directly by a colon and one space ("key": value)'
+    key_quote = 'a key may only be quoted with double quotes ("key": value)'
+    unquoted_value = 'a quoted key takes an unquoted value ("key": value); remove the quotes around the value'
+    nested_item = "a quote is not accepted in a nested item (- - …); use a single-level item or text without quotes"
+    unclosed = "this quote is not closed on the same line"
+    quote_diagnostics = (
+        ("nested-quoted-item", '    - - "x"', 7, nested_item),
+        ("nested-item-with-quote-tail", "    - - 'x' y", 7, nested_item),
+        ("nested-quoted-key", '    - - "x": y', 7, nested_item),
+        ("nested-item-with-quoted-value", "        - - Key: 'v'", 11, nested_item),
+        ("nested-item-with-quote-in-plain-text", '    - - text "x"', 7, nested_item),
+        ("three-leading-items", '    - - - "x"', 7, nested_item),
+        ("plain-key-quote-column", '      Note"x: "open', 11, f'" {generic}'),
+        ("plain-description-quote-column", "      Description: Lets the node's agent talk", 33, f"' {generic}"),
+        ("comment-after-quoted-value", '    Key: "a" # c', 13, comment),
+        ("padded-comment-after-quoted-value", '    Key: "a"  # c', 13, comment),
+        ("space-only-after-comment-marker", '    Key: "a"# c', 13, comment),
+        ("space-only-before-comment-marker", '    Key: "a" #c', 13, comment),
+        ("unspaced-comment-after-quoted-value", '    Key: "a"#c', 13, comment),
+        ("comment-after-quoted-item", '    - "a" # c', 10, comment),
+        ("unspaced-comment-after-quoted-item", '    - "x"#c', 10, comment),
+        ("doubled-single-quote", "    Key: 'it''s'", 14, doubled),
+        ("doubled-double-quote", '    Key: "a""b"', 13, doubled),
+        ("different-quote-after-quoted-value", '''    Key: "a"'b''', 13, value_tail),
+        ("text-after-quoted-value", '      Description: "Fast" deploy role for the node', 26, value_tail),
+        ("text-after-tagged-quoted-value", '    Key: !Sub "a" b', 18, value_tail),
+        ("space-before-quoted-value", '    Key:  "a"', 10, "exactly one space is accepted here"),
+        ("bare-quoted-key", '    "a":', 8, 'a quoted key needs a value on the same line ("key": value)'),
+        ("space-after-quoted-key", '    "Key" : value', 10, key_separator),
+        ("two-spaces-after-quoted-key", '    "k"  : value', 8, key_separator),
+        ("no-space-after-colon", '    "Key":value', 10, key_separator),
+        ("quoted-key-and-value", '      "a:b": "c"', 14, unquoted_value),
+        ("quoted-key-and-tagged-quoted-value",
+         '                "aws:SourceArn": !Sub "arn:${AWS::Partition}:ssm:x"', 39, unquoted_value),
+        ("quoted-key-and-ref-quoted-value", '    "k": !Ref "v"', 15, unquoted_value),
+        ("quoted-key-and-unclosed-value", '    "k": "abc', 10, unclosed),
+        ("quoted-key-and-doubled-quote", "    \"k\": 'it''s'", 14, doubled),
+        ("quoted-key-and-unspaced-comment", '    "k": "v"#c', 13, comment),
+        ("quoted-key-and-spaced-comment", '    "k": "v" # c', 13, comment),
+        ("tag-inside-plain-value", '    "k": x !Sub "v"', 17, f'" {generic}'),
+        ("text-after-single-quoted-item", "    - 'x' y", 10, item_tail),
+        ("text-after-double-quoted-item", '    - "x" y', 10, item_tail),
+        ("colon-after-quoted-item-tail", '    "x" y: z', 8, item_tail),
+        ("single-quoted-key", "    'Key': value", 5, key_quote),
+        ("padded-single-quoted-key", "    'Key' : value", 5, key_quote),
+        ("quote-in-flow-value", '    Key: [a, "b"]', 14, f'" {generic}'),
+        ("unclosed-quote-column", '    Key: "abc', 10, unclosed),
+    )
+    quote_index = iam_start + 2
+    for name, line, column, message in quote_diagnostics:
+        mutated = lines[:quote_index] + [line] + lines[quote_index:]
+        expected = f"{iam_role}: line {quote_index + 1}: column {column}: {message}; found: {line}"
+        check_rejected(name, "G1.QuoteForm", check_template, mutated, expected_diagnostic=expected)
+
+    scalar_key_diagnostics = (
+        ("digit-section-key", "1Ghost", "a section key must start with a letter; rename it"),
+        ("yaml-boolean-section-key", "On", "On is a YAML boolean word, refused in any letter case; rename it"),
+        ("mixed-case-boolean-section-key", "yEs", "yEs is a YAML boolean word, refused in any letter case; rename it"),
+        ("yaml-null-section-key", "Null", "Null is the YAML null word, refused in any letter case; rename it"),
+        ("mixed-case-null-section-key", "nULL", "nULL is the YAML null word, refused in any letter case; rename it"),
+    )
+    for name, key, message in scalar_key_diagnostics:
+        entry = [f"  {key}:", "    Type: AWS::CloudFormation::WaitConditionHandle"]
+        mutated = lines[:iam_end] + entry + lines[iam_end:]
+        expected = f"{key}: line {iam_end + 1}: {message}; found: {entry[0]}"
+        check_rejected(name, "G2.ScalarKey", check_template, mutated, expected_diagnostic=expected)
 
     # Exercise placement with the exact body so the pin accepts it when placement is unchecked.
     literal = [lines[command], *lines[upgrade_item:upgrade_end]]
