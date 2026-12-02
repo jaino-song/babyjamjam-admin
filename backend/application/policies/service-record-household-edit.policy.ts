@@ -139,6 +139,10 @@ function unionPeriod(left: Period, right: Period): Period {
     };
 }
 
+function periodsOverlap(left: Period, right: Period): boolean {
+    return left.startDate <= right.endDate && right.startDate <= left.endDate;
+}
+
 function periodChanged(before: ServiceRecordEditPreviewPeriod["before"], after: Period): boolean {
     return before.startDate !== after.startDate || before.endDate !== after.endDate;
 }
@@ -256,6 +260,20 @@ export function planServiceRecordHouseholdEdit(input: ServiceRecordHouseholdEdit
             schedules.set(write.scheduleId, current ? unionPeriod(current, write.period) : write.period);
         }
     }
+
+    for (const { participant, writes } of writesByParticipant) {
+        const newlyOverlaps = writes.some((left, index) => {
+            // The union was built from these same writes.
+            const leftAfter = schedules.get(left.scheduleId)!;
+            return writes.some((right, otherIndex) => otherIndex > index
+                && periodsOverlap(leftAfter, schedules.get(right.scheduleId)!)
+                && !periodsOverlap(left.stored, right.stored));
+        });
+        if (newlyOverlaps) {
+            blockingReasons.push(reason("HOUSEHOLD_SIBLING_BLOCKED", participant.edited ? undefined : recordRef(participant.source)));
+        }
+    }
+    if (blockingReasons.length > 0) return { blockingReasons };
 
     const storedSchedules = new Map(source.assignments.map((row) => [row.scheduleId, row]));
     const schedulePlans: ServiceRecordEditConfirmHouseholdSchedule[] = [];
