@@ -43,6 +43,46 @@ function stepsWithoutBackendBuild(job,label) {
   assert.equal(job.steps.filter(s=>s.name===backendBuildStep.name).length,1,`${label}: exactly one backend build step`);
   return job.steps.filter((_,index)=>index!==start-1);
 }
+const playwrightReportUpload = (app,folder) => ({
+  uses:'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02',if:'always()',
+  with:{name:`${app}-${folder}`,path:`${app}/${folder}/`,'retention-days':30},
+});
+// Project only after the entire affected block matches, including its unchanged neighbours.
+function mobileE2EStepsAtBase(steps,baseSteps) {
+  const start=baseSteps.findIndex(step=>step.name==='Rebuild mobile app with operational copilot shell');
+  assert.ok(start>=0,'mobile e2e: copilot rebuild exists in the base');
+  const baseBlock=baseSteps.slice(start,start+4);
+  const [rebuild,copilot,report,backendLog]=baseBlock;
+  const folder='playwright-report-agent-real';
+  const upload={name:'Upload operational copilot Playwright report',...playwrightReportUpload('mobile',folder)};
+  assert.equal(steps.filter(step=>step.name===copilot.name).length,1,'mobile e2e: exactly one copilot run');
+  assert.equal(steps.filter(step=>step.name===upload.name || step.with?.name===upload.with.name).length,1,'mobile e2e: exactly one copilot report upload');
+  const approved=[rebuild,{...copilot,env:{...copilot.env,PLAYWRIGHT_HTML_OUTPUT_DIR:folder}},report,upload,backendLog];
+  assert.deepEqual(steps.slice(start,start+approved.length),approved,'mobile e2e: exact copilot run and report upload block');
+  return [...steps.slice(0,start),...baseBlock,...steps.slice(start+approved.length)];
+}
+function frontendPlaywrightStepsAtBase(steps,baseSteps) {
+  const start=baseSteps.findIndex(step=>step.name==='Install Playwright');
+  assert.ok(start>=0,'frontend Playwright: Playwright install exists in the base');
+  const baseBlock=baseSteps.slice(start,start+7);
+  const [install,run,legacy,shell,real,report,backendLog]=baseBlock;
+  const releaseSteps=[legacy,shell,real];
+  const folders=['legacy','shell','real'].map(lane=>`playwright-report-release-a-${lane}`);
+  const uploads=folders.map(folder=>playwrightReportUpload('frontend',folder));
+  for(const {name} of [run,...releaseSteps]) {
+    assert.equal(steps.filter(step=>step.name===name).length,1,`frontend Playwright: exactly one ${name}`);
+  }
+  for(const {with:{name}} of uploads) {
+    assert.equal(steps.filter(step=>step.with?.name===name).length,1,`frontend Playwright: exactly one ${name} upload`);
+  }
+  const approved=[
+    install,{...run,run:'pnpm --filter ./frontend exec playwright test tests/auth-lifecycle.spec.ts tests/dashboard-activities.spec.ts'},
+    ...releaseSteps.map((step,index)=>({...step,env:{...step.env,PLAYWRIGHT_HTML_OUTPUT_DIR:folders[index]}})),
+    report,...uploads,backendLog,
+  ];
+  assert.deepEqual(steps.slice(start,start+approved.length),approved,'frontend Playwright: exact dashboard command and Release A report block');
+  return [...steps.slice(0,start),...baseBlock,...steps.slice(start+approved.length)];
+}
 // Admit only these two required gates, then keep both pinned whole-step comparisons.
 const authorityPgSteps = [
   {name:'Eformsign authority PostgreSQL harness self-tests',run:'node --test backend/scripts/run-eformsign-contract-authority-pg.test.mjs'},
@@ -438,7 +478,19 @@ test('mobile advisory keeps every step/service and full suite; only relevance an
   assert.deepEqual(needs(b),['verify','impact']);
   const {steps:_bSteps,...bRest}=b,{steps:aSteps,...aRest}=a;
   assert.deepEqual({...bRest,needs:a.needs,if:a.if,'runs-on':a['runs-on']},aRest);
-  assert.deepEqual(stepsWithoutBackendBuild(b,'mobile e2e'),aSteps,'every other step is unchanged');
+  const steps=stepsWithoutBackendBuild(b,'mobile e2e');
+  const project=steps=>mobileE2EStepsAtBase(steps,aSteps);
+  assert.deepEqual(project(steps),aSteps,'every other step is unchanged');
+  const copilot=steps.findIndex(step=>step.name==='Run mobile operational copilot against the real backend');
+  const upload=steps.findIndex(step=>step.name==='Upload operational copilot Playwright report');
+  for(const mutate of [
+    copy=>{copy[copilot].env.PLAYWRIGHT_HTML_OUTPUT_DIR='unapproved-report';},
+    copy=>{copy[copilot].env.EXTRA_ENV='1';},
+    copy=>{delete copy[upload].if;},
+  ]) {
+    const copy=structuredClone(steps);mutate(copy);
+    assert.throws(()=>project(copy),/exact copilot run and report upload block/);
+  }
   assert.equal(b['runs-on'],'ubuntu-24.04','mobile advisory e2e is pinned to ubuntu-24.04');
   assert.equal(b['continue-on-error'],undefined);assert.ok(b.steps.some(s=>s.run==='pnpm --filter ./mobile run test:e2e'));
 });
@@ -503,7 +555,20 @@ test('Playwright conditions the full service job, preserves the full lane and ev
   assert.equal(heavy['runs-on'], 'ubuntu-24.04', 'frontend auth lifecycle job is pinned to ubuntu-24.04');
   const {steps: _heavySteps, ...heavyRest} = heavy, {steps: beforeSteps, ...beforeRest} = before.jobs.test;
   assert.deepEqual({...heavyRest, 'runs-on': before.jobs.test['runs-on']}, beforeRest, 'services, fixtures, artifacts and timeout remain unchanged');
-  assert.deepEqual(stepsWithoutBackendBuild(heavy, 'frontend auth lifecycle'), beforeSteps, 'every other step and command remains unchanged');
+  const steps = stepsWithoutBackendBuild(heavy, 'frontend auth lifecycle');
+  const project = steps => frontendPlaywrightStepsAtBase(steps, beforeSteps);
+  assert.deepEqual(project(steps), beforeSteps, 'every other step and command remains unchanged');
+  const run = steps.findIndex(step => step.name === 'Run Playwright');
+  const upload = steps.findIndex(step => step.with?.name === 'frontend-playwright-report-release-a-legacy');
+  const wrongCommand = structuredClone(steps);
+  wrongCommand[run].run = wrongCommand[run].run.replace(' tests/dashboard-activities.spec.ts', '');
+  assert.throws(() => project(wrongCommand), /exact dashboard command and Release A report block/);
+  const wrongAction = structuredClone(steps);
+  wrongAction[upload].uses = 'actions/upload-artifact@v4';
+  assert.throws(() => project(wrongAction), /exact dashboard command and Release A report block/);
+  const duplicateUpload = structuredClone(steps);
+  duplicateUpload.push(duplicateUpload[upload]);
+  assert.throws(() => project(duplicateUpload), /exactly one frontend-playwright-report-release-a-legacy upload/);
   const visited = new Set(), active = new Set();
   function visit(id) {
     assert.ok(w.jobs[id], `missing job ${id}`);assert.equal(active.has(id), false, `cycle at ${id}`);
