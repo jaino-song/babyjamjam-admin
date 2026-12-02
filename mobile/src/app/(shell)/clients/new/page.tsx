@@ -783,6 +783,7 @@ export default function NewClientPage() {
     pendingContractSecondaryIdRef.current = null;
     const assignedIds = [hydratedStore.primaryEmployeeId, ...Object.values(hydratedStore.babyDraft.extraProviders)];
     if (
+      hydratedStore.primaryEmployeeId != null &&
       hydratedStore.secondaryEmployeeId == null &&
       getProviderSlotView({ slot: 1, capacity: providerCapacity }) === "autocomplete" &&
       !assignedIds.includes(secondaryId)

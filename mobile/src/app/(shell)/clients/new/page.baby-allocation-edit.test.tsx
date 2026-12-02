@@ -388,6 +388,55 @@ it("prefills and saves both empty projected pickers for a CONFIRMED twin client"
 });
 
 it.each([
+  { scenario: "CONFIRMED with no contract primary", makeClient: confirmed, primary: undefined, changeAddress: true },
+  { scenario: "UNCONFIRMED with no contract primary", makeClient: unconfirmed, primary: undefined, changeAddress: false },
+  { scenario: "CONFIRMED with an unmatched contract primary", makeClient: confirmed, primary: "미등록 담당", changeAddress: true },
+])("drops a pending contract secondary for $scenario", async ({ makeClient, primary, changeAddress }) => {
+  mockLoadingPriceType = "B가2형";
+  const { queryClient, rerender } = await open(makeClient({
+    ...signedContract({ primaryEmployeeName: primary, secondaryEmployeeName: "이보조" }),
+    providers: [],
+    ...(changeAddress ? { babyAssignments: twins.map((baby) => ({ ...baby, providerSlot: null })) } : {}),
+  }));
+  await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalled());
+  go(1);
+  expect(provider(0)).toHaveDisplayValue("미배정");
+  expect(provider(1)).toHaveDisplayValue("미배정");
+
+  mockLoadingPriceType = undefined;
+  rerender(<QueryClientProvider client={queryClient}><NewClientPage /></QueryClientProvider>);
+  expect(provider(0)).toHaveDisplayValue("미배정");
+  expect(provider(1)).toHaveDisplayValue("미배정");
+
+  if (changeAddress) {
+    go(0);
+    choose(field("address"), "인천시 연수구");
+  }
+  go(2);
+  save();
+  expect(await saved()).toEqual(changeAddress ? { address: "인천시 연수구" } : {});
+});
+
+it("prefills a pending contract secondary when the user picks a primary during the price lookup", async () => {
+  mockLoadingPriceType = "B가2형";
+  const { queryClient, rerender } = await open(unconfirmed({
+    ...signedContract({ secondaryEmployeeName: "이보조" }),
+    providers: [],
+  }));
+  await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalled());
+  go(1);
+  expect(provider(0)).toHaveDisplayValue("미배정");
+  expect(provider(1)).toHaveDisplayValue("미배정");
+  choose(provider(0), "15");
+  expect(provider(1)).toHaveDisplayValue("미배정");
+
+  mockLoadingPriceType = undefined;
+  rerender(<QueryClientProvider client={queryClient}><NewClientPage /></QueryClientProvider>);
+  expect(provider(0)).toHaveDisplayValue("새담당");
+  expect(provider(1)).toHaveDisplayValue("이보조");
+});
+
+it.each([
   { type: "B가2형", secondary: "이보조", body: { secondaryEmployeeId: 13 } },
   { type: "B가1형", secondary: null, body: {} },
 ])("prefills a secondary only in an editable slot for $type", async ({ type, secondary, body }) => {
