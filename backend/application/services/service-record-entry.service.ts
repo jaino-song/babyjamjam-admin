@@ -52,7 +52,7 @@ import {
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import { MessageTriggerService } from "./message-trigger.service";
 import { resolveServiceRecordCaseTarget } from "./service-record-case-target";
-import { ServiceRecordPeriodMismatchService } from "./service-record-period-mismatch.service";
+import { PERIOD_MISMATCH_FIT_TRANSACTION_OPTIONS, ServiceRecordPeriodMismatchService } from "./service-record-period-mismatch.service";
 
 function toIso(d: Date): string {
     return d.toISOString().slice(0, 10);
@@ -785,8 +785,10 @@ export class ServiceRecordEntryService {
             const oldEndDate = toIso(previousEnd);
             if (toIso(serviceDate) <= oldEndDate) return;
             // The submit is already committed. Fit takes the full write set in a new transaction.
-            const result = await this.prisma.$transaction((tx) =>
-                periodMismatchService.fitInTransaction(tx, params, { extendEndOnly: true }));
+            const result = await this.prisma.$transaction(
+                (tx) => periodMismatchService.fitInTransaction(tx, params, { extendEndOnly: true }),
+                PERIOD_MISMATCH_FIT_TRANSACTION_OPTIONS,
+            );
             if (result.endDate !== oldEndDate) {
                 this.logger.log({ caseId, oldEndDate, newEndDate: result.endDate });
             }
