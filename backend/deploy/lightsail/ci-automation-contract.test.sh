@@ -861,9 +861,8 @@ def quote_form_error(line, quote):
                     'so reword the value without quotes'
                 )
             key = line[opener + 1:plain_start - 1]
-            stripped_key = key.strip()
-            remedy = ("reword the value (this key must stay quoted)"
-                      if key != stripped_key or stripped_key.lower() in YAML_SCALAR_KEYS else "use an unquoted key")
+            can_unquote_key = re.fullmatch(PLAIN_KEY, key) and key.lower() not in YAML_SCALAR_KEYS
+            remedy = "use an unquoted key" if can_unquote_key else "reword the value (this key must stay quoted)"
             return offender, (
                 'a quoted key takes an unquoted value ("key": value); '
                 f'remove the quotes if the value reads the same without them, otherwise {remedy}'
@@ -1589,6 +1588,12 @@ def check_mutations(lines):
         ("quoted-trailing-space-boolean-key-and-value", '    "On ": "x"', 12, quoted_key_required),
         ("quoted-leading-space-key-and-value", '    " a": "x"', 11, quoted_key_required),
         ("quoted-near-scalar-key-and-value", '    "Online": "x"', 15, unquoted_value),
+        ("quoted-tag-like-key-and-value", '    "!a": "x"', 11, quoted_key_required),
+        ("quoted-digit-key-and-value", '    "1": "x"', 10, quoted_key_required),
+        ("quoted-tilde-key-and-value", '    "~": "x"', 10, quoted_key_required),
+        ("quoted-key-with-internal-space-and-value", '    "a b": "x"', 12, quoted_key_required),
+        ("quoted-empty-key-and-value", '    "": "x"', 9, quoted_key_required),
+        ("quoted-plain-punctuation-key-and-value", '    "a/b-c.d_e": "x"', 18, unquoted_value),
         ("quoted-key-and-padded-plain-value-with-comment", "    \"k\":  value # it's", 21, comment_quote),
         ("quoted-key-and-padded-comment", '    "k":  # "c"', 13, comment_quote),
         ("quoted-key-and-padded-tagged-plain-value", '    "k": !Sub  x "y"', 18, f'" {generic}'),
