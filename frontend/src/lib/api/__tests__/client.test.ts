@@ -476,7 +476,7 @@ describe("app session refresh generation", () => {
         const latest = handle401(latestError);
         const late = handle401(lateError);
         // A late 401 that skips the in-flight refresh would replay on this microtask.
-        await Promise.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
         const replaysBeforeRefreshCompleted = mockAxios.mock.calls.length;
         finishRefresh?.();
         await Promise.all([latest, late]);
@@ -486,6 +486,29 @@ describe("app session refresh generation", () => {
         expect(mockAxios).toHaveBeenCalledTimes(3);
         expect(mockAxios).toHaveBeenCalledWith(latestError.config);
         expect(mockAxios).toHaveBeenCalledWith(lateError.config);
+    });
+
+    it("does not refresh again for a stale generation during refresh completion", async () => {
+        const stampRequest = mockAxios.__mockApi.requestInterceptorUse.mock.calls[0][0];
+        const { _appAuthGeneration: staleStamp } = stampRequest({ method: "GET", url: "/clients" }) as {
+            _appAuthGeneration?: number;
+        };
+        expect(staleStamp).toEqual(expect.any(Number));
+
+        let finishRefresh!: () => void;
+        refreshPost.mockReturnValueOnce(new Promise((resolve) => {
+            finishRefresh = () => resolve(refreshResponse);
+        }));
+        const refreshes = [refreshAppAuthSession(staleStamp)];
+        finishRefresh();
+
+        for (let i = 0; i < 10; i++) {
+            await Promise.resolve();
+            refreshes.push(refreshAppAuthSession(staleStamp));
+        }
+        await Promise.all(refreshes);
+
+        expect(refreshPost).toHaveBeenCalledTimes(1);
     });
 
     it("starts another refresh after a 502 rejects the first request's refresh", async () => {

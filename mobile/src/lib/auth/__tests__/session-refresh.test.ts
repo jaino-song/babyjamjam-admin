@@ -38,6 +38,24 @@ describe("app session refresh generation", () => {
         expect(getApplicationSessionRefreshGeneration()).toBe(initial + 1);
     });
 
+    it("does not refresh again for a stale generation during refresh completion", async () => {
+        const stale = getApplicationSessionRefreshGeneration();
+        let finishRefresh!: () => void;
+        fetchMock.mockReturnValueOnce(new Promise((resolve) => {
+            finishRefresh = () => resolve({ ok: true, status: 204 });
+        }));
+        const refreshes = [refreshApplicationSession(stale)];
+        finishRefresh();
+
+        for (let i = 0; i < 10; i++) {
+            await Promise.resolve();
+            refreshes.push(refreshApplicationSession(stale));
+        }
+        await Promise.all(refreshes);
+
+        expect(fetchMock.mock.calls).toEqual([["/api/auth/refresh", expect.objectContaining({ method: "POST" })]]);
+    });
+
     it("increments only after the concurrent-refresh 409 wait finishes", async () => {
         jest.useFakeTimers();
         fetchMock.mockResolvedValueOnce({
