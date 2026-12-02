@@ -2247,7 +2247,7 @@ describe("ServiceRecordEditRepository household confirmation locks", () => {
         const executeRaw = jest.fn().mockResolvedValue(1);
         const tx = {
             ...automationDelegates(),
-            $queryRaw: jest.fn(async (sql: unknown) => (
+            $queryRaw: jest.fn<Promise<unknown[]>, [unknown]>(async (sql) => (
                 sqlText(sql).includes("WHERE id = ::uuid") ? [{ id: caseId }] : []
             )),
             $executeRaw: executeRaw,
@@ -2335,6 +2335,37 @@ describe("ServiceRecordEditRepository household confirmation locks", () => {
             }
         };
         return { tx, source, household, householdPlan, prepare, loadSource, loadHousehold, confirm, expectNoWrites, input };
+    }
+
+    function orderedConfirmWrites(tx: ReturnType<typeof setup>["tx"]) {
+        const delegates: Array<[string, jest.Mock]> = [
+            ["client.updateMany", tx.client.updateMany],
+            ["service_record_revision.create", tx.service_record_revision.create],
+            ["service_record_case.update", tx.service_record_case.update],
+            ["service_record_case.updateMany", tx.service_record_case.updateMany],
+            ["service_record_day.updateMany", tx.service_record_day.updateMany],
+            ["service_record_day.create", tx.service_record_day.create],
+            ["service_record_assignment.updateMany", tx.service_record_assignment.updateMany],
+            ["employee_schedule.updateMany", tx.employee_schedule.updateMany],
+            ["service_record_token.updateMany", tx.service_record_token.updateMany],
+            ["message_trigger_job.upsert", tx.message_trigger_job.upsert],
+            ["message_trigger_job.updateMany", tx.message_trigger_job.updateMany],
+            ["service_record_edit_draft.updateMany", tx.service_record_edit_draft.updateMany],
+        ];
+        const rawWrites = [tx.$queryRaw, tx.$executeRaw].flatMap((delegate) => delegate.mock.calls.flatMap(([sql], i) => {
+            const statement = sqlText(sql).trim();
+            const operation = statement.match(/^(?:UPDATE|INSERT INTO|DELETE FROM)\s+"?[a-z_]+"?/)?.[0];
+            if (!operation) return [];
+            const values = (sql as Prisma.Sql).values;
+            const name = operation === 'INSERT INTO "service_record_revision_document_state"'
+                ? `${operation} (${values[4]})`
+                : operation === 'INSERT INTO "eformsign_document_job"'
+                    ? `${operation} (${values[2]})`
+                    : operation;
+            return [{ order: delegate.mock.invocationCallOrder[i]!, name }];
+        }));
+        return [...rawWrites, ...delegates.flatMap(([name, delegate]) => delegate.mock.invocationCallOrder
+            .map((order) => ({ order, name })))].sort((a, b) => a.order - b.order).map(({ name }) => name);
     }
 
     it("locks every record of the household and the union of employees", async () => {
@@ -2520,6 +2551,27 @@ describe("ServiceRecordEditRepository household confirmation locks", () => {
         });
         return { ...fixture, sibling, siblingPlan: siblingPlan!, editedPlan: editedPlan!, confirmHousehold };
     }
+
+    it("refuses household session writes before any writes", async () => {
+        const { tx, sibling, siblingPlan, confirmHousehold } = householdWritesFixture();
+        siblingPlan.casePlan = {
+            caseId: sibling.caseId,
+            formVersion: sibling.formVersion,
+            requiredSessionCount: sibling.requiredSessionCount,
+            plannedSessions: sibling.plannedSessions,
+            sessions: [],
+            newSessions: [],
+            revision: null,
+            dispatchContext: null,
+            documentStatus: "not_required",
+            documentJob: null,
+        };
+
+        const outcome = confirmHousehold({ revision, clientServiceDays: { saturday: true, sunday: false, holiday: false } });
+        await expect(outcome).rejects.toBeInstanceOf(ServiceRecordEditConflictError);
+        await expect(outcome).rejects.toThrow("Household session writes are not available yet");
+        expect(orderedConfirmWrites(tx)).toEqual([]);
+    });
 
     it("writes each household schedule once and no schedule from the assignment loop", async () => {
         const { tx, source, confirmHousehold } = householdWritesFixture();
@@ -2730,6 +2782,25 @@ describe("ServiceRecordEditRepository household confirmation locks", () => {
         expect(tx.service_record_case.updateMany).not.toHaveBeenCalled();
     });
 
+    it("omits the record on the edited record's own overlap", async () => {
+        const { tx, source, editedPlan, confirmHousehold } = householdWritesFixture();
+        const assignmentId = "edited-assignment-56";
+        source.assignments[1] = { ...source.assignments[1]!, id: assignmentId, serviceRecordCaseId: caseId };
+        editedPlan.assignments.push({
+            scheduleId: 56, startDate: "2026-09-03", endDate: "2026-09-05", datesChanged: true, assignmentId,
+        });
+
+        const conflict: unknown = await confirmHousehold({ revision }).catch((error: unknown) => error);
+        if (!(conflict instanceof ConflictException)) throw new Error("Expected assignment overlap conflict");
+        const response = conflict.getResponse();
+        if (typeof response !== "object" || !("blockingReasons" in response)) throw new Error("Missing blocking reasons");
+        expect(response).toMatchObject({ code: "REQUEST_CONFLICT" });
+        expect(response.blockingReasons).toEqual([{
+            code: "HOUSEHOLD_SIBLING_BLOCKED", message: "A record of this household cannot follow this change",
+        }]);
+        expect(orderedConfirmWrites(tx)).toEqual([]);
+    });
+
     it("does not read or write client status when clientDatesChanged is false", async () => {
         const { tx, source, householdPlan, confirmHousehold } = householdWritesFixture();
         householdPlan.clientDatesChanged = false;
@@ -2805,6 +2876,93 @@ describe("ServiceRecordEditRepository household confirmation locks", () => {
             "client.updateMany", "service_record_revision.create", "service_record_case.update", "client.updateMany",
             "service_record_day.updateMany", "service_record_assignment.updateMany", "employee_schedule.updateMany",
             "service_record_token.updateMany", 'UPDATE "eformsign_document_job"',
+            "message_trigger_job.upsert", "message_trigger_job.upsert", "service_record_edit_draft.updateMany",
+        ]);
+    });
+
+    it("issues exactly the ordered write statements of a confirmation with a future day, a document job and a pending contract operation", async () => {
+        const { tx, source, confirm } = setup(false);
+        const defaultQuery = tx.$queryRaw.getMockImplementation();
+        if (!defaultQuery) throw new Error("Missing default query mock for confirmation locks");
+        const requestKey = "service-record-revision:period";
+        const storedRevision = revisionRow();
+        let snapshotState: Record<string, unknown> | undefined;
+        tx.$queryRaw.mockImplementation(async (sql) => {
+            const statement = sqlText(sql).trim();
+            const { values } = sql as Prisma.Sql;
+            if (statement.startsWith('INSERT INTO "service_record_revision_document_state"')) {
+                const [ownerBranch, clientId, ownerCase, revisionId, operation, generation, immutableInput,
+                    inputFingerprint] = values;
+                const isSnapshot = operation === "record_snapshot";
+                const state = {
+                    id: isSnapshot ? "66666666-6666-4666-8666-666666666666" : "77777777-7777-4777-8777-777777777777",
+                    branchId: ownerBranch, clientId, serviceRecordCaseId: ownerCase, revisionId, operation, generation,
+                    immutableInput: JSON.parse(String(immutableInput)), inputFingerprint, documentVersion: null,
+                    sourceDocumentId: null, targetDocumentId: null, templateId: null, templateVersion: null,
+                    workflowScope: isSnapshot ? JSON.parse(String(values[13])) : null,
+                    mirrorGeneration: null, outputProof: null,
+                    step: isSnapshot ? "capability_unverified" : "pending",
+                    status: isSnapshot ? "capability_unverified" : "pending",
+                    attempts: 0, nextAttemptAt: null, lastErrorCode: null, version: 0,
+                    createdAt: storedRevision.confirmedAt, updatedAt: storedRevision.confirmedAt,
+                };
+                if (isSnapshot) snapshotState = state;
+                return [state];
+            }
+            if (statement.includes('AS "currentRevisionId"') && statement.includes('FROM "service_record_case"')) {
+                return [{ currentRevisionId: storedRevision.id, formVersion: source.formVersion, currentUsableDocumentVersion: null }];
+            }
+            if (statement.includes('FROM "service_record_revision_document_state" AS state') && snapshotState) {
+                return [snapshotState];
+            }
+            if (statement.startsWith("SELECT GREATEST(")) return [{ maxVersion: 3 }];
+            if (statement.startsWith('UPDATE "service_record_revision_document_state"') && snapshotState) {
+                return [{ ...snapshotState, documentVersion: values[0], version: 1 }];
+            }
+            if (statement.startsWith('INSERT INTO "eformsign_document_job"')) return [{ id: "queued-job" }];
+            return defaultQuery(sql);
+        });
+
+        await expect(confirm({
+            status: "confirmed", endDate: "2026-09-03", revision,
+            sessions: [{ ...source.sessions[0]!, notes: "updated note" }],
+            newSessions: [{
+                sourceRowId: "99999999-9999-4999-8999-999999999999",
+                sessionIndex: 2, serviceDate: "2026-09-02", originalDate: "2026-09-02",
+                assignmentId: source.assignments[0]!.id!, provenanceVersion: "case-7",
+                answers: {}, etcService: null, notes: "관리자 미래 메모", paymentConfirmed: false,
+                momApproval: null, clientSignature: null, clientSignedAt: null, locked: false, submittedAt: null,
+                scheduleId: 55, employeeId: 9, employeeNameSnapshot: "제공자", formVersion: 3,
+            }],
+            assignments: [{
+                ...periods("2026-09-01", "2026-09-03"), assignmentId: source.assignments[0]!.id, scheduleId: 55, datesChanged: true,
+            }],
+            dispatchContext: {
+                branchId, clientId: source.client.id, serviceRecordCaseId: caseId, revisionId: null, revisionNumber: null,
+                businessFingerprint: "a".repeat(64), plannedSessionCount: 2,
+                plannedSessionDates: [
+                    { sessionIndex: 1, serviceDate: "2026-09-01" }, { sessionIndex: 2, serviceDate: "2026-09-02" },
+                ],
+                documentSyncStatus: "capability_unverified", lifecycleStatus: source.caseLifecycle.status, formVersion: source.formVersion,
+            },
+            documentStatus: "capability_unverified",
+            documentJob: {
+                requestKey, activeKey: "period",
+                payload: { kind: "service_record_revision", completeness: "complete", periodChanged: true },
+                payloadFingerprint: "c".repeat(64),
+            },
+            contractOperation: { operation: "contract_period", immutableInput: {}, step: "pending", status: "pending" },
+        })).resolves.toMatchObject({ status: "confirmed" });
+
+        expect(orderedConfirmWrites(tx)).toEqual([
+            "service_record_revision.create", "service_record_case.update", "client.updateMany",
+            "service_record_day.updateMany", "service_record_day.create", "service_record_assignment.updateMany",
+            "employee_schedule.updateMany", "service_record_token.updateMany", 'UPDATE "eformsign_document_job"',
+            'INSERT INTO "service_record_revision_document_state" (record_snapshot)',
+            'UPDATE "service_record_revision_document_state"',
+            `INSERT INTO "eformsign_document_job" (${requestKey})`,
+            'INSERT INTO "service_record_revision_document_state" (contract_period)',
+            `INSERT INTO "eformsign_document_job" (service-record-revision-operations:${storedRevision.id}:contract)`,
             "message_trigger_job.upsert", "message_trigger_job.upsert", "service_record_edit_draft.updateMany",
         ]);
     });
