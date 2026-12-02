@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Logger, NotFoundException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { serviceRecordSignatureFingerprint } from "application/utils/service-record-signature-fingerprint";
 
 import { AdminServiceRecordEditService } from "application/services/admin-service-record-edit.service";
@@ -28,6 +28,19 @@ import { mapHttpProblem } from "infrastructure/filters/problem-response";
 import * as serviceRecordSentry from "infrastructure/observability/service-record-sentry";
 import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
 import type { Request, Response } from "express";
+
+jest.mock("node:crypto", () => {
+    const actual = jest.requireActual<typeof import("node:crypto")>("node:crypto");
+    return { ...actual, randomUUID: jest.fn(actual.randomUUID) };
+});
+
+function hashConfirmPlan(plan: unknown): string {
+    const sortedJson = JSON.stringify(plan, (_key, value: unknown) =>
+        value !== null && typeof value === "object" && !Array.isArray(value)
+            ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)))
+            : value);
+    return createHash("sha256").update(sortedJson).digest("hex");
+}
 
 const BRANCH_ID = "11111111-1111-4111-8111-111111111111";
 const CASE_ID = "22222222-2222-4222-8222-222222222222";
@@ -2092,15 +2105,106 @@ describe("AdminServiceRecordEditService", () => {
     });
 });
 
+const POINTER_DOCUMENT_ID = "contract-document-1";
+const CURRENT_DOCUMENT_ID = "contract-document-2";
+const TOKEN_ID = "66666666-6666-4666-8666-666666666666";
+
+function pinnedFactsSource(): ServiceRecordEditRevisionFactsSource {
+    return observedRevisionFactsSource();
+}
+
+function liveToken() {
+    return {
+        id: TOKEN_ID,
+        eformsignDocId: 77,
+        branchId: BRANCH_ID,
+        clientId: CLIENT_ID,
+        active: true,
+        revokedAt: null,
+    };
+}
+
+async function planWith(
+    revisionFactsSource: ServiceRecordEditRevisionFactsSource,
+    {
+        changes = { sessions: [{ sessionIndex: 3, serviceDate: "2026-09-04" }] },
+        prepareDraftId,
+    }: { changes?: ServiceRecordEditJsonValue; prepareDraftId?: string } = {},
+) {
+    const source = previewSourceSnapshot();
+    source.documentScope = {
+        evidence: "observed",
+        serviceRecordSnapshot: { documentIds: [], snapshotVersion: null, chunks: [] },
+        currentRevision: { id: null, revisionNumber: null, formVersion: null },
+        form: { version: source.formVersion },
+        // client.eDocId still points at the OLD document...
+        contract: { currentDocumentId: POINTER_DOCUMENT_ID, stage: "in_progress" },
+        // ...while the receipt token was issued for the newer current contract.
+        receipt: {
+            evidence: "observed",
+            eformsignDocId: 77,
+            tokenIds: [TOKEN_ID],
+            sourceDocumentId: CURRENT_DOCUMENT_ID,
+        },
+    };
+    const harness = createHarness({ source });
+    const started = await harness.service.startDraft(BRANCH_ID, CLIENT_ID, ACTOR_ID, {});
+    if (!started.draft) throw new Error("expected a draft");
+    const activeDraft = {
+        ...started.draft,
+        changes,
+    };
+    harness.repository.findDraftById.mockResolvedValue(activeDraft);
+    harness.repository.loadSource.mockResolvedValue(source);
+    const preview = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+        expectedDraftVersion: activeDraft.draftVersion,
+    });
+    harness.repository.confirmDraft.mockResolvedValue({
+        status: "confirmed" as const,
+        caseId: CASE_ID,
+        clientId: CLIENT_ID,
+        draftId: DRAFT_ID,
+        draftVersion: 2,
+        caseVersion: 8,
+        revisionId: "55555555-5555-4555-8555-555555555555",
+        revisionNumber: 1,
+        documentStatus: "capability_unverified" as const,
+        confirmedAt: "2026-09-08T01:02:03.000Z",
+    });
+    await harness.service.confirmDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+        expectedDraftVersion: activeDraft.draftVersion,
+        previewId: preview.previewId,
+        idempotencyKey: "11111111-1111-4111-8111-111111111111",
+    });
+    const input = harness.repository.confirmDraft.mock.calls.at(-1)?.[0] as {
+        serviceRecordTemplateIds?: string[];
+        prepare: (snapshot: {
+            draft: typeof activeDraft;
+            source: ServiceRecordEditSource;
+            revisionFactsSource?: ServiceRecordEditRevisionFactsSource;
+        }) => unknown;
+    };
+    const plan = input.prepare({
+        draft: prepareDraftId === undefined ? activeDraft : { ...activeDraft, id: prepareDraftId },
+        source,
+        revisionFactsSource,
+    }) as {
+        contractOperation: {
+            status: string;
+            sourceDocumentId: string | null;
+            immutableInput: Record<string, unknown>;
+        } | null;
+        receiptOperation: {
+            status: string;
+            sourceDocumentId: string | null;
+            lastErrorCode: string | null;
+            immutableInput: Record<string, unknown>;
+        } | null;
+    };
+    return { plan, input };
+}
+
 describe("AdminServiceRecordEditService receipt facts follow the current contract", () => {
-    const POINTER_DOCUMENT_ID = "contract-document-1";
-    const CURRENT_DOCUMENT_ID = "contract-document-2";
-    const TOKEN_ID = "66666666-6666-4666-8666-666666666666";
-
-    function pinnedFactsSource(): ServiceRecordEditRevisionFactsSource {
-        return observedRevisionFactsSource();
-    }
-
     /** The same observed contract, re-issued as the client's newer current document. */
     function currentFactsDocument(): NonNullable<ServiceRecordEditRevisionFactsSource["document"]> {
         const pinned = pinnedFactsSource().document!;
@@ -2111,87 +2215,6 @@ describe("AdminServiceRecordEditService receipt facts follow the current contrac
             mirrorGeneration: "mirror-generation-9",
             detailPayload: { ...detail, id: CURRENT_DOCUMENT_ID },
         };
-    }
-
-    function liveToken() {
-        return {
-            id: TOKEN_ID,
-            eformsignDocId: 77,
-            branchId: BRANCH_ID,
-            clientId: CLIENT_ID,
-            active: true,
-            revokedAt: null,
-        };
-    }
-
-    async function planWith(revisionFactsSource: ServiceRecordEditRevisionFactsSource) {
-        const source = previewSourceSnapshot();
-        source.documentScope = {
-            evidence: "observed",
-            serviceRecordSnapshot: { documentIds: [], snapshotVersion: null, chunks: [] },
-            currentRevision: { id: null, revisionNumber: null, formVersion: null },
-            form: { version: source.formVersion },
-            // client.eDocId still points at the OLD document...
-            contract: { currentDocumentId: POINTER_DOCUMENT_ID, stage: "in_progress" },
-            // ...while the receipt token was issued for the newer current contract.
-            receipt: {
-                evidence: "observed",
-                eformsignDocId: 77,
-                tokenIds: [TOKEN_ID],
-                sourceDocumentId: CURRENT_DOCUMENT_ID,
-            },
-        };
-        const harness = createHarness({ source });
-        const started = await harness.service.startDraft(BRANCH_ID, CLIENT_ID, ACTOR_ID, {});
-        if (!started.draft) throw new Error("expected a draft");
-        const activeDraft = {
-            ...started.draft,
-            changes: { sessions: [{ sessionIndex: 3, serviceDate: "2026-09-04" }] },
-        };
-        harness.repository.findDraftById.mockResolvedValue(activeDraft);
-        harness.repository.loadSource.mockResolvedValue(source);
-        const preview = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
-            expectedDraftVersion: activeDraft.draftVersion,
-        });
-        harness.repository.confirmDraft.mockResolvedValue({
-            status: "confirmed" as const,
-            caseId: CASE_ID,
-            clientId: CLIENT_ID,
-            draftId: DRAFT_ID,
-            draftVersion: 2,
-            caseVersion: 8,
-            revisionId: "55555555-5555-4555-8555-555555555555",
-            revisionNumber: 1,
-            documentStatus: "capability_unverified" as const,
-            confirmedAt: "2026-09-08T01:02:03.000Z",
-        });
-        await harness.service.confirmDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
-            expectedDraftVersion: activeDraft.draftVersion,
-            previewId: preview.previewId,
-            idempotencyKey: "11111111-1111-4111-8111-111111111111",
-        });
-        const input = harness.repository.confirmDraft.mock.calls.at(-1)?.[0] as {
-            serviceRecordTemplateIds?: string[];
-            prepare: (snapshot: {
-                draft: typeof activeDraft;
-                source: ServiceRecordEditSource;
-                revisionFactsSource?: ServiceRecordEditRevisionFactsSource;
-            }) => unknown;
-        };
-        const plan = input.prepare({ draft: activeDraft, source, revisionFactsSource }) as {
-            contractOperation: {
-                status: string;
-                sourceDocumentId: string | null;
-                immutableInput: Record<string, unknown>;
-            } | null;
-            receiptOperation: {
-                status: string;
-                sourceDocumentId: string | null;
-                lastErrorCode: string | null;
-                immutableInput: Record<string, unknown>;
-            } | null;
-        };
-        return { plan, input };
     }
 
     it("rebuilds the receipt from the current contract while the eDocId pointer lags", async () => {
@@ -4059,6 +4082,7 @@ describe("AdminServiceRecordEditService resume replan", () => {
         source: ServiceRecordEditSource,
         changes: ServiceRecordEditJsonValue,
         household: ServiceRecordEditHouseholdSnapshot,
+        beforePreview?: (service: AdminServiceRecordEditService) => void,
     ) {
         const harness = createHarness({ source });
         const started = await harness.service.startDraft(BRANCH_ID, CLIENT_ID, ACTOR_ID, {});
@@ -4066,6 +4090,7 @@ describe("AdminServiceRecordEditService resume replan", () => {
         const activeDraft = { ...started.draft, changes };
         const repository = harness.repository as typeof harness.repository & { loadDraftWithSource: jest.Mock };
         repository.loadDraftWithSource = jest.fn().mockResolvedValue({ draft: activeDraft, source, household });
+        beforePreview?.(harness.service);
         const preview = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
             expectedDraftVersion: activeDraft.draftVersion,
         });
@@ -4332,6 +4357,43 @@ describe("AdminServiceRecordEditService resume replan", () => {
             expect(plan.household?.participants.map(({ caseId }) => caseId)).toEqual([source.caseId, sibling.caseId]);
         });
 
+        it("refuses confirm when a sibling has session moves that cannot be planned yet", async () => {
+            const { source, sibling, household } = householdFixture();
+            const { preview, prepare } = await previewAndConfirmHousehold(source, moveHouseholdSession, household, (service) => {
+                const applyHouseholdEdit = service["applyHouseholdEdit"].bind(service);
+                const target = service as unknown as { applyHouseholdEdit: typeof applyHouseholdEdit };
+                jest.spyOn(target, "applyHouseholdEdit").mockImplementation((...args) => {
+                    const result = applyHouseholdEdit(...args);
+                    const householdPreview = result.preview.household;
+                    if (!householdPreview) throw new Error("expected a household preview");
+                    return {
+                        ...result,
+                        preview: {
+                            ...result.preview,
+                            blockingReasons: [],
+                            household: {
+                                ...householdPreview,
+                                records: householdPreview.records.map((entry) => entry.record.caseId === sibling.caseId
+                                    ? { ...entry, sessions: [{ sessionIndex: 3, before: "2026-09-03", after: "2026-09-04" }] }
+                                    : entry),
+                            },
+                        },
+                    };
+                });
+            });
+
+            expect(preview.blockingReasons).toEqual([]);
+            const entry = preview.household?.records.find(({ record }) => record.caseId === sibling.caseId);
+            if (!entry?.sessions?.length) throw new Error("expected a sibling with a session move");
+            const conflict = await conflictBody(async () => prepare());
+            expect(conflict["code"]).toBe("REQUEST_CONFLICT");
+            expect(conflict["blockingReasons"]).toEqual([{
+                code: "HOUSEHOLD_SIBLING_BLOCKED",
+                message: "A record of this household cannot follow this change",
+                record: entry.record,
+            }]);
+        });
+
         describe("household period on the edited record", () => {
             const storedEnd = "2026-09-04";
             const laterEnd = "2026-09-07";
@@ -4360,6 +4422,43 @@ describe("AdminServiceRecordEditService resume replan", () => {
                     participants: [{ source: withPeriod(sibling, siblingEnd, storedEnd) }],
                 });
             }
+
+            it("confirm plan golden: the per-record builder changes nothing", async () => {
+                const rowId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+                const prepareDraftId = "44444444-4444-4444-8444-444444444444";
+                jest.mocked(randomUUID).mockReturnValueOnce(rowId);
+                const { plan: singlePlan } = await planWith({
+                    document: pinnedFactsSource().document,
+                    receiptTokens: [liveToken()],
+                }, {
+                    prepareDraftId,
+                    changes: {
+                        header: { momName: "수정산모" },
+                        sessions: [
+                            { sessionIndex: 2, answers: {}, notes: "관리자 미래 메모" },
+                            { sessionIndex: 3, serviceDate: "2026-09-04" },
+                        ],
+                    },
+                });
+                expect(singlePlan).toMatchObject({
+                    endDate: "2026-09-04",
+                    header: { momName: "수정산모" },
+                    newSessions: [{ sourceRowId: rowId, sessionIndex: 2 }],
+                    documentJob: { requestKey: `service-record-revision:${CASE_ID}:${prepareDraftId}` },
+                    contractOperation: { status: "pending" },
+                    receiptOperation: { status: "pending" },
+                });
+
+                const { preview, prepare } = await previewEarlierSession();
+                const twinPlan = await prepare();
+                expect(twinPlan.endDate).toBe(laterEnd);
+                expect(preview.after.endDate).not.toBe(laterEnd);
+
+                expect([hashConfirmPlan(singlePlan), hashConfirmPlan(twinPlan)]).toEqual([
+                    "4cf8b2c7db4a75aaac0f352606627b5d7a9a743fbd4aafb3deed27621e8237d1",
+                    "651437eb880e0124bfebb52d0acd5a6ca5a11e67a99d6af8fda89a4b9509a16e",
+                ]);
+            });
 
             it("the edited record's plan takes the household period", async () => {
                 const { prepare } = await previewEarlierSession();
