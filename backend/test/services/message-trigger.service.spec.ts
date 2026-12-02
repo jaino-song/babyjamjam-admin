@@ -4359,9 +4359,12 @@ describe("MessageTriggerService", () => {
             expect(fx.readRecipeSource).not.toHaveBeenCalled();
         });
 
+        const unsafeRetrySafetyCases = new Map<string, string>(
+            ["partial", "uncertain", "delivered", "manual-provider-rejected"].map(value => [`unsafe retrySafety ${value}`, value]),
+        );
         it.each([
             "started", "second provider log", "missing log", "wrong job", "wrong branch", "wrong provider", "wrong acceptance key",
-            "missing fingerprint", "unsafe retrySafety", "original time", "release time", "policy revision", "early next attempt",
+            "missing fingerprint", ...unsafeRetrySafetyCases.keys(), "original time", "release time", "policy revision", "early next attempt",
             "missing next attempt", "changed stored schedule", "other existing log", "not pending", "log attempts", "log retry time",
             "acceptance state", "accepted at", "provider id", "malformed hold",
         ])("leaves a protected quiet draft untouched: %s", async failure => {
@@ -4376,7 +4379,8 @@ describe("MessageTriggerService", () => {
             if (failure === "wrong provider") draft.provider = "other-provider";
             if (failure === "wrong acceptance key") draft.providerAcceptanceKey = "another-job";
             if (failure === "missing fingerprint") draft.providerAcceptanceFingerprint = " ";
-            if (failure === "unsafe retrySafety") draft.variables["retrySafety"] = "uncertain";
+            const retrySafety = unsafeRetrySafetyCases.get(failure);
+            if (retrySafety !== undefined) draft.variables["retrySafety"] = retrySafety;
             if (failure === "original time") draft.variables["quietHoursOriginalScheduledFor"] = new Date(0).toISOString();
             if (failure === "release time") draft.variables["quietHoursReleaseAt"] = new Date(due.getTime() + 1000).toISOString();
             if (failure === "policy revision") draft.variables["quietHoursPolicyRevision"] = "different-policy";
