@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createProblemDetails } from "@babyjamjam/shared";
 
+import { isClientAllocationBodyTooLarge } from "@/components/app/clients/client-baby-allocation";
 import { clientQueryKeys } from "@/hooks/useClients";
 import { api } from "@/lib/api/client";
 import type { Client } from "@/lib/client/types";
@@ -64,6 +65,12 @@ jest.mock("@/services/api", () => ({ eformsignApi: { getDocument: jest.fn() } })
 jest.mock("@/lib/eformsign/client-prefill", () => ({
   buildClientEditPrefillFromEformsignDocument: () => mockBuildClientEditPrefill(),
 }));
+jest.mock("@/components/app/clients/client-baby-allocation", () => {
+  const actual = jest.requireActual<typeof import("@/components/app/clients/client-baby-allocation")>(
+    "@/components/app/clients/client-baby-allocation",
+  );
+  return { ...actual, isClientAllocationBodyTooLarge: jest.fn(actual.isClientAllocationBodyTooLarge) };
+});
 jest.mock("@/components/app/employees/EmployeeFormDialog", () => ({ EmployeeFormDialog: () => null }));
 jest.mock("@/components/app/clients/EmployeeAutocomplete", () => ({
   EmployeeAutocomplete: ({ value, onChange, inputId, ariaDescribedBy, error }: {
@@ -79,6 +86,7 @@ jest.mock("@/components/app/clients/EmployeeAutocomplete", () => ({
 
 const get = jest.mocked(api.get);
 const getContract = jest.mocked(eformsignApi.getDocument);
+const allocationBodySizeCheck = jest.mocked(isClientAllocationBodyTooLarge);
 const key = clientQueryKeys.detail(7);
 
 const household = (count: number) => Array.from({ length: count }, (_, i) => ({ babyId: `saved-${i + 1}`, ordinal: i + 1 }));
@@ -156,6 +164,7 @@ const save = () => fireEvent.click(saveButton());
 const retirement = () => screen.getByRole("dialog", { name: "아기 수 변경 확인" });
 const dto = () => mockUpdateClient.mock.calls[0]?.[0]?.dto;
 const staleMessage = "담당 배정 정보가 바뀌었어요. 이전 화면으로 돌아갔다가 다시 열어 주세요.";
+const sizeRefusalMessage = "실제 아기 수를 확인해 주세요.";
 
 function renderWizard(queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 30 * 60 * 1000, retry: false } },
@@ -201,6 +210,7 @@ beforeEach(() => {
   mockVoucherYears = { data: mockYears, isPending: false };
   mockMissingCatalogYear = undefined;
   mockBuildClientEditPrefill.mockClear();
+  allocationBodySizeCheck.mockClear();
   mockUpdateClient.mockReset().mockResolvedValue({ id: 7 });
   mockPush.mockClear();
 });
@@ -804,6 +814,48 @@ it.each([
   expect(await saved()).toMatchObject({ fetalType: fetal, babyCount: count, expectedAllocationVersion: "opening-version" });
 });
 
+async function expectSizeRefusal(patchCount: number) {
+  await waitFor(() => {
+    expect(mockUpdateClient).toHaveBeenCalledTimes(patchCount);
+    expect(screen.getByRole("spinbutton", { name: "실제 아기 수" })).toHaveAccessibleDescription(sizeRefusalMessage);
+  });
+  expect(screen.getByText(sizeRefusalMessage)).toBeVisible();
+}
+
+it("refuses an oversized D allocation edit and focuses the baby count", async () => {
+  allocationBodySizeCheck.mockReturnValueOnce(true);
+  await open(quadruplets());
+  go(1);
+  choose(provider(1), "15");
+  go(2);
+  save();
+
+  await expectSizeRefusal(0);
+  expect(screen.getByRole("heading", { name: "서비스 설정" })).toBeVisible();
+  await waitFor(() => expect(screen.getByRole("spinbutton", { name: "실제 아기 수" })).toHaveFocus());
+  expect(allocationBodySizeCheck).toHaveBeenCalledWith(expect.objectContaining({
+    babyCount: 5,
+    providers: expect.arrayContaining([{ slot: 1, employeeId: 15 }]),
+  }));
+});
+
+it("refuses an oversized D allocation edit after confirming a baby reduction", async () => {
+  allocationBodySizeCheck.mockReturnValueOnce(true);
+  await open(quadruplets());
+  go(1);
+  choose(screen.getByRole("spinbutton", { name: "실제 아기 수" }), "4");
+  go(2);
+  save();
+  const dialog = await screen.findByRole("dialog", { name: "아기 수 변경 확인" });
+  expect(allocationBodySizeCheck).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "확인" }));
+
+  await expectSizeRefusal(0);
+  expect(screen.queryByRole("dialog", { name: "아기 수 변경 확인" })).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole("spinbutton", { name: "실제 아기 수" })).toHaveFocus());
+  expect(allocationBodySizeCheck).toHaveBeenCalledWith(expect.objectContaining({ babyCount: 4 }));
+});
+
 it("asks before reducing saved babies and sends nothing on cancel", async () => {
   await open(quadruplets());
   go(1);
@@ -888,7 +940,7 @@ it("shows the stale message and refetches the client on a 409 for expectedAlloca
   expect(store.getState().name).toBe("테스트 고객");
 });
 
-async function openStartDateRetryForAllocation() {
+async function openStartDateRetryForAllocation(client = confirmed()) {
   mockUpdateClient.mockRejectedValueOnce({
     response: {
       status: 409,
@@ -898,7 +950,7 @@ async function openStartDateRetryForAllocation() {
       },
     },
   });
-  await open(confirmed());
+  await open(client);
   go(1);
   choose(provider(1), "15");
   go(2);
@@ -919,6 +971,20 @@ it("retries a start-date lock with the providers body intact", async () => {
   fireEvent.click(within(modal).getByRole("button", { name: "진행" }));
   await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(2));
   expect(mockUpdateClient.mock.calls[1][0]).toEqual({ id: 7, dto: { ...dto(), startDateChangeMode: "CONFIRM_STARTED" } });
+});
+
+it("refuses an oversized start-date retry and closes the confirmation", async () => {
+  allocationBodySizeCheck.mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const dialog = await openStartDateRetryForAllocation(quadruplets());
+  expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+  expect(allocationBodySizeCheck).toHaveBeenCalledTimes(1);
+  expect(allocationBodySizeCheck).toHaveBeenNthCalledWith(1, dto());
+  fireEvent.click(within(dialog).getByRole("button", { name: "진행" }));
+
+  await expectSizeRefusal(1);
+  expect(screen.queryByRole("dialog", { name: "서비스 시작 후 변경" })).not.toBeInTheDocument();
+  expect(allocationBodySizeCheck).toHaveBeenCalledTimes(2);
+  expect(allocationBodySizeCheck).toHaveBeenNthCalledWith(2, { ...dto(), startDateChangeMode: "CONFIRM_STARTED" });
 });
 
 it("maps a rejected start-date retry to the submitted secondary provider field", async () => {
