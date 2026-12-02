@@ -444,7 +444,7 @@ export class ServiceRecordEntryService {
         // transaction opens, so a holiday edit is honoured at once.
         const calendar = await this.holidayCalendar.forBranch(ctx.branchId, { fresh: true });
         let lockedEditOutcome: "edited" | "unchanged" | null = null;
-        const { saved, fitTarget } = await this.prisma.$transaction(async (tx) => {
+        const { saved, fitTarget, realignedPlanEnd } = await this.prisma.$transaction(async (tx) => {
             const schedule = await this.lockEntrySchedule(tx, ctx, aggregate.id, [sessionIndex, sessionIndex - 1]);
             const record = await tx.service_record_case.findUnique({ where: { id: aggregate.id } });
             const employeeName = await this.assertTokenStillValid(tx, ctx, aggregate.id)
@@ -571,6 +571,7 @@ export class ServiceRecordEntryService {
                     if (isDeepStrictEqual(aligned, vector.entries)) aligned = null;
                 }
             }
+            const realignedPlanEnd = aligned?.at(-1)?.serviceDate ?? null;
             const writeAlignedVector = async (): Promise<void> => {
                 if (!aligned) return;
                 await tx.service_record_case.update({
@@ -654,7 +655,7 @@ export class ServiceRecordEntryService {
                     // The client always resends the full draft; an unchanged
                     // edit writes and logs nothing.
                     lockedEditOutcome = "unchanged";
-                    return { saved: existing, fitTarget };
+                    return { saved: existing, fitTarget, realignedPlanEnd: null };
                 }
                 const editData = {
                     branchId: ctx.branchId,
@@ -701,7 +702,7 @@ export class ServiceRecordEntryService {
                 lockedEditOutcome = "edited";
                 await writeAlignedVector();
                 await this.lifecycleService.recompute(record.id, tx, calendar, { preserveVersion: !dateChanged });
-                return { saved: editedRow, fitTarget };
+                return { saved: editedRow, fitTarget, realignedPlanEnd };
             }
 
             const submittedAt = lock ? new Date() : existing?.submittedAt ?? null;
@@ -758,7 +759,7 @@ export class ServiceRecordEntryService {
             await this.lifecycleService.recompute(record.id, tx, calendar, {
                 preserveVersion: !dateChanged && existing?.locked === lock,
             });
-            return { saved: row, fitTarget };
+            return { saved: row, fitTarget, realignedPlanEnd };
         });
         if (lockedEditOutcome === "edited") {
             this.logger.log(`Service-record session ${sessionIndex} edited after submit for case ${aggregate.id}`);
@@ -767,7 +768,7 @@ export class ServiceRecordEntryService {
         }
         const { caseId, clientId, endDate } = fitTarget;
         if (lock && lockedEditOutcome !== "unchanged" && typeof clientId === "number" && endDate) {
-            await this.fitLateSession({ branchId: ctx.branchId, caseId, clientId, calendar }, endDate, saved.serviceDate);
+            await this.fitLateSession({ branchId: ctx.branchId, caseId, clientId, calendar }, endDate, saved.serviceDate, realignedPlanEnd);
         }
         return { ...saved, sessionIndex: saved.caseSessionIndex ?? saved.sessionIndex };
     }
@@ -776,6 +777,7 @@ export class ServiceRecordEntryService {
         params: { branchId: string; caseId: string; clientId: number; calendar: KrBusinessDayCalendar },
         previousEnd: Date,
         serviceDate: Date,
+        realignedPlanEnd: string | null,
     ): Promise<void> {
         const { periodMismatchService, messageTriggerService } = this;
         if (!periodMismatchService || !messageTriggerService) return;
@@ -783,7 +785,7 @@ export class ServiceRecordEntryService {
 
         try {
             const oldEndDate = toIso(previousEnd);
-            if (toIso(serviceDate) <= oldEndDate) return;
+            if (toIso(serviceDate) <= oldEndDate && (realignedPlanEnd === null || realignedPlanEnd <= oldEndDate)) return;
             // The submit is already committed. Fit takes the full write set in a new transaction.
             const result = await this.prisma.$transaction(
                 (tx) => periodMismatchService.fitInTransaction(tx, params, { extendEndOnly: true }),

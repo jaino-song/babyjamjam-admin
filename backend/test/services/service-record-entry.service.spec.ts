@@ -2278,16 +2278,18 @@ describe("ServiceRecordEntryService automatic end-date fit", () => {
         clientId?: number | null;
         existing?: ReturnType<typeof createDay>;
         inject?: "fit-only" | "messages-only";
+        transactionRecord?: ReturnType<typeof createRecord>;
+        days?: ReturnType<typeof createDay>[];
     } = {}) {
         const calendar = branchHolidayCalendar();
         const h = createHarness({
-            transactionRecord: createRecord({ endDate: new Date(oldEndDate) }),
+            transactionRecord: options.transactionRecord ?? createRecord({ endDate: new Date(oldEndDate) }),
             schedule: {
                 id: context.scheduleId, clientId: options.clientId === undefined ? clientId : options.clientId,
                 branchId: BRANCH_ID, primaryEmployeeId: context.employeeId, secondaryEmployeeId: null,
                 replaced: false, primaryEmployee: { name: "제공자" },
             },
-            days: ["2026-07-24", "2026-07-27", "2026-07-28", "2026-07-29"].map((serviceDate, index) =>
+            days: options.days ?? ["2026-07-24", "2026-07-27", "2026-07-28", "2026-07-29"].map((serviceDate, index) =>
                 createDay({ id: `day-${index + 1}`, caseSessionIndex: index + 1, serviceDate: new Date(serviceDate) })),
             existing: options.existing,
             holidayCalendar: calendar,
@@ -2412,6 +2414,74 @@ describe("ServiceRecordEntryService automatic end-date fit", () => {
         expect(h.prisma.$transaction).toHaveBeenCalledTimes(1);
         expect(h.fitInTransaction).not.toHaveBeenCalled();
         expect(h.messages.syncClientRulesForClient).not.toHaveBeenCalled();
+    });
+
+    describe("realigned plans", () => {
+        const dates = [
+            "2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27", "2026-11-30",
+            "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07",
+        ];
+        const submittedIndex = 3;
+        const shortenedEnd = "2026-12-07";
+        const realignedEnd = "2026-12-16";
+        const writtenDay = (serviceDate: string, index: number) => createDay({
+            id: `day-${index}`, caseSessionIndex: index, sessionIndex: index, serviceDate: new Date(serviceDate),
+        });
+        function planSetup(endDate: string, plannedSessions: ReturnType<typeof caregiverVector> | null, existing?: ReturnType<typeof createDay>) {
+            const h = setup({
+                transactionRecord: createRecord({
+                    startDate: new Date(dates[0]!), endDate: new Date(endDate), requiredSessionCount: dates.length, plannedSessions,
+                }),
+                days: dates.slice(0, submittedIndex - 1).map((serviceDate, index) => writtenDay(serviceDate, index + 1)),
+                existing,
+            });
+            h.fitInTransaction.mockResolvedValue({ startDate: dates[0], endDate: realignedEnd, changed: true, scheduleIds: [10] });
+            return h;
+        }
+
+        it.each([
+            { endDate: shortenedEnd, expectedTransactions: 2 },
+            { endDate: realignedEnd, expectedTransactions: 1 },
+        ])("opens $expectedTransactions transaction(s) when a submit realigns the plan to December 16 and the stored end is $endDate", async ({ endDate, expectedTransactions }) => {
+            const h = planSetup(endDate, caregiverVector(dates));
+
+            await expect(h.automaticService.upsertSession(context, submittedIndex, createDto({ serviceDate: shortenedEnd }), true))
+                .resolves.toMatchObject({ serviceDate: new Date(shortenedEnd), locked: true });
+
+            const planWrite = h.transactionClient.service_record_case.update;
+            expect(planWrite).toHaveBeenCalledWith({
+                where: { id: CASE_ID, branchId: BRANCH_ID },
+                data: expect.objectContaining({ plannedSessions: expect.arrayContaining([
+                    expect.objectContaining({ sessionIndex: dates.length, serviceDate: realignedEnd }),
+                ]) }),
+            });
+            expect(h.prisma.$transaction).toHaveBeenCalledTimes(expectedTransactions);
+            if (expectedTransactions === 2) {
+                expect(h.fitInTransaction).toHaveBeenCalledWith(h.transactionClient,
+                    { branchId: BRANCH_ID, clientId, caseId: CASE_ID, calendar: expect.anything() }, { extendEndOnly: true });
+                expect(planWrite.mock.invocationCallOrder[0]).toBeLessThan(h.fitInTransaction.mock.invocationCallOrder[0]!);
+            } else {
+                expect(h.fitInTransaction).not.toHaveBeenCalled();
+            }
+        });
+
+        it.each([
+            { reason: "a submit on its planned date", hasPlan: true, contentEdit: false },
+            { reason: "a content-only edit", hasPlan: true, contentEdit: true },
+            { reason: "a submit without a stored plan", hasPlan: false, contentEdit: false },
+        ])("does not fit an in-period date for $reason", async ({ hasPlan, contentEdit }) => {
+            const serviceDate = dates[submittedIndex - 1]!;
+            const plan = hasPlan ? caregiverVector([...dates.slice(0, -1), realignedEnd]) : null;
+            const h = planSetup(shortenedEnd, plan, contentEdit ? writtenDay(serviceDate, submittedIndex) : undefined);
+            const notes = contentEdit ? "updated" : undefined;
+
+            await expect(h.automaticService.upsertSession(context, submittedIndex, createDto({ serviceDate, notes }), true))
+                .resolves.toMatchObject({ serviceDate: new Date(serviceDate), locked: true, notes: notes ?? null });
+
+            expect(h.transactionClient.service_record_case.update).not.toHaveBeenCalled();
+            expect(h.prisma.$transaction).toHaveBeenCalledTimes(1);
+            expect(h.fitInTransaction).not.toHaveBeenCalled();
+        });
     });
 
     it.each([newEndDate, oldEndDate])("skips rule syncs when changed is false (result end date %s)", async (endDate) => {

@@ -31,6 +31,12 @@ const day = (index: number, iso: string, overrides: Record<string, unknown> = {}
     sessionIndex: index + 10, locked: true, serviceDate: date(iso), periodMismatchKeptAt: null as Date | null,
     scheduleId: 10, notes: "keep notes", ...overrides,
 });
+const plannedVector = (...dates: string[]) => dates.map((serviceDate, index) => ({
+    sessionIndex: index + 1, serviceDate, originalDate: serviceDate,
+    assignmentId: "assignment-10", scheduleId: 10, employeeId: 7, provenanceVersion: "revision-1",
+}));
+const plannedEnd = "2026-11-23";
+const laterPlan = () => plannedVector("2026-11-09", "2026-11-10", "2026-11-11", "2026-11-16", plannedEnd);
 
 function world(days = [day(1, "2026-11-06")]) {
     const order: string[] = [];
@@ -476,6 +482,102 @@ describe("ServiceRecordPeriodMismatchService", () => {
         });
     });
 
+    describe("planned end candidates", () => {
+        const fit = (w: ReturnType<typeof world>, extendEndOnly = false) => w.service.fitInTransaction(
+            w.tx as never, { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR }, { extendEndOnly },
+        );
+        const lateDate = "2026-11-16";
+        const unchanged = { startDate: "2026-11-09", endDate: "2026-11-13", changed: false, scheduleIds: [] };
+        const extended = { ...unchanged, endDate: plannedEnd, changed: true, scheduleIds: [10] };
+
+        describe.each([true, false])("extendEndOnly=%s", (extendEndOnly) => {
+            it("ends at the last planned date instead of an earlier late submitted date", async () => {
+                const w = world([day(4, lateDate)]);
+                w.record.plannedSessions = laterPlan();
+                const expiry = new Date("2026-11-30T15:00:00.000Z");
+
+                await expect(fit(w, extendEndOnly)).resolves.toEqual(extended);
+
+                const endDate = date(plannedEnd);
+                expect(w.client.endDate).toEqual(endDate);
+                expect(w.schedules[0]!.endDate).toEqual(endDate);
+                expect(w.tx.service_record_case.update).toHaveBeenCalledWith({
+                    where: { id: caseId, branchId }, data: expect.objectContaining({ endDate }),
+                });
+                expect(w.tx.service_record_case.update).toHaveBeenCalledWith({
+                    where: { id: caseId, branchId }, data: { requiredSessionCount: 5 },
+                });
+                expect(w.record.requiredSessionCount).toBe(5);
+                expect(w.tx.service_record_token.updateMany).toHaveBeenCalledWith({
+                    where: { branchId, serviceRecordCaseId: caseId, active: true, revokedAt: null, expiresAt: { lt: expiry } },
+                    data: { expiresAt: expiry },
+                });
+                expect(w.tokens[0]!.expiresAt).toEqual(expiry);
+            });
+
+            it("extends to the last planned date without a submitted mismatch", async () => {
+                const w = world([day(1, "2026-11-09")]);
+                w.record.plannedSessions = laterPlan();
+
+                await expect(fit(w, extendEndOnly)).resolves.toEqual(extended);
+            });
+        });
+
+        describe.each([
+            { lastDate: "2026-11-13", reason: "on the stored end" },
+            { lastDate: "2026-11-12", reason: "before the stored end" },
+        ])("a plan ending $reason", ({ lastDate }) => {
+            const plan = plannedVector("2026-11-06", "2026-11-09", "2026-11-10", "2026-11-11", lastDate);
+
+            it("does not trigger writes without a late submit", async () => {
+                const w = world([]);
+                w.record.plannedSessions = plan;
+
+                await expect(fit(w)).resolves.toEqual(unchanged);
+                noWrites(w);
+            });
+
+            it("leaves the late submitted date as the new end", async () => {
+                const w = world([day(5, lateDate)]);
+                w.record.plannedSessions = plan;
+
+                await expect(fit(w)).resolves.toEqual({ ...extended, endDate: lateDate });
+            });
+        });
+
+        it.each([
+            { reason: "an incomplete vector", plannedSessions: plannedVector("2026-11-09", "2026-11-10", lateDate, plannedEnd), requiredSessionCount: 5 },
+            { reason: "no stored plan", plannedSessions: null, requiredSessionCount: 5 },
+            { reason: "a null session count", plannedSessions: laterPlan(), requiredSessionCount: null },
+        ])("does not fit a record with $reason", async ({ plannedSessions, requiredSessionCount }) => {
+            const w = world([]);
+            Object.assign(w.record, { plannedSessions, requiredSessionCount });
+
+            await expect(fit(w)).resolves.toEqual(unchanged);
+            noWrites(w);
+        });
+
+        it("does not widen the start on a manual fit even when the first planned session is earlier", async () => {
+            const w = world([]);
+            w.record.plannedSessions = plannedVector("2026-11-06", "2026-11-10", "2026-11-11", lateDate, plannedEnd);
+
+            await expect(fit(w)).resolves.toEqual(extended);
+            for (const owner of [w.record, w.client, w.schedules[0]!]) {
+                expect(owner.startDate).toEqual(date("2026-11-09"));
+            }
+        });
+
+        it("uses the plan when a new late submit follows a keep decision", async () => {
+            const kept = day(5, "2026-11-18", { periodMismatchKeptAt: date("2026-11-19") });
+            const w = world([kept, day(4, lateDate)]);
+            w.record.plannedSessions = laterPlan();
+
+            await expect(fit(w, true)).resolves.toEqual(extended);
+            expect(w.days[0]?.periodMismatchKeptAt).toEqual(date("2026-11-19"));
+            expect(w.tx.service_record_day.updateMany).not.toHaveBeenCalled();
+        });
+    });
+
     describe("household period fit", () => {
         const fit = (w: ReturnType<typeof world>, extendEndOnly = false) => w.service.fitInTransaction(
             w.tx as never, { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR }, { extendEndOnly },
@@ -499,6 +601,27 @@ describe("ServiceRecordPeriodMismatchService", () => {
             expect(w.lifecycle.recompute).not.toHaveBeenCalled();
             expect(persistScheduleMessageAutomationIntent).not.toHaveBeenCalled();
         };
+
+        it.each([false, true])("fits to a synced sibling's last planned session (extendEndOnly=%s)", async (extendEndOnly) => {
+            const w = household([day(5, "2026-11-16")]);
+            w.sibling.plannedSessions = plannedVector("2026-11-09", "2026-11-10", plannedEnd);
+
+            await expect(fit(w, extendEndOnly)).resolves.toEqual({
+                startDate: "2026-11-09", endDate: plannedEnd, changed: true, scheduleIds: [10],
+            });
+            expectPeriod(w, "2026-11-09", plannedEnd);
+            expect(w.sibling.endDate).toEqual(date(plannedEnd));
+        });
+
+        it.each([
+            { reason: "an immutable status", status: "FINALIZING", endDate: date("2026-11-13") },
+            { reason: "no stored end", status: "IN_PROGRESS", endDate: null },
+        ])("does not count a sibling's plan with $reason", async ({ status, endDate }) => {
+            const w = household([]);
+            Object.assign(w.sibling, { status, endDate, plannedSessions: plannedVector("2026-11-09", "2026-11-10", plannedEnd) });
+
+            await expectUnchanged(w);
+        });
 
         it.each([false, true])("fits to a sibling's later locked session (extendEndOnly=%s)", async (extendEndOnly) => {
             const w = household([day(5, "2026-11-16"), day(3, "2026-11-18", { serviceRecordCaseId: siblingId })]);
