@@ -2398,6 +2398,18 @@ describe("ServiceRecordEditRepository household confirmation locks", () => {
         expectNoWrites();
     });
 
+    it("conflicts when the record became unshared while waiting", async () => {
+        const { source, loadSource, loadHousehold, prepare, confirm, expectNoWrites } = setup();
+        const unsharedSource = { ...source };
+        delete unsharedSource.sharedHousehold;
+        loadSource.mockResolvedValueOnce(source).mockResolvedValueOnce(unsharedSource);
+
+        await expect(confirm()).rejects.toThrow("Service-record ownership changed while confirmation was waiting");
+        expect(loadHousehold).not.toHaveBeenCalled();
+        expect(prepare).not.toHaveBeenCalled();
+        expectNoWrites();
+    });
+
     it("owner-JSON confirm loads no household and rejects a plan carrying household", async () => {
         const { tx, source, householdPlan, loadHousehold, prepare, confirm, expectNoWrites } = setup();
         await expect(confirm({
