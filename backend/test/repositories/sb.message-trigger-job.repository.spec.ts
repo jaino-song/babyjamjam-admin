@@ -599,6 +599,57 @@ describe("SbMessageTriggerJobRepository", () => {
         expect(messageTriggerJobModel.findMany).not.toHaveBeenCalled();
     });
 
+    it("reads the client's unclaimed DEFER drafts even after a transient attempt, without reading hold metadata", async () => {
+        const draft = { branchId: "branch-1", provider: "aligo_sms", providerAcceptanceState: "prepared",
+            providerCallStartedAt: null as Date | null, variables: { quietHoursDisposition: "DEFER" } };
+        const withDraft = (id: string, overrides: Partial<MockMessageTriggerJobRow> = {}, logs = [draft], deadline: Date | null = null) =>
+            ({ ...createRow({ id, ...overrides }), logs, processingDeadlineAt: deadline });
+        const rows = [
+            withDraft("held", { nextAttemptAt: now }),
+            withDraft("retry", { attempts: 1, nextAttemptAt: now }),
+            withDraft("no-draft", {}, []),
+            withDraft("started", {}, [{ ...draft, providerCallStartedAt: now }]),
+            withDraft("claimed", { claimToken: "claim" }),
+            withDraft("deadline", {}, [draft], now),
+            withDraft("processing", { status: "processing" }),
+            withDraft("other-client", { clientId: 2 }),
+            withDraft("other-branch", { branchId: "branch-2" }),
+            withDraft("other-rule", { ruleId: "rule-2" }),
+            withDraft("receipt-child", { dedupeKey: "receipt-retry:parent" }),
+            withDraft("occurrence-hold", {}, [{ ...draft, variables: { quietHoursDisposition: "ALLOW" } }]),
+            withDraft("other-log-branch", {}, [{ ...draft, branchId: "branch-2" }]),
+            withDraft("other-provider", {}, [{ ...draft, provider: "other" }]),
+            withDraft("not-prepared", {}, [{ ...draft, providerAcceptanceState: "accepted" }]),
+        ];
+        messageTriggerJobModel.findMany.mockImplementation(async ({ where }) => rows.filter(row => {
+            const logFilter = where.logs?.some;
+            return row.branchId === where.branchId && row.clientId === where.clientId && where.ruleId.in.includes(row.ruleId)
+                && row.status === where.status && row.claimToken === where.claimToken && row.processingDeadlineAt === where.processingDeadlineAt
+                && !row.dedupeKey.startsWith(where.NOT.dedupeKey.startsWith) && row.logs.some(log =>
+                    log.branchId === logFilter?.branchId && log.provider === logFilter?.provider
+                    && log.providerAcceptanceState === logFilter?.providerAcceptanceState && log.providerCallStartedAt === logFilter?.providerCallStartedAt
+                    && log.variables[logFilter?.variables.path[0] as keyof typeof log.variables] === logFilter?.variables.equals);
+        }));
+
+        await expect(repository.findQuietHeldClientJobs("branch-1", 1, ["rule-1"])).resolves.toEqual([
+            expect.objectContaining({ id: "held", attempts: 0, nextAttemptAt: now }),
+            expect.objectContaining({ id: "retry", attempts: 1, nextAttemptAt: now }),
+        ]);
+        expect(messageTriggerJobModel.findMany).toHaveBeenCalledWith({ where: {
+            ...ordinaryAutomationJobWhere(), branchId: "branch-1", clientId: 1, ruleId: { in: ["rule-1"] },
+            status: "pending", claimToken: null, processingDeadlineAt: null,
+            NOT: { dedupeKey: { startsWith: "receipt-retry:" } },
+            logs: { some: { branchId: "branch-1", provider: "aligo_sms", providerAcceptanceState: "prepared", providerCallStartedAt: null,
+                variables: { path: ["quietHoursDisposition"], equals: "DEFER" } } },
+        } });
+        expect(messageTriggerJobModel.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("does not look up client holds when no rules can be written", async () => {
+        await expect(repository.findQuietHeldClientJobs("branch-1", 1, [])).resolves.toEqual([]);
+        expect(messageTriggerJobModel.findMany).not.toHaveBeenCalled();
+    });
+
     // Phase7 C5: query-builder contract only; actual PostgreSQL classifications live under describeReal below.
     it("Phase7 C5 binds only CARE wait templates and a JSON string predecessor before LIMIT", async () => {
         queryRaw.mockResolvedValue([]);

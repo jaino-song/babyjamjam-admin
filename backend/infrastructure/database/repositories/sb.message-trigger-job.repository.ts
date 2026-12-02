@@ -1,5 +1,5 @@
 import { isRecordLinkGroup } from "application/services/service-record-link-group-source";
-import { RECEIPT_RECOVERY_REASONS, RECEIPT_RECOVERY_REFUSED } from "domain/constants/receipt-job-recovery";
+import { RECEIPT_RECOVERY_PREFIX, RECEIPT_RECOVERY_REASONS, RECEIPT_RECOVERY_REFUSED } from "domain/constants/receipt-job-recovery";
 import { OCCURRENCE_ALREADY_ACCEPTED, SMS_OCCURRENCE_HOLD_FIELD } from "domain/entities/message-occurrence";
 import { hasAcceptedJobOccurrence } from "./message-occurrence-ledger";
 import { protectedReceiptOriginalSql, receiptRecoveryChildSql } from "./receipt-job-recovery.repository";
@@ -369,6 +369,20 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
             job.quietHold = hold;
             return { job, logId: log.id, acceptanceKey: log.providerAcceptanceKey, fingerprint: log.providerAcceptanceFingerprint, hold };
         });
+    }
+
+    async findQuietHeldClientJobs(branchId: string, clientId: number, ruleIds: string[]): Promise<MessageTriggerJobEntity[]> {
+        if (!ruleIds.length) return [];
+        // The draft alone identifies a hold for client sync. Do not require a
+        // validated release association or exclude pending retries.
+        const rows = await this.prisma.message_trigger_job.findMany({
+            where: { ...ordinaryAutomationJobWhere(), branchId, clientId, ruleId: { in: ruleIds },
+                status: "pending", claimToken: null, processingDeadlineAt: null,
+                NOT: { dedupeKey: { startsWith: RECEIPT_RECOVERY_PREFIX } },
+                logs: { some: { branchId, provider: "aligo_sms", providerAcceptanceState: "prepared", providerCallStartedAt: null,
+                    variables: { path: ["quietHoursDisposition"], equals: "DEFER" } } } },
+        });
+        return rows.map((row) => this.toDomain(row));
     }
 
     async retireClaimedQuietDraft(job: MessageTriggerJobEntity): Promise<"retired" | "protected" | "lost"> {
