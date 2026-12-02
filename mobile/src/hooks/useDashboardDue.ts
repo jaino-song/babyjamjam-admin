@@ -196,7 +196,8 @@ export function invalidateDashboardAfterClientWrite(queryClient: QueryClient, so
     const after = () => {
       if (cache.find(exactKey) !== query) return;
       if (query.state.dataUpdateCount <= dataUpdateCount) sources?.delete(query);
-      void queryClient.invalidateQueries(exactKey);
+      // Any refetch in flight after the first request settled started after all writes that registered on it.
+      void queryClient.invalidateQueries(exactKey, { cancelRefetch: false });
     };
     // Invalidation joins an active first fetch but does not wait for inactive or paused ones.
     void promise.then(after, after);
