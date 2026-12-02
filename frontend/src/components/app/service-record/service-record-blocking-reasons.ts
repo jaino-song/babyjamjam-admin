@@ -49,6 +49,7 @@ const BLOCKING_REASON_COPY: Readonly<Record<string, string>> = {
     DATE_MOVE_REQUIRED: "회차의 제공일은 날짜 이동으로 바꿔 주세요.",
     UNSUPPORTED_HOLIDAY_YEAR: "공휴일 정보를 확인할 수 없는 연도가 있어요.",
     INVALID_SCHEDULE_VECTOR: GENERIC_BLOCKING_REASON,
+    SHARED_HOUSEHOLD_SERVICE_DAYS: "아기별 기록지가 여러 개인 가정은 여기서 서비스 요일을 바꿀 수 없어요.",
     // Schedule validation (shared util)
     INVALID_DATE: "날짜가 올바르지 않은 회차가 있어요.",
     NON_BUSINESS_DATE: "영업일이 아닌 날짜로 잡힌 회차가 있어요.",

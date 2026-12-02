@@ -4197,9 +4197,12 @@ describe("AdminServiceRecordEditService resume replan", () => {
                 previewId: preview.previewId,
                 idempotencyKey: "11111111-1111-4111-8111-111111111111",
             })).rejects.toMatchObject({
-                response: { code: "REQUEST_CONFLICT", reason: "SERVICE_RECORD_SHARED_SERVICE_DAYS" },
+                response: {
+                    code: "REQUEST_CONFLICT",
+                    blockingReasons: [{ code: "SHARED_HOUSEHOLD_SERVICE_DAYS" }],
+                },
             });
-            expect(preview.blockingReasons).toEqual([]);
+            expect(preview.blockingReasons).toEqual([expect.objectContaining({ code: "SHARED_HOUSEHOLD_SERVICE_DAYS" })]);
             expect(preview).not.toHaveProperty("period");
             expect(preview).not.toHaveProperty("assignmentPeriods");
         });
@@ -4246,11 +4249,50 @@ describe("AdminServiceRecordEditService resume replan", () => {
                 previewId: preview.previewId,
                 idempotencyKey: "11111111-1111-4111-8111-111111111111",
             })).rejects.toMatchObject({
-                response: { code: "REQUEST_CONFLICT", reason: "SERVICE_RECORD_SHARED_SERVICE_DAYS" },
+                response: {
+                    code: "REQUEST_CONFLICT",
+                    blockingReasons: [{ code: "SHARED_HOUSEHOLD_SERVICE_DAYS" }],
+                },
             });
-            expect(preview.blockingReasons).toEqual([]);
+            expect(preview.blockingReasons).toEqual([expect.objectContaining({ code: "SHARED_HOUSEHOLD_SERVICE_DAYS" })]);
             expect(preview).not.toHaveProperty("period");
             expect(preview).not.toHaveProperty("assignmentPeriods");
+        });
+
+        it.each([
+            ["shared to single-record", true],
+            ["single-record to shared", false],
+        ] as const)("refuses a stale preview when the household changes from %s", async (_description, wasShared) => {
+            const source = legacyPeriodSource();
+            const sharedSource = { ...source, sharedHousehold: true };
+            const previewSource = wasShared ? sharedSource : source;
+            const confirmSource = wasShared ? source : sharedSource;
+            const harness = createHarness({ source: previewSource });
+            const started = await harness.service.startDraft(BRANCH_ID, CLIENT_ID, ACTOR_ID, {}, previewSource.caseId);
+            if (!started.draft) throw new Error("expected a draft");
+            const activeDraft = {
+                ...started.draft,
+                changes: {
+                    header: { momName: "수정" },
+                    serviceDays: { saturday: true, sunday: false, holiday: false },
+                },
+            };
+            harness.repository.findDraftById.mockResolvedValue(activeDraft);
+            const preview = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+                expectedDraftVersion: activeDraft.draftVersion,
+            });
+            if (wasShared) expect(preview).not.toHaveProperty("period");
+            else expect(preview).toHaveProperty("period");
+
+            const write = jest.fn().mockResolvedValue({ status: "confirmed" });
+            harness.repository.confirmDraft.mockImplementation(async ({ prepare }: ServiceRecordEditConfirmInput) =>
+                write(await prepare({ draft: activeDraft, source: confirmSource })));
+            await expect(harness.service.confirmDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+                expectedDraftVersion: activeDraft.draftVersion,
+                previewId: preview.previewId,
+                idempotencyKey: "11111111-1111-4111-8111-111111111111",
+            })).rejects.toMatchObject({ response: { code: "REQUEST_STALE" } });
+            expect(write).not.toHaveBeenCalled();
         });
 
         it.each([
@@ -4265,6 +4307,8 @@ describe("AdminServiceRecordEditService resume replan", () => {
 
             expect(prepare()).toMatchObject({ status: "confirmed", header: { momName: "수정" } });
             expect(preview.blockingReasons).toEqual([]);
+            const { previewId, period, assignmentPeriods, ...basePayload } = preview;
+            expect(previewId).toBe(hashPreviewPayload(basePayload));
             expect(preview.period).toEqual({
                 before: { startDate: "2026-09-09", endDate: "2026-09-14" },
                 after: { startDate: "2026-09-09", endDate: "2026-09-11" },

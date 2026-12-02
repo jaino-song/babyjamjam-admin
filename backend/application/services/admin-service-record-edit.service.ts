@@ -904,25 +904,23 @@ export class AdminServiceRecordEditService {
 
         // The preview id hashes the calendar version, so confirm must see the same calendar state.
         const calendar = await this.holidayCalendar.forBranch(branchId, { fresh: true });
-        const provisional = buildServiceRecordEditPreview({
+        const { source } = target.loaded;
+        const { changes } = target.draft;
+        const provisional = this.applySharedHouseholdServiceDaysBlock(buildServiceRecordEditPreview({
             calendar,
             draftId,
             draftVersion: target.draft.draftVersion,
-            sourceCaseVersion: target.loaded.source.caseVersion,
+            sourceCaseVersion: source.caseVersion,
             sourceFingerprint: target.loaded.fingerprint,
-            source: target.loaded.source,
-            changes: effectivePreviewChanges(target.loaded.source, target.draft.changes),
+            source,
+            changes: effectivePreviewChanges(source, changes),
             previewId: "pending",
-        });
+        }), source, changes);
         const preview = { ...provisional, previewId: serviceRecordEditPreviewId(provisional) };
         if (preview.blockingReasons.length > 0) return preview;
 
-        const source = target.loaded.source;
-        const { changed, clientServiceDays, materializedEndDate } = this.resolveConfirmChanges(
-            target.draft.changes, source, preview, calendar,
-        );
-        const sharedServiceDaysConflict = this.hasSharedHouseholdServiceDaysConflict(source, clientServiceDays);
-        if (changed && !sharedServiceDaysConflict) return preview;
+        const { changed, materializedEndDate } = this.resolveConfirmChanges(changes, source, preview, calendar);
+        if (changed) return preview;
 
         const { period: _period, assignmentPeriods, ...response } = preview;
         void _period;
@@ -934,13 +932,32 @@ export class AdminServiceRecordEditService {
             ...resumeExtras,
             ...(materializedEndDate
                 && materializedEndDate !== source.endDate
-                && !sharedServiceDaysConflict
                 && typeof source.startDate === "string"
                 ? { period: {
                     before: { startDate: source.startDate, endDate: source.endDate },
                     after: { startDate: source.startDate, endDate: materializedEndDate },
                 } }
                 : {}),
+        };
+    }
+
+    private applySharedHouseholdServiceDaysBlock(
+        preview: ServiceRecordEditPreviewWithResume,
+        source: SourceSnapshot,
+        changes: ServiceRecordEditJsonValue,
+    ): ServiceRecordEditPreviewWithResume {
+        const clientServiceDays = this.resolveClientServiceDays(changes, source);
+        if (!this.hasSharedHouseholdServiceDaysConflict(source, clientServiceDays)) return preview;
+
+        const { period: _period, assignmentPeriods, ...response } = preview;
+        void _period;
+        return {
+            ...response,
+            ...(response.warnings !== undefined && assignmentPeriods !== undefined ? { assignmentPeriods } : {}),
+            blockingReasons: [...preview.blockingReasons, {
+                code: "SHARED_HOUSEHOLD_SERVICE_DAYS",
+                message: "Service days cannot be changed from one record of a household with several records",
+            }],
         };
     }
 
@@ -1185,6 +1202,16 @@ export class AdminServiceRecordEditService {
         }
     }
 
+    private resolveClientServiceDays(
+        changes: ServiceRecordEditJsonValue,
+        source: SourceSnapshot,
+    ): ServiceRecordEditConfirmPlan["clientServiceDays"] {
+        const pendingServiceDays = draftServiceDays(changes);
+        return pendingServiceDays && !sameServiceDays(pendingServiceDays, storedServiceDays(source))
+            ? pendingServiceDays
+            : undefined;
+    }
+
     private resolveConfirmChanges(
         changes: ServiceRecordEditJsonValue,
         source: SourceSnapshot,
@@ -1215,10 +1242,7 @@ export class AdminServiceRecordEditService {
             || hasPlannedDateDifference(preview.before.sessions, preview.after.sessions)
             || resumeWritesPending;
 
-        const pendingServiceDays = draftServiceDays(changes);
-        const clientServiceDays = pendingServiceDays && !sameServiceDays(pendingServiceDays, storedServiceDays(source))
-            ? pendingServiceDays
-            : undefined;
+        const clientServiceDays = this.resolveClientServiceDays(changes, source);
         // A legacy case derives its dates on read. Store the selected vector alongside new toggles
         // so they don't re-project the dates the admin kept.
         const materializedEndDate = clientServiceDays && !changed && source.plannedSessions == null
@@ -1283,6 +1307,7 @@ export class AdminServiceRecordEditService {
         }
 
         provisional ??= buildProvisional();
+        provisional = this.applySharedHouseholdServiceDaysBlock(provisional, source, draft.changes);
         const computedPreviewId = serviceRecordEditPreviewId(provisional);
         if (previewId !== undefined && computedPreviewId !== previewId) {
             // 제출된 미리보기가 현재 원본/변경 내용과 어긋난 요청이라 등록된
