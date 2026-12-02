@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { keepPreviousData, QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
+import { onlineManager } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { createContext, useContext, useLayoutEffect } from "react";
 
@@ -1540,6 +1541,144 @@ describe("client writes during a first dashboard request", () => {
     act(() => second.resolve(asPage(newerDue)));
     await waitFor(() => expect(nameOnDashboard(result.current.data)).toBe("Newer server name"));
     expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  function createRetryQueryClient() {
+    return new QueryClient({
+      defaultOptions: {
+        queries: {
+          retry: (failureCount: number, error: Error) => failureCount < 1 && error.message === "retryable",
+          retryDelay: 0,
+        },
+        mutations: { retry: false },
+      },
+    });
+  }
+
+  it("displays the first-load retry issued after the save even when the follow-up fails", async () => {
+    const first = deferGet();
+    const displayed: Displayed[] = [];
+    const queryClient = createRetryQueryClient();
+    const { result, wrapper } = dashboardFixture((data) => displayed.push(data), false, queryClient);
+    expect(get).toHaveBeenCalledTimes(1);
+    await saveRename(wrapper);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const retry = deferGet();
+    act(() => first.reject(new Error("retryable")));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    get.mockRejectedValueOnce(new Error("follow-up failed"));
+    act(() => retry.resolve(asPage(newerDue)));
+
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(displayed.some((data) => data?.rows.length)).toBe(true));
+    expect(nameOnDashboard(displayed.find((data) => data?.rows.length))).toBe("Newer server name");
+
+    await waitFor(() => expect(queryClient.getQueryState(dueKey)?.fetchStatus).toBe("idle"));
+    await waitFor(() => expect(result.current.error?.message).toBe("follow-up failed"));
+    expect(nameOnDashboard(result.current.data)).toBe("Newer server name");
+    expect(displayed.map(nameOnDashboard)).not.toContain("Confirmed edit");
+    expect(get).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the edited placeholder but displays the new day's retry issued after the save", async () => {
+    const displayed: Displayed[] = [];
+    const dashboard = dashboardFixture((data) => displayed.push(data), true, createRetryQueryClient());
+    const { result, wrapper } = dashboard;
+    expect(result.current.data?.asOf).toBe(summary.asOf);
+    expect(get).not.toHaveBeenCalled();
+    const first = rollOver(dashboard);
+    await saveRename(wrapper);
+    await waitFor(() => expect(nameOnDashboard(result.current.data)).toBe("Confirmed edit"));
+    expect(result.current.data?.asOf).toBe(summary.asOf);
+    expect(result.current).not.toHaveProperty("isPlaceholderData");
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const retry = deferGet();
+    act(() => first.reject(new Error("retryable")));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    const followUp = deferGet();
+    const newDayDue = { ...newerDue, asOf: nextDay };
+    act(() => retry.resolve(asPage(newDayDue)));
+
+    await waitFor(() => expect(result.current.data?.asOf).toBe(nextDay));
+    expect(nameOnDashboard(displayed.find((data) => data?.asOf === nextDay))).toBe("Newer server name");
+    expect(get).toHaveBeenCalledTimes(3);
+
+    act(() => followUp.resolve(asPage(newDayDue)));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    expect(nameOnDashboard(result.current.data)).toBe("Newer server name");
+    expect(get).toHaveBeenCalledTimes(3);
+  });
+
+  it("displays the first request from a cold query that was paused at the save", async () => {
+    onlineManager.setOnline(false);
+    try {
+      const queryClient = createDashboardQueryClient();
+      const wrapper = dashboardWrapper(queryClient);
+      const { result: mutation } = renderHook(useUpdateClient, { wrapper });
+      const patch = deferPatch();
+      const input = { id: 2, dto: { name: "Confirmed edit" } };
+      let saved: Promise<unknown> | undefined;
+      act(() => {
+        onlineManager.setOnline(true);
+        saved = mutation.current.mutateAsync(input);
+      });
+      await waitFor(() => expect(pendingPatch).toHaveBeenCalledWith("/clients/2", input.dto));
+      act(() => onlineManager.setOnline(false));
+
+      const first = deferGet();
+      const followUp = deferGet();
+      const displayed: Displayed[] = [];
+      const { result } = mountDashboard(wrapper, (data) => displayed.push(data));
+      expect(get).not.toHaveBeenCalled();
+      expect(queryClient.getQueryState(dueKey)?.fetchStatus).toBe("paused");
+
+      expect(saved).toBeDefined();
+      await act(async () => {
+        patch.resolve({ data: { id: 2 } });
+        await saved;
+      });
+      expect(get).not.toHaveBeenCalled();
+
+      act(() => onlineManager.setOnline(true));
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+      act(() => first.resolve(asPage(newerDue)));
+      await waitFor(() => expect(displayed.some((data) => data?.rows.length)).toBe(true));
+      expect(nameOnDashboard(displayed.find((data) => data?.rows.length))).toBe("Newer server name");
+      expect(get).toHaveBeenCalledTimes(2);
+
+      act(() => followUp.resolve(asPage(newerDue)));
+      await waitFor(() => expect(result.current.isFetching).toBe(false));
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
+
+  it("displays the unobserved shell prefetch retry issued after the save on first mount", async () => {
+    const first = deferGet();
+    const queryClient = createRetryQueryClient();
+    const wrapper = dashboardWrapper(queryClient);
+    void queryClient.prefetchQuery({ queryKey: dueKey, queryFn: fetchDashboardDue, staleTime: 60_000 });
+    expect(get).toHaveBeenCalledTimes(1);
+    await saveRename(wrapper);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const retry = deferGet();
+    act(() => first.reject(new Error("retryable")));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    await act(async () => { retry.resolve(asPage(newerDue)); });
+    expect(queryClient.getQueryState(dueKey)?.fetchStatus).toBe("idle");
+    expect(get).toHaveBeenCalledTimes(2);
+
+    const followUp = deferGet();
+    const displayed: Displayed[] = [];
+    const { result } = mountDashboard(wrapper, (data) => displayed.push(data));
+    expect(nameOnDashboard(displayed[0])).toBe("Newer server name");
+    expect(get).toHaveBeenCalledTimes(3);
+
+    act(() => followUp.resolve(asPage(newerDue)));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
   });
 });
 

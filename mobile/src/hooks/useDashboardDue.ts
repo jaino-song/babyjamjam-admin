@@ -2,7 +2,7 @@
 
 import type { DashboardDueInfo } from "@babyjamjam/shared/utils/dashboard-due-window";
 import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { Mutation, PlaceholderDataFunction, Query, QueryClient } from "@tanstack/react-query";
+import type { Mutation, PlaceholderDataFunction, Query, QueryClient, QueryKey } from "@tanstack/react-query";
 import { useMemo, useState, useSyncExternalStore } from "react";
 
 import { api } from "@/lib/api/client";
@@ -166,6 +166,7 @@ function isProjectedUpdate(variables: unknown): variables is { id: number; dto: 
 }
 
 const acknowledgedEditSources = new WeakMap<object, WeakMap<Query, number>>();
+const dashboardDueRequests = new WeakMap<Query, { issued: number; answered: number }>();
 
 function isColdInFlight(query: Query): boolean {
   return query.state.data === undefined && query.state.fetchStatus !== "idle";
@@ -189,13 +190,16 @@ export function invalidateDashboardAfterClientWrite(queryClient: QueryClient, so
   for (const query of cache.findAll({ queryKey: dashboardQueryKeys.dueAll() })) {
     if (!isColdInFlight(query)) continue;
     const { dataUpdateCount } = query.state;
+    const issued = dashboardDueRequests.get(query)?.issued ?? 0;
     const promise = query.promise;
     if (!promise) continue;
 
     const exactKey = { queryKey: query.queryKey, exact: true };
     const after = () => {
       if (cache.find(exactKey) !== query) return;
-      if (query.state.dataUpdateCount <= dataUpdateCount) sources?.delete(query);
+      // Another write's continuation may have issued a follow-up without changing which request answered.
+      const answered = dashboardDueRequests.get(query)?.answered ?? 0;
+      if (query.state.dataUpdateCount <= dataUpdateCount || answered > issued) sources?.delete(query);
       // Any refetch in flight after the first request settled started after all writes that registered on it.
       void queryClient.invalidateQueries(exactKey, { cancelRefetch: false });
     };
@@ -235,7 +239,17 @@ async function fetchDuePage(page: number, signal?: AbortSignal): Promise<Dashboa
   return data;
 }
 
-export async function fetchDashboardDue({ signal }: { signal?: AbortSignal } = {}): Promise<DashboardDueData> {
+export async function fetchDashboardDue({
+  signal, client, queryKey,
+}: { signal?: AbortSignal; client?: QueryClient; queryKey?: QueryKey } = {}): Promise<DashboardDueData> {
+  const query = client && queryKey ? client.getQueryCache().find({ queryKey, exact: true }) : undefined;
+  let requests = query && dashboardDueRequests.get(query);
+  if (query && !requests) {
+    requests = { issued: 0, answered: 0 };
+    dashboardDueRequests.set(query, requests);
+  }
+  const ordinal = requests ? ++requests.issued : 0;
+
   const firstPage = await fetchDuePage(1, signal);
   const rows = [...firstPage.data];
   const totalPages = Math.min(firstPage.totalPages, MAX_DUE_PAGES);
@@ -250,6 +264,7 @@ export async function fetchDashboardDue({ signal }: { signal?: AbortSignal } = {
     if (!rowsById.has(row.id)) rowsById.set(row.id, row);
   }
 
+  if (requests) requests.answered = Math.max(requests.answered, ordinal);
   return {
     asOf: firstPage.asOf,
     stats: firstPage.stats,
