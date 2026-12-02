@@ -3,7 +3,7 @@
 import type { DashboardDueInfo } from "@babyjamjam/shared/utils/dashboard-due-window";
 import { keepPreviousData, useMutationState, useQuery } from "@tanstack/react-query";
 import type { Mutation, QueryClient } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import { api } from "@/lib/api/client";
 import type { Client, PaginatedResponse } from "@/lib/client/types";
@@ -126,8 +126,9 @@ export function writeConfirmedDashboardDue(
 }
 
 // Context may change during a second pending dispatch without changing the operation.
-const selectMutation = ({ state }: Mutation) => ({ status: state.status, variables: state.variables });
-const isPending = ({ state }: Mutation) => state.status === "pending";
+const selectMutation = ({ mutationId, state }: Mutation) => ({
+  mutationId, status: state.status, variables: state.variables,
+});
 
 function isProjectedUpdate(variables: unknown): variables is { id: number; dto: ClientPatch } {
   if (!isRecord(variables) || typeof variables.id !== "number" || !isRecord(variables.dto)) return false;
@@ -170,7 +171,7 @@ export async function fetchDashboardDue({ signal }: { signal?: AbortSignal } = {
 
 export function useDashboardDue() {
   const day = isoDateInKorea(useKoreaToday());
-  const { data, error, isLoading, isPaused, isError, isFetching, refetch } = useQuery({
+  const { data, error, isLoading, isPaused, isError, isFetching, isPlaceholderData, refetch } = useQuery({
     queryKey: dashboardQueryKeys.due(day),
     queryFn: fetchDashboardDue,
     staleTime: DASHBOARD_DUE_STALE_TIME,
@@ -180,7 +181,7 @@ export function useDashboardDue() {
     filters: {
       mutationKey: clientMutationKeys.update(),
       exact: true,
-      predicate: (mutation) => isPending(mutation) && isProjectedUpdate(mutation.state.variables),
+      predicate: (mutation) => isProjectedUpdate(mutation.state.variables),
     },
     select: selectMutation,
   });
@@ -188,22 +189,46 @@ export function useDashboardDue() {
     filters: {
       mutationKey: clientMutationKeys.delete(),
       exact: true,
-      predicate: (mutation) => isPending(mutation) && typeof mutation.state.variables === "number",
+      predicate: (mutation) => typeof mutation.state.variables === "number",
     },
     select: selectMutation,
   });
-  const projected = useMemo(() => {
-    const operations: DashboardDueOperation[] = [];
-    for (const { variables } of updates) {
-      if (isProjectedUpdate(variables)) {
-        const { id, dto: { name, type } } = variables;
-        operations.push({ id, patch: { name, type } });
+  const [seenPendingIds, setSeenPendingIds] = useState<ReadonlySet<number>>(() => new Set());
+  if (isPlaceholderData) {
+    // Record during render so the next render can recognize a success without waiting for an effect.
+    let nextSeenPendingIds: Set<number> | undefined;
+    for (const { mutationId, status } of [...updates, ...deletes]) {
+      if (status === "pending" && !seenPendingIds.has(mutationId)) {
+        (nextSeenPendingIds ??= new Set(seenPendingIds)).add(mutationId);
       }
     }
-    for (const { variables } of deletes) {
-      if (typeof variables === "number") operations.push({ id: variables });
+    if (nextSeenPendingIds) setSeenPendingIds(nextSeenPendingIds);
+  } else if (seenPendingIds.size > 0) {
+    setSeenPendingIds(new Set());
+  }
+
+  // A success is a fact the memoized placeholder may not contain. The current
+  // key already has the confirmed write or a server answer that may be newer.
+  const shouldProject = ({ mutationId, status }: ReturnType<typeof selectMutation>) =>
+    status === "pending" || (isPlaceholderData && status === "success" && seenPendingIds.has(mutationId));
+  const operations: DashboardDueOperation[] = [];
+  for (const mutation of updates) {
+    const { variables } = mutation;
+    if (shouldProject(mutation) && isProjectedUpdate(variables)) {
+      const { id, dto: { name, type } } = variables;
+      operations.push({ id, patch: { name, type } });
     }
-    return projectDashboardDue(data, operations);
-  }, [data, updates, deletes]);
+  }
+  for (const mutation of deletes) {
+    const { variables } = mutation;
+    if (shouldProject(mutation) && typeof variables === "number") operations.push({ id: variables });
+  }
+
+  // Key only the applied operations. String IDs keep non-finite numbers distinct in JSON.
+  const signature = JSON.stringify(operations, (key, value: unknown) => key === "id" ? String(value) : value);
+  const projected = useMemo(() => {
+    const appliedOperations = JSON.parse(signature, (key, value: unknown) => key === "id" ? Number(value) : value) as DashboardDueOperation[];
+    return projectDashboardDue(data, appliedOperations);
+  }, [data, signature]);
   return { data: projected, error, isLoading, isPaused, isError, isFetching, refetch };
 }

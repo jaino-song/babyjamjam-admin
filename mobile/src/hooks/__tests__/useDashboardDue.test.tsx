@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { keepPreviousData, QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useLayoutEffect } from "react";
 
@@ -255,11 +255,11 @@ function asPage(data: typeof serverDue) {
   };
 }
 
-function dashboardFixture(onDisplay?: (value: Displayed) => void) {
+function dashboardFixture(onDisplay?: (value: Displayed) => void, seed = true) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  queryClient.setQueryData(dueKey, serverDue);
+  if (seed) queryClient.setQueryData(dueKey, serverDue);
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
@@ -407,6 +407,39 @@ describe("dashboard projection of pending client mutations", () => {
     get.mockResolvedValueOnce(asPage(serverDue));
     act(() => removal.reject(new Error("DELETE failed")));
     await waitFor(() => expect(mutation.current.remove.isError).toBe(true));
+  });
+
+  it("keeps the projection reference when a failed name edit leaves the mutation cache", async () => {
+    const onDisplay = jest.fn();
+    const { queryClient, result, wrapper } = dashboardFixture(onDisplay);
+    const editor = renderHook(useUpdateClient, { wrapper });
+    const remover = renderHook(useDeleteClient, { wrapper });
+    const edit = deferPatch();
+    const removal = deferDelete();
+
+    act(() => editor.result.current.mutate({ id: 1, dto: { name: "Edited name" } }));
+    await waitFor(() => expect(result.current.data?.rows[0]?.name).toBe("Edited name"));
+    act(() => edit.reject(new Error("PATCH failed")));
+    await waitFor(() => expect(result.current.data).toBe(serverDue));
+    const mutationCache = queryClient.getMutationCache();
+    const failed = mutationCache.find({ status: "error" });
+    if (!failed) throw new Error("Expected the failed name edit in the mutation cache");
+    editor.unmount();
+
+    act(() => remover.result.current.mutate(2));
+    await waitFor(() => expectClientTwoHidden(result.current.data));
+    const projected = result.current.data;
+    onDisplay.mockClear();
+
+    act(() => mutationCache.remove(failed));
+    await waitFor(() => expect(onDisplay).toHaveBeenCalled());
+    expect(result.current.data).toBe(projected);
+    expectClientTwoHidden(result.current.data);
+    expect(remover.result.current.isPending).toBe(true);
+
+    get.mockResolvedValueOnce(asPage(serverDue));
+    act(() => removal.reject(new Error("DELETE failed")));
+    await waitFor(() => expect(remover.result.current.isError).toBe(true));
   });
 
   it("projects overlapping edits in creation order and keeps fields omitted by the later edit", async () => {
@@ -592,5 +625,269 @@ describe("dashboard projection of pending client mutations", () => {
     act(() => newRefresh.resolve(asPage(confirmed)));
     await waitFor(() => expect(result.current.isFetching).toBe(false));
     expectClientTwoHidden(result.current.data);
+  });
+});
+
+const nextDay = "2026-06-11";
+const nextDueKey = dashboardQueryKeys.due(nextDay);
+const editedName = "Confirmed edit";
+const editedDue = { ...serverDue, rows: [row1, { ...clientWithType, name: editedName }, row3] };
+const deletedDue = { ...serverDue, rows: [row1, row3], counts: { starting: 1, ending: 1, total: 2 } };
+const newerDue = { ...serverDue, rows: [row1, { ...clientWithType, name: "Newer server name" }, row3] };
+const clientChanges = ["delete", "edit"] as const;
+type ClientChange = typeof clientChanges[number];
+type DashboardFixture = ReturnType<typeof dashboardFixture>;
+
+function startClientChange(kind: ClientChange, wrapper: DashboardFixture["wrapper"]) {
+  const { result } = renderHook(() => ({ delete: useDeleteClient(), edit: useUpdateClient() }), { wrapper });
+  const request = deferred<{ data: { id: number } | undefined }>();
+  const apiCall = kind === "delete" ? pendingDelete : pendingPatch;
+  apiCall.mockReturnValueOnce(request.promise);
+  act(() => {
+    if (kind === "delete") result.current.delete.mutate(2);
+    else result.current.edit.mutate({ id: 2, dto: { name: editedName } });
+  });
+  return {
+    mutation: () => result.current[kind],
+    started: () => waitFor(() => expect(apiCall).toHaveBeenCalledTimes(1)),
+    succeed: () => act(() => request.resolve({ data: kind === "delete" ? undefined : { id: 2 } })),
+    fail: () => act(() => request.reject(new Error(`${kind} failed`))),
+  };
+}
+
+function rollOver(dashboard: DashboardFixture) {
+  const request = deferGet();
+  const callIndex = get.mock.calls.length;
+  koreaToday.mockReturnValue(new Date("2026-06-10T15:00:00Z"));
+  dashboard.rerender();
+  expect(get).toHaveBeenCalledTimes(callIndex + 1);
+  const signal = get.mock.calls[callIndex]?.[1]?.signal;
+  expect(signal).toBeInstanceOf(AbortSignal);
+  // The current key has no data of its own. Anything displayed is the previous day's placeholder.
+  expect(dashboard.queryClient.getQueryState(nextDueKey)).toMatchObject({
+    data: undefined, status: "pending", fetchStatus: "fetching",
+  });
+  expect(dashboard.result.current.isLoading).toBe(false);
+  return { ...request, signal };
+}
+
+function expectProjection(value: Displayed, expected: typeof serverDue) {
+  expect(value?.rows).toEqual(expected.rows);
+  expect(value?.counts).toEqual(expected.counts);
+}
+
+it("keeps the observer's memoized placeholder after the previous key is updated", async () => {
+  const queryClient = new QueryClient();
+  const request = deferred<typeof serverDue>();
+  queryClient.setQueryData(dueKey, serverDue);
+  const options = { queryFn: () => request.promise, staleTime: Infinity, placeholderData: keepPreviousData };
+  const observer = new QueryObserver(queryClient, { ...options, queryKey: dueKey });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    expect(observer.getCurrentResult().data).toBe(serverDue);
+    observer.setOptions({ ...options, queryKey: nextDueKey });
+    expect(observer.getCurrentResult().isPlaceholderData).toBe(true);
+    const placeholder = observer.getCurrentResult().data;
+    expect(placeholder).toBe(serverDue);
+
+    queryClient.setQueryData(dueKey, editedDue);
+    observer.updateResult();
+    expect(queryClient.getQueryData(dueKey)).toEqual(editedDue);
+    expect(observer.getCurrentResult().isPlaceholderData).toBe(true);
+    expect(observer.getCurrentResult().data).toBe(placeholder);
+
+    const fetched = { ...editedDue, asOf: nextDay };
+    request.resolve(fetched);
+    await waitFor(() => {
+      expect(observer.getCurrentResult().isPlaceholderData).toBe(false);
+      expect(observer.getCurrentResult().data).toEqual(fetched);
+    });
+  } finally {
+    unsubscribe();
+  }
+});
+
+describe("dashboard projection during the first load and day change", () => {
+  beforeEach(() => {
+    pendingDelete.mockReset();
+    pendingPatch.mockReset();
+  });
+
+  it.each(clientChanges)("does not cancel or empty the first load during a pending %s", async (kind) => {
+    const initial = deferGet();
+    const { queryClient, result, wrapper } = dashboardFixture(undefined, false);
+    expect(get).toHaveBeenCalledTimes(1);
+    const signal = get.mock.calls[0]?.[1]?.signal;
+    expect(signal).toBeInstanceOf(AbortSignal);
+
+    const change = startClientChange(kind, wrapper);
+    await change.started();
+    expect(change.mutation().isPending).toBe(true);
+    expect(queryClient.getQueryState(dueKey)?.fetchStatus).toBe("fetching");
+    expect(result.current.isLoading).toBe(true);
+    expect(result.current.data).toBeUndefined();
+    expect(signal?.aborted).toBe(false);
+
+    const confirmed = kind === "delete" ? deletedDue : editedDue;
+    act(() => initial.resolve(asPage(serverDue)));
+    await waitFor(() => expectProjection(result.current.data, confirmed));
+    expect(queryClient.getQueryData(dueKey)).toEqual(serverDue);
+    expect(change.mutation().isPending).toBe(true);
+
+    get.mockResolvedValueOnce(asPage(confirmed));
+    change.succeed();
+    await waitFor(() => expect(change.mutation().isSuccess).toBe(true));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+  });
+
+  it.each(clientChanges)("projects a pending %s over the placeholder without aborting the new day's GET, and keeps it after success", async (kind) => {
+    const displayed: Displayed[] = [];
+    const dashboard = dashboardFixture((value) => displayed.push(value));
+    const { queryClient, result, rerender, wrapper } = dashboard;
+    const newDayRequest = rollOver(dashboard);
+    expect(result.current.data).toBe(serverDue);
+
+    const change = startClientChange(kind, wrapper);
+    await change.started();
+    const confirmed = kind === "delete" ? deletedDue : editedDue;
+    await waitFor(() => expectProjection(result.current.data, confirmed));
+    expect(change.mutation().isPending).toBe(true);
+    expect(queryClient.getQueryState(nextDueKey)?.fetchStatus).toBe("fetching");
+    expect(newDayRequest.signal?.aborted).toBe(false);
+    expect(queryClient.getQueryData(dueKey)).toBe(serverDue);
+
+    displayed.length = 0;
+    change.succeed();
+    await waitFor(() => expect(change.mutation().isSuccess).toBe(true));
+    rerender();
+    expect(displayed.length).toBeGreaterThan(0);
+    displayed.forEach((value) => {
+      expect(value?.asOf).toBe(summary.asOf);
+      expectProjection(value, confirmed);
+    });
+    expect(queryClient.getQueryData(dueKey)).toEqual(confirmed);
+    expect(queryClient.getQueryState(nextDueKey)).toMatchObject({ data: undefined, fetchStatus: "fetching" });
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(newDayRequest.signal?.aborted).toBe(false);
+
+    const fetched = { ...confirmed, asOf: nextDay, stats: { ...confirmed.stats, activeClients: 42 } };
+    act(() => newDayRequest.resolve(asPage(fetched)));
+    await waitFor(() => expect(result.current.data).toEqual(fetched));
+    expect(result.current.data).toBe(queryClient.getQueryData(nextDueKey));
+    for (const value of displayed) {
+      if (value?.asOf === nextDay) expect(value).toEqual(fetched);
+      else expectProjection(value, confirmed);
+    }
+  });
+
+  it.each(clientChanges)("restores the previous day's data when the %s fails during the placeholder", async (kind) => {
+    const dashboard = dashboardFixture();
+    const newDayRequest = rollOver(dashboard);
+    const change = startClientChange(kind, dashboard.wrapper);
+    await change.started();
+    await waitFor(() => expectProjection(dashboard.result.current.data, kind === "delete" ? deletedDue : editedDue));
+
+    change.fail();
+    await waitFor(() => expect(change.mutation().isError).toBe(true));
+    dashboard.rerender();
+    expect(dashboard.result.current.data).toBe(serverDue);
+
+    const fetched = { ...serverDue, asOf: nextDay };
+    act(() => newDayRequest.resolve(asPage(fetched)));
+    await waitFor(() => expect(dashboard.result.current.data).toEqual(fetched));
+  });
+
+  async function settleDayOneEdit(dashboard: DashboardFixture) {
+    const change = startClientChange("edit", dashboard.wrapper);
+    await change.started();
+    get.mockResolvedValueOnce(asPage(editedDue));
+    change.succeed();
+    await waitFor(() => expect(change.mutation().isSuccess).toBe(true));
+    await waitFor(() => expect(dashboard.result.current.isFetching).toBe(false));
+    expect(dashboard.result.current.data).toEqual(editedDue);
+    return change;
+  }
+
+  async function refetchNewerName(dashboard: DashboardFixture, asOf = summary.asOf) {
+    const newer = { ...newerDue, asOf };
+    get.mockResolvedValueOnce(asPage(newer));
+    await act(async () => { await dashboard.result.current.refetch(); });
+    dashboard.rerender();
+    expect(dashboard.queryClient.getQueryData(dashboardQueryKeys.due(asOf))).toEqual(newer);
+    expect(dashboard.result.current.data).toEqual(newer);
+    return newer;
+  }
+
+  it("does not cover a newer server name on the current key with a reconciled edit", async () => {
+    const dashboard = dashboardFixture();
+    await settleDayOneEdit(dashboard);
+    await refetchNewerName(dashboard);
+  });
+
+  it("does not cover a newer server name after an edit succeeds during the placeholder", async () => {
+    const dashboard = dashboardFixture();
+    const newDayRequest = rollOver(dashboard);
+    const change = startClientChange("edit", dashboard.wrapper);
+    await change.started();
+    await waitFor(() => expectProjection(dashboard.result.current.data, editedDue));
+
+    change.succeed();
+    await waitFor(() => expect(change.mutation().isSuccess).toBe(true));
+    const reconciled = { ...editedDue, asOf: nextDay };
+    act(() => newDayRequest.resolve(asPage(reconciled)));
+    await waitFor(() => expect(dashboard.result.current.data).toEqual(reconciled));
+    await refetchNewerName(dashboard, nextDay);
+  });
+
+  it("does not replay an edit from an earlier placeholder period at the next rollover", async () => {
+    const dashboard = dashboardFixture();
+    const { queryClient, result, rerender, wrapper } = dashboard;
+    const dayTwoRequest = rollOver(dashboard);
+    const change = startClientChange("edit", wrapper);
+    const displayedName = () => result.current.data?.rows.find(({ id }) => id === clientWithType.id)?.name;
+
+    await change.started();
+    await waitFor(() => expect(displayedName()).toBe(editedName));
+    expect(change.mutation().isPending).toBe(true);
+    expect(result.current.data?.asOf).toBe(summary.asOf);
+
+    change.succeed();
+    await waitFor(() => expect(change.mutation().isSuccess).toBe(true));
+    rerender();
+    expect(displayedName()).toBe(editedName);
+    expect(result.current.data?.asOf).toBe(summary.asOf);
+
+    const reconciled = { ...editedDue, asOf: nextDay };
+    act(() => dayTwoRequest.resolve(asPage(reconciled)));
+    await waitFor(() => expect(result.current.data?.asOf).toBe(nextDay));
+    expect(displayedName()).toBe(editedName);
+
+    const newer = await refetchNewerName(dashboard, nextDay);
+
+    const dayThree = "2026-06-12";
+    deferGet();
+    koreaToday.mockReturnValue(new Date("2026-06-11T15:00:00Z"));
+    rerender();
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(queryClient.getQueryState(dashboardQueryKeys.due(dayThree))).toMatchObject({
+      data: undefined, status: "pending", fetchStatus: "fetching",
+    });
+    expect(change.mutation().isSuccess).toBe(true);
+    expect(result.current.data?.asOf).toBe(nextDay);
+    expect(displayedName()).toBe(newer.rows.find(({ id }) => id === clientWithType.id)?.name);
+  });
+
+  it("does not replay an old succeeded edit over newer previous-day data at rollover", async () => {
+    const dashboard = dashboardFixture();
+    const oldEdit = await settleDayOneEdit(dashboard);
+    const newer = await refetchNewerName(dashboard);
+
+    const newDayRequest = rollOver(dashboard);
+    expect(oldEdit.mutation().isSuccess).toBe(true);
+    expect(dashboard.result.current.data).toEqual(newer);
+
+    const fetched = { ...newer, asOf: nextDay };
+    act(() => newDayRequest.resolve(asPage(fetched)));
+    await waitFor(() => expect(dashboard.result.current.data).toEqual(fetched));
   });
 });
