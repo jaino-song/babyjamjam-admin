@@ -1,6 +1,8 @@
 import { SMS_TRIGGER_TEMPLATE_KEYS } from "../../../packages/shared/src/types/message";
 import { SbMessageTriggerJobRepository } from "infrastructure/database/repositories/sb.message-trigger-job.repository";
 import { evaluateMessageQuietHours } from "domain/message-policy-evaluator";
+import type { MessagePolicyPreviewCandidate } from "domain/message-policy-evaluator";
+import { MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import { ConflictException } from "@nestjs/common";
 import { SystemSettingService } from "application/services/system-setting.service";
 import { GetSettingUsecase } from "application/usecases/system-setting/get-setting.usecase";
@@ -763,6 +765,57 @@ describe("POL-1 versioned message policy", () => {
         expect(update.executeIfVersion).not.toHaveBeenCalled();
         expect(update.execute).not.toHaveBeenCalled();
         expect(lock.runExclusive).not.toHaveBeenCalled();
+    });
+
+    it("uses the current client phone only for ordinary held-job policy cancellation", async () => {
+        jest.useFakeTimers().setSystemTime(new Date("2026-11-04T14:00:00Z"));
+        try {
+            const hold = {
+                originalScheduledFor: new Date("2026-11-04T13:30:00Z"),
+                releaseAt: new Date("2026-11-04T23:00:00Z"),
+                policyRevision: "original",
+                reason: "quiet_hours",
+            };
+            const currentPhone = "010-0000-0002";
+            const oldPhone = "010-0000-0001";
+            const caregiverPhone = "010-0000-0003";
+            const missingClientPhone = "010-0000-0004";
+            const makeHeld = (clientId: number, recipientPhone: string, logId: number, jobOverrides = {}) => ({
+                job: { id: `job-${logId}`, branchId: "A", clientId, recipientPhone,
+                    recipientType: MessageTriggerRecipientType.CLIENT, employeeScheduleId: null, templateKey: MessageTriggerTemplateKey.INFO,
+                    ruleId: "ordinary", dedupeKey: `ordinary:${logId}`, payload: { recipientPhone }, ...jobOverrides },
+                hold, acceptanceKey: `acceptance-${logId}`, fingerprint: `fingerprint-${logId}`, logId,
+            });
+            const changed = makeHeld(1, oldPhone, 11);
+            const unchanged = makeHeld(2, currentPhone, 12);
+            const caregiver = makeHeld(1, caregiverPhone, 13, { recipientType: MessageTriggerRecipientType.PRIMARY_EMPLOYEE,
+                employeeScheduleId: 19, templateKey: MessageTriggerTemplateKey.CAREGIVER_SERVICE_END_NOTICE });
+            const missingClient = makeHeld(3, missingClientPhone, 14);
+            const held = [changed, unchanged, caregiver, missingClient];
+            const findMany = jest.fn().mockResolvedValue([{ id: 1, phone: currentPhone }, { id: 2, phone: currentPhone }]);
+            const transaction = { ...tx, client: { findMany } };
+            lock.runExclusive.mockImplementation(async (_branch: string, work: (transaction: unknown) => Promise<unknown>) => work(transaction));
+            jobs.findPolicyPreviewCandidates.mockResolvedValue([{ dueAt: hold.releaseAt, recipientGroups: [], recipientPhone: oldPhone }]);
+            const transitionQuietHold = jest.fn();
+            Object.assign(jobs, { findQuietHeldJobs: jest.fn().mockResolvedValue(held), transitionQuietHold });
+            logs.resolvePolicyRecipientGroups.mockImplementation(async (_branch: string, candidates: MessagePolicyPreviewCandidate[]) =>
+                candidates.map(candidate => ({ ...candidate, recipientGroups:
+                    candidate.recipientPhone === currentPhone || candidate.recipientPhone === missingClientPhone ? ["CLIENT"] :
+                        candidate.recipientPhone === caregiverPhone ? ["CAREGIVER"] : [] })));
+
+            const config = { ...draft(), quietHours: { ...draft().quietHours, enabled: true, recipientGroups: ["CLIENT"], action: "CANCEL" } };
+            const saved = await service.setMessageAutomationPolicyConfig("A", null, config);
+
+            expect(transitionQuietHold.mock.calls).toEqual([changed, unchanged, missingClient].map(item => [
+                item.job, item.logId, item.acceptanceKey, item.fingerprint, { action: "CANCEL", reevaluateAt: null }, saved.version, transaction,
+            ]));
+            expect(findMany).toHaveBeenCalledWith({ where: { id: { in: [1, 2, 3] }, branchId: "A", deletedAt: null }, select: { id: true, phone: true } });
+            expect(logs.resolvePolicyRecipientGroups.mock.calls[0]?.[1].map((candidate: MessagePolicyPreviewCandidate) => candidate.recipientPhone))
+                .toEqual([currentPhone, currentPhone, caregiverPhone, missingClientPhone]);
+            expect(changed.job).toMatchObject({ recipientPhone: oldPhone, payload: { recipientPhone: oldPhone } });
+        } finally {
+            jest.useRealTimers();
+        }
     });
 });
 

@@ -7762,6 +7762,15 @@ describe("MessageTriggerService", () => {
                 templateKey: MessageTriggerTemplateKey.CAREGIVER_SERVICE_END_NOTICE }), { groupId: "caregiver-group" });
             const job = createJob({ id: "caregiver-job", ruleId: careRule.id, recipientType: careRule.recipientType,
                 templateKey: careRule.templateKey, employeeScheduleId: 77, scheduledFor: endDate });
+            job.payload.employeeId = 77;
+            job.payload.caregiverSourceSnapshot = {
+                version: 1, groupId: careRule.groupId, groupVersion: 1, ruleId: careRule.id, eventType: "SERVICE_END",
+                schedule: { id: 77, incarnationId: "caregiver-schedule", startDate: stableBatchAt.toISOString(), endDate: endDate.toISOString(), replaced: false, terminatedAt: null },
+                employee: { id: 77, branchId, name: "Caregiver", phone: "010-0000-0077", deletedAt: null, smsAutomationEnabled: true },
+                client: { id: 1, branchId, name: "Client", createdAt: stableBatchAt.toISOString(), deletedAt: null,
+                    serviceStatus: null, startDate: null, endDate: endDate.toISOString(), bookingConfirmedAt: null },
+                branchName: "Branch", variables: {},
+            };
             const recipe = { ...job, branchId, clientId: 1, employeeScheduleId: 77 };
             ruleRepository.findActiveByEventTypes.mockResolvedValue([rule, careRule]);
             ruleRepository.findAll.mockResolvedValue([rule, careRule]);
@@ -7790,6 +7799,77 @@ describe("MessageTriggerService", () => {
             expect(sync.canceledIds).toEqual(held ? [] : [sync.old.id]);
             expect(sync.persistedJobs.map(({ ruleId }) => ruleId)).toEqual(held ? [careRule.id] : [sync.rule.id, careRule.id]);
             if (held) expect(sync.history.get(sync.old.dedupeKey)).toEqual(sync.old);
+        });
+
+        const staleHoldSyncPaths = [false, true].flatMap((preserve) => [false, true].map((mixed) => ({ preserve, mixed })));
+
+        it.each(staleHoldSyncPaths)("persists a stale quiet-hold candidate only after cancellation (preserve=$preserve, caregiver=$mixed)", async ({ preserve, mixed }) => {
+            const sync = await arrangeQuietHeldScheduledJob(phoneChange);
+            const { service, rule, old, history, jobRepository, source } = sync;
+            if (mixed) withActiveCaregiverRule(sync);
+            const options = preserve ? tickOptions : undefined;
+            const upsert = jobRepository.upsertPendingForRuleGeneration;
+            const callsForClient = () => upsert.mock.calls.filter(([job]) => job.ruleId === rule.id);
+
+            await service.syncClientRulesForClient(branchId, 1, false, false, options);
+
+            expect(callsForClient()).toEqual([]);
+            expect(history.get(old.dedupeKey)).toEqual(old);
+
+            // Keep the original snapshot, but simulate a date reconciler updating the same row
+            // and its attached draft after that snapshot was taken.
+            jobRepository.findQuietHeldClientJobs.mockResolvedValue([old]);
+            const current = Object.assign(structuredClone(old), {
+                recipientPhone: source.phone, payload: { ...old.payload, recipientPhone: source.phone },
+            });
+            jobRepository.cancelPendingForRuleGeneration.mockImplementationOnce(async (_branch, _rule, _date, _stale, _reason, scope?: MessageTriggerJobCancellationScope) => {
+                history.set(current.dedupeKey, current);
+                if (scope?.exceptUnchangedJobs?.some((row) => JSON.stringify(row) === JSON.stringify(reviewedState(current)))) return [];
+                history.set(current.dedupeKey, canceledForClientChange(current));
+                return [current.id];
+            });
+            upsert.mockClear();
+
+            await service.syncClientRulesForClient(branchId, 1, false, false, options);
+
+            expect(callsForClient()).toEqual([[
+                expect.objectContaining({ dedupeKey: old.dedupeKey, scheduledFor: old.scheduledFor, recipientPhone: source.phone,
+                    payload: expect.objectContaining({ recipientPhone: source.phone }) }),
+                rule.updatedAt, false, preserve, sync.prisma,
+            ]]);
+            expect(history.get(old.dedupeKey)).toMatchObject({ id: old.id, status: preserve ? "canceled" : "pending", recipientPhone: source.phone });
+        });
+
+        it.each(staleHoldSyncPaths)("persists only the canceled candidate across two held rules (preserve=$preserve, caregiver=$mixed)", async ({ preserve, mixed }) => {
+            const sync = await arrangeQuietHeldScheduledJob(phoneChange);
+            const { service, rule, old, history, jobRepository, ruleRepository, source, persistedJobs } = sync;
+            const caregiver = mixed ? withActiveCaregiverRule(sync) : undefined;
+            const survey = createSameDaySurvey();
+            const recipe = buildClientMessageRecipe(survey, { ...source, phone: old.recipientPhone }, old.scheduledFor);
+            if (!recipe) throw new Error("Expected a survey recipe");
+            const heldSurvey = Object.assign(MessageTriggerJobEntity.create(recipe), {
+                id: "held-survey", canceledByUser: false, nextAttemptAt: old.nextAttemptAt,
+            });
+            history.set(heldSurvey.dedupeKey, structuredClone(heldSurvey));
+            ruleRepository.findActiveByEventTypes.mockResolvedValue([rule, survey, ...(caregiver ? [caregiver.careRule] : [])]);
+            ruleRepository.findByIdIncludingGlobal.mockImplementation(async (_branch, id) => id === rule.id ? rule : id === survey.id ? survey : null);
+            jobRepository.findQuietHeldClientJobs.mockResolvedValue([old, heldSurvey]);
+            sync.prisma.message_log.findMany.mockResolvedValue([{ triggerJobId: old.id }, { triggerJobId: heldSurvey.id }]);
+            jobRepository.cancelPendingForRuleGeneration
+                .mockResolvedValueOnce([])
+                .mockImplementationOnce(async () => {
+                    const claimed = Object.assign(structuredClone(heldSurvey), { status: "processing" as const });
+                    history.set(claimed.dedupeKey, canceledForClientChange(claimed));
+                    return [heldSurvey.id];
+                });
+
+            await service.syncClientRulesForClient(branchId, 1, false, false, preserve ? tickOptions : undefined);
+
+            expect(persistedJobs.filter(({ recipientType }) => recipientType === MessageTriggerRecipientType.CLIENT)).toEqual([
+                expect.objectContaining({ dedupeKey: heldSurvey.dedupeKey, recipientPhone: source.phone }),
+            ]);
+            expect(history.get(old.dedupeKey)).toEqual(old);
+            expect(history.get(heldSurvey.dedupeKey)?.status).toBe(preserve ? "canceled" : "pending");
         });
 
         it.each([false, true].flatMap((mixed) => [

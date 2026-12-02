@@ -1740,7 +1740,7 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
         reason: string,
         scope: MessageTriggerJobCancellationScope = {},
         transaction?: Prisma.TransactionClient,
-    ): Promise<number | null> {
+    ): Promise<number | string[] | null> {
         if (ruleId === MESSAGE_AUTOMATION_INTENT_RULE_ID) return null;
         const cancel = async (writeTransaction: Prisma.TransactionClient) => {
             // Generation-aware cancellation uses the same rule-then-job lock
@@ -1832,7 +1832,7 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
                 WHERE ${Prisma.join(predicates, " AND ")}
                 RETURNING id
             `);
-            return canceled.length;
+            return scope.reportCanceledJobIds ? canceled.map(({ id }) => id) : canceled.length;
         };
         return transaction ? cancel(transaction) : this.prisma.$transaction(cancel);
     }

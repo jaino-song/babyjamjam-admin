@@ -1746,6 +1746,22 @@ describe("SbMessageTriggerJobRepository", () => {
         }
     });
 
+    it("reports the IDs returned by a stale quiet-hold candidate cancellation when requested", async () => {
+        const updatedAt = new Date("2026-07-09T00:00:00.123Z");
+        const scope = { clientId: 1, reportCanceledJobIds: true, exceptUnchangedJobs: [
+            { id: "kept", recipientPhone: "010-0000-0001", scheduledFor: updatedAt, payload: {} },
+            { id: "changed", recipientPhone: "010-0000-0002", scheduledFor: updatedAt, payload: {} },
+        ] };
+        queryRaw.mockResolvedValueOnce([{ id: "rule-1", branch_id: "branch-1", jobs_stale: false, updated_at: updatedAt }])
+            .mockResolvedValueOnce([{ id: "kept" }, { id: "changed" }])
+            .mockResolvedValueOnce([{ id: "changed" }, { id: "ordinary" }]);
+
+        await expect(repository.cancelPendingForRuleGeneration(
+            "branch-1", "rule-1", updatedAt, false, "Client data changed", scope,
+        )).resolves.toEqual(["changed", "ordinary"]);
+        expect(queryRaw).toHaveBeenCalledTimes(3);
+    });
+
     it("locks the reviewed job ids in order between the rule lock and the cancel update", async () => {
         const updatedAt = new Date("2026-07-09T00:00:00.123Z");
         const exceptUnchangedJobs = ["job-2", "job-1"].map((id) => ({

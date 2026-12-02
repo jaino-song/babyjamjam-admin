@@ -11,6 +11,8 @@ export type MessageTriggerJobCancellationException = Pick<MessageTriggerJobEntit
 
 export interface MessageTriggerJobCancellationScope {
     exceptUnchangedJobs?: MessageTriggerJobCancellationException[];
+    /** Report the UPDATE's returned IDs instead of its affected-row count. */
+    reportCanceledJobIds?: boolean;
     preserveReceiptRecoveryChild?: boolean;
     clientId?: number;
     employeeScheduleId?: number;
@@ -340,7 +342,7 @@ export interface IMessageTriggerJobRepository {
         reason: string,
         scope?: MessageTriggerJobCancellationScope,
         transaction?: Prisma.TransactionClient,
-    ): Promise<number | null>;
+    ): Promise<number | string[] | null>;
     upsertPending(job: MessageTriggerJobEntity): Promise<MessageTriggerJobEntity>;
     /**
      * Atomically replace every `pending` job of the replacement's rule and
