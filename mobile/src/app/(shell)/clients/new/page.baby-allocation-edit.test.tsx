@@ -28,6 +28,8 @@ const mockEmpty: never[] = [];
 let mockContractPrefill: Record<string, unknown>;
 let mockEmployeesLoading: boolean;
 let mockLoadingPriceType: string | undefined;
+let mockVoucherYears: { data?: number[]; isPending: boolean; isError?: boolean };
+let mockMissingCatalogYear: number | undefined;
 const mockBuildClientEditPrefill = jest.fn(() => mockContractPrefill);
 
 jest.mock("next/navigation", () => ({
@@ -45,10 +47,10 @@ jest.mock("@/hooks/useEmployees", () => ({
 jest.mock("@/hooks/useVoucherData", () => ({
   useAllVoucherPrices: () => ({ data: mockEmpty }),
   useOutOfPocketPriceInfos: () => ({ data: mockEmpty }),
-  useVoucherPriceInfos: (type: string) => type === mockLoadingPriceType
+  useVoucherPriceInfos: (type: string, year: number) => type === mockLoadingPriceType
     ? { isLoading: true }
-    : { data: mockPrices[type] },
-  useVoucherYears: () => ({ data: mockYears }),
+    : { data: year === mockMissingCatalogYear ? mockEmpty : mockPrices[type] },
+  useVoucherYears: () => mockVoucherYears,
 }));
 jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("@/hooks/useServiceRecords", () => ({}));
@@ -196,6 +198,8 @@ beforeEach(() => {
   mockContractPrefill = {};
   mockEmployeesLoading = false;
   mockLoadingPriceType = undefined;
+  mockVoucherYears = { data: mockYears, isPending: false };
+  mockMissingCatalogYear = undefined;
   mockBuildClientEditPrefill.mockClear();
   mockUpdateClient.mockReset().mockResolvedValue({ id: 7 });
   mockPush.mockClear();
@@ -457,6 +461,67 @@ it.each([
   go(2);
   save();
   expect(await saved()).toEqual(body);
+});
+
+async function openWithVoucherYearsPending(type: string) {
+  mockVoucherYears = { isPending: true };
+  mockMissingCatalogYear = 2026;
+  const { queryClient, rerender } = await open(unconfirmed({
+    ...signedContract({ secondaryEmployeeName: "이보조" }),
+    type,
+    providers: [providers[0]],
+  }));
+  await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalled());
+  go(1);
+  return () => rerender(
+    <QueryClientProvider client={queryClient}><NewClientPage /></QueryClientProvider>,
+  );
+}
+
+it("does not save a hidden contract secondary after voucher years reveal a one-provider type", async () => {
+  const rerenderWizard = await openWithVoucherYearsPending("B가1형");
+  const secondaryWhileYearsPending = (provider(1) as HTMLSelectElement).value;
+
+  mockVoucherYears = { data: [2025], isPending: false };
+  rerenderWizard();
+  const secondary = screen.getByLabelText("보조 제공인력 1");
+  expect(secondary).toBeDisabled();
+  expect(secondary).toHaveValue("");
+
+  go(2);
+  save();
+  // Check the PATCH first so a regression exposes the hidden write even if it also filled the picker early.
+  expect(await saved()).not.toHaveProperty("secondaryEmployeeId");
+  expect(secondaryWhileYearsPending).toBe("");
+});
+
+it("prefills a contract secondary after the final voucher year admits a two-provider type", async () => {
+  const rerenderWizard = await openWithVoucherYearsPending("B가2형");
+  expect(provider(1)).toHaveValue("");
+
+  mockVoucherYears = { data: [2025], isPending: false };
+  mockLoadingPriceType = "B가2형";
+  rerenderWizard();
+  expect(provider(1)).toHaveValue("");
+
+  mockLoadingPriceType = undefined;
+  rerenderWizard();
+  expect(provider(1)).toHaveDisplayValue("이보조");
+  go(2);
+  save();
+  expect(await saved()).toEqual({ secondaryEmployeeId: 13 });
+});
+
+it("prefills a contract secondary when voucher years fail and the fallback catalog still has no rules", async () => {
+  const rerenderWizard = await openWithVoucherYearsPending("B가1형");
+  expect(provider(1)).toHaveValue("");
+
+  mockVoucherYears = { isPending: false, isError: true };
+  rerenderWizard();
+  expect(provider(1)).toHaveDisplayValue("이보조");
+  go(2);
+  save();
+  expect(await saved()).toEqual({ secondaryEmployeeId: 13 });
 });
 
 it("waits for the picker capacity of the voucher type supplied by the contract", async () => {

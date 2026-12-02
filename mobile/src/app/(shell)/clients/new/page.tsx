@@ -406,7 +406,7 @@ export default function NewClientPage() {
   // The auto calculation reached a year the branch calendar does not cover. The end date is
   // cleared (never left stale), a notice is shown and saving is blocked until it is resolved.
   const [endDateUnsupported, setEndDateUnsupported] = useState(false);
-  const { data: voucherYears = [] } = useVoucherYears();
+  const { data: voucherYears = [], isPending: areVoucherYearsPending } = useVoucherYears();
   const resolvedVoucherYear = useMemo(
     () => voucherYear ?? resolveVoucherLookupYear(store.endDate, voucherYears),
     [store.endDate, voucherYear, voucherYears],
@@ -778,10 +778,10 @@ export default function NewClientPage() {
     const secondaryId = pendingContractSecondaryIdRef.current;
     if (secondaryId === null) return;
     const hydratedStore = useClientWizardStore.getState();
-    // The rendered capacity must reflect any type and voucher lookup year the contract just filled.
+    // Wait for the final year's capacity, not the fallback pickers shown during lookup.
     if (
       hydratedStore.type !== store.type || hydratedStore.endDate !== store.endDate ||
-      (showsVoucherAllocation && store.type && isPriceLoading)
+      (store.voucherClient && store.type && (areVoucherYearsPending || isPriceLoading))
     ) return;
 
     pendingContractSecondaryIdRef.current = null;
@@ -798,13 +798,13 @@ export default function NewClientPage() {
     editingClient,
     editingContractDocument,
     allVoucherPrices,
+    areVoucherYearsPending,
     employees,
     isAllVoucherPricesFetching,
     isAllVoucherPricesLoading,
     isEmployeesLoading,
     isPriceLoading,
     providerCapacity,
-    showsVoucherAllocation,
     setField,
     setPricesManuallyEdited,
     store.actualPrice,
@@ -820,6 +820,7 @@ export default function NewClientPage() {
     store.secondaryEmployeeId,
     store.startDate,
     store.type,
+    store.voucherClient,
   ]);
 
   useEffect(() => {
