@@ -1,9 +1,9 @@
 "use client";
 
 import type { DashboardDueInfo } from "@babyjamjam/shared/utils/dashboard-due-window";
-import { keepPreviousData, useMutationState, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Mutation, QueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 
 import { api } from "@/lib/api/client";
 import type { Client, PaginatedResponse } from "@/lib/client/types";
@@ -115,19 +115,46 @@ export function projectDashboardDue(
   return projected as DashboardDueData;
 }
 
-export function writeConfirmedDashboardDue(
-  queryClient: QueryClient,
-  transform: (data: unknown) => unknown,
-): void {
-  for (const [key, current] of queryClient.getQueriesData({ queryKey: dashboardQueryKeys.dueAll() })) {
-    const next = transform(current);
-    if (!Object.is(next, current)) queryClient.setQueryData(key, next);
+const emptyDeletedIds: ReadonlySet<number> = new Set();
+const getServerDeletedIds = () => emptyDeletedIds;
+
+function createConfirmedDeletes() {
+  let ids = emptyDeletedIds;
+  const listeners = new Set<() => void>();
+  return {
+    add(id: number) {
+      if (ids.has(id)) return;
+      ids = new Set(ids).add(id);
+      listeners.forEach((listener) => listener());
+    },
+    getSnapshot: () => ids,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}
+
+const confirmedDeletes = new WeakMap<QueryClient, ReturnType<typeof createConfirmedDeletes>>();
+
+function getConfirmedDeletes(queryClient: QueryClient) {
+  let store = confirmedDeletes.get(queryClient);
+  if (!store) {
+    store = createConfirmedDeletes();
+    confirmedDeletes.set(queryClient, store);
   }
+  return store;
+}
+
+// Soft deletes are permanent and IDs aren't reused. Remember them independently
+// of query and mutation GC, without making a client change look like a new GET.
+export function confirmClientDeleted(queryClient: QueryClient, id: number): void {
+  getConfirmedDeletes(queryClient).add(id);
 }
 
 // Context may change during a second pending dispatch without changing the operation.
 const selectMutation = ({ mutationId, state }: Mutation) => ({
-  mutationId, status: state.status, variables: state.variables,
+  mutationId, status: state.status, variables: state.variables, submittedAt: state.submittedAt,
 });
 
 function isProjectedUpdate(variables: unknown): variables is { id: number; dto: ClientPatch } {
@@ -169,10 +196,15 @@ export async function fetchDashboardDue({ signal }: { signal?: AbortSignal } = {
   };
 }
 
+type DisplayedSource = { identity: string; updatedAt: number };
+type ObservedEdit = { status: "pending" } | { status: "success"; baseline: string | undefined };
+
 export function useDashboardDue() {
+  const queryClient = useQueryClient();
   const day = isoDateInKorea(useKoreaToday());
-  const { data, error, isLoading, isPaused, isError, isFetching, isPlaceholderData, refetch } = useQuery({
-    queryKey: dashboardQueryKeys.due(day),
+  const queryKey = dashboardQueryKeys.due(day);
+  const { data, dataUpdatedAt, error, isLoading, isPaused, isError, isFetching, isPlaceholderData, refetch } = useQuery({
+    queryKey,
     queryFn: fetchDashboardDue,
     staleTime: DASHBOARD_DUE_STALE_TIME,
     placeholderData: keepPreviousData,
@@ -193,35 +225,80 @@ export function useDashboardDue() {
     },
     select: selectMutation,
   });
-  const [seenPendingIds, setSeenPendingIds] = useState<ReadonlySet<number>>(() => new Set());
-  if (isPlaceholderData) {
-    // Record during render so the next render can recognize a success without waiting for an effect.
-    let nextSeenPendingIds: Set<number> | undefined;
-    for (const { mutationId, status } of [...updates, ...deletes]) {
-      if (status === "pending" && !seenPendingIds.has(mutationId)) {
-        (nextSeenPendingIds ??= new Set(seenPendingIds)).add(mutationId);
-      }
+  const deleteStore = getConfirmedDeletes(queryClient);
+  const confirmedIds = useSyncExternalStore(deleteStore.subscribe, deleteStore.getSnapshot, getServerDeletedIds);
+
+  const [tracking, setTracking] = useState(() => ({
+    lastOwnSource: undefined as DisplayedSource | undefined,
+    edits: new Map<number, ObservedEdit>(),
+  }));
+  let lastOwnSource = tracking.lastOwnSource;
+  // The placeholder belongs to the last displayed query, not the current key.
+  let displayedSource = isPlaceholderData ? lastOwnSource : undefined;
+  const queryState = data && !isPlaceholderData ? queryClient.getQueryState(queryKey) : undefined;
+  if (queryState) {
+    const { queryHash } = queryClient.defaultQueryOptions({ queryKey });
+    const identity = JSON.stringify([queryHash, queryState.dataUpdateCount]);
+    if (lastOwnSource?.identity !== identity || lastOwnSource.updatedAt !== dataUpdatedAt) {
+      lastOwnSource = { identity, updatedAt: dataUpdatedAt };
     }
-    if (nextSeenPendingIds) setSeenPendingIds(nextSeenPendingIds);
-  } else if (seenPendingIds.size > 0) {
-    setSeenPendingIds(new Set());
+    displayedSource = lastOwnSource;
   }
 
-  // A success is a fact the memoized placeholder may not contain. The current
-  // key already has the confirmed write or a server answer that may be newer.
-  const shouldProject = ({ mutationId, status }: ReturnType<typeof selectMutation>) =>
-    status === "pending" || (isPlaceholderData && status === "success" && seenPendingIds.has(mutationId));
   const operations: DashboardDueOperation[] = [];
-  for (const mutation of updates) {
-    const { variables } = mutation;
-    if (shouldProject(mutation) && isProjectedUpdate(variables)) {
+  let nextEdits: Map<number, ObservedEdit> | undefined;
+  const liveUpdateIds = new Set<number>();
+  for (const { mutationId, status, variables, submittedAt } of updates) {
+    liveUpdateIds.add(mutationId);
+    let applyEdit = status === "pending";
+    const observed = tracking.edits.get(mutationId);
+    if (status === "pending" && !observed) {
+      (nextEdits ??= new Map(tracking.edits)).set(mutationId, { status: "pending" });
+    } else if (status === "success") {
+      if (observed?.status === "pending") {
+        // onSuccess already invalidated the query and restarted any refetch with
+        // existing data. Keep showing the edit until a new answer is displayed.
+        (nextEdits ??= new Map(tracking.edits)).set(mutationId, {
+          status: "success",
+          baseline: displayedSource?.identity,
+        });
+        applyEdit = true;
+      } else if (observed) {
+        applyEdit = displayedSource !== undefined && observed.baseline === displayedSource.identity;
+        if (displayedSource && observed.baseline !== undefined && !applyEdit) {
+          // Do not replay a reconciled edit if the observer returns to that key.
+          (nextEdits ??= new Map(tracking.edits)).set(mutationId, { status: "success", baseline: undefined });
+        }
+      } else {
+        // If pending was never rendered, a fetch after submission could already
+        // contain this edit or a newer value. Don't overwrite it in the view.
+        applyEdit = displayedSource !== undefined && displayedSource.updatedAt <= submittedAt;
+      }
+    }
+    if (applyEdit && isProjectedUpdate(variables)) {
       const { id, dto: { name, type } } = variables;
       operations.push({ id, patch: { name, type } });
     }
   }
-  for (const mutation of deletes) {
-    const { variables } = mutation;
-    if (shouldProject(mutation) && typeof variables === "number") operations.push({ id: variables });
+  for (const id of tracking.edits.keys()) {
+    if (!liveUpdateIds.has(id)) (nextEdits ??= new Map(tracking.edits)).delete(id);
+  }
+  // Record the actual displayed source and first success together, during render.
+  // An effect would let a render through with the wrong projection.
+  if (nextEdits || lastOwnSource !== tracking.lastOwnSource) {
+    setTracking({ lastOwnSource, edits: nextEdits ?? tracking.edits });
+  }
+
+  const pendingIds = new Set<number>();
+  for (const { status, variables } of deletes) {
+    if (status === "pending" && typeof variables === "number") pendingIds.add(variables);
+  }
+  // Keep the operation list stable across confirmation and ignore absent IDs,
+  // so recording a deletion that is already reflected in the fetch is a no-op.
+  if (data && (pendingIds.size || confirmedIds.size)) {
+    for (const { id } of data.rows) {
+      if (pendingIds.has(id) || confirmedIds.has(id)) operations.push({ id });
+    }
   }
 
   // Key only the applied operations. String IDs keep non-finite numbers distinct in JSON.

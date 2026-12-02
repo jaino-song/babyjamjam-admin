@@ -152,7 +152,7 @@ describe("client mutations", () => {
   });
 });
 
-it("keeps the confirmed name edit in an unobserved dashboard entry and leaves it invalidated", async () => {
+it("leaves an unobserved dashboard entry untouched and invalidated after a name edit", async () => {
   const key = ["dashboard", "due", { day: "2026-12-02" }] as const;
   const before = {
     counts: { starting: 1, ending: 0, total: 1 },
@@ -170,9 +170,6 @@ it("keeps the confirmed name edit in an unobserved dashboard entry and leaves it
     await result.current.mutation.mutateAsync({ id: 7, dto: { name: "New name" } });
   });
 
-  expect(queryClient.getQueryData(key)).toEqual({
-    ...before,
-    rows: [{ ...before.rows[0], name: "New name" }],
-  });
+  expect(queryClient.getQueryData(key)).toBe(before);
   expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
 });

@@ -2,12 +2,7 @@
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api/client";
-import {
-    dashboardQueryKeys,
-    patchClientInDashboardDue,
-    removeClientFromDashboardDue,
-    writeConfirmedDashboardDue,
-} from "@/hooks/useDashboardDue";
+import { confirmClientDeleted, dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
 import { serviceRecordQueryKeys } from "@/hooks/useServiceRecords";
 import {
@@ -144,11 +139,6 @@ export function useUpdateClient() {
             return data as Client;
         },
         onSuccess: (_, variables) => {
-            const { id, dto: { name, type } } = variables;
-            if (name !== undefined || type !== undefined) {
-                // Write before invalidation so setQueryData does not clear the stale mark.
-                writeConfirmedDashboardDue(queryClient, (current) => patchClientInDashboardDue(current, id, { name, type }));
-            }
             queryClient.invalidateQueries({ queryKey: messageTriggerKeys.upcoming() });
             queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(variables.id) });
             // Invalidate all client queries (lists + details) using prefix match
@@ -221,8 +211,8 @@ export function useDeleteClient() {
             if (context?.previous) restoreQueries(queryClient, context.previous);
         },
         onSuccess: (_data, id) => {
-            // The pending projection bridges this confirmed write and the invalidation in onSettled.
-            writeConfirmedDashboardDue(queryClient, (current) => removeClientFromDashboardDue(current, id));
+            // Keep the row hidden before the mutation stops being pending.
+            confirmClientDeleted(queryClient, id);
         },
         onSettled: () => {
             queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
