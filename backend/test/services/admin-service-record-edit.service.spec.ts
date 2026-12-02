@@ -4938,7 +4938,7 @@ describe("AdminServiceRecordEditService resume replan", () => {
             const { previewId, period, assignmentPeriods, ...rest } = preview;
             void period;
             void assignmentPeriods;
-            expect(previewId).toBe(hashPreviewPayload(rest));
+            expect(previewId).toBe(hashPreviewPayload({ ...rest, keepsStoredPeriod: true }));
         });
 
         it("reports the locked-session hard stop before the shared-household service-day conflict on confirm", async () => {
@@ -5013,7 +5013,7 @@ describe("AdminServiceRecordEditService resume replan", () => {
             expect(preview).not.toHaveProperty("period");
             expect(preview).not.toHaveProperty("assignmentPeriods");
             const { previewId, ...basePayload } = preview;
-            expect(previewId).toBe(hashPreviewPayload(basePayload));
+            expect(previewId).toBe(hashPreviewPayload({ ...basePayload, keepsStoredPeriod: true }));
         });
 
         it("omits the materialized period when a legacy case has no stored start date", async () => {
@@ -5049,7 +5049,7 @@ describe("AdminServiceRecordEditService resume replan", () => {
             const source = withHouseholdEnd(householdFixture().source, "2026-09-04");
             const { preview } = await previewAndConfirm(source, { sessions: [{ sessionIndex: 1, notes: "수정" }] });
 
-            expect(preview.previewId).toBe("srp_42001c8074b3ab30848145db915c91007a8f6d51a9a1868f7ff104cbb77f9538");
+            expect(preview.previewId).toBe("srp_678de79a4837b0168bec364c5cac07562a360cb86fc7dbbc6c42a0d872c689a9");
         });
 
         it("a single-record client has no household part and keeps its preview id", async () => {
@@ -5118,6 +5118,52 @@ describe("AdminServiceRecordEditService resume replan", () => {
             expect(plan.endDate).toBe(singlePlan.endDate);
             expect(plan.finalizationDueAt).toBe(singlePlan.finalizationDueAt);
             expect(plan.assignments).toEqual(singlePlan.assignments);
+        });
+
+        it.each([
+            ["a second record appears", true],
+            ["the record becomes the only one", false],
+        ] as const)("a notes confirm is stale when %s after the preview", async (_change, wasSoleRecord) => {
+            const { source, household } = householdFixture();
+            const changes = { sessions: [{ sessionIndex: 1, notes: "수정" }] };
+            const { prepare } = await previewAndConfirmHousehold(
+                withHouseholdEnd(source, "2026-09-04"),
+                changes,
+                wasSoleRecord ? soleSnapshot : household,
+            );
+            const write = jest.fn();
+            const conflict = await conflictBody(async () => write(await prepare(wasSoleRecord ? household : soleSnapshot)));
+
+            expect(conflict).toMatchObject({ code: "REQUEST_STALE" });
+            expect(write).not.toHaveBeenCalled();
+        });
+
+        it("the kept-period decision changes the preview id", async () => {
+            const { source, household } = householdFixture();
+            const stored = withHouseholdEnd(source, "2026-09-04");
+            const changes = { sessions: [{ sessionIndex: 1, notes: "수정" }] };
+            const sole = await previewAndConfirmHousehold(stored, changes, soleSnapshot);
+            const shared = await previewAndConfirmHousehold(stored, changes, household);
+
+            expect(sole.preview.period?.after.endDate).toBe("2026-09-03");
+            expect(shared.preview).not.toHaveProperty("period");
+            expect(shared.preview.previewId).not.toBe(sole.preview.previewId);
+        });
+
+        it("a kept-period preview and its confirm agree", async () => {
+            const { source, household } = householdFixture();
+            const stored = withHouseholdEnd(source, "2026-09-04");
+            const changes = { sessions: [{ sessionIndex: 1, notes: "수정" }] };
+            const { preview, prepare } = await previewAndConfirmHousehold(stored, changes, household);
+
+            expect(preview).not.toHaveProperty("period");
+            expect(preview).not.toHaveProperty("assignmentPeriods");
+            expect(await prepare()).toMatchObject({
+                status: "confirmed",
+                startDate: stored.startDate,
+                endDate: stored.endDate,
+                assignments: [],
+            });
         });
 
         it("a date move on a sole shared record has no household part", async () => {
