@@ -4332,6 +4332,104 @@ describe("AdminServiceRecordEditService resume replan", () => {
             expect(plan.household?.participants.map(({ caseId }) => caseId)).toEqual([source.caseId, sibling.caseId]);
         });
 
+        describe("household period on the edited record", () => {
+            const storedEnd = "2026-09-04";
+            const laterEnd = "2026-09-07";
+            const moveSessionEarlier = { sessions: [{ sessionIndex: 3, serviceDate: "2026-09-03" }] };
+
+            function withPeriod(source: ServiceRecordEditSource, endDate: string, assignmentEnd: string): ServiceRecordEditSource {
+                const plannedSessions = source.plannedSessions;
+                if (!Array.isArray(plannedSessions)) throw new Error("expected planned sessions");
+                const lastSession = plannedSessions[2];
+                if (!lastSession || typeof lastSession !== "object" || Array.isArray(lastSession)) {
+                    throw new Error("expected session 3");
+                }
+                return {
+                    ...source,
+                    endDate,
+                    client: { ...source.client, endDate: storedEnd },
+                    assignments: source.assignments.map((row) => ({ ...row, endDate: assignmentEnd, scheduleEndDate: storedEnd })),
+                    plannedSessions: [...plannedSessions.slice(0, 2), { ...lastSession, serviceDate: endDate, originalDate: endDate }],
+                };
+            }
+
+            function previewEarlierSession(siblingEnd = laterEnd, editedAssignmentEnd = storedEnd) {
+                const { source, sibling, household } = householdFixture();
+                return previewAndConfirmHousehold(withPeriod(source, storedEnd, editedAssignmentEnd), moveSessionEarlier, {
+                    ...household,
+                    participants: [{ source: withPeriod(sibling, siblingEnd, storedEnd) }],
+                });
+            }
+
+            it("the edited record's plan takes the household period", async () => {
+                const { prepare } = await previewEarlierSession();
+                const plan = await prepare();
+
+                expect(plan.endDate).toBe(laterEnd);
+                expect(plan.startDate).toBe(plan.household?.startDate);
+                expect(plan.endDate).toBe(plan.household?.endDate);
+            });
+
+            it("the revision payload carries the household period", async () => {
+                const { prepare } = await previewEarlierSession();
+                const plan = await prepare();
+
+                expect(plan.revision?.payload).toMatchObject({
+                    startDate: plan.household?.startDate,
+                    endDate: laterEnd,
+                });
+            });
+
+            it("the deadline uses the household end", async () => {
+                const { prepare } = await previewEarlierSession();
+                const plan = await prepare();
+                const edited = plan.household?.participants.find(({ caseId }) => caseId === plan.caseId);
+
+                expect(edited?.finalizationDueAt).toBe(`${laterEnd}T11:00:00.000Z`);
+                expect(plan.finalizationDueAt).toBe(edited?.finalizationDueAt);
+            });
+
+            it("plan.assignments are the edited record's household rows", async () => {
+                const { prepare } = await previewEarlierSession(laterEnd, laterEnd);
+                const plan = await prepare();
+                const edited = plan.household?.participants.find(({ caseId }) => caseId === plan.caseId);
+
+                expect(edited?.assignments).toEqual([expect.objectContaining({ scheduleId: 55, endDate: laterEnd, datesChanged: false })]);
+                expect(plan.household?.schedules).toEqual([expect.objectContaining({ scheduleId: 55, datesChanged: true })]);
+                expect(plan.assignments).toEqual(edited?.assignments.map((row) => ({ ...row, datesChanged: true })));
+            });
+
+            it("the preview period and assignment periods equal the edited record's household entry", async () => {
+                const { preview } = await previewEarlierSession();
+                const { previewId, period, assignmentPeriods, ...identity } = preview;
+                const edited = preview.household?.records.find(({ edited }) => edited);
+
+                expect(edited?.period.after.endDate).toBe(laterEnd);
+                expect(edited?.assignmentPeriods).toHaveLength(1);
+                expect(period).toEqual(edited?.period);
+                expect(assignmentPeriods).toEqual(edited?.assignmentPeriods);
+                expect(previewId).toBe(hashPreviewPayload(identity));
+            });
+
+            it("the document job still reports no period change", async () => {
+                const { prepare } = await previewEarlierSession();
+                const plan = await prepare();
+
+                expect(plan.documentJob?.payload).toMatchObject({ periodChanged: false });
+            });
+
+            it("a shrink that the sibling does not follow keeps the stored period", async () => {
+                const { preview, prepare } = await previewEarlierSession(storedEnd);
+                const plan = await prepare();
+
+                expect(plan.endDate).toBe(storedEnd);
+                expect(plan).not.toHaveProperty("finalizationDueAt");
+                expect(plan.revision?.payload).toMatchObject({ endDate: storedEnd });
+                expect(preview).not.toHaveProperty("period");
+                expect(preview).not.toHaveProperty("assignmentPeriods");
+            });
+        });
+
         it("refuses a stale preview when a sibling's session fingerprint changes", async () => {
             const { source, sibling, household } = householdFixture();
             const { prepare } = await previewAndConfirmHousehold(source, moveHouseholdSession, household);

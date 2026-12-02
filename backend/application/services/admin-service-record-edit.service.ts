@@ -998,7 +998,22 @@ export class AdminServiceRecordEditService {
             } };
         }
         if (!result.preview) return { preview };
-        return { preview: { ...preview, household: result.preview }, plan: result.plan };
+        const edited = result.preview.records.find((record) => record.edited);
+        if (!edited) throw new Error("A household preview must include the edited record");
+        const { period, assignmentPeriods } = edited;
+        const { period: _period, assignmentPeriods: _assignmentPeriods, ...response } = preview;
+        void _period;
+        void _assignmentPeriods;
+        const periodChanged = period.before.startDate !== period.after.startDate || period.before.endDate !== period.after.endDate;
+        return {
+            preview: {
+                ...response,
+                household: result.preview,
+                ...(periodChanged ? { period } : {}),
+                ...(assignmentPeriods.length > 0 ? { assignmentPeriods } : {}),
+            },
+            plan: result.plan,
+        };
     }
 
     /**
@@ -1252,6 +1267,7 @@ export class AdminServiceRecordEditService {
         source: SourceSnapshot,
         preview: ServiceRecordEditPreviewWithResume,
         calendar: KrBusinessDayCalendar,
+        effectiveEndDate?: string,
     ) {
         const bySession = sessionChangeMap(asJsonRecord(changes)?.["sessions"]);
         const contentChanged = [...bySession.values()].some((patch) => {
@@ -1261,10 +1277,11 @@ export class AdminServiceRecordEditService {
                 : hasEffectiveFutureContent(patch);
         });
         const resumePlan = resolveResumeReplan(source, changes, calendar)?.plan ?? null;
-        const endDateChanged = preview.after.endDate !== source.endDate;
+        const endDate = effectiveEndDate ?? preview.after.endDate;
+        const endDateChanged = endDate !== source.endDate;
         const finalizationDueAt = !IMMUTABLE_FINALIZATION_STATUSES.has(source.caseLifecycle.status)
-            && preview.after.endDate && (resumePlan !== null || endDateChanged)
-            ? getServiceRecordFinalizationDueAt(new Date(`${preview.after.endDate}T00:00:00.000Z`)).toISOString()
+            && endDate && (resumePlan !== null || endDateChanged)
+            ? getServiceRecordFinalizationDueAt(new Date(`${endDate}T00:00:00.000Z`)).toISOString()
             : null;
         // A resume replan may still write boundaries, owners or the due time when dates already match.
         const resumeWritesPending = resumePlan !== null && (
@@ -1382,9 +1399,10 @@ export class AdminServiceRecordEditService {
             }
         }
 
-        // The boundary writes come from the same plan the preview's assignmentPeriods showed.
+        const effectiveStart = householdPlan?.startDate ?? provisional.after.startDate;
+        const effectiveEnd = householdPlan?.endDate ?? provisional.after.endDate;
         const { changed, bySession, resumePlan, finalizationDueAt, clientServiceDays, materializedEndDate } =
-            this.resolveConfirmChanges(draft.changes, source, provisional, calendar);
+            this.resolveConfirmChanges(draft.changes, source, provisional, calendar, householdPlan?.endDate);
         if (isResumeDraft && !resumePlan) {
             throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
         }
@@ -1481,8 +1499,8 @@ export class AdminServiceRecordEditService {
             branchName: source.branchName ?? null,
             clientId: source.client.id,
             requiredSessionCount: provisional.requiredSessionCount,
-            startDate: provisional.after.startDate,
-            endDate: provisional.after.endDate,
+            startDate: effectiveStart,
+            endDate: effectiveEnd,
             formVersion: source.formVersion,
             caseLifecycle: source.caseLifecycle,
             header,
@@ -1733,6 +1751,23 @@ export class AdminServiceRecordEditService {
         const materializedPlannedSessions = materializedEndDate === undefined
             ? undefined
             : { plannedSessions, endDate: materializedEndDate };
+        let assignments: ServiceRecordEditConfirmPlan["assignments"];
+        if (householdPlan) {
+            const edited = householdPlan.participants.find(({ caseId }) => caseId === source.caseId);
+            if (!edited) throw new Error("A household plan must include the edited record");
+            const changedScheduleIds = new Set(householdPlan.schedules.filter(({ datesChanged }) => datesChanged)
+                .map(({ scheduleId }) => scheduleId));
+            assignments = edited.assignments.map(({ assignmentId, scheduleId, startDate, endDate, datesChanged }) => ({
+                assignmentId,
+                scheduleId,
+                startDate,
+                endDate,
+                datesChanged: datesChanged || changedScheduleIds.has(scheduleId),
+            }));
+        } else {
+            // A resume replan writes the boundary the preview showed; other edits keep the outer-edge rule.
+            assignments = resumePlan ? resumePlan.assignmentWrites : confirmAssignmentWrites(source, provisional.after.sessions);
+        }
 
         return {
             status: changed ? "confirmed" : "no_changes",
@@ -1741,17 +1776,13 @@ export class AdminServiceRecordEditService {
             clientId: source.client.id,
             formVersion: source.formVersion,
             requiredSessionCount: provisional.requiredSessionCount,
-            startDate: provisional.after.startDate,
-            endDate: provisional.after.endDate,
+            startDate: effectiveStart,
+            endDate: effectiveEnd,
             header,
             plannedSessions,
             sessions,
             newSessions,
-            // A resume replan writes the boundary the preview showed (same function); every
-            // other change keeps the outer-edge rule.
-            assignments: resumePlan
-                ? resumePlan.assignmentWrites
-                : confirmAssignmentWrites(source, provisional.after.sessions),
+            assignments,
             revision: changed
                 ? {
                     branchId,
