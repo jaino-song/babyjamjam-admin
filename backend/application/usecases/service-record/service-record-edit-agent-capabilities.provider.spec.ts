@@ -875,6 +875,22 @@ describe("ServiceRecordEditAgentCapabilitiesProvider", () => {
             });
         });
 
+        it("a header edit on a shared-household record with an earlier stored start shows no start row", async () => {
+            const harness = createHarness({ ...smallSource(), sharedHousehold: true, startDate: "2026-08-31" });
+            const { parsed, inspection } = await propose(harness, {
+                clientId: CLIENT_ID,
+                operations: [{ kind: "header", header: { babyWeight: "3.5", babyName: "아기" } }],
+            });
+            expect(inspection.preview).toEqual({
+                sections: [{ title: "제공기록지 헤더", rows: [row("신생아 몸무게", "3.2", "3.5")] }],
+            });
+            await (await approve(harness, parsed, inspection)).run();
+            expect(harness.state.confirmed[0]?.plan).toMatchObject({
+                startDate: "2026-08-31",
+                endDate: "2026-09-03",
+            });
+        });
+
         it("a single-record header edit with a wider stored end still shows the end and link rows", async () => {
             const harness = createHarness({ ...smallSource(), endDate: "2026-09-04" });
             const { inspection } = await propose(harness, {
