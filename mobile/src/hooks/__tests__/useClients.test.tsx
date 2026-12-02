@@ -209,6 +209,58 @@ describe("useUpdateClient dashboard due cache", () => {
     await waitFor(() => expect(result.current.mutation.isSuccess).toBe(true));
   });
 
+  it.each([{ type: null }, { type: "premium" }])(
+    "shows dashboard client type $type while PATCH is in flight",
+    async (dto) => {
+      const { patch, resolve } = deferPatch();
+      const { queryClient, result } = setup();
+
+      act(() => result.current.mutation.mutate({ id: 7, dto }));
+      await waitFor(() => expect(patch).toHaveBeenCalledWith("/clients/7", dto));
+
+      const current = queryClient.getQueryData<typeof previousDue>(dueKey);
+      const row = current?.rows[0];
+      if (dto.type === null) {
+        expect(row?.type).toBeNull();
+      } else {
+        expect(row?.type).toBe(dto.type);
+      }
+      expect(row?.name).toBe(previousDue.rows[0]?.name);
+      expect(row?.due).toBe(previousDue.rows[0]?.due);
+      expect(current?.counts).toBe(previousDue.counts);
+
+      act(resolve);
+      await waitFor(() => expect(result.current.mutation.isSuccess).toBe(true));
+    },
+  );
+
+  it("does not let a dashboard load already in flight overwrite the optimistic name", async () => {
+    const { queryClient, result } = setup();
+    let resolveLoad: (() => void) | undefined;
+    const queryFn = jest.fn(() => new Promise<typeof previousDue>((resolve) => {
+      resolveLoad = () => resolve(previousDue);
+    }));
+    const fetch = queryClient.fetchQuery({ queryKey: dueKey, queryFn });
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryState(dueKey)?.fetchStatus).toBe("fetching");
+
+    const { patch, resolve } = deferPatch();
+    const variables = { id: 7, dto: { name: "New name" } };
+    act(() => result.current.mutation.mutate(variables));
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("/clients/7", variables.dto));
+    expect(queryClient.getQueryData<typeof previousDue>(dueKey)?.rows[0]?.name).toBe(variables.dto.name);
+
+    await act(async () => {
+      resolveLoad?.();
+      await fetch;
+    });
+    expect(queryClient.getQueryData<typeof previousDue>(dueKey)?.rows[0]?.name).toBe(variables.dto.name);
+    expect(result.current.mutation.isPending).toBe(true);
+
+    act(resolve);
+    await waitFor(() => expect(result.current.mutation.isSuccess).toBe(true));
+  });
+
   it("restores the previous name and leaves the unobserved dashboard entry invalidated on failure", async () => {
     const { patch, reject } = deferPatch();
     const { queryClient, result } = setup();
