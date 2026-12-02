@@ -214,6 +214,27 @@ it("hydrates only from data fetched after mount", async () => {
   expect(await saved()).toHaveProperty("expectedAllocationVersion", "fetched");
 });
 
+it("keeps the opening version after a background refetch", async () => {
+  const openingClient = confirmed();
+  const { queryClient } = await open(openingClient);
+  go(1);
+  const refetchedClient = confirmed({
+    allocationVersion: "later-version",
+    secondaryEmployee: mockEmployees[2],
+    providers: [providers[0], { slot: 1, employeeId: 13 }],
+  });
+  get.mockResolvedValue({ data: refetchedClient });
+
+  await act(async () => queryClient.refetchQueries({ queryKey: key, exact: true }));
+  await waitFor(() => expect(queryClient.getQueryData<Client>(key)?.allocationVersion).toBe("later-version"));
+  expect(provider(1)).toHaveValue("12");
+
+  choose(provider(1), "15");
+  go(2);
+  save();
+  expect(await saved()).toHaveProperty("expectedAllocationVersion", openingClient.allocationVersion);
+});
+
 it("sends `{}` for an untouched confirmed client", async () => {
   await open(confirmed());
   go(2);

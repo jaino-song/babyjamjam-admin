@@ -1270,8 +1270,8 @@ export default function NewClientPage() {
     const problem = normalized.problem;
     if (editingClientId !== null && normalized.status === 409
       && problem?.errors?.some(({ pointer }) => pointer === "/expectedAllocationVersion")) {
-      // Refetch the cache, but keep the open draft and its original version.
-      // The user must reopen before any further save, as on desktop.
+      // Refetch the cache without changing the open draft or its original version.
+      // Mobile blocks saves until reopen. Desktop can resend and get another 409.
       setHasStaleAllocation(true);
       setFailedAllocation(submitted);
       setClearedAllocationFields(new Set());

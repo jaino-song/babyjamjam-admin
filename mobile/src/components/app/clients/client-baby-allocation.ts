@@ -210,7 +210,8 @@ export function resolveClientBabyDraft({
     return { rules, option, minimumCount, exceedsRequestLimit, allocation, providers, rows, payload, retiringBabies };
 }
 
-// Korean copy from frontend/src/texts/ko.json (clients.form.baby-record).
+// Record labels are copied from frontend/src/texts/ko.json (clients.form.baby-record).
+// The stale message uses mobile-specific wording.
 const RECORD_RANK_LABELS = ["첫째 기록지", "둘째 기록지", "셋째 기록지", "넷째 기록지", "다섯째 기록지", "여섯째 기록지"];
 const RECORD_RANK_TEMPLATE = "{rank}번째 기록지";
 export const CLIENT_ALLOCATION_STALE_MESSAGE =
