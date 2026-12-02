@@ -90,11 +90,16 @@ export function useDashboardDue(day: string) {
   const query = useInfiniteQuery({
     queryKey,
     queryFn: async ({ pageParam, queryKey }) => {
-      const markAnswered = trackDashboardDueRequest(queryClient, queryKey);
+      const request = trackDashboardDueRequest(queryClient, queryKey);
       const { data } = await api.get<DashboardDue>("/dashboard/due", {
         params: { page: pageParam, limit },
+        // Axios runs request transforms once per actual send, including the client's replays.
+        transformRequest: [(body: unknown) => {
+          request.sent();
+          return body;
+        }],
       });
-      markAnswered();
+      request.answered();
       return data;
     },
     initialPageParam: 1,
