@@ -59,6 +59,7 @@ import {
 import { ServiceRecordHeaderCard } from "@/features/service-records/components/ServiceRecordHeaderCard";
 import type { Client } from "@/features/clients/types";
 import { useKeepPeriodMismatch, useFitPeriodMismatch, useSendServiceRecordLink } from "@/features/service-records/hooks/use-service-records";
+import { PERIOD_MISMATCH_WARNING_TITLE } from "@/features/service-records/period-mismatch-text";
 import type {
     ServiceRecordAssignment,
     ServiceRecordCase,
@@ -1509,7 +1510,7 @@ function ServiceSessionsCard({
                         className="mb-[calc(12px*var(--glint-ui-scale,1))]"
                     >
                         <AlertTitle data-component={`${dataComponent}_out-of-period-alert_title`}>
-                            서비스 기간 밖에 기록된 회차가 있어요
+                            {PERIOD_MISMATCH_WARNING_TITLE}
                         </AlertTitle>
                         <AlertDescription data-component={`${dataComponent}_out-of-period-alert_description`}>
                             {unkeptSessions.map((session) => (
