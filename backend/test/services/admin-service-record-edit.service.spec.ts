@@ -4998,6 +4998,21 @@ describe("AdminServiceRecordEditService resume replan", () => {
             expect(plan.header.momName).toBe("수정");
         });
 
+        it("a kept-period confirm with no stored end plans no deadline", async () => {
+            const source = { ...householdFixture().source, endDate: null };
+            const { prepare } = await previewAndConfirm(source, { sessions: [{ sessionIndex: 1, notes: "수정" }] });
+
+            const plan = prepare();
+            expect(plan).toMatchObject({
+                status: "confirmed",
+                startDate: "2026-09-01",
+                endDate: null,
+                assignments: [],
+            });
+            expect(plan).not.toHaveProperty("finalizationDueAt");
+            expect(plan.revision?.payload).toMatchObject({ endDate: null });
+        });
+
         it("a single-record notes edit still plans its own period", async () => {
             const source = withHouseholdEnd(previewSourceSnapshot(), "2026-09-04");
             const { preview, prepare } = await previewAndConfirm(source, { sessions: [{ sessionIndex: 1, notes: "수정" }] });
