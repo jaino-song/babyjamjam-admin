@@ -1119,6 +1119,79 @@ describe("ServiceRecordEditAgentCapabilitiesProvider", () => {
         });
     });
 
+    describe("household edits", () => {
+        const input = {
+            clientId: CLIENT_ID,
+            operations: [{ kind: "dateMove", sessionIndex: 3, toDate: "2026-09-04" }],
+        };
+        const before = { startDate: "2026-09-01", endDate: "2026-09-03" };
+        const after = { startDate: "2026-09-01", endDate: "2026-09-04" };
+        const householdPlan: NonNullable<ServiceRecordEditConfirmPlan["household"]> = {
+            ...after,
+            clientDatesChanged: true,
+            schedules: [],
+            participants: [],
+        };
+
+        it("refuses a preview that carries a household block", async () => {
+            const harness = createHarness(smallSource());
+            const previewDraft = harness.editor.previewDraft.bind(harness.editor);
+            jest.spyOn(harness.editor, "previewDraft").mockImplementationOnce(async (...args) => ({
+                ...await previewDraft(...args),
+                household: { client: { before, after }, schedules: [], records: [] },
+            }));
+
+            expect(await rejection(() => propose(harness, input))).toContain("[HOUSEHOLD_EDIT_UNSUPPORTED]");
+            expect(activeDrafts(harness)).toEqual([]);
+        });
+
+        it("refuses a dry-run plan that carries household", async () => {
+            const harness = createHarness(smallSource());
+            const planConfirmDryRun = harness.editor.planConfirmDryRun.bind(harness.editor);
+            jest.spyOn(harness.editor, "planConfirmDryRun").mockImplementationOnce(async (...args) => ({
+                ...await planConfirmDryRun(...args),
+                household: householdPlan,
+            }));
+
+            expect(await rejection(() => propose(harness, input))).toContain("[HOUSEHOLD_EDIT_UNSUPPORTED]");
+            expect(activeDrafts(harness)).toEqual([]);
+        });
+
+        it("refuses at execute before confirming", async () => {
+            const harness = createHarness(smallSource());
+            const confirmDraft = jest.spyOn(harness.editor, "confirmDraft");
+            const { parsed, inspection } = await propose(harness, input);
+            const { revalidation, run } = await approve(harness, parsed, inspection);
+            expect(revalidation.valid).toBe(true);
+            const planConfirmDryRun = harness.editor.planConfirmDryRun.bind(harness.editor);
+            jest.spyOn(harness.editor, "planConfirmDryRun").mockImplementationOnce(async (...args) => ({
+                ...await planConfirmDryRun(...args),
+                household: householdPlan,
+            }));
+
+            expect(await rejection(run)).toContain("[HOUSEHOLD_EDIT_UNSUPPORTED]");
+            expect(confirmDraft).not.toHaveBeenCalled();
+            expect(activeDrafts(harness)).toEqual([]);
+        });
+
+        it.each([
+            ["HOUSEHOLD_SOURCE_UNAVAILABLE", "같은 가정의 다른 기록지를 확인하지 못했어요. 잠시 후 다시 요청해 주세요."],
+            ["HOUSEHOLD_SIBLING_FINALIZED", "같은 가정의 다른 기록지가 이미 최종 확정되어 날짜를 함께 바꿀 수 없어요. 사용자에게 그대로 알려 주세요."],
+            ["HOUSEHOLD_SESSION_COUNT_MISMATCH", "같은 가정의 기록지와 회차 수가 달라 날짜를 함께 바꿀 수 없어요. 편집기에서 확인해 달라고 안내하세요."],
+            ["HOUSEHOLD_SIBLING_BLOCKED", "같은 가정의 기록지에 이 변경을 함께 적용할 수 없어요. 편집기에서 확인해 달라고 안내하세요."],
+            ["HOUSEHOLD_SCHEDULE_OVERLAP", "바뀌는 기간이 이 산모의 다른 관리사 일정과 겹쳐요. 사용자에게 날짜를 다시 물어보세요."],
+        ])("explains household blocking code %s", async (code, hint) => {
+            const harness = createHarness(smallSource());
+            const previewDraft = harness.editor.previewDraft.bind(harness.editor);
+            jest.spyOn(harness.editor, "previewDraft").mockImplementationOnce(async (...args) => ({
+                ...await previewDraft(...args),
+                blockingReasons: [{ code, message: "Household edit is blocked." }],
+            }));
+
+            expect(await rejection(() => propose(harness, input))).toContain(hint);
+        });
+    });
+
     describe("the 관리사 근무 기간 rows come from the confirm's own plan", () => {
         interface Period { name: string; start: string; end: string; scheduleStart: string; scheduleEnd: string }
         const periodsOf = (source: ServiceRecordEditSource): Map<string, Period> => new Map(source.assignments.map((assignment) => [
