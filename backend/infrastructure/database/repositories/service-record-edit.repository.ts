@@ -12,7 +12,11 @@ import {
     newestInitialFinalizationStateSql,
     releaseTerminalInitialFinalizationKey,
 } from "application/policies/service-record-initial-finalization.policy";
-import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
+import {
+    IMMUTABLE_FINALIZATION_STATUSES,
+    SERVICE_RECORD_CASE_STATUS,
+    ServiceRecordLifecycleService,
+} from "application/services/service-record-lifecycle.service";
 
 import {
     ServiceRecordEditConflictError,
@@ -39,6 +43,7 @@ import {
     type ServiceRecordEditConfirmOperationPlan,
     type ServiceRecordEditConfirmNewSession,
     type ServiceRecordEditConfirmSnapshot,
+    type ServiceRecordEditHouseholdSnapshot,
     type ServiceRecordOwnerJsonConfirmInput,
     type ServiceRecordOwnerWritePrincipal,
     type CreateServiceRecordEditDraftInput,
@@ -2122,20 +2127,83 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             const source = await this.loadSourceWithClient(tx, branchId, { caseId: draft.serviceRecordCaseId, writable: true });
             if (!source) return null;
             const revisionFactsSource = await loadRevisionFactsSource(tx, branchId, source, new Set(serviceRecordTemplateIds));
-            return { draft, source, revisionFactsSource };
+            const household = await this.loadHouseholdSnapshot(tx, branchId, source);
+            return { draft, source, revisionFactsSource, ...(household ? { household } : {}) };
         }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     }
 
     async loadDraftWithSource(
         branchId: string,
         draftId: string,
-    ): Promise<{ draft: ServiceRecordEditDraft; source: ServiceRecordEditSource } | null> {
+    ): Promise<{ draft: ServiceRecordEditDraft; source: ServiceRecordEditSource; household?: ServiceRecordEditHouseholdSnapshot } | null> {
         return this.prisma.$transaction(async (tx) => {
             const draft = await this.findDraftByIdWithClient(tx, branchId, draftId);
             if (!draft) return null;
             const source = await this.loadSourceWithClient(tx, branchId, { caseId: draft.serviceRecordCaseId, writable: true });
-            return source ? { draft, source } : null;
+            if (!source) return null;
+            const household = await this.loadHouseholdSnapshot(tx, branchId, source);
+            return { draft, source, ...(household ? { household } : {}) };
         }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    }
+
+    private async loadHouseholdSnapshot(
+        tx: Prisma.TransactionClient,
+        branchId: string,
+        source: ServiceRecordEditSource,
+    ): Promise<ServiceRecordEditHouseholdSnapshot | undefined> {
+        if (source.sharedHousehold !== true) return undefined;
+        const clientId = source.client.id;
+        const client = await tx.client.findFirst({
+            where: { id: clientId, branchId },
+            select: { fetalConfirmation: true },
+        });
+        if (!client) return undefined;
+
+        const { records, syncRecords, unbound } = await this.householdSyncRecords(
+            tx, { branchId, clientId }, client.fetalConfirmation === "CONFIRMED",
+        );
+        const syncRecordIds = new Set(syncRecords.map(({ id }) => id));
+        if (!syncRecordIds.has(source.caseId)) return { editedParticipates: false, participants: [], nonParticipants: [] };
+
+        const participants: ServiceRecordEditHouseholdSnapshot["participants"] = [];
+        for (const { id } of syncRecords) {
+            if (id === source.caseId) continue;
+            const sibling = await this.loadSourceWithClient(tx, branchId, { caseId: id, writable: true });
+            if (!sibling) return undefined;
+            participants.push({ source: sibling });
+        }
+        const nonParticipants: ServiceRecordEditHouseholdSnapshot["nonParticipants"] = records
+            .filter(({ id }) => !syncRecordIds.has(id))
+            .map(({ id, babyName, status }) => ({
+                caseId: id,
+                babyName,
+                reason: IMMUTABLE_FINALIZATION_STATUSES.has(status) ? "finalized"
+                    : status === SERVICE_RECORD_CASE_STATUS.MIGRATION_REVIEW_REQUIRED ? "migration_review"
+                    : unbound ? "superseded_by_unbound" : "inactive_baby",
+            }));
+        return { editedParticipates: true, participants, nonParticipants };
+    }
+
+    // Mirrors ServiceRecordPeriodMismatchService.householdSyncRecords.
+    private async householdSyncRecords(tx: Prisma.TransactionClient, scope: { branchId: string; clientId: number }, confirmed: boolean) {
+        const records = await tx.service_record_case.findMany({
+            where: scope,
+            select: { id: true, babyId: true, status: true, babyName: true },
+            orderBy: { id: "asc" },
+        });
+        const babies = confirmed
+            ? await tx.client_baby.findMany({ where: { ...scope, active: true }, select: { id: true } })
+            : [];
+        const unbound = records.find(({ babyId }) => babyId === null);
+
+        if ((unbound && babies.length > 1) || (babies.length === 0 && (confirmed || records.some(({ babyId }) => babyId !== null)))) {
+            return { records, syncRecords: [], unbound };
+        }
+        const activeBabyIds = new Set(babies.map(({ id }) => id));
+        const syncRecords = records.filter(({ id, babyId, status }) =>
+            !IMMUTABLE_FINALIZATION_STATUSES.has(status) && status !== SERVICE_RECORD_CASE_STATUS.MIGRATION_REVIEW_REQUIRED
+            && (unbound ? id === unbound.id : babyId !== null && activeBabyIds.has(babyId)));
+        return { records, syncRecords, unbound };
     }
 
     async loadSource(
