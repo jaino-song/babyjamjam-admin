@@ -5,6 +5,13 @@ import {
 } from "./service-record-blocking-reasons";
 
 describe("describeScheduleBlockingReasons", () => {
+    it("tells the admin to refresh an outdated household display", () => {
+        const [line] = describeScheduleBlockingReasons([
+            { code: "HOUSEHOLD_SCREEN_OUTDATED", message: "Household display support required" },
+        ]);
+        expect(line.label).toBe("화면이 오래되어 이 변경을 확인할 수 없어요. 페이지를 새로 고친 뒤 다시 시도해 주세요.");
+    });
+
     it.each([
         ["HOUSEHOLD_SOURCE_UNAVAILABLE", "같은 가정의 다른 기록지를 확인할 수 없어요. 잠시 후 다시 시도해 주세요."],
         ["HOUSEHOLD_SIBLING_FINALIZED", "같은 가정의 다른 기록지가 이미 최종 확정되어 날짜를 함께 바꿀 수 없어요."],

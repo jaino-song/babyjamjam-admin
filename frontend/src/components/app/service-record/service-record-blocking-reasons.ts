@@ -57,6 +57,7 @@ const BLOCKING_REASON_COPY: Readonly<Record<string, string>> = {
     UNSUPPORTED_HOLIDAY_YEAR: "공휴일 정보를 확인할 수 없는 연도가 있어요.",
     INVALID_SCHEDULE_VECTOR: GENERIC_BLOCKING_REASON,
     SHARED_HOUSEHOLD_SERVICE_DAYS: "아기별 기록지가 여러 개인 가정은 여기서 서비스 요일을 바꿀 수 없어요.",
+    HOUSEHOLD_SCREEN_OUTDATED: "화면이 오래되어 이 변경을 확인할 수 없어요. 페이지를 새로 고친 뒤 다시 시도해 주세요.",
     HOUSEHOLD_SOURCE_UNAVAILABLE: "같은 가정의 다른 기록지를 확인할 수 없어요. 잠시 후 다시 시도해 주세요.",
     HOUSEHOLD_SIBLING_FINALIZED: "같은 가정의 다른 기록지가 이미 최종 확정되어 날짜를 함께 바꿀 수 없어요.",
     HOUSEHOLD_SESSION_COUNT_MISMATCH: "같은 가정의 기록지와 회차 수가 달라 날짜를 함께 바꿀 수 없어요.",

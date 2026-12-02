@@ -26,6 +26,9 @@ import {
     type ServiceRecordEditSignatureSessionMetadata,
 } from "../types";
 
+export const SERVICE_RECORD_HOUSEHOLD_HEADER = "X-Service-Record-Household";
+export const SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE = "supported";
+
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -841,6 +844,7 @@ export const adminServiceRecordEditApi = {
     ): Promise<ServiceRecordEditPreviewResponse> {
         const body = await request<unknown>(`${draftIdPath(draftId)}/preview`, {
             method: "POST",
+            headers: { [SERVICE_RECORD_HOUSEHOLD_HEADER]: SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE },
             body: JSON.stringify({ expectedDraftVersion }),
         });
         return normalizeAdminServiceRecordEditPreview(body);
@@ -854,6 +858,7 @@ export const adminServiceRecordEditApi = {
     ): Promise<ServiceRecordEditConfirmResponse> {
         const body = await request<unknown>(`${draftIdPath(draftId)}/confirm`, {
             method: "POST",
+            headers: { [SERVICE_RECORD_HOUSEHOLD_HEADER]: SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE },
             body: JSON.stringify({ expectedDraftVersion, previewId, idempotencyKey }),
         });
         return normalizeAdminServiceRecordEditConfirm(body);

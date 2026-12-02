@@ -1950,6 +1950,36 @@ describe("per-session administrator editing", () => {
             await waitFor(() => expect(screen.getByRole("button", { name: "기본정보 수정" })).toBeEnabled());
         }
 
+        it("labels the other record of a household by its rank in the confirmation dialog", async () => {
+            const period = {
+                before: { startDate: "2026-07-10", endDate: "2026-07-14" },
+                after: { startDate: "2026-07-10", endDate: "2026-07-15" },
+            };
+            jest.mocked(adminServiceRecordEditApi.previewDraft).mockResolvedValueOnce({
+                ...confirmPreviewResponse,
+                household: {
+                    client: period,
+                    schedules: [],
+                    records: ["case-1", "case-2"].map((caseId) => ({
+                        record: { caseId, babyName: null }, edited: caseId === "case-1",
+                        fingerprint: `${caseId}-fingerprint`, period, assignmentPeriods: [], storesPlan: false,
+                    })),
+                },
+            } as Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>);
+            await openWithPending({
+                ...sessionOverview,
+                cases: [{
+                    caseId: "case-2", babyId: "baby-2", rank: 2, babyCount: 2, legacyName: null,
+                    retired: false, status: "IN_PROGRESS", assignees: [], totalSessions: 3, submittedSessions: 0,
+                }],
+            });
+            await startCommit();
+
+            const dialog = within(previewDialog());
+            expect(dialog.getByText(/^둘째 기록지 기간/)).toBeInTheDocument();
+            expect(dialog.queryByText(/^다른 아기 기록지 기간/)).not.toBeInTheDocument();
+        });
+
         it("announces each sibling after a household confirm", async () => {
             jest.mocked(adminServiceRecordEditApi.confirmDraft).mockResolvedValueOnce({
                 ...confirmResult,
