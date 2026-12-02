@@ -6,6 +6,8 @@ import {
 import { Prisma } from "@prisma/client";
 import type {
     ServiceRecordEditConfirmPlan,
+    ServiceRecordEditConfirmSnapshot,
+    ServiceRecordEditHouseholdSnapshot,
     ServiceRecordEditSource,
 } from "domain/repositories/service-record-edit.repository.interface";
 import {
@@ -2218,6 +2220,249 @@ describe("ServiceRecordEditRepository.loadConfirmSnapshot", () => {
         const second = new ServiceRecordEditRepository({ $transaction: jest.fn(async (run: (client: unknown) => unknown) => run({ service_record_edit_draft: found })) } as never);
         jest.spyOn(second as unknown as { loadSourceWithClient: jest.Mock }, "loadSourceWithClient").mockResolvedValue(null);
         await expect(second.loadConfirmSnapshot(branchId, draftId, [])).resolves.toBeNull();
+    });
+});
+
+describe("ServiceRecordEditRepository household confirmation locks", () => {
+    const siblingId = "77777777-7777-4777-8777-777777777777";
+    const otherCaseId = "88888888-8888-4888-8888-888888888888";
+    const caseRows = [{ id: caseId }, { id: siblingId }];
+    const employeeRows = [{ employeeId: 12 }, { employeeId: 9 }, { employeeId: null }, { employeeId: 12 }];
+
+    function setup(sharedHousehold = true, editedParticipates = true) {
+        const source = { ...futureSource(), ...(sharedHousehold ? { sharedHousehold: true } : {}) };
+        source.assignments = source.assignments.map((assignment) => ({ ...assignment, secondaryEmployeeId: 7 }));
+        const household: ServiceRecordEditHouseholdSnapshot = {
+            editedParticipates,
+            participants: editedParticipates ? [{ source: { ...source, caseId: siblingId } }] : [],
+            nonParticipants: [],
+        };
+        const draftWrites = jest.fn().mockResolvedValue({ count: 1 });
+        const caseWrites = jest.fn().mockResolvedValue({ version: source.caseVersion + 1 });
+        const clientWrites = jest.fn().mockResolvedValue({ count: 1 });
+        const revisionWrites = jest.fn().mockResolvedValue(revisionRow());
+        const tokenWrites = jest.fn().mockResolvedValue({ count: 1 });
+        const executeRaw = jest.fn().mockResolvedValue(1);
+        const tx = {
+            $queryRaw: jest.fn(async (sql: unknown) => (
+                sqlText(sql).includes("WHERE id = ::uuid") ? [{ id: caseId }] : []
+            )),
+            $executeRaw: executeRaw,
+            service_record_case: { findMany: jest.fn().mockResolvedValue(caseRows), update: caseWrites },
+            service_record_assignment: { findMany: jest.fn().mockResolvedValue(employeeRows) },
+            service_record_edit_draft: {
+                findFirst: jest.fn().mockResolvedValue(draftRow()),
+                updateMany: draftWrites,
+            },
+            service_record_revision: { findFirst: jest.fn().mockResolvedValue(null), create: revisionWrites },
+            service_record_token: { updateMany: tokenWrites },
+            client: { updateMany: clientWrites },
+        };
+        const repository = new ServiceRecordEditRepository(transactionalPrisma(tx) as never);
+        const internals = repository as unknown as {
+            confirmDraftWithClient: (
+                transaction: typeof tx,
+                input: Omit<Parameters<ServiceRecordEditRepository["confirmDraft"]>[0], "previewId">,
+                lockedSource: ServiceRecordEditSource,
+            ) => ReturnType<ServiceRecordEditRepository["confirmDraft"]>;
+            loadSourceWithClient: jest.Mock;
+            loadHouseholdSnapshot: jest.Mock;
+        };
+        const loadSource = jest.spyOn(internals, "loadSourceWithClient").mockResolvedValue(source);
+        const loadHousehold = jest.spyOn(internals, "loadHouseholdSnapshot")
+            .mockImplementation(async (_tx: unknown, _branchId: string, from: ServiceRecordEditSource) => (
+                from.sharedHousehold === true ? household : undefined
+            ));
+        const plan: ServiceRecordEditConfirmPlan = {
+            status: "no_changes",
+            sourceFingerprint: "a".repeat(64),
+            caseId,
+            clientId: source.client.id,
+            formVersion: source.formVersion,
+            requiredSessionCount: source.requiredSessionCount,
+            startDate: source.startDate,
+            endDate: source.endDate,
+            header: source.header,
+            plannedSessions: source.plannedSessions,
+            sessions: [],
+            newSessions: [],
+            assignments: [],
+            revision: null,
+            dispatchContext: null,
+            documentStatus: "not_required",
+            documentJob: null,
+        };
+        const prepare = jest.fn<ServiceRecordEditConfirmPlan, [ServiceRecordEditConfirmSnapshot]>();
+        const input = {
+            branchId, draftId, expectedDraftVersion: 1,
+            previewId: `srp_${"a".repeat(64)}`,
+            idempotencyKey: "66666666-6666-4666-8666-666666666666",
+            requestFingerprint: "b".repeat(64),
+            actorUserId: actorId,
+            prepare,
+        };
+        const period = { startDate: "2026-09-01", endDate: "2026-09-02" };
+        const householdPlan: NonNullable<ServiceRecordEditConfirmPlan["household"]> = {
+            ...period,
+            clientDatesChanged: false,
+            schedules: [{ ...period, scheduleId: 55, datesChanged: false }],
+            participants: [siblingId, caseId].map((id) => ({
+                ...period, caseId: id, fingerprint: "a".repeat(64), assignments: [],
+            })),
+        };
+        const confirm = (overrides: Partial<ServiceRecordEditConfirmPlan> = {}, ownerJson = false) => {
+            prepare.mockReturnValue({ ...plan, ...overrides });
+            return ownerJson
+                ? internals.confirmDraftWithClient(tx, input, source)
+                : repository.confirmDraft(input);
+        };
+        const expectNoWrites = () => {
+            for (const write of [draftWrites, caseWrites, clientWrites, revisionWrites, tokenWrites, executeRaw]) {
+                expect(write).not.toHaveBeenCalled();
+            }
+        };
+        return { tx, source, household, householdPlan, prepare, loadSource, loadHousehold, confirm, expectNoWrites };
+    }
+
+    it("locks every record of the household and the union of employees", async () => {
+        const { tx, confirm, source } = setup(true, false);
+        await confirm();
+
+        const locks = tx.$queryRaw.mock.calls.map(([sql]) => sqlTextWithValues(sql));
+        expect(locks.map((sql) => sql.match(/\bFROM "?([a-z_]+)"?/)?.[1])).toEqual([
+            "client", "employee", "service_record_case", "employee_schedule",
+            "service_record_assignment", "service_record_assignment",
+            "service_record_day", "service_record_day",
+            "eformsign_doc", "eformsign_doc", "eformsign_doc",
+            "service_record_edit_draft", "service_record_revision", "service_record_revision",
+            "service_record_revision_document_state", "eformsign_document_job",
+        ]);
+        expect(locks[1]).toMatch(/AND id IN \(7,\s*9,\s*12\)/);
+        expect(locks[2]).toMatch(new RegExp(`AND id IN \\(${caseId}::uuid,\\s*${siblingId}::uuid\\)`));
+        expect(locks[3]).toContain("AND id IN (55)");
+        for (const index of [4, 6, 8, 12]) {
+            expect(locks[index]).toContain(`service_record_case_id = ${caseId}::uuid`);
+            expect(locks[index + 1]).toContain(`service_record_case_id = ${siblingId}::uuid`);
+        }
+        expect(locks[10]).toContain(`owner_doc.client_id = ${source.client.id}`);
+        expect(locks[14]).toContain(`owner_case.id = ${caseId}::uuid`);
+        expect(locks[14]).not.toContain(siblingId);
+        expect(tx.service_record_case.findMany.mock.calls).toEqual(Array.from({ length: 2 }, () => [{
+            where: { branchId, clientId: source.client.id },
+            select: { id: true },
+            orderBy: { id: "asc" },
+        }]));
+        expect(tx.service_record_assignment.findMany.mock.calls).toEqual(Array.from({ length: 2 }, () => [{
+            where: { branchId, serviceRecordCaseId: { in: [caseId, siblingId] } },
+            select: { employeeId: true },
+        }]));
+        expect(tx.service_record_assignment.findMany.mock.invocationCallOrder[0])
+            .toBeLessThan(Math.min(...tx.$queryRaw.mock.invocationCallOrder));
+    });
+
+    it("prepare receives the household read after the locks", async () => {
+        const { tx, source, household, loadHousehold, prepare, confirm } = setup();
+        await confirm();
+
+        const lastLock = Math.max(...tx.$queryRaw.mock.invocationCallOrder);
+        expect(loadHousehold).toHaveBeenCalledTimes(1);
+        expect(loadHousehold).toHaveBeenCalledWith(tx, branchId, source);
+        expect(loadHousehold.mock.invocationCallOrder[0]).toBeGreaterThan(lastLock);
+        expect(tx.service_record_assignment.findMany.mock.invocationCallOrder[1]).toBeGreaterThan(lastLock);
+        expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ household }));
+        expect(prepare.mock.calls[0]?.[0].household).toBe(household);
+    });
+
+    it.each(["records", "employees"])("conflicts when the household's %s changed while waiting", async (changed) => {
+        const { tx, confirm, expectNoWrites, prepare } = setup();
+        if (changed === "records") {
+            tx.service_record_case.findMany.mockResolvedValueOnce(caseRows)
+                .mockResolvedValueOnce([{ id: caseId }, { id: otherCaseId }]);
+        } else {
+            tx.service_record_assignment.findMany.mockResolvedValueOnce(employeeRows)
+                .mockResolvedValueOnce([{ employeeId: 9 }, { employeeId: 13 }]);
+        }
+
+        await expect(confirm()).rejects.toThrow("Service-record ownership changed while confirmation was waiting");
+        expect(prepare).not.toHaveBeenCalled();
+        expectNoWrites();
+    });
+
+    it("conflicts when the record became shared while waiting", async () => {
+        const { source, loadSource, loadHousehold, prepare, confirm, expectNoWrites } = setup(false);
+        loadSource.mockResolvedValueOnce(source).mockResolvedValueOnce({ ...source, sharedHousehold: true });
+
+        await expect(confirm()).rejects.toThrow("Service-record ownership changed while confirmation was waiting");
+        expect(loadHousehold).not.toHaveBeenCalled();
+        expect(prepare).not.toHaveBeenCalled();
+        expectNoWrites();
+    });
+
+    it("conflicts when the record became unshared while waiting", async () => {
+        const { source, loadSource, loadHousehold, prepare, confirm, expectNoWrites } = setup();
+        const unsharedSource = { ...source };
+        delete unsharedSource.sharedHousehold;
+        loadSource.mockResolvedValueOnce(source).mockResolvedValueOnce(unsharedSource);
+
+        await expect(confirm()).rejects.toThrow("Service-record ownership changed while confirmation was waiting");
+        expect(loadHousehold).not.toHaveBeenCalled();
+        expect(prepare).not.toHaveBeenCalled();
+        expectNoWrites();
+    });
+
+    it("owner-JSON confirm loads no household and rejects a plan carrying household", async () => {
+        const { tx, source, householdPlan, loadHousehold, prepare, confirm, expectNoWrites } = setup();
+        await expect(confirm({
+            status: "confirmed",
+            household: householdPlan,
+            revision: {
+                branchId, serviceRecordCaseId: caseId, actorUserId: actorId,
+                payload: {}, plannedSessions: [], provenance: {}, formVersionAtConfirm: source.formVersion,
+            },
+        }, true)).rejects.toThrow("Owner JSON confirmation requires a content-only revision");
+
+        expect(prepare).toHaveBeenCalledTimes(1);
+        expect(prepare.mock.calls[0]?.[0]).not.toHaveProperty("household");
+        expect(loadHousehold).not.toHaveBeenCalled();
+        expect(tx.service_record_case.findMany).not.toHaveBeenCalled();
+        expect(tx.service_record_assignment.findMany).not.toHaveBeenCalled();
+        expectNoWrites();
+    });
+
+    it.each([
+        "another participant", "duplicate participant", "excluded edited record", "no_changes status", "unlocked schedule",
+    ])("refuses a household plan that does not match the locked snapshot (%s)", async (mismatch) => {
+        const { householdPlan, confirm, expectNoWrites } = setup(true, mismatch !== "excluded edited record");
+        if (mismatch === "another participant" || mismatch === "duplicate participant") {
+            const [sibling, edited] = householdPlan.participants;
+            if (!sibling || !edited) throw new Error("Two participants are required for this fixture");
+            householdPlan.participants = [{ ...sibling, caseId: mismatch === "another participant" ? otherCaseId : caseId }, edited];
+        }
+        if (mismatch === "unlocked schedule") {
+            householdPlan.schedules = householdPlan.schedules.map((schedule) => ({ ...schedule, scheduleId: 999 }));
+        }
+
+        await expect(confirm({
+            status: mismatch === "no_changes status" ? "no_changes" : "confirmed",
+            household: householdPlan,
+        })).rejects.toThrow("Confirmation plan does not match the locked source");
+        expectNoWrites();
+    });
+
+    it("refuses an otherwise valid household plan until the household writes exist", async () => {
+        const { householdPlan, confirm, expectNoWrites } = setup();
+        await expect(confirm({ status: "confirmed", household: householdPlan }))
+            .rejects.toThrow("Household confirmation writes are not available yet");
+        expectNoWrites();
+    });
+
+    it("a single-record confirm issues no household query", async () => {
+        const { tx, prepare, confirm } = setup(false);
+        await expect(confirm()).resolves.toMatchObject({ status: "no_changes" });
+
+        expect(tx.service_record_case.findMany).not.toHaveBeenCalled();
+        expect(tx.service_record_assignment.findMany).not.toHaveBeenCalled();
+        expect(prepare.mock.calls[0]?.[0]).not.toHaveProperty("household");
     });
 });
 
