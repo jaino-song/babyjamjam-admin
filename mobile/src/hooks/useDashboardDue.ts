@@ -207,24 +207,28 @@ export function useDashboardDue() {
     setSeenPendingIds(new Set());
   }
 
+  // A success is a fact the memoized placeholder may not contain. The current
+  // key already has the confirmed write or a server answer that may be newer.
+  const shouldProject = ({ mutationId, status }: ReturnType<typeof selectMutation>) =>
+    status === "pending" || (isPlaceholderData && status === "success" && seenPendingIds.has(mutationId));
+  const operations: DashboardDueOperation[] = [];
+  for (const mutation of updates) {
+    const { variables } = mutation;
+    if (shouldProject(mutation) && isProjectedUpdate(variables)) {
+      const { id, dto: { name, type } } = variables;
+      operations.push({ id, patch: { name, type } });
+    }
+  }
+  for (const mutation of deletes) {
+    const { variables } = mutation;
+    if (shouldProject(mutation) && typeof variables === "number") operations.push({ id: variables });
+  }
+
+  // Key only the applied operations. String IDs keep non-finite numbers distinct in JSON.
+  const signature = JSON.stringify(operations, (key, value: unknown) => key === "id" ? String(value) : value);
   const projected = useMemo(() => {
-    // A success is a fact the memoized placeholder may not contain. The current
-    // key already has the confirmed write or a server answer that may be newer.
-    const shouldProject = ({ mutationId, status }: ReturnType<typeof selectMutation>) =>
-      status === "pending" || (isPlaceholderData && status === "success" && seenPendingIds.has(mutationId));
-    const operations: DashboardDueOperation[] = [];
-    for (const mutation of updates) {
-      const { variables } = mutation;
-      if (shouldProject(mutation) && isProjectedUpdate(variables)) {
-        const { id, dto: { name, type } } = variables;
-        operations.push({ id, patch: { name, type } });
-      }
-    }
-    for (const mutation of deletes) {
-      const { variables } = mutation;
-      if (shouldProject(mutation) && typeof variables === "number") operations.push({ id: variables });
-    }
-    return projectDashboardDue(data, operations);
-  }, [data, updates, deletes, isPlaceholderData, seenPendingIds]);
+    const appliedOperations = JSON.parse(signature, (key, value: unknown) => key === "id" ? Number(value) : value) as DashboardDueOperation[];
+    return projectDashboardDue(data, appliedOperations);
+  }, [data, signature]);
   return { data: projected, error, isLoading, isPaused, isError, isFetching, refetch };
 }

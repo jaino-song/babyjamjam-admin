@@ -409,6 +409,39 @@ describe("dashboard projection of pending client mutations", () => {
     await waitFor(() => expect(mutation.current.remove.isError).toBe(true));
   });
 
+  it("keeps the projection reference when a failed name edit leaves the mutation cache", async () => {
+    const onDisplay = jest.fn();
+    const { queryClient, result, wrapper } = dashboardFixture(onDisplay);
+    const editor = renderHook(useUpdateClient, { wrapper });
+    const remover = renderHook(useDeleteClient, { wrapper });
+    const edit = deferPatch();
+    const removal = deferDelete();
+
+    act(() => editor.result.current.mutate({ id: 1, dto: { name: "Edited name" } }));
+    await waitFor(() => expect(result.current.data?.rows[0]?.name).toBe("Edited name"));
+    act(() => edit.reject(new Error("PATCH failed")));
+    await waitFor(() => expect(result.current.data).toBe(serverDue));
+    const mutationCache = queryClient.getMutationCache();
+    const failed = mutationCache.find({ status: "error" });
+    if (!failed) throw new Error("Expected the failed name edit in the mutation cache");
+    editor.unmount();
+
+    act(() => remover.result.current.mutate(2));
+    await waitFor(() => expectClientTwoHidden(result.current.data));
+    const projected = result.current.data;
+    onDisplay.mockClear();
+
+    act(() => mutationCache.remove(failed));
+    await waitFor(() => expect(onDisplay).toHaveBeenCalled());
+    expect(result.current.data).toBe(projected);
+    expectClientTwoHidden(result.current.data);
+    expect(remover.result.current.isPending).toBe(true);
+
+    get.mockResolvedValueOnce(asPage(serverDue));
+    act(() => removal.reject(new Error("DELETE failed")));
+    await waitFor(() => expect(remover.result.current.isError).toBe(true));
+  });
+
   it("projects overlapping edits in creation order and keeps fields omitted by the later edit", async () => {
     const { result, wrapper } = dashboardFixture();
     const first = renderHook(useUpdateClient, { wrapper });
