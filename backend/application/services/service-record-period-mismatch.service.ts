@@ -1,7 +1,7 @@
 import { resolveAdminServiceRecordTarget } from "./admin-service-record-target";
 import { resolveServiceRecordCaseTarget } from "./service-record-case-target";
 import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from "@nestjs/common";
-import { Prisma, type service_record_day } from "@prisma/client";
+import { Prisma, type service_record_case, type service_record_day } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { AgentAutomationRecordStoreService } from "application/agent/agent-automation-record-store.service";
 import { assertNoActiveEmployeeScheduleOverlap } from "application/policies/employee-schedule-invariants.policy";
@@ -13,7 +13,7 @@ import { withClientServiceDays } from "domain/utils/client-service-days";
 import { serviceRecordSessionCount } from "domain/utils/service-record-session-count";
 import { computeServiceStatus } from "domain/value-objects/service-status.vo";
 import { IMMUTABLE_FINALIZATION_STATUSES, SERVICE_RECORD_CASE_STATUS, ServiceRecordLifecycleService } from "./service-record-lifecycle.service";
-import { persistReevaluationIntents, refreshTokenExpiry } from "./service-record-schedule-realignment.service";
+import { parsePlannedVector, persistReevaluationIntents, refreshTokenExpiry } from "./service-record-schedule-realignment.service";
 
 export const PERIOD_MISMATCH_FIT_TRANSACTION_OPTIONS = { maxWait: 5_000, timeout: 20_000 } as const;
 
@@ -54,6 +54,16 @@ function isOutOfPeriodDay(
     if (extendEndOnly) return afterEnd;
     return !!record.startDate && date >= offset(record.startDate, -7)
         && (date < record.startDate.toISOString().slice(0, 10) || afterEnd);
+}
+
+function plannedEndAfterPeriod(
+    record: Pick<service_record_case, "endDate" | "requiredSessionCount" | "plannedSessions">,
+    calendar: KrBusinessDayCalendar,
+): string | null {
+    const endDate = isoDate(record.endDate);
+    if (!endDate || record.requiredSessionCount === null || record.plannedSessions === null) return null;
+    const lastDate = parsePlannedVector(record.plannedSessions, record.requiredSessionCount, calendar)?.at(-1)?.serviceDate;
+    return lastDate && lastDate > endDate ? lastDate : null;
 }
 
 export function hasAuthoritativeServiceRecordCount(record: {
@@ -222,11 +232,13 @@ export class ServiceRecordPeriodMismatchService {
                 if (sibling && isOutOfPeriodDay(day, sibling.record, sibling.total, extendEndOnly)) candidates.push(day);
             }
         }
-        const dates = candidates.filter((day) => day.periodMismatchKeptAt == null)
+        const submittedDates = candidates.filter((day) => day.periodMismatchKeptAt == null)
             .map((day) => day.serviceDate.toISOString().slice(0, 10));
-        if (dates.length === 0) return unchanged;
-        let startDate = !extendEndOnly && unchanged.startDate ? [unchanged.startDate, ...dates].sort()[0]! : unchanged.startDate;
-        let endDate = [unchanged.endDate, ...dates].sort().at(-1)!;
+        const plannedEnds = [record, ...siblings].map((row) => plannedEndAfterPeriod(row, calendar))
+            .filter((date): date is string => date !== null);
+        if (submittedDates.length === 0 && plannedEnds.length === 0) return unchanged;
+        let startDate = !extendEndOnly && unchanged.startDate ? [unchanged.startDate, ...submittedDates].sort()[0]! : unchanged.startDate;
+        let endDate = [unchanged.endDate, ...submittedDates, ...plannedEnds].sort().at(-1)!;
         const clientStartDate = isoDate(client.startDate);
         const clientEndDate = isoDate(client.endDate);
         if (household) {
