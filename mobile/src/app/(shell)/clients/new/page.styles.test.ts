@@ -3,7 +3,6 @@ import path from "node:path";
 
 const css = fs.readFileSync(path.join(__dirname, "page.module.css"), "utf8");
 const source = fs.readFileSync(require.resolve("./page"), "utf8");
-const withoutComments = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "");
 const rule = (selector: string) => {
   const start = css.indexOf(`${selector} {`);
   expect(start).toBeGreaterThanOrEqual(0);
@@ -135,11 +134,20 @@ describe("mobile clients form unified styles", () => {
   });
 
   it.each(['.pageRoot [data-slot="autocomplete-input"]'])("keeps %s as a 44px control without overriding the shared wizard font size", (selector) => {
-    const declarations = withoutComments(rule(selector));
-    for (const declaration of ["height: 44px;", "border-radius: 12px;", "background: white;"]) {
-      expect(declarations).toContain(declaration);
+    const matches = scanRules(css).filter(({ selector: ruleSelector }) => ruleSelector === selector);
+    expect(matches).toHaveLength(1);
+    expect(matches[0].depth).toBe(0);
+
+    const { declarations } = matches[0];
+    for (const declaration of [
+      { name: "height", value: "44px" },
+      { name: "border-radius", value: "12px" },
+      { name: "background", value: "white" },
+    ]) {
+      expect(declarations).toContainEqual(declaration);
     }
-    expect(declarations).not.toMatch(/[{;]\s*font(?:-size)?\s*:/i);
+    const fontOverrides = declarations.filter(({ name }) => ["font", "font-size"].includes(name.toLowerCase()));
+    expect(fontOverrides).toEqual([]);
   });
 });
 
