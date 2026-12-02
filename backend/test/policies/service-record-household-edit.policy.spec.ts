@@ -200,10 +200,24 @@ function withLaterEnd(record: FixtureSource): FixtureSource {
     };
 }
 
+// Five consecutive dates leave no room for a valid move inside the vector.
+const withGap = (record: FixtureSource) => withStoredDate(withLaterEnd(record), 4, lastDay);
+
 function middleMoveInput() {
-    // Five consecutive dates leave no room for a valid move inside the vector.
-    const withGap = (record: FixtureSource) => withStoredDate(withLaterEnd(record), 4, lastDay);
     return inputFor(withGap(source()), withGap(twinB()), { index: 3, date: "2026-09-10" });
+}
+
+const siblingSignatureTime = "2026-09-11T04:00:00.000Z";
+
+function signedTwinB(): FixtureSource {
+    const sibling = twinB();
+    return {
+        ...sibling,
+        sessions: sibling.sessions.map((row) => row.sessionIndex === 5 ? {
+            ...row, locked: true, submittedAt: siblingSignatureTime,
+            clientSignature: "test-signature", clientSignedAt: siblingSignatureTime,
+        } : row),
+    };
 }
 
 function missingPlanInput() {
@@ -296,8 +310,62 @@ describe("planServiceRecordHouseholdEdit", () => {
                 period: { before, after },
                 assignmentPeriods: [{ assignmentId, employeeName: assignment.employeeName, before, after }],
                 storesPlan: false,
+                ...(index === 1 ? { sessions: [{ sessionIndex: 5, before: lastDay, after: laterEnd }] } : {}),
             });
         }
+    });
+
+    it("moved index moves in the sibling, unmoved suffix does not", () => {
+        const { preview } = plannedResult(middleMoveInput());
+        expect(preview.records[0]).not.toHaveProperty("sessions");
+        expect(preview.records[1]?.sessions).toEqual([{ sessionIndex: 3, before: "2026-09-09", after: "2026-09-10" }]);
+    });
+
+    it("a differing sibling date is set to the same target", () => {
+        const sibling = { ...withStoredDate(twinB(), 5, "2026-09-15"), endDate: "2026-09-15" };
+        const { plan, preview } = plannedResult(inputFor(source(), sibling));
+        expect(preview.records[1]?.sessions).toEqual([{ sessionIndex: 5, before: "2026-09-15", after: laterEnd }]);
+        expect(plan.endDate).toBe(laterEnd);
+    });
+
+    it("signed sibling session moves and is listed", () => {
+        const { preview } = plannedResult(inputFor(source(), signedTwinB()));
+        expect(preview.records[1]?.sessions).toEqual([{ sessionIndex: 5, before: lastDay, after: laterEnd }]);
+        expect(preview.records[1]?.signedSessions).toEqual([{
+            sessionIndex: 5, hasSignature: true, signedAt: siblingSignatureTime, submittedAt: siblingSignatureTime,
+        }]);
+    });
+
+    it("a written sibling session outside the window blocks", () => {
+        const sibling = signedTwinB();
+        expect(planServiceRecordHouseholdEdit(inputFor(source(), sibling, { index: 5, date: "2026-09-21" }))).toEqual({
+            blockingReasons: [{
+                code: "HOUSEHOLD_SIBLING_BLOCKED",
+                message: "A record of this household cannot follow this change",
+                record: recordRef(sibling),
+                sessionIndex: 5,
+            }],
+        });
+    });
+
+    it("a mirror that breaks the sibling's order blocks", () => {
+        const sibling = twinB();
+        expect(planServiceRecordHouseholdEdit(inputFor(withGap(source()), sibling, { index: 3, date: "2026-09-10" }))).toEqual({
+            blockingReasons: [{
+                code: "HOUSEHOLD_SIBLING_BLOCKED",
+                message: "A record of this household cannot follow this change",
+                record: recordRef(sibling),
+                sessionIndex: 4,
+            }],
+        });
+    });
+
+    it("sibling without a day row still lists the session", () => {
+        const twin = twinB();
+        const sibling = { ...twin, sessions: twin.sessions.filter(({ sessionIndex }) => sessionIndex !== 5) };
+        const { preview } = plannedResult(inputFor(source(), sibling));
+        expect(preview.records[1]?.sessions).toEqual([{ sessionIndex: 5, before: lastDay, after: laterEnd }]);
+        expect(preview.records[1]).not.toHaveProperty("signedSessions");
     });
 
     it("2. ignores a diverged sibling when no session moves", () => {
@@ -326,18 +394,25 @@ describe("planServiceRecordHouseholdEdit", () => {
         }
     });
 
-    it("5. materializes only the legacy sibling's projected vector when the household starts earlier", () => {
-        const input = missingPlanInput();
-        const sibling = { ...twinB(), plannedSessions: null };
-        const expected = resolveServiceRecordScheduleProjection(
-            sibling, KR_BUILTIN_CALENDAR.withServiceDays(storedServiceDays(sibling)),
-        );
+    it("5. does not materialize a plan when a legacy sibling's session moves", () => {
+        const { plan, preview } = plannedResult(missingPlanInput());
+        expect(plan.startDate).toBe(earlierStart);
+        expect(plan.participants[0]).not.toHaveProperty("materializedPlannedSessions");
+        expect(plan.participants[1]).not.toHaveProperty("materializedPlannedSessions");
+        expect(preview.records.map(({ storesPlan }) => storesPlan)).toEqual([false, false]);
+        expect(preview.records[1]?.sessions).toEqual([{ sessionIndex: 1, before: firstDay, after: earlierStart }]);
+    });
+
+    it("materializes the legacy sibling's plan when the moved session is already at the target", () => {
+        const sibling = { ...withStoredDate(twinB(), 1, earlierStart), plannedSessions: null };
+        const expected = resolveServiceRecordScheduleProjection(sibling, KR_BUILTIN_CALENDAR.withServiceDays(storedServiceDays(sibling)));
         expect(expected.blockingReasons).toEqual([]);
-        const { plan, preview } = plannedResult(input);
+        const { plan, preview } = plannedResult(inputFor(source(), sibling, { index: 1, date: earlierStart }));
         expect(plan.startDate).toBe(earlierStart);
         expect(plan.participants[0]).not.toHaveProperty("materializedPlannedSessions");
         expect(plan.participants[1]?.materializedPlannedSessions).toEqual(expected.entries);
         expect(preview.records.map(({ storesPlan }) => storesPlan)).toEqual([false, true]);
+        expect(preview.records[1]).not.toHaveProperty("sessions");
     });
 
     it.each([
@@ -630,11 +705,15 @@ describe("planServiceRecordHouseholdEdit", () => {
         ]);
     });
 
-    it("20. keeps the later household end when only the edited record's last session shrinks", () => {
-        const { plan } = plannedResult(inputFor(withLaterEnd(source()), withLaterEnd(twinB()), { index: 5, date: lastDay }));
-        expect(plan.endDate).toBe(laterEnd);
-        expect(plan.participants[0]?.endDate).toBe(laterEnd);
-        expect(plan.participants[0]?.assignments[0]).toMatchObject({ endDate: laterEnd, datesChanged: false });
+    it("20. shrinks the household end when the last session moves earlier for both records", () => {
+        const { plan, preview } = plannedResult(inputFor(withLaterEnd(source()), withLaterEnd(twinB()), { index: 5, date: lastDay }));
+        expect(plan.endDate).toBe(lastDay);
+        expect(plan.clientDatesChanged).toBe(true);
+        for (const participant of plan.participants) {
+            expect(participant.endDate).toBe(lastDay);
+            expect(participant.assignments[0]).toMatchObject({ endDate: lastDay, datesChanged: true });
+        }
+        expect(preview.records[1]?.sessions).toEqual([{ sessionIndex: 5, before: laterEnd, after: lastDay }]);
     });
 
     it("21. agrees with the single-record assignment writer on the edited record's aligned extension", () => {
@@ -685,10 +764,10 @@ describe("planServiceRecordHouseholdEdit", () => {
     });
 
     it("falls back to the household period when all edited sessions are historical writer slots", () => {
-        const edited = source({ assignments: [{
+        const edited = withStoredDate(source({ endDate: laterEnd, assignments: [{
             ...assignment, replaced: true, startDate: "2026-08-24", endDate: "2026-08-28",
-        }] });
-        const { plan } = plannedResult(inputFor(edited));
+        }] }), 5, laterEnd);
+        const { plan } = plannedResult(inputFor(edited, twinB(), { index: 1, date: earlierStart }));
         expect(plan.schedules[0]?.endDate).toBe(laterEnd);
         expect(plan.participants[1]?.assignments[0]).toMatchObject({ endDate: laterEnd, datesChanged: true });
     });
