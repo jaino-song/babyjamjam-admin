@@ -927,7 +927,7 @@ export class AdminServiceRecordEditService {
         const preview = { ...provisional, previewId: serviceRecordEditPreviewId(provisional) };
         if (preview.blockingReasons.length > 0) return preview;
 
-        const keepsStored = this.keepsStoredPeriod(source, preview);
+        const keepsStored = this.keepsStoredPeriod(source, preview, target.household);
         const { changed, materializedEndDate } = this.resolveConfirmChanges(changes, source, preview, calendar);
         if (changed && !keepsStored) return preview;
 
@@ -1277,9 +1277,11 @@ export class AdminServiceRecordEditService {
     private keepsStoredPeriod(
         source: SourceSnapshot,
         preview: ServiceRecordEditPreviewWithResume,
+        household: ServiceRecordEditHouseholdSnapshot | undefined,
         mirrorChanges?: ReturnType<typeof serviceRecordHouseholdMirrorChanges>,
     ): boolean {
         return source.sharedHousehold === true
+            && household?.soleRecord !== true
             && preview.warnings === undefined
             && (mirrorChanges ?? serviceRecordHouseholdMirrorChanges(preview)).sessions.length === 0;
     }
@@ -1422,7 +1424,7 @@ export class AdminServiceRecordEditService {
         }
 
         const mirrorChanges = serviceRecordHouseholdMirrorChanges(provisional);
-        const keepsStored = !householdPlan && this.keepsStoredPeriod(source, provisional, mirrorChanges);
+        const keepsStored = !householdPlan && this.keepsStoredPeriod(source, provisional, household, mirrorChanges);
         const effectiveStart = keepsStored ? source.startDate : householdPlan?.startDate ?? provisional.after.startDate;
         const effectiveEnd = keepsStored ? source.endDate : householdPlan?.endDate ?? provisional.after.endDate;
         const endForConfirm = householdPlan?.endDate ?? (keepsStored ? source.endDate : undefined);
