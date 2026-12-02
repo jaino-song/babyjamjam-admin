@@ -218,8 +218,9 @@ function jsonFingerprint(value: ServiceRecordEditJsonValue): string {
     return createHash("sha256").update(stableStringify(value)).digest("hex");
 }
 
-function serviceRecordEditPreviewId(preview: ServiceRecordEditPreviewWithResume): string {
-    return `srp_${jsonFingerprint(jsonValue(serviceRecordEditPreviewIdentity(preview)))}`;
+function serviceRecordEditPreviewId(preview: ServiceRecordEditPreviewWithResume, keepsStoredPeriod?: boolean): string {
+    const identity = serviceRecordEditPreviewIdentity(preview);
+    return `srp_${jsonFingerprint(jsonValue(keepsStoredPeriod ? { ...identity, keepsStoredPeriod: true } : identity))}`;
 }
 
 function sourceFingerprint(source: SourceSnapshot): string {
@@ -926,13 +927,13 @@ export class AdminServiceRecordEditService {
             changes: effectivePreviewChanges(source, changes),
             previewId: "pending",
         }), source, changes);
-        const { preview: provisional } = this.applyHouseholdEdit(
+        const { preview: provisional, plan: householdPlan } = this.applyHouseholdEdit(
             serviceDaysPreview, source, target.household, calendar, options?.householdDisplay ?? true,
         );
-        const preview = { ...provisional, previewId: serviceRecordEditPreviewId(provisional) };
+        const keepsStored = !householdPlan && this.keepsStoredPeriod(source, provisional, target.household);
+        const preview = { ...provisional, previewId: serviceRecordEditPreviewId(provisional, keepsStored) };
         if (preview.blockingReasons.length > 0) return preview;
 
-        const keepsStored = this.keepsStoredPeriod(source, preview, target.household);
         const { changed, materializedEndDate } = this.resolveConfirmChanges(changes, source, preview, calendar);
         if (changed && !keepsStored) return preview;
 
@@ -1292,12 +1293,11 @@ export class AdminServiceRecordEditService {
         source: SourceSnapshot,
         preview: ServiceRecordEditPreviewWithResume,
         household: ServiceRecordEditHouseholdSnapshot | undefined,
-        mirrorChanges?: ReturnType<typeof serviceRecordHouseholdMirrorChanges>,
     ): boolean {
         return source.sharedHousehold === true
             && household?.soleRecord !== true
             && preview.warnings === undefined
-            && (mirrorChanges ?? serviceRecordHouseholdMirrorChanges(preview)).sessions.length === 0;
+            && serviceRecordHouseholdMirrorChanges(preview).sessions.length === 0;
     }
 
     private resolveConfirmChanges(
@@ -1407,7 +1407,8 @@ export class AdminServiceRecordEditService {
             provisional, source, household, calendar, householdDisplay,
         );
         provisional = householdPreview;
-        const computedPreviewId = serviceRecordEditPreviewId(provisional);
+        const keepsStored = !householdPlan && this.keepsStoredPeriod(source, provisional, household);
+        const computedPreviewId = serviceRecordEditPreviewId(provisional, keepsStored);
         if (previewId !== undefined && computedPreviewId !== previewId) {
             // 제출된 미리보기가 현재 원본/변경 내용과 어긋난 요청이라 등록된
             // 요청-만료 코드로 응답해요(EM-CAT-03: 기존 REQUEST_STALE 재사용).
@@ -1443,7 +1444,6 @@ export class AdminServiceRecordEditService {
         }
 
         const mirrorChanges = serviceRecordHouseholdMirrorChanges(provisional);
-        const keepsStored = !householdPlan && this.keepsStoredPeriod(source, provisional, household, mirrorChanges);
         const effectiveStart = keepsStored ? source.startDate : householdPlan?.startDate ?? provisional.after.startDate;
         const effectiveEnd = keepsStored ? source.endDate : householdPlan?.endDate ?? provisional.after.endDate;
         const endForConfirm = householdPlan?.endDate ?? (keepsStored ? source.endDate : undefined);
