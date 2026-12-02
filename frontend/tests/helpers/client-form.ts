@@ -100,6 +100,10 @@ export async function installClientFormRoutes(page: Page) {
         serviceEnd: { count: 0, from: '2026-12-07', to: '2026-12-18' },
     }));
     await page.route('**/api/clients/service-record-missing', (route) => json(route, { count: 0, items: [] }));
+    await page.route((url) => url.pathname === '/api/clients/alerts', (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        return json(route, []);
+    });
     await page.route((url) => url.pathname === '/api/clients', (route) => {
         const request = route.request();
         if (request.method() === 'POST') {
