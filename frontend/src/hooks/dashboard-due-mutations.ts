@@ -1,4 +1,4 @@
-import type { Mutation, Query, QueryClient } from "@tanstack/react-query";
+import type { Mutation, Query, QueryClient, QueryKey } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
 import type { Client } from "@/lib/client/types";
@@ -62,6 +62,19 @@ export function isProjectedUpdate(variables: unknown): variables is { id: number
 }
 
 const acknowledgedEditSources = new WeakMap<object, WeakMap<Query, number>>();
+const dueRequests = new WeakMap<Query, { issued: number; answered: number }>();
+
+export function trackDashboardDueRequest(queryClient: QueryClient, queryKey: QueryKey): () => void {
+  const query = queryClient.getQueryCache().find({ queryKey, exact: true });
+  if (!query) return () => {};
+  let requests = dueRequests.get(query);
+  if (!requests) {
+    requests = { issued: 0, answered: 0 };
+    dueRequests.set(query, requests);
+  }
+  const ordinal = ++requests.issued;
+  return () => { requests.answered = ordinal; };
+}
 
 function isColdInFlight(query: Query): boolean {
   return query.state.data === undefined && query.state.fetchStatus !== "idle";
@@ -86,10 +99,13 @@ export function invalidateDashboardAfterClientWrite(queryClient: QueryClient, so
     const { dataUpdateCount } = query.state;
     const promise = query.promise;
     if (!promise) continue;
+    const issued = dueRequests.get(query)?.issued ?? 0;
     const exactKey = { queryKey: query.queryKey, exact: true };
     const after = () => {
       if (cache.find(exactKey) !== query) return;
-      if (query.state.dataUpdateCount <= dataUpdateCount) sources?.delete(query);
+      // An earlier continuation can already have issued a follow-up, but it has not answered yet.
+      const answered = dueRequests.get(query)?.answered ?? 0;
+      if (query.state.dataUpdateCount <= dataUpdateCount || answered > issued) sources?.delete(query);
       // The captured fetch settled after these writes were acknowledged, so any in-flight refetch covers them all.
       void queryClient.invalidateQueries(exactKey, { cancelRefetch: false });
     };

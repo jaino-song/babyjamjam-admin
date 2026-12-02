@@ -12,7 +12,7 @@ import { api } from "@/lib/api/client";
 import type { Client, PaginatedResponse } from "@/lib/client/types";
 
 import { dashboardQueryKeys } from "./dashboard-due-keys";
-import type { DisplayedDueSource } from "./dashboard-due-mutations";
+import { trackDashboardDueRequest, type DisplayedDueSource } from "./dashboard-due-mutations";
 import { useDashboardDueProjection } from "./dashboard-due-projection";
 
 export { dashboardQueryKeys } from "./dashboard-due-keys";
@@ -89,10 +89,12 @@ export function useDashboardDue(day: string) {
   const [placeholder] = useState(createPlaceholderCapture);
   const query = useInfiniteQuery({
     queryKey,
-    queryFn: async ({ pageParam }) => {
+    queryFn: async ({ pageParam, queryKey }) => {
+      const markAnswered = trackDashboardDueRequest(queryClient, queryKey);
       const { data } = await api.get<DashboardDue>("/dashboard/due", {
         params: { page: pageParam, limit },
       });
+      markAnswered();
       return data;
     },
     initialPageParam: 1,
