@@ -17,6 +17,7 @@ jest.mock("application/services/message-automation-intent-writer", () => ({
 const branchId = "11111111-1111-4111-8111-111111111111";
 const otherBranch = "22222222-2222-4222-8222-222222222222";
 const caseId = "33333333-3333-4333-8333-333333333333";
+const siblingId = "44444444-4444-4444-8444-444444444444";
 const clientId = 42;
 const date = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
 const clone = <T>(row: T): T => {
@@ -34,14 +35,16 @@ const day = (index: number, iso: string, overrides: Record<string, unknown> = {}
 function world(days = [day(1, "2026-11-06")]) {
     const order: string[] = [];
     const record = {
-        id: caseId, branchId, clientId, babyId: null, status: "IN_PROGRESS", requiredSessionCount: 5 as number | null,
+        id: caseId, branchId, clientId, babyId: null as string | null, status: "IN_PROGRESS", requiredSessionCount: 5 as number | null,
         startDate: date("2026-11-09") as Date | null, endDate: date("2026-11-13") as Date | null,
         plannedSessions: null as Prisma.JsonValue | null, currentRevisionId: null,
         currentUsableRevisionId: null, currentUsableDocumentVersion: null,
     };
+    const records = [record];
+    const babies: Array<{ id: string; ordinal: number; active: boolean; branchId: string; clientId: number }> = [];
     const client = {
         id: clientId, branchId, deletedAt: null, startDate: date("2026-11-09"), endDate: date("2026-11-13"),
-        serviceStatus: "in_progress", bookingConfirmedAt: date("2026-11-01"),
+        serviceStatus: "in_progress", bookingConfirmedAt: date("2026-11-01"), fetalConfirmation: "UNCONFIRMED",
         allowSaturdayService: false, allowSundayService: false, allowHolidayService: false,
     };
     const schedules = [{
@@ -52,6 +55,7 @@ function world(days = [day(1, "2026-11-06")]) {
         expiresAt: date("2026-11-01") }];
     const whereMatches = (where: Record<string, unknown>, row: Record<string, unknown>): boolean =>
         Object.entries(where).every(([key, value]) => {
+            if (key === "OR" && Array.isArray(value)) return value.some((condition) => whereMatches(condition, row));
             if (value && typeof value === "object" && "in" in value) return (value.in as unknown[]).includes(row[key]);
             if (value && typeof value === "object" && "lt" in value) {
                 return row[key] instanceof Date && (row[key] as Date).getTime() < (value.lt as Date).getTime();
@@ -66,18 +70,25 @@ function world(days = [day(1, "2026-11-06")]) {
             const text = sql.strings.join("");
             const table = text.match(/FROM "([^"]+)"/)?.[1] ?? "unknown";
             order.push(`lock:${table}`);
-            return [{ id: table === "service_record_case" ? caseId : clientId }];
+            if (table === "service_record_case") return records.filter(({ id }) => id === sql.values[0]).map(({ id }) => ({ id }));
+            return [{ id: clientId }];
         }),
         client: {
             findFirst: jest.fn(async ({ where }) => whereMatches(where, client) ? clone(client) : null),
             updateMany: jest.fn(async ({ data }) => { order.push("client"); Object.assign(client, data); return { count: 1 }; }),
         },
-        client_baby: { findMany: jest.fn().mockResolvedValue([]) },
+        client_baby: { findMany: jest.fn(async ({ where }) => clone(babies.filter((row) => whereMatches(where, row)))) },
         service_record_case: {
-            findMany: jest.fn(async ({ where }) => whereMatches(where, record) ? [clone(record)] : []),
-            findFirst: jest.fn(async ({ where }) => whereMatches(where, record) ? clone(record) : null),
+            findMany: jest.fn(async ({ where, take }) => clone(records.filter((row) => whereMatches(where, row)).slice(0, take))),
+            findFirst: jest.fn(async ({ where }) => clone(records.find((row) => whereMatches(where, row)) ?? null)),
             findUnique: jest.fn(async () => clone(record)),
-            update: jest.fn(async ({ data }) => { order.push("case"); Object.assign(record, data); return clone(record); }),
+            update: jest.fn(async ({ where, data }) => {
+                order.push("case");
+                const target = records.find((row) => whereMatches(where, row));
+                if (!target) throw new Error("Unknown case in fixture");
+                Object.assign(target, data);
+                return clone(target);
+            }),
         },
         employee_schedule: {
             findMany: jest.fn(async () => clone(schedules)),
@@ -104,14 +115,24 @@ function world(days = [day(1, "2026-11-06")]) {
         }) },
         message_trigger_rule: { upsert: jest.fn() }, message_trigger_job: { upsert: jest.fn() },
     };
+    const recap = (row: typeof record) => {
+        // Simulate legacy recapping; the endpoint must restore the original N.
+        row.startDate = client.startDate;
+        row.endDate = client.endDate;
+        row.requiredSessionCount = 9;
+        return clone(row);
+    };
     const lifecycle = {
         ensureForClient: jest.fn(async () => {
             order.push("ensure");
-            // Simulate legacy recapping; the endpoint must restore the original N.
-            record.startDate = client.startDate;
-            record.endDate = client.endDate;
-            record.requiredSessionCount = 9;
-            return clone(record);
+            return recap(record);
+        }),
+        ensureAllForClient: jest.fn(async () => {
+            order.push("ensureAll");
+            if (babies.length > 1 && record.babyId === null) return [clone(record)];
+            return records.filter(({ babyId }) => babies.some(({ id, active }) => active && id === babyId))
+                .map((row) => IMMUTABLE_FINALIZATION_STATUSES.has(row.status) || row.status === "MIGRATION_REVIEW_REQUIRED"
+                    ? clone(row) : recap(row));
         }),
         recompute: jest.fn().mockResolvedValue(undefined),
     };
@@ -131,7 +152,21 @@ function world(days = [day(1, "2026-11-06")]) {
     }) };
     const holidayCalendar = createHolidayCalendarStub();
     const admin = new AdminServiceRecordService(prisma as never, {} as never, triggers as never, holidayCalendar, undefined, undefined, service);
-    return { tokens, record, client, days, schedules, tx, service, keep, fit, order, lifecycle, fence, admin, prisma, triggers, holidayCalendar };
+    return { tokens, record, records, babies, client, days, schedules, tx, service, keep, fit, order, lifecycle, fence, admin, prisma, triggers, holidayCalendar };
+}
+
+function household(days: ReturnType<typeof day>[], { unbound = false } = {}) {
+    const w = world(days);
+    w.client.fetalConfirmation = "CONFIRMED";
+    w.babies.push({ id: "baby-1", ordinal: 1, active: true, branchId, clientId },
+        { id: "baby-2", ordinal: 2, active: true, branchId, clientId });
+    const sibling = { ...clone(w.record), id: siblingId, babyId: "baby-1", requiredSessionCount: 3 };
+    if (!unbound) {
+        w.record.babyId = "baby-2";
+        w.records.unshift(sibling);
+        w.tokens.push({ ...clone(w.tokens[0]!), serviceRecordCaseId: siblingId });
+    }
+    return { ...w, sibling };
 }
 
 const noWrites = (w: ReturnType<typeof world>) => {
@@ -389,31 +424,6 @@ describe("ServiceRecordPeriodMismatchService", () => {
             expect(w.days).toEqual(beforeDays);
         });
 
-        it.each([true, false])("fits only the selected sibling case (extendEndOnly=%s)", async (extendEndOnly) => {
-            const w = world([day(1, "2026-11-06"), day(5, "2026-11-16")]);
-            const sibling = { ...clone(w.record), id: otherBranch };
-            w.tx.service_record_case.findMany.mockImplementation(async ({ where }) =>
-                where.id === caseId ? [clone(w.record)] : [clone(w.record), clone(sibling)]);
-            const clientBefore = clone(w.client);
-            const schedulesBefore = clone(w.schedules);
-            const beforeDays = clone(w.days);
-            const expectedStart = extendEndOnly ? "2026-11-09" : "2026-11-06";
-
-            await expect(fit(w, extendEndOnly)).resolves.toEqual({
-                startDate: expectedStart, endDate: "2026-11-16", changed: false, scheduleIds: [],
-            });
-            expect(w.record).toMatchObject({ startDate: date(expectedStart), endDate: date("2026-11-16") });
-            expect(w.tx.service_record_case.update).toHaveBeenCalledTimes(1);
-            expect(w.tx.service_record_case.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: caseId, branchId } }));
-            expect(w.tokens[0]!.expiresAt).toEqual(new Date("2026-11-23T15:00:00.000Z"));
-            expect(w.client).toEqual(clientBefore);
-            expect(w.schedules).toEqual(schedulesBefore);
-            expect(w.days).toEqual(beforeDays);
-            expect(w.lifecycle.ensureForClient).not.toHaveBeenCalled();
-            expect(persistClientMessageAutomationIntent).not.toHaveBeenCalled();
-            expect(persistScheduleMessageAutomationIntent).not.toHaveBeenCalled();
-        });
-
         it.each([
             { oldHouseholdEnd: "2026-11-13", newHouseholdEnd: "2026-11-16", scheduleIds: [10] },
             { oldHouseholdEnd: "2026-11-20", newHouseholdEnd: "2026-11-20", scheduleIds: [] },
@@ -457,6 +467,114 @@ describe("ServiceRecordPeriodMismatchService", () => {
             expect(w.record.startDate).toBeNull();
             expect(w.client.startDate).toEqual(date("2026-11-09"));
             expect(w.schedules[0]!.startDate).toEqual(date("2026-11-09"));
+        });
+    });
+
+    describe("household period fit", () => {
+        const fit = (w: ReturnType<typeof world>, extendEndOnly = false) => w.service.fitInTransaction(
+            w.tx as never, { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR }, { extendEndOnly },
+        );
+        const expectPeriod = (w: ReturnType<typeof world>, startDate: string, endDate: string) => {
+            const period = { startDate: date(startDate), endDate: date(endDate) };
+            expect(w.client).toMatchObject(period);
+            expect(w.schedules[0]).toMatchObject(period);
+            expect(w.tx.service_record_case.update).toHaveBeenCalledWith({
+                where: { id: caseId, branchId }, data: expect.objectContaining(period),
+            });
+        };
+
+        it.each([false, true])("fits both records after a late session (extendEndOnly=%s)", async (extendEndOnly) => {
+            const w = household([
+                day(5, "2026-11-16"), day(3, "2026-11-13", { serviceRecordCaseId: siblingId }),
+                ...(extendEndOnly ? [day(1, "2026-11-06")] : []),
+            ]);
+            const beforeDays = clone(w.days);
+            const expiry = new Date("2026-11-23T15:00:00.000Z");
+            const laterExpiry = date("2026-11-30");
+            w.tokens.push({ ...w.tokens[1]!, expiresAt: laterExpiry });
+
+            await expect(fit(w, extendEndOnly)).resolves.toEqual({
+                startDate: "2026-11-09", endDate: "2026-11-16", changed: true, scheduleIds: [10],
+            });
+            expectPeriod(w, "2026-11-09", "2026-11-16");
+            const caseLocks = w.tx.$queryRaw.mock.calls.map(([sql]) => sql)
+                .filter((sql) => sql.strings.join("").includes('FROM "service_record_case"'));
+            expect(caseLocks.map(({ values }) => values[0])).toEqual([caseId, siblingId]);
+            expect(w.order.indexOf("overlap")).toBeLessThan(w.order.indexOf("fence"));
+            expect(w.order.indexOf("fence")).toBeLessThan(w.order.indexOf("schedule"));
+            expect(w.fence.appendScheduleWriteFence).toHaveBeenCalledWith(w.tx, expect.objectContaining({ branchId, clientId, scheduleIds: [10] }));
+            expect(w.lifecycle.ensureForClient).not.toHaveBeenCalled();
+            expect(w.lifecycle.ensureAllForClient).toHaveBeenCalledTimes(1);
+            expect(w.lifecycle.ensureAllForClient).toHaveBeenCalledWith(clientId, w.tx, expect.anything());
+            expect(w.tx.client.updateMany.mock.invocationCallOrder[0]).toBeLessThan(w.lifecycle.ensureAllForClient.mock.invocationCallOrder[0]!);
+            for (const [id, requiredSessionCount] of [[caseId, 5], [siblingId, 3]] as const) {
+                expect(w.tx.service_record_case.update).toHaveBeenCalledWith({
+                    where: { id, branchId }, data: expect.objectContaining({ requiredSessionCount }),
+                });
+                expect(w.tx.service_record_token.updateMany).toHaveBeenCalledWith({
+                    where: { branchId, serviceRecordCaseId: id, active: true, revokedAt: null, expiresAt: { lt: expiry } },
+                    data: { expiresAt: expiry },
+                });
+            }
+            expect(w.tokens.map(({ expiresAt }) => expiresAt)).toEqual([expiry, expiry, laterExpiry]);
+            expect(w.days).toEqual(beforeDays);
+            expect(w.tx.service_record_day.updateMany).not.toHaveBeenCalled();
+            expect(persistClientMessageAutomationIntent).toHaveBeenCalledWith(w.tx, expect.objectContaining({ branchId, clientId }));
+            expect(persistScheduleMessageAutomationIntent).toHaveBeenCalledWith(w.tx, expect.objectContaining({ branchId, clientId, scheduleId: 10 }));
+        });
+
+        it("widens the start for an early session on a manual fit", async () => {
+            const w = household([day(1, "2026-11-06")]);
+            await expect(fit(w)).resolves.toEqual({
+                startDate: "2026-11-06", endDate: "2026-11-13", changed: true, scheduleIds: [10],
+            });
+            expectPeriod(w, "2026-11-06", "2026-11-13");
+        });
+
+        it("preserves an existing earlier sibling start on an end-only fit", async () => {
+            const w = household([day(1, "2026-11-04"), day(5, "2026-11-16")]);
+            w.sibling.startDate = date("2026-11-06");
+            await expect(fit(w, true)).resolves.toEqual({
+                startDate: "2026-11-06", endDate: "2026-11-16", changed: true, scheduleIds: [10],
+            });
+            expectPeriod(w, "2026-11-06", "2026-11-16");
+        });
+
+        it.each(["FINALIZING", "MIGRATION_REVIEW_REQUIRED"])("does not fit a sibling in %s", async (status) => {
+            const w = household([day(5, "2026-11-16")]);
+            Object.assign(w.sibling, { status, startDate: date("2026-11-05"), endDate: date("2026-11-20") });
+            await expect(fit(w)).resolves.toEqual({
+                startDate: "2026-11-09", endDate: "2026-11-16", changed: true, scheduleIds: [10],
+            });
+            expect(w.tx.service_record_case.update).not.toHaveBeenCalledWith(expect.objectContaining({ where: { id: siblingId, branchId } }));
+            expect(w.tx.service_record_token.updateMany).not.toHaveBeenCalledWith(expect.objectContaining({
+                where: expect.objectContaining({ serviceRecordCaseId: siblingId }),
+            }));
+        });
+
+        it.each([
+            { laterOwner: "sibling", scheduleIds: [10] }, { laterOwner: "client", scheduleIds: [] },
+        ])("keeps the later end date of the $laterOwner", async ({ laterOwner, scheduleIds }) => {
+            const w = household([day(5, "2026-11-16")]);
+            if (laterOwner === "sibling") w.sibling.endDate = date("2026-11-20");
+            else w.client.endDate = w.schedules[0]!.endDate = date("2026-11-20");
+            await expect(fit(w)).resolves.toEqual({
+                startDate: "2026-11-09", endDate: "2026-11-20", changed: true, scheduleIds,
+            });
+            expectPeriod(w, "2026-11-09", "2026-11-20");
+        });
+
+        it("fits an unbound target with two active babies even when lifecycle skips it", async () => {
+            const w = household([day(5, "2026-11-16")], { unbound: true });
+            await expect(fit(w)).resolves.toEqual({
+                startDate: "2026-11-09", endDate: "2026-11-16", changed: true, scheduleIds: [10],
+            });
+            expectPeriod(w, "2026-11-09", "2026-11-16");
+            expect(w.lifecycle.ensureAllForClient).toHaveBeenCalledTimes(1);
+            expect(w.lifecycle.ensureForClient).not.toHaveBeenCalled();
+            expect(w.tx.service_record_case.update).toHaveBeenCalledWith({
+                where: { id: caseId, branchId }, data: expect.objectContaining({ requiredSessionCount: 5, version: { increment: 1 } }),
+            });
         });
     });
 });
