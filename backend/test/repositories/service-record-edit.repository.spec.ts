@@ -2618,6 +2618,40 @@ describe("ServiceRecordEditRepository household confirmation locks", () => {
         expect(tx.message_trigger_job.upsert).not.toHaveBeenCalled();
     });
 
+    describe.each(["employee_schedule", "client", "service_record_assignment"] as const)(
+        "household %s writes", (delegate) => {
+            it.each([0, 2])("aborts confirmation when updateMany affects %i rows", async (count) => {
+                const { tx, confirmHousehold } = householdWritesFixture();
+                const write = tx[delegate].updateMany;
+                write.mockResolvedValueOnce({ count });
+
+                await expect(confirmHousehold()).rejects.toBeInstanceOf(ServiceRecordEditConflictError);
+
+                expect(write).toHaveBeenCalledTimes(1);
+                expect(tx.service_record_token.updateMany).not.toHaveBeenCalled();
+                expect(tx.message_trigger_job.upsert).not.toHaveBeenCalled();
+                expect(tx.service_record_edit_draft.updateMany).not.toHaveBeenCalled();
+            });
+        },
+    );
+
+    it.each(["unknown", "owned by the edited case"] as const)(
+        "rejects a sibling assignment ID that is %s before any write", async (ownership) => {
+            const { tx, editedPlan, siblingPlan, confirmHousehold, expectNoWrites } = householdWritesFixture();
+            siblingPlan.assignments[0]!.assignmentId = ownership === "unknown"
+                ? "99999999-9999-4999-8999-999999999999"
+                : editedPlan.assignments[0]!.assignmentId;
+
+            await expect(confirmHousehold({ revision })).rejects.toBeInstanceOf(ServiceRecordEditConflictError);
+
+            expectNoWrites();
+            expect(tx.employee_schedule.updateMany).not.toHaveBeenCalled();
+            expect(tx.service_record_case.updateMany).not.toHaveBeenCalled();
+            expect(tx.service_record_assignment.updateMany).not.toHaveBeenCalled();
+            expect(tx.message_trigger_job.upsert).not.toHaveBeenCalled();
+        },
+    );
+
     it("runs the overlap check after all schedule writes and lets its conflict through", async () => {
         const { tx, source, confirmHousehold } = householdWritesFixture();
         tx.employee_schedule.findFirst.mockResolvedValue({ id: 56, clientId: source.client.id });
