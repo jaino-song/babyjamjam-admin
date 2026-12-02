@@ -34,7 +34,10 @@ import {
     type ServiceRecordEditResumeReplan,
     type ServiceRecordEditScheduleReplacement,
 } from "application/policies/service-record-edit-preview.policy";
-import { planServiceRecordHouseholdEdit } from "application/policies/service-record-household-edit.policy";
+import {
+    planServiceRecordHouseholdEdit,
+    serviceRecordHouseholdMirrorChanges,
+} from "application/policies/service-record-household-edit.policy";
 import { isSupersededAssignment } from "application/policies/service-record-period-ownership.policy";
 import {
     ServiceRecordEditConflictError,
@@ -1127,6 +1130,9 @@ export class AdminServiceRecordEditService {
             this.logger.warn({ event: "service_record_confirm_slow", draftId, totalMs: Math.round(elapsedMs), stages });
         }
         this.emitCaseChanged(branchId, confirmed);
+        for (const { caseId, caseVersion } of confirmed.siblings ?? []) {
+            this.emitCaseChanged(branchId, { clientId: confirmed.clientId, caseId, caseVersion });
+        }
         return confirmed;
     }
 
@@ -1237,7 +1243,10 @@ export class AdminServiceRecordEditService {
     }
 
     /** Tell open editors the case changed; a bus failure must never fail the confirm. */
-    private emitCaseChanged(branchId: string, confirmed: ServiceRecordEditConfirmResponse): void {
+    private emitCaseChanged(
+        branchId: string,
+        confirmed: Pick<ServiceRecordEditConfirmResponse, "clientId" | "caseId" | "caseVersion">,
+    ): void {
         if (!this.caseEventBus) return;
         try {
             this.caseEventBus.emit({
@@ -1383,19 +1392,6 @@ export class AdminServiceRecordEditService {
             });
         }
 
-        // Refuse sibling moves until confirm can plan them.
-        const movingSibling = provisional.household?.records.find((entry) => !entry.edited && entry.sessions?.length);
-        if (movingSibling) {
-            throw new ConflictException({
-                ...codeOnlyProblemBody("REQUEST_CONFLICT"),
-                blockingReasons: [{
-                    code: "HOUSEHOLD_SIBLING_BLOCKED",
-                    message: "A record of this household cannot follow this change",
-                    record: movingSibling.record,
-                }],
-            });
-        }
-
         const sourceChanges = asJsonRecord(draft.changes);
         const headerChanges = asJsonRecord(sourceChanges?.["header"]);
         const header = {
@@ -1437,6 +1433,52 @@ export class AdminServiceRecordEditService {
         if (this.hasSharedHouseholdServiceDaysConflict(source, clientServiceDays)) {
             throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "SERVICE_RECORD_SHARED_SERVICE_DAYS" });
         }
+
+        const siblingCasePlans = new Map<string, ServiceRecordEditConfirmCasePlan>();
+        const mirrorChanges = serviceRecordHouseholdMirrorChanges(provisional);
+        for (const { edited, record, sessions } of provisional.household?.records ?? []) {
+            if (edited || !sessions?.length) continue;
+            const sibling = household?.participants.find(({ source }) => source.caseId === record.caseId)?.source;
+            if (!sibling || !householdPlan) {
+                throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+            }
+
+            const siblingPreview = buildServiceRecordEditPreview({
+                source: sibling,
+                changes: mirrorChanges,
+                calendar,
+                draftId,
+                draftVersion: draft.draftVersion,
+                sourceCaseVersion: sibling.caseVersion,
+                sourceFingerprint: sourceFingerprint(sibling),
+                previewId: "pending",
+            });
+            const beforeDates = new Map(siblingPreview.before.sessions.map(({ sessionIndex, serviceDate }) => [sessionIndex, serviceDate]));
+            const moved = siblingPreview.after.sessions.flatMap(({ sessionIndex, serviceDate }) => {
+                const before = beforeDates.get(sessionIndex);
+                return before !== undefined && before !== serviceDate
+                    ? [{ sessionIndex, before, after: serviceDate }]
+                    : [];
+            }).sort((left, right) => left.sessionIndex - right.sessionIndex);
+            if (siblingPreview.blockingReasons.length > 0
+                || stableStringify(jsonValue(moved)) !== stableStringify(jsonValue(sessions))) {
+                throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+            }
+
+            const { momName, momBirth, babyName, babyBirth, deliveryType, babyWeight } = sibling.header;
+            siblingCasePlans.set(record.caseId, this.buildCasePlan({
+                source: sibling,
+                preview: siblingPreview,
+                period: { startDate: householdPlan.startDate, endDate: householdPlan.endDate },
+                header: { momName, momBirth, babyName, babyBirth, deliveryType, babyWeight },
+                bySession: new Map(),
+                changed: true,
+                branchId,
+                actorUserId,
+                jobDraftId: draft.id,
+            }));
+        }
+
         const materializedPlannedSessions = materializedEndDate === undefined
             ? undefined
             : { plannedSessions: casePlan.plannedSessions, endDate: materializedEndDate };
@@ -1482,7 +1524,15 @@ export class AdminServiceRecordEditService {
             ...(materializedPlannedSessions ? { materializedPlannedSessions } : {}),
             ...(finalizationDueAt && (changed || resumePlan || materializedPlannedSessions) ? { finalizationDueAt } : {}),
             ...(resumePlan ? { tokenExpiryMode: "raise_only" as const } : {}),
-            ...(householdPlan ? { household: householdPlan } : {}),
+            ...(householdPlan ? {
+                household: {
+                    ...householdPlan,
+                    participants: householdPlan.participants.map((participant) => {
+                        const siblingCasePlan = siblingCasePlans.get(participant.caseId);
+                        return siblingCasePlan ? { ...participant, casePlan: siblingCasePlan } : participant;
+                    }),
+                },
+            } : {}),
         };
     }
 
