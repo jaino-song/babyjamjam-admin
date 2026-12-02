@@ -228,6 +228,59 @@ describe("EmployeeAutocomplete", () => {
     expect(mockSetPrefillName).toHaveBeenCalledWith("홍길");
   });
 
+  it("hands over an empty name when the picker is reopened after typing in an earlier opening", async () => {
+    const onManualEntry = jest.fn();
+    render(
+      <EmployeeAutocomplete
+        value={null}
+        onChange={jest.fn()}
+        label="제공인력 1 성함"
+        onManualEntry={onManualEntry}
+      />
+    );
+
+    const trigger = screen.getByRole("combobox", { name: "제공인력 1 성함" });
+    fireEvent.click(trigger);
+    const search = await screen.findByRole("combobox", { name: "제공인력 1 성함 검색" });
+    fireEvent.change(search, { target: { value: "홍길" } });
+    expect(search).toHaveValue("홍길");
+    fireEvent.keyDown(search, { key: "Escape" });
+    await waitFor(() => expect(search).not.toBeInTheDocument());
+
+    fireEvent.click(trigger);
+    expect(await screen.findByRole("combobox", { name: "제공인력 1 성함 검색" })).toHaveValue("");
+    fireEvent.click(screen.getByRole("button", { name: "새 제공인력 등록" }));
+    await waitFor(() => expect(onManualEntry).toHaveBeenCalledTimes(1));
+    expect([mockSetPrefillName.mock.calls, onManualEntry.mock.calls]).toEqual([[[""]], [[""]]]);
+  });
+
+  it("hands over an empty name after the selection is cleared while the list is open", async () => {
+    const onChange = jest.fn();
+    const onManualEntry = jest.fn();
+    const props = { onChange, label: "제공인력 1 성함", onManualEntry };
+    const { rerender } = render(<EmployeeAutocomplete {...props} value={employee.id} />);
+
+    const trigger = screen.getByRole("combobox", { name: "제공인력 1 성함" });
+    fireEvent.click(trigger);
+    const search = await screen.findByRole("combobox", { name: "제공인력 1 성함 검색" });
+    expect(search).toHaveValue(employee.name);
+    fireEvent.change(search, { target: { value: `${employee.name}길` } });
+    expect(search).toHaveValue(employee.name);
+
+    const clear = screen.getByRole("button", { name: "제공인력 선택 해제" });
+    fireEvent.pointerDown(clear);
+    fireEvent.click(clear);
+    expect(onChange).toHaveBeenCalledWith(null, null);
+    rerender(<EmployeeAutocomplete {...props} value={null} />);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(search).toBeInTheDocument();
+    expect(search).toHaveValue("");
+
+    fireEvent.click(screen.getByRole("button", { name: "새 제공인력 등록" }));
+    await waitFor(() => expect(onManualEntry).toHaveBeenCalledTimes(1));
+    expect([mockSetPrefillName.mock.calls, onManualEntry.mock.calls]).toEqual([[[""]], [[""]]]);
+  });
+
   it("keeps an unregistered manual name as the registration prefill", async () => {
     const onManualEntry = jest.fn();
     render(
