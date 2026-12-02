@@ -1,4 +1,5 @@
 import { refreshAppAuthSession } from "@/lib/api/client";
+import { getAppAuthRefreshGeneration } from "@/lib/auth/app-auth-refresh-generation";
 
 const AUTH_PROBE_URL = "/api/auth/me";
 
@@ -97,25 +98,34 @@ function isTerminalRefreshRejection(error: unknown): boolean {
     return status === 401 || status === 403;
 }
 
+async function refreshSession(signal: AbortSignal, ...args: [sentAtGeneration?: number]): Promise<void> {
+    try {
+        await abortable(refreshAppAuthSession(...args), signal);
+    } catch (error) {
+        if (signal.aborted) throw error;
+        if (isTerminalRefreshRejection(error)) throw new AuthSessionEndedError();
+        throw new TransientStreamError("Session refresh failed");
+    }
+}
+
 /**
- * `/api/auth/me` is the freshness check: a 2xx means the cookies a new
- * EventSource will send are good, so no refresh is spent. Only a 401 triggers
- * the app-wide single-flight `refreshAppAuthSession` — the sole sanctioned
- * refresh entry, because refresh tokens are single-use and a second concurrent
- * refresh can revoke the session.
+ * A 401 from `/api/auth/me` triggers the shared refresh and a re-probe, skipping the
+ * rotation if the generation is stale. If that skip was possible and the re-probe is
+ * still 401, force one refresh and probe once more.
  */
 async function ensureSession(signal: AbortSignal): Promise<void> {
+    const sentAt = getAppAuthRefreshGeneration();
     let status = await probeSession(signal);
 
     if (status === 401) {
-        try {
-            await abortable(refreshAppAuthSession(), signal);
-        } catch (error) {
-            if (signal.aborted) throw error;
-            if (isTerminalRefreshRejection(error)) throw new AuthSessionEndedError();
-            throw new TransientStreamError("Session refresh failed");
-        }
+        const mayHaveSkipped = sentAt !== getAppAuthRefreshGeneration();
+        await refreshSession(signal, sentAt);
         status = await probeSession(signal);
+
+        if (status === 401 && mayHaveSkipped) {
+            await refreshSession(signal);
+            status = await probeSession(signal);
+        }
         if (status === 401) throw new AuthSessionEndedError();
     }
 
