@@ -1,11 +1,18 @@
+import type { Provider } from "@nestjs/common";
 import { MODULE_METADATA } from "@nestjs/common/constants";
+import { ScheduleModule, SchedulerRegistry } from "@nestjs/schedule";
+import { SCHEDULE_CRON_OPTIONS } from "@nestjs/schedule/dist/schedule.constants";
 import { Test } from "@nestjs/testing";
 
+import { ActionCoordinatorService } from "application/agent/action-coordinator.service";
 import { AgentFlagsService } from "application/agent/agent-flags.service";
 import { AgentTaskPolicyService } from "application/agent/agent-task-policy.service";
+import { AGENT_TASK_REVIEW, type AgentTaskReviewPort } from "application/agent/agent-task-review.port";
 import { AgentTaskService } from "application/agent/agent-task.service";
 import { CapabilityRegistryService } from "application/agent/capability-registry.service";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
+import type { AgentTaskEntity } from "domain/entities/agent-task.entity";
+import type { PreparedAgentTaskReview } from "domain/repositories/agent-linked-action.types";
 import { AgentTaskController } from "interface/controllers/agent-task.controller";
 import { AgentModule } from "./agent.module";
 import { AGENT_TASK_REPOSITORY } from "domain/repositories/agent-task.repository.interface";
@@ -13,6 +20,13 @@ import { CLIENT_REPOSITORY } from "domain/repositories/client.repository.interfa
 import { PrismaAgentTaskRepository } from "infrastructure/database/repositories/prisma-agent-task.repository";
 import { SbClientRepository } from "infrastructure/database/repositories/sb.client.repository";
 import { createHolidayCalendarStub } from "../test/utils/holiday-calendar.stub";
+
+function getTaskReviewProvider(): Provider {
+    const providers = Reflect.getMetadata(MODULE_METADATA.PROVIDERS, AgentModule) as Provider[];
+    const provider = providers.find((entry) => typeof entry === "object" && entry.provide === AGENT_TASK_REVIEW);
+    if (!provider) throw new Error("AgentModule does not provide AGENT_TASK_REVIEW");
+    return provider;
+}
 
 describe("AgentModule task wiring", () => {
     it("registers task service, controller, and scoped repository adapters", () => {
@@ -84,5 +98,52 @@ describe("AgentModule task wiring", () => {
         expect(module.get(AgentTaskService)).toBeInstanceOf(AgentTaskService);
         expect(module.get(AGENT_TASK_REPOSITORY)).toEqual({});
         expect(module.get(CLIENT_REPOSITORY)).toEqual({});
+    });
+
+    it("registers each action coordinator cron job exactly once", async () => {
+        const prototype = ActionCoordinatorService.prototype;
+        const cronMethods = Object.values(Object.getOwnPropertyDescriptors(prototype)).filter(
+            ({ value }) => typeof value === "function" && Reflect.hasOwnMetadata(SCHEDULE_CRON_OPTIONS, value),
+        );
+        const module = await Test.createTestingModule({
+            imports: [ScheduleModule.forRoot()],
+            providers: [
+                { provide: ActionCoordinatorService, useValue: Object.create(prototype) },
+                getTaskReviewProvider(),
+            ],
+        }).compile();
+
+        jest.useFakeTimers();
+        try {
+            await module.init();
+            expect(module.get(SchedulerRegistry).getCronJobs().size).toBe(cronMethods.length);
+        } finally {
+            // ScheduleModule stops all registered jobs during context shutdown.
+            await module.close().finally(() => jest.useRealTimers());
+        }
+    });
+
+    it("delegates task review through a plain object distinct from the coordinator", async () => {
+        const task = { taskId: "task-a" } as AgentTaskEntity;
+        const principal = { userId: "user-a", branchId: "branch-a", globalRole: "admin", branchRole: "admin" };
+        const prepared = { taskId: task.taskId } as PreparedAgentTaskReview;
+        const prepareTaskReview = jest.fn<Promise<PreparedAgentTaskReview>, Parameters<AgentTaskReviewPort["prepareTaskReview"]>>()
+            .mockResolvedValue(prepared);
+        const coordinator = Object.assign(Object.create(ActionCoordinatorService.prototype), { prepareTaskReview });
+        const module = await Test.createTestingModule({
+            providers: [{ provide: ActionCoordinatorService, useValue: coordinator }, getTaskReviewProvider()],
+        }).compile();
+
+        try {
+            const reviewPort = module.get<AgentTaskReviewPort>(AGENT_TASK_REVIEW);
+            expect(reviewPort).not.toBe(coordinator);
+            expect(Object.getPrototypeOf(reviewPort)).toBe(Object.prototype);
+            await expect(reviewPort.prepareTaskReview(task, principal)).resolves.toBe(prepared);
+            expect(prepareTaskReview).toHaveBeenCalledTimes(1);
+            expect(prepareTaskReview.mock.calls[0]?.[0]).toBe(task);
+            expect(prepareTaskReview.mock.calls[0]?.[1]).toBe(principal);
+        } finally {
+            await module.close();
+        }
     });
 });
