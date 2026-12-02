@@ -1,7 +1,7 @@
 import { resolveAdminServiceRecordTarget } from "./admin-service-record-target";
 import { resolveServiceRecordCaseTarget } from "./service-record-case-target";
 import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from "@nestjs/common";
-import { Prisma } from "@prisma/client";
+import { Prisma, type service_record_day } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { AgentAutomationRecordStoreService } from "application/agent/agent-automation-record-store.service";
 import { assertNoActiveEmployeeScheduleOverlap } from "application/policies/employee-schedule-invariants.policy";
@@ -14,6 +14,8 @@ import { serviceRecordSessionCount } from "domain/utils/service-record-session-c
 import { computeServiceStatus } from "domain/value-objects/service-status.vo";
 import { IMMUTABLE_FINALIZATION_STATUSES, SERVICE_RECORD_CASE_STATUS, ServiceRecordLifecycleService } from "./service-record-lifecycle.service";
 import { persistReevaluationIntents, refreshTokenExpiry } from "./service-record-schedule-realignment.service";
+
+export const PERIOD_MISMATCH_FIT_TRANSACTION_OPTIONS = { maxWait: 5_000, timeout: 20_000 } as const;
 
 const isoDate = (date: Date | null | undefined): string | null => date ? date.toISOString().slice(0, 10) : null;
 const offset = (date: Date, days: number): string => {
@@ -34,6 +36,24 @@ interface PeriodFitResult {
     endDate: string | null;
     changed: boolean;
     scheduleIds: number[];
+}
+
+type PeriodFitDay = Pick<service_record_day, "locked" | "caseSessionIndex" | "sessionIndex" | "serviceDate" | "periodMismatchKeptAt">;
+
+function isOutOfPeriodDay(
+    day: PeriodFitDay,
+    record: { startDate: Date | null; endDate: Date | null },
+    total: number,
+    extendEndOnly = false,
+): boolean {
+    if (!record.endDate || !day.locked) return false;
+    const index = day.caseSessionIndex ?? day.sessionIndex;
+    const date = day.serviceDate.toISOString().slice(0, 10);
+    if (!(index >= 1 && index <= total) || date > offset(record.endDate, 7)) return false;
+    const afterEnd = date > record.endDate.toISOString().slice(0, 10);
+    if (extendEndOnly) return afterEnd;
+    return !!record.startDate && date >= offset(record.startDate, -7)
+        && (date < record.startDate.toISOString().slice(0, 10) || afterEnd);
 }
 
 export function hasAuthoritativeServiceRecordCount(record: {
@@ -116,16 +136,7 @@ export class ServiceRecordPeriodMismatchService {
             where: { branchId, serviceRecordCaseId: record.id, locked: true },
             orderBy: { caseSessionIndex: "asc" },
         });
-        const outOfPeriod = days.filter((day) => {
-            if (!record.endDate || !day.locked) return false;
-            const index = day.caseSessionIndex ?? day.sessionIndex;
-            const date = isoDate(day.serviceDate)!;
-            if (!(index >= 1 && index <= total) || date > offset(record.endDate, 7)) return false;
-            const afterEnd = date > isoDate(record.endDate)!;
-            if (options?.extendEndOnly) return afterEnd;
-            return !!record.startDate && date >= offset(record.startDate, -7)
-                && (date < isoDate(record.startDate)! || afterEnd);
-        });
+        const outOfPeriod = days.filter((day) => isOutOfPeriodDay(day, record, total, options?.extendEndOnly));
         return { record, client, schedules: currentSchedules, outOfPeriod, calendar, total };
     }
 
@@ -153,7 +164,10 @@ export class ServiceRecordPeriodMismatchService {
     private async householdSyncRecords(tx: Prisma.TransactionClient, scope: { branchId: string; clientId: number }, confirmed: boolean) {
         const records = await tx.service_record_case.findMany({
             where: scope,
-            select: { id: true, babyId: true, status: true, startDate: true, endDate: true, requiredSessionCount: true },
+            select: {
+                id: true, babyId: true, status: true, startDate: true, endDate: true, requiredSessionCount: true,
+                currentRevisionId: true, currentUsableRevisionId: true, currentUsableDocumentVersion: true, plannedSessions: true,
+            },
             orderBy: { id: "asc" },
         });
         const babies = confirmed
@@ -181,17 +195,38 @@ export class ServiceRecordPeriodMismatchService {
         const { record, client, schedules, outOfPeriod, calendar, total } = await this.loadLocked(tx, params, {
             extendEndOnly, householdLock: true,
         });
-        const unkept = outOfPeriod.filter((day) => day.periodMismatchKeptAt == null);
         const unchanged = { startDate: isoDate(record.startDate), endDate: isoDate(record.endDate), changed: false, scheduleIds: [] as number[] };
-        if (unkept.length === 0) return unchanged;
-        const dates = unkept.map((day) => isoDate(day.serviceDate)!);
-        let startDate = extendEndOnly ? unchanged.startDate : [unchanged.startDate!, ...dates].sort()[0]!;
-        let endDate = [unchanged.endDate!, ...dates].sort().at(-1)!;
+        if (!unchanged.endDate || (!extendEndOnly && !unchanged.startDate)) return unchanged;
         const singleton = await resolveAdminServiceRecordTarget(tx, { branchId, clientId }, "overview");
         // 한 기록으로 좁힐 수 없는 가구는 기존 기록의 기간을 줄이지 않고 함께 맞춘다.
         const household = singleton?.caseId !== record.id
             ? await this.householdSyncRecords(tx, { branchId, clientId }, client.fetalConfirmation === "CONFIRMED")
             : null;
+        const candidates: PeriodFitDay[] = [...outOfPeriod];
+        const siblings = household?.syncRecords.filter(({ id }) => id !== record.id) ?? [];
+        if (siblings.length > 0) {
+            const siblingPeriods = new Map(siblings.map((sibling) => [sibling.id, {
+                record: sibling,
+                total: servicePeriodSessionCount(sibling.startDate, sibling.endDate, sibling.requiredSessionCount, calendar,
+                    hasAuthoritativeServiceRecordCount(sibling)),
+            }]));
+            const siblingDays = await tx.service_record_day.findMany({
+                where: { branchId, serviceRecordCaseId: { in: [...siblingPeriods.keys()] }, locked: true },
+                select: {
+                    serviceRecordCaseId: true, locked: true, caseSessionIndex: true, sessionIndex: true,
+                    serviceDate: true, periodMismatchKeptAt: true,
+                },
+            });
+            for (const day of siblingDays) {
+                const sibling = day.serviceRecordCaseId === null ? undefined : siblingPeriods.get(day.serviceRecordCaseId);
+                if (sibling && isOutOfPeriodDay(day, sibling.record, sibling.total, extendEndOnly)) candidates.push(day);
+            }
+        }
+        const dates = candidates.filter((day) => day.periodMismatchKeptAt == null)
+            .map((day) => day.serviceDate.toISOString().slice(0, 10));
+        if (dates.length === 0) return unchanged;
+        let startDate = !extendEndOnly && unchanged.startDate ? [unchanged.startDate, ...dates].sort()[0]! : unchanged.startDate;
+        let endDate = [unchanged.endDate, ...dates].sort().at(-1)!;
         const clientStartDate = isoDate(client.startDate);
         const clientEndDate = isoDate(client.endDate);
         if (household) {

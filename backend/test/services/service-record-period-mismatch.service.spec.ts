@@ -328,6 +328,12 @@ describe("ServiceRecordPeriodMismatchService", () => {
             expect(w.triggers.syncClientRulesForClient).not.toHaveBeenCalled();
         });
 
+    it("opens the admin fit transaction with an explicit budget", async () => {
+        const w = world();
+        await w.admin.fitPeriodMismatch(branchId, clientId);
+        expect(w.prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { maxWait: 5_000, timeout: 20_000 });
+    });
+
     it.each(["startDate", "endDate"] as const)("treats missing %s as no out-of-period sessions", async (field) => {
         const w = world(); w.record[field] = null;
         await w.fit(); noWrites(w);
@@ -482,6 +488,88 @@ describe("ServiceRecordPeriodMismatchService", () => {
                 where: { id: caseId, branchId }, data: expect.objectContaining(period),
             });
         };
+        const expectUnchanged = async (w: ReturnType<typeof household>, extendEndOnly = false) => {
+            await expect(fit(w, extendEndOnly)).resolves.toEqual({
+                startDate: w.record.startDate?.toISOString().slice(0, 10) ?? null,
+                endDate: w.record.endDate?.toISOString().slice(0, 10) ?? null,
+                changed: false, scheduleIds: [],
+            });
+            noWrites(w);
+            expect(w.lifecycle.ensureAllForClient).not.toHaveBeenCalled();
+            expect(w.lifecycle.recompute).not.toHaveBeenCalled();
+            expect(persistScheduleMessageAutomationIntent).not.toHaveBeenCalled();
+        };
+
+        it.each([false, true])("fits to a sibling's later locked session (extendEndOnly=%s)", async (extendEndOnly) => {
+            const w = household([day(5, "2026-11-16"), day(3, "2026-11-18", { serviceRecordCaseId: siblingId })]);
+            await expect(fit(w, extendEndOnly)).resolves.toEqual({
+                startDate: "2026-11-09", endDate: "2026-11-18", changed: true, scheduleIds: [10],
+            });
+            expectPeriod(w, "2026-11-09", "2026-11-18");
+        });
+
+        it.each([
+            { reason: "already kept", siblingDay: day(3, "2026-11-18", { periodMismatchKeptAt: date("2026-11-19") }) },
+            { reason: "after the seven-day limit", siblingDay: day(3, "2026-11-21") },
+            { reason: "only within the target's seven-day limit", siblingDay: day(3, "2026-11-19"), siblingEnd: "2026-11-10" },
+            { reason: "above the sibling's own session total", siblingDay: day(4, "2026-11-18") },
+        ])("ignores a sibling session that is $reason", async ({ siblingDay, siblingEnd }) => {
+            const w = household([day(5, "2026-11-16"), { ...siblingDay, serviceRecordCaseId: siblingId }]);
+            if (siblingEnd) w.sibling.endDate = date(siblingEnd);
+            await expect(fit(w)).resolves.toEqual({
+                startDate: "2026-11-09", endDate: "2026-11-16", changed: true, scheduleIds: [10],
+            });
+            expectPeriod(w, "2026-11-09", "2026-11-16");
+        });
+
+        it.each([
+            { extendEndOnly: false, startDate: "2026-11-06" },
+            { extendEndOnly: true, startDate: "2026-11-09" },
+        ])("uses a sibling's early session only on a manual fit (extendEndOnly=$extendEndOnly)", async ({ extendEndOnly, startDate }) => {
+            const w = household([day(5, "2026-11-16"), day(1, "2026-11-06", { serviceRecordCaseId: siblingId })]);
+            await expect(fit(w, extendEndOnly)).resolves.toEqual({
+                startDate, endDate: "2026-11-16", changed: true, scheduleIds: [10],
+            });
+            expectPeriod(w, startDate, "2026-11-16");
+        });
+
+        it("does nothing on an end-only fit when only a sibling has an early session", async () => {
+            await expectUnchanged(household([day(1, "2026-11-06", { serviceRecordCaseId: siblingId })]), true);
+        });
+
+        it("fits the household when only a sibling has a mismatch", async () => {
+            const w = household([day(5, "2026-11-13"), day(3, "2026-11-18", { serviceRecordCaseId: siblingId })]);
+            await expect(fit(w)).resolves.toEqual({
+                startDate: "2026-11-09", endDate: "2026-11-18", changed: true, scheduleIds: [10],
+            });
+            expectPeriod(w, "2026-11-09", "2026-11-18");
+        });
+
+        it("does nothing when neither record has a mismatch", async () => {
+            await expectUnchanged(household([day(5, "2026-11-13"), day(3, "2026-11-13", { serviceRecordCaseId: siblingId })]));
+        });
+
+        it.each([
+            { field: "startDate", extendEndOnly: false },
+            { field: "endDate", extendEndOnly: false },
+            { field: "endDate", extendEndOnly: true },
+        ] as const)("does not use a sibling's mismatch if the target lacks $field (extendEndOnly=$extendEndOnly)", async ({ field, extendEndOnly }) => {
+            const w = household([day(3, "2026-11-18", { serviceRecordCaseId: siblingId })]);
+            w.record[field] = null;
+            await expectUnchanged(w, extendEndOnly);
+        });
+
+        it("selects the same authoritative session-count fields for siblings as for the target", async () => {
+            const w = household([day(5, "2026-11-16")]);
+            await fit(w);
+            expect(w.tx.service_record_case.findMany).toHaveBeenCalledWith(expect.objectContaining({
+                where: { branchId, clientId },
+                select: expect.objectContaining({
+                    requiredSessionCount: true, currentRevisionId: true, currentUsableRevisionId: true,
+                    currentUsableDocumentVersion: true, plannedSessions: true,
+                }),
+            }));
+        });
 
         it.each([false, true])("fits both records after a late session (extendEndOnly=%s)", async (extendEndOnly) => {
             const w = household([
@@ -541,8 +629,8 @@ describe("ServiceRecordPeriodMismatchService", () => {
         });
 
         it.each(["FINALIZING", "MIGRATION_REVIEW_REQUIRED"])("does not fit a sibling in %s", async (status) => {
-            const w = household([day(5, "2026-11-16")]);
-            Object.assign(w.sibling, { status, startDate: date("2026-11-05"), endDate: date("2026-11-20") });
+            const w = household([day(5, "2026-11-16"), day(3, "2026-11-19", { serviceRecordCaseId: siblingId })]);
+            Object.assign(w.sibling, { status, startDate: date("2026-11-05"), endDate: date("2026-11-18") });
             await expect(fit(w)).resolves.toEqual({
                 startDate: "2026-11-09", endDate: "2026-11-16", changed: true, scheduleIds: [10],
             });

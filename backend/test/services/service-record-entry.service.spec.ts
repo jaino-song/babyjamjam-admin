@@ -2352,6 +2352,7 @@ describe("ServiceRecordEntryService automatic end-date fit", () => {
             .resolves.toMatchObject({ sessionIndex: lastSession, serviceDate: new Date(newEndDate), locked: true, clientSignature: SIGNATURE });
 
         expect(h.prisma.$transaction).toHaveBeenCalledTimes(2);
+        expect(h.prisma.$transaction).toHaveBeenNthCalledWith(2, expect.any(Function), { maxWait: 5_000, timeout: 20_000 });
         expect(h.fitInTransaction).toHaveBeenCalledTimes(1);
         const calendar = await (h.calendar.forBranch as jest.Mock).mock.results[0]!.value;
         expect(h.fitInTransaction).toHaveBeenCalledWith(fitTx, { branchId: BRANCH_ID, clientId, caseId: CASE_ID, calendar }, { extendEndOnly: true });
