@@ -3073,6 +3073,18 @@
         "replaces": [
           "message-template dropdown with authoritative server groups and separated user/custom sections"
         ]
+      },
+      {
+        "name": "PeriodMismatchIndicator",
+        "layer": "molecule",
+        "import": "@/components/app/ui/period-mismatch-indicator",
+        "file": "mobile/src/components/app/ui/period-mismatch-indicator.tsx",
+        "exports": [
+          "PeriodMismatchIndicator"
+        ],
+        "requiredFor": [
+          "service-period mismatch marker in client list rows"
+        ]
       }
     ]
   }

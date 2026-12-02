@@ -27,6 +27,7 @@ export interface ListRow {
   badge: string;
   badgeTone: "primary" | "green" | "burgundy" | "orange" | "muted";
   badges?: Array<{ label: string; tone: ListRow["badgeTone"] }>;
+  periodMismatch?: boolean;
   due?: string;
   dueSub?: string;
   dueTone?: "urgent" | "soon";

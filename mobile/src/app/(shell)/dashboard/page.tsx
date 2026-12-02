@@ -211,6 +211,7 @@ export default function DashboardPage() {
         badge: primaryBadge?.label ?? "-",
         badgeTone: primaryBadge?.tone ?? "muted",
         badges,
+        ...(client.servicePeriodMismatch === true ? { periodMismatch: true } : {}),
         avatarTone: pickAvatarTone(client.name, group.length),
         onClick: () => openClient(client),
         due: formatDashboardDueLabel(client.due, data.asOf),

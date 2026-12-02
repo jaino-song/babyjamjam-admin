@@ -4,6 +4,7 @@ import { User, Users, Workflow } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import { useClientDetailController } from "@/components/app/clients/client-detail-controller";
+import { PeriodMismatchIndicator } from "@/components/app/ui/period-mismatch-indicator";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { StaleDataNotice } from "@/components/app/ui/StaleDataNotice";
 import { useServiceRecordMissingClients } from "@/features/clients/hooks/use-clients";
@@ -424,12 +425,14 @@ export default function ClientsPage() {
                         }
                         name={c.name}
                         meta={clientMeta(c)}
-                        right={
+                        right={c.servicePeriodMismatch === true ? (
+                          <PeriodMismatchIndicator data-component="mobile_clients_detail-sheet_stack_list-page_content_list-card_body_section_row_period-mismatch-warning" />
+                        ) : (
                           <ListRowBadges
                             data-component="mobile_clients_detail-sheet_stack_list-page_content_list-card_body_section_row_badges"
                             badges={badges}
                           />
-                        }
+                        )}
                         onClick={() => handleSelectClient(c)}
                       />
                       );
