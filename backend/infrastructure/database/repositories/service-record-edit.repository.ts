@@ -120,6 +120,32 @@ type ConfirmCaseTarget = {
     contentOnly: boolean;
 };
 
+function assertSiblingCasePlan(
+    branchId: string,
+    edited: ServiceRecordEditSource,
+    stored: ServiceRecordEditSource,
+    participant: NonNullable<ServiceRecordEditConfirmPlan["household"]>["participants"][number],
+    plan: ServiceRecordEditConfirmCasePlan,
+): void {
+    const storedDayIds = new Set(stored.sessions.map(({ sourceRowId }) => sourceRowId));
+    const activeKey = `service-record-revision:${stored.caseId}`;
+    const { dispatchContext, documentJob, revision } = plan;
+    if (stored.caseId === edited.caseId || plan.caseId !== participant.caseId
+        || plan.requiredSessionCount !== stored.requiredSessionCount || plan.formVersion !== stored.formVersion
+        || plan.sessions.length !== stored.sessions.length
+        || !plan.sessions.every(({ sourceRowId }) => storedDayIds.delete(sourceRowId))
+        || plan.newSessions.length !== 0
+        || !revision || revision.serviceRecordCaseId !== stored.caseId || revision.branchId !== branchId
+        || !Array.isArray(plan.plannedSessions) || plan.plannedSessions.length !== stored.requiredSessionCount
+        || !documentJob || documentJob.activeKey !== activeKey || !documentJob.requestKey.startsWith(`${activeKey}:`)
+        || (dispatchContext && (dispatchContext.serviceRecordCaseId !== stored.caseId
+            || dispatchContext.clientId !== edited.client.id || dispatchContext.branchId !== branchId))
+        || plan.contractOperation?.status !== "not_required" || plan.receiptOperation?.status !== "not_required"
+        || participant.materializedPlannedSessions !== undefined) {
+        throw new ServiceRecordEditConflictError("Confirmation plan does not match the locked source");
+    }
+}
+
 const ADMIN_CONFIRM_MAX_WAIT_MS = 5_000;
 const ADMIN_CONFIRM_TIMEOUT_MS = 20_000;
 
@@ -1645,6 +1671,11 @@ type BlockingRevisionDocumentStateRow = {
     lastErrorCode: string | null;
 };
 
+type SiblingRevisionDocumentCheck = {
+    unresolved: { row: BlockingRevisionDocumentStateRow; reason: string | null } | null;
+    readyRevisionIds: string[];
+};
+
 function operationRevisionDispatchContext(
     state: ServiceRecordRevisionDocumentState,
 ): ServiceRecordRevisionDispatchContext | null {
@@ -1730,15 +1761,14 @@ export async function assertNoBlockingRevisionDocumentStates(
  * were unavailable at confirm time (see SERVICE_RECORD_BORN_STUCK_ERROR_CODES).
  * It has no provider job and no target document, so it cannot duplicate a
  * send; blocking on it would make the record uneditable forever.
- * Returns whether a terminal INITIAL was ready after lazy key release.
  */
-async function checkRevisionDocumentStatesForConfirm(
+async function lockBlockingRevisionDocumentStates(
     tx: Prisma.TransactionClient,
     input: { branchId: string; clientId: number; serviceRecordCaseId: string },
-): Promise<boolean> {
+): Promise<BlockingRevisionDocumentStateRow[]> {
     const transaction = tx as OptionalQueryTransaction;
-    if (typeof transaction.$queryRaw !== "function") return false;
-    const rows = await transaction.$queryRaw<BlockingRevisionDocumentStateRow[]>(Prisma.sql`
+    if (typeof transaction.$queryRaw !== "function") return [];
+    return transaction.$queryRaw<BlockingRevisionDocumentStateRow[]>(Prisma.sql`
         SELECT
             state.id,
             state.revision_id AS "revisionId",
@@ -1772,25 +1802,66 @@ async function checkRevisionDocumentStatesForConfirm(
         ORDER BY state.created_at ASC, state.id ASC
         FOR UPDATE OF state
     `);
+}
+
+function unresolvedRevisionDocumentState(row: BlockingRevisionDocumentStateRow, reason: string | null) {
+    const detail = reason ?? `${row.operation}:${row.step}`;
+    return new ServiceRecordRevisionOperationUnresolvedError(
+        `A revision document operation is unresolved (${row.operation}:${row.status}:${detail})`,
+        row.operation, row.status, reason,
+    );
+}
+
+async function resolveBlockingRevisionDocumentStates(
+    tx: Prisma.TransactionClient,
+    caseId: string,
+    rows: BlockingRevisionDocumentStateRow[],
+): Promise<boolean> {
     let terminalInitialReady = false;
     for (const blocking of rows) {
         let reason = blocking.lastErrorCode;
         if (blocking.operation === "record_snapshot"
             && isInitialFinalizationWorkflowScopeForRevision(blocking.workflowScope, blocking.revisionId)) {
-            const readiness = await releaseTerminalInitialFinalizationKey(tx, input.serviceRecordCaseId, blocking.revisionId);
+            const readiness = await releaseTerminalInitialFinalizationKey(tx, caseId, blocking.revisionId);
             if (readiness.ready) {
                 terminalInitialReady = true;
                 continue;
             }
             reason = readiness.reason;
         }
-        const detail = reason ?? `${blocking.operation}:${blocking.step}`;
-        throw new ServiceRecordRevisionOperationUnresolvedError(
-            `A revision document operation is unresolved (${blocking.operation}:${blocking.status}:${detail})`,
-            blocking.operation, blocking.status, reason,
-        );
+        throw unresolvedRevisionDocumentState(blocking, reason);
     }
     return terminalInitialReady;
+}
+
+async function checkRevisionDocumentStatesForConfirm(
+    tx: Prisma.TransactionClient,
+    input: { branchId: string; clientId: number; serviceRecordCaseId: string },
+): Promise<boolean> {
+    const rows = await lockBlockingRevisionDocumentStates(tx, input);
+    return resolveBlockingRevisionDocumentStates(tx, input.serviceRecordCaseId, rows);
+}
+
+async function inspectSiblingRevisionDocumentStates(
+    tx: Prisma.TransactionClient,
+    caseId: string,
+    rows: BlockingRevisionDocumentStateRow[],
+): Promise<SiblingRevisionDocumentCheck> {
+    const readyRevisionIds: string[] = [];
+    for (const row of rows) {
+        let reason = row.lastErrorCode;
+        if (row.operation === "record_snapshot"
+            && isInitialFinalizationWorkflowScopeForRevision(row.workflowScope, row.revisionId)) {
+            const readiness = await initialRegenerationReadiness(tx, caseId, row.revisionId);
+            if (readiness.ready) {
+                readyRevisionIds.push(row.revisionId);
+                continue;
+            }
+            reason = readiness.reason;
+        }
+        return { unresolved: { row, reason }, readyRevisionIds };
+    }
+    return { unresolved: null, readyRevisionIds };
 }
 
 /**
@@ -3868,7 +3939,9 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             : undefined;
         if (!contentOnly) await this.lockConfirmSourceTargets(tx, input.branchId, discoveredSource, householdLockSet);
         reportStage("source-locked");
-        const terminalInitialReady = await this.lockConfirmDraftTargets(tx, input.branchId, discoveredSource, input.draftId, householdLockSet);
+        const { terminalInitialReady, siblings: siblingDocumentChecks } = await this.lockConfirmDraftTargets(
+            tx, input.branchId, discoveredSource, input.draftId, householdLockSet,
+        );
         reportStage("draft-locked");
 
         // The parent/case/employee locks serialize all cooperating writers.
@@ -3968,8 +4041,31 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             }
         }
         assertFutureSessionPlan(plan, source);
-        if (plan.household?.participants.some(({ casePlan }) => casePlan !== undefined)) {
-            throw new ServiceRecordEditConflictError("Household session writes are not available yet");
+        const participants = plan.household
+            ? [...plan.household.participants].sort((a, b) => a.caseId.localeCompare(b.caseId)).map((participant) => {
+                const stored = participant.caseId === source.caseId ? source
+                    : snapshot.household?.participants.find(({ source: sibling }) => sibling.caseId === participant.caseId)?.source;
+                if (!stored) throw new ServiceRecordEditConflictError();
+                return { participant, stored };
+            })
+            : [];
+        const siblingTargets = new Map<string, ConfirmCaseTarget>();
+        for (const { participant, stored } of participants) {
+            if (!participant.casePlan) continue;
+            assertSiblingCasePlan(input.branchId, source, stored, participant, participant.casePlan);
+            siblingTargets.set(stored.caseId, { branchId: input.branchId, source: stored, plan: participant.casePlan, contentOnly });
+        }
+        for (const caseId of siblingTargets.keys()) {
+            const unresolved = siblingDocumentChecks.get(caseId)?.unresolved;
+            if (unresolved) throw unresolvedRevisionDocumentState(unresolved.row, unresolved.reason);
+        }
+        const readySiblingInitials = new Set<string>();
+        for (const caseId of siblingTargets.keys()) {
+            for (const revisionId of siblingDocumentChecks.get(caseId)?.readyRevisionIds ?? []) {
+                // Readiness has already taken these row locks, before the client job lock.
+                const readiness = await releaseTerminalInitialFinalizationKey(tx, caseId, revisionId);
+                if (readiness.ready) readySiblingInitials.add(caseId);
+            }
         }
 
         const now = new Date();
@@ -4047,14 +4143,6 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         const siblings: NonNullable<ServiceRecordEditConfirmResponse["siblings"]> = [];
         if (plan.status === "confirmed") {
             const householdPlan = plan.household;
-            const participants = householdPlan
-                ? [...householdPlan.participants].sort((a, b) => a.caseId.localeCompare(b.caseId)).map((participant) => {
-                    const stored = participant.caseId === source.caseId ? source
-                        : snapshot.household?.participants.find(({ source: sibling }) => sibling.caseId === participant.caseId)?.source;
-                    if (!stored) throw new ServiceRecordEditConflictError();
-                    return { participant, stored };
-                })
-                : [];
             type Period = { startDate: string; endDate: string };
             const overlaps = (a: Period, b: Period) => a.startDate <= b.endDate && b.startDate <= a.endDate;
             for (const { participant, stored } of participants) {
@@ -4078,6 +4166,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 }
             }
             const target: ConfirmCaseTarget = { branchId: input.branchId, source, plan, contentOnly };
+            const siblingWrites: Array<{ target: ConfirmCaseTarget; revision: ServiceRecordRevision | null; caseVersion: number }> = [];
             ({ revision, caseVersion } = await this.applyCasePlanRevision(tx, target, {
                 period: { startDate: plan.startDate, endDate: plan.endDate },
                 header: plan.header,
@@ -4133,6 +4222,24 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 for (const { participant, stored } of participants) {
                     if (stored.caseId === source.caseId) continue;
                     const { caseId, startDate, endDate, finalizationDueAt, materializedPlannedSessions } = participant;
+                    const siblingTarget = siblingTargets.get(caseId);
+                    if (siblingTarget) {
+                        const written = await this.applyCasePlanRevision(tx, siblingTarget, {
+                            period: participant,
+                            finalizationDueAt,
+                            terminalInitialReady: readySiblingInitials.has(caseId),
+                            now,
+                        });
+                        siblingWrites.push({ target: siblingTarget, ...written });
+                        siblings.push({
+                            caseId,
+                            caseVersion: written.caseVersion,
+                            revisionId: written.revision?.id ?? null,
+                            revisionNumber: written.revision?.revisionNumber ?? null,
+                            documentStatus: siblingTarget.plan.documentStatus,
+                        });
+                        continue;
+                    }
                     if (startDate === stored.startDate && endDate === stored.endDate && materializedPlannedSessions === undefined) continue;
                     const written = await tx.service_record_case.updateMany({
                         where: { id: caseId, branchId: input.branchId, clientId: source.client.id, version: stored.caseVersion },
@@ -4160,6 +4267,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 });
             }
             await this.applyCasePlanDays(tx, target);
+            for (const { target } of siblingWrites) await this.applyCasePlanDays(tx, target);
             for (const { participant } of participants) {
                 for (const { assignmentId, startDate, endDate, datesChanged } of participant.assignments) {
                     if (!datesChanged) continue;
@@ -4204,14 +4312,16 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 }
             }
             reportStage("rows-written");
-            if (plan.documentJob) {
+            const jobs = [plan.documentJob, ...siblingWrites.map(({ target }) => target.plan.documentJob)]
+                .filter((job) => job != null);
+            if (jobs.length > 0) {
                 // The planner emits an explicit boolean.  Only an observed
                 // `false` is safe to narrow: malformed/legacy plans retain
                 // the historical broad fence rather than silently leaving
                 // unrelated work active.
-                const supersessionScope = plan.documentJob.payload["periodChanged"] === false
-                    ? "revision_generation"
-                    : "all";
+                const supersessionScope = jobs.some(({ payload }) => payload["periodChanged"] !== false)
+                    ? "all"
+                    : "revision_generation";
                 await this.invalidateSupersededJobs(
                     tx,
                     input.branchId,
@@ -4221,6 +4331,9 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 );
             }
             await this.applyCasePlanDocuments(tx, target, { revision, caseVersion, actorUserId: input.actorUserId });
+            for (const { target, revision, caseVersion } of siblingWrites) {
+                await this.applyCasePlanDocuments(tx, target, { revision, caseVersion, actorUserId: input.actorUserId });
+            }
             reportStage("documents-prepared");
         }
 
@@ -4603,7 +4716,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         source: ServiceRecordEditSource,
         draftId: string,
         household?: { caseIds: string[]; employeeIds: number[] },
-    ): Promise<boolean> {
+    ): Promise<{ terminalInitialReady: boolean; siblings: Map<string, SiblingRevisionDocumentCheck> }> {
         await lockRowsByBranchAndIds(tx, "service_record_edit_draft", "service_record_edit_draft", branchId, [draftId], true);
         for (const caseId of household?.caseIds ?? [source.caseId]) {
             await lockCaseChildren(tx, branchId, caseId, "service_record_revision", "service_record_revision", "service_record_case_id");
@@ -4611,11 +4724,24 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         // Operation state is a document child and must be locked before jobs
         // in the common order. Only the current revision blocks a new
         // confirmation; retained partial record history is explicitly safe.
-        const terminalInitialReady = await checkRevisionDocumentStatesForConfirm(tx, {
-            branchId,
-            clientId: source.client.id,
-            serviceRecordCaseId: source.caseId,
-        });
+        const owner = { branchId, clientId: source.client.id };
+        const siblings = new Map<string, SiblingRevisionDocumentCheck>();
+        let terminalInitialReady: boolean;
+        if (household) {
+            const lockedStates = new Map<string, BlockingRevisionDocumentStateRow[]>();
+            for (const caseId of [...new Set([...household.caseIds, source.caseId])].sort()) {
+                lockedStates.set(caseId, await lockBlockingRevisionDocumentStates(tx, { ...owner, serviceRecordCaseId: caseId }));
+            }
+            terminalInitialReady = await resolveBlockingRevisionDocumentStates(tx, source.caseId, lockedStates.get(source.caseId) ?? []);
+            for (const [caseId, rows] of lockedStates) {
+                if (caseId === source.caseId) continue;
+                // Readiness locks chunks and provider documents. Do it before the
+                // client job lock, but defer key release until the plan names this sibling.
+                siblings.set(caseId, await inspectSiblingRevisionDocumentStates(tx, caseId, rows));
+            }
+        } else {
+            terminalInitialReady = await checkRevisionDocumentStatesForConfirm(tx, { ...owner, serviceRecordCaseId: source.caseId });
+        }
 
         const transaction = tx as OptionalQueryTransaction;
         if (typeof transaction.$queryRaw === "function") {
@@ -4642,7 +4768,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 select: { id: true },
             });
         }
-        return terminalInitialReady;
+        return { terminalInitialReady, siblings };
     }
 
     private async invalidateSupersededJobs(

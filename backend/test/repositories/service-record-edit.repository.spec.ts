@@ -7,6 +7,7 @@ import { Prisma } from "@prisma/client";
 import { ConflictException } from "@nestjs/common";
 import { getServiceRecordTokenExpiresAt } from "domain/constants/service-record-link-message";
 import type {
+    ServiceRecordEditConfirmCasePlan,
     ServiceRecordEditConfirmPlan,
     ServiceRecordEditConfirmSnapshot,
     ServiceRecordEditHouseholdSnapshot,
@@ -2379,7 +2380,7 @@ describe("ServiceRecordEditRepository household confirmation locks", () => {
             "service_record_day", "service_record_day",
             "eformsign_doc", "eformsign_doc", "eformsign_doc",
             "service_record_edit_draft", "service_record_revision", "service_record_revision",
-            "service_record_revision_document_state", "eformsign_document_job",
+            "service_record_revision_document_state", "service_record_revision_document_state", "eformsign_document_job",
         ]);
         expect(locks[1]).toMatch(/AND id IN \(7,\s*9,\s*12\)/);
         expect(locks[2]).toMatch(new RegExp(`AND id IN \\(${caseId}::uuid,\\s*${siblingId}::uuid\\)`));
@@ -2387,10 +2388,13 @@ describe("ServiceRecordEditRepository household confirmation locks", () => {
         for (const index of [4, 6, 8, 12]) {
             expect(locks[index]).toContain(`service_record_case_id = ${caseId}::uuid`);
             expect(locks[index + 1]).toContain(`service_record_case_id = ${siblingId}::uuid`);
+            expect(locks[index]).toMatch(/ORDER BY id ASC\s+FOR UPDATE\s*$/);
+            expect(locks[index + 1]).toMatch(/ORDER BY id ASC\s+FOR UPDATE\s*$/);
         }
         expect(locks[10]).toContain(`owner_doc.client_id = ${source.client.id}`);
         expect(locks[14]).toContain(`owner_case.id = ${caseId}::uuid`);
         expect(locks[14]).not.toContain(siblingId);
+        expect(locks[15]).toContain(`owner_case.id = ${siblingId}::uuid`);
         expect(tx.service_record_case.findMany.mock.calls).toEqual(Array.from({ length: 2 }, () => [{
             where: { branchId, clientId: source.client.id },
             select: { id: true },
@@ -2552,25 +2556,398 @@ describe("ServiceRecordEditRepository household confirmation locks", () => {
         return { ...fixture, sibling, siblingPlan: siblingPlan!, editedPlan: editedPlan!, confirmHousehold };
     }
 
-    it("refuses household session writes before any writes", async () => {
-        const { tx, sibling, siblingPlan, confirmHousehold } = householdWritesFixture();
-        siblingPlan.casePlan = {
-            caseId: sibling.caseId,
-            formVersion: sibling.formVersion,
-            requiredSessionCount: sibling.requiredSessionCount,
-            plannedSessions: sibling.plannedSessions,
-            sessions: [],
-            newSessions: [],
-            revision: null,
-            dispatchContext: null,
-            documentStatus: "not_required",
-            documentJob: null,
-        };
+    function twinSessionWritesFixture(siblingCompleteness: "partial" | "complete" = "partial") {
+        const fixture = householdWritesFixture();
+        const { tx, source, sibling, siblingPlan, confirmHousehold } = fixture;
+        sibling.sessions = sibling.sessions.map((day) => ({ ...day, id: "sibling-day-1", sourceRowId: "sibling-day-1" }));
+        const editedRevision = revisionRow();
+        const siblingRevision = revisionRow({
+            id: "99999999-9999-4999-8999-999999999999", serviceRecordCaseId: siblingId, revisionNumber: 4,
+        });
+        tx.service_record_revision.create.mockResolvedValueOnce(editedRevision).mockResolvedValueOnce(siblingRevision);
+        tx.service_record_case.update.mockResolvedValueOnce({ version: 8 }).mockResolvedValueOnce({ version: 13 });
 
-        const outcome = confirmHousehold({ revision, clientServiceDays: { saturday: true, sunday: false, holiday: false } });
-        await expect(outcome).rejects.toBeInstanceOf(ServiceRecordEditConflictError);
-        await expect(outcome).rejects.toThrow("Household session writes are not available yet");
+        function casePlan(stored: ServiceRecordEditSource, completeness: "partial" | "complete") {
+            const activeKey = `service-record-revision:${stored.caseId}`;
+            const plannedSessions = [
+                { sessionIndex: 1, serviceDate: "2026-09-02" },
+                { sessionIndex: 2, serviceDate: "2026-09-03" },
+            ];
+            const documentStatus = completeness === "partial" ? "waiting_for_completion" : "capability_unverified";
+            return {
+                caseId: stored.caseId,
+                formVersion: stored.formVersion,
+                requiredSessionCount: stored.requiredSessionCount,
+                plannedSessions,
+                sessions: stored.sessions.map((day) => ({ ...day, serviceDate: "2026-09-02" })),
+                newSessions: [],
+                revision: { ...revision, serviceRecordCaseId: stored.caseId, plannedSessions },
+                dispatchContext: {
+                    branchId, clientId: stored.client.id, serviceRecordCaseId: stored.caseId,
+                    revisionId: null, revisionNumber: null, businessFingerprint: "a".repeat(64),
+                    plannedSessionCount: stored.requiredSessionCount, plannedSessionDates: plannedSessions,
+                    documentSyncStatus: documentStatus, lifecycleStatus: stored.caseLifecycle.status, formVersion: stored.formVersion,
+                },
+                documentStatus,
+                documentJob: {
+                    requestKey: `${activeKey}:${draftId}`, activeKey,
+                    payload: { kind: "service_record_revision", completeness, periodChanged: false },
+                    payloadFingerprint: "c".repeat(64),
+                },
+                contractOperation: { operation: "contract_period", immutableInput: {}, status: "not_required", step: "not_required" },
+                receiptOperation: { operation: "receipt_refresh", immutableInput: {}, status: "not_required", step: "not_required" },
+            } satisfies ServiceRecordEditConfirmCasePlan;
+        }
+
+        const edited = casePlan(source, "complete");
+        const movedSibling = casePlan(sibling, siblingCompleteness);
+        siblingPlan.casePlan = movedSibling;
+
+        const defaultQuery = tx.$queryRaw.getMockImplementation();
+        if (!defaultQuery) throw new Error("Missing default query mock for confirmation locks");
+        const snapshotStates = new Map<unknown, Record<string, unknown>>();
+        tx.$queryRaw.mockImplementation(async (sql) => {
+            const statement = sqlText(sql).trim();
+            const { values } = sql as Prisma.Sql;
+            if (statement.startsWith('INSERT INTO "service_record_revision_document_state"')) {
+                const [ownerBranch, clientId, ownerCase, revisionId, operation, generation, immutableInput,
+                    inputFingerprint] = values;
+                const isSnapshot = operation === "record_snapshot";
+                const [step, status] = values.slice(-5);
+                const state = {
+                    id: ownerCase === siblingId ? "88888888-8888-4888-8888-888888888888" : "66666666-6666-4666-8666-666666666666",
+                    branchId: ownerBranch, clientId, serviceRecordCaseId: ownerCase, revisionId, operation, generation,
+                    immutableInput: JSON.parse(String(immutableInput)), inputFingerprint, documentVersion: null,
+                    sourceDocumentId: null, targetDocumentId: null, templateId: null, templateVersion: null,
+                    workflowScope: isSnapshot ? JSON.parse(String(values[13])) : null,
+                    mirrorGeneration: null, outputProof: null, step, status,
+                    attempts: 0, nextAttemptAt: null, lastErrorCode: null, version: 0,
+                    createdAt: editedRevision.confirmedAt, updatedAt: editedRevision.confirmedAt,
+                };
+                if (isSnapshot) snapshotStates.set(ownerCase, state);
+                return [state];
+            }
+            if (statement.includes('AS "currentRevisionId"') && statement.includes('FROM "service_record_case"')) {
+                const current = values[2] === siblingId ? siblingRevision : editedRevision;
+                return [{ currentRevisionId: current.id, formVersion: source.formVersion, currentUsableDocumentVersion: null }];
+            }
+            const snapshotState = snapshotStates.get(values[2]);
+            if (statement.includes('FROM "service_record_revision_document_state" AS state') && snapshotState) {
+                return [snapshotState];
+            }
+            if (statement.startsWith("SELECT GREATEST(")) return [{ maxVersion: 3 }];
+            if (statement.startsWith('UPDATE "service_record_revision_document_state"')) {
+                const updatedState = snapshotStates.get(values[4]);
+                if (updatedState) return [{ ...updatedState, documentVersion: values[0], version: 1 }];
+            }
+            if (statement.startsWith('INSERT INTO "eformsign_document_job"')) return [{ id: "queued-job" }];
+            return defaultQuery(sql);
+        });
+        return {
+            ...fixture, edited, movedSibling, editedRevision, siblingRevision,
+            confirmTwin: () => confirmHousehold(edited),
+        };
+    }
+
+    it("a twin confirm with a moved sibling issues exactly this ordered list", async () => {
+        const { tx, edited, confirmTwin } = twinSessionWritesFixture();
+
+        await expect(confirmTwin()).resolves.toMatchObject({ status: "confirmed" });
+
+        expect(orderedConfirmWrites(tx)).toEqual([
+            "service_record_revision.create", "service_record_case.update",
+            "employee_schedule.updateMany", "employee_schedule.updateMany", "client.updateMany",
+            "service_record_revision.create", "service_record_case.update",
+            "service_record_day.updateMany", "service_record_day.updateMany",
+            "service_record_assignment.updateMany", "service_record_assignment.updateMany", "service_record_assignment.updateMany",
+            "service_record_token.updateMany", "service_record_token.updateMany", 'UPDATE "eformsign_document_job"',
+            'INSERT INTO "service_record_revision_document_state" (record_snapshot)',
+            'UPDATE "service_record_revision_document_state"',
+            `INSERT INTO "eformsign_document_job" (${edited.documentJob.requestKey})`,
+            'INSERT INTO "service_record_revision_document_state" (contract_period)',
+            'INSERT INTO "service_record_revision_document_state" (receipt_refresh)',
+            'INSERT INTO "service_record_revision_document_state" (record_snapshot)',
+            'INSERT INTO "service_record_revision_document_state" (contract_period)',
+            'INSERT INTO "service_record_revision_document_state" (receipt_refresh)',
+            "message_trigger_job.upsert", "message_trigger_job.upsert", "message_trigger_job.upsert",
+            "service_record_edit_draft.updateMany",
+        ]);
+        const stateWrites = tx.$queryRaw.mock.calls.flatMap(([sql]) => {
+            if (!sqlText(sql).trimStart().startsWith('INSERT INTO "service_record_revision_document_state"')) return [];
+            const { values } = sql as Prisma.Sql;
+            return [[values[2], values[4]]];
+        });
+        expect(stateWrites).toEqual([caseId, siblingId].flatMap((owner) =>
+            ["record_snapshot", "contract_period", "receipt_refresh"].map((operation) => [owner, operation])));
+    });
+
+    it("a complete sibling job is enqueued", async () => {
+        const { tx, edited, movedSibling, confirmTwin } = twinSessionWritesFixture("complete");
+        await confirmTwin();
+
+        const ordered = orderedConfirmWrites(tx);
+        const supersession = ordered.indexOf('UPDATE "eformsign_document_job"');
+        expect(ordered.slice(supersession + 1).filter((name) => name.startsWith('INSERT INTO "eformsign_document_job"'))).toEqual([
+            `INSERT INTO "eformsign_document_job" (${edited.documentJob.requestKey})`,
+            `INSERT INTO "eformsign_document_job" (${movedSibling.documentJob.requestKey})`,
+        ]);
+        const supersessionOrder = tx.$executeRaw.mock.invocationCallOrder[0]!;
+        const queries = tx.$queryRaw.mock.calls.map(([sql], index) => ({
+            text: sqlTextWithValues(sql), order: tx.$queryRaw.mock.invocationCallOrder[index]!,
+        }));
+        const siblingChunkLocks = queries.filter(({ text, order }) => order > supersessionOrder
+            && /FROM service_record_snapshot_chunk[\s\S]*ORDER BY id ASC/.test(text)
+            && text.includes(`service_record_case_id = ${siblingId}::uuid`));
+        expect(siblingChunkLocks).toHaveLength(1);
+        const siblingJob = queries.find(({ text }) => text.trimStart().startsWith('INSERT INTO "eformsign_document_job"')
+            && text.includes(movedSibling.documentJob.requestKey));
+        expect(siblingChunkLocks[0]!.order).toBeLessThan(siblingJob!.order);
+    });
+
+    it("writes a revision and day dates per sibling", async () => {
+        const { tx, confirmTwin } = twinSessionWritesFixture();
+        await confirmTwin();
+
+        expect(tx.service_record_revision.create.mock.calls.map(([call]) => call.data.serviceRecordCaseId)).toEqual([caseId, siblingId]);
+        expect(tx.service_record_day.updateMany.mock.calls).toEqual([
+            [{ where: { id: "day-1", branchId, serviceRecordCaseId: caseId }, data: expect.objectContaining({ serviceDate: storedDate("2026-09-02") }) }],
+            [{ where: { id: "sibling-day-1", branchId, serviceRecordCaseId: siblingId }, data: expect.objectContaining({ serviceDate: storedDate("2026-09-02") }) }],
+        ]);
+        expect(tx.service_record_day.create).not.toHaveBeenCalled();
+    });
+
+    it("the sibling's version comes from its case update and is bumped once", async () => {
+        const { tx, siblingPlan, siblingRevision, movedSibling, confirmTwin } = twinSessionWritesFixture();
+        tx.service_record_case.update.mockReset().mockResolvedValueOnce({ version: 8 }).mockResolvedValueOnce({ version: 19 });
+
+        const result = await confirmTwin();
+
+        expect(tx.service_record_case.update).toHaveBeenCalledTimes(2);
+        expect(tx.service_record_case.update).toHaveBeenNthCalledWith(2, {
+            where: { id: siblingId },
+            data: {
+                ...dbPeriod(siblingPlan.startDate, siblingPlan.endDate),
+                finalizationDueAt: new Date(siblingPlan.finalizationDueAt!),
+                plannedSessions: movedSibling.plannedSessions, requiredSessionCount: movedSibling.requiredSessionCount,
+                currentRevisionId: siblingRevision.id, version: { increment: 1 },
+            },
+            select: { version: true },
+        });
+        expect(tx.service_record_case.updateMany).not.toHaveBeenCalled();
+        expect(result.siblings).toEqual([{
+            caseId: siblingId, caseVersion: 19, revisionId: siblingRevision.id,
+            revisionNumber: siblingRevision.revisionNumber, documentStatus: "waiting_for_completion",
+        }]);
+    });
+
+    it("supersedes once, before the first enqueue", async () => {
+        const { tx, confirmTwin } = twinSessionWritesFixture("complete");
+        await confirmTwin();
+
+        const ordered = orderedConfirmWrites(tx);
+        const supersession = 'UPDATE "eformsign_document_job"';
+        expect(ordered.filter((write) => write === supersession)).toHaveLength(1);
+        expect(ordered.indexOf(supersession)).toBeLessThan(ordered.findIndex((write) => write.startsWith('INSERT INTO "eformsign_document_job"')));
+        expect(sqlText(tx.$executeRaw.mock.calls[0]?.[0])).toContain("NOT LIKE 'service-record-revision-operations:%'");
+    });
+
+    it("scope is all when any record needs it", async () => {
+        const { tx, movedSibling, confirmTwin } = twinSessionWritesFixture();
+        movedSibling.documentJob.payload.periodChanged = true;
+        await confirmTwin();
+
+        const supersession = sqlText(tx.$executeRaw.mock.calls[0]?.[0]);
+        expect(supersession).toContain('UPDATE "eformsign_document_job"');
+        expect(supersession).not.toContain("NOT LIKE 'service-record-revision-operations:%'");
+        expect(supersession).toMatch(/AND TRUE\s*$/);
+    });
+
+    function mockUnresolvedSibling(tx: ReturnType<typeof setup>["tx"]) {
+        const fallback = tx.$queryRaw.getMockImplementation();
+        if (!fallback) throw new Error("Missing fallback query mock");
+        tx.$queryRaw.mockImplementation(async (sql) => {
+            if (sqlTextWithValues(sql).includes(`owner_case.id = ${siblingId}::uuid`)) {
+                return [{ operation: "contract_period", status: "pending", step: "dispatch", lastErrorCode: null }];
+            }
+            return fallback(sql);
+        });
+    }
+
+    it("an unresolved sibling operation refuses before any write", async () => {
+        const { tx, prepare, confirmHousehold, edited } = twinSessionWritesFixture();
+        mockUnresolvedSibling(tx);
+
+        const outcome = confirmHousehold({ ...edited, clientServiceDays: { saturday: true, sunday: false, holiday: false } });
+
+        await expect(outcome).rejects.toBeInstanceOf(ServiceRecordRevisionOperationUnresolvedError);
+        await expect(outcome).rejects.toMatchObject({
+            operation: "contract_period", status: "pending", lastErrorCode: null,
+            message: "A revision document operation is unresolved (contract_period:pending:contract_period:dispatch)",
+        });
+        expect(prepare).toHaveBeenCalledTimes(1);
         expect(orderedConfirmWrites(tx)).toEqual([]);
+    });
+
+    it("a sibling without a case plan keeps its period-only write", async () => {
+        const { tx, sibling, confirmHousehold } = householdWritesFixture();
+        mockUnresolvedSibling(tx);
+
+        const result = await confirmHousehold({ revision });
+
+        expect(tx.service_record_case.updateMany).toHaveBeenCalledTimes(1);
+        expect(tx.service_record_revision.create).toHaveBeenCalledTimes(1);
+        expect(tx.service_record_day.updateMany).not.toHaveBeenCalled();
+        expect(result.siblings).toEqual([{
+            caseId: siblingId, caseVersion: sibling.caseVersion + 1,
+            revisionId: null, revisionNumber: null, documentStatus: "not_required",
+        }]);
+    });
+
+    function mockSiblingInitial(tx: ReturnType<typeof setup>["tx"], clientId: number, jobInProgress = false) {
+        const revisionId = "10101010-1010-4010-8010-101010101010";
+        const state = {
+            id: "12121212-1212-4212-8212-121212121212", branchId, clientId, revisionId,
+            generation: "13131313-1313-4313-8313-131313131313",
+            documentVersion: 1, status: "failed", lastErrorCode: "SERVICE_RECORD_INITIAL_NO_PROVIDER_DOCUMENT",
+        };
+        const fallback = tx.$queryRaw.getMockImplementation();
+        if (!fallback) throw new Error("Missing fallback query mock");
+        tx.$queryRaw.mockImplementation(async (sql) => {
+            const query = sqlTextWithValues(sql);
+            if (query.includes(`owner_case.id = ${siblingId}::uuid`) && query.includes("FOR UPDATE OF state")) {
+                return [{
+                    ...state, operation: "record_snapshot", step: "failed",
+                    workflowScope: { generationKind: "INITIAL_FINALIZATION", requestKey: `service-record-initial-finalization:${revisionId}` },
+                }];
+            }
+            if (query.includes(`WHERE id = ${siblingId}::uuid AND current_revision_id = ${revisionId}::uuid`)) {
+                return [{ id: siblingId, branchId, clientId }];
+            }
+            if (query.includes(`state.revision_id = ${revisionId}::uuid`) && query.includes("ORDER BY state.created_at DESC")) {
+                return [state];
+            }
+            if (query.includes(`job.payload->'context'->>'serviceRecordCaseId' = ${siblingId}::text`)
+                && query.includes('SELECT status, lease_token')) {
+                return [{ status: jobInProgress ? "processing" : "failed", leaseToken: null }];
+            }
+            return fallback(sql);
+        });
+    }
+
+    it.each([true, false])("locks sibling INITIAL readiness before client jobs (sibling moves: %s)", async (moves) => {
+        const { tx, source, sibling, siblingPlan, prepare, confirmTwin } = twinSessionWritesFixture();
+        sibling.caseLifecycle = { ...sibling.caseLifecycle, status: "FINALIZATION_FAILED" };
+        if (!moves) delete siblingPlan.casePlan;
+        mockSiblingInitial(tx, source.client.id);
+
+        await confirmTwin();
+
+        const queries = tx.$queryRaw.mock.calls.map(([sql], index) => ({
+            text: sqlTextWithValues(sql), order: tx.$queryRaw.mock.invocationCallOrder[index]!,
+        }));
+        const clientJobLock = queries.find(({ text }) => text.includes('SELECT job.id')
+            && text.includes('FROM "eformsign_document_job" AS job')
+            && text.includes("owner_client.e_doc_id"));
+        expect(clientJobLock).toBeDefined();
+        const siblingChunkLocks = queries.filter(({ text }) => text.includes('FROM "service_record_snapshot_chunk"')
+            && text.includes(`service_record_case_id = ${siblingId}::uuid`) && /FOR UPDATE\s*$/.test(text));
+        const siblingDocumentLocks = queries.filter(({ text }) => text.includes('JOIN service_record_snapshot_chunk AS chunk')
+            && text.includes(`chunk.service_record_case_id = ${siblingId}::uuid`) && /FOR UPDATE OF doc\s*$/.test(text));
+        expect(siblingChunkLocks).toHaveLength(moves ? 2 : 1);
+        expect(siblingDocumentLocks).toHaveLength(moves ? 2 : 1);
+        for (const locks of [siblingChunkLocks, siblingDocumentLocks]) {
+            expect(locks[0]!.order).toBeLessThan(clientJobLock!.order);
+            if (moves) expect(locks[1]!.text).toBe(locks[0]!.text);
+        }
+        const releases = tx.$executeRaw.mock.calls.flatMap(([sql], index) =>
+            sqlTextWithValues(sql).includes("active_key = NULL, status = 'failed'")
+                ? [tx.$executeRaw.mock.invocationCallOrder[index]!] : []);
+        expect(releases).toHaveLength(moves ? 1 : 0);
+        if (moves) {
+            expect(releases[0]).toBeGreaterThan(prepare.mock.invocationCallOrder[0]!);
+            expect(releases[0]).toBeLessThan(tx.service_record_revision.create.mock.invocationCallOrder[0]!);
+            expect(tx.service_record_case.update).toHaveBeenLastCalledWith(expect.objectContaining({
+                where: { id: siblingId }, data: expect.objectContaining({ nextAttemptAt: expect.any(Date) }),
+            }));
+        }
+    });
+
+    it("reports the unresolved INITIAL readiness reason for a moved sibling", async () => {
+        const { tx, source, confirmTwin } = twinSessionWritesFixture();
+        mockSiblingInitial(tx, source.client.id, true);
+
+        await expect(confirmTwin()).rejects.toMatchObject({
+            operation: "record_snapshot", status: "failed", lastErrorCode: "SERVICE_RECORD_INITIAL_JOB_IN_PROGRESS",
+            message: "A revision document operation is unresolved (record_snapshot:failed:SERVICE_RECORD_INITIAL_JOB_IN_PROGRESS)",
+        });
+        expect(orderedConfirmWrites(tx)).toEqual([]);
+    });
+
+    const invalidCasePlans: Array<[string, (fixture: ReturnType<typeof twinSessionWritesFixture>) => void]> = [
+        ["on edited record", ({ editedPlan, edited }) => { editedPlan.casePlan = edited; }],
+        ["case ID", ({ siblingPlan, movedSibling }) => { siblingPlan.casePlan = { ...movedSibling, caseId }; }],
+        ["session count", ({ movedSibling }) => { movedSibling.requiredSessionCount = 3; }],
+        ["form version", ({ movedSibling }) => { movedSibling.formVersion++; }],
+        ["missing day", ({ movedSibling }) => { movedSibling.sessions = []; }],
+        ["unknown day", ({ movedSibling }) => { movedSibling.sessions[0]!.sourceRowId = "day-1"; }],
+        ["duplicate day", ({ movedSibling, sibling }) => {
+            sibling.sessions.push({ ...sibling.sessions[0]!, sourceRowId: "sibling-day-2" });
+            movedSibling.sessions.push({ ...movedSibling.sessions[0]! });
+        }],
+        ["new day", ({ siblingPlan, movedSibling }) => {
+            siblingPlan.casePlan = { ...movedSibling, newSessions: [{} as ServiceRecordEditConfirmPlan["newSessions"][number]] };
+        }],
+        ["missing revision", ({ siblingPlan, movedSibling }) => { siblingPlan.casePlan = { ...movedSibling, revision: null }; }],
+        ["revision case", ({ movedSibling }) => { movedSibling.revision.serviceRecordCaseId = caseId; }],
+        ["revision branch", ({ movedSibling }) => { movedSibling.revision.branchId = actorId; }],
+        ["planned sessions not an array", ({ siblingPlan, movedSibling }) => {
+            siblingPlan.casePlan = { ...movedSibling, plannedSessions: null };
+        }],
+        ["planned session count", ({ movedSibling }) => { movedSibling.plannedSessions.pop(); }],
+        ["missing job", ({ siblingPlan, movedSibling }) => { siblingPlan.casePlan = { ...movedSibling, documentJob: null }; }],
+        ["job active key", ({ movedSibling, edited }) => { movedSibling.documentJob.activeKey = edited.documentJob.activeKey; }],
+        ["job request key", ({ movedSibling, edited }) => { movedSibling.documentJob.requestKey = edited.documentJob.requestKey; }],
+        ["dispatch case", ({ movedSibling }) => { movedSibling.dispatchContext.serviceRecordCaseId = caseId; }],
+        ["dispatch client", ({ movedSibling }) => { movedSibling.dispatchContext.clientId++; }],
+        ["dispatch branch", ({ movedSibling }) => { movedSibling.dispatchContext.branchId = actorId; }],
+        ["contract operation", ({ siblingPlan, movedSibling }) => {
+            siblingPlan.casePlan = { ...movedSibling, contractOperation: { ...movedSibling.contractOperation, status: "pending" } };
+        }],
+        ["receipt operation", ({ siblingPlan, movedSibling }) => {
+            siblingPlan.casePlan = { ...movedSibling, receiptOperation: { ...movedSibling.receiptOperation, status: "pending" } };
+        }],
+        ["period-only plan", ({ siblingPlan }) => { siblingPlan.materializedPlannedSessions = []; }],
+    ];
+
+    it.each(invalidCasePlans)("refuses a case plan that does not match the locked sibling (%s)", async (_name, change) => {
+        const fixture = twinSessionWritesFixture();
+        change(fixture);
+
+        const outcome = fixture.confirmHousehold({
+            ...fixture.edited, clientServiceDays: { saturday: true, sunday: false, holiday: false },
+        });
+        await expect(outcome).rejects.toBeInstanceOf(ServiceRecordEditConflictError);
+        await expect(outcome).rejects.toThrow("Confirmation plan does not match the locked source");
+        expect(orderedConfirmWrites(fixture.tx)).toEqual([]);
+    });
+
+    it("replay returns stored sibling results", async () => {
+        const { tx, input, prepare, siblingRevision, confirmTwin } = twinSessionWritesFixture();
+        const result = await confirmTwin();
+
+        const stored = tx.service_record_edit_draft.updateMany.mock.calls[0]?.[0].data;
+        expect(stored.confirmationResponse).toEqual(result);
+        expect(result.siblings).toEqual([{
+            caseId: siblingId, caseVersion: 13, revisionId: siblingRevision.id,
+            revisionNumber: siblingRevision.revisionNumber, documentStatus: "waiting_for_completion",
+        }]);
+        tx.service_record_edit_draft.findFirst.mockResolvedValue(draftRow(stored));
+        const repository = new ServiceRecordEditRepository(transactionalPrisma(tx) as never);
+
+        await expect(repository.confirmDraft(input)).resolves.toEqual(result);
+        expect(prepare).toHaveBeenCalledTimes(1);
+        expect(tx.service_record_revision.create).toHaveBeenCalledTimes(2);
+        expect(tx.service_record_edit_draft.updateMany).toHaveBeenCalledTimes(1);
     });
 
     it("writes each household schedule once and no schedule from the assignment loop", async () => {
