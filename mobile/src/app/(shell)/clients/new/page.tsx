@@ -53,7 +53,6 @@ import {
   getInitialClientProviderIds,
   getProviderSlotView,
   getSavedClientBabyRows,
-  getVoucherTypeProviderCapacity,
   hasClientAllocationProjection,
   isClientAllocationBodyTooLarge,
   isFirstMultiBabyAllocation,
@@ -780,26 +779,17 @@ export default function NewClientPage() {
     const secondaryId = pendingContractSecondaryIdRef.current;
     if (secondaryId === null) return;
     const hydratedStore = useClientWizardStore.getState();
-    // The rendered capacity must reflect any type and voucher lookup year the contract just filled.
-    if (
-      hydratedStore.type !== store.type || hydratedStore.endDate !== store.endDate ||
-      (showsVoucherAllocation && store.type && isPriceLoading)
-    ) return;
-
-    // A fallback picker can still be visible before the catalog admits a one-provider type.
-    if (showsVoucherAllocation && getVoucherTypeProviderCapacity(hydratedStore.type) === 1) {
-      pendingContractSecondaryIdRef.current = null;
-      return;
-    }
-    // Prefilling a confirmed allocation makes the save require an admitting catalog.
-    if (showsVoucherAllocation && hasSavedAllocation && providerCapacity === null) return;
+    // Settle the contract's type and end date before applying any pending staff.
+    if (hydratedStore.type !== store.type || hydratedStore.endDate !== store.endDate) return;
 
     pendingContractSecondaryIdRef.current = null;
+    // Allocation-aware edits require the user to pick the secondary explicitly.
+    if (showsVoucherAllocation) return;
+
     const assignedIds = [hydratedStore.primaryEmployeeId, ...Object.values(hydratedStore.babyDraft.extraProviders)];
     if (
       hydratedStore.primaryEmployeeId != null &&
       hydratedStore.secondaryEmployeeId == null &&
-      getProviderSlotView({ slot: 1, capacity: providerCapacity }) === "autocomplete" &&
       !assignedIds.includes(secondaryId)
     ) {
       setField("secondaryEmployeeId", secondaryId);
@@ -809,12 +799,9 @@ export default function NewClientPage() {
     editingContractDocument,
     allVoucherPrices,
     employees,
-    hasSavedAllocation,
     isAllVoucherPricesFetching,
     isAllVoucherPricesLoading,
     isEmployeesLoading,
-    isPriceLoading,
-    providerCapacity,
     setField,
     setPricesManuallyEdited,
     showsVoucherAllocation,
