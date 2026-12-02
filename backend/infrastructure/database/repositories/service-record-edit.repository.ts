@@ -3853,9 +3853,12 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         );
         if (!discoveredSource) throw new ServiceRecordEditNotFoundError();
         reportStage("source-loaded");
-        if (!lockedSource) await this.lockConfirmSourceTargets(tx, input.branchId, discoveredSource);
+        const householdLockSet = !contentOnly && discoveredSource.sharedHousehold === true
+            ? await this.discoverHouseholdLockSet(tx, input.branchId, discoveredSource.client.id)
+            : undefined;
+        if (!contentOnly) await this.lockConfirmSourceTargets(tx, input.branchId, discoveredSource, householdLockSet);
         reportStage("source-locked");
-        const terminalInitialReady = await this.lockConfirmDraftTargets(tx, input.branchId, discoveredSource, input.draftId);
+        const terminalInitialReady = await this.lockConfirmDraftTargets(tx, input.branchId, discoveredSource, input.draftId, householdLockSet);
         reportStage("draft-locked");
 
         // The parent/case/employee locks serialize all cooperating writers.
@@ -3881,6 +3884,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         const source = lockedSource ?? await this.loadSourceWithClient(tx, input.branchId, { caseId: draft.serviceRecordCaseId, writable: true });
         if (!source) throw new ServiceRecordEditNotFoundError();
         reportStage("source-reloaded");
+        const ownershipChanged = "Service-record ownership changed while confirmation was waiting";
         if (
             source.client.id !== discoveredSource.client.id
             || source.caseId !== discoveredSource.caseId
@@ -3893,8 +3897,22 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 discoveredSource.assignments.map((assignment) => assignment.employeeId).filter((id): id is number => id !== null),
             )
         ) {
-            throw new ServiceRecordEditConflictError("Service-record ownership changed while confirmation was waiting");
+            throw new ServiceRecordEditConflictError(ownershipChanged);
         }
+        if (!contentOnly) {
+            if ((source.sharedHousehold === true) !== (discoveredSource.sharedHousehold === true)) {
+                throw new ServiceRecordEditConflictError(ownershipChanged);
+            }
+            if (householdLockSet) {
+                const { caseIds, employeeIds } = await this.discoverHouseholdLockSet(tx, input.branchId, source.client.id);
+                if (caseIds.length !== householdLockSet.caseIds.length
+                    || caseIds.some((id, index) => id !== householdLockSet.caseIds[index])
+                    || !sameSortedNumbers(employeeIds, householdLockSet.employeeIds)) {
+                    throw new ServiceRecordEditConflictError(ownershipChanged);
+                }
+            }
+        }
+        const household = contentOnly ? undefined : await this.loadHouseholdSnapshot(tx, input.branchId, source);
 
         // Provider/document facts are captured after the common document locks
         // and the fresh source reread.  They stay private to the confirm
@@ -3912,6 +3930,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             draft,
             source,
             revisionFactsSource,
+            ...(household ? { household } : {}),
         };
         const plan = await input.prepare(snapshot);
         reportStage("plan-prepared");
@@ -3922,8 +3941,22 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             throw new ServiceRecordEditConflictError("Confirmation plan source fingerprint is invalid");
         }
         if (contentOnly && (plan.status !== "confirmed" || !plan.revision || plan.clientServiceDays
-            || plan.materializedPlannedSessions || plan.finalizationDueAt || plan.tokenExpiryMode)) {
+            || plan.materializedPlannedSessions || plan.finalizationDueAt || plan.tokenExpiryMode || plan.household)) {
             throw new ServiceRecordEditConflictError("Owner JSON confirmation requires a content-only revision");
+        } else if (plan.household) {
+            const lockedParticipantIds = household?.editedParticipates === true
+                ? [source.caseId, ...household.participants.map(({ source: sibling }) => sibling.caseId)].sort()
+                : [];
+            const plannedParticipantIds = plan.household.participants.map(({ caseId }) => caseId).sort();
+            const lockedScheduleIds = new Set(confirmScheduleIds(source));
+            if (household?.editedParticipates !== true
+                || plan.status !== "confirmed"
+                || plannedParticipantIds.length !== lockedParticipantIds.length
+                || plannedParticipantIds.some((id, index) => id !== lockedParticipantIds[index])
+                || plan.household.schedules.some(({ scheduleId }) => !lockedScheduleIds.has(scheduleId))) {
+                throw new ServiceRecordEditConflictError("Confirmation plan does not match the locked source");
+            }
+            throw new ServiceRecordEditConflictError("Household confirmation writes are not available yet");
         }
         assertFutureSessionPlan(plan, source);
 
@@ -4346,22 +4379,50 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         }
     }
 
+    private async discoverHouseholdLockSet(
+        tx: Prisma.TransactionClient,
+        branchId: string,
+        clientId: number,
+    ): Promise<{ caseIds: string[]; employeeIds: number[] }> {
+        const cases = await tx.service_record_case.findMany({
+            where: { branchId, clientId },
+            select: { id: true },
+            orderBy: { id: "asc" },
+        });
+        const caseIds = cases.map(({ id }) => id);
+        const assignments = await tx.service_record_assignment.findMany({
+            where: { branchId, serviceRecordCaseId: { in: caseIds } },
+            select: { employeeId: true },
+        });
+        const employeeIds = [...new Set(assignments.map(({ employeeId }) => employeeId)
+            .filter((id): id is number => id !== null))].sort((left, right) => left - right);
+        return { caseIds, employeeIds };
+    }
+
     private async lockConfirmSourceTargets(
         tx: Prisma.TransactionClient,
         branchId: string,
         source: ServiceRecordEditSource,
+        household?: { caseIds: string[]; employeeIds: number[] },
     ): Promise<void> {
-        // Common order: client -> sorted employees -> case -> sorted child
-        // schedules/assignments/days/docs -> draft -> revision/jobs.
+        // Common order: client -> sorted employees -> sorted cases -> schedules
+        // -> case children by table -> contract documents -> draft -> revisions/operation/jobs.
         await lockRowsByBranchAndIds(tx, "client", "client", branchId, [source.client.id], false);
-        await lockRowsByBranchAndIds(tx, "employee", "employee", branchId, confirmEmployeeIds(source), false);
-        await lockRowsByBranchAndIds(tx, "service_record_case", "service_record_case", branchId, [source.caseId], true);
+        const sourceEmployeeIds = confirmEmployeeIds(source);
+        const employeeIds = household
+            ? [...new Set([...sourceEmployeeIds, ...household.employeeIds])].sort((left, right) => left - right)
+            : sourceEmployeeIds;
+        const caseIds = household?.caseIds ?? [source.caseId];
+        await lockRowsByBranchAndIds(tx, "employee", "employee", branchId, employeeIds, false);
+        await lockRowsByBranchAndIds(tx, "service_record_case", "service_record_case", branchId, caseIds, true);
 
         const scheduleIds = confirmScheduleIds(source).sort((left, right) => left - right);
         await lockRowsByBranchAndIds(tx, "employee_schedule", "employee_schedule", branchId, [...new Set(scheduleIds)], false);
-        await lockCaseChildren(tx, branchId, source.caseId, "service_record_assignment", "service_record_assignment", "service_record_case_id");
-        await lockCaseChildren(tx, branchId, source.caseId, "service_record_day", "service_record_day", "service_record_case_id");
-        await lockCaseChildren(tx, branchId, source.caseId, "eformsign_doc", "eformsign_doc", "service_record_case_id");
+        for (const table of ["service_record_assignment", "service_record_day", "eformsign_doc"]) {
+            for (const caseId of caseIds) {
+                await lockCaseChildren(tx, branchId, caseId, table, table, "service_record_case_id");
+            }
+        }
         await lockClientOwnedContractDocuments(tx, branchId, source.client.id);
     }
 
@@ -4370,9 +4431,12 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         branchId: string,
         source: ServiceRecordEditSource,
         draftId: string,
+        household?: { caseIds: string[]; employeeIds: number[] },
     ): Promise<boolean> {
         await lockRowsByBranchAndIds(tx, "service_record_edit_draft", "service_record_edit_draft", branchId, [draftId], true);
-        await lockCaseChildren(tx, branchId, source.caseId, "service_record_revision", "service_record_revision", "service_record_case_id");
+        for (const caseId of household?.caseIds ?? [source.caseId]) {
+            await lockCaseChildren(tx, branchId, caseId, "service_record_revision", "service_record_revision", "service_record_case_id");
+        }
         // Operation state is a document child and must be locked before jobs
         // in the common order. Only the current revision blocks a new
         // confirmation; retained partial record history is explicitly safe.
