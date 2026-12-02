@@ -2244,8 +2244,8 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             tx, { branchId, clientId }, client.fetalConfirmation === "CONFIRMED",
         );
         const syncRecordIds = new Set(syncRecords.map(({ id }) => id));
-        if (!syncRecordIds.has(source.caseId)) return { editedParticipates: false, participants: [], nonParticipants: [] };
         if (records.length < 2) return { editedParticipates: false, soleRecord: true, participants: [], nonParticipants: [] };
+        if (!syncRecordIds.has(source.caseId)) return { editedParticipates: false, participants: [], nonParticipants: [] };
 
         const participants: ServiceRecordEditHouseholdSnapshot["participants"] = [];
         for (const { id } of syncRecords) {
