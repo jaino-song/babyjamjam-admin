@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createProblemDetails } from "@babyjamjam/shared";
 
+import { MAX_CLIENT_BABY_COUNT } from "@/components/app/clients/client-baby-allocation";
 import { useClientWizardStore } from "@/stores/client-wizard-store";
 
 import NewClientPage from "./page";
@@ -12,7 +13,7 @@ const mockEmployees = [
   { id: 11, name: "박주" }, { id: 12, name: "김보조" }, { id: 13, name: "이보조" }, { id: 14, name: "최보조" },
 ];
 const mockCatalogYears = [2026, 2027];
-const mockPrices = Object.fromEntries(["A가1형", "B가1형", "B가2형", "C가2형"].map((type) => [
+const mockPrices = Object.fromEntries(["A가1형", "B가1형", "B가2형", "C가2형", "D가1형", "D가2형"].map((type) => [
   type, [{ type, duration: "10", fullPrice: "100", grant: "75", actualPrice: "25" }],
 ]));
 const mockEmpty: never[] = [];
@@ -127,6 +128,57 @@ it("renders 주 and 보조 1 only for B2 and adds 보조 2 for C2", () => {
   choose(typeSelect(), "C가2형");
   expect(providerPicker(2)).toBeVisible();
   expect(byPath(providerBase(3))).not.toBeInTheDocument();
+});
+
+it("adds all six D codes and 보조 제공인력 3 for D2, excluding the other picks across all four slots", () => {
+  openWizard({ type: "B가2형", primaryEmployeeId: 11, secondaryEmployeeId: 12 });
+  expect(byPath(providerBase(2))).not.toBeInTheDocument();
+  expect(byPath(providerBase(3))).not.toBeInTheDocument();
+  choose(typeSelect(), "C가2형");
+  expect(providerPicker(2)).toBeVisible();
+  expect(byPath(providerBase(3))).not.toBeInTheDocument();
+  const dCodes = within(typeSelect()).getAllByRole("option").map((option) => option.textContent)
+    .filter((label) => label?.startsWith("D"));
+  expect(dCodes).toEqual(["D가1형", "D통합1형", "D라1형", "D가2형", "D통합2형", "D라2형"]);
+  choose(typeSelect(), "D가1형");
+  expect(byPath(providerBase(3))).not.toBeInTheDocument();
+  choose(typeSelect(), "D가2형");
+  openRegistration(3);
+  fireEvent.click(within(screen.getByRole("dialog", { name: "보조 제공인력 3에 배정" })).getByRole("button", { name: "최보조" }));
+  expect(providerPicker(3)).toHaveValue("14");
+  choose(providerPicker(2), "13");
+  expect([0, 1, 2, 3].map((slot) => byPath(providerBase(slot))?.dataset.excludeIds)).toEqual([
+    "12,13,14", "11,13,14", "11,12,14", "11,12,13",
+  ]);
+  choose(providerPicker(3), "13");
+  expect(providerPicker(3)).toHaveValue("14");
+});
+
+it("asks for 실제 아기 수 for a D type and rejects non-digits, too few and too many", () => {
+  openWizard({ type: "D가2형" });
+  expect(screen.queryByLabelText("실제 아기 수")).not.toBeInTheDocument();
+  choose(fetalSelect(), "SEVERE_TRIPLETS_PLUS");
+  const count = screen.getByRole("spinbutton", { name: "실제 아기 수" });
+  expect(count).toBe(byPath("voucher-card_baby-count-field_input"));
+  expect(count).toHaveAttribute("min", "3");
+  expect(count).toHaveAttribute("max", String(MAX_CLIENT_BABY_COUNT));
+  choose(count, "1e1");
+  expect(store.getState().babyDraft.count).toBe("");
+  next();
+  expect(count).toHaveAccessibleDescription("실제 아기 수를 3명 이상 입력해 주세요.");
+  choose(count, "3");
+  expect(count).not.toHaveAttribute("aria-invalid", "true");
+  choose(fetalSelect(), "QUADRUPLETS_PLUS");
+  expect(count).toHaveAttribute("min", "4");
+  next();
+  expect(count).toHaveAccessibleDescription("실제 아기 수를 4명 이상 입력해 주세요.");
+  choose(count, String(MAX_CLIENT_BABY_COUNT + 1));
+  next();
+  expect(count).toHaveAccessibleDescription("실제 아기 수를 확인해 주세요.");
+  expect(store.getState().currentStep).toBe(1);
+  choose(count, "4");
+  next();
+  expect(store.getState().currentStep).toBe(2);
 });
 
 it.each(["A가1형", "B가1형"])("disables 보조 제공인력 1 for the capacity-1 grade %s", (type) => {

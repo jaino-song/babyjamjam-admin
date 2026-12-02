@@ -46,6 +46,7 @@ import {
   getClientAllocationProblem,
   getClientProviderExcludeIds,
   getProviderSlotView,
+  MAX_CLIENT_BABY_COUNT,
   resolveClientAllocationIntent,
   resolveClientBabyDraft,
 } from "@/components/app/clients/client-baby-allocation";
@@ -125,6 +126,14 @@ const VOUCHER_TYPE_SELECT_OPTIONS = Object.entries(voucherOptions.voucherOptions
   }),
 );
 const VOUCHER_TYPE_OPTIONS = VOUCHER_TYPE_SELECT_OPTIONS.flatMap((group) => group.options);
+// As on desktop, selectable D codes are appended to voucher.json. Admission still uses the price catalog.
+const D_VOUCHER_TYPE_OPTIONS = [1, 2].map((subcode) => ({
+  label: `사태아 이상 또는 중증 삼태아 이상 (인력${subcode === 1 ? 2 : 4})`,
+  options: ["가", "통합", "라"].map((grade) => {
+    const code = `D${grade}${subcode}형`;
+    return { value: code, label: code };
+  }),
+}));
 
 const SERVICE_DAY_FIELDS = ["allowSaturdayService", "allowSundayService", "allowHolidayService"] as const;
 const isServiceDayField = (key: string): boolean => (SERVICE_DAY_FIELDS as readonly string[]).includes(key);
@@ -1874,6 +1883,7 @@ export default function NewClientPage() {
                         options={[
                           { value: "", label: "선택하세요" },
                           ...VOUCHER_TYPE_SELECT_OPTIONS,
+                          ...(isCreatingVoucher ? D_VOUCHER_TYPE_OPTIONS : []),
                         ]}
                         {...allocationControlProps("type", allocationMessage("type"))}
                       />
@@ -1902,6 +1912,32 @@ export default function NewClientPage() {
                             setBabyDraft((current) => ({ ...current, fetalType: option.fetalType }));
                           }}
                           {...allocationControlProps("fetalType", allocationMessage("fetalType"))}
+                        />
+                      </Field>
+                    ) : null}
+                    {isCreatingVoucher && resolvedDraft.minimumCount !== undefined ? (
+                      <Field
+                        data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_baby-count-field"
+                        label="실제 아기 수"
+                        htmlFor="babyCount"
+                        slot={allocationMessage("babyCount")}
+                      >
+                        <Input
+                          id="babyCount"
+                          data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_baby-count-field_input"
+                          type="number"
+                          inputMode="numeric"
+                          min={resolvedDraft.minimumCount}
+                          max={MAX_CLIENT_BABY_COUNT}
+                          value={babyDraft.count}
+                          onChange={(event) => {
+                            const value = event.currentTarget.value;
+                            if (value !== "" && !/^\d+$/.test(value)) return;
+                            clearAllocationFields("babyCount");
+                            setBabyDraft((current) => ({ ...current, count: value }));
+                          }}
+                          error={Boolean(allocationMessage("babyCount"))}
+                          {...allocationControlProps("babyCount", allocationMessage("babyCount"))}
                         />
                       </Field>
                     ) : null}
