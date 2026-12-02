@@ -24,9 +24,9 @@ function createRequest(): NextRequest {
     });
 }
 
-function upstreamConflict(extra: Record<string, unknown>) {
+function upstreamConflict(extra: Record<string, unknown>, code: "REQUEST_CONFLICT" | "EMPLOYEE_SCHEDULE_OVERLAP" = "REQUEST_CONFLICT") {
     const problem = createProblemDetails({
-        code: "REQUEST_CONFLICT",
+        code,
         requestId: "req-draft-confirm",
         outcome: "NOT_APPLIED",
     });
@@ -89,6 +89,34 @@ describe("POST /api/admin/service-records/drafts/[draftId]/confirm", () => {
         expect(body).toMatchObject({ code: "REQUEST_CONFLICT", status: 409 });
         expect(body.blockingReasons).toEqual([{ code: "LOCKED_SESSION_DATE_CHANGED", sessionIndex: 3 }]);
         expect(body).not.toHaveProperty("internalNote");
+    });
+
+    it("keeps only the public record reference on a household blocking reason", async () => {
+        mockPost.mockRejectedValue(upstreamConflict({
+            blockingReasons: [{
+                code: "HOUSEHOLD_SIBLING_BLOCKED",
+                record: { caseId: "case-2", babyName: "둘째아기", privateField: "do not leak" },
+                message: "private",
+            }],
+        }));
+
+        const response = await POST(createRequest(), { params: Promise.resolve({ draftId: "draft-1" }) });
+
+        expect(response.status).toBe(409);
+        const body = await response.json();
+        expect(body.code).toBe("REQUEST_CONFLICT");
+        expect(body.blockingReasons).toEqual([
+            { code: "HOUSEHOLD_SIBLING_BLOCKED", record: { caseId: "case-2", babyName: "둘째아기" } },
+        ]);
+    });
+
+    it("keeps the code of an upstream EMPLOYEE_SCHEDULE_OVERLAP problem", async () => {
+        mockPost.mockRejectedValue(upstreamConflict({}, "EMPLOYEE_SCHEDULE_OVERLAP"));
+
+        const response = await POST(createRequest(), { params: Promise.resolve({ draftId: "draft-1" }) });
+
+        expect(response.status).toBe(409);
+        await expect(response.json()).resolves.toMatchObject({ code: "EMPLOYEE_SCHEDULE_OVERLAP" });
     });
 
     it("keeps a known scheduleCode but drops one outside the allow-list", async () => {
