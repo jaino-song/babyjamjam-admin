@@ -742,6 +742,31 @@ describe("dashboard reconciliation without client cache writes", () => {
     expect(queryClient.getQueryState(dueKey)?.dataUpdatedAt).toBe(fetchedAt);
   });
 
+  it("shows the reconciled name when the GET lands before the first success render", async () => {
+    const displayedNames: (string | undefined)[] = [];
+    const nameOfClientTwo = (value: Displayed) => value?.rows.find(({ id }) => id === clientWithType.id)?.name;
+    const { queryClient, result, wrapper } = dashboardFixture((value) => displayedNames.push(nameOfClientTwo(value)));
+    displayedNames.length = 0;
+    const change = startClientChange("edit", wrapper);
+    await change.started();
+    await waitFor(() => expect(nameOfClientTwo(result.current.data)).toBe(editedName));
+    expect(change.mutation().isPending).toBe(true);
+
+    const newerName = "B other";
+    const newer = { ...serverDue, rows: [row1, { ...clientWithType, name: newerName }, row3] };
+    get.mockResolvedValueOnce(asPage(newer));
+    change.succeed();
+    await waitFor(() => {
+      expect(change.mutation().isSuccess).toBe(true);
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(result.current.isFetching).toBe(false);
+    });
+
+    expect(nameOfClientTwo(queryClient.getQueryData(dueKey))).toBe(newerName);
+    expect(nameOfClientTwo(result.current.data)).toBe(newerName);
+    expect(displayedNames).not.toContain(clientWithType.name);
+  });
+
   it.each(clientChanges)("keeps an acknowledged %s projected after a stale refetch lands while pending", async (kind) => {
     advanceClock();
     const { queryClient, result, rerender, wrapper } = dashboardFixture();

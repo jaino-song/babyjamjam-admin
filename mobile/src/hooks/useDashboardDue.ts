@@ -165,6 +165,26 @@ function isProjectedUpdate(variables: unknown): variables is { id: number; dto: 
     && (type === undefined || type === null || typeof type === "string");
 }
 
+const acknowledgedEditSources = new WeakMap<object, ReadonlyMap<string, number>>();
+
+export function acknowledgeDashboardDueEdit(queryClient: QueryClient, variables: unknown): void {
+  if (!isProjectedUpdate(variables)) return;
+  const sources = new Map<string, number>();
+  for (const query of queryClient.getQueryCache().findAll({ queryKey: dashboardQueryKeys.dueAll() })) {
+    sources.set(query.queryHash, query.state.dataUpdateCount);
+  }
+  acknowledgedEditSources.set(variables, sources);
+}
+
+const selectUpdate = (mutation: Mutation) => {
+  const { status, variables } = mutation.state;
+  // Read the actual mutation variables before useMutationState can share an equal object.
+  const sources = status === "success" && isProjectedUpdate(variables)
+    ? acknowledgedEditSources.get(variables)
+    : undefined;
+  return { ...selectMutation(mutation), sources };
+};
+
 // Reuse the result on quick dashboard revisits to avoid extra requests and contract sync work.
 export const DASHBOARD_DUE_STALE_TIME = 60_000;
 
@@ -196,8 +216,8 @@ export async function fetchDashboardDue({ signal }: { signal?: AbortSignal } = {
   };
 }
 
-type DisplayedSource = { identity: string; updatedAt: number };
-type ObservedEdit = { status: "pending" } | { status: "success"; baseline: string | undefined };
+type DisplayedSource = { queryHash: string; dataUpdateCount: number; updatedAt: number };
+type ObservedEdit = "pending" | "acknowledged" | "reconciled";
 
 export function useDashboardDue() {
   const queryClient = useQueryClient();
@@ -215,7 +235,7 @@ export function useDashboardDue() {
       exact: true,
       predicate: (mutation) => isProjectedUpdate(mutation.state.variables),
     },
-    select: selectMutation,
+    select: selectUpdate,
   });
   const deletes = useMutationState({
     filters: {
@@ -238,9 +258,13 @@ export function useDashboardDue() {
   const queryState = data && !isPlaceholderData ? queryClient.getQueryState(queryKey) : undefined;
   if (queryState) {
     const { queryHash } = queryClient.defaultQueryOptions({ queryKey });
-    const identity = JSON.stringify([queryHash, queryState.dataUpdateCount]);
-    if (lastOwnSource?.identity !== identity || lastOwnSource.updatedAt !== dataUpdatedAt) {
-      lastOwnSource = { identity, updatedAt: dataUpdatedAt };
+    const { dataUpdateCount } = queryState;
+    if (
+      lastOwnSource?.queryHash !== queryHash
+      || lastOwnSource.dataUpdateCount !== dataUpdateCount
+      || lastOwnSource.updatedAt !== dataUpdatedAt
+    ) {
+      lastOwnSource = { queryHash, dataUpdateCount, updatedAt: dataUpdatedAt };
     }
     displayedSource = lastOwnSource;
   }
@@ -248,31 +272,27 @@ export function useDashboardDue() {
   const operations: DashboardDueOperation[] = [];
   let nextEdits: Map<number, ObservedEdit> | undefined;
   const liveUpdateIds = new Set<number>();
-  for (const { mutationId, status, variables, submittedAt } of updates) {
+  for (const { mutationId, status, variables, submittedAt, sources } of updates) {
     liveUpdateIds.add(mutationId);
     let applyEdit = status === "pending";
     const observed = tracking.edits.get(mutationId);
     if (status === "pending" && !observed) {
-      (nextEdits ??= new Map(tracking.edits)).set(mutationId, { status: "pending" });
+      (nextEdits ??= new Map(tracking.edits)).set(mutationId, "pending");
     } else if (status === "success") {
-      if (observed?.status === "pending") {
-        // onSuccess already invalidated the query and restarted any refetch with
-        // existing data. Keep showing the edit until a new answer is displayed.
-        (nextEdits ??= new Map(tracking.edits)).set(mutationId, {
-          status: "success",
-          baseline: displayedSource?.identity,
-        });
-        applyEdit = true;
-      } else if (observed) {
-        applyEdit = displayedSource !== undefined && observed.baseline === displayedSource.identity;
-        if (displayedSource && observed.baseline !== undefined && !applyEdit) {
-          // Do not replay a reconciled edit if the observer returns to that key.
-          (nextEdits ??= new Map(tracking.edits)).set(mutationId, { status: "success", baseline: undefined });
-        }
-      } else {
+      if (!observed) {
         // If pending was never rendered, a fetch after submission could already
         // contain this edit or a newer value. Don't overwrite it in the view.
-        applyEdit = displayedSource !== undefined && displayedSource.updatedAt <= submittedAt;
+        applyEdit = displayedSource !== undefined && sources?.has(displayedSource.queryHash) === true
+          && displayedSource.updatedAt <= submittedAt;
+      } else if (observed !== "reconciled") {
+        // Once acknowledged on a displayed key, switching sources also ends the
+        // projection. Don't replay the edit if the observer returns to that key.
+        applyEdit = displayedSource !== undefined
+          && sources?.get(displayedSource.queryHash) === displayedSource.dataUpdateCount
+          && (observed === "pending" || displayedSource.queryHash === tracking.lastOwnSource?.queryHash);
+        if (observed === "pending" || (displayedSource && !applyEdit)) {
+          (nextEdits ??= new Map(tracking.edits)).set(mutationId, applyEdit ? "acknowledged" : "reconciled");
+        }
       }
     }
     if (applyEdit && isProjectedUpdate(variables)) {
@@ -283,8 +303,7 @@ export function useDashboardDue() {
   for (const id of tracking.edits.keys()) {
     if (!liveUpdateIds.has(id)) (nextEdits ??= new Map(tracking.edits)).delete(id);
   }
-  // Record the actual displayed source and first success together, during render.
-  // An effect would let a render through with the wrong projection.
+  // Remember the displayed source and projection lifecycle during render.
   if (nextEdits || lastOwnSource !== tracking.lastOwnSource) {
     setTracking({ lastOwnSource, edits: nextEdits ?? tracking.edits });
   }
