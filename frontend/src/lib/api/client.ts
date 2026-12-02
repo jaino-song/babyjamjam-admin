@@ -1,6 +1,10 @@
 import axios, { AxiosError, AxiosRequestConfig, InternalAxiosRequestConfig } from "axios";
 import { parse } from "cookie";
 
+import {
+    advanceAppAuthRefreshGeneration,
+    getAppAuthRefreshGeneration,
+} from "@/lib/auth/app-auth-refresh-generation";
 import { isPublicAuthPath } from "@/lib/auth/routes";
 import { resetAuthorityState } from "@/lib/auth/authority-state";
 import { AUTH_USER_QUERY_KEY } from "@/lib/auth/query-keys";
@@ -21,7 +25,6 @@ export const api = axios.create({
 let isRefreshing = false;
 let isRedirectingToLogin = false;
 let appAuthRefreshPromise: Promise<void> | null = null;
-let appAuthRefreshGeneration = 0;
 let failedQueue: Array<{
     resolve: (value?: unknown) => void;
     reject: (reason?: unknown) => void;
@@ -123,7 +126,7 @@ function isAppAuthNonRetryPath(pathname: string): boolean {
 
 export function refreshAppAuthSession(sentAtGeneration?: number): Promise<void> {
     if (appAuthRefreshPromise) return appAuthRefreshPromise;
-    if (sentAtGeneration !== undefined && sentAtGeneration !== appAuthRefreshGeneration) {
+    if (sentAtGeneration !== undefined && sentAtGeneration !== getAppAuthRefreshGeneration()) {
         return Promise.resolve();
     }
 
@@ -143,9 +146,7 @@ export function refreshAppAuthSession(sentAtGeneration?: number): Promise<void> 
             const delay = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 1000;
             await new Promise((resolve) => setTimeout(resolve, delay));
         })
-        .then(() => {
-            appAuthRefreshGeneration += 1;
-        })
+        .then(advanceAppAuthRefreshGeneration)
         .finally(() => {
             appAuthRefreshPromise = null;
         });
@@ -202,7 +203,7 @@ export async function redirectToLoginOnce() {
 api.interceptors.request.use(
     (config: InternalAxiosRequestConfig & RequestRetryState) => {
         if (typeof window !== "undefined") {
-            config._appAuthGeneration = appAuthRefreshGeneration;
+            config._appAuthGeneration = getAppAuthRefreshGeneration();
         }
         // If the request is made from the server, get the token from the headers
         if (typeof document === "undefined" && config.headers?.cookie) {
