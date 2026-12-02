@@ -6,6 +6,7 @@ import {
   babyField,
   clientProviderLabel,
   clientRecordLabel,
+  CLIENT_ALLOCATION_PRIMARY_PROVIDER_REQUIRED_MESSAGE,
   CLIENT_PROVIDER_FIELDS,
   CLIENT_PROVIDER_SLOTS,
   type ClientBabyField,
@@ -215,10 +216,8 @@ export function presentClientWizardErrors(
   return errors.map((problemError, index) => {
     const fieldId = getClientWizardFieldId(problemError, submitted);
     let detail = problemError.detail;
-    // The HTTP problem catalog carries generic field text. Restore the specific server-side
-    // refusal for the empty team, which allocationFieldForPointer maps to the primary field.
     if (fieldId === "primaryEmployeeId" && problemError.pointer === "/providers") {
-      detail = "배정을 만들려면 주 담당 인력이 필요해요.";
+      detail = CLIENT_ALLOCATION_PRIMARY_PROVIDER_REQUIRED_MESSAGE;
     }
     // 고객-04: the server's catalog text does not say what to do; the form shows its own sentence.
     if (fieldId === "serviceStatus") detail = SERVICE_STATUS_BOOKING_REFUSAL;

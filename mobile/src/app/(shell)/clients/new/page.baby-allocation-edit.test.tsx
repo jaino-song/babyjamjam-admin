@@ -752,13 +752,12 @@ it("shows a 409 on /babyCount during a reduction on 실제 아기 수", async ()
 });
 
 it("returns to 주 제공인력 when the server refuses to save an empty booked team", async () => {
-  const detail = "배정을 만들려면 주 담당 인력이 필요해요.";
-  const data = createProblemDetails({
-    code: "VALIDATION_FAILED",
-    requestId: "req-required-team",
-    outcome: "NOT_APPLIED",
-    errors: [{ pointer: "/providers", code: "REQUIRED", detail, location: "body" }],
-  });
+  const formDetail = "배정을 만들려면 주 제공인력이 필요해요.";
+  const data = {
+    ...createProblemDetails({ code: "VALIDATION_FAILED", requestId: "req-required-team", outcome: "NOT_APPLIED" }),
+    // Keep the server's wording in the fixture before the client normalizes it.
+    errors: [{ pointer: "/providers", code: "REQUIRED", detail: "배정을 만들려면 주 담당 인력이 필요해요.", location: "body" }],
+  };
   mockUpdateClient.mockRejectedValueOnce({ response: { status: 400, data } });
   await open(confirmed({
     type: "A가1형",
@@ -780,8 +779,8 @@ it("returns to 주 제공인력 when the server refuses to save an empty booked 
   expect(await saved()).toMatchObject({ providers: [] });
 
   expect(await screen.findByRole("heading", { name: "서비스 설정" })).toBeVisible();
-  expect(provider(0)).toHaveAccessibleDescription(detail);
-  fireEvent.click(screen.getByRole("link", { name: `주 제공인력: ${detail}` }));
+  expect(provider(0)).toHaveAccessibleDescription(formDetail);
+  fireEvent.click(screen.getByRole("link", { name: `주 제공인력: ${formDetail}` }));
   expect(provider(0)).toHaveFocus();
 });
 

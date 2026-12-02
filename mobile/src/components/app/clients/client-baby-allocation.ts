@@ -222,6 +222,9 @@ const RECORD_RANK_LABELS = ["첫째 기록지", "둘째 기록지", "셋째 기�
 const RECORD_RANK_TEMPLATE = "{rank}번째 기록지";
 export const CLIENT_ALLOCATION_STALE_MESSAGE =
     "담당 배정 정보가 바뀌었어요. 이전 화면으로 돌아갔다가 다시 열어 주세요.";
+// 서버 문구는 다른 화면의 용어인 '주 담당 인력'을 쓰므로 이 폼의 용어로 안내한다.
+export const CLIENT_ALLOCATION_PRIMARY_PROVIDER_REQUIRED_MESSAGE =
+    "배정을 만들려면 주 제공인력이 필요해요.";
 
 export function clientRecordRankLabel(rank: number): string {
     return rank <= RECORD_RANK_LABELS.length

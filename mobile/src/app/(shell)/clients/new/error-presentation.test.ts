@@ -25,6 +25,26 @@ it.each([
   expect(getClientWizardFieldStep(fieldId)).toBe(1);
 });
 
+it("uses the wizard's wording for a required empty team", () => {
+  const problem: ProblemError = {
+    pointer: "/providers",
+    code: "REQUIRED",
+    detail: "배정을 만들려면 주 담당 인력이 필요해요.",
+    location: "body",
+  };
+  const emptyTeam = {
+    ...submitted,
+    providers: [],
+    babyAssignments: submitted.babyAssignments.map((row) => ({ ...row, providerSlot: null })),
+  };
+
+  expect(presentClientWizardErrors([problem], "ko", emptyTeam)[0]).toMatchObject({
+    fieldId: "primaryEmployeeId",
+    label: "주 제공인력",
+    detail: "배정을 만들려면 주 제공인력이 필요해요.",
+  });
+});
+
 it("does not guess at indexes outside the request, non-body errors or legacy requests", () => {
   expect(getClientWizardFieldId(error("/providers/2/employeeId"), submitted)).toBeUndefined();
   expect(getClientWizardFieldId({ ...error("/babyCount"), location: "query" }, submitted)).toBeUndefined();
