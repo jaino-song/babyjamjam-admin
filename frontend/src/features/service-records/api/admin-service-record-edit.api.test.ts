@@ -70,12 +70,105 @@ function strictPreview(overrides: Record<string, unknown> = {}) {
     };
 }
 
+const householdPeriod = {
+    before: { startDate: "2026-11-10", endDate: "2026-11-30" },
+    after: { startDate: "2026-11-10", endDate: "2026-12-01" },
+};
+const editedHouseholdRecord = {
+    record: { caseId: "case-1", babyName: null },
+    edited: true,
+    fingerprint: "case-1-fingerprint",
+    period: householdPeriod,
+    assignmentPeriods: [{ assignmentId: "assignment-1", employeeName: "임선녀", ...householdPeriod }],
+    storesPlan: false,
+};
+const otherHouseholdRecord = {
+    ...editedHouseholdRecord,
+    record: { caseId: "case-2", babyName: "하늘" },
+    edited: false,
+    fingerprint: "case-2-fingerprint",
+    storesPlan: true,
+};
+const householdSchedule = { scheduleId: 7, employeeName: null, ...householdPeriod };
+const household = {
+    client: { ...householdPeriod, before: { ...householdPeriod.before, startDate: null } },
+    schedules: [householdSchedule],
+    records: [editedHouseholdRecord, otherHouseholdRecord],
+};
+
 afterEach(() => {
     global.fetch = originalFetch;
     jest.restoreAllMocks();
 });
 
 describe("admin service-record edit API adapter", () => {
+    it("keeps a well-formed household block", () => {
+        const result = normalizeAdminServiceRecordEditPreview(strictPreview({ household }));
+        expect(result.household).toEqual(household);
+        expect(result.blockingReasons).toEqual([]);
+    });
+
+    it.each([
+        ["missing client", { schedules: household.schedules, records: household.records }],
+        ["invalid schedule date", { ...household, schedules: [
+            { ...householdSchedule, after: { ...householdSchedule.after, endDate: "2026-02-30" } },
+        ] }],
+        ["missing fingerprint", { ...household, records: [{
+            record: editedHouseholdRecord.record,
+            edited: true,
+            period: householdPeriod,
+            assignmentPeriods: [],
+            storesPlan: false,
+        }] }],
+        ["records is not an array", { ...household, records: {} }],
+        ["no edited record", { ...household, records: [otherHouseholdRecord] }],
+        ["more than one edited record", { ...household, records: [
+            editedHouseholdRecord, { ...otherHouseholdRecord, edited: true },
+        ] }],
+        ["invalid assignment period", { ...household, records: [{
+            ...editedHouseholdRecord,
+            assignmentPeriods: [...editedHouseholdRecord.assignmentPeriods, { assignmentId: "malformed" }],
+        }] }],
+    ])("blocks the preview when the household block is malformed (%s)", (_label, malformedHousehold) => {
+        const blockingReason = { code: "HOUSEHOLD_SIBLING_BLOCKED", message: "Sibling blocked" };
+        const result = normalizeAdminServiceRecordEditPreview(strictPreview({
+            household: malformedHousehold,
+            blockingReasons: [blockingReason],
+        }));
+        expect(result).not.toHaveProperty("household");
+        expect(result.blockingReasons.map(({ code }) => code)).toEqual([blockingReason.code, "INVALID_PREVIEW_RESPONSE"]);
+    });
+
+    it("does not copy household record sessions or signed sessions", () => {
+        const result = normalizeAdminServiceRecordEditPreview(strictPreview({ household: {
+            ...household,
+            records: [editedHouseholdRecord, {
+                ...otherHouseholdRecord,
+                sessions: [{ sessionIndex: 1, before: householdPeriod.before.startDate, after: householdPeriod.after.startDate }],
+                signedSessions: strictMetadata.signatureMetadata.sessions,
+            }],
+        } }));
+        expect(result.household).toEqual(household);
+    });
+
+    it("keeps the record of a blocking reason and drops a malformed one", () => {
+        const reason = { code: "HOUSEHOLD_SIBLING_BLOCKED", message: "Sibling blocked", sessionIndex: 3 };
+        const result = normalizeAdminServiceRecordEditPreview(strictPreview({ blockingReasons: [
+            { ...reason, record: { caseId: "case-2", babyName: null, extra: "discard" } },
+            { ...reason, record: { caseId: "case-3", babyName: 3 } },
+            { ...reason, record: { caseId: "", babyName: "하늘" } },
+        ] }));
+        expect(result.blockingReasons).toEqual([
+            { ...reason, record: { caseId: "case-2", babyName: null } },
+            reason,
+            reason,
+        ]);
+    });
+
+    it("a preview without a household block has no household key", () => {
+        expect(normalizeAdminServiceRecordEditPreview(strictPreview())).not.toHaveProperty("household");
+    });
+
     it("keeps well-formed preview periods and discards malformed assignment entries", () => {
         const period = {
             before: { startDate: null, endDate: "2026-11-30" },

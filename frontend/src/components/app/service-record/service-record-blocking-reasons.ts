@@ -3,24 +3,31 @@
  *
  * The backend emits one reason per affected session, many of them with
  * developer-English messages. The admin page shows one calm Korean line per
- * code instead, followed by the affected 회차.
+ * code instead, followed by the affected 회차 and records.
  */
+
+import type { ServiceRecordEditHouseholdRecordRef } from "@babyjamjam/shared/types/service-record";
 
 export interface ScheduleBlockingReasonInput {
     code: string;
     message: string;
     sessionIndex?: number;
+    record?: ServiceRecordEditHouseholdRecordRef;
+}
+
+interface ScheduleBlockingReasonOptions {
+    recordLabel?: (record: ServiceRecordEditHouseholdRecordRef) => string;
 }
 
 export interface ScheduleBlockingReasonLine {
     /** Stable key: the code. */
     key: string;
     code: string;
-    /** The sentence without the 회차 suffix. */
+    /** The sentence without the 회차 and record suffix. */
     text: string;
     /** Affected 회차, ascending and unique; empty when no reason named one. */
     sessionIndices: number[];
-    /** The sentence followed by the affected 회차, e.g. "… (1–15회차)". */
+    /** The sentence followed by the affected 회차 and records, e.g. "… (1–15회차, 둘째)". */
     label: string;
 }
 
@@ -50,6 +57,11 @@ const BLOCKING_REASON_COPY: Readonly<Record<string, string>> = {
     UNSUPPORTED_HOLIDAY_YEAR: "공휴일 정보를 확인할 수 없는 연도가 있어요.",
     INVALID_SCHEDULE_VECTOR: GENERIC_BLOCKING_REASON,
     SHARED_HOUSEHOLD_SERVICE_DAYS: "아기별 기록지가 여러 개인 가정은 여기서 서비스 요일을 바꿀 수 없어요.",
+    HOUSEHOLD_SOURCE_UNAVAILABLE: "같은 가정의 다른 기록지를 확인할 수 없어요. 잠시 후 다시 시도해 주세요.",
+    HOUSEHOLD_SIBLING_FINALIZED: "같은 가정의 다른 기록지가 이미 최종 확정되어 날짜를 함께 바꿀 수 없어요.",
+    HOUSEHOLD_SESSION_COUNT_MISMATCH: "같은 가정의 기록지와 회차 수가 달라 날짜를 함께 바꿀 수 없어요.",
+    HOUSEHOLD_SIBLING_BLOCKED: "같은 가정의 기록지에 이 변경을 함께 적용할 수 없어요.",
+    HOUSEHOLD_SCHEDULE_OVERLAP: "바뀌는 기간이 이 고객의 다른 제공인력 일정과 겹쳐요.",
     // Schedule validation (shared util)
     INVALID_DATE: "날짜가 올바르지 않은 회차가 있어요.",
     NON_BUSINESS_DATE: "영업일이 아닌 날짜로 잡힌 회차가 있어요.",
@@ -93,29 +105,34 @@ function unknownCodeText(messages: readonly string[]): string {
 /** One line per code, in first-seen order. */
 export function describeScheduleBlockingReasons(
     reasons: readonly ScheduleBlockingReasonInput[],
+    options?: ScheduleBlockingReasonOptions,
 ): ScheduleBlockingReasonLine[] {
-    const groups = new Map<string, { messages: string[]; sessionIndices: number[] }>();
+    const groups = new Map<string, { messages: string[]; sessionIndices: number[]; recordLabels: Set<string> }>();
     for (const reason of reasons) {
         let group = groups.get(reason.code);
         if (!group) {
-            group = { messages: [], sessionIndices: [] };
+            group = { messages: [], sessionIndices: [], recordLabels: new Set() };
             groups.set(reason.code, group);
         }
         group.messages.push(reason.message);
         if (reason.sessionIndex !== undefined && !group.sessionIndices.includes(reason.sessionIndex)) {
             group.sessionIndices.push(reason.sessionIndex);
         }
+        if (reason.record) {
+            group.recordLabels.add(options?.recordLabel?.(reason.record) ?? (reason.record.babyName?.trim() || "다른 아기"));
+        }
     }
     return [...groups].map(([code, group]) => {
         const text = knownCopy(code) ?? unknownCodeText(group.messages);
         const sessionIndices = [...group.sessionIndices].sort((a, b) => a - b);
         const range = formatSessionIndices(sessionIndices);
+        const suffix = [...(range ? [range] : []), ...group.recordLabels].join(", ");
         return {
             key: code,
             code,
             text,
             sessionIndices,
-            label: range ? `${text.replace(/\.$/, "")} (${range})` : text,
+            label: suffix ? `${text.replace(/\.$/, "")} (${suffix})` : text,
         };
     });
 }

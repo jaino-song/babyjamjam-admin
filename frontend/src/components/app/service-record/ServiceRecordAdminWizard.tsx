@@ -1263,6 +1263,7 @@ export function ServiceRecordAdminWizard({
             )}
             <ServiceRecordEditPreviewDialog open={previewOpen} onOpenChange={(open) => { if (!open) void closePreview(); }}
                 preview={preview} busy={preparing} onConfirm={confirmCommit}
+                caseLabels={Object.fromEntries((overview.cases ?? []).map((item) => [item.caseId, serviceRecordCaseLabel(item)]))}
                 sessionChanges={previewSessionChanges} headerChanges={previewHeaderChanges}
                 confirmBusy={busy} confirmError={error} data-component={`${ADMIN_WIZARD_COMPONENT}_commit-preview`} />
             <AdminServiceDateSheet open={dateDialogOpen} onOpenChange={setDateDialogOpen}

@@ -2,7 +2,9 @@ import { withServiceRecordCase } from "../utils/case-selection";
 import type {
     ServiceRecordEditConfirmResponse,
     ServiceRecordEditContractStage,
+    ServiceRecordEditHouseholdRecordRef,
     ServiceRecordEditPreviewAssignmentPeriod,
+    ServiceRecordEditPreviewHousehold,
     ServiceRecordEditPreviewPeriod,
     ServiceRecordEditSchedule,
 } from "@babyjamjam/shared/types/service-record";
@@ -531,6 +533,41 @@ function normalizeAssignmentPeriods(value: unknown[]): ServiceRecordEditPreviewA
     return periods;
 }
 
+function normalizeHouseholdRecordRef(value: unknown): ServiceRecordEditHouseholdRecordRef | null {
+    if (!isRecord(value) || typeof value.caseId !== "string" || value.caseId === ""
+        || (typeof value.babyName !== "string" && value.babyName !== null)) return null;
+    return { caseId: value.caseId, babyName: value.babyName };
+}
+
+function normalizePreviewHousehold(value: unknown): ServiceRecordEditPreviewHousehold | null {
+    if (!isRecord(value) || !Array.isArray(value.schedules) || !Array.isArray(value.records)) return null;
+    const client = normalizePreviewPeriod(value.client);
+    if (!client) return null;
+
+    const schedules: ServiceRecordEditPreviewHousehold["schedules"] = [];
+    for (const schedule of value.schedules) {
+        if (!isRecord(schedule) || (typeof schedule.employeeName !== "string" && schedule.employeeName !== null)) return null;
+        const scheduleId = positiveInteger(schedule.scheduleId);
+        const before = normalizeRequiredPeriod(schedule.before);
+        const after = normalizeRequiredPeriod(schedule.after);
+        if (scheduleId === null || !before || !after) return null;
+        schedules.push({ scheduleId, employeeName: schedule.employeeName, before, after });
+    }
+
+    const records: ServiceRecordEditPreviewHousehold["records"] = [];
+    for (const entry of value.records) {
+        if (!isRecord(entry) || typeof entry.edited !== "boolean" || typeof entry.fingerprint !== "string"
+            || entry.fingerprint === "" || !Array.isArray(entry.assignmentPeriods) || typeof entry.storesPlan !== "boolean") return null;
+        const record = normalizeHouseholdRecordRef(entry.record);
+        const period = normalizePreviewPeriod(entry.period);
+        const assignmentPeriods = normalizeAssignmentPeriods(entry.assignmentPeriods);
+        if (!record || !period || assignmentPeriods.length !== entry.assignmentPeriods.length) return null;
+        records.push({ record, edited: entry.edited, fingerprint: entry.fingerprint, period, assignmentPeriods, storesPlan: entry.storesPlan });
+    }
+
+    return records.filter(({ edited }) => edited).length === 1 ? { client, schedules, records } : null;
+}
+
 export function normalizeAdminServiceRecordEditPreview(value: unknown): ServiceRecordEditPreviewResponse {
     const payload = isRecord(value) ? value : {};
     const blockingReasonsPresent = Array.isArray(payload.blockingReasons);
@@ -542,11 +579,13 @@ export function normalizeAdminServiceRecordEditPreview(value: unknown): ServiceR
         const code = asString(reason.code);
         const message = asString(reason.message);
         if (!code || !message) return [];
+        const record = normalizeHouseholdRecordRef(reason.record);
         return [{
             code,
             message,
             ...(typeof reason.sessionIndex === "number" ? { sessionIndex: reason.sessionIndex } : {}),
             ...(typeof reason.assignmentId === "string" ? { assignmentId: reason.assignmentId } : {}),
+            ...(record ? { record } : {}),
         }];
     });
     const contentChanges = isRecord(payload.contentChanges) ? payload.contentChanges : {};
@@ -559,6 +598,7 @@ export function normalizeAdminServiceRecordEditPreview(value: unknown): ServiceR
     const signatureResult = normalizeSignatureMetadata(payload.signatureMetadata);
     const documentResult = normalizeDocumentScope(payload.documentScope);
     const period = normalizePreviewPeriod(payload.period);
+    const household = normalizePreviewHousehold(payload.household);
     const draftVersion = positiveInteger(payload.draftVersion);
     const sourceCaseVersion = nonNegativeInteger(payload.sourceCaseVersion);
     const sourceFingerprint = typeof payload.sourceFingerprint === "string" && payload.sourceFingerprint.length > 0;
@@ -594,7 +634,8 @@ export function normalizeAdminServiceRecordEditPreview(value: unknown): ServiceR
         || !hasPreviewEnvelope
         || !provenanceResult.valid
         || !signatureResult.valid
-        || !documentResult.valid;
+        || !documentResult.valid
+        || (payload.household !== undefined && household === null);
     const invalidPreview = envelopeOrMetadataInvalid
         || (!hasLegitimateBlockingProjection && vectorCoverageInvalid);
     const normalizedReasons = [
@@ -630,6 +671,7 @@ export function normalizeAdminServiceRecordEditPreview(value: unknown): ServiceR
         ...(Array.isArray(payload.assignmentPeriods)
             ? { assignmentPeriods: normalizeAssignmentPeriods(payload.assignmentPeriods) }
             : {}),
+        ...(household ? { household } : {}),
         blockingReasons: normalizedReasons,
         signatureMetadata: signatureResult.metadata,
         documentScope: documentResult.scope,
