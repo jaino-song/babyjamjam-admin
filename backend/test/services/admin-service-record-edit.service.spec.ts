@@ -5004,6 +5004,49 @@ describe("AdminServiceRecordEditService resume replan", () => {
             expectKeptHouseholdPeriod(result);
         });
 
+        const soleSnapshot: ServiceRecordEditHouseholdSnapshot = {
+            editedParticipates: false, soleRecord: true, participants: [], nonParticipants: [],
+        };
+
+        function withoutSharedHousehold({ sharedHousehold, ...source }: ServiceRecordEditSource): ServiceRecordEditSource {
+            void sharedHousehold;
+            return source;
+        }
+
+        it("a notes edit on a sole shared record plans its own period", async () => {
+            const source = withHouseholdEnd(householdFixture().source, "2026-09-04");
+            const changes = { sessions: [{ sessionIndex: 1, notes: "수정" }] };
+            const { preview, prepare } = await previewAndConfirmHousehold(source, changes, soleSnapshot);
+            const single = await previewAndConfirm(withoutSharedHousehold(source), changes);
+
+            expect(preview).toHaveProperty("period");
+            const plan = await prepare();
+            const singlePlan = single.prepare();
+            expect(plan.endDate).toBe("2026-09-03");
+            expect(plan.startDate).toBe(singlePlan.startDate);
+            expect(plan.endDate).toBe(singlePlan.endDate);
+            expect(plan.finalizationDueAt).toBe(singlePlan.finalizationDueAt);
+            expect(plan.assignments).toEqual(singlePlan.assignments);
+        });
+
+        it("a date move on a sole shared record has no household part", async () => {
+            const { source } = householdFixture();
+            const { preview, prepare } = await previewAndConfirmHousehold(source, moveHouseholdSession, soleSnapshot);
+            const single = await previewAndConfirm(withoutSharedHousehold(source), moveHouseholdSession);
+            const plan = await prepare();
+
+            function withoutPeriodOperations({ documentJob, contractOperation, receiptOperation, ...rest }: ServiceRecordEditConfirmPlan) {
+                void documentJob;
+                void contractOperation;
+                void receiptOperation;
+                return rest;
+            }
+
+            expect(preview).not.toHaveProperty("household");
+            expect(plan).not.toHaveProperty("household");
+            expect(withoutPeriodOperations(plan)).toEqual(withoutPeriodOperations(single.prepare()));
+        });
+
         it("a shared-household header edit keeps the stored period", async () => {
             const source = withHouseholdEnd(householdFixture().source, "2026-09-04");
             const result = await previewAndConfirm(source, { header: { momName: "수정" } });

@@ -395,6 +395,7 @@ export interface ServiceRecordEditHouseholdParticipant {
 export interface ServiceRecordEditHouseholdSnapshot {
     /** False when the edited record itself is excluded; the confirm then plans as a single record. */
     editedParticipates: boolean;
+    soleRecord?: true;
     /** Every other participating record, in case id order. */
     participants: ServiceRecordEditHouseholdParticipant[];
     nonParticipants: Array<ServiceRecordEditHouseholdRecordRef & { reason: ServiceRecordEditHouseholdExclusionReason }>;

@@ -3411,6 +3411,19 @@ describe("ServiceRecordEditRepository household snapshots", () => {
         expect(loadSource).toHaveBeenCalledWith(tx, branchId, { caseId: sibling.id, writable: true });
     });
 
+    it("one persisted record of a two-baby client gives a non-participating sole snapshot", async () => {
+        const { repository } = householdFixture({ records: [edited] });
+
+        const result = await repository.loadDraftWithSource(branchId, draftId);
+
+        expect(result).toHaveProperty("household", {
+            editedParticipates: false,
+            soleRecord: true,
+            participants: [],
+            nonParticipants: [],
+        });
+    });
+
     it.each([
         { status: "COMPLETED", activeBabyIds: [edited.babyId, sibling.babyId], reason: "finalized" },
         { status: "MIGRATION_REVIEW_REQUIRED", activeBabyIds: [edited.babyId, sibling.babyId], reason: "migration_review" },
