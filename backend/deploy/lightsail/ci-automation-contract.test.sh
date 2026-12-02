@@ -855,9 +855,15 @@ def quote_form_error(line, quote):
             tail_offender, message = quoted_tail_error(line, offender)
             if message:
                 return tail_offender, message
+            if tail_offender < len(line):
+                return tail_offender, (
+                    'text follows the closing quote; a quoted key takes one unquoted value ("key": value), '
+                    'so reword the value without quotes'
+                )
             key = line[opener + 1:plain_start - 1]
+            stripped_key = key.strip()
             remedy = ("reword the value (this key must stay quoted)"
-                      if key.lower() in YAML_SCALAR_KEYS else "use an unquoted key")
+                      if key != stripped_key or stripped_key.lower() in YAML_SCALAR_KEYS else "use an unquoted key")
             return offender, (
                 'a quoted key takes an unquoted value ("key": value); '
                 f'remove the quotes if the value reads the same without them, otherwise {remedy}'
@@ -1494,6 +1500,10 @@ def check_mutations(lines):
     comment_quote = """comments may not contain ' or "; remove it"""
     doubled = "a doubled quote is not accepted; reword the text or use the other kind of quote"
     value_tail = "text follows the closing quote; quote the whole value or reword it"
+    quoted_key_value_tail = (
+        'text follows the closing quote; a quoted key takes one unquoted value ("key": value), '
+        'so reword the value without quotes'
+    )
     item_tail = "text follows the closing quote; reword it so that the whole item is one quoted text"
     key_separator = 'a quoted key must be followed directly by a colon and one space ("key": value)'
     key_quote = 'a key may only be quoted with double quotes ("key": value)'
@@ -1502,7 +1512,7 @@ def check_mutations(lines):
         'a quoted key takes an unquoted value ("key": value); '
         'remove the quotes if the value reads the same without them, otherwise use an unquoted key'
     )
-    scalar_key_unquoted_value = (
+    quoted_key_required = (
         'a quoted key takes an unquoted value ("key": value); '
         'remove the quotes if the value reads the same without them, otherwise reword the value (this key must stay quoted)'
     )
@@ -1552,8 +1562,13 @@ def check_mutations(lines):
         ("quoted-value-tail-order", '    "k": prefix "v" # comment', 17, f'" {generic}'),
         ("quoted-key-and-unclosed-value", '    "k": "abc', 10, unclosed),
         ("quoted-key-and-doubled-quote", "    \"k\": 'it''s'", 14, doubled),
+        ("quoted-key-and-doubled-double-quote", '    "k": "v""w"', 13, doubled),
         ("quoted-key-and-unspaced-comment", '    "k": "v"#c', 13, comment),
         ("quoted-key-and-spaced-comment", '    "k": "v" # c', 13, comment),
+        ("quoted-key-and-value-tail", "    \"k\": 'v'tail", 13, quoted_key_value_tail),
+        ("quoted-key-and-punctuation-after-value", "    \"k\": 'v'?&On", 13, quoted_key_value_tail),
+        ("quoted-key-and-space-after-value", '    "k": "v" x', 13, quoted_key_value_tail),
+        ("quoted-key-and-tagged-value-tail", '    "k": !Sub "v"x', 18, quoted_key_value_tail),
         ("tag-inside-plain-value", '    "k": x !Sub "v"', 17, f'" {generic}'),
         ("text-after-single-quoted-item", "    - 'x' y", 10, item_tail),
         ("text-after-double-quoted-item", '    - "x" y', 10, item_tail),
@@ -1568,8 +1583,11 @@ def check_mutations(lines):
         ("unclosed-quote-column", '    Key: "abc', 10, unclosed),
         ("hash-inside-quoted-key", '      "Support #1": Contact "Ops"', 29, f'" {generic}'),
         ("comment-after-quoted-key", '      "Support Team": Ops # "primary"', 29, comment_quote),
-        ("quoted-boolean-key-and-value", '    "On": "x"', 11, scalar_key_unquoted_value),
-        ("quoted-uppercase-boolean-key-and-value", '    "TRUE": "x"', 13, scalar_key_unquoted_value),
+        ("quoted-boolean-key-and-value", '    "On": "x"', 11, quoted_key_required),
+        ("quoted-uppercase-boolean-key-and-value", '    "TRUE": "x"', 13, quoted_key_required),
+        ("quoted-leading-space-boolean-key-and-value", '    " On": "x"', 12, quoted_key_required),
+        ("quoted-trailing-space-boolean-key-and-value", '    "On ": "x"', 12, quoted_key_required),
+        ("quoted-leading-space-key-and-value", '    " a": "x"', 11, quoted_key_required),
         ("quoted-near-scalar-key-and-value", '    "Online": "x"', 15, unquoted_value),
         ("quoted-key-and-padded-plain-value-with-comment", "    \"k\":  value # it's", 21, comment_quote),
         ("quoted-key-and-padded-comment", '    "k":  # "c"', 13, comment_quote),
