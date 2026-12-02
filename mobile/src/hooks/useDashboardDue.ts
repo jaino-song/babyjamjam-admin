@@ -185,6 +185,19 @@ const selectUpdate = (mutation: Mutation) => {
   return { ...selectMutation(mutation), sources };
 };
 
+function latestSuccessfulFields(updates: readonly ReturnType<typeof selectUpdate>[]) {
+  const byClient = new Map<number, { name?: number; type?: number }>();
+  for (const { mutationId, status, variables } of updates) {
+    if (status !== "success" || !isProjectedUpdate(variables)) continue;
+    const { id, dto } = variables;
+    const fields = byClient.get(id) ?? {};
+    if (dto.name !== undefined) fields.name = Math.max(fields.name ?? -Infinity, mutationId);
+    if (dto.type !== undefined) fields.type = Math.max(fields.type ?? -Infinity, mutationId);
+    byClient.set(id, fields);
+  }
+  return byClient;
+}
+
 // Reuse the result on quick dashboard revisits to avoid extra requests and contract sync work.
 export const DASHBOARD_DUE_STALE_TIME = 60_000;
 
@@ -270,6 +283,7 @@ export function useDashboardDue() {
   }
 
   const operations: DashboardDueOperation[] = [];
+  const latestSuccessByClient = useMemo(() => latestSuccessfulFields(updates), [updates]);
   let nextEdits: Map<number, ObservedEdit> | undefined;
   const liveUpdateIds = new Set<number>();
   for (const { mutationId, status, variables, submittedAt, sources } of updates) {
@@ -296,8 +310,13 @@ export function useDashboardDue() {
       }
     }
     if (applyEdit && isProjectedUpdate(variables)) {
-      const { id, dto: { name, type } } = variables;
-      operations.push({ id, patch: { name, type } });
+      const { id, dto } = variables;
+      const latest = latestSuccessByClient.get(id);
+      // Once the server acknowledges a later edit, replaying an older value for
+      // that field is a mistake. The reconciliation fetch settles the final value.
+      const name = (latest?.name ?? -Infinity) > mutationId ? undefined : dto.name;
+      const type = (latest?.type ?? -Infinity) > mutationId ? undefined : dto.type;
+      if (name !== undefined || type !== undefined) operations.push({ id, patch: { name, type } });
     }
   }
   for (const id of tracking.edits.keys()) {
