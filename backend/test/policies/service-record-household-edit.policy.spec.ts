@@ -3,6 +3,7 @@ import type { ServiceRecordPlannedSession } from "@babyjamjam/shared/types/servi
 
 import {
     assignmentWrites,
+    buildServiceRecordEditPreview,
     resolveServiceRecordScheduleProjection,
     storedServiceDays,
 } from "application/policies/service-record-edit-preview.policy";
@@ -19,6 +20,13 @@ import type {
     ServiceRecordEditSource,
 } from "domain/repositories/service-record-edit.repository.interface";
 import { KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
+
+jest.mock("application/policies/service-record-edit-preview.policy", () => {
+    const actual = jest.requireActual<typeof import("application/policies/service-record-edit-preview.policy")>(
+        "application/policies/service-record-edit-preview.policy",
+    );
+    return { ...actual, buildServiceRecordEditPreview: jest.fn(actual.buildServiceRecordEditPreview) };
+});
 
 const firstDay = "2026-09-07";
 const lastDay = "2026-09-11";
@@ -381,6 +389,32 @@ describe("planServiceRecordHouseholdEdit", () => {
         });
     });
 
+    it("names the first underlying reason that has a session index", () => {
+        const sibling = twinB();
+        const builder = jest.mocked(buildServiceRecordEditPreview);
+        const realBuilder = builder.getMockImplementation();
+        if (!realBuilder) throw new Error("Expected a pass-through preview builder");
+        builder.mockImplementationOnce((mirrorInput) => {
+            expect(mirrorInput.source.caseId).toBe(sibling.caseId);
+            return {
+                ...realBuilder(mirrorInput),
+                blockingReasons: [
+                    { code: "ASSIGNMENT_RANGE_OVERLAP", message: "x" },
+                    { code: "SERVICE_DATE_OUT_OF_RANGE", sessionIndex: 5, message: "y" },
+                ],
+            };
+        });
+
+        expect(planServiceRecordHouseholdEdit(inputFor(source(), sibling))).toEqual({
+            blockingReasons: [{
+                code: "HOUSEHOLD_SIBLING_BLOCKED",
+                message: "A record of this household cannot follow this change",
+                record: recordRef(sibling),
+                sessionIndex: 5,
+            }],
+        });
+    });
+
     it("sibling without a day row still lists the session", () => {
         const twin = twinB();
         const sibling = { ...twin, sessions: twin.sessions.filter(({ sessionIndex }) => sessionIndex !== 5) };
@@ -436,9 +470,36 @@ describe("planServiceRecordHouseholdEdit", () => {
         expect(preview.records[1]).not.toHaveProperty("sessions");
     });
 
+    it("stores an unmoved legacy sibling's vector when only the household end changes", () => {
+        const sibling = { ...withLaterEnd(twinB()), plannedSessions: null };
+        const expected = resolveServiceRecordScheduleProjection(sibling, KR_BUILTIN_CALENDAR.withServiceDays(storedServiceDays(sibling)));
+        expect(expected.blockingReasons).toEqual([]);
+
+        const { plan, preview } = plannedResult(inputFor(source(), sibling));
+        expect(preview.client).toEqual({
+            before: { startDate: firstDay, endDate: lastDay },
+            after: { startDate: firstDay, endDate: laterEnd },
+        });
+        expect(preview.records.map(({ storesPlan }) => storesPlan)).toEqual([false, true]);
+        expect(plan.participants[1]?.materializedPlannedSessions).toEqual(expected.entries);
+        expect(preview.records[1]).not.toHaveProperty("sessions");
+    });
+
+    it("stores an unmoved legacy sibling's vector when no boundary changes", () => {
+        const move = { index: 3, date: "2026-09-10" };
+        const sibling = { ...withStoredDate(withGap(twinB()), move.index, move.date), plannedSessions: null };
+        const expected = resolveServiceRecordScheduleProjection(sibling, KR_BUILTIN_CALENDAR.withServiceDays(storedServiceDays(sibling)));
+        expect(expected.blockingReasons).toEqual([]);
+
+        const { plan, preview } = plannedResult(inputFor(withGap(source()), sibling, move));
+        expect(plan.clientDatesChanged).toBe(false);
+        expect(preview.records.map(({ storesPlan }) => storesPlan)).toEqual([false, true]);
+        expect(plan.participants[1]?.materializedPlannedSessions).toEqual(expected.entries);
+    });
+
     it.each([
         {
-            scenario: "the household start stays unchanged",
+            scenario: "the legacy sibling's session moves",
             makeInput: () => inputFor(source(), { ...twinB(), plannedSessions: null }),
             startDate: firstDay,
         },
@@ -558,6 +619,12 @@ describe("planServiceRecordHouseholdEdit", () => {
         })).not.toBe(fingerprint);
         expect(serviceRecordHouseholdRecordFingerprint({
             ...edited, sessions: edited.sessions.map((row) => row.sessionIndex === 5 ? { ...row, locked: true } : row),
+        })).not.toBe(fingerprint);
+        expect(serviceRecordHouseholdRecordFingerprint({
+            ...edited, sessions: edited.sessions.map((row) => row.sessionIndex === 5 ? { ...row, employeeId: 10 } : row),
+        })).not.toBe(fingerprint);
+        expect(serviceRecordHouseholdRecordFingerprint({
+            ...edited, sessions: edited.sessions.map((row) => row.sessionIndex === 5 ? { ...row, scheduleId: 56 } : row),
         })).not.toBe(fingerprint);
     });
 
