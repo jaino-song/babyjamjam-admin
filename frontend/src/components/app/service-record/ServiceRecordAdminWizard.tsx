@@ -886,23 +886,31 @@ export function ServiceRecordAdminWizard({
                 setPreview(null);
                 const blockingReasons = failure.blockingReasons;
                 const isScheduleOverlap = isRecord(failure.body) && failure.body.code === "EMPLOYEE_SCHEDULE_OVERLAP";
-                if (blockingReasons.length === 0 && !isScheduleOverlap) {
+                if (blockingReasons.length > 0 || isScheduleOverlap) {
+                    const lines = describeScheduleBlockingReasons(blockingReasons.map((r) => ({ ...r, message: "" })), { recordLabel });
+                    if (isScheduleOverlap) {
+                        lines.push(...describeScheduleBlockingReasons([{ code: "HOUSEHOLD_SCHEDULE_OVERLAP", message: "" }], { recordLabel }));
+                    }
+                    const labels = lines
+                        .filter((line) => line.text !== GENERIC_BLOCKING_REASON)
+                        .map((line) => line.label.replace(/\.$/, ""));
+                    const request = commitRequest.current;
+                    if (request) await adminServiceRecordEditApi.discardDraft(request.draftId, request.draftVersion).catch(() => undefined);
                     commitRequest.current = null;
-                    setError("다른 화면에서 수정 확정을 시작해서 이 확인이 취소되었어요. 수정 확정을 다시 눌러 주세요.");
+                    setError(`${labels.join(". ") || "지금은 이 수정을 확정할 수 없어요"}. 수정사항은 이 화면에 남아 있어요.`);
                     return;
                 }
 
-                const lines = describeScheduleBlockingReasons(blockingReasons.map((r) => ({ ...r, message: "" })), { recordLabel });
-                if (isScheduleOverlap) {
-                    lines.push(...describeScheduleBlockingReasons([{ code: "HOUSEHOLD_SCHEDULE_OVERLAP", message: "" }], { recordLabel }));
+                if (isRecord(failure.body) && failure.body.code === "REQUEST_STALE") {
+                    const request = commitRequest.current;
+                    if (request) await adminServiceRecordEditApi.discardDraft(request.draftId, request.draftVersion).catch(() => undefined);
+                    commitRequest.current = null;
+                    setError("확인하는 사이에 관련 정보가 바뀌어 이 확인이 취소되었어요. 수정 확정을 다시 눌러 바뀐 내용을 확인해 주세요. 수정사항은 이 화면에 남아 있어요.");
+                    return;
                 }
-                const labels = lines
-                    .filter((line) => line.text !== GENERIC_BLOCKING_REASON)
-                    .map((line) => line.label.replace(/\.$/, ""));
-                const request = commitRequest.current;
-                if (request) await adminServiceRecordEditApi.discardDraft(request.draftId, request.draftVersion).catch(() => undefined);
+
                 commitRequest.current = null;
-                setError(`${labels.join(". ") || "지금은 이 수정을 확정할 수 없어요"}. 수정사항은 이 화면에 남아 있어요.`);
+                setError("다른 화면에서 수정 확정을 시작해서 이 확인이 취소되었어요. 수정 확정을 다시 눌러 주세요.");
                 return;
             }
         } catch { /* The source cannot be verified: fall through to the refresh modal. */ }

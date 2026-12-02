@@ -2245,6 +2245,61 @@ describe("per-session administrator editing", () => {
         const siblingReason = { code: "HOUSEHOLD_SIBLING_BLOCKED", record: { caseId: "case-2", babyName: "둘째아기" } };
         const siblingRefusal = { code: "REQUEST_CONFLICT", blockingReasons: [siblingReason] };
         const siblingRefusalMessage = "같은 가정의 기록지에 이 변경을 함께 적용할 수 없어요 (둘째아기). 수정사항은 이 화면에 남아 있어요.";
+        const staleMessage = "확인하는 사이에 관련 정보가 바뀌어 이 확인이 취소되었어요. 수정 확정을 다시 눌러 바뀐 내용을 확인해 주세요. 수정사항은 이 화면에 남아 있어요.";
+
+        it("explains a stale confirm inline, discards the preview draft and keeps the edits", async () => {
+            jest.mocked(adminServiceRecordEditApi.confirmDraft).mockRejectedValue(new AdminServiceRecordEditApiError(409, { code: "REQUEST_STALE" }));
+            const { container } = await openWithPending();
+            await startCommit();
+            jest.mocked(adminServiceRecordEditApi.getDraft).mockResolvedValue(unchangedSource);
+            confirmInPreview();
+
+            const alert = await screen.findByRole("alert");
+            expect(alert.textContent).toBe(staleMessage);
+            expect(alert).not.toHaveTextContent(closedDraftMessage);
+            expect(screen.queryByRole("dialog", { name: "수정 내용 확인" })).not.toBeInTheDocument();
+            expect(screen.queryByRole("dialog", { name: refreshModalTitle })).not.toBeInTheDocument();
+            expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정중");
+            expect(screen.getByRole("button", { name: "수정 확정" })).toBeEnabled();
+            expect(adminServiceRecordEditApi.discardDraft).toHaveBeenCalledTimes(1);
+            expect(adminServiceRecordEditApi.discardDraft).toHaveBeenCalledWith(confirmPreviewResponse.draftId, confirmPreviewResponse.draftVersion);
+        });
+
+        it("opens the refresh modal for a stale confirm when the record itself changed", async () => {
+            jest.mocked(adminServiceRecordEditApi.confirmDraft).mockRejectedValue(new AdminServiceRecordEditApiError(409, { code: "REQUEST_STALE" }));
+            await openWithPending();
+            await startCommit();
+            jest.mocked(adminServiceRecordEditApi.getDraft).mockResolvedValue(changedSource);
+            confirmInPreview();
+
+            await screen.findByRole("dialog", { name: refreshModalTitle });
+        });
+
+        it("shows the refusal lines when a stale body also carries blocking reasons", async () => {
+            jest.mocked(adminServiceRecordEditApi.confirmDraft).mockRejectedValue(new AdminServiceRecordEditApiError(409, {
+                code: "REQUEST_STALE",
+                blockingReasons: [siblingReason],
+            }));
+            await openWithPending();
+            await startCommit();
+            confirmInPreview();
+
+            const alert = await screen.findByRole("alert");
+            expect(alert.textContent).toBe(siblingRefusalMessage);
+            expect(alert).not.toHaveTextContent(staleMessage);
+        });
+
+        it("previews again on the next 수정 확정 after a stale confirm", async () => {
+            jest.mocked(adminServiceRecordEditApi.confirmDraft).mockRejectedValue(new AdminServiceRecordEditApiError(409, { code: "REQUEST_STALE" }));
+            await openWithPending();
+            await startCommit();
+            confirmInPreview();
+
+            await screen.findByText(staleMessage);
+            expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledTimes(1);
+            await startCommit();
+            expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledTimes(2);
+        });
 
         it("explains a sibling refusal inline and discards the preview draft without losing the edits", async () => {
             jest.mocked(adminServiceRecordEditApi.confirmDraft).mockRejectedValue(new AdminServiceRecordEditApiError(409, siblingRefusal));
