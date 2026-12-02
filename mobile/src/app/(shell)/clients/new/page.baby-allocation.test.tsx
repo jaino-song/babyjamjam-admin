@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createProblemDetails } from "@babyjamjam/shared";
 
-import { MAX_CLIENT_BABY_COUNT } from "@/components/app/clients/client-baby-allocation";
+import { isClientAllocationBodyTooLarge, MAX_CLIENT_BABY_COUNT } from "@/components/app/clients/client-baby-allocation";
 import { useClientWizardStore } from "@/stores/client-wizard-store";
 
 import NewClientPage from "./page";
@@ -47,6 +47,12 @@ jest.mock("@/hooks/use-navigation-pending", () => ({
 }));
 jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn() } }));
 jest.mock("@/services/api", () => ({ eformsignApi: { getDocument: jest.fn() } }));
+jest.mock("@/components/app/clients/client-baby-allocation", () => {
+  const actual = jest.requireActual<typeof import("@/components/app/clients/client-baby-allocation")>(
+    "@/components/app/clients/client-baby-allocation",
+  );
+  return { ...actual, isClientAllocationBodyTooLarge: jest.fn(actual.isClientAllocationBodyTooLarge) };
+});
 
 // Deliberately let the test picker emit an excluded ID to exercise the wizard's guard,
 // independent of the real picker's search filter.
@@ -342,6 +348,42 @@ it("confirms an unavailable provider and re-posts providers with confirmedUnavai
     ...mockCreateClient.mock.calls[0][0], confirmedUnavailableEmployeeIds: [12],
   });
   expect(mockCreateClient.mock.calls[1][0]).not.toHaveProperty("secondaryEmployeeId");
+});
+
+it.each([false, true])("blocks an oversized D allocation at 실제 아기 수 (provider confirmation: %s)", async (afterConfirmation) => {
+  const check = jest.mocked(isClientAllocationBodyTooLarge);
+  const detail = "실제 아기 수를 확인해 주세요.";
+  if (afterConfirmation) {
+    mockCreateClient.mockRejectedValueOnce({ response: { status: 409, data: {
+      code: "EMPLOYEE_ACTIVATION_CONFIRMATION_REQUIRED", unavailableEmployees: [{ id: 11, name: "박주" }],
+    } } });
+  } else {
+    check.mockReturnValueOnce(true);
+  }
+  openWizard({ type: "D가2형", primaryEmployeeId: 11 });
+  choose(fetalSelect(), "QUADRUPLETS_PLUS");
+  choose(screen.getByRole("spinbutton", { name: "실제 아기 수" }), "4");
+  next();
+  save();
+  if (afterConfirmation) {
+    const dialog = await screen.findByRole("dialog", { name: "제공인력 배정 확인" });
+    check.mockReturnValueOnce(true);
+    fireEvent.click(within(dialog).getByRole("button", { name: "확인" }));
+  }
+
+  expect(await screen.findByText(detail)).toBeVisible();
+  const count = screen.getByRole("spinbutton", { name: "실제 아기 수" });
+  expect(count).toHaveAccessibleDescription(detail);
+  expect(count).toHaveAttribute("aria-invalid", "true");
+  await waitFor(() => expect(count).toHaveFocus());
+  expect(store.getState().currentStep).toBe(1);
+  expect(mockCreateClient).toHaveBeenCalledTimes(afterConfirmation ? 1 : 0);
+  expect(check).toHaveBeenLastCalledWith(expect.objectContaining({
+    name: "테스트 고객", babyCount: 4, babyAssignments: expect.any(Array),
+    ...(afterConfirmation ? { confirmedUnavailableEmployeeIds: [11] } : {}),
+  }));
+  choose(count, "5");
+  expect(count).not.toHaveAccessibleDescription(detail);
 });
 
 it("returns to step 2 when the end date moves the voucher year out of the catalog", async () => {

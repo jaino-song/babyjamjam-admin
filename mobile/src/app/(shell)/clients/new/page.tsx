@@ -44,6 +44,7 @@ import {
   clientRecordLabel,
   clientRecordRankLabel,
   CLIENT_ALLOCATION_STALE_MESSAGE,
+  CLIENT_BABY_COUNT_LIMIT_MESSAGE,
   CLIENT_PROVIDER_FIELDS,
   CLIENT_PROVIDER_SLOTS,
   getClientAllocationProblem,
@@ -53,6 +54,7 @@ import {
   getProviderSlotView,
   getSavedClientBabyRows,
   hasClientAllocationProjection,
+  isClientAllocationBodyTooLarge,
   isFirstMultiBabyAllocation,
   MAX_CLIENT_BABY_COUNT,
   openClientBabyDraft,
@@ -447,6 +449,7 @@ export default function NewClientPage() {
   } | null>(null);
   const [errorState, setErrorState] = useState<NormalizedApiError | null>(null);
   const [allocationSaveMessage, setAllocationSaveMessage] = useState<string | null>(null);
+  const [allocationBodyTooLarge, setAllocationBodyTooLarge] = useState(false);
   const [hasStaleAllocation, setHasStaleAllocation] = useState(false);
   const [failedAllocation, setFailedAllocation] = useState<ClientAllocationWrite>();
   const [clearedAllocationFields, setClearedAllocationFields] = useState<ReadonlySet<ClientWizardFieldId>>(() => new Set());
@@ -543,6 +546,7 @@ export default function NewClientPage() {
     setStartDateConfirmation(null);
     setErrorState(null);
     setAllocationSaveMessage(null);
+    setAllocationBodyTooLarge(false);
     setHasStaleAllocation(false);
     setFailedAllocation(undefined);
     setClearedAllocationFields(new Set());
@@ -1123,6 +1127,7 @@ export default function NewClientPage() {
   }, [pendingDurationConfirmation, serviceDateDurationCheck.periodKey]);
 
   const clearAllocationFields = (...fields: ClientWizardFieldId[]) => {
+    if (fields.includes("babyCount")) setAllocationBodyTooLarge(false);
     if (validatedAllocationField && fields.includes(validatedAllocationField)) {
       setValidatedAllocationField(undefined);
     }
@@ -1372,6 +1377,13 @@ export default function NewClientPage() {
     }
   };
 
+  const rejectOversizedAllocationBody = (dto: CreateClientDto | UpdateClientDto): boolean => {
+    if (dto.providers === undefined || !isClientAllocationBodyTooLarge(dto)) return false;
+    setAllocationBodyTooLarge(true);
+    focusWizardField("babyCount");
+    return true;
+  };
+
   const retryStartDateChange = async (
     startDateChangeMode: NonNullable<UpdateClientDto["startDateChangeMode"]>,
     request?: { id: number; dto: UpdateClientDto },
@@ -1385,6 +1397,10 @@ export default function NewClientPage() {
     try {
       const { startDateDto, employeeDto } = splitEmployeeChangeFromStartDateChange(remembered.dto);
       const retryDto: UpdateClientDto = { ...startDateDto, startDateChangeMode };
+      if (rejectOversizedAllocationBody(retryDto)) {
+        setStartDateConfirmation(null);
+        return;
+      }
       await updateClient.mutateAsync({
         id: remembered.id,
         dto: retryDto,
@@ -1441,6 +1457,7 @@ export default function NewClientPage() {
       || startDateConfirmation || startDateRetryInFlightRef.current
       || hasStaleAllocation || isLoadingEditForm) return;
     setAllocationSaveMessage(null);
+    setAllocationBodyTooLarge(false);
     // The saved period and its duration check depend on the branch calendar.
     if (!calendarReady || endDateUnsupported) {
       // Close the confirmations so they do not hide the calendar notice.
@@ -1607,6 +1624,7 @@ export default function NewClientPage() {
             : undefined,
         });
         endDateGuardSent = updateDto.expectedEndDate !== undefined;
+        if (rejectOversizedAllocationBody(updateDto)) return;
         await updateClient.mutateAsync({ id: editingClientId, dto: updateDto });
       } else {
         const voucherType = store.voucherClient ? store.type || null : null;
@@ -1622,6 +1640,7 @@ export default function NewClientPage() {
               secondaryEmployeeId: store.secondaryEmployeeId,
               type: voucherType,
             };
+        if (rejectOversizedAllocationBody(dto)) return;
         await createClient.mutateAsync(dto);
       }
       setErrorState(null);
@@ -1707,6 +1726,9 @@ export default function NewClientPage() {
   const allocationMessage = (field: ClientWizardFieldId): SlotMessage | null => {
     if (allocationProblem && allocationProblemField === field && validatedAllocationField === field) {
       return { text: allocationProblem.text, tone: "err" };
+    }
+    if (field === "babyCount" && allocationBodyTooLarge) {
+      return { text: CLIENT_BABY_COUNT_LIMIT_MESSAGE, tone: "err" };
     }
     const problem = failedAllocation && structuredErrors.find(({ fieldId }) => fieldId === field);
     return problem ? { text: problem.detail, tone: "err" } : null;

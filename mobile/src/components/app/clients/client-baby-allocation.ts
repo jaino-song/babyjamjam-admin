@@ -17,9 +17,15 @@ import type { Client, ClientAllocationWrite, ClientProvider } from "@/features/c
 
 export const CLIENT_PROVIDER_SLOTS = [0, 1, 2, 3] as const;
 export const CLIENT_PROVIDER_FIELDS = ["primaryEmployeeId", "secondaryEmployeeId", "provider-2", "provider-3"] as const;
+const CLIENT_JSON_BODY_LIMIT_BYTES = 1024 * 1024; // backend/main.ts JSON parser's 1mb limit.
 // Each baby requires a serialized assignment. Beyond this lower bound the full body
 // cannot fit within the API's 1 MiB JSON parser limit, even with the shortest rows.
-export const MAX_CLIENT_BABY_COUNT = Math.floor(1024 * 1024 / ('{"ordinal":1,"providerSlot":0},'.length));
+export const MAX_CLIENT_BABY_COUNT = Math.floor(CLIENT_JSON_BODY_LIMIT_BYTES / ('{"ordinal":1,"providerSlot":0},'.length));
+export const CLIENT_BABY_COUNT_LIMIT_MESSAGE = "실제 아기 수를 확인해 주세요.";
+
+export function isClientAllocationBodyTooLarge(body: ClientAllocationWrite): boolean {
+    return new Blob([JSON.stringify(body)]).size > CLIENT_JSON_BODY_LIMIT_BYTES;
+}
 export type ClientProviderField = typeof CLIENT_PROVIDER_FIELDS[number];
 export type ClientBabyField = `baby-${string}`;
 export type ClientProviderIds = Record<ProviderSlot, number | null>;
@@ -291,7 +297,7 @@ export function getClientAllocationProblem({
     if (!shouldWriteAllocation) return;
     if (!resolvedDraft.rules) return { field: "type", text: "해당 연도에 등록된 바우처 유형을 선택해 주세요." };
     if (!resolvedDraft.option) return { field: "fetalType", text: "태아 유형 선택" };
-    if (resolvedDraft.exceedsRequestLimit) return { field: "babyCount", text: "실제 아기 수를 확인해 주세요." };
+    if (resolvedDraft.exceedsRequestLimit) return { field: "babyCount", text: CLIENT_BABY_COUNT_LIMIT_MESSAGE };
 
     const { allocation, minimumCount, providers, rows } = resolvedDraft;
     if (allocation.status !== "resolved") {
