@@ -427,6 +427,46 @@ it("waits for the picker capacity of the voucher type supplied by the contract",
   expect(await saved()).toEqual({ type: "B가1형" });
 });
 
+async function openWithPendingContractSecondary() {
+  mockLoadingPriceType = "B가2형";
+  const { queryClient, rerender } = await open(unconfirmed({
+    ...signedContract({ type: "B가2형", secondaryEmployeeName: "이보조" }),
+    type: null,
+    providers: [providers[0]],
+  }));
+  go(1);
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "바우처 유형" })).toHaveValue("B가2형"));
+  expect(provider(1)).toHaveDisplayValue("미배정");
+
+  return () => {
+    mockLoadingPriceType = undefined;
+    rerender(<QueryClientProvider client={queryClient}><NewClientPage /></QueryClientProvider>);
+  };
+}
+
+it("keeps the secondary picked while the contract voucher price is loading", async () => {
+  const finishPriceLookup = await openWithPendingContractSecondary();
+  choose(provider(1), "15");
+  expect(provider(1)).toHaveDisplayValue("새담당");
+
+  finishPriceLookup();
+  expect(provider(1)).toHaveDisplayValue("새담당");
+});
+
+it("keeps the secondary empty after a pick and clear while the contract voucher price is loading", async () => {
+  const finishPriceLookup = await openWithPendingContractSecondary();
+  choose(provider(1), "15");
+  expect(provider(1)).toHaveDisplayValue("새담당");
+  choose(provider(1), "");
+  expect(provider(1)).toHaveDisplayValue("미배정");
+
+  finishPriceLookup();
+  expect(provider(1)).toHaveDisplayValue("미배정");
+  go(2);
+  save();
+  expect(await saved()).toEqual({ type: "B가2형" });
+});
+
 it("discards a pending contract secondary when switching to another client", async () => {
   mockLoadingPriceType = "B가2형";
   const { queryClient, rerender } = await open(unconfirmed({

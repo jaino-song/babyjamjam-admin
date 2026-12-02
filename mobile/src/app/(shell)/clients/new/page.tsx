@@ -1131,6 +1131,7 @@ export default function NewClientPage() {
   };
 
   const changeProvider = (slot: ProviderSlot, employeeId: number | null) => {
+    if (slot === 1) pendingContractSecondaryIdRef.current = null;
     if (isEditMode && !allocationSnapshot) {
       if (slot === 0 || slot === 1) setField(CLIENT_PROVIDER_FIELDS[slot], employeeId);
       return;
