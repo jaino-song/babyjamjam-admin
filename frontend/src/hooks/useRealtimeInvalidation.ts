@@ -261,8 +261,8 @@ export function useRealtimeInvalidation(enabled = true, identity: string | null 
                 if (source !== next) return;
                 resetHeartbeat();
                 state.ready = true;
-                // When `resumed: true`, one merged `entity-changed` carries the distinct
-                // missed kinds, or no replay event follows if none are visible.
+                // `resumed: true` only when the cursor was honoured. One merged `entity-changed`
+                // then carries the distinct missed kinds, or no replay event follows if none are visible.
                 settleResume(state, !parseResumed((event as MessageEvent).data));
                 remember(event);
             });
