@@ -99,7 +99,7 @@ function canonicalJson(value: ServiceRecordEditJsonValue): string {
 }
 
 export function serviceRecordHouseholdRecordFingerprint(source: ServiceRecordEditSource): string {
-    const { caseId, requiredSessionCount, startDate, endDate, plannedSessions, caseLifecycle: { status } } = source;
+    const { caseId, caseVersion, requiredSessionCount, startDate, endDate, plannedSessions, caseLifecycle: { status } } = source;
     const statusClass = IMMUTABLE_FINALIZATION_STATUSES.has(status) ? "immutable"
         : status === SERVICE_RECORD_CASE_STATUS.MIGRATION_REVIEW_REQUIRED ? "migration_review" : "open";
     const sessions = [...source.sessions]
@@ -115,7 +115,7 @@ export function serviceRecordHouseholdRecordFingerprint(source: ServiceRecordEdi
             scheduleStartDate: row.scheduleStartDate, scheduleEndDate: row.scheduleEndDate,
             terminated: row.scheduleTerminatedAt !== null,
         }));
-    const payload = { caseId, requiredSessionCount, startDate, endDate, plannedSessions, statusClass, sessions, assignments };
+    const payload = { caseId, caseVersion, requiredSessionCount, startDate, endDate, plannedSessions, statusClass, sessions, assignments };
     return createHash("sha256").update(canonicalJson(payload)).digest("hex");
 }
 

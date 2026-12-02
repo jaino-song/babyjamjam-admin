@@ -415,6 +415,62 @@ describe("planServiceRecordHouseholdEdit", () => {
         });
     });
 
+    it("blocks a sibling whose mirrored dates do not match the request", () => {
+        const sibling = twinB();
+        const builder = jest.mocked(buildServiceRecordEditPreview);
+        const realBuilder = builder.getMockImplementation();
+        if (!realBuilder) throw new Error("Expected a pass-through preview builder");
+        builder.mockImplementationOnce((mirrorInput) => {
+            const preview = realBuilder(mirrorInput);
+            if (mirrorInput.source.caseId !== sibling.caseId) return preview;
+            return {
+                ...preview,
+                after: {
+                    ...preview.after,
+                    sessions: preview.after.sessions.map((session, index) =>
+                        index === 4 ? { ...session, serviceDate: "2026-09-15" } : session),
+                },
+            };
+        });
+
+        expect(planServiceRecordHouseholdEdit(inputFor(source(), sibling))).toEqual({
+            blockingReasons: [{
+                code: "HOUSEHOLD_SIBLING_BLOCKED",
+                message: "A record of this household cannot follow this change",
+                record: recordRef(sibling),
+                sessionIndex: 5,
+            }],
+        });
+    });
+
+    it("names the first indexed reason when several have an index", () => {
+        const sibling = twinB();
+        const builder = jest.mocked(buildServiceRecordEditPreview);
+        const realBuilder = builder.getMockImplementation();
+        if (!realBuilder) throw new Error("Expected a pass-through preview builder");
+        builder.mockImplementationOnce((mirrorInput) => {
+            const preview = realBuilder(mirrorInput);
+            if (mirrorInput.source.caseId !== sibling.caseId) return preview;
+            return {
+                ...preview,
+                blockingReasons: [
+                    { code: "ASSIGNMENT_RANGE_OVERLAP", message: "x" },
+                    { code: "SERVICE_DATE_OUT_OF_RANGE", sessionIndex: 2, message: "y" },
+                    { code: "SERVICE_DATE_OUT_OF_RANGE", sessionIndex: 4, message: "z" },
+                ],
+            };
+        });
+
+        expect(planServiceRecordHouseholdEdit(inputFor(source(), sibling))).toEqual({
+            blockingReasons: [{
+                code: "HOUSEHOLD_SIBLING_BLOCKED",
+                message: "A record of this household cannot follow this change",
+                record: recordRef(sibling),
+                sessionIndex: 2,
+            }],
+        });
+    });
+
     it("sibling without a day row still lists the session", () => {
         const twin = twinB();
         const sibling = { ...twin, sessions: twin.sessions.filter(({ sessionIndex }) => sessionIndex !== 5) };
@@ -626,6 +682,15 @@ describe("planServiceRecordHouseholdEdit", () => {
         expect(serviceRecordHouseholdRecordFingerprint({
             ...edited, sessions: edited.sessions.map((row) => row.sessionIndex === 5 ? { ...row, scheduleId: 56 } : row),
         })).not.toBe(fingerprint);
+        expect(serviceRecordHouseholdRecordFingerprint({
+            ...edited, sessions: edited.sessions.map((row) =>
+                row.sessionIndex === 5 ? { ...row, submittedAt: "2026-09-11T00:00:00.000Z" } : row),
+        })).not.toBe(fingerprint);
+        expect(serviceRecordHouseholdRecordFingerprint({
+            ...edited, sessions: edited.sessions.map((row) =>
+                row.sessionIndex === 5 ? { ...row, clientSignedAt: "2026-09-11T00:00:00.000Z" } : row),
+        })).not.toBe(fingerprint);
+        expect(serviceRecordHouseholdRecordFingerprint({ ...edited, caseVersion: edited.caseVersion + 1 })).not.toBe(fingerprint);
     });
 
     it("13. skips inactive and superseded records but blocks migration review", () => {
@@ -866,7 +931,7 @@ describe("planServiceRecordHouseholdEdit", () => {
             startDate: null, endDate: null, sessions: [], assignments: [],
             plannedSessions: { "2": { a: false, A: true }, "10": [2, 1] },
         };
-        const canonical = '{"assignments":[],"caseId":"canonical-case","endDate":null,"plannedSessions":{"10":[2,1],"2":{"A":true,"a":false}},'
+        const canonical = '{"assignments":[],"caseId":"canonical-case","caseVersion":7,"endDate":null,"plannedSessions":{"10":[2,1],"2":{"A":true,"a":false}},'
             + '"requiredSessionCount":null,"sessions":[],"startDate":null,"statusClass":"open"}';
         expect(serviceRecordHouseholdRecordFingerprint(edited))
             .toBe(createHash("sha256").update(canonical).digest("hex"));
