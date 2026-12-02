@@ -5,7 +5,9 @@ import type {
     ServiceRecordEditPreviewBlockingReason,
     ServiceRecordEditPreviewHousehold,
     ServiceRecordEditPreviewHouseholdRecord,
+    ServiceRecordEditPreviewHouseholdSession,
     ServiceRecordEditPreviewPeriod,
+    ServiceRecordEditSignatureSessionMetadata,
     ServiceRecordPlannedSession,
 } from "@babyjamjam/shared/types/service-record";
 import type { KrBusinessDayCalendar } from "@babyjamjam/shared/utils/business-days";
@@ -26,6 +28,7 @@ import type {
 
 import {
     assignmentWrites,
+    buildServiceRecordEditPreview,
     resolveServiceRecordScheduleProjection,
     storedServiceDays,
     type ServiceRecordEditPreviewWithResume,
@@ -62,12 +65,18 @@ const BLOCKING_MESSAGES: Record<ServiceRecordHouseholdBlockingCode, string> = {
 
 type Period = ServiceRecordEditPreviewPeriod["after"];
 type Vector = ServiceRecordPlannedSession[];
-type SiblingVector = Pick<ReturnType<typeof resolveServiceRecordScheduleProjection>, "entries" | "blockingReasons">;
+type ProjectedSiblingVector = Pick<ReturnType<typeof resolveServiceRecordScheduleProjection>, "entries" | "blockingReasons">;
+type SiblingVector = ProjectedSiblingVector | ProjectedSiblingVector & {
+    before: Vector;
+    signatureSessions: ServiceRecordEditSignatureSessionMetadata[];
+};
 
 interface Participant {
     source: ServiceRecordEditSource;
     edited: boolean;
     vector: Vector;
+    sessions?: ServiceRecordEditPreviewHouseholdSession[];
+    signedSessions?: ServiceRecordEditSignatureSessionMetadata[];
 }
 
 interface AssignmentWrite {
@@ -110,15 +119,68 @@ export function serviceRecordHouseholdRecordFingerprint(source: ServiceRecordEdi
     return createHash("sha256").update(canonicalJson(payload)).digest("hex");
 }
 
-function siblingVector(source: ServiceRecordEditSource, input: ServiceRecordHouseholdEditInput): SiblingVector {
-    const { entries, blockingReasons } = resolveServiceRecordScheduleProjection(
-        source, input.calendar.withServiceDays(storedServiceDays(source)),
-    );
-    return { entries, blockingReasons };
+function movedSessionDates(before: Vector, after: Vector): ServiceRecordEditPreviewHouseholdSession[] {
+    const beforeDates = new Map(before.map(({ sessionIndex, serviceDate }) => [sessionIndex, serviceDate]));
+    return after.flatMap(({ sessionIndex, serviceDate }) => {
+        const previousDate = beforeDates.get(sessionIndex);
+        return previousDate !== undefined && previousDate !== serviceDate
+            ? [{ sessionIndex, before: previousDate, after: serviceDate }]
+            : [];
+    }).sort((left, right) => left.sessionIndex - right.sessionIndex);
 }
 
-function reason(code: ServiceRecordHouseholdBlockingCode, record?: ServiceRecordEditHouseholdRecordRef): ServiceRecordEditPreviewBlockingReason {
-    return { code, message: BLOCKING_MESSAGES[code], ...(record ? { record } : {}) };
+export function serviceRecordHouseholdMirrorChanges(
+    preview: Pick<ServiceRecordEditPreviewWithResume, "before" | "after">,
+): { sessions: Array<{ sessionIndex: number; serviceDate: string }> } {
+    return {
+        sessions: movedSessionDates(preview.before.sessions, preview.after.sessions)
+            .map(({ sessionIndex, after }) => ({ sessionIndex, serviceDate: after })),
+    };
+}
+
+function siblingVector(
+    sibling: ServiceRecordEditSource,
+    input: ServiceRecordHouseholdEditInput,
+    changes: ReturnType<typeof serviceRecordHouseholdMirrorChanges>,
+): SiblingVector {
+    const { entries, blockingReasons } = resolveServiceRecordScheduleProjection(
+        sibling, input.calendar.withServiceDays(storedServiceDays(sibling)),
+    );
+    if (blockingReasons.length > 0 || entries.length === 0
+        || sibling.requiredSessionCount !== input.source.requiredSessionCount
+        || entries.length !== input.preview.after.sessions.length) {
+        return { entries, blockingReasons };
+    }
+
+    const mirror = buildServiceRecordEditPreview({
+        source: sibling,
+        changes,
+        calendar: input.calendar,
+        draftId: "household-mirror",
+        previewId: "household-mirror",
+        draftVersion: 0,
+        sourceCaseVersion: sibling.caseVersion,
+        sourceFingerprint: "",
+    });
+    return {
+        entries: mirror.after.sessions,
+        blockingReasons: mirror.blockingReasons,
+        before: mirror.before.sessions,
+        signatureSessions: mirror.signatureMetadata.sessions,
+    };
+}
+
+function reason(
+    code: ServiceRecordHouseholdBlockingCode,
+    record?: ServiceRecordEditHouseholdRecordRef,
+    sessionIndex?: number,
+): ServiceRecordEditPreviewBlockingReason {
+    return {
+        code,
+        message: BLOCKING_MESSAGES[code],
+        ...(record ? { record } : {}),
+        ...(sessionIndex !== undefined ? { sessionIndex } : {}),
+    };
 }
 
 function recordRef(source: ServiceRecordEditSource): ServiceRecordEditHouseholdRecordRef {
@@ -166,7 +228,7 @@ function participantWrites(participant: Participant, edges: Period, historicalOn
 }
 
 function participantResult(participant: Participant, writes: AssignmentWrite[], schedules: Map<number, Period>, period: Period) {
-    const { source, edited, vector } = participant;
+    const { source, edited, vector, sessions = [], signedSessions = [] } = participant;
     const assignments: ServiceRecordEditConfirmHouseholdAssignment[] = [];
     const assignmentPeriods: ServiceRecordEditPreviewAssignmentPeriod[] = [];
     for (const { assignmentId, scheduleId, stored } of writes) {
@@ -179,7 +241,7 @@ function participantResult(participant: Participant, writes: AssignmentWrite[], 
     }
 
     const fingerprint = serviceRecordHouseholdRecordFingerprint(source);
-    const storesPlan = !edited && source.plannedSessions === null && source.startDate !== period.startDate;
+    const storesPlan = !edited && source.plannedSessions === null && source.startDate !== period.startDate && sessions.length === 0;
     const plan: ServiceRecordEditConfirmHouseholdParticipant = {
         caseId: source.caseId,
         fingerprint,
@@ -198,6 +260,8 @@ function participantResult(participant: Participant, writes: AssignmentWrite[], 
         period: { before: { startDate: source.startDate, endDate: source.endDate }, after: period },
         assignmentPeriods,
         storesPlan,
+        ...(sessions.length > 0 ? { sessions } : {}),
+        ...(signedSessions.length > 0 ? { signedSessions } : {}),
     };
     return { plan, preview };
 }
@@ -206,10 +270,8 @@ export function planServiceRecordHouseholdEdit(input: ServiceRecordHouseholdEdit
     const { source, preview, household } = input;
     if (preview.blockingReasons.length > 0) return { blockingReasons: [] };
     if (preview.warnings !== undefined) return { blockingReasons: [] };
-    const beforeDates = new Map(preview.before.sessions.map((entry) => [entry.sessionIndex, entry.serviceDate]));
-    const movesSession = preview.after.sessions.some(({ sessionIndex, serviceDate }) =>
-        beforeDates.has(sessionIndex) && beforeDates.get(sessionIndex) !== serviceDate);
-    if (!movesSession) return { blockingReasons: [] };
+    const changes = serviceRecordHouseholdMirrorChanges(preview);
+    if (changes.sessions.length === 0) return { blockingReasons: [] };
     if (source.sharedHousehold !== true) return { blockingReasons: [] };
     if (household?.editedParticipates === false) return { blockingReasons: [] };
     if (household === undefined) return { blockingReasons: [reason("HOUSEHOLD_SOURCE_UNAVAILABLE")] };
@@ -223,14 +285,32 @@ export function planServiceRecordHouseholdEdit(input: ServiceRecordHouseholdEdit
     const participants: Participant[] = [{ source, edited: true, vector: preview.after.sessions }];
     const siblings = [...household.participants].sort((a, b) => compare(a.source.caseId, b.source.caseId));
     for (const { source: sibling } of siblings) {
-        const projection = siblingVector(sibling, input);
-        if (projection.blockingReasons.length > 0 || projection.entries.length === 0) {
-            blockingReasons.push(reason("HOUSEHOLD_SIBLING_BLOCKED", recordRef(sibling)));
-        } else if (sibling.requiredSessionCount !== source.requiredSessionCount || projection.entries.length !== preview.after.sessions.length) {
-            blockingReasons.push(reason("HOUSEHOLD_SESSION_COUNT_MISMATCH", recordRef(sibling)));
-        } else {
-            participants.push({ source: sibling, edited: false, vector: projection.entries });
+        const projection = siblingVector(sibling, input, changes);
+        const record = recordRef(sibling);
+        if (!("before" in projection)) {
+            const code = projection.blockingReasons.length > 0 || projection.entries.length === 0
+                ? "HOUSEHOLD_SIBLING_BLOCKED" : "HOUSEHOLD_SESSION_COUNT_MISMATCH";
+            blockingReasons.push(reason(code, record));
+            continue;
         }
+        if (projection.blockingReasons.length > 0) {
+            const firstIndexedReason = projection.blockingReasons.find(({ sessionIndex }) => sessionIndex !== undefined);
+            blockingReasons.push(reason("HOUSEHOLD_SIBLING_BLOCKED", record, firstIndexedReason?.sessionIndex));
+            continue;
+        }
+
+        const mirroredDates = new Map(projection.entries.map(({ sessionIndex, serviceDate }) => [sessionIndex, serviceDate]));
+        const unmatched = changes.sessions.find(({ sessionIndex, serviceDate }) => mirroredDates.get(sessionIndex) !== serviceDate);
+        if (unmatched) {
+            blockingReasons.push(reason("HOUSEHOLD_SIBLING_BLOCKED", record, unmatched.sessionIndex));
+            continue;
+        }
+
+        const sessions = movedSessionDates(projection.before, projection.entries);
+        const movedIndexes = new Set(sessions.map(({ sessionIndex }) => sessionIndex));
+        const signedSessions = projection.signatureSessions.filter(({ sessionIndex, hasSignature, submittedAt }) =>
+            movedIndexes.has(sessionIndex) && (hasSignature === true || submittedAt !== null));
+        participants.push({ source: sibling, edited: false, vector: projection.entries, sessions, signedSessions });
     }
     if (blockingReasons.length > 0) return { blockingReasons };
     participants.sort((a, b) => compare(a.source.caseId, b.source.caseId));
