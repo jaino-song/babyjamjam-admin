@@ -48,6 +48,7 @@ ignoreUntil = 2027-01-31T00:00:00Z
 # reached via Jest 30 (@jest/reporters, jest-config, jest-runtime), including
 # ts-jest, in backend and @babyjamjam/shared devDependencies. No affected glob
 # appears under `pnpm why glob -r --prod`, and repository code does not import it.
+# All three Jest call sites use synchronous glob calls and pass no `signal`.
 # Revisit when a fixed glob is reachable within Jest's dependency ranges or
 # when this entry expires.
 reason = "No fix exists in glob 10.x, and the only affected version is used by Jest test tooling with developer-authored patterns."
@@ -58,27 +59,24 @@ ignoreUntil = 2027-01-31T00:00:00Z
 # Minimatch globparts amplification DoS (CVE-2026-118764) affects >=7.0.0 <11.0.1
 # at optimizationLevel >= 2. Minimatch 3.1.5 predates the affected range and
 # 11.0.10 is fixed.
-# Exposure review (2026-12-02): minimatch 9.0.9 is reached via glob 10.5.0 and
-# Jest 30 (backend and shared tests), and 10.2.4 is reached via
-# @typescript-eslint/typescript-estree (backend, frontend and mobile lint).
-# These are devDependency paths with developer-authored patterns. None of the
-# affected versions appear under `pnpm why minimatch -r --prod`.
+# Exposure review (2026-12-02): `pnpm why minimatch -r` shows 9.0.9 as the only
+# affected version, via glob 10.5.0 and Jest 30 (including ts-jest) in backend
+# and @babyjamjam/shared devDependencies with developer-authored patterns.
+# `pnpm why minimatch -r --prod` shows only fixed minimatch 11.0.10 via
+# glob 14.0.6 and @sentry/nextjs in frontend and mobile.
 # Revisit when a fixed minimatch is reachable within the dependents' ranges
 # or when this entry expires.
-reason = "No fix exists in minimatch 9.x or 10.x, and the affected versions are limited to Jest and TypeScript ESLint tooling."
+reason = "No fix exists in minimatch 9.x, and the only affected version is used by Jest test tooling with developer-authored patterns."
 
-# Exposure review (2026-12-02): `pnpm why minimatch -r` shows affected 9.0.9
-# via glob 10.5.0 and Jest 30 in backend/shared devDependencies, and affected
-# 10.2.4 via @typescript-eslint/typescript-estree in backend/frontend/mobile
-# lint devDependencies. Neither appears under `pnpm why minimatch -r --prod`.
-# The frontend/mobile production dependency chain (@sentry/nextjs, directly
-# and via @sentry/webpack-plugin, then @sentry/bundler-plugins and glob 14.0.6)
-# resolves fixed minimatch 11.0.10. Minimatch 3.1.5 is outside the affected range.
-# No caller of minimatch.escape() or glob's re-exported escape() was found in
-# repository code or the installed consumers of the affected versions.
+# Exposure review (2026-12-02): `pnpm why minimatch -r` shows 9.0.9 as the only
+# affected version, via glob 10.5.0 and Jest 30 (including ts-jest) in backend
+# and @babyjamjam/shared devDependencies. `pnpm why minimatch -r --prod` shows
+# only fixed minimatch 11.0.10 via glob 14.0.6 and @sentry/nextjs in frontend
+# and mobile. The reviewed Jest call sites use neither minimatch.escape()
+# nor glob's re-exported escape().
 # Revisit when a fixed minimatch is reachable within the dependents' ranges
 # or when this entry expires.
 [[IgnoredVulns]]
 id = "GHSA-c859-jr93-m5j4"
 ignoreUntil = 2027-01-31T00:00:00Z
-reason = "No fix exists in minimatch 9.x or 10.x, and the reviewed Jest and TypeScript ESLint paths do not call the affected escape API."
+reason = "No fix exists in minimatch 9.x, and the reviewed Jest paths do not call the affected escape API."
