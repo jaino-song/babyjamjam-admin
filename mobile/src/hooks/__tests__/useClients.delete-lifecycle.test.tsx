@@ -102,3 +102,28 @@ describe("useDeleteClient lifecycle", () => {
     });
   });
 });
+
+it("leaves unobserved dashboard entries untouched and invalidated after a deletion", async () => {
+  mockedApiDelete.mockResolvedValueOnce({ data: undefined });
+  const { queryClient, result } = setup();
+  const entries = [
+    { key: ["dashboard", "due", { day: "2026-12-02" }], group: "starting" },
+    { key: ["dashboard", "due", { day: "2026-12-03" }], group: "ending" },
+  ].map(({ key, group }) => ({
+    key,
+    data: {
+      counts: { starting: Number(group === "starting"), ending: Number(group === "ending"), total: 1 },
+      rows: [{ id: 1, name: "target", due: { group } }],
+    },
+  }));
+  for (const { key, data } of entries) {
+    queryClient.setQueryData(key, data);
+  }
+
+  await result.current.mutateAsync(1);
+
+  for (const { key, data } of entries) {
+    expect(queryClient.getQueryData(key)).toBe(data);
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+  }
+});
