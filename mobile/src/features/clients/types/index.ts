@@ -1,3 +1,4 @@
+import type { ExistingBaby, FetalType, FetalTypeConfirmation, ProviderSlot } from "@babyjamjam/shared";
 import type {
     ClientBadgeKey,
     ClientBadgeStatus,
@@ -76,10 +77,38 @@ export interface Client {
     actionRequired?: ClientActionRequired | null;
     /** 서비스 기록이 확정 단계라 시작일·종료일·서비스 기간을 바꿀 수 없어요. */
     serviceRecordPeriodLocked?: boolean;
+    fetalType?: FetalType | null;
+    fetalConfirmation?: FetalTypeConfirmation | null;
+    babyCount?: number | null;
+    babies?: readonly ExistingBaby[];
+    historicalMaxOrdinal?: number;
+    providers?: readonly ClientProvider[];
+    babyAssignments?: readonly (ExistingBaby & { providerSlot: ProviderSlot | null })[];
+    allocationVersion?: string;
 }
 
+export interface ClientProvider {
+    slot: ProviderSlot;
+    employeeId: number;
+}
+
+export type ClientBabyAssignmentWrite = { providerSlot: ProviderSlot | null } & (
+    | { babyId: string; ordinal?: never }
+    | { ordinal: number; babyId?: never }
+);
+
+export interface ClientAllocationWrite {
+    fetalType: FetalType;
+    babyCount: number;
+    providers: ClientProvider[];
+    voucherIssuanceYear: number;
+    babyAssignments: ClientBabyAssignmentWrite[];
+}
+
+type AllocationProviders = ClientAllocationWrite & { primaryEmployeeId?: never; secondaryEmployeeId?: never };
+
 // Create client DTO - Frontend sends employeeId, backend converts to scheduleId
-export interface CreateClientDto {
+interface CreateClientLegacyDto {
     name: string;
     birthday?: string | null;
     dueDate?: string | null;
@@ -109,8 +138,12 @@ export interface CreateClientDto {
     reuseExistingClient?: boolean;
 }
 
+export type CreateClientAllocationDto =
+    Omit<CreateClientLegacyDto, "primaryEmployeeId" | "secondaryEmployeeId"> & AllocationProviders;
+export type CreateClientDto = (CreateClientLegacyDto & { providers?: never }) | CreateClientAllocationDto;
+
 // Update client DTO - Frontend sends employeeId, backend converts to scheduleId
-export interface UpdateClientDto {
+interface UpdateClientLegacyDto {
     name?: string;
     birthday?: string | null;
     dueDate?: string | null;
@@ -142,6 +175,11 @@ export interface UpdateClientDto {
      */
     expectedEndDate?: string | null;
 }
+
+export type UpdateClientAllocationDto =
+    Omit<UpdateClientLegacyDto, "primaryEmployeeId" | "secondaryEmployeeId"> &
+    AllocationProviders & { expectedAllocationVersion: string };
+export type UpdateClientDto = (UpdateClientLegacyDto & { providers?: never }) | UpdateClientAllocationDto;
 
 // DTO for terminating service
 export interface TerminateServiceDto {

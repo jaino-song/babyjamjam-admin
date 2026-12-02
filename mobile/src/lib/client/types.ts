@@ -1,9 +1,9 @@
 import type { StartDateChangeMode } from "@babyjamjam/shared";
 import type { UpdateClientDto as FeatureUpdateClientDto } from "@/features/clients/types";
 
-export interface UpdateClientDto extends FeatureUpdateClientDto {
+export type UpdateClientDto = FeatureUpdateClientDto & {
     startDateChangeMode?: StartDateChangeMode;
-}
+};
 
 // Re-export the remaining types from the feature module to avoid duplication
 export {
@@ -14,7 +14,12 @@ export {
     type ClientBadgeStatus,
     type ClientBadgeTone,
     type Client,
+    type ClientProvider,
+    type ClientBabyAssignmentWrite,
+    type ClientAllocationWrite,
     type CreateClientDto,
+    type CreateClientAllocationDto,
+    type UpdateClientAllocationDto,
     type TerminateServiceDto,
     type RequestReplacementDto,
     type PaginatedResponse,

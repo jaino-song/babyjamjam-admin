@@ -11,7 +11,7 @@ const period: UpdateClientDto = {
 };
 
 describe("splitEmployeeChangeFromStartDateChange", () => {
-    it.each<UpdateClientDto>([
+    it.each<Pick<UpdateClientDto, "primaryEmployeeId" | "secondaryEmployeeId">>([
         { primaryEmployeeId: 42 },
         { secondaryEmployeeId: null },
         { primaryEmployeeId: 42, secondaryEmployeeId: null },

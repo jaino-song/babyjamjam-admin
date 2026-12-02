@@ -2,6 +2,8 @@ import {
     buildClientUpdatePayload,
     hasServicePeriodChange,
     serializeClientUpdateFields,
+    splitEmployeeChangeFromStartDateChange,
+    type BuildClientUpdatePayloadInput,
     type ClientUpdateFormFields,
 } from "../client-update-payload";
 
@@ -136,6 +138,7 @@ describe("parity with the desktop client update payload", () => {
     type Helper = {
         buildClientUpdatePayload: typeof buildClientUpdatePayload;
         hasServicePeriodChange: typeof hasServicePeriodChange;
+        splitEmployeeChangeFromStartDateChange: typeof splitEmployeeChangeFromStartDateChange;
     };
     const desktop = jest.requireActual(
         "../../../../../../frontend/src/components/app/clients/client-update-payload",
@@ -180,6 +183,58 @@ describe("parity with the desktop client update payload", () => {
         const unchanged = { baseline: stored, current: { ...stored, secondaryEmployeeId: null } };
         expect(buildClientUpdatePayload(unchanged)).toEqual({});
         expect(desktop.buildClientUpdatePayload(unchanged as never)).toEqual({});
+    });
+
+    const allocation: NonNullable<BuildClientUpdatePayloadInput["allocation"]> = {
+        fetalType: "TWINS",
+        babyCount: 2,
+        providers: [{ slot: 0, employeeId: 8 }],
+        voucherIssuanceYear: 2026,
+        babyAssignments: [{ babyId: "saved", providerSlot: 0 }, { ordinal: 2, providerSlot: 0 }],
+        expectedAllocationVersion: "v1",
+    };
+
+    it("matches the desktop allocation PATCH and omits both legacy employee keys", () => {
+        const baseline = { ...stored, secondaryEmployeeId: 4 };
+        const current = { ...baseline, primaryEmployeeId: 8, secondaryEmployeeId: null, address: "인천시 연수구" };
+        const input = { baseline, current, allocation };
+        const result = buildClientUpdatePayload(input);
+        expect(result).toStrictEqual({ address: current.address, ...allocation });
+        expect(result).toStrictEqual(desktop.buildClientUpdatePayload(input as never));
+        expect(result).not.toHaveProperty("primaryEmployeeId");
+        expect(result).not.toHaveProperty("secondaryEmployeeId");
+
+        const { address, primaryEmployeeId, secondaryEmployeeId } = current;
+        expect(JSON.stringify(buildClientUpdatePayload({ baseline, current })))
+            .toBe(JSON.stringify({ address, primaryEmployeeId, secondaryEmployeeId }));
+    });
+
+    it("does not serialize legacy keys from a structurally wider allocation input, even if null", () => {
+        const widerAllocation = { ...allocation, primaryEmployeeId: null, secondaryEmployeeId: null };
+        const result = buildClientUpdatePayload({ baseline: stored, current: stored, allocation: widerAllocation });
+        expect(result).toStrictEqual(allocation);
+    });
+
+    it.each([
+        { label: "empty providers", providers: [] },
+        { label: "staffed providers", providers: allocation.providers },
+    ])("keeps a body with $label whole on the start-date retry", ({ providers }) => {
+        const input = {
+            baseline: stored,
+            current: { ...stored, startDate: "2026-11-03", endDate: "2026-11-16", primaryEmployeeId: 8 },
+            allocation: { ...allocation, providers },
+            allowBusinessDayMismatch: true,
+        };
+        const dto = Object.freeze(buildClientUpdatePayload(input));
+        expect(dto).toStrictEqual(desktop.buildClientUpdatePayload(input as never));
+        expect(dto).toMatchObject({
+            startDate: "2026-11-03", endDate: "2026-11-16", duration: 10,
+            expectedEndDate: "2026-11-13", allowBusinessDayMismatch: true, providers,
+        });
+        const result = splitEmployeeChangeFromStartDateChange(dto);
+        expect(result.startDateDto).toBe(dto);
+        expect(result.employeeDto).toBeNull();
+        expect(result).toEqual(desktop.splitEmployeeChangeFromStartDateChange(dto));
     });
 });
 
