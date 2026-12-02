@@ -1,10 +1,12 @@
 import { withServiceRecordCase } from "../utils/case-selection";
 import type {
     ServiceRecordEditConfirmResponse,
+    ServiceRecordEditConfirmSiblingResult,
     ServiceRecordEditContractStage,
     ServiceRecordEditHouseholdRecordRef,
     ServiceRecordEditPreviewAssignmentPeriod,
     ServiceRecordEditPreviewHousehold,
+    ServiceRecordEditPreviewHouseholdSession,
     ServiceRecordEditPreviewPeriod,
     ServiceRecordEditSchedule,
 } from "@babyjamjam/shared/types/service-record";
@@ -68,6 +70,31 @@ const CONFIRM_DOCUMENT_STATUSES = [
 
 const CONFIRM_STATUSES = ["confirmed", "no_changes"] as const;
 
+function normalizeConfirmSiblings(value: unknown, editedCaseId: string): ServiceRecordEditConfirmSiblingResult[] | undefined {
+    if (!Array.isArray(value) || value.length === 0) return undefined;
+    const siblings: ServiceRecordEditConfirmSiblingResult[] = [];
+    const seen = new Set([editedCaseId]);
+    for (const entry of value) {
+        if (!isRecord(entry) || typeof entry.caseId !== "string" || entry.caseId.length === 0 || seen.has(entry.caseId)) return undefined;
+        const { caseId, revisionId, documentStatus } = entry;
+        const caseVersion = nonNegativeInteger(entry.caseVersion);
+        const revisionNumber = positiveInteger(entry.revisionNumber);
+        if (caseVersion === null
+            || (revisionId !== null && (typeof revisionId !== "string" || revisionId.length === 0))
+            || (entry.revisionNumber !== null && revisionNumber === null)
+            || !CONFIRM_DOCUMENT_STATUSES.includes(documentStatus as (typeof CONFIRM_DOCUMENT_STATUSES)[number])) return undefined;
+        seen.add(caseId);
+        siblings.push({
+            caseId,
+            caseVersion,
+            revisionId,
+            revisionNumber,
+            documentStatus: documentStatus as ServiceRecordEditConfirmSiblingResult["documentStatus"],
+        });
+    }
+    return siblings;
+}
+
 export function normalizeAdminServiceRecordEditConfirm(value: unknown): ServiceRecordEditConfirmResponse {
     const clientId = isRecord(value) ? positiveInteger(value.clientId) : null;
     const draftVersion = isRecord(value) ? positiveInteger(value.draftVersion) : null;
@@ -92,6 +119,7 @@ export function normalizeAdminServiceRecordEditConfirm(value: unknown): ServiceR
         || Number.isNaN(Date.parse(value.confirmedAt))) {
         throw new Error("Invalid service record confirm response");
     }
+    const siblings = normalizeConfirmSiblings(value.siblings, value.caseId);
     return {
         status: value.status as ServiceRecordEditConfirmResponse["status"],
         caseId: value.caseId,
@@ -103,6 +131,7 @@ export function normalizeAdminServiceRecordEditConfirm(value: unknown): ServiceR
         revisionNumber,
         documentStatus: value.documentStatus as ServiceRecordEditConfirmResponse["documentStatus"],
         confirmedAt: value.confirmedAt,
+        ...(siblings ? { siblings } : {}),
     };
 }
 
@@ -358,17 +387,11 @@ interface NormalizedSignatureMetadata {
     valid: boolean;
 }
 
-function normalizeSignatureMetadata(value: unknown): NormalizedSignatureMetadata {
-    if (!isRecord(value)
-        || (value.treatment !== "preserve_existing" && value.treatment !== "manual_review")
-        || (value.evidence !== "observed" && value.evidence !== "unverified")
-        || !Array.isArray(value.sessions)) {
-        return { metadata: UNKNOWN_SIGNATURE_METADATA, valid: false };
-    }
+function normalizeSignatureSessions(value: unknown[]) {
     let valid = true;
     const sessions: ServiceRecordEditSignatureSessionMetadata[] = [];
     const seen = new Set<number>();
-    for (const rawSession of value.sessions) {
+    for (const rawSession of value) {
         if (!isRecord(rawSession)) {
             valid = false;
             continue;
@@ -393,6 +416,17 @@ function normalizeSignatureMetadata(value: unknown): NormalizedSignatureMetadata
         });
     }
     sessions.sort((left, right) => left.sessionIndex - right.sessionIndex);
+    return { sessions, valid };
+}
+
+function normalizeSignatureMetadata(value: unknown): NormalizedSignatureMetadata {
+    if (!isRecord(value)
+        || (value.treatment !== "preserve_existing" && value.treatment !== "manual_review")
+        || (value.evidence !== "observed" && value.evidence !== "unverified")
+        || !Array.isArray(value.sessions)) {
+        return { metadata: UNKNOWN_SIGNATURE_METADATA, valid: false };
+    }
+    const { sessions, valid } = normalizeSignatureSessions(value.sessions);
     return {
         metadata: {
             treatment: value.treatment,
@@ -539,6 +573,22 @@ function normalizeHouseholdRecordRef(value: unknown): ServiceRecordEditHousehold
     return { caseId: value.caseId, babyName: value.babyName };
 }
 
+function normalizePreviewHouseholdSessions(value: unknown): ServiceRecordEditPreviewHouseholdSession[] | null {
+    if (!Array.isArray(value)) return null;
+    const sessions: ServiceRecordEditPreviewHouseholdSession[] = [];
+    const seen = new Set<number>();
+    for (const entry of value) {
+        if (!isRecord(entry)) return null;
+        const sessionIndex = positiveInteger(entry.sessionIndex);
+        const { before, after } = entry;
+        if (sessionIndex === null || seen.has(sessionIndex)
+            || !isValidDateOnly(before) || !isValidDateOnly(after) || before === after) return null;
+        seen.add(sessionIndex);
+        sessions.push({ sessionIndex, before, after });
+    }
+    return sessions.sort((left, right) => left.sessionIndex - right.sessionIndex);
+}
+
 function normalizePreviewHousehold(value: unknown): ServiceRecordEditPreviewHousehold | null {
     if (!isRecord(value) || !Array.isArray(value.schedules) || !Array.isArray(value.records)) return null;
     const client = normalizePreviewPeriod(value.client);
@@ -562,7 +612,31 @@ function normalizePreviewHousehold(value: unknown): ServiceRecordEditPreviewHous
         const period = normalizePreviewPeriod(entry.period);
         const assignmentPeriods = normalizeAssignmentPeriods(entry.assignmentPeriods);
         if (!record || !period || assignmentPeriods.length !== entry.assignmentPeriods.length) return null;
-        records.push({ record, edited: entry.edited, fingerprint: entry.fingerprint, period, assignmentPeriods, storesPlan: entry.storesPlan });
+        const hasSessions = Object.hasOwn(entry, "sessions");
+        const hasSignedSessions = Object.hasOwn(entry, "signedSessions");
+        if (entry.edited && (hasSessions || hasSignedSessions)) return null;
+        if (hasSignedSessions && !hasSessions) return null;
+
+        const sessions = hasSessions ? normalizePreviewHouseholdSessions(entry.sessions) : [];
+        if (!sessions) return null;
+        let signedSessions: ServiceRecordEditSignatureSessionMetadata[] = [];
+        if (hasSignedSessions) {
+            if (!Array.isArray(entry.signedSessions)) return null;
+            const signatures = normalizeSignatureSessions(entry.signedSessions);
+            const sessionIndexes = new Set(sessions.map(({ sessionIndex }) => sessionIndex));
+            if (!signatures.valid || signatures.sessions.some(({ sessionIndex }) => !sessionIndexes.has(sessionIndex))) return null;
+            signedSessions = signatures.sessions;
+        }
+        records.push({
+            record,
+            edited: entry.edited,
+            fingerprint: entry.fingerprint,
+            period,
+            assignmentPeriods,
+            storesPlan: entry.storesPlan,
+            ...(sessions.length > 0 ? { sessions } : {}),
+            ...(signedSessions.length > 0 ? { signedSessions } : {}),
+        });
     }
 
     return records.filter(({ edited }) => edited).length === 1 ? { client, schedules, records } : null;
