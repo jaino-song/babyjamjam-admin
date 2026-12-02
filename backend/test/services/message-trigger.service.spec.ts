@@ -7938,42 +7938,72 @@ describe("MessageTriggerService", () => {
             expect(persistedJobs[0]?.payload.catchUp).toBeUndefined();
         });
 
-        it("refreshes an older immediate catch-up hold without touching a newer non-batched hold of the same rule", async () => {
+        it.each([
+            { scenario: "refreshes an older immediate catch-up hold", status: "pending", catchUp: true },
+            { scenario: "recovers an older immediate catch-up needs_setup job", status: "needs_setup", catchUp: true },
+            { scenario: "leaves an older non-catch-up immediate needs_setup job dormant", status: "needs_setup", catchUp: false },
+        ])("$scenario without touching a newer non-batched hold of the same rule", async ({ status, catchUp }) => {
             const rule = createRule();
-            const sync = createSyncService();
-            const { service, ruleRepository, jobRepository, prisma } = sync;
+            const { service, ruleRepository, jobRepository, prisma, history } = createSyncService();
             const source = await prisma.client.findFirst();
             const heldAt = new Date();
-            const catchUpAt = new Date(heldAt.getTime() - 5 * 60_000);
+            const olderAt = new Date(heldAt.getTime() - 5 * 60_000);
             const heldRecipe = buildClientMessageRecipe(rule, source, heldAt);
-            const catchUpRecipe = buildClientMessageRecipe(rule, source, catchUpAt);
-            if (!heldRecipe || !catchUpRecipe) throw new Error("Expected both greeting recipes");
+            const olderRecipe = buildClientMessageRecipe(rule, source, olderAt);
+            if (!heldRecipe || !olderRecipe) throw new Error("Expected both greeting recipes");
             const held = Object.assign(MessageTriggerJobEntity.create(heldRecipe), {
                 id: "held-immediate-greeting", nextAttemptAt: new Date(heldAt.getTime() + 60 * 60_000),
             });
-            const catchUp = Object.assign(MessageTriggerJobEntity.create(catchUpRecipe), {
-                id: "older-catch-up-greeting", createdAt: catchUpAt, nextAttemptAt: held.nextAttemptAt,
+            const older = Object.assign(MessageTriggerJobEntity.create(olderRecipe), {
+                id: "older-immediate-greeting", createdAt: olderAt, nextAttemptAt: held.nextAttemptAt,
             });
-            catchUp.payload.catchUp = {
-                batchId: `client:1:${catchUpAt.toISOString()}`, sequence: 1, intervalMinutes: 1,
-                originalScheduledFor: catchUpAt.toISOString(), predecessorDedupeKey: null,
+            if (status === "needs_setup") older.markNeedsSetup("필수 정보 누락 (name)");
+            if (catchUp) older.payload.catchUp = {
+                batchId: `client:1:${olderAt.toISOString()}`, sequence: 1, intervalMinutes: 1,
+                originalScheduledFor: olderAt.toISOString(), predecessorDedupeKey: null,
             };
-            const old = structuredClone(held);
-            const catchUpMetadata = structuredClone(catchUp.payload.catchUp);
+            const heldBefore = Object.assign(structuredClone(held), { canceledByUser: false });
+            const olderBefore = Object.assign(structuredClone(older), { canceledByUser: false });
+            history.set(held.dedupeKey, heldBefore);
+            history.set(older.dedupeKey, olderBefore);
             ruleRepository.findActiveByEventTypes.mockResolvedValue([rule]);
             ruleRepository.findByIdIncludingGlobal.mockResolvedValue(rule);
-            jobRepository.findQuietHeldClientJobs.mockResolvedValue([structuredClone(catchUp), structuredClone(held)]);
-            jobRepository.findPendingByRuleIdsAndClientId.mockResolvedValue([catchUp, held]);
+            jobRepository.findQuietHeldClientJobs.mockResolvedValue(status === "pending"
+                ? [structuredClone(older), structuredClone(held)] : [structuredClone(held)]);
+            jobRepository.findPendingByRuleIdsAndClientId.mockResolvedValue([older, held]);
+            const cancel = jobRepository.cancelPendingForRuleGeneration;
+            cancel.mockImplementationOnce(async (scopeBranch, ruleId, _date, _stale, reason, scope?: MessageTriggerJobCancellationScope) => {
+                const ids: string[] = [];
+                for (const row of history.values()) {
+                    if (row.branchId !== scopeBranch || row.ruleId !== ruleId || row.clientId !== scope?.clientId) continue;
+                    if (row.status === "needs_setup" && (scope?.needsSetup !== "within_window"
+                        || row.scheduledFor.getTime() <= Date.now() - PAST_OCCURRENCE_GRACE_MS)) continue;
+                    if (row.status === "pending" && scope?.exceptUnchangedJobs?.some((exception) =>
+                        JSON.stringify(exception) === JSON.stringify(reviewedState(row)))) continue;
+                    history.set(row.dedupeKey, Object.assign(structuredClone(row), { status: "canceled" as const, cancelReason: reason }));
+                    ids.push(row.id);
+                }
+                return cancelReport(scope, ids);
+            });
             prisma.client.findFirst.mockResolvedValue({ ...source, ...phoneChange });
 
             await service.syncClientRulesForClient(branchId, 1, false);
 
-            expect(jobRepository.cancelPendingForRuleGeneration).not.toHaveBeenCalled();
-            expect(jobRepository.upsertPendingForRuleGeneration.mock.calls.map(([job]) => job)).toEqual([expect.objectContaining({
-                id: catchUp.id, dedupeKey: catchUp.dedupeKey, recipientPhone: phoneChange.phone,
-                payload: expect.objectContaining({ catchUp: catchUpMetadata }),
-            })]);
-            expect(structuredClone(held)).toEqual(old);
+            expect(history.get(held.dedupeKey)).toEqual(heldBefore);
+            expect(structuredClone(held)).toEqual(expect.objectContaining(reviewedState(heldBefore)));
+            if (catchUp && status === "needs_setup") {
+                expect(cancel).toHaveBeenCalledTimes(1);
+                expect(cancel).toHaveBeenCalledWith(branchId, rule.id, rule.updatedAt, false, "Client data changed", {
+                    clientId: 1, needsSetup: "within_window", exceptUnchangedJobs: [reviewedState(heldBefore)], reportCanceledJobIds: true,
+                });
+            } else {
+                expect(cancel).not.toHaveBeenCalled();
+            }
+            expect(jobRepository.upsertPendingForRuleGeneration.mock.calls.map(([job]) => job)).toEqual(catchUp ? [expect.objectContaining({
+                id: older.id, dedupeKey: older.dedupeKey, status: "pending", recipientPhone: phoneChange.phone,
+                payload: expect.objectContaining({ catchUp: olderBefore.payload.catchUp }),
+            })] : []);
+            if (!catchUp) expect([...history.values()]).toEqual([heldBefore, olderBefore]);
         });
 
         it.each([
