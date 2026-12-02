@@ -104,8 +104,8 @@ export function serviceRecordHouseholdRecordFingerprint(source: ServiceRecordEdi
         : status === SERVICE_RECORD_CASE_STATUS.MIGRATION_REVIEW_REQUIRED ? "migration_review" : "open";
     const sessions = [...source.sessions]
         .sort((left, right) => left.sessionIndex - right.sessionIndex || compare(left.id, right.id))
-        .map(({ sessionIndex, serviceDate, locked, submittedAt, clientSignedAt }) => ({
-            sessionIndex, serviceDate, locked, submitted: submittedAt !== null, signed: clientSignedAt !== null,
+        .map(({ sessionIndex, serviceDate, scheduleId, employeeId, locked, submittedAt, clientSignedAt }) => ({
+            sessionIndex, serviceDate, scheduleId, employeeId, locked, submitted: submittedAt !== null, signed: clientSignedAt !== null,
         }));
     const assignments = [...source.assignments]
         .sort((left, right) => compare(left.scheduleId, right.scheduleId) || compare(left.id, right.id))
@@ -241,7 +241,7 @@ function participantResult(participant: Participant, writes: AssignmentWrite[], 
     }
 
     const fingerprint = serviceRecordHouseholdRecordFingerprint(source);
-    const storesPlan = !edited && source.plannedSessions === null && source.startDate !== period.startDate && sessions.length === 0;
+    const storesPlan = !edited && source.plannedSessions === null && sessions.length === 0;
     const plan: ServiceRecordEditConfirmHouseholdParticipant = {
         caseId: source.caseId,
         fingerprint,
