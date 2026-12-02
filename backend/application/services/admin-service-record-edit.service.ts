@@ -57,6 +57,7 @@ import {
     type CreateServiceRecordEditDraftInput,
     type IServiceRecordEditRepository,
     type ServiceRecordEditDraft,
+    type ServiceRecordEditConfirmCasePlan,
     type ServiceRecordEditConfirmHouseholdPlan,
     type ServiceRecordEditConfirmPlan,
     type ServiceRecordEditConfirmStage,
@@ -1382,6 +1383,19 @@ export class AdminServiceRecordEditService {
             });
         }
 
+        // Refuse sibling moves until confirm can plan them.
+        const movingSibling = provisional.household?.records.find((entry) => !entry.edited && entry.sessions?.length);
+        if (movingSibling) {
+            throw new ConflictException({
+                ...codeOnlyProblemBody("REQUEST_CONFLICT"),
+                blockingReasons: [{
+                    code: "HOUSEHOLD_SIBLING_BLOCKED",
+                    message: "A record of this household cannot follow this change",
+                    record: movingSibling.record,
+                }],
+            });
+        }
+
         const sourceChanges = asJsonRecord(draft.changes);
         const headerChanges = asJsonRecord(sourceChanges?.["header"]);
         const header = {
@@ -1407,7 +1421,85 @@ export class AdminServiceRecordEditService {
             throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
         }
 
-        const afterByIndex = new Map(provisional.after.sessions.map((entry) => [entry.sessionIndex, entry]));
+        const casePlan = this.buildCasePlan({
+            source,
+            preview: provisional,
+            period: { startDate: effectiveStart, endDate: effectiveEnd },
+            header,
+            bySession,
+            changed,
+            branchId,
+            actorUserId,
+            jobDraftId: draft.id,
+            revisionFactsSource,
+        });
+
+        if (this.hasSharedHouseholdServiceDaysConflict(source, clientServiceDays)) {
+            throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "SERVICE_RECORD_SHARED_SERVICE_DAYS" });
+        }
+        const materializedPlannedSessions = materializedEndDate === undefined
+            ? undefined
+            : { plannedSessions: casePlan.plannedSessions, endDate: materializedEndDate };
+        let assignments: ServiceRecordEditConfirmPlan["assignments"];
+        if (householdPlan) {
+            const edited = householdPlan.participants.find(({ caseId }) => caseId === source.caseId);
+            if (!edited) throw new Error("A household plan must include the edited record");
+            const changedScheduleIds = new Set(householdPlan.schedules.filter(({ datesChanged }) => datesChanged)
+                .map(({ scheduleId }) => scheduleId));
+            assignments = edited.assignments.map(({ assignmentId, scheduleId, startDate, endDate, datesChanged }) => ({
+                assignmentId,
+                scheduleId,
+                startDate,
+                endDate,
+                datesChanged: datesChanged || changedScheduleIds.has(scheduleId),
+            }));
+        } else {
+            // A resume replan writes the boundary the preview showed; other edits keep the outer-edge rule.
+            assignments = resumePlan ? resumePlan.assignmentWrites : confirmAssignmentWrites(source, provisional.after.sessions);
+        }
+
+        return {
+            status: changed ? "confirmed" : "no_changes",
+            sourceFingerprint: fingerprint,
+            caseId: casePlan.caseId,
+            clientId: source.client.id,
+            formVersion: casePlan.formVersion,
+            requiredSessionCount: casePlan.requiredSessionCount,
+            startDate: effectiveStart,
+            endDate: effectiveEnd,
+            header,
+            plannedSessions: casePlan.plannedSessions,
+            sessions: casePlan.sessions,
+            newSessions: casePlan.newSessions,
+            assignments,
+            revision: casePlan.revision,
+            dispatchContext: casePlan.dispatchContext,
+            documentStatus: casePlan.documentStatus,
+            documentJob: casePlan.documentJob,
+            contractOperation: casePlan.contractOperation,
+            receiptOperation: casePlan.receiptOperation,
+            ...(clientServiceDays ? { clientServiceDays } : {}),
+            ...(materializedPlannedSessions ? { materializedPlannedSessions } : {}),
+            ...(finalizationDueAt && (changed || resumePlan || materializedPlannedSessions) ? { finalizationDueAt } : {}),
+            ...(resumePlan ? { tokenExpiryMode: "raise_only" as const } : {}),
+            ...(householdPlan ? { household: householdPlan } : {}),
+        };
+    }
+
+    private buildCasePlan(args: {
+        source: SourceSnapshot;
+        preview: ServiceRecordEditPreviewWithResume;
+        period: { startDate: string | null; endDate: string | null };
+        header: SourceSnapshot["header"];
+        bySession: Map<number, ConfirmSessionPatch>;
+        changed: boolean;
+        branchId: string;
+        actorUserId: string;
+        jobDraftId: string;
+        revisionFactsSource?: ServiceRecordEditRevisionFactsSource;
+    }): ServiceRecordEditConfirmCasePlan {
+        const { source, header, bySession, changed, branchId, actorUserId, revisionFactsSource } = args;
+        const afterByIndex = new Map(args.preview.after.sessions.map((entry) => [entry.sessionIndex, entry]));
         const sessions: ServiceRecordEditConfirmSessionUpdate[] = source.sessions.map((day) => {
             const patch = bySession.get(day.sessionIndex);
             const projected = afterByIndex.get(day.sessionIndex);
@@ -1423,7 +1515,7 @@ export class AdminServiceRecordEditService {
             };
         });
 
-        const beforeByIndex = new Map(provisional.before.sessions.map((entry) => [entry.sessionIndex, entry]));
+        const beforeByIndex = new Map(args.preview.before.sessions.map((entry) => [entry.sessionIndex, entry]));
         const newSessions: ServiceRecordEditConfirmNewSession[] = [];
         for (const patch of bySession.values()) {
             if (source.sessions.some((day) => day.sessionIndex === patch.sessionIndex)) continue;
@@ -1444,7 +1536,7 @@ export class AdminServiceRecordEditService {
         }
         newSessions.sort((left, right) => left.sessionIndex - right.sessionIndex);
 
-        const plannedSessions = jsonValue(provisional.after.sessions);
+        const plannedSessions = jsonValue(args.preview.after.sessions);
         const effectiveRows = source.sessions.map((day) => {
             const update = sessions.find((session) => session.sourceRowId === day.sourceRowId);
             const original = beforeByIndex.get(day.sessionIndex)?.originalDate ?? day.serviceDate;
@@ -1498,24 +1590,24 @@ export class AdminServiceRecordEditService {
             // no provider identity is invented for renderer eligibility.
             branchName: source.branchName ?? null,
             clientId: source.client.id,
-            requiredSessionCount: provisional.requiredSessionCount,
-            startDate: effectiveStart,
-            endDate: effectiveEnd,
+            requiredSessionCount: args.preview.requiredSessionCount,
+            startDate: args.period.startDate,
+            endDate: args.period.endDate,
             formVersion: source.formVersion,
             caseLifecycle: source.caseLifecycle,
             header,
             plannedSessions,
             sessions: revisionSessions,
             newSessions: futureRows,
-            signatureMetadata: provisional.signatureMetadata,
-            documentScope: provisional.documentScope,
+            signatureMetadata: args.preview.signatureMetadata,
+            documentScope: args.preview.documentScope,
             completeness,
         });
         const revisionFingerprint = createHash("sha256")
             .update(stableStringify(revisionPayload))
             .digest("hex");
         const periodChanged = !source.sharedHousehold && (
-            provisional.after.startDate !== source.startDate || provisional.after.endDate !== source.endDate
+            args.preview.after.startDate !== source.startDate || args.preview.after.endDate !== source.endDate
         );
         const documentStatus = completeness === "partial"
             ? "waiting_for_completion"
@@ -1528,8 +1620,8 @@ export class AdminServiceRecordEditService {
                 revisionId: null,
                 revisionNumber: null,
                 businessFingerprint: revisionFingerprint,
-                plannedSessionCount: provisional.requiredSessionCount,
-                plannedSessionDates: provisional.after.sessions.map((entry) => ({
+                plannedSessionCount: args.preview.requiredSessionCount,
+                plannedSessionDates: args.preview.after.sessions.map((entry) => ({
                     sessionIndex: entry.sessionIndex,
                     serviceDate: entry.serviceDate,
                 })),
@@ -1540,7 +1632,7 @@ export class AdminServiceRecordEditService {
             : null;
         const documentJob = changed && dispatchContext
             ? {
-                requestKey: `service-record-revision:${source.caseId}:${draft.id}`,
+                requestKey: `service-record-revision:${source.caseId}:${args.jobDraftId}`,
                 activeKey: `service-record-revision:${source.caseId}`,
                 payload: {
                     kind: "service_record_revision",
@@ -1566,7 +1658,7 @@ export class AdminServiceRecordEditService {
          * capture is available.  A missing contract/token is an explicit
          * not-required outcome and does not block a later confirmation.
          */
-        const documentScope = provisional.documentScope;
+        const documentScope = args.preview.documentScope;
         const contractDocumentId = documentScope.contract.currentDocumentId;
         const contractScopeKnown = documentScope.evidence === "observed";
         // Contract/receipt facts are captured by the repository only after the
@@ -1576,15 +1668,15 @@ export class AdminServiceRecordEditService {
         const targetFieldMap = periodChanged && revisionFactsSource
             ? buildServiceRecordRevisionTargetFieldMap(
                 revisionFactsSource.document,
-                provisional.after.startDate,
-                provisional.after.endDate,
+                args.preview.after.startDate,
+                args.preview.after.endDate,
             )
             : { fields: null, missingFacts: [] };
         const targetPeriod = {
-            startDate: provisional.after.startDate,
-            endDate: provisional.after.endDate,
-            receiptPeriod: provisional.after.startDate && provisional.after.endDate
-                ? `${provisional.after.startDate}~${provisional.after.endDate}`
+            startDate: args.preview.after.startDate,
+            endDate: args.preview.after.endDate,
+            receiptPeriod: args.preview.after.startDate && args.preview.after.endDate
+                ? `${args.preview.after.startDate}~${args.preview.after.endDate}`
                 : "",
             fields: targetFieldMap.fields ?? {},
         };
@@ -1618,8 +1710,8 @@ export class AdminServiceRecordEditService {
                     ...targetPeriod,
                     fields: buildServiceRecordRevisionTargetFieldMap(
                         receiptDocument,
-                        provisional.after.startDate,
-                        provisional.after.endDate,
+                        args.preview.after.startDate,
+                        args.preview.after.endDate,
                     ).fields ?? {},
                 },
             })
@@ -1655,8 +1747,8 @@ export class AdminServiceRecordEditService {
                         sourceStage: documentScope.contract.stage,
                         sourceEvidence: documentScope.evidence,
                         targetPeriod: {
-                            startDate: provisional.after.startDate,
-                            endDate: provisional.after.endDate,
+                            startDate: args.preview.after.startDate,
+                            endDate: args.preview.after.endDate,
                         },
                         periodChanged,
                         revision: revisionPayload,
@@ -1708,8 +1800,8 @@ export class AdminServiceRecordEditService {
                         kind: "receipt_refresh",
                         businessFingerprint: revisionFingerprint,
                         expected: {
-                            serviceStartDate: provisional.after.startDate,
-                            serviceEndDate: provisional.after.endDate,
+                            serviceStartDate: args.preview.after.startDate,
+                            serviceEndDate: args.preview.after.endDate,
                             receivedDate: null,
                             amount: null,
                         },
@@ -1745,44 +1837,13 @@ export class AdminServiceRecordEditService {
             }
             : null;
 
-        if (this.hasSharedHouseholdServiceDaysConflict(source, clientServiceDays)) {
-            throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "SERVICE_RECORD_SHARED_SERVICE_DAYS" });
-        }
-        const materializedPlannedSessions = materializedEndDate === undefined
-            ? undefined
-            : { plannedSessions, endDate: materializedEndDate };
-        let assignments: ServiceRecordEditConfirmPlan["assignments"];
-        if (householdPlan) {
-            const edited = householdPlan.participants.find(({ caseId }) => caseId === source.caseId);
-            if (!edited) throw new Error("A household plan must include the edited record");
-            const changedScheduleIds = new Set(householdPlan.schedules.filter(({ datesChanged }) => datesChanged)
-                .map(({ scheduleId }) => scheduleId));
-            assignments = edited.assignments.map(({ assignmentId, scheduleId, startDate, endDate, datesChanged }) => ({
-                assignmentId,
-                scheduleId,
-                startDate,
-                endDate,
-                datesChanged: datesChanged || changedScheduleIds.has(scheduleId),
-            }));
-        } else {
-            // A resume replan writes the boundary the preview showed; other edits keep the outer-edge rule.
-            assignments = resumePlan ? resumePlan.assignmentWrites : confirmAssignmentWrites(source, provisional.after.sessions);
-        }
-
         return {
-            status: changed ? "confirmed" : "no_changes",
-            sourceFingerprint: fingerprint,
             caseId: source.caseId,
-            clientId: source.client.id,
             formVersion: source.formVersion,
-            requiredSessionCount: provisional.requiredSessionCount,
-            startDate: effectiveStart,
-            endDate: effectiveEnd,
-            header,
+            requiredSessionCount: args.preview.requiredSessionCount,
             plannedSessions,
             sessions,
             newSessions,
-            assignments,
             revision: changed
                 ? {
                     branchId,
@@ -1794,7 +1855,7 @@ export class AdminServiceRecordEditService {
                         startDate: source.startDate,
                         endDate: source.endDate,
                         header: source.header,
-                        plannedSessions: provisional.before.sessions,
+                        plannedSessions: args.preview.before.sessions,
                         sessions: source.sessions.map((session) => ({
                             sessionIndex: session.sessionIndex,
                             serviceDate: session.serviceDate,
@@ -1808,7 +1869,7 @@ export class AdminServiceRecordEditService {
                         })),
                     }),
                     plannedSessions,
-                    provenance: jsonValue(provisional.provenance),
+                    provenance: jsonValue(args.preview.provenance),
                     formVersionAtConfirm: source.formVersion,
                     snapshotReference: null,
                 }
@@ -1818,11 +1879,6 @@ export class AdminServiceRecordEditService {
             documentJob,
             contractOperation,
             receiptOperation,
-            ...(clientServiceDays ? { clientServiceDays } : {}),
-            ...(materializedPlannedSessions ? { materializedPlannedSessions } : {}),
-            ...(finalizationDueAt && (changed || resumePlan || materializedPlannedSessions) ? { finalizationDueAt } : {}),
-            ...(resumePlan ? { tokenExpiryMode: "raise_only" as const } : {}),
-            ...(householdPlan ? { household: householdPlan } : {}),
         };
     }
 
