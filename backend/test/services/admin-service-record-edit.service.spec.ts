@@ -4380,6 +4380,32 @@ describe("AdminServiceRecordEditService resume replan", () => {
                 });
             });
 
+            it("uses the sibling's earlier start in the plan and revision without changing the edited vector", async () => {
+                const { source, sibling, household } = householdFixture();
+                const siblingStart = "2026-08-31";
+                const laterSibling = withPeriod(sibling, laterEnd, storedEnd);
+                const [firstSession, ...laterSessions] = Array.isArray(laterSibling.plannedSessions) ? laterSibling.plannedSessions : [];
+                if (!firstSession || typeof firstSession !== "object" || Array.isArray(firstSession)) {
+                    throw new Error("expected sibling session 1");
+                }
+                const earlierSibling = {
+                    ...laterSibling,
+                    startDate: siblingStart,
+                    sessions: sibling.sessions.map((day) => day.sessionIndex === 1 ? { ...day, serviceDate: siblingStart } : day),
+                    plannedSessions: [{ ...firstSession, serviceDate: siblingStart, originalDate: siblingStart }, ...laterSessions],
+                };
+                const { preview, prepare } = await previewAndConfirmHousehold(withPeriod(source, storedEnd, storedEnd), moveSessionEarlier, {
+                    ...household,
+                    participants: [{ source: earlierSibling }],
+                });
+                const plan = await prepare();
+
+                expect(preview.after.startDate).toBe(source.startDate);
+                expect(plan.household?.startDate).toBe(siblingStart);
+                expect(plan.startDate).toBe(siblingStart);
+                expect(plan.revision?.payload).toMatchObject({ startDate: siblingStart });
+            });
+
             it("the deadline uses the household end", async () => {
                 const { prepare } = await previewEarlierSession();
                 const plan = await prepare();
