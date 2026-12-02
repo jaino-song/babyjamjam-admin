@@ -9,6 +9,7 @@ import {
     type EntityChangeKind,
 } from "application/services/entity-change-event-bus.service";
 import { tenantContextStore } from "../tenant/tenant-context.store";
+import { collectDeferredEntityChangeHint } from "./entity-change-deferral";
 import { isEntityChangeHintsSuppressed } from "./entity-change-suppression";
 
 /**
@@ -19,6 +20,7 @@ import { isEntityChangeHintsSuppressed } from "./entity-change-suppression";
  * Only committed writes are announced: a write inside a `$transaction` is buffered and handed to
  * the bus after the transaction commits, and dropped if it rejects (see `runInEntityChangeScope`).
  * Writes wrapped in `withoutEntityChangeHints` are never announced.
+ * Hints raised inside `deferEntityChangeHints` are announced once per batch when it settles.
  */
 
 const logger = new Logger("EntityChangeExtension");
@@ -294,7 +296,9 @@ function safeEmit(bus: { emit(input: EntityChangeInput): void }, branchIds: Arra
     try {
         for (const kind of kinds) {
             for (const branchId of branchIds) {
-                bus.emit({ branchId, kind });
+                if (!collectDeferredEntityChangeHint(bus, branchId, kind)) {
+                    bus.emit({ branchId, kind });
+                }
             }
         }
     } catch (error) {
