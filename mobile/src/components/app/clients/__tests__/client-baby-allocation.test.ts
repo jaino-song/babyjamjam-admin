@@ -112,6 +112,25 @@ describe("parity with the real desktop baby allocation helper", () => {
         }
     });
 
+    // Desktop client-baby-allocation.ts:73–97: a fixed primary owner follows slot 0 even when it is empty.
+    it.each<[string, ClientProviderIds]>([
+        ["all providers cleared", noProviders],
+        ["only slot 0 cleared", { ...allProviders, 0: null }],
+    ])("matches saved twin rows when %s", (_label, ids) => {
+        const draft: ClientBabyDraft = { ...draftFor("TWINS"), owners: { "baby-b1": 0, "baby-b2": 0 } };
+        const input = {
+            ...inputFor("B가2형", draft, ids),
+            babies: [{ babyId: "b1", ordinal: 1 }, { babyId: "b2", ordinal: 2 }],
+            historicalMaxOrdinal: 2,
+        };
+        const { allocation } = resolveClientBabyDraft(input);
+        const { allocation: desktopAllocation } = desktop.resolveClientBabyDraft(input);
+        expect(desktopAllocation.status).toBe("resolved");
+        expect(getClientBabyRows(allocation, draft.owners)).toEqual(
+            desktop.getClientBabyRows(desktopAllocation, draft.owners),
+        );
+    });
+
     it("uses the Korean rank and provider labels from the desktop locale", () => {
         const ranks = [copy["record-1"], copy["record-2"], copy["record-3"], copy["record-4"], copy["record-5"], copy["record-6"]];
         expect(ranks.map((_, index) => clientRecordRankLabel(index + 1))).toEqual(ranks);
@@ -229,6 +248,10 @@ describe("getClientAllocationProblem", () => {
         ["count too large", { ...gradeD, draft: draftFor("QUADRUPLETS_PLUS", String(MAX_CLIENT_BABY_COUNT + 1)) }, { shouldWriteAllocation: true }, { field: "babyCount", text: copy["count-too-large"] }],
         // ClientFormDialog.tsx:1460–1463: resolve the offending provider row back to its slot.
         ["duplicate provider", { ...twins, ids: { ...allProviders, 1: 12 } }, { shouldWriteAllocation: true }, { field: "secondaryEmployeeId", text: copy["invalid-providers"] }],
+        // ClientFormDialog.tsx:1460–1463: list index 1 points to slot 2 when slot 1 is empty.
+        ["duplicate provider in slot 2 with slot 1 empty",
+            inputFor("C가2형", draftFor("TRIPLETS"), { ...noProviders, 0: 12, 2: 12 }),
+            { shouldWriteAllocation: true }, { field: "provider-2", text: copy["invalid-providers"] }],
         // ClientFormDialog.tsx:1465–1468: unresolved D type interpolates its minimum count.
         ["below minimum count", gradeD, { shouldWriteAllocation: true }, { field: "babyCount", text: copy["required-count"].replace("{min}", "4") }],
         // ClientFormDialog.tsx:1465–1468: a non-digit D count is unresolved and uses the same copy.
