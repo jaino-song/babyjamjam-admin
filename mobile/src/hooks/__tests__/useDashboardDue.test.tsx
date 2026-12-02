@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { keepPreviousData, QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { useLayoutEffect } from "react";
+import { createContext, useContext, useLayoutEffect } from "react";
 
 import { api } from "@/lib/api/client";
 import { dashboardQueryKeys, fetchDashboardDue, patchClientInDashboardDue, removeClientFromDashboardDue, useDashboardDue } from "../useDashboardDue";
@@ -1034,7 +1034,7 @@ describe("dashboard reconciliation without client cache writes", () => {
     await waitFor(() => expectClientTwoHidden(remounted.result.current.data));
   });
 
-  it("does not project an unseen acknowledged edit over a prefetch that landed after submission", async () => {
+  it("projects an unseen acknowledged edit over a pre-commit prefetch until the mount refetch lands", async () => {
     advanceClock();
     const queryClient = createDashboardQueryClient();
     const wrapper = dashboardWrapper(queryClient);
@@ -1051,7 +1051,9 @@ describe("dashboard reconciliation without client cache writes", () => {
     const displayed: Displayed[] = [];
     const { result } = mountDashboard(wrapper, (value) => displayed.push(value));
     expect(get).toHaveBeenCalledTimes(2);
-    expectProjection(displayed[0], newerDue);
+    expectProjection(displayed[0], editedDue);
+    displayed.forEach((value) => expectProjection(value, editedDue));
+    displayed.length = 0;
     act(() => refresh.resolve(asPage(newerDue)));
     await waitFor(() => expect(result.current.isFetching).toBe(false));
     displayed.forEach((value) => expectProjection(value, newerDue));
@@ -1307,5 +1309,304 @@ describe("dashboard projection during the first load and day change", () => {
     const fetched = { ...newer, asOf: nextDay };
     act(() => newDayRequest.resolve(asPage(fetched)));
     await waitFor(() => expect(dashboard.result.current.data).toEqual(fetched));
+  });
+});
+
+describe("dashboard snapshot identity at acknowledgement", () => {
+  const reconciledRow = { ...clientWithType, name: newerDue.rows[1].name, type: "premium" };
+  const reconciledDue = {
+    ...newerDue,
+    rows: [row1, reconciledRow, row3],
+  };
+
+  beforeEach(() => {
+    pendingPatch.mockReset();
+  });
+
+  it("does not apply an unseen edit over its completed reconciliation GET on the same clock tick", async () => {
+    const wallClock = jest.spyOn(Date, "now").mockReturnValue(Date.now());
+    const client = createDashboardQueryClient();
+    client.setQueryData(dueKey, serverDue);
+    const wrapper = dashboardWrapper(client);
+    const observer = new QueryObserver(client, {
+      queryKey: dueKey, queryFn: fetchDashboardDue, staleTime: 60_000,
+    });
+    const stop = observer.subscribe(() => {});
+    try {
+      const mutation = renderHook(useUpdateClient, { wrapper });
+      expect(client.getQueryState(dueKey)?.dataUpdateCount).toBe(1);
+      get.mockResolvedValueOnce(asPage(reconciledDue));
+      pendingPatch.mockResolvedValueOnce({ data: { id: 2 } });
+      await act(async () => {
+        await mutation.result.current.mutateAsync({ id: 2, dto: { name: editedName } });
+      });
+      await waitFor(() => expect(client.getQueryData(dueKey)).toEqual(reconciledDue));
+      expect(get).toHaveBeenCalledTimes(1);
+      const [edit] = client.getMutationCache().getAll();
+      expect(edit.state.status).toBe("success");
+      expect(client.getQueryState(dueKey)).toMatchObject({
+        dataUpdatedAt: edit.state.submittedAt, dataUpdateCount: 2, fetchStatus: "idle",
+      });
+      const dashboard = renderHook(useDashboardDue, { wrapper });
+      expect(dashboard.result.current.isFetching).toBe(false);
+      expect(dashboard.result.current.data?.rows[1]?.name).toBe(reconciledRow.name);
+    } finally {
+      stop();
+      wallClock.mockRestore();
+    }
+  });
+
+  it("shows a reconciliation GET inside the first placeholder render when the GET beat the rollover", async () => {
+    const client = createDashboardQueryClient();
+    client.setQueryData(dueKey, serverDue);
+    const wrapper = dashboardWrapper(client);
+    const request = deferPatch();
+    const reconcile = deferred<ReturnType<typeof asPage>>();
+    const nextDayRequest = deferred<ReturnType<typeof asPage>>();
+    const dashboard = renderHook(useDashboardDue, { wrapper });
+    const mutation = renderHook(useUpdateClient, { wrapper });
+    get.mockReturnValueOnce(reconcile.promise).mockReturnValueOnce(nextDayRequest.promise);
+    let done!: Promise<unknown>;
+    act(() => { done = mutation.result.current.mutateAsync({ id: 2, dto: { name: editedName } }); });
+    await waitFor(() => expect(dashboard.result.current.data?.rows[1]?.name).toBe(editedName));
+    expect(client.getQueryState(dueKey)?.dataUpdateCount).toBe(1);
+    await act(async () => {
+      request.resolve({ data: { id: 2 } });
+      await done;
+    });
+    await waitFor(() => expect(mutation.result.current.isSuccess).toBe(true));
+    expect(dashboard.result.current.data?.rows[1]?.name).toBe(editedName);
+    const watch = deferred<void>();
+    const stop = client.getQueryCache().subscribe((event) => {
+      if (event.type === "updated" && event.query.state.dataUpdateCount === 2) watch.resolve();
+    });
+    try {
+      await act(async () => {
+        reconcile.resolve(asPage(reconciledDue));
+        await watch.promise;
+        expect(client.getQueryData(dueKey)).toEqual(reconciledDue);
+        // Roll over before TanStack delivers the old query's landing notification to React.
+        koreaToday.mockReturnValue(new Date(nextDay + "T03:00:00Z"));
+        dashboard.rerender();
+      });
+      expect(client.getQueryState(nextDueKey)?.fetchStatus).toBe("fetching");
+      expect(client.getQueryData(nextDueKey)).toBeUndefined();
+      // The placeholder got the reconciled snapshot. The type exists only on that snapshot.
+      expect(dashboard.result.current.data?.rows[1]?.type).toBe(reconciledRow.type);
+      expect(dashboard.result.current.data?.rows[1]?.name).toBe(reconciledRow.name);
+    } finally {
+      stop();
+    }
+  });
+
+  it("keeps an acknowledged edit at rollover when only a pre-commit GET replaced the underlying snapshot", async () => {
+    const client = createDashboardQueryClient();
+    client.setQueryData(dueKey, serverDue);
+    const wrapper = dashboardWrapper(client);
+    const request = deferPatch();
+    const beforeCommit = deferred<ReturnType<typeof asPage>>();
+    const nextDayRequest = deferred<ReturnType<typeof asPage>>();
+    const unusedReconcile = deferred<ReturnType<typeof asPage>>();
+    const renamingOtherClient = { ...row3, name: "Other client's new value" };
+    const dashboard = renderHook(useDashboardDue, { wrapper });
+    const mutation = renderHook(useUpdateClient, { wrapper });
+    get.mockReturnValueOnce(beforeCommit.promise).mockReturnValueOnce(unusedReconcile.promise)
+      .mockReturnValueOnce(nextDayRequest.promise);
+    let done!: Promise<unknown>;
+    act(() => { done = mutation.result.current.mutateAsync({ id: 2, dto: { name: editedName } }); });
+    await waitFor(() => expect(dashboard.result.current.data?.rows[1]?.name).toBe(editedName));
+    let fetched!: Promise<unknown>;
+    act(() => { fetched = client.invalidateQueries({ queryKey: dueKey }); });
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      beforeCommit.resolve(asPage({ ...serverDue, rows: [row1, clientWithType, renamingOtherClient] }));
+      await fetched;
+      expect(client.getQueryState(dueKey)?.dataUpdateCount).toBe(2);
+      expect(dashboard.result.current.data?.rows[2]?.name).toBe(row3.name);
+      request.resolve({ data: { id: 2 } });
+      await done;
+      koreaToday.mockReturnValue(new Date(nextDay + "T03:00:00Z"));
+      dashboard.rerender();
+    });
+    await waitFor(() => expect(mutation.result.current.isSuccess).toBe(true));
+    expect(client.getQueryData(nextDueKey)).toBeUndefined();
+    expect(dashboard.result.current.data?.rows[2]?.name).toBe(renamingOtherClient.name);
+    expect(dashboard.result.current.data?.rows[1]?.name).toBe(editedName);
+  });
+
+  it("lets reconciliation win on an equal timestamp when a mounted dashboard never rendered the pending edit", async () => {
+    const wallClock = jest.spyOn(Date, "now").mockReturnValue(Date.now());
+    const client = createDashboardQueryClient();
+    client.setQueryData(dueKey, serverDue);
+    const wrapper = dashboardWrapper(client);
+    const observedStates: Array<string | undefined> = [];
+    const dashboard = renderHook(() => {
+      const due = useDashboardDue();
+      observedStates.push(client.getMutationCache().getAll()[0]?.state.status);
+      return due;
+    }, { wrapper });
+    const edit = renderHook(useUpdateClient, { wrapper });
+    const landed = deferred<void>();
+    const stop = client.getQueryCache().subscribe((event) => {
+      if (event.type === "updated" && event.query.state.dataUpdateCount === 2) landed.resolve();
+    });
+    try {
+      pendingPatch.mockResolvedValueOnce({ data: { id: 2 } });
+      get.mockResolvedValueOnce(asPage(reconciledDue));
+      await act(async () => {
+        await edit.result.current.mutateAsync({ id: 2, dto: { name: editedName } });
+        await landed.promise;
+        dashboard.rerender();
+      });
+      await waitFor(() => {
+        expect(dashboard.result.current.data?.rows[1]?.type).toBe(reconciledRow.type);
+        expect(dashboard.result.current.isFetching).toBe(false);
+        expect(edit.result.current.isSuccess).toBe(true);
+      });
+      expect(observedStates).not.toContain("pending");
+      const [mutation] = client.getMutationCache().getAll();
+      expect(client.getQueryState(dueKey)).toMatchObject({
+        dataUpdateCount: 2, dataUpdatedAt: mutation.state.submittedAt,
+      });
+      expect(dashboard.result.current.data?.rows[1]?.name).toBe(reconciledRow.name);
+    } finally {
+      stop();
+      wallClock.mockRestore();
+    }
+  });
+
+  it("keeps an edit observed as pending across unmount and acknowledgement until the remount refetch lands", async () => {
+    const queryClient = createDashboardQueryClient();
+    queryClient.setQueryData(dueKey, serverDue);
+    const wrapper = dashboardWrapper(queryClient);
+    const dashboard = mountDashboard(wrapper);
+    const change = startClientChange("edit", wrapper);
+    await change.started();
+    await waitFor(() => expectProjection(dashboard.result.current.data, editedDue));
+    expect(change.mutation().isPending).toBe(true);
+
+    dashboard.unmount();
+    change.succeed();
+    await waitFor(() => expect(change.mutation().isSuccess).toBe(true));
+    expect(get).not.toHaveBeenCalled();
+
+    const refresh = deferGet();
+    const remounted = mountDashboard(wrapper);
+    expect(remounted.result.current.isFetching).toBe(true);
+    expectProjection(remounted.result.current.data, editedDue);
+    act(() => refresh.resolve(asPage(reconciledDue)));
+    await waitFor(() => expectProjection(remounted.result.current.data, reconciledDue));
+  });
+
+  it("does not apply an acknowledged edit to the same count on a rebuilt dashboard query", async () => {
+    const queryClient = createDashboardQueryClient();
+    const cache = queryClient.getQueryCache();
+    const wrapper = dashboardWrapper(queryClient);
+    get.mockResolvedValueOnce(asPage(serverDue));
+    const dashboard = mountDashboard(wrapper);
+    await waitFor(() => expectProjection(dashboard.result.current.data, serverDue));
+    const originalQuery = cache.find({ queryKey: dueKey, exact: true });
+
+    const change = startClientChange("edit", wrapper);
+    await change.started();
+    await waitFor(() => expectProjection(dashboard.result.current.data, editedDue));
+    expect(originalQuery?.state.dataUpdateCount).toBe(1);
+    get.mockResolvedValueOnce(asPage(editedDue));
+    change.succeed();
+    await waitFor(() => {
+      expect(change.mutation().isSuccess).toBe(true);
+      expect(originalQuery?.state.dataUpdateCount).toBe(2);
+      expect(dashboard.result.current.isFetching).toBe(false);
+    });
+
+    dashboard.unmount();
+    if (!originalQuery) throw new Error("Missing original dashboard query");
+    cache.remove(originalQuery);
+    expect(cache.find({ queryKey: dueKey, exact: true })).toBeUndefined();
+    const refresh = deferGet();
+    const rebuilt = mountDashboard(wrapper);
+    act(() => refresh.resolve(asPage(newerDue)));
+    await waitFor(() => expect(rebuilt.result.current.isFetching).toBe(false));
+    const rebuiltQuery = cache.find({ queryKey: dueKey, exact: true });
+    expect(rebuiltQuery).not.toBe(originalQuery);
+    expect(rebuiltQuery?.state.dataUpdateCount).toBe(1);
+    expectProjection(rebuilt.result.current.data, newerDue);
+  });
+
+  it("keeps the hook's placeholder reference after a write to the previous day's cache", async () => {
+    const dashboard = dashboardFixture();
+    const newDayRequest = rollOver(dashboard);
+    const placeholder = dashboard.result.current.data;
+    expect(placeholder).toBe(serverDue);
+
+    act(() => { dashboard.queryClient.setQueryData(dueKey, newerDue); });
+    dashboard.rerender();
+    expect(dashboard.queryClient.getQueryData(dueKey)).toEqual(newerDue);
+    expect(dashboard.result.current.data).toBe(placeholder);
+
+    const fetched = { ...newerDue, asOf: nextDay };
+    act(() => newDayRequest.resolve(asPage(fetched)));
+    await waitFor(() => expect(dashboard.result.current.data).toEqual(fetched));
+  });
+
+  it("keeps separate placeholder counts for two dashboards displaying the same snapshot object", async () => {
+    const DayContext = createContext(summary.asOf);
+    koreaToday.mockImplementation(() => new Date(useContext(DayContext) + "T03:00:00Z"));
+    const queryClient = createDashboardQueryClient();
+    queryClient.setQueryData(dueKey, serverDue);
+
+    function mountWithDay() {
+      let day = summary.asOf;
+      const dashboard = renderHook(useDashboardDue, {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={queryClient}>
+            <DayContext.Provider value={day}>{children}</DayContext.Provider>
+          </QueryClientProvider>
+        ),
+      });
+      return {
+        ...dashboard,
+        goToNextDay() {
+          day = nextDay;
+          dashboard.rerender();
+        },
+      };
+    }
+
+    const first = mountWithDay();
+    const second = mountWithDay();
+    expect(first.result.current.data).toBe(serverDue);
+    expect(second.result.current.data).toBe(serverDue);
+    const change = startClientChange("edit", dashboardWrapper(queryClient));
+    await change.started();
+    await waitFor(() => expectProjection(second.result.current.data, editedDue));
+    expect(queryClient.getQueryState(dueKey)?.dataUpdateCount).toBe(1);
+
+    const reconcile = deferGet();
+    change.succeed();
+    await waitFor(() => expect(change.mutation().isSuccess).toBe(true));
+    expect(get).toHaveBeenCalledTimes(1);
+    const nextDayRequest = deferGet();
+    first.goToNextDay();
+    expect(queryClient.getQueryData(nextDueKey)).toBeUndefined();
+    expectProjection(first.result.current.data, editedDue);
+
+    act(() => reconcile.resolve(asPage(serverDue)));
+    await waitFor(() => expect(second.result.current.isFetching).toBe(false));
+    expect(queryClient.getQueryState(dueKey)?.dataUpdateCount).toBe(2);
+    expect(queryClient.getQueryData(dueKey)).toBe(serverDue);
+    expect(second.result.current.data).toBe(serverDue);
+
+    second.goToNextDay();
+    expect(second.result.current.data).toBe(serverDue);
+    first.rerender();
+    expectProjection(first.result.current.data, editedDue);
+
+    const fetched = { ...reconciledDue, asOf: nextDay };
+    act(() => nextDayRequest.resolve(asPage(fetched)));
+    await waitFor(() => {
+      expect(first.result.current.data).toEqual(fetched);
+      expect(second.result.current.data).toEqual(fetched);
+    });
   });
 });

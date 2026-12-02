@@ -1,8 +1,8 @@
 "use client";
 
 import type { DashboardDueInfo } from "@babyjamjam/shared/utils/dashboard-due-window";
-import { keepPreviousData, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { Mutation, QueryClient } from "@tanstack/react-query";
+import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { Mutation, PlaceholderDataFunction, Query, QueryClient } from "@tanstack/react-query";
 import { useMemo, useState, useSyncExternalStore } from "react";
 
 import { api } from "@/lib/api/client";
@@ -154,7 +154,7 @@ export function confirmClientDeleted(queryClient: QueryClient, id: number): void
 
 // Context may change during a second pending dispatch without changing the operation.
 const selectMutation = ({ mutationId, state }: Mutation) => ({
-  mutationId, status: state.status, variables: state.variables, submittedAt: state.submittedAt,
+  mutationId, status: state.status, variables: state.variables,
 });
 
 function isProjectedUpdate(variables: unknown): variables is { id: number; dto: ClientPatch } {
@@ -165,13 +165,15 @@ function isProjectedUpdate(variables: unknown): variables is { id: number; dto: 
     && (type === undefined || type === null || typeof type === "string");
 }
 
-const acknowledgedEditSources = new WeakMap<object, ReadonlyMap<string, number>>();
+const acknowledgedEditSources = new WeakMap<object, WeakMap<Query, number>>();
 
 export function acknowledgeDashboardDueEdit(queryClient: QueryClient, variables: unknown): void {
   if (!isProjectedUpdate(variables)) return;
-  const sources = new Map<string, number>();
+  const sources = new WeakMap<Query, number>();
+  // A query rebuilt after GC can repeat its key and count, but not its object identity.
+  // Resetting a dashboard query would restart the count on the same object; we never reset it.
   for (const query of queryClient.getQueryCache().findAll({ queryKey: dashboardQueryKeys.dueAll() })) {
-    sources.set(query.queryHash, query.state.dataUpdateCount);
+    sources.set(query, query.state.dataUpdateCount);
   }
   acknowledgedEditSources.set(variables, sources);
 }
@@ -229,19 +231,44 @@ export async function fetchDashboardDue({ signal }: { signal?: AbortSignal } = {
   };
 }
 
-type DisplayedSource = { queryHash: string; dataUpdateCount: number; updatedAt: number };
-type ObservedEdit = "pending" | "acknowledged" | "reconciled";
+type DisplayedSource = { query: Query; dataUpdateCount: number };
+type DuePlaceholder = PlaceholderDataFunction<DashboardDueData, Error, DashboardDueData, ReturnType<typeof dashboardQueryKeys.due>>;
+
+function createPlaceholderCapture() {
+  let capture: (DisplayedSource & { data: DashboardDueData }) | undefined;
+  const placeholderData: DuePlaceholder = (previousData, previousQuery) => {
+    // useQuery doesn't expose the placeholder's source. Pair it with the snapshot
+    // TanStack reads here, not with the snapshot React last rendered.
+    // Equal-payload landings reuse the data object at a new count, so each observer
+    // needs its own capture. A stable callback lets TanStack reuse both together.
+    // Erase the callback's data/key generics as QueryCache does. Only identity
+    // is used for the lookup, never the query's typed operations.
+    capture = previousData && previousQuery
+      ? { data: previousData, query: previousQuery as unknown as Query, dataUpdateCount: previousQuery.state.dataUpdateCount }
+      : undefined;
+    return previousData;
+  };
+  return {
+    placeholderData,
+    sourceFor: (data: DashboardDueData | undefined) => capture?.data === data ? capture : undefined,
+  };
+}
 
 export function useDashboardDue() {
   const queryClient = useQueryClient();
   const day = isoDateInKorea(useKoreaToday());
   const queryKey = dashboardQueryKeys.due(day);
-  const { data, dataUpdatedAt, error, isLoading, isPaused, isError, isFetching, isPlaceholderData, refetch } = useQuery({
+  const [placeholder] = useState(createPlaceholderCapture);
+  const { data, error, isLoading, isPaused, isError, isFetching, isPlaceholderData, refetch } = useQuery({
     queryKey,
     queryFn: fetchDashboardDue,
     staleTime: DASHBOARD_DUE_STALE_TIME,
-    placeholderData: keepPreviousData,
+    placeholderData: placeholder.placeholderData,
   });
+  // The own result and its count are both read from the live query in this render.
+  const ownQuery = data && !isPlaceholderData ? queryClient.getQueryCache().find({ queryKey, exact: true }) : undefined;
+  const displayedSource = isPlaceholderData ? placeholder.sourceFor(data)
+    : ownQuery && { query: ownQuery, dataUpdateCount: ownQuery.state.dataUpdateCount };
   const updates = useMutationState({
     filters: {
       mutationKey: clientMutationKeys.update(),
@@ -261,54 +288,16 @@ export function useDashboardDue() {
   const deleteStore = getConfirmedDeletes(queryClient);
   const confirmedIds = useSyncExternalStore(deleteStore.subscribe, deleteStore.getSnapshot, getServerDeletedIds);
 
-  const [tracking, setTracking] = useState(() => ({
-    lastOwnSource: undefined as DisplayedSource | undefined,
-    edits: new Map<number, ObservedEdit>(),
-  }));
-  let lastOwnSource = tracking.lastOwnSource;
-  // The placeholder belongs to the last displayed query, not the current key.
-  let displayedSource = isPlaceholderData ? lastOwnSource : undefined;
-  const queryState = data && !isPlaceholderData ? queryClient.getQueryState(queryKey) : undefined;
-  if (queryState) {
-    const { queryHash } = queryClient.defaultQueryOptions({ queryKey });
-    const { dataUpdateCount } = queryState;
-    if (
-      lastOwnSource?.queryHash !== queryHash
-      || lastOwnSource.dataUpdateCount !== dataUpdateCount
-      || lastOwnSource.updatedAt !== dataUpdatedAt
-    ) {
-      lastOwnSource = { queryHash, dataUpdateCount, updatedAt: dataUpdatedAt };
-    }
-    displayedSource = lastOwnSource;
-  }
-
   const operations: DashboardDueOperation[] = [];
   const latestSuccessByClient = useMemo(() => latestSuccessfulFields(updates), [updates]);
-  let nextEdits: Map<number, ObservedEdit> | undefined;
-  const liveUpdateIds = new Set<number>();
-  for (const { mutationId, status, variables, submittedAt, sources } of updates) {
-    liveUpdateIds.add(mutationId);
-    let applyEdit = status === "pending";
-    const observed = tracking.edits.get(mutationId);
-    if (status === "pending" && !observed) {
-      (nextEdits ??= new Map(tracking.edits)).set(mutationId, "pending");
-    } else if (status === "success") {
-      if (!observed) {
-        // If pending was never rendered, a fetch after submission could already
-        // contain this edit or a newer value. Don't overwrite it in the view.
-        applyEdit = displayedSource !== undefined && sources?.has(displayedSource.queryHash) === true
-          && displayedSource.updatedAt <= submittedAt;
-      } else if (observed !== "reconciled") {
-        // Once acknowledged on a displayed key, switching sources also ends the
-        // projection. Don't replay the edit if the observer returns to that key.
-        applyEdit = displayedSource !== undefined
-          && sources?.get(displayedSource.queryHash) === displayedSource.dataUpdateCount
-          && (observed === "pending" || displayedSource.queryHash === tracking.lastOwnSource?.queryHash);
-        if (observed === "pending" || (displayedSource && !applyEdit)) {
-          (nextEdits ??= new Map(tracking.edits)).set(mutationId, applyEdit ? "acknowledged" : "reconciled");
-        }
-      }
-    }
+  for (const { mutationId, status, variables, sources } of updates) {
+    // onSuccess records the count before a post-commit request can land. Counts
+    // only grow, so equality identifies the acknowledgement snapshot regardless
+    // of whether React rendered any snapshot or the pending mutation.
+    const applyEdit = status === "pending" || (
+      status === "success" && displayedSource !== undefined
+      && sources?.get(displayedSource.query) === displayedSource.dataUpdateCount
+    );
     if (applyEdit && isProjectedUpdate(variables)) {
       const { id, dto } = variables;
       const latest = latestSuccessByClient.get(id);
@@ -318,13 +307,6 @@ export function useDashboardDue() {
       const type = (latest?.type ?? -Infinity) > mutationId ? undefined : dto.type;
       if (name !== undefined || type !== undefined) operations.push({ id, patch: { name, type } });
     }
-  }
-  for (const id of tracking.edits.keys()) {
-    if (!liveUpdateIds.has(id)) (nextEdits ??= new Map(tracking.edits)).delete(id);
-  }
-  // Remember the displayed source and projection lifecycle during render.
-  if (nextEdits || lastOwnSource !== tracking.lastOwnSource) {
-    setTracking({ lastOwnSource, edits: nextEdits ?? tracking.edits });
   }
 
   const pendingIds = new Set<number>();
