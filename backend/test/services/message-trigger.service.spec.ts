@@ -1,3 +1,7 @@
+import { describeClientMessageEffect } from "application/services/client-message-effect-recipe";
+import { BranchSystemTemplateSnapshotError } from "domain/entities/branch-system-template-snapshot";
+import { SmsTriggerDeliverySkipError } from "application/services/sms-trigger-payload-enricher.registry";
+import { memoryQueue } from "../fixtures/message-quiet-queue.fixture";
 import { buildSmsProviderAcceptanceKey, SmsProviderAcceptanceService } from "application/services/sms-provider-acceptance.service";
 import { MessageQuietHoursService } from "application/services/message-quiet-hours.service";
 import { messageQuietHoldVariables, parseMessageQuietHold } from "domain/message-policy-evaluator";
@@ -6,7 +10,7 @@ import { MessageAutomationIntentService } from "application/services/message-aut
 import { persistClientDateMessageAutomationIntent, persistScheduleMessageAutomationIntent } from "application/services/message-automation-intent-writer";
 import { lockServiceRecordWriteSet } from "application/policies/service-record-write-lock.policy";
 import { CLIENT_DATE_AUTOMATION_CHANGED_REASON, MESSAGE_AUTOMATION_INTENT_RULE_ID, MESSAGE_AUTOMATION_INTENT_RETRY_REASON } from "domain/constants/message-automation-intent";
-import { CLIENT_DATA_CHANGED_QUIET_DRAFT_REASON, MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON } from "domain/constants/message-automation-policy";
+import { MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON } from "domain/constants/message-automation-policy";
 import type { SmsTriggerDeliveryPreparation } from "application/services/sms-trigger-delivery.service";
 import { ClientAutomationImpactService } from "application/services/client-automation-impact.service";
 import { ClientAutomationSourceReader } from "application/services/client-automation-source.reader";
@@ -4233,48 +4237,75 @@ describe("MessageTriggerService", () => {
                 policyRevision: "fixture-policy", reason: "message_quiet_hours:DEFER",
             };
             const draft = {
-                id: 123, triggerJobId: fx.job.id as string | null, status: "pending", errorMessage: null as string | null,
+                id: 123, branchId, triggerJobId: fx.job.id, provider: "aligo_sms", status: "pending", errorMessage: null,
                 attempts: 0, nextRetryAt: null, updatedAt: due, providerAcceptanceState: "prepared",
                 providerAcceptanceKey: buildSmsProviderAcceptanceKey("automation", `${branchId}:${fx.job.id}`),
                 providerAcceptanceFingerprint: "original-quiet-fingerprint", providerAcceptedAt: null, aligoMid: null,
                 providerCallStartedAt: null as Date | null, variables: messageQuietHoldVariables(hold),
             };
             const logs = [draft];
-            const current = { scheduledFor: fx.job.scheduledFor, nextAttemptAt: due, payload: fx.job.payload };
-            const retireWrite = jest.fn(async ({ data }: { data: Prisma.message_logUpdateManyMutationInput }) => {
+            fx.job.payload.templateVariables[SMS_DELIVERY_SNAPSHOT_VARIABLE] = "original-quiet-prepared";
+            const current = { scheduledFor: fx.job.scheduledFor, nextAttemptAt: due as Date | null,
+                recipientPhone: fx.job.recipientPhone, payload: structuredClone(fx.job.payload) };
+            const draftWrite = jest.fn(async ({ data }: { data: Prisma.message_logUpdateManyMutationInput }) => {
                 Object.assign(draft, data);
                 return { count: 1 };
             });
-            const retirementTx = {
-                $queryRaw: async (sql: Prisma.Sql) => sql.sql.includes("FROM message_trigger_job") ? [current] : logs,
-                message_log: { updateMany: retireWrite },
-            };
-            const repository = new SbMessageTriggerJobRepository({
-                $transaction: async (work: (tx: typeof retirementTx) => Promise<unknown>) => work(retirementTx),
-            } as never);
-            const retirement = jest.fn((candidate: MessageTriggerJobEntity) => repository.retireClaimedQuietDraft(candidate));
-            Object.assign(fx.transaction.message_trigger_job, { findFirst: jest.fn().mockResolvedValue(current) });
-            Object.assign(fx.jobRepository, {
-                readQuietHold: jest.fn(async () => draft.triggerJobId ? hold : null),
-                retireClaimedQuietDraft: retirement,
+            const recipeWrite = jest.fn(async ({ data }: { data: Prisma.message_trigger_jobUpdateManyMutationInput }) => {
+                Object.assign(current, { recipientPhone: data.recipientPhone, payload: structuredClone(data.payload) });
+                fx.writes.push({ ...fx.job, ...current } as MessageTriggerJobEntity);
+                return { count: 1 };
             });
-            fx.findProviderLog.mockImplementation(async () => draft.triggerJobId ? draft : null);
-            fx.job.payload.templateVariables[SMS_DELIVERY_SNAPSHOT_VARIABLE] = "original-quiet-prepared";
-            return { draft, logs, retirement, retireWrite, hold };
+            const readClaim = jest.fn().mockImplementation(async () => [current]);
+            const readLogs = jest.fn().mockImplementation(async () => logs);
+            const raw = fx.transaction.$queryRaw.getMockImplementation()!;
+            fx.transaction.$queryRaw.mockImplementation((sql: Prisma.Sql) => {
+                if (sql.sql.includes('SELECT scheduled_for AS "scheduledFor"')) return readClaim();
+                if (sql.sql.includes("FROM message_log WHERE branch_id")) return readLogs();
+                return raw(sql);
+            });
+            Object.assign(fx.transaction, { message_log: { updateMany: draftWrite } });
+            Object.assign(fx.transaction.message_trigger_job, { findFirst: jest.fn().mockResolvedValue(current), updateMany: recipeWrite });
+            const rootWrite = jest.fn(() => { throw new Error("Job recipe write escaped the transaction"); });
+            Object.assign(fx.prisma.message_trigger_job, { updateMany: rootWrite });
+            const rollback = jest.fn();
+            fx.prisma.$transaction.mockImplementation(async (work: (tx: typeof fx.transaction) => Promise<unknown>) => {
+                const before = structuredClone(current);
+                const draftBefore = structuredClone(draft);
+                try { return await work(fx.transaction); }
+                catch (error) { rollback(); Object.assign(current, before); Object.assign(draft, draftBefore); throw error; }
+            });
+            const repository = new SbMessageTriggerJobRepository(fx.prisma as never);
+            const lock = jest.fn(repository.lockClaimedQuietJob.bind(repository));
+            const write = jest.fn((job: MessageTriggerJobEntity, tx: Prisma.TransactionClient) => {
+                expect(tx).toBe(fx.transaction);
+                return repository.updateClaimedRecipe(job, tx);
+            });
+            Object.assign(fx.jobRepository, {
+                readQuietHold: jest.fn().mockResolvedValue(hold), lockClaimedQuietJob: lock, updateClaimedRecipe: write,
+            });
+            const template = jest.fn().mockResolvedValue({ content: "{{name}} 안내", updatedAt: new Date(0) });
+            const sms = new SmsTriggerDeliveryService({} as never, { getByKeyForBranch: template } as never, {} as never);
+            const rebind = jest.spyOn(sms, "refreshClaimedQuietAttempt");
+            Object.assign(fx.service, { smsDelivery: sms });
+            fx.findProviderLog.mockResolvedValue(draft);
+            return { draft, logs, hold, current, readClaim, readLogs, recipeWrite, draftWrite, rootWrite, lock, write, rebind, rollback, template };
         };
 
-        const expectQuietReplacement = (fx: ReturnType<typeof phoneEditFixture>,
+        const expectQuietRebind = (fx: ReturnType<typeof phoneEditFixture>,
             quiet: ReturnType<typeof applyQuietPreparation>, phone: string) => {
             const rebuilt = buildClientMessageRecipe(fx.rule, fx.client, fx.recipe.scheduledFor)!.payload;
             expect(fx.sendToProvider.mock.calls).toEqual([[phone]]);
-            expect(quiet.retirement).toHaveBeenCalledTimes(1);
-            expect(quiet.retirement.mock.invocationCallOrder[0]).toBeLessThan(fx.jobRepository.update.mock.invocationCallOrder[0]!);
-            expect(quiet.draft).toMatchObject({ status: "failed", triggerJobId: null, errorMessage: CLIENT_DATA_CHANGED_QUIET_DRAFT_REASON });
-            expect(fx.writes[0]).toMatchObject({
-                status: "processing", claimToken: "claim-a", recipientPhone: phone, payload: rebuilt,
-            });
+            expect(quiet.rebind).toHaveBeenCalledTimes(1);
+            const order = [quiet.lock, quiet.readLogs, quiet.recipeWrite, quiet.draftWrite].map(mock => mock.mock.invocationCallOrder[0]!);
+            expect(order).toEqual([...order].sort((a, b) => a - b));
+            expect(quiet.rootWrite).not.toHaveBeenCalled();
+            expect(quiet.draft).toMatchObject({ id: 123, triggerJobId: fx.job.id, status: "pending", providerAcceptanceState: "prepared",
+                messageBody: "현재 고객 이름 안내", errorMessage: null, receiver: phone, variables: messageQuietHoldVariables(quiet.hold) });
+            expect(quiet.draft.providerAcceptanceFingerprint).not.toBe("original-quiet-fingerprint");
+            expect(fx.writes[0]).toMatchObject({ status: "processing", claimToken: "claim-a", recipientPhone: phone, payload: rebuilt });
             expect(fx.prepared).toEqual([{ payload: rebuilt, phone, writeCount: 1 }]);
-            expect(fx.preparedHolds).toEqual([undefined]);
+            expect(fx.preparedHolds).toEqual([quiet.hold]);
             expect(fx.job.status).toBe("sent");
         };
 
@@ -4300,23 +4331,23 @@ describe("MessageTriggerService", () => {
             await expectPhoneChangeCancellation(fx);
         });
 
-        it("retires the quiet draft and sends once to the new client phone", async () => {
+        it("rebinds the quiet draft and sends once to the new client phone", async () => {
             const fx = phoneEditFixture();
             const quiet = applyQuietPreparation(fx);
 
             await fx.service.dispatchDueJobs();
 
-            expectQuietReplacement(fx, quiet, newPhone);
+            expectQuietRebind(fx, quiet, newPhone);
         });
 
-        it("retires the quiet draft and sends the current name when only content changed", async () => {
+        it("rebinds the quiet draft and sends the current name when only content changed", async () => {
             const fx = phoneEditFixture();
             fx.client.phone = oldPhone;
             const quiet = applyQuietPreparation(fx);
 
             await fx.service.dispatchDueJobs();
 
-            expectQuietReplacement(fx, quiet, oldPhone);
+            expectQuietRebind(fx, quiet, oldPhone);
             expect(fx.prepared[0]?.payload.templateVariables["name"]).toBe("현재 고객 이름");
         });
 
@@ -4328,19 +4359,51 @@ describe("MessageTriggerService", () => {
             expect(fx.readRecipeSource).not.toHaveBeenCalled();
         });
 
-        it.each(["started", "second provider log", "wrong acceptance key"])("leaves a protected quiet draft untouched: %s", async (failure) => {
+        it.each([
+            "started", "second provider log", "missing log", "wrong job", "wrong branch", "wrong provider", "wrong acceptance key",
+            "missing fingerprint", "unsafe retrySafety", "original time", "release time", "policy revision", "early next attempt",
+            "missing next attempt", "changed stored schedule", "other existing log", "not pending", "log attempts", "log retry time",
+            "acceptance state", "accepted at", "provider id", "malformed hold",
+        ])("leaves a protected quiet draft untouched: %s", async failure => {
             const fx = phoneEditFixture();
             const quiet = applyQuietPreparation(fx);
-            if (failure === "started") quiet.draft.providerCallStartedAt = due;
-            if (failure === "wrong acceptance key") quiet.draft.providerAcceptanceKey = "another-job";
-            if (failure === "second provider log") quiet.logs.push({ ...quiet.draft, id: 124 });
-            const before = structuredClone(quiet.logs);
+            const { draft, current, logs } = quiet;
+            if (failure === "started") draft.providerCallStartedAt = due;
+            if (failure === "second provider log") logs.push({ ...draft, id: 124 });
+            if (failure === "missing log") logs.length = 0;
+            if (failure === "wrong job") draft.triggerJobId = "other-job";
+            if (failure === "wrong branch") draft.branchId = "other-branch";
+            if (failure === "wrong provider") draft.provider = "other-provider";
+            if (failure === "wrong acceptance key") draft.providerAcceptanceKey = "another-job";
+            if (failure === "missing fingerprint") draft.providerAcceptanceFingerprint = " ";
+            if (failure === "unsafe retrySafety") draft.variables["retrySafety"] = "uncertain";
+            if (failure === "original time") draft.variables["quietHoursOriginalScheduledFor"] = new Date(0).toISOString();
+            if (failure === "release time") draft.variables["quietHoursReleaseAt"] = new Date(due.getTime() + 1000).toISOString();
+            if (failure === "policy revision") draft.variables["quietHoursPolicyRevision"] = "different-policy";
+            if (failure === "early next attempt") current.nextAttemptAt = new Date(due.getTime() - 1);
+            if (failure === "missing next attempt") current.nextAttemptAt = null;
+            if (failure === "changed stored schedule") current.scheduledFor = new Date(due.getTime() - 1);
+            if (failure === "other existing log") current.payload.existingMessageLogId = 999;
+            if (failure === "not pending") draft.status = "failed";
+            if (failure === "log attempts") draft.attempts = 1;
+            if (failure === "log retry time") Object.assign(draft, { nextRetryAt: due });
+            if (failure === "acceptance state") draft.providerAcceptanceState = "started";
+            if (failure === "accepted at") Object.assign(draft, { providerAcceptedAt: due });
+            if (failure === "provider id") Object.assign(draft, { aligoMid: "already-handed-off" });
+            if (failure === "malformed hold") draft.variables = {};
+            const beforeLogs = structuredClone(logs);
+            const beforeRecipe = structuredClone(current);
+            const refresh = fx.service as unknown as { refreshClaimedClientRecipient(job: MessageTriggerJobEntity): Promise<boolean> };
+            const result = jest.spyOn(refresh, "refreshClaimedClientRecipient");
 
             await expectPhoneChangeCancellation(fx);
 
-            expect(quiet.retirement).toHaveBeenCalledTimes(1);
-            expect(quiet.retireWrite).not.toHaveBeenCalled();
-            expect(quiet.logs).toEqual(before);
+            expect(await result.mock.results[0]!.value).toBe(false);
+            expect(quiet.rollback).toHaveBeenCalledTimes(1);
+            expect(quiet.write).not.toHaveBeenCalled();
+            expect(quiet.draftWrite).not.toHaveBeenCalled();
+            expect(logs).toEqual(beforeLogs);
+            expect(current).toEqual(beforeRecipe);
         });
 
         it.each(["missing phone", "different slot", "newer sibling", "missing rule"])(
@@ -4355,35 +4418,77 @@ describe("MessageTriggerService", () => {
 
                 await expectPhoneChangeCancellation(fx);
 
-                expect(quiet.retirement).not.toHaveBeenCalled();
+                expect(quiet.lock).not.toHaveBeenCalled();
                 expect(quiet.draft).toEqual(before);
             },
         );
 
-        it("does not rebuild or prepare if retirement loses the claim", async () => {
+        it.each(["claim disappeared", "deadline at job lock", "deadline at draft lock", "job CAS", "draft CAS"] as const)(
+            "rolls back the rebind and returns false on lost fence: %s", async failure => {
+                const fx = phoneEditFixture();
+                const quiet = applyQuietPreparation(fx);
+                const { current, draft } = quiet;
+                const beforeRecipe = structuredClone(current);
+                const beforeDraft = structuredClone(draft);
+                if (failure === "claim disappeared") quiet.readClaim.mockResolvedValueOnce([]);
+                const afterDeadline = () => jest.setSystemTime(new Date(due.getTime() + 86_400_000));
+                if (failure === "deadline at job lock") quiet.readClaim.mockImplementationOnce(async () => { afterDeadline(); return [current]; });
+                if (failure === "deadline at draft lock") quiet.readLogs.mockImplementationOnce(async () => { afterDeadline(); return [draft]; });
+                if (failure === "job CAS") quiet.recipeWrite.mockResolvedValueOnce({ count: 0 });
+                if (failure === "draft CAS") quiet.draftWrite.mockResolvedValueOnce({ count: 0 });
+                const refresh = jest.spyOn(fx.service as unknown as {
+                    refreshClaimedClientRecipient(job: MessageTriggerJobEntity): Promise<boolean>;
+                }, "refreshClaimedClientRecipient");
+
+                await fx.service.dispatchDueJobs();
+
+                expect(await refresh.mock.results[0]!.value).toBe(false);
+                expect(quiet.readLogs).toHaveBeenCalledTimes(failure === "claim disappeared" || failure === "deadline at job lock" ? 0 : 1);
+                expect(quiet.recipeWrite).toHaveBeenCalledTimes(failure === "job CAS" || failure === "draft CAS" ? 1 : 0);
+                expect(quiet.draftWrite).toHaveBeenCalledTimes(failure === "draft CAS" ? 1 : 0);
+                expect(quiet.rootWrite).not.toHaveBeenCalled();
+                expect(fx.jobRepository.update).not.toHaveBeenCalled();
+                expect(current).toEqual(beforeRecipe);
+                expect(draft).toEqual(beforeDraft);
+                expect(fx.job.payload).toEqual(beforeRecipe.payload);
+                expect(fx.deliveryService.prepareJob).not.toHaveBeenCalled();
+                expect(fx.sendToProvider).not.toHaveBeenCalled();
+            },
+        );
+
+        it.each([
+            ["missing variable", "needs_setup", "필수 정보 누락 (requiredFixtureValue)"],
+            ["branch snapshot", "needs_setup", "템플릿을 찾을 수 없습니다"],
+            ["render skip", "canceled", "메시지 발송 건너뜀: render refused"],
+            ["template deferral", "pending", null],
+        ])("rolls back the rebind on %s before applying the preparation outcome", async (failure, status, reason) => {
             const fx = phoneEditFixture();
             const quiet = applyQuietPreparation(fx);
-            quiet.retireWrite.mockResolvedValue({ count: 0 });
+            if (failure === "missing variable") quiet.template.mockResolvedValueOnce({
+                content: "{{name}}", requiredVariables: [{ key: "requiredFixtureValue", required: true }],
+            });
+            if (failure === "branch snapshot") quiet.template.mockRejectedValueOnce(new BranchSystemTemplateSnapshotError(branchId));
+            if (failure === "render skip") quiet.template.mockRejectedValueOnce(new SmsTriggerDeliverySkipError("fixture", "render refused"));
+            if (failure === "template deferral") quiet.template.mockRejectedValueOnce(
+                new Prisma.PrismaClientKnownRequestError("fixture template unavailable", { code: "P1001", clientVersion: "test" }));
+            const beforeRecipe = structuredClone(quiet.current);
+            const beforeDraft = structuredClone(quiet.draft);
 
             await fx.service.dispatchDueJobs();
 
-            expect(quiet.retirement).toHaveBeenCalledTimes(1);
-            expect(fx.writes).toEqual([]);
+            expect(quiet.write).toHaveBeenCalledTimes(1);
+            expect(quiet.draftWrite).not.toHaveBeenCalled();
+            expect(quiet.current).toEqual(beforeRecipe);
+            expect(quiet.draft).toEqual(beforeDraft);
+            expect(fx.jobRepository.update).toHaveBeenCalledTimes(1);
+            expect(fx.jobRepository.update).toHaveBeenCalledWith(expect.objectContaining({
+                status, cancelReason: reason, payload: beforeRecipe.payload, recipientPhone: oldPhone, claimToken: "claim-a",
+            }));
+            if (failure === "template deferral") expect(fx.job).toMatchObject({
+                attempts: 1, nextAttemptAt: new Date(due.getTime() + defaultMessageAutomationPolicy().triggerRetryIntervalMinutes * 60_000),
+            });
             expect(fx.deliveryService.prepareJob).not.toHaveBeenCalled();
             expect(fx.sendToProvider).not.toHaveBeenCalled();
-        });
-
-        it("retires a changed-phone quiet draft for an ordinary service-end notice", async () => {
-            const fx = phoneEditFixture("dated", MessageTriggerTemplateKey.SERVICE_END_NOTICE);
-            const quiet = applyQuietPreparation(fx);
-            fx.job.payload.templateVariables["receiptUrl"] = "https://receipt.test/receipt/efr_previous";
-            fx.job.payload.buttonUrl = fx.job.payload.templateVariables["receiptUrl"];
-
-            await fx.service.dispatchDueJobs();
-
-            expectQuietReplacement(fx, quiet, newPhone);
-            expect(fx.prepared[0]?.payload.templateVariables).not.toHaveProperty("receiptUrl");
-            expect(fx.prepared[0]?.payload).not.toHaveProperty("buttonUrl");
         });
 
         it.each(["prepared log", "missing phone", "newer sibling"] as const)(
@@ -4429,7 +4534,7 @@ describe("MessageTriggerService", () => {
                 expect(fx.sendToProvider.mock.calls).toEqual([[oldPhone]]);
                 expect(fx.prepared).toEqual([{ payload, phone: oldPhone, writeCount: 0 }]);
                 expect(fx.preparedHolds).toEqual([quiet.hold]);
-                expect(quiet.retirement).not.toHaveBeenCalled();
+                expect(quiet.lock).not.toHaveBeenCalled();
                 expect(quiet.draft).toEqual(draft);
                 expect(fx.job.status).toBe("sent");
             },
@@ -12371,5 +12476,229 @@ describe("service-record date reconciliation", () => {
         expect(refreshed.payload.caregiverSourceSnapshot!.schedule.endDate).toBe("2026-11-25T00:00:00.000Z");
         expect(await sourceGate.currentCaregiverRecipe(f.tx, refreshed, render)).not.toBeNull();
         expect(f.rows.filter((row) => row.ruleId === "end" && row.status === "pending")).toHaveLength(1);
+    });
+});
+
+describe("held client dispatch crash recovery", () => {
+    const night = new Date("2026-11-03T13:00:00.000Z");
+    const release = new Date("2026-11-03T23:00:00.000Z");
+
+    beforeEach(() => jest.useFakeTimers({ now: night }));
+    afterEach(() => jest.useRealTimers());
+
+    async function setup() {
+        const f = memoryQueue("안내 {{name}}");
+        const rule = new MessageTriggerRuleEntity("rule-quiet-recovery", f.branchId, "Greeting", true,
+            MessageTriggerEventType.CLIENT_CREATED, MessageTriggerOffsetType.IMMEDIATE, 0, MessageTriggerRecipientType.CLIENT,
+            MessageTriggerTemplateKey.CLIENT_GREETING, night, night);
+        f.tables["message_trigger_rule"]!.push({ ...rule, deletedAt: null });
+        const client = { id: 7, name: "이전 이름", phone: "01000000011", createdAt: night, type: null,
+            startDate: null, endDate: null, serviceEndNoticeSentAt: null };
+        Object.assign(f.tables["client"]![0]!, client);
+        jest.spyOn(f.core, "readClientAutomationSource").mockResolvedValue(client);
+        Object.assign(f.core, { ruleRepository: { findByIdIncludingGlobal: async () => rule }, smsDelivery: f.sms });
+        f.configuration.pastExpiryHours = 1;
+        f.configure(f.configuration);
+        const job = await f.jobs.create(MessageTriggerJobEntity.create({
+            ...buildClientMessageRecipe(rule, client, night)!, branchId: f.branchId,
+        }));
+        const dispatch = () => f.core.dispatchPendingJobNow(job.id, { expectedBranchId: f.branchId });
+        expect(await dispatch()).toMatchObject({ status: "pending", nextAttemptAt: release, attempts: 0 });
+        const draft = structuredClone(f.tables["message_log"]![0]!);
+        const transact = f.db.$transaction.getMockImplementation()!;
+        const update = f.db.message_trigger_job.updateMany.getMockImplementation()!;
+        const updateRecipe = f.jobs.updateClaimedRecipe.bind(f.jobs);
+        let supplied: Prisma.TransactionClient | undefined;
+        const recipeOnly = (data: Record<string, unknown>) => "recipientPhone" in data && "payload" in data && !("status" in data);
+        f.db.message_trigger_job.updateMany.mockImplementation(async args => {
+            expect(supplied && recipeOnly(args.data)).toBeFalsy();
+            return update(args);
+        });
+        f.db.$transaction.mockImplementation(work => transact(async () => {
+            const tx = { ...f.db, message_trigger_job: { ...f.db.message_trigger_job, updateMany: update } } as unknown as Prisma.TransactionClient;
+            supplied = tx;
+            try { return await work(tx); }
+            finally { supplied = undefined; }
+        }));
+        jest.spyOn(f.jobs, "updateClaimedRecipe").mockImplementation(async (candidate, tx) => {
+            expect(tx).toBe(supplied);
+            expect(tx).not.toBe(f.db);
+            return updateRecipe(candidate, tx);
+        });
+        const read = async () => (await f.jobs.findByIdInBranch(f.branchId, job.id))!;
+        jest.spyOn(f.jobs, "findStaleProcessingSystemScope").mockImplementation(async () => {
+            const stale = await read();
+            return stale.status === "processing" && stale.processingDeadlineAt!.getTime() <= Date.now() ? [stale] : [];
+        });
+        jest.spyOn(f.jobs, "reclaimWithClaimFence").mockImplementation(async (reclaimed, snapshot) => {
+            const row = f.tables["message_trigger_job"]![0]!;
+            expect(row).toMatchObject(snapshot);
+            Object.assign(row, { status: reclaimed.status, attempts: reclaimed.attempts, nextAttemptAt: reclaimed.nextAttemptAt,
+                claimToken: null, processingDeadlineAt: null });
+            return true;
+        });
+        client.name = "현재 이름";
+        Object.assign(f.tables["client"]![0]!, client);
+        f.configuration.quietHours.enabled = false;
+        f.configure(f.configuration);
+        jest.setSystemTime(release);
+        return { ...f, client, rule, draft, dispatch, read };
+    }
+
+    const internal = (core: MessageTriggerService) => core as unknown as {
+        refreshClaimedClientRecipient(job: MessageTriggerJobEntity): Promise<boolean>;
+        reclaimStaleProcessingJobs(): Promise<void>;
+    };
+
+    it("reclaims a committed name-only quiet rebind at its release and sends through the original draft", async () => {
+        const f = await setup();
+        const dispatcher = internal(f.core);
+        const refresh = dispatcher.refreshClaimedClientRecipient.bind(dispatcher);
+        const writes = jest.spyOn(f.jobs, "updateClaimedRecipe");
+        const crash = jest.spyOn(dispatcher, "refreshClaimedClientRecipient").mockImplementationOnce(async job => {
+            expect(await refresh(job)).toBe(true);
+            throw new Error("worker stopped after updating held recipient");
+        });
+        await expect(f.dispatch()).rejects.toThrow("worker stopped after updating held recipient");
+        expect(f.aligo.sendSms).not.toHaveBeenCalled();
+        const processing = await f.read();
+        jest.setSystemTime(processing.processingDeadlineAt!);
+        await dispatcher.reclaimStaleProcessingJobs();
+
+        expect(await f.read()).toMatchObject({ status: "pending", attempts: 0, nextAttemptAt: release });
+        expect(await f.dispatch()).toMatchObject({ status: "sent" });
+        expect(crash).toHaveBeenCalledTimes(2);
+        expect(writes).toHaveBeenCalledTimes(1);
+        expect(f.aligo.sendSms).toHaveBeenCalledTimes(1);
+        expect(f.aligo.sendSms).toHaveBeenCalledWith(expect.objectContaining({ receiver: f.client.phone, message: "안내 현재 이름" }));
+        expect(f.tables["message_log"]).toEqual([expect.objectContaining({ id: f.draft["id"], providerAcceptanceState: "accepted" })]);
+    });
+
+    it("reclaims the original quiet draft if a crash aborts the rebind transaction, then rebinds and sends once", async () => {
+        const f = await setup();
+        const dispatcher = internal(f.core);
+        const writes = jest.spyOn(f.jobs, "updateClaimedRecipe");
+        const before = await f.read();
+        f.db.message_log.updateMany.mockRejectedValueOnce(new Error("worker stopped before committing the draft rewrite"));
+
+        await expect(f.dispatch()).rejects.toThrow("worker stopped before committing the draft rewrite");
+
+        expect(f.tables["message_log"]).toEqual([f.draft]);
+        expect(await f.read()).toMatchObject({ status: "processing", payload: before.payload, recipientPhone: before.recipientPhone });
+        const processing = await f.read();
+        jest.setSystemTime(processing.processingDeadlineAt!);
+        await dispatcher.reclaimStaleProcessingJobs();
+
+        expect(await f.read()).toMatchObject({ status: "pending", attempts: 0, nextAttemptAt: release });
+        expect(await f.dispatch()).toMatchObject({ status: "sent" });
+        expect(writes).toHaveBeenCalledTimes(2);
+        expect(f.aligo.sendSms.mock.calls).toEqual([[expect.objectContaining({ receiver: f.client.phone, message: "안내 현재 이름" })]]);
+        expect(f.tables["message_log"]).toEqual([expect.objectContaining({ id: f.draft["id"], providerAcceptanceState: "accepted" })]);
+    });
+
+    it("defers an already retried quiet job on stale reclaim but still uses the release as expiry anchor", async () => {
+        const f = await setup();
+        const dispatcher = internal(f.core);
+        f.tables["message_trigger_job"]![0]!["attempts"] = 1;
+        const refresh = dispatcher.refreshClaimedClientRecipient.bind(dispatcher);
+        const writes = jest.spyOn(f.jobs, "updateClaimedRecipe");
+        jest.spyOn(dispatcher, "refreshClaimedClientRecipient").mockImplementationOnce(async job => {
+            expect(await refresh(job)).toBe(true);
+            throw new Error("worker stopped after committing a rebind with one prior deferral");
+        });
+        await expect(f.dispatch()).rejects.toThrow("worker stopped after committing a rebind with one prior deferral");
+
+        const { processingDeadlineAt: deadline } = await f.read();
+        jest.setSystemTime(deadline!);
+        await dispatcher.reclaimStaleProcessingJobs();
+        const retryAt = new Date(Date.now() + f.configuration.triggerRetryIntervalMinutes * 60_000);
+        expect(await f.read()).toMatchObject({ status: "pending", attempts: 2, nextAttemptAt: retryAt });
+        expect(await f.jobs.readQuietHold(await f.read())).toMatchObject({ releaseAt: release });
+        expect(retryAt.getTime() - night.getTime()).toBeGreaterThan(3_600_000);
+        expect(retryAt.getTime() - release.getTime()).toBeLessThan(3_600_000);
+
+        jest.setSystemTime(retryAt);
+        expect(await f.dispatch()).toMatchObject({ status: "sent", attempts: 2 });
+        expect(writes).toHaveBeenCalledTimes(1);
+        expect(f.aligo.sendSms.mock.calls).toEqual([[expect.objectContaining({ receiver: f.client.phone, message: "안내 현재 이름" })]]);
+        expect(f.tables["message_log"]).toEqual([expect.objectContaining({ id: f.draft["id"], providerAcceptanceState: "accepted" })]);
+    });
+
+    it("refuses preparation of a rebound phone that is outside the task's grandfathered coverage", async () => {
+        const f = await setup();
+        const oldClient = { ...f.client, name: "이전 이름" };
+        Object.assign(f.client, oldClient);
+        const id = (tail: number) => `99000000-0000-4000-8000-${String(tail).padStart(12, "0")}`;
+        const scope: AgentAutomationScope = { branchId: f.branchId, clientId: f.client.id,
+            clientIdentity: agentBindingHash({ version: 1, resource: "client", id: f.client.id, createdAt: oldClient.createdAt.toISOString() }),
+            kind: "client-rule", ruleId: f.rule.id, scheduleId: null, scheduleIdentity: null, recipientType: "client" };
+        const policy = { dispatchEnabled: true, senderApproved: true, senderIdentityDigest: "a".repeat(64),
+            senderApprovedAt: null, pastTriggerEnabled: true, pastTriggerConfig: { sendIntervalMinutes: 3, ruleOrder: [] } };
+        const render = f.sms.resolveCanonicalDeliverySnapshot.bind(f.sms);
+        const describe = () => describeClientMessageEffect({ branchId: f.branchId,
+            subject: { kind: "client", clientId: scope.clientId, clientIdentity: scope.clientIdentity },
+            rule: f.rule, client: f.client, change: "create", policy, now: night,
+            delivery: { resolveCanonicalDeliverySnapshot: render } });
+        const reviewed = await describe();
+        if (reviewed.status !== "effect") throw new Error("Expected a grandfatherable old recipe");
+        const coverage: AgentAutomationCoverage = { kind: "coverage", version: 1, id: id(1), scope: agentAutomationCoverageScope(scope),
+            origin: { kind: "task", userId: id(2), actionId: id(3), taskId: id(4), taskRevision: 1, consentEventId: id(5) },
+            mutationDigest: "b".repeat(64), sequence: 1, previousId: null, recordedAt: night.toISOString(), recordDigest: "",
+            grandfatheredScopes: [{ scope, fingerprint: agentAutomationGrandfatheredFingerprint(reviewed.effect) }] };
+        coverage.recordDigest = agentAutomationCoverageRecordDigest(coverage);
+        const reference = agentAutomationTaskCommitReference({ actionId: id(3), taskId: id(4), taskRevision: 1,
+            batch: { authorities: [], coverages: [coverage] } });
+        const verifyTaskCommitReference = jest.fn().mockResolvedValue(true);
+        const authority = new AgentAutomationAuthorityService({ verifyTaskCommitReference,
+            readLineageEvidence: async () => ({ batch: { authorities: [], coverages: [coverage] }, creationSubjects: [] }),
+        } as never);
+        const sources = { readClientAutomationSource: async () => f.client,
+            readClientAutomationSettings: async () => ({ status: "available", rules: [f.rule], ...policy }) };
+        const jobAuthority = new AgentAutomationJobAuthorityService(authority, sources as never, f.sender as never);
+        const gate = new AgentAutomationDeliveryGateService(f.db as never, f.lock, jobAuthority);
+        const stored = f.tables["message_trigger_job"]![0]!;
+        const job = await f.read();
+        job.payload.taskAutomationReference = reference;
+        job.markProcessing("fixture-coverage-claim", new Date(release.getTime() + 60_000));
+        job.quietHold = parseMessageQuietHold(f.draft["variables"])!;
+        Object.assign(stored, structuredClone(job));
+
+        expect(await gate.authorizePreparation(job, render, async () => ({ kind: "allow" }))).toEqual({ kind: "allow" });
+        f.client.phone = "01000000022";
+        Object.assign(f.tables["client"]![0]!, f.client);
+        const current = await describe();
+        if (current.status !== "effect") throw new Error("Expected a canonical recipe for the new phone");
+        expect(agentAutomationGrandfatheredFingerprint(current.effect)).not.toBe(coverage.grandfatheredScopes[0]!.fingerprint);
+
+        const originalJob = structuredClone(stored);
+        const rebound = Object.assign(Object.create(MessageTriggerJobEntity.prototype) as MessageTriggerJobEntity, job, {
+            payload: { ...buildClientMessageRecipe(f.rule, f.client, night)!.payload, taskAutomationReference: reference },
+            recipientPhone: f.client.phone,
+        });
+        const fenced = jest.spyOn(authority, "check");
+        expect(await f.db.$transaction(async tx => {
+            const locked = await f.jobs.lockClaimedQuietJob(job, tx);
+            expect(locked).not.toBeNull();
+            return f.sms.refreshClaimedQuietAttempt(job, locked!.payload, tx, async () =>
+                await f.jobs.updateClaimedRecipe(rebound, tx) ? rebound : null);
+        })).toBe("rebound");
+
+        expect(await gate.authorizePreparation(rebound, render, async () => ({ kind: "allow" }))).toEqual({
+            kind: "stale", reason: AUTOMATION_CONSENT_CANCEL_REASON,
+        });
+        expect(await fenced.mock.results[0]!.value).toEqual({ status: "refused", reason: "automation-consent-denied" });
+        expect(verifyTaskCommitReference).toHaveBeenCalledTimes(2);
+
+        // The live dispatcher must preserve the original draft instead of
+        // rebinding a message whose old task authority no longer covers it.
+        Object.assign(stored, originalJob, { status: "pending", claimToken: null, processingDeadlineAt: null });
+        f.tables["message_log"]![0] = f.draft;
+        Object.assign(f.core, { automationDeliveryGate: gate });
+        const rebind = jest.mocked(f.jobs.updateClaimedRecipe).mockClear();
+        expect(await f.dispatch()).toMatchObject({ status: "canceled", recipientPhone: oldClient.phone,
+            cancelReason: "고객 전화번호가 변경되어 이전 번호로 발송하지 않았습니다", payload: { taskAutomationReference: reference } });
+        expect(rebind).not.toHaveBeenCalled();
+        expect(f.tables["message_log"]).toEqual([f.draft]);
+        expect(f.aligo.sendSms).not.toHaveBeenCalled();
     });
 });

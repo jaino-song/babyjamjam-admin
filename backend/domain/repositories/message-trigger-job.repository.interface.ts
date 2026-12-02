@@ -140,7 +140,9 @@ export interface IMessageTriggerJobRepository {
     findDueQuietQueueJobs(eligibility: MessageDispatchBranchEligibility[], now: Date, limit?: number): Promise<MessageDispatchSelectedJob[]>;
     findQuietHeldJobs(branchId: string, transaction?: Prisma.TransactionClient): Promise<MessageQuietHeldJob[]>;
     findQuietHeldClientJobs(branchId: string, clientId: number, ruleIds: string[]): Promise<MessageTriggerJobEntity[]>;
-    retireClaimedQuietDraft(job: MessageTriggerJobEntity): Promise<"retired" | "protected" | "lost">;
+    lockClaimedQuietJob(job: MessageTriggerJobEntity, transaction: Prisma.TransactionClient):
+        Promise<(Pick<MessageTriggerJobEntity, "scheduledFor" | "nextAttemptAt"> & { payload: Prisma.JsonValue }) | null>;
+    updateClaimedRecipe(job: MessageTriggerJobEntity, transaction: Prisma.TransactionClient): Promise<boolean>;
     readQuietHold(job: MessageTriggerJobEntity, transaction?: Prisma.TransactionClient): Promise<MessageQuietHold | null>;
     transitionQuietHold(job: MessageTriggerJobEntity, logId: number, acceptanceKey: string, fingerprint: string,
         decision: Exclude<MessageQuietHoursDecision, { action: "ALLOW" }>, revision: string,

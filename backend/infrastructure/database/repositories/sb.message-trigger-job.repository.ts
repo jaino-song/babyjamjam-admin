@@ -49,7 +49,7 @@ import {
 } from "domain/constants/message-trigger-catalog";
 import { MESSAGE_AUTOMATION_INTENT_RULE_ID, MESSAGE_AUTOMATION_INTENT_RETRY_REASON,
     getClientAutomationIntentDedupeKey, getScheduleAutomationIntentDedupeKey } from "domain/constants/message-automation-intent";
-import { CLIENT_DATA_CHANGED_QUIET_DRAFT_REASON, isSenderApprovalCancellation, MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON, PAST_OCCURRENCE_GRACE_MS } from "domain/constants/message-automation-policy";
+import { isSenderApprovalCancellation, MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON, PAST_OCCURRENCE_GRACE_MS } from "domain/constants/message-automation-policy";
 import { clientMessageOriginalSlot } from "application/services/message-trigger-recipes";
 import {
     SERVICE_RECORD_LINK_BRANCH_DISABLED_REASON,
@@ -385,70 +385,31 @@ export class SbMessageTriggerJobRepository implements IMessageTriggerJobReposito
         return rows.map((row) => this.toDomain(row));
     }
 
-    async retireClaimedQuietDraft(job: MessageTriggerJobEntity): Promise<"retired" | "protected" | "lost"> {
-        const { id, branchId, claimToken, processingDeadlineAt, quietHold } = job;
-        if (job.status !== "processing" || !branchId || !claimToken || !processingDeadlineAt) return "lost";
-        if (!quietHold || quietHold.originalScheduledFor.getTime() !== job.scheduledFor.getTime()) return "protected";
+    async lockClaimedQuietJob(job: MessageTriggerJobEntity, transaction: Prisma.TransactionClient):
+        Promise<Pick<MessageTriggerJobPrismaRow, "scheduledFor" | "nextAttemptAt" | "payload"> | null> {
+        const { id, branchId, claimToken, processingDeadlineAt } = job;
+        if (job.status !== "processing" || !branchId || !claimToken || !processingDeadlineAt) return null;
+        // Lock the job before its logs. A new log association takes a foreign-key lock on this row.
+        const [current] = await transaction.$queryRaw<Array<Pick<MessageTriggerJobPrismaRow, "scheduledFor" | "nextAttemptAt" | "payload">>>(Prisma.sql`
+            SELECT scheduled_for AS "scheduledFor", next_attempt_at AS "nextAttemptAt", payload
+            FROM message_trigger_job
+            WHERE id = ${id} AND branch_id = ${branchId}::uuid AND status = 'processing'
+              AND claim_token = ${claimToken} AND processing_deadline_at = ${processingDeadlineAt}
+              AND ${ordinaryAutomationJobSql({ ruleId: Prisma.sql`rule_id`, dedupeKey: Prisma.sql`dedupe_key`, payload: Prisma.sql`payload` })}
+            FOR UPDATE
+        `);
+        return current ?? null;
+    }
 
-        return this.prisma.$transaction(async transaction => {
-            // Lock the claim first. A new log association requires a foreign-key
-            // lock on this job, so it cannot slip in between proof and retirement.
-            const [current] = await transaction.$queryRaw<Array<Pick<MessageTriggerJobPrismaRow, "scheduledFor" | "nextAttemptAt" | "payload">>>(Prisma.sql`
-                SELECT scheduled_for AS "scheduledFor", next_attempt_at AS "nextAttemptAt", payload
-                FROM message_trigger_job
-                WHERE id = ${id} AND branch_id = ${branchId}::uuid AND status = 'processing'
-                  AND claim_token = ${claimToken} AND processing_deadline_at = ${processingDeadlineAt}
-                  AND ${ordinaryAutomationJobSql({ ruleId: Prisma.sql`rule_id`, dedupeKey: Prisma.sql`dedupe_key`, payload: Prisma.sql`payload` })}
-                FOR UPDATE
-            `);
-            if (!current || processingDeadlineAt.getTime() <= Date.now()) return "lost";
-            if (current.scheduledFor.getTime() !== job.scheduledFor.getTime()
-                || !current.nextAttemptAt || current.nextAttemptAt < quietHold.releaseAt) return "protected";
-
-            const logs = await transaction.$queryRaw<Array<{
-                id: number; status: string; attempts: number; nextRetryAt: Date | null; variables: Prisma.JsonValue;
-                providerAcceptanceState: string; providerAcceptanceKey: string | null; providerAcceptanceFingerprint: string | null;
-                providerCallStartedAt: Date | null; providerAcceptedAt: Date | null; aligoMid: string | null; updatedAt: Date;
-            }>>(Prisma.sql`
-                SELECT id, status, attempts, next_retry_at AS "nextRetryAt", variables,
-                    provider_acceptance_state AS "providerAcceptanceState", provider_acceptance_key AS "providerAcceptanceKey",
-                    provider_acceptance_fingerprint AS "providerAcceptanceFingerprint",
-                    provider_call_started_at AS "providerCallStartedAt", provider_accepted_at AS "providerAcceptedAt",
-                    aligo_mid AS "aligoMid", updated_at AS "updatedAt"
-                FROM message_log WHERE branch_id = ${branchId}::uuid AND trigger_job_id = ${id}
-                  AND provider = 'aligo_sms' ORDER BY id FOR UPDATE
-            `);
-            if (processingDeadlineAt.getTime() <= Date.now()) return "lost";
-            const [log] = logs;
-            if (logs.length !== 1 || !log) return "protected";
-            const hold = parseMessageQuietHold(log.variables);
-            const variables = log.variables as Prisma.JsonObject;
-            if (!hold || hold.originalScheduledFor.getTime() !== job.scheduledFor.getTime()
-                || hold.releaseAt.getTime() !== quietHold.releaseAt.getTime() || hold.policyRevision !== quietHold.policyRevision
-                || (current.payload && typeof current.payload === "object" && "existingMessageLogId" in current.payload
-                    && current.payload["existingMessageLogId"] !== log.id)
-                || log.status !== "pending" || log.attempts !== 0 || log.nextRetryAt !== null
-                || log.providerAcceptanceState !== "prepared" || log.providerCallStartedAt !== null
-                || log.providerAcceptedAt !== null || log.aligoMid !== null
-                || log.providerAcceptanceKey !== buildSmsProviderAcceptanceKey("automation", `${branchId}:${id}`)
-                || !log.providerAcceptanceFingerprint?.trim()
-                || ["partial", "uncertain", "delivered", "manual-provider-rejected"].includes(String(variables["retrySafety"] ?? ""))) {
-                return "protected";
-            }
-
-            const retired = await transaction.message_log.updateMany({
-                where: { id: log.id, branchId, triggerJobId: id, provider: "aligo_sms",
-                    status: "pending", attempts: 0, nextRetryAt: null, providerAcceptanceState: "prepared",
-                    providerCallStartedAt: null, providerAcceptedAt: null, aligoMid: null, updatedAt: log.updatedAt,
-                    providerAcceptanceKey: log.providerAcceptanceKey, providerAcceptanceFingerprint: log.providerAcceptanceFingerprint,
-                    variables: { equals: variables } },
-                data: { status: "failed", errorMessage: CLIENT_DATA_CHANGED_QUIET_DRAFT_REASON, nextRetryAt: null, triggerJobId: null,
-                    providerAcceptanceKey: null, providerAcceptanceFingerprint: null,
-                    variables: { ...variables, supersededTriggerJobId: id, supersededProviderAcceptanceKey: log.providerAcceptanceKey,
-                        supersededProviderAcceptanceFingerprint: log.providerAcceptanceFingerprint } },
-            });
-            return retired.count === 1 ? "retired" : "lost";
+    async updateClaimedRecipe(job: MessageTriggerJobEntity, transaction: Prisma.TransactionClient): Promise<boolean> {
+        this.assertOrdinaryJob(job);
+        if (job.status !== "processing" || !job.branchId || !job.claimToken || !job.processingDeadlineAt) return false;
+        const changed = await transaction.message_trigger_job.updateMany({
+            where: { id: job.id, branchId: job.branchId, status: "processing", claimToken: job.claimToken,
+                processingDeadlineAt: job.processingDeadlineAt, ...ordinaryAutomationJobWhere() },
+            data: { payload: job.payload as unknown as Prisma.InputJsonValue, recipientPhone: job.recipientPhone },
         });
+        return changed.count === 1;
     }
 
     /** Caller owns the existing branch transaction. No entity mutation before commit. */

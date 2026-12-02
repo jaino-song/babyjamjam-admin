@@ -1,3 +1,6 @@
+import { SERVICE_END_NOTICE_RECEIPT_URL_TEMPLATE_VARIABLE } from "domain/constants/service-end-notice-message";
+import { BranchSystemTemplateSnapshotError } from "domain/entities/branch-system-template-snapshot";
+import { SmsTriggerDeliverySkipError } from "./sms-trigger-payload-enricher.registry";
 import { isAutomaticRecordLinkGroup, isRecordLinkGroup, resolveRecordLinkGroup, RECORD_LINK_GROUP_CHANGED } from "./service-record-link-group-source";
 import type { ServiceRecordLinkGroupService } from "./service-record-link-group.service";
 import type { message_trigger_job } from "@prisma/client";
@@ -128,6 +131,7 @@ import { MessageTriggerDeliveryService } from "./message-trigger-delivery.servic
 import { buildSmsProviderAcceptanceFingerprint, buildSmsProviderAcceptanceKey } from "./sms-provider-acceptance.service";
 import {
     SMS_DELIVERY_SNAPSHOT_VARIABLE,
+    MissingSmsTemplateVariablesError,
     SmsTriggerDeliveryService,
     type SmsTriggerDeliveryPreparation,
 } from "./sms-trigger-delivery.service";
@@ -4996,12 +5000,10 @@ export class MessageTriggerService {
             if (samePhone && agentBindingHash(agentAutomationSourcePayload(job.payload, job.templateKey))
                 === agentBindingHash(agentAutomationSourcePayload(rebuilt.payload, job.templateKey))) return true;
 
-            const result = await this.jobRepository.retireClaimedQuietDraft(job);
-            if (result === "protected") return cancelExistingPreparation();
-            if (result === "lost") return false;
-            if (!(await this.applyClaimedJobRecipe(job, rebuilt, false))) return false;
-            job.quietHold = undefined;
-            return true;
+            // A task reference can grandfather the old recipient/content, not the rebuilt
+            // effect. Leave the original draft for the existing mismatch handling.
+            if (job.payload.taskAutomationReference) return samePhone ? true : cancelExistingPreparation();
+            return this.rebindClaimedQuietRecipient(job, rebuilt, cancelExistingPreparation);
         }
 
         if (samePhone) return true;
@@ -5013,6 +5015,63 @@ export class MessageTriggerService {
         });
         if (providerLog) return cancelExistingPreparation();
         return this.rebuildClaimedJobFromRecipe(job, false);
+    }
+
+    private async rebindClaimedQuietRecipient(
+        job: MessageTriggerJobEntity,
+        rebuilt: Pick<MessageTriggerJobEntity, "payload" | "recipientPhone">,
+        cancelExistingPreparation: () => Promise<boolean>,
+    ): Promise<boolean> {
+        const hold = job.quietHold!;
+        if (hold.originalScheduledFor.getTime() !== job.scheduledFor.getTime()) return cancelExistingPreparation();
+        const delivery = this.smsDelivery;
+        if (!delivery) throw new ServiceUnavailableException("SMS quiet draft rebind is not configured");
+
+        const rebound = Object.assign(Object.create(MessageTriggerJobEntity.prototype) as MessageTriggerJobEntity, job);
+        if (job.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE) {
+            const key = SERVICE_END_NOTICE_RECEIPT_URL_TEMPLATE_VARIABLE;
+            const receiptUrl = job.payload.templateVariables[key];
+            // Preserve the deterministic link, not the old provider snapshot. Fresh
+            // preparation reissues the link and supplies the receipt generation proof.
+            rebuilt = { ...rebuilt, payload: { ...rebuilt.payload,
+                ...(job.payload.buttonUrl !== undefined ? { buttonUrl: job.payload.buttonUrl } : {}),
+                templateVariables: { ...rebuilt.payload.templateVariables, ...(receiptUrl !== undefined ? { [key]: receiptUrl } : {}) },
+            } };
+        }
+        const lost = new Error("Lost claimed quiet draft rebind");
+        const protectedDraft = new Error("Quiet draft is not safe to rebind");
+        try {
+            await this.prisma.$transaction(async transaction => {
+                const current = await this.jobRepository.lockClaimedQuietJob(job, transaction);
+                if (!current || !job.processingDeadlineAt || job.processingDeadlineAt.getTime() <= Date.now()) throw lost;
+                if (current.scheduledFor.getTime() !== job.scheduledFor.getTime()
+                    || !current.nextAttemptAt || current.nextAttemptAt < hold.releaseAt) throw protectedDraft;
+                const rebind = await delivery.refreshClaimedQuietAttempt(job, current.payload, transaction, async () =>
+                    await this.applyClaimedJobRecipe(rebound, rebuilt, false, transaction) ? rebound : null);
+                // A draft CAS miss follows the job write. Returning normally there would commit half the pair.
+                if (rebind === "lost") throw lost;
+                if (rebind === "protected") throw protectedDraft;
+            });
+        } catch (error) {
+            if (error === protectedDraft) return cancelExistingPreparation();
+            if (error === lost) return false;
+            if (error instanceof MissingSmsTemplateVariablesError) {
+                job.markNeedsSetup(`필수 정보 누락 (${error.variableKeys.join(", ")})`);
+            } else if (error instanceof BranchSystemTemplateSnapshotError) {
+                job.markNeedsSetup("템플릿을 찾을 수 없습니다");
+            } else if (error instanceof SmsTriggerDeliverySkipError) {
+                job.cancel(`메시지 발송 건너뜀: ${error.message}`);
+            } else if (error instanceof TriggerJobDeferredError) {
+                await this.deferOrReturnToNeedsSetup(job, error, false);
+            } else {
+                throw error;
+            }
+            await this.persistTriggerJobStatus(job, "persist quiet draft rebind preparation outcome");
+            return false;
+        }
+        job.payload = rebound.payload;
+        job.recipientPhone = rebound.recipientPhone;
+        return true;
     }
 
     private async deriveDispatchRecipe(
@@ -5106,10 +5165,12 @@ export class MessageTriggerService {
         job: MessageTriggerJobEntity,
         rebuilt: Pick<MessageTriggerJobEntity, "payload" | "recipientPhone">,
         resend: boolean,
+        transaction?: Prisma.TransactionClient,
     ): Promise<boolean> {
         job.payload = rebuilt.payload;
         job.recipientPhone = rebuilt.recipientPhone;
         // The gate binds the stored digest, so persist before either delivery path.
+        if (transaction) return this.jobRepository.updateClaimedRecipe(job, transaction);
         if (!resend) {
             const stored = await this.jobRepository.update(job);
             return stored.status === "processing" && stored.claimToken === job.claimToken

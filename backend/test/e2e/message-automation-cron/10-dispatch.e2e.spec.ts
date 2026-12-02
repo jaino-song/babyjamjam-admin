@@ -1,6 +1,5 @@
 import { randomInt } from "node:crypto";
 
-import { CLIENT_DATA_CHANGED_QUIET_DRAFT_REASON } from "domain/constants/message-automation-policy";
 import { defaultMessageAutomationPolicy } from "domain/entities/system-setting.entity";
 import { parseMessageQuietHold } from "domain/message-policy-evaluator";
 import { OCCURRENCE_ALREADY_ACCEPTED } from "domain/entities/message-occurrence";
@@ -594,7 +593,7 @@ describeE2E("message-automation cron dispatch happy path and gates (real DB)", (
         })).toBe(2);
     });
 
-    it("releases a changed-phone greeting through a new draft and an unchanged greeting through its original draft", async () => {
+    it("releases changed-phone and unchanged greetings through their original drafts", async () => {
         const createGreeting = async (tag: string) => {
             const { name, phone } = freshRecipientData(tag);
             const response = await harness.http().post("/clients").send({
@@ -682,18 +681,11 @@ describeE2E("message-automation cron dispatch happy path and gates (real DB)", (
                 scheduledFor: changed.job.scheduledFor, payload: { recipientPhone: newPhone } });
             expect(await readGreeting(unchanged.job.id)).toMatchObject({ status: "sent", recipientPhone: unchanged.job.recipientPhone,
                 scheduledFor: unchanged.job.scheduledFor });
-            const retired = await prisma.message_log.findUniqueOrThrow({ where: { id: drafts[0]!.id } });
-            expect(retired).toMatchObject({
-                status: "failed", providerAcceptanceState: "prepared", providerCallStartedAt: null,
-                providerAcceptanceKey: null, providerAcceptanceFingerprint: null, triggerJobId: null,
-                errorMessage: CLIENT_DATA_CHANGED_QUIET_DRAFT_REASON,
-                variables: { quietHoursDisposition: "DEFER", supersededTriggerJobId: changed.job.id },
-            });
-            const newLogs = await prisma.message_log.findMany({ where: { branchId: BRANCH_ID, triggerJobId: changed.job.id } });
-            expect(newLogs).toEqual([expect.objectContaining({ status: "sent", receiver: newPhone,
-                providerAcceptanceState: "accepted", providerAcceptanceKey: drafts[0]!.providerAcceptanceKey })]);
-            expect(newLogs[0]!.id).not.toBe(retired.id);
-            expect(newLogs[0]!.providerAcceptanceFingerprint).not.toBe(drafts[0]!.providerAcceptanceFingerprint);
+            const rebound = await prisma.message_log.findMany({ where: { branchId: BRANCH_ID, clientId: changed.job.clientId, provider: "aligo_sms" } });
+            expect(rebound).toEqual([expect.objectContaining({ id: drafts[0]!.id, triggerJobId: changed.job.id,
+                status: "sent", receiver: newPhone, providerAcceptanceState: "accepted",
+                providerAcceptanceKey: drafts[0]!.providerAcceptanceKey })]);
+            expect(rebound[0]!.providerAcceptanceFingerprint).not.toBe(drafts[0]!.providerAcceptanceFingerprint);
             expect(await prisma.message_log.findMany({ where: { branchId: BRANCH_ID, triggerJobId: unchanged.job.id } }))
                 .toEqual([expect.objectContaining({ id: drafts[1]!.id, status: "sent", receiver: unchanged.phone,
                     providerAcceptanceState: "accepted", providerAcceptanceFingerprint: drafts[1]!.providerAcceptanceFingerprint })]);

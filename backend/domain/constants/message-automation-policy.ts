@@ -13,7 +13,6 @@ export const TRIGGER_JOB_RETRY_DELAY_MS = 5 * 60 * 1000;
 export const TRIGGER_JOB_PROCESSING_RECLAIM_MS = 10 * 60 * 1000;
 export const PAST_OCCURRENCE_GRACE_MS = 24 * 60 * 60 * 1000;
 export const CLIENT_RECIPIENT_PHONE_CHANGED_REASON = "고객 전화번호가 변경되어 이전 번호로 발송하지 않았습니다";
-export const CLIENT_DATA_CHANGED_QUIET_DRAFT_REASON = "고객 정보가 변경되어 이 발송 초안은 사용하지 않았습니다";
 export const MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON = "메시지 발송 승인 필요";
 
 export function isSenderApprovalCancellation(job: { status: string; cancelReason: string | null }): boolean {
