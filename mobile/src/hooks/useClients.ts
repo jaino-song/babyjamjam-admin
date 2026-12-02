@@ -2,7 +2,12 @@
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api/client";
-import { dashboardQueryKeys, patchClientInDashboardDue, removeClientFromDashboardDue } from "@/hooks/useDashboardDue";
+import {
+    dashboardQueryKeys,
+    patchClientInDashboardDue,
+    removeClientFromDashboardDue,
+    writeConfirmedDashboardDue,
+} from "@/hooks/useDashboardDue";
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
 import { serviceRecordQueryKeys } from "@/hooks/useServiceRecords";
 import {
@@ -17,6 +22,8 @@ import type {
     UpdateClientDto, 
     PaginatedResponse 
 } from "@/lib/client/types";
+
+import { clientMutationKeys } from "./client-mutation-keys";
 
 interface UseClientsOptions {
     refetchOnMount?: boolean | "always";
@@ -131,31 +138,17 @@ export function useUpdateClient() {
     const queryClient = useQueryClient();
 
     return useMutation({
+        mutationKey: clientMutationKeys.update(),
         mutationFn: async ({ id, dto }: { id: number; dto: UpdateClientDto }) => {
             const { data } = await api.patch(`/clients/${id}`, dto);
             return data as Client;
         },
-        onMutate: async ({ id, dto: { name, type } }) => {
-            if (name === undefined && type === undefined) return {};
-
-            const patch = {
-                ...(name !== undefined ? { name } : {}),
-                ...(type !== undefined ? { type } : {}),
-            };
-            const previous = await snapshotAndTransformQueries(
-                queryClient,
-                { queryKey: dashboardQueryKeys.dueAll() },
-                (current) => patchClientInDashboardDue(current, id, patch),
-            );
-            return { previous };
-        },
-        onError: (_error, _variables, context) => {
-            if (!context?.previous) return;
-            restoreQueries(queryClient, context.previous);
-            // Restoring with setQueryData clears invalidation, so invalidate last.
-            void queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
-        },
         onSuccess: (_, variables) => {
+            const { id, dto: { name, type } } = variables;
+            if (name !== undefined || type !== undefined) {
+                // Write before invalidation so setQueryData does not clear the stale mark.
+                writeConfirmedDashboardDue(queryClient, (current) => patchClientInDashboardDue(current, id, { name, type }));
+            }
             queryClient.invalidateQueries({ queryKey: messageTriggerKeys.upcoming() });
             queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(variables.id) });
             // Invalidate all client queries (lists + details) using prefix match
@@ -207,6 +200,7 @@ export function useDeleteClient() {
     const queryClient = useQueryClient();
 
     return useMutation<void, Error, number, { previous: QuerySnapshot }>({
+        mutationKey: clientMutationKeys.delete(),
         mutationFn: async (id: number) => {
             await api.delete(`/clients/${id}`);
         },
@@ -221,15 +215,14 @@ export function useDeleteClient() {
                 },
                 (current) => removeClientFromCacheData(current, id),
             );
-            const previousDashboard = await snapshotAndTransformQueries(
-                queryClient,
-                { queryKey: dashboardQueryKeys.dueAll() },
-                (current) => removeClientFromDashboardDue(current, id),
-            );
-            return { previous: [...previous, ...previousDashboard] };
+            return { previous };
         },
         onError: (_error, _id, context) => {
             if (context?.previous) restoreQueries(queryClient, context.previous);
+        },
+        onSuccess: (_data, id) => {
+            // The pending projection bridges this confirmed write and the invalidation in onSettled.
+            writeConfirmedDashboardDue(queryClient, (current) => removeClientFromDashboardDue(current, id));
         },
         onSettled: () => {
             queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });

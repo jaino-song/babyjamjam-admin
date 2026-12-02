@@ -1,12 +1,15 @@
 "use client";
 
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import type { DashboardDueInfo } from "@babyjamjam/shared/utils/dashboard-due-window";
+import { keepPreviousData, useMutationState, useQuery } from "@tanstack/react-query";
+import type { Mutation, QueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
 
 import { api } from "@/lib/api/client";
 import type { Client, PaginatedResponse } from "@/lib/client/types";
 import { isoDateInKorea } from "@/lib/date/business-days";
 
+import { clientMutationKeys } from "./client-mutation-keys";
 import { useKoreaToday } from "./useKoreaToday";
 
 const PAGE_SIZE = 100;
@@ -28,6 +31,8 @@ export interface DashboardDueData {
 }
 
 type DashboardDuePage = Omit<DashboardDueData, "rows"> & PaginatedResponse<DashboardDueClient>;
+type ClientPatch = Partial<Pick<Client, "name" | "type">>;
+type DashboardDueOperation = { id: number } | { id: number; patch: ClientPatch };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -57,7 +62,7 @@ export function removeClientFromDashboardDue(current: unknown, id: number): unkn
 export function patchClientInDashboardDue(
   current: unknown,
   id: number,
-  patch: Partial<Pick<Client, "name" | "type">>,
+  patch: ClientPatch,
 ): unknown {
   if (!hasDashboardDueRows(current)) return current;
   const index = current.rows.findIndex((row) => row?.id === id);
@@ -80,6 +85,57 @@ export const dashboardQueryKeys = {
   dueAll: () => ["dashboard", "due"] as const,
   due: (day: string) => [...dashboardQueryKeys.dueAll(), { day }] as const,
 };
+
+export function projectDashboardDue(
+  data: DashboardDueData | undefined,
+  operations: readonly DashboardDueOperation[],
+): DashboardDueData | undefined {
+  if (!data || operations.length === 0) return data;
+
+  // Fold edits in creation order. An omitted field does not undo an earlier edit.
+  const patches = new Map<number, ClientPatch>();
+  const deletions = new Set<number>();
+  for (const operation of operations) {
+    if (!("patch" in operation)) {
+      deletions.add(operation.id);
+    } else {
+      const { name, type } = operation.patch;
+      patches.set(operation.id, {
+        ...patches.get(operation.id),
+        ...(name !== undefined ? { name } : {}),
+        ...(type !== undefined ? { type } : {}),
+      });
+    }
+  }
+
+  let projected: unknown = data;
+  for (const [id, patch] of patches) projected = patchClientInDashboardDue(projected, id, patch);
+  for (const id of deletions) projected = removeClientFromDashboardDue(projected, id);
+  // Both transforms preserve the data shape and return their input on a no-op.
+  return projected as DashboardDueData;
+}
+
+export function writeConfirmedDashboardDue(
+  queryClient: QueryClient,
+  transform: (data: unknown) => unknown,
+): void {
+  for (const [key, current] of queryClient.getQueriesData({ queryKey: dashboardQueryKeys.dueAll() })) {
+    const next = transform(current);
+    if (!Object.is(next, current)) queryClient.setQueryData(key, next);
+  }
+}
+
+// Context may change during a second pending dispatch without changing the operation.
+const selectMutation = ({ state }: Mutation) => ({ status: state.status, variables: state.variables });
+const isPending = ({ state }: Mutation) => state.status === "pending";
+
+function isProjectedUpdate(variables: unknown): variables is { id: number; dto: ClientPatch } {
+  if (!isRecord(variables) || typeof variables.id !== "number" || !isRecord(variables.dto)) return false;
+  const { name, type } = variables.dto;
+  return (name !== undefined || type !== undefined)
+    && (name === undefined || typeof name === "string")
+    && (type === undefined || type === null || typeof type === "string");
+}
 
 // Reuse the result on quick dashboard revisits to avoid extra requests and contract sync work.
 export const DASHBOARD_DUE_STALE_TIME = 60_000;
@@ -120,5 +176,34 @@ export function useDashboardDue() {
     staleTime: DASHBOARD_DUE_STALE_TIME,
     placeholderData: keepPreviousData,
   });
-  return { data, error, isLoading, isPaused, isError, isFetching, refetch };
+  const updates = useMutationState({
+    filters: {
+      mutationKey: clientMutationKeys.update(),
+      exact: true,
+      predicate: (mutation) => isPending(mutation) && isProjectedUpdate(mutation.state.variables),
+    },
+    select: selectMutation,
+  });
+  const deletes = useMutationState({
+    filters: {
+      mutationKey: clientMutationKeys.delete(),
+      exact: true,
+      predicate: (mutation) => isPending(mutation) && typeof mutation.state.variables === "number",
+    },
+    select: selectMutation,
+  });
+  const projected = useMemo(() => {
+    const operations: DashboardDueOperation[] = [];
+    for (const { variables } of updates) {
+      if (isProjectedUpdate(variables)) {
+        const { id, dto: { name, type } } = variables;
+        operations.push({ id, patch: { name, type } });
+      }
+    }
+    for (const { variables } of deletes) {
+      if (typeof variables === "number") operations.push({ id: variables });
+    }
+    return projectDashboardDue(data, operations);
+  }, [data, updates, deletes]);
+  return { data: projected, error, isLoading, isPaused, isError, isFetching, refetch };
 }
