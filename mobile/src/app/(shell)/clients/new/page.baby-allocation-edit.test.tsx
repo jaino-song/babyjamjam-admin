@@ -21,7 +21,7 @@ const mockEmployees = [
   { id: 15, name: "새담당", phone: "01000000015" },
 ];
 const mockYears = [2026];
-const mockPrices = Object.fromEntries(["B가1형", "B가2형", "D가2형"].map((type) => [
+const mockPrices = Object.fromEntries(["A가1형", "B가1형", "B가2형", "D가2형"].map((type) => [
   type, [{ type, duration: "10", fullPrice: "100", grant: "75", actualPrice: "25" }],
 ]));
 const mockEmpty: never[] = [];
@@ -681,6 +681,40 @@ it("shows a 409 on /babyCount during a reduction on 실제 아기 수", async ()
   expect(count).toHaveAccessibleDescription("허용되지 않는 값이에요.");
   choose(count, "5");
   expect(count).not.toHaveAttribute("aria-invalid", "true");
+});
+
+it("returns to 주 제공인력 when the server refuses to save an empty booked team", async () => {
+  const detail = "배정을 만들려면 주 담당 인력이 필요해요.";
+  const data = createProblemDetails({
+    code: "VALIDATION_FAILED",
+    requestId: "req-required-team",
+    outcome: "NOT_APPLIED",
+    errors: [{ pointer: "/providers", code: "REQUIRED", detail, location: "body" }],
+  });
+  mockUpdateClient.mockRejectedValueOnce({ response: { status: 400, data } });
+  await open(confirmed({
+    type: "A가1형",
+    fetalType: "SINGLETON",
+    babyCount: 1,
+    babies: [twins[0]],
+    historicalMaxOrdinal: 1,
+    babyAssignments: [{ ...twins[0], providerSlot: 0 }],
+    providers: [providers[0]],
+    secondaryEmployee: null,
+    serviceStatus: "active",
+    bookingConfirmedAt: "2026-10-01",
+  }));
+  go(1);
+  choose(provider(0), "");
+  fireEvent.click(screen.getByRole("button", { name: "다음" }));
+  expect(screen.getByRole("heading", { name: "계약 정보" })).toBeVisible();
+  save();
+  expect(await saved()).toMatchObject({ providers: [] });
+
+  expect(await screen.findByRole("heading", { name: "서비스 설정" })).toBeVisible();
+  expect(screen.getByRole("group", { name: "주 제공인력" })).toHaveAccessibleDescription(detail);
+  fireEvent.click(screen.getByRole("link", { name: `주 제공인력: ${detail}` }));
+  expect(provider(0)).toHaveFocus();
 });
 
 it("shows the stale message and refetches the client on a 409 for expectedAllocationVersion", async () => {

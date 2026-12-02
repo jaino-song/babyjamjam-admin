@@ -311,7 +311,7 @@ export function getClientAllocationProblem({
 
 // ClientFormDialog.tsx:296–334. Use the submitted row, not the live draft's order.
 export function allocationFieldForPointer(
-    { pointer, location }: Pick<ProblemError, "pointer" | "location">,
+    { pointer, location, code }: Pick<ProblemError, "pointer" | "location"> & Partial<Pick<ProblemError, "code">>,
     submitted?: ClientAllocationWrite,
 ): ClientProblemField | undefined {
     if (location !== undefined && location !== "body") return undefined;
@@ -332,6 +332,8 @@ export function allocationFieldForPointer(
             return "name";
         case "/phone":
             return "phone";
+        case "/providers":
+            return code === "REQUIRED" && submitted?.providers.length === 0 ? "primaryEmployeeId" : undefined;
         case "/primaryEmployeeId":
         case "/newPrimaryEmployeeId":
             return "primaryEmployeeId";
