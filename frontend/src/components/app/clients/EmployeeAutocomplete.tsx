@@ -103,11 +103,11 @@ export function EmployeeAutocomplete({
         registrationScope,
     });
     const setPrefillName = useEmployeeDialogStore((state) => state.setPrefillName);
-    const clearPrefillName = useEmployeeDialogStore((state) => state.clearPrefillName);
 
     const [isOpen, setIsOpen] = useState(false);
     const [isRegistrationDialogOpen, setIsRegistrationDialogOpen] = useState(false);
     const [inputValue, setInputValue] = useState("");
+    const typedSearchRef = useRef<string | undefined>(undefined);
     const internalTriggerRef = useRef<HTMLButtonElement>(null);
     const triggerRef = triggerButtonRef ?? internalTriggerRef;
     const popoverSideOffset = -44 * (
@@ -158,6 +158,7 @@ export function EmployeeAutocomplete({
         // 제공인력 목록 캐시는 창(탭)마다 따로 유지되어, 다른 창에서 등록한 인력이 반영되지 않는다.
         // 드롭다운을 여는 시점이 곧 최신 목록이 필요한 시점이므로 그때 다시 불러온다.
         if (open) {
+            typedSearchRef.current = undefined;
             void refetch();
         }
         if (open && !selectedEmployee) {
@@ -173,6 +174,7 @@ export function EmployeeAutocomplete({
         const nextValue = displayValueMode === "phone"
             ? formatKoreanPhoneNumber(value)
             : value;
+        typedSearchRef.current = nextValue;
         setInputValue(nextValue);
         if (allowManualInput && !selectedEmployee) {
             onManualInputChange?.(nextValue);
@@ -193,6 +195,7 @@ export function EmployeeAutocomplete({
         onChange(null, null);
         onManualInputChange?.("");
         setInputValue("");
+        typedSearchRef.current = undefined;
     };
 
     const handleClear = (e: React.MouseEvent) => {
@@ -210,11 +213,12 @@ export function EmployeeAutocomplete({
     };
 
     const handleManualEntry = () => {
-        setPrefillName(commandInputValue);
+        const registrationName = typedSearchRef.current?.trim() ?? (selectedEmployee ? "" : manualDisplayValue);
+        setPrefillName(registrationName);
         setIsOpen(false);
         setTimeout(() => {
             if (onManualEntry) {
-                onManualEntry(commandInputValue);
+                onManualEntry(registrationName);
                 return;
             }
 
@@ -224,7 +228,6 @@ export function EmployeeAutocomplete({
 
     const handleRegistrationDialogClose = () => {
         setIsRegistrationDialogOpen(false);
-        clearPrefillName();
     };
 
     const handleRegistrationSuccess = (employee: Employee) => {

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { EmployeeAutocomplete } from "../EmployeeAutocomplete";
 import type { Employee } from "@/hooks/useEmployees";
@@ -178,6 +178,52 @@ describe("EmployeeAutocomplete", () => {
     });
 
     expect(onManualInputChange).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { typed: undefined, expected: "" },
+    { typed: " 홍길 ", expected: "홍길" },
+  ])("uses the typed search ($typed) instead of the selected provider for registration", async ({ typed, expected }) => {
+    const onManualEntry = jest.fn();
+    render(
+      <EmployeeAutocomplete
+        value={employee.id}
+        onChange={jest.fn()}
+        label="제공인력 1 성함"
+        onManualEntry={onManualEntry}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("combobox", { name: "제공인력 1 성함" }));
+    const search = await screen.findByRole("combobox", { name: "제공인력 1 성함 검색" });
+    expect(search).toHaveValue(employee.name);
+    if (typed !== undefined) fireEvent.change(search, { target: { value: typed } });
+    expect(search).toHaveValue(employee.name);
+
+    fireEvent.click(screen.getByRole("button", { name: "새 제공인력 등록" }));
+    await waitFor(() => expect(onManualEntry).toHaveBeenCalledTimes(1));
+    expect([mockSetPrefillName.mock.calls[0], onManualEntry.mock.calls[0]])
+      .toEqual([[expected], [expected]]);
+  });
+
+  it("keeps an unregistered manual name as the registration prefill", async () => {
+    const onManualEntry = jest.fn();
+    render(
+      <EmployeeAutocomplete
+        value={null}
+        onChange={jest.fn()}
+        label="제공인력 1 성함"
+        allowManualInput
+        manualValue=" 홍길동 "
+        onManualEntry={onManualEntry}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("combobox", { name: "제공인력 1 성함" }));
+    expect(await screen.findByRole("combobox", { name: "제공인력 1 성함 검색" })).toHaveValue("홍길동");
+    fireEvent.click(screen.getByRole("button", { name: "새 제공인력 등록" }));
+    await waitFor(() => expect(onManualEntry).toHaveBeenCalledWith("홍길동"));
+    expect(mockSetPrefillName).toHaveBeenCalledWith("홍길동");
   });
 
   it("clears the selected provider from the overlay clear button", () => {

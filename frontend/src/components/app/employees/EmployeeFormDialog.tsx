@@ -432,11 +432,16 @@ export function EmployeeFormPanel({
 }
 
 export function EmployeeFormDialog({ open, onClose, onBeforeClose, employee, onSuccess }: EmployeeFormDialogProps) {
+    const clearPrefillName = useEmployeeDialogStore((state) => state.clearPrefillName);
+
     return (
         <EmployeeFormContent
             surface="dialog"
             open={open}
-            onClose={onClose}
+            onClose={() => {
+                if (!employee) clearPrefillName();
+                onClose();
+            }}
             onBeforeClose={onBeforeClose}
             employee={employee}
             onSuccess={onSuccess}
