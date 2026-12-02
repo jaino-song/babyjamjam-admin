@@ -2314,6 +2314,35 @@ describe("ServiceRecordEditRepository household snapshots", () => {
         expect(tx.client_baby.findMany).not.toHaveBeenCalled();
     });
 
+    it.each([
+        {
+            scenario: "the confirmed client has two active babies",
+            fetalConfirmation: "CONFIRMED",
+            activeBabyIds: [edited.babyId, sibling.babyId],
+            boundSiblings: [sibling],
+        },
+        {
+            scenario: "the confirmed client has no active babies or bound cases",
+            fetalConfirmation: "CONFIRMED",
+            activeBabyIds: [],
+            boundSiblings: [],
+        },
+        {
+            scenario: "the unconfirmed client has a bound sibling case",
+            fetalConfirmation: "UNCONFIRMED",
+            activeBabyIds: [],
+            boundSiblings: [sibling],
+        },
+    ] as const)("excludes the edited unbound record when $scenario", async ({ fetalConfirmation, activeBabyIds, boundSiblings }) => {
+        const { repository } = householdFixture({
+            records: [{ ...edited, babyId: null }, ...boundSiblings],
+            fetalConfirmation,
+            activeBabyIds: [...activeBabyIds],
+        });
+
+        expect(await repository.loadDraftWithSource(branchId, draftId)).toHaveProperty("household", excludedEdit);
+    });
+
     it("omits the household if a participating sibling cannot be read", async () => {
         const { repository, tx, loadSource } = householdFixture({ unreadableCaseId: sibling.id });
 
