@@ -1,8 +1,11 @@
 import { AdminServiceRecordEditApiError } from "../types";
 import {
     adminServiceRecordEditApi,
+    normalizeAdminServiceRecordEditConfirm,
     normalizeAdminServiceRecordEditPreview,
     normalizeAdminServiceRecordEditState,
+    SERVICE_RECORD_HOUSEHOLD_HEADER,
+    SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE,
 } from "./admin-service-record-edit.api";
 
 const originalFetch = global.fetch;
@@ -70,12 +73,187 @@ function strictPreview(overrides: Record<string, unknown> = {}) {
     };
 }
 
+const householdPeriod = {
+    before: { startDate: "2026-11-10", endDate: "2026-11-30" },
+    after: { startDate: "2026-11-10", endDate: "2026-12-01" },
+};
+const editedHouseholdRecord = {
+    record: { caseId: "case-1", babyName: null },
+    edited: true,
+    fingerprint: "case-1-fingerprint",
+    period: householdPeriod,
+    assignmentPeriods: [{ assignmentId: "assignment-1", employeeName: "임선녀", ...householdPeriod }],
+    storesPlan: false,
+};
+const otherHouseholdRecord = {
+    ...editedHouseholdRecord,
+    record: { caseId: "case-2", babyName: "하늘" },
+    edited: false,
+    fingerprint: "case-2-fingerprint",
+    storesPlan: true,
+};
+const householdSchedule = { scheduleId: 7, employeeName: null, ...householdPeriod };
+const household = {
+    client: { ...householdPeriod, before: { ...householdPeriod.before, startDate: null } },
+    schedules: [householdSchedule],
+    records: [editedHouseholdRecord, otherHouseholdRecord],
+};
+const siblingSession = { sessionIndex: 1, before: "2026-11-30", after: "2026-12-01" };
+const signedSiblingSession = strictMetadata.signatureMetadata.sessions[0];
+
+function previewWithSiblingFields(fields: Record<string, unknown>) {
+    return strictPreview({ household: {
+        ...household, records: [editedHouseholdRecord, { ...otherHouseholdRecord, ...fields }],
+    } });
+}
+
+const confirmResponse = {
+    status: "confirmed",
+    caseId: "case-1",
+    clientId: 42,
+    draftId: "draft-1",
+    draftVersion: 3,
+    caseVersion: 8,
+    revisionId: "revision-1",
+    revisionNumber: 2,
+    documentStatus: "waiting_for_completion",
+    confirmedAt: "2026-09-08T01:02:03.000Z",
+};
+const confirmSibling = {
+    caseId: "case-2", caseVersion: 0, revisionId: null, revisionNumber: null, documentStatus: "not_required",
+};
+
 afterEach(() => {
     global.fetch = originalFetch;
     jest.restoreAllMocks();
 });
 
 describe("admin service-record edit API adapter", () => {
+    it("keeps a well-formed household block", () => {
+        const result = normalizeAdminServiceRecordEditPreview(strictPreview({ household }));
+        expect(result.household).toEqual(household);
+        expect(result.blockingReasons).toEqual([]);
+    });
+
+    it.each([
+        ["missing client", { schedules: household.schedules, records: household.records }],
+        ["invalid schedule date", { ...household, schedules: [
+            { ...householdSchedule, after: { ...householdSchedule.after, endDate: "2026-02-30" } },
+        ] }],
+        ["zero schedule ID", { ...household, schedules: [{ ...householdSchedule, scheduleId: 0 }] }],
+        ["fractional schedule ID", { ...household, schedules: [{ ...householdSchedule, scheduleId: 7.5 }] }],
+        ["non-string schedule employee name", { ...household, schedules: [{ ...householdSchedule, employeeName: 7 }] }],
+        ["missing fingerprint", { ...household, records: [{
+            record: editedHouseholdRecord.record,
+            edited: true,
+            period: householdPeriod,
+            assignmentPeriods: [],
+            storesPlan: false,
+        }] }],
+        ["empty fingerprint", { ...household, records: [
+            editedHouseholdRecord, { ...otherHouseholdRecord, fingerprint: "" },
+        ] }],
+        ["non-boolean storesPlan", { ...household, records: [
+            editedHouseholdRecord, { ...otherHouseholdRecord, storesPlan: "true" },
+        ] }],
+        ["records is not an array", { ...household, records: {} }],
+        ["no edited record", { ...household, records: [otherHouseholdRecord] }],
+        ["more than one edited record", { ...household, records: [
+            editedHouseholdRecord, { ...otherHouseholdRecord, edited: true },
+        ] }],
+        ["invalid assignment period", { ...household, records: [{
+            ...editedHouseholdRecord,
+            assignmentPeriods: [...editedHouseholdRecord.assignmentPeriods, { assignmentId: "malformed" }],
+        }] }],
+    ])("blocks the preview when the household block is malformed (%s)", (_label, malformedHousehold) => {
+        const blockingReason = { code: "HOUSEHOLD_SIBLING_BLOCKED", message: "Sibling blocked" };
+        const result = normalizeAdminServiceRecordEditPreview(strictPreview({
+            household: malformedHousehold,
+            blockingReasons: [blockingReason],
+        }));
+        expect(result).not.toHaveProperty("household");
+        expect(result.blockingReasons.map(({ code }) => code)).toEqual([blockingReason.code, "INVALID_PREVIEW_RESPONSE"]);
+    });
+
+    it("keeps well-formed sessions and signed sessions", () => {
+        const secondSession = { sessionIndex: 2, before: "2026-12-01", after: "2026-12-02" };
+        const result = normalizeAdminServiceRecordEditPreview(previewWithSiblingFields({
+            sessions: [secondSession, siblingSession],
+            signedSessions: [signedSiblingSession],
+        }));
+        expect(result.household?.records[1]).toEqual({
+            ...otherHouseholdRecord,
+            sessions: [siblingSession, secondSession],
+            signedSessions: [signedSiblingSession],
+        });
+        expect(result.blockingReasons).toEqual([]);
+    });
+
+    it("a malformed session entry invalidates the household block", () => {
+        const result = normalizeAdminServiceRecordEditPreview(previewWithSiblingFields({
+            sessions: [{ ...siblingSession, sessionIndex: 1.5 }],
+        }));
+        expect(result.household).toBeUndefined();
+        expect(result.blockingReasons.map(({ code }) => code)).toEqual(["INVALID_PREVIEW_RESPONSE"]);
+    });
+
+    it("a signed session outside sessions invalidates the household block", () => {
+        const result = normalizeAdminServiceRecordEditPreview(previewWithSiblingFields({
+            sessions: [siblingSession], signedSessions: [{ ...signedSiblingSession, sessionIndex: 2 }],
+        }));
+        expect(result.household).toBeUndefined();
+        expect(result.blockingReasons.map(({ code }) => code)).toEqual(["INVALID_PREVIEW_RESPONSE"]);
+    });
+
+    it.each(["sessions", "signedSessions"])("blocks the preview for %s on the edited record, even when empty", (key) => {
+        const result = normalizeAdminServiceRecordEditPreview(strictPreview({ household: {
+            ...household, records: [{ ...editedHouseholdRecord, [key]: [] }, otherHouseholdRecord],
+        } }));
+        expect(result.household).toBeUndefined();
+        expect(result.blockingReasons.map(({ code }) => code)).toEqual(["INVALID_PREVIEW_RESPONSE"]);
+    });
+
+    it.each([
+        ["duplicate sessionIndex", { sessions: [siblingSession, { ...siblingSession, after: "2026-12-02" }] }],
+        ["unchanged date", { sessions: [{ ...siblingSession, after: siblingSession.before }] }],
+        ["date with a time part", { sessions: [{ ...siblingSession, after: "2026-12-01T00:00:00Z" }] }],
+        ["sessions is not an array", { sessions: undefined }],
+        ["signedSessions without sessions", { signedSessions: [signedSiblingSession] }],
+        ["invalid signature timestamp", { sessions: [siblingSession], signedSessions: [{ ...signedSiblingSession, signedAt: "invalid" }] }],
+        ["duplicate signed session", { sessions: [siblingSession], signedSessions: [signedSiblingSession, signedSiblingSession] }],
+        ["signedSessions is not an array", { sessions: [siblingSession], signedSessions: null }],
+    ])("blocks the preview when sibling session metadata is malformed (%s)", (_label, fields) => {
+        const result = normalizeAdminServiceRecordEditPreview(previewWithSiblingFields(fields));
+        expect(result.household).toBeUndefined();
+        expect(result.blockingReasons.map(({ code }) => code)).toEqual(["INVALID_PREVIEW_RESPONSE"]);
+    });
+
+    it("omits empty sibling sessions and signed sessions", () => {
+        const result = normalizeAdminServiceRecordEditPreview(previewWithSiblingFields({ sessions: [], signedSessions: [] }));
+        expect(result.household).toEqual(household);
+        expect(result.household?.records[1]).not.toHaveProperty("sessions");
+        expect(result.household?.records[1]).not.toHaveProperty("signedSessions");
+        expect(result.blockingReasons).toEqual([]);
+    });
+
+    it("keeps the record of a blocking reason and drops a malformed one", () => {
+        const reason = { code: "HOUSEHOLD_SIBLING_BLOCKED", message: "Sibling blocked", sessionIndex: 3 };
+        const result = normalizeAdminServiceRecordEditPreview(strictPreview({ blockingReasons: [
+            { ...reason, record: { caseId: "case-2", babyName: null, extra: "discard" } },
+            { ...reason, record: { caseId: "case-3", babyName: 3 } },
+            { ...reason, record: { caseId: "", babyName: "하늘" } },
+        ] }));
+        expect(result.blockingReasons).toEqual([
+            { ...reason, record: { caseId: "case-2", babyName: null } },
+            reason,
+            reason,
+        ]);
+    });
+
+    it("a preview without a household block has no household key", () => {
+        expect(normalizeAdminServiceRecordEditPreview(strictPreview())).not.toHaveProperty("household");
+    });
+
     it("keeps well-formed preview periods and discards malformed assignment entries", () => {
         const period = {
             before: { startDate: null, endDate: "2026-11-30" },
@@ -120,6 +298,33 @@ describe("admin service-record edit API adapter", () => {
         const result = normalizeAdminServiceRecordEditPreview(strictPreview(fields));
         expect(result).not.toHaveProperty("period");
         expect(result).not.toHaveProperty("assignmentPeriods");
+    });
+
+    it("sends the household display header on preview and confirm", async () => {
+        const fetchMock = jest.fn()
+            .mockResolvedValueOnce(response(strictPreview(), 200))
+            .mockResolvedValueOnce(response(confirmResponse, 200))
+            .mockResolvedValueOnce(response(strictPreview(), 200))
+            .mockResolvedValueOnce(response(confirmResponse, 200))
+            .mockResolvedValueOnce(response({ draft: null }, 200));
+        global.fetch = fetchMock;
+
+        await adminServiceRecordEditApi.previewDraft("draft-1", 3, { householdDisplay: true });
+        await adminServiceRecordEditApi.confirmDraft("draft-1", 3, "preview-1", "key-1", { householdDisplay: true });
+        await adminServiceRecordEditApi.previewDraft("draft-1", 3);
+        await adminServiceRecordEditApi.confirmDraft("draft-1", 3, "preview-1", "key-1");
+        await adminServiceRecordEditApi.getDraft("42");
+
+        expect(SERVICE_RECORD_HOUSEHOLD_HEADER).toBe("X-Service-Record-Household");
+        expect(SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE).toBe("supported");
+        const requestHeaders = fetchMock.mock.calls.map(([, init]) => new Headers(init.headers));
+        expect(requestHeaders.map((headers) => headers.get(SERVICE_RECORD_HOUSEHOLD_HEADER))).toEqual([
+            SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE,
+            SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE,
+            null,
+            null,
+            null,
+        ]);
     });
 
     it("uses explicit start, no-write GET, CAS patch, and CAS discard routes", async () => {
@@ -361,6 +566,34 @@ describe("admin service-record edit API adapter", () => {
             "preview-1",
             "11111111-1111-4111-8111-111111111111",
         )).rejects.toThrow("Invalid service record confirm response");
+    });
+
+    it("keeps valid siblings", () => {
+        const secondSibling = {
+            ...confirmSibling, caseId: "case-3", caseVersion: 9, revisionId: "revision-3", revisionNumber: 1, documentStatus: "pending",
+        };
+        expect(normalizeAdminServiceRecordEditConfirm({
+            ...confirmResponse, siblings: [confirmSibling, { ...secondSibling, ignored: true }],
+        })).toEqual({ ...confirmResponse, siblings: [confirmSibling, secondSibling] });
+    });
+
+    it("drops malformed siblings and still returns the confirm", () => {
+        expect(normalizeAdminServiceRecordEditConfirm({
+            ...confirmResponse, siblings: [confirmSibling, { ...confirmSibling, caseId: "case-3", documentStatus: "invalid" }],
+        })).toStrictEqual(confirmResponse);
+    });
+
+    it.each([
+        ["edited case ID", [{ ...confirmSibling, caseId: confirmResponse.caseId }]],
+        ["duplicate case ID", [confirmSibling, { ...confirmSibling, caseVersion: 4 }]],
+        ["empty array", []],
+        ["non-array", confirmSibling],
+        ["empty case ID", [{ ...confirmSibling, caseId: "" }]],
+        ["invalid case version", [{ ...confirmSibling, caseVersion: -1 }]],
+        ["empty revision ID", [{ ...confirmSibling, revisionId: "" }]],
+        ["invalid revision number", [{ ...confirmSibling, revisionNumber: 0 }]],
+    ])("drops siblings and still returns the confirm (%s)", (_label, siblings) => {
+        expect(normalizeAdminServiceRecordEditConfirm({ ...confirmResponse, siblings })).toStrictEqual(confirmResponse);
     });
 
     it("turns a malformed preview envelope into a blocked preview instead of throwing", () => {

@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Logger, NotFoundException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { serviceRecordSignatureFingerprint } from "application/utils/service-record-signature-fingerprint";
 
 import { AdminServiceRecordEditService } from "application/services/admin-service-record-edit.service";
@@ -19,6 +19,7 @@ import type {
     ServiceRecordEditSource,
     ServiceRecordEditConfirmPlan,
     ServiceRecordEditConfirmInput,
+    ServiceRecordEditHouseholdSnapshot,
     ServiceRecordEditJsonValue,
 } from "domain/repositories/service-record-edit.repository.interface";
 import { ServiceRecordEditRepository } from "infrastructure/database/repositories/service-record-edit.repository";
@@ -27,6 +28,19 @@ import { mapHttpProblem } from "infrastructure/filters/problem-response";
 import * as serviceRecordSentry from "infrastructure/observability/service-record-sentry";
 import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
 import type { Request, Response } from "express";
+
+jest.mock("node:crypto", () => {
+    const actual = jest.requireActual<typeof import("node:crypto")>("node:crypto");
+    return { ...actual, randomUUID: jest.fn(actual.randomUUID) };
+});
+
+function hashConfirmPlan(plan: unknown): string {
+    const sortedJson = JSON.stringify(plan, (_key, value: unknown) =>
+        value !== null && typeof value === "object" && !Array.isArray(value)
+            ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)))
+            : value);
+    return createHash("sha256").update(sortedJson).digest("hex");
+}
 
 const BRANCH_ID = "11111111-1111-4111-8111-111111111111";
 const CASE_ID = "22222222-2222-4222-8222-222222222222";
@@ -1798,6 +1812,37 @@ describe("AdminServiceRecordEditService", () => {
             });
         });
 
+        it("emits one case event per sibling of the response", async () => {
+            const caseEventBus = { emit: jest.fn() };
+            const harness = createHarness({ caseEventBus });
+            const siblings = [
+                {
+                    caseId: "23232323-2323-4323-8323-232323232323",
+                    caseVersion: 8,
+                    revisionId: "66666666-6666-4666-8666-666666666666",
+                    revisionNumber: 1,
+                    documentStatus: "waiting_for_completion" as const,
+                },
+                {
+                    caseId: "24242424-2424-4424-8424-242424242424",
+                    caseVersion: 5,
+                    revisionId: null,
+                    revisionNumber: null,
+                    documentStatus: "not_required" as const,
+                },
+            ];
+            const result = { ...confirmed, siblings };
+            harness.repository.confirmDraft.mockResolvedValue(result);
+            caseEventBus.emit.mockImplementationOnce(() => undefined)
+                .mockImplementationOnce(() => { throw new Error("sibling subscriber failed"); });
+
+            await expect(harness.service.confirmDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, confirmDto)).resolves.toEqual(result);
+
+            expect(caseEventBus.emit.mock.calls).toEqual([confirmed, ...siblings].map(({ caseId, caseVersion }) => [{
+                branchId: BRANCH_ID, clientId: CLIENT_ID, caseId, caseVersion,
+            }]));
+        });
+
         it("does not emit when the confirm is refused", async () => {
             const caseEventBus = { emit: jest.fn() };
             const harness = createHarness({ caseEventBus });
@@ -2091,15 +2136,106 @@ describe("AdminServiceRecordEditService", () => {
     });
 });
 
+const POINTER_DOCUMENT_ID = "contract-document-1";
+const CURRENT_DOCUMENT_ID = "contract-document-2";
+const TOKEN_ID = "66666666-6666-4666-8666-666666666666";
+
+function pinnedFactsSource(): ServiceRecordEditRevisionFactsSource {
+    return observedRevisionFactsSource();
+}
+
+function liveToken() {
+    return {
+        id: TOKEN_ID,
+        eformsignDocId: 77,
+        branchId: BRANCH_ID,
+        clientId: CLIENT_ID,
+        active: true,
+        revokedAt: null,
+    };
+}
+
+async function planWith(
+    revisionFactsSource: ServiceRecordEditRevisionFactsSource,
+    {
+        changes = { sessions: [{ sessionIndex: 3, serviceDate: "2026-09-04" }] },
+        prepareDraftId,
+    }: { changes?: ServiceRecordEditJsonValue; prepareDraftId?: string } = {},
+) {
+    const source = previewSourceSnapshot();
+    source.documentScope = {
+        evidence: "observed",
+        serviceRecordSnapshot: { documentIds: [], snapshotVersion: null, chunks: [] },
+        currentRevision: { id: null, revisionNumber: null, formVersion: null },
+        form: { version: source.formVersion },
+        // client.eDocId still points at the OLD document...
+        contract: { currentDocumentId: POINTER_DOCUMENT_ID, stage: "in_progress" },
+        // ...while the receipt token was issued for the newer current contract.
+        receipt: {
+            evidence: "observed",
+            eformsignDocId: 77,
+            tokenIds: [TOKEN_ID],
+            sourceDocumentId: CURRENT_DOCUMENT_ID,
+        },
+    };
+    const harness = createHarness({ source });
+    const started = await harness.service.startDraft(BRANCH_ID, CLIENT_ID, ACTOR_ID, {});
+    if (!started.draft) throw new Error("expected a draft");
+    const activeDraft = {
+        ...started.draft,
+        changes,
+    };
+    harness.repository.findDraftById.mockResolvedValue(activeDraft);
+    harness.repository.loadSource.mockResolvedValue(source);
+    const preview = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+        expectedDraftVersion: activeDraft.draftVersion,
+    });
+    harness.repository.confirmDraft.mockResolvedValue({
+        status: "confirmed" as const,
+        caseId: CASE_ID,
+        clientId: CLIENT_ID,
+        draftId: DRAFT_ID,
+        draftVersion: 2,
+        caseVersion: 8,
+        revisionId: "55555555-5555-4555-8555-555555555555",
+        revisionNumber: 1,
+        documentStatus: "capability_unverified" as const,
+        confirmedAt: "2026-09-08T01:02:03.000Z",
+    });
+    await harness.service.confirmDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+        expectedDraftVersion: activeDraft.draftVersion,
+        previewId: preview.previewId,
+        idempotencyKey: "11111111-1111-4111-8111-111111111111",
+    });
+    const input = harness.repository.confirmDraft.mock.calls.at(-1)?.[0] as {
+        serviceRecordTemplateIds?: string[];
+        prepare: (snapshot: {
+            draft: typeof activeDraft;
+            source: ServiceRecordEditSource;
+            revisionFactsSource?: ServiceRecordEditRevisionFactsSource;
+        }) => unknown;
+    };
+    const plan = input.prepare({
+        draft: prepareDraftId === undefined ? activeDraft : { ...activeDraft, id: prepareDraftId },
+        source,
+        revisionFactsSource,
+    }) as {
+        contractOperation: {
+            status: string;
+            sourceDocumentId: string | null;
+            immutableInput: Record<string, unknown>;
+        } | null;
+        receiptOperation: {
+            status: string;
+            sourceDocumentId: string | null;
+            lastErrorCode: string | null;
+            immutableInput: Record<string, unknown>;
+        } | null;
+    };
+    return { plan, input };
+}
+
 describe("AdminServiceRecordEditService receipt facts follow the current contract", () => {
-    const POINTER_DOCUMENT_ID = "contract-document-1";
-    const CURRENT_DOCUMENT_ID = "contract-document-2";
-    const TOKEN_ID = "66666666-6666-4666-8666-666666666666";
-
-    function pinnedFactsSource(): ServiceRecordEditRevisionFactsSource {
-        return observedRevisionFactsSource();
-    }
-
     /** The same observed contract, re-issued as the client's newer current document. */
     function currentFactsDocument(): NonNullable<ServiceRecordEditRevisionFactsSource["document"]> {
         const pinned = pinnedFactsSource().document!;
@@ -2110,87 +2246,6 @@ describe("AdminServiceRecordEditService receipt facts follow the current contrac
             mirrorGeneration: "mirror-generation-9",
             detailPayload: { ...detail, id: CURRENT_DOCUMENT_ID },
         };
-    }
-
-    function liveToken() {
-        return {
-            id: TOKEN_ID,
-            eformsignDocId: 77,
-            branchId: BRANCH_ID,
-            clientId: CLIENT_ID,
-            active: true,
-            revokedAt: null,
-        };
-    }
-
-    async function planWith(revisionFactsSource: ServiceRecordEditRevisionFactsSource) {
-        const source = previewSourceSnapshot();
-        source.documentScope = {
-            evidence: "observed",
-            serviceRecordSnapshot: { documentIds: [], snapshotVersion: null, chunks: [] },
-            currentRevision: { id: null, revisionNumber: null, formVersion: null },
-            form: { version: source.formVersion },
-            // client.eDocId still points at the OLD document...
-            contract: { currentDocumentId: POINTER_DOCUMENT_ID, stage: "in_progress" },
-            // ...while the receipt token was issued for the newer current contract.
-            receipt: {
-                evidence: "observed",
-                eformsignDocId: 77,
-                tokenIds: [TOKEN_ID],
-                sourceDocumentId: CURRENT_DOCUMENT_ID,
-            },
-        };
-        const harness = createHarness({ source });
-        const started = await harness.service.startDraft(BRANCH_ID, CLIENT_ID, ACTOR_ID, {});
-        if (!started.draft) throw new Error("expected a draft");
-        const activeDraft = {
-            ...started.draft,
-            changes: { sessions: [{ sessionIndex: 3, serviceDate: "2026-09-04" }] },
-        };
-        harness.repository.findDraftById.mockResolvedValue(activeDraft);
-        harness.repository.loadSource.mockResolvedValue(source);
-        const preview = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
-            expectedDraftVersion: activeDraft.draftVersion,
-        });
-        harness.repository.confirmDraft.mockResolvedValue({
-            status: "confirmed" as const,
-            caseId: CASE_ID,
-            clientId: CLIENT_ID,
-            draftId: DRAFT_ID,
-            draftVersion: 2,
-            caseVersion: 8,
-            revisionId: "55555555-5555-4555-8555-555555555555",
-            revisionNumber: 1,
-            documentStatus: "capability_unverified" as const,
-            confirmedAt: "2026-09-08T01:02:03.000Z",
-        });
-        await harness.service.confirmDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
-            expectedDraftVersion: activeDraft.draftVersion,
-            previewId: preview.previewId,
-            idempotencyKey: "11111111-1111-4111-8111-111111111111",
-        });
-        const input = harness.repository.confirmDraft.mock.calls.at(-1)?.[0] as {
-            serviceRecordTemplateIds?: string[];
-            prepare: (snapshot: {
-                draft: typeof activeDraft;
-                source: ServiceRecordEditSource;
-                revisionFactsSource?: ServiceRecordEditRevisionFactsSource;
-            }) => unknown;
-        };
-        const plan = input.prepare({ draft: activeDraft, source, revisionFactsSource }) as {
-            contractOperation: {
-                status: string;
-                sourceDocumentId: string | null;
-                immutableInput: Record<string, unknown>;
-            } | null;
-            receiptOperation: {
-                status: string;
-                sourceDocumentId: string | null;
-                lastErrorCode: string | null;
-                immutableInput: Record<string, unknown>;
-            } | null;
-        };
-        return { plan, input };
     }
 
     it("rebuilds the receipt from the current contract while the eDocId pointer lags", async () => {
@@ -4054,6 +4109,46 @@ describe("AdminServiceRecordEditService resume replan", () => {
         };
     }
 
+    async function startHouseholdDraft(
+        source: ServiceRecordEditSource,
+        changes: ServiceRecordEditJsonValue,
+        household: ServiceRecordEditHouseholdSnapshot,
+    ) {
+        const harness = createHarness({ source });
+        const started = await harness.service.startDraft(BRANCH_ID, CLIENT_ID, ACTOR_ID, {});
+        if (!started.draft) throw new Error("expected a draft");
+        const activeDraft = { ...started.draft, changes };
+        const repository = harness.repository as typeof harness.repository & { loadDraftWithSource: jest.Mock };
+        repository.loadDraftWithSource = jest.fn().mockResolvedValue({ draft: activeDraft, source, household });
+        return { harness, activeDraft, repository };
+    }
+
+    async function previewAndConfirmHousehold(
+        source: ServiceRecordEditSource,
+        changes: ServiceRecordEditJsonValue,
+        household: ServiceRecordEditHouseholdSnapshot,
+        beforePreview?: (service: AdminServiceRecordEditService) => void,
+    ) {
+        const { harness, activeDraft, repository } = await startHouseholdDraft(source, changes, household);
+        beforePreview?.(harness.service);
+        const preview = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+            expectedDraftVersion: activeDraft.draftVersion,
+        });
+        repository.confirmDraft.mockResolvedValue({ status: "confirmed" });
+        await harness.service.confirmDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+            expectedDraftVersion: activeDraft.draftVersion,
+            previewId: preview.previewId,
+            idempotencyKey: "11111111-1111-4111-8111-111111111111",
+        });
+        const input = repository.confirmDraft.mock.calls.at(-1)?.[0] as ServiceRecordEditConfirmInput;
+        return {
+            harness,
+            preview,
+            activeDraft,
+            prepare: (h = household) => input.prepare({ draft: activeDraft, source, household: h }),
+        };
+    }
+
     async function goldenChanges(source = goldenSource()) {
         const harness = createHarness({ source });
         await patch(harness, { resumeReplan: golden });
@@ -4261,13 +4356,589 @@ describe("AdminServiceRecordEditService resume replan", () => {
             expect(preview).not.toHaveProperty("assignmentPeriods");
         });
 
-        it("preserves the policy's signature treatment for a shared-household date edit without a service-day change", async () => {
+        const moveHouseholdSession = { sessions: [{ sessionIndex: 3, serviceDate: "2026-09-04" }] };
+        const outdatedScreenReason = {
+            code: "HOUSEHOLD_SCREEN_OUTDATED",
+            message: "화면이 오래되어 이 변경을 확인할 수 없어요. 페이지를 새로 고친 뒤 다시 시도해 주세요.",
+        };
+
+        function householdFixture() {
             const source = { ...previewSourceSnapshot(), sharedHousehold: true };
-            const { preview } = await previewAndConfirm(source, {
-                sessions: [{ sessionIndex: 3, serviceDate: "2026-09-04" }],
-            });
+            const siblingSource = previewSourceSnapshot();
+            const sibling = {
+                ...siblingSource,
+                sharedHousehold: true,
+                caseId: "23232323-2323-4323-8323-232323232323",
+                header: { ...siblingSource.header, babyName: "둘째" },
+            };
+            const household: ServiceRecordEditHouseholdSnapshot = {
+                editedParticipates: true, participants: [{ source: sibling }], nonParticipants: [],
+            };
+            return { source, sibling, household };
+        }
+
+        function householdWithSignedSiblingDay() {
+            const { source, sibling, household } = householdFixture();
+            const day = {
+                ...sibling.sessions[0]!,
+                id: "sibling-day-3",
+                sourceRowId: "sibling-day-3",
+                sessionIndex: 3,
+                rawCaseSessionIndex: 3,
+                rawSessionIndex: 3,
+                serviceDate: "2026-09-03",
+            };
+            return {
+                source,
+                sibling,
+                day,
+                household: { ...household, participants: [{ source: { ...sibling, sessions: [...sibling.sessions, day] } }] },
+            };
+        }
+
+        it("attaches the household block to a shared-household date edit and keeps the policy's signature treatment", async () => {
+            const { source, household } = householdFixture();
+            const { preview } = await previewAndConfirmHousehold(source, moveHouseholdSession, household);
+
             expect(preview.blockingReasons).toEqual([]);
             expect(preview.signatureMetadata.treatment).toBe("preserve_existing");
+            expect(preview.household?.records).toHaveLength(2);
+            expect(preview.household?.records.filter(({ edited }) => edited)).toEqual([
+                expect.objectContaining({ record: expect.objectContaining({ caseId: source.caseId }) }),
+            ]);
+            const { previewId, period, assignmentPeriods, ...rest } = preview;
+            void period;
+            void assignmentPeriods;
+            expect(previewId).toBe(hashPreviewPayload(rest));
+        });
+
+        it("a household preview is blocked for a caller that cannot display it", async () => {
+            const { source, household } = householdFixture();
+            const { harness, activeDraft } = await startHouseholdDraft(source, moveHouseholdSession, household);
+            const preview = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+                expectedDraftVersion: activeDraft.draftVersion,
+            }, { householdDisplay: false });
+
+            expect(preview).not.toHaveProperty("household");
+            expect(preview).not.toHaveProperty("period");
+            expect(preview).not.toHaveProperty("assignmentPeriods");
+            expect(preview.blockingReasons).toEqual([outdatedScreenReason]);
+            expect(preview.signatureMetadata.treatment).toBe("manual_review");
+        });
+
+        it("and its confirm is refused and prepares no plan", async () => {
+            const { source, household } = householdFixture();
+            const { harness, activeDraft, repository } = await startHouseholdDraft(source, moveHouseholdSession, household);
+            const previewDto = { expectedDraftVersion: activeDraft.draftVersion };
+            const preview = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, previewDto, { householdDisplay: true });
+            const blocked = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, previewDto, { householdDisplay: false });
+            expect(preview.household).toBeDefined();
+
+            const write = jest.fn();
+            repository.confirmDraft.mockImplementation(async ({ prepare }: ServiceRecordEditConfirmInput) => {
+                write(prepare({ draft: activeDraft, source, household }));
+                return { status: "confirmed" };
+            });
+
+            await expect(harness.service.confirmDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+                ...previewDto,
+                previewId: preview.previewId,
+                idempotencyKey: "11111111-1111-4111-8111-111111111111",
+            }, { householdDisplay: false })).rejects.toMatchObject({
+                status: 409,
+                response: {
+                    code: "REQUEST_STALE",
+                    previewId: blocked.previewId,
+                    sourceCaseVersion: preview.sourceCaseVersion,
+                    sourceFingerprint: preview.sourceFingerprint,
+                },
+            });
+            expect(write).not.toHaveBeenCalled();
+        });
+
+        it("a caller that gives no options can display households", async () => {
+            const { source, household } = householdFixture();
+            const { harness, activeDraft } = await startHouseholdDraft(source, moveHouseholdSession, household);
+            const preview = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+                expectedDraftVersion: activeDraft.draftVersion,
+            });
+
+            expect(preview.household?.records).toHaveLength(2);
+        });
+
+        it("returns the household plan from prepare", async () => {
+            const { source, sibling, household } = householdFixture();
+            const { prepare } = await previewAndConfirmHousehold(source, moveHouseholdSession, household);
+
+            const plan = await prepare();
+            expect(plan.household?.participants.map(({ caseId }) => caseId)).toEqual([source.caseId, sibling.caseId]);
+            expect(plan.household?.participants.find(({ caseId }) => caseId === sibling.caseId)?.casePlan)
+                .toMatchObject({ caseId: sibling.caseId });
+        });
+
+        it("plans each moved sibling with its own revision and job keys", async () => {
+            const { source, sibling, household } = householdFixture();
+            const { caseLifecycle, sessions } = completeSourceSnapshot();
+            const complete = {
+                ...sibling,
+                caseId: "24242424-2424-4424-8424-242424242424",
+                header: { ...sibling.header, babyName: "셋째" },
+                caseLifecycle,
+                sessions,
+            };
+            const { activeDraft, prepare } = await previewAndConfirmHousehold(source, moveHouseholdSession, {
+                ...household,
+                participants: [{ source: complete }, { source: sibling }],
+            });
+
+            const plan = await prepare();
+            expect(plan.household?.participants.map(({ caseId, casePlan }) => [caseId, casePlan?.caseId])).toEqual([
+                [source.caseId, undefined], [sibling.caseId, sibling.caseId], [complete.caseId, complete.caseId],
+            ]);
+            for (const record of [sibling, complete]) {
+                const casePlan = plan.household?.participants.find(({ caseId }) => caseId === record.caseId)?.casePlan;
+                const partial = record === sibling;
+                expect(casePlan).toMatchObject({
+                    newSessions: [],
+                    revision: {
+                        branchId: BRANCH_ID,
+                        serviceRecordCaseId: record.caseId,
+                        actorUserId: ACTOR_ID,
+                        beforeSnapshot: { header: record.header },
+                        payload: { caseId: record.caseId, completeness: partial ? "partial" : "complete" },
+                    },
+                    dispatchContext: {
+                        serviceRecordCaseId: record.caseId,
+                        branchId: BRANCH_ID,
+                        clientId: CLIENT_ID,
+                    },
+                    documentStatus: partial ? "waiting_for_completion" : "capability_unverified",
+                    documentJob: {
+                        requestKey: `service-record-revision:${record.caseId}:${activeDraft.id}`,
+                        activeKey: `service-record-revision:${record.caseId}`,
+                        payload: {
+                            context: { serviceRecordCaseId: record.caseId },
+                            completeness: partial ? "partial" : "complete",
+                            periodChanged: false,
+                        },
+                    },
+                    contractOperation: { status: "not_required" },
+                    receiptOperation: { status: "not_required" },
+                });
+                expect(casePlan?.plannedSessions).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ sessionIndex: 3, serviceDate: "2026-09-04" }),
+                ]));
+                expect(casePlan?.sessions).toHaveLength(record.sessions.length);
+            }
+        });
+
+        it("preview sibling rows equal the sibling plan's writes", async () => {
+            const { source, sibling, day, household } = householdWithSignedSiblingDay();
+            const { preview, prepare } = await previewAndConfirmHousehold(source, moveHouseholdSession, household);
+            const plan = await prepare();
+            const casePlan = plan.household?.participants.find(({ caseId }) => caseId === sibling.caseId)?.casePlan;
+            const previewRows = preview.household?.records.find(({ record }) => record.caseId === sibling.caseId)?.sessions;
+            const write = casePlan?.sessions.find(({ sourceRowId }) => sourceRowId === day.sourceRowId);
+
+            expect(write).toMatchObject({ serviceDate: "2026-09-04" });
+            expect(previewRows).toEqual([{ sessionIndex: day.sessionIndex, before: day.serviceDate, after: write?.serviceDate }]);
+        });
+
+        it("a signed sibling session keeps its signature and waits for completion", async () => {
+            const { source, sibling, day, household } = householdWithSignedSiblingDay();
+            const { prepare } = await previewAndConfirmHousehold(source, moveHouseholdSession, household);
+            const plan = await prepare();
+            const casePlan = plan.household?.participants.find(({ caseId }) => caseId === sibling.caseId)?.casePlan;
+
+            expect(casePlan?.sessions.find(({ sourceRowId }) => sourceRowId === day.sourceRowId)).toEqual({
+                sourceRowId: day.sourceRowId,
+                serviceDate: "2026-09-04",
+                answers: day.answers,
+                etcService: day.etcService,
+                notes: day.notes,
+                paymentConfirmed: day.paymentConfirmed,
+            });
+            expect(casePlan).toMatchObject({
+                documentStatus: "waiting_for_completion",
+                documentJob: { payload: { completeness: "partial" } },
+                revision: {
+                    payload: {
+                        completeness: "partial",
+                        sessions: expect.arrayContaining([expect.objectContaining({
+                            sessionIndex: day.sessionIndex,
+                            serviceDate: "2026-09-04",
+                            locked: day.locked,
+                            submittedAt: day.submittedAt,
+                            clientSignature: day.clientSignature,
+                            clientSignedAt: day.clientSignedAt,
+                        })]),
+                    },
+                },
+            });
+        });
+
+        it("a sibling already at the target gets no case plan", async () => {
+            const { source, sibling, household } = householdFixture();
+            const target = "2026-09-04";
+            if (!Array.isArray(sibling.plannedSessions)) throw new Error("expected planned sessions");
+            const plannedSessions = sibling.plannedSessions.map((session) =>
+                session && typeof session === "object" && !Array.isArray(session) && session["sessionIndex"] === 3
+                    ? { ...session, serviceDate: target }
+                    : session);
+            const { preview, prepare } = await previewAndConfirmHousehold(source, moveHouseholdSession, {
+                ...household,
+                participants: [{ source: { ...sibling, endDate: target, plannedSessions } }],
+            });
+            const plan = await prepare();
+            const previewRecord = preview.household?.records.find(({ record }) => record.caseId === sibling.caseId);
+            const participant = plan.household?.participants.find(({ caseId }) => caseId === sibling.caseId);
+
+            expect(previewRecord).toMatchObject({ edited: false });
+            expect(previewRecord).not.toHaveProperty("sessions");
+            expect(participant).toMatchObject({ caseId: sibling.caseId });
+            expect(participant).not.toHaveProperty("casePlan");
+        });
+
+        it.each(["different session dates", "no matching participant"])("refuses confirm when a hashed sibling has %s", async (mismatch) => {
+            const { source, sibling, household } = householdFixture();
+            const { preview, prepare } = await previewAndConfirmHousehold(source, moveHouseholdSession, household, (service) => {
+                const applyHouseholdEdit = service["applyHouseholdEdit"].bind(service);
+                const target = service as unknown as { applyHouseholdEdit: typeof applyHouseholdEdit };
+                jest.spyOn(target, "applyHouseholdEdit").mockImplementation((...args) => {
+                    const result = applyHouseholdEdit(...args);
+                    const householdPreview = result.preview.household;
+                    if (!householdPreview) throw new Error("expected a household preview");
+                    return {
+                        ...result,
+                        preview: {
+                            ...result.preview,
+                            household: {
+                                ...householdPreview,
+                                records: householdPreview.records.map((entry) => entry.record.caseId === sibling.caseId
+                                    ? mismatch === "different session dates"
+                                        ? { ...entry, sessions: [{ sessionIndex: 3, before: "2026-09-03", after: "2026-09-05" }] }
+                                        : { ...entry, record: { ...entry.record, caseId: "25252525-2525-4525-8525-252525252525" } }
+                                    : entry),
+                            },
+                        },
+                    };
+                });
+            });
+
+            expect(preview.blockingReasons).toEqual([]);
+            const write = jest.fn();
+            const conflict = await conflictBody(async () => write(await prepare()));
+            expect(conflict["code"]).toBe("REQUEST_CONFLICT");
+            expect(conflict).not.toHaveProperty("blockingReasons");
+            expect(write).not.toHaveBeenCalled();
+        });
+
+        describe("household period on the edited record", () => {
+            const storedEnd = "2026-09-04";
+            const laterEnd = "2026-09-07";
+            const moveSessionEarlier = { sessions: [{ sessionIndex: 2, serviceDate: "2026-09-03" }] };
+
+            function withPeriod(source: ServiceRecordEditSource, endDate: string, assignmentEnd: string): ServiceRecordEditSource {
+                const plannedSessions = source.plannedSessions;
+                if (!Array.isArray(plannedSessions)) throw new Error("expected planned sessions");
+                const lastSession = plannedSessions[2];
+                if (!lastSession || typeof lastSession !== "object" || Array.isArray(lastSession)) {
+                    throw new Error("expected session 3");
+                }
+                return {
+                    ...source,
+                    endDate,
+                    client: { ...source.client, endDate: storedEnd },
+                    assignments: source.assignments.map((row) => ({ ...row, endDate: assignmentEnd, scheduleEndDate: storedEnd })),
+                    plannedSessions: [...plannedSessions.slice(0, 2), { ...lastSession, serviceDate: endDate, originalDate: endDate }],
+                };
+            }
+
+            function previewEarlierSession(siblingEnd = laterEnd, editedAssignmentEnd = storedEnd, move = moveSessionEarlier) {
+                const { source, sibling, household } = householdFixture();
+                return previewAndConfirmHousehold(withPeriod(source, storedEnd, editedAssignmentEnd), move, {
+                    ...household,
+                    participants: [{ source: withPeriod(sibling, siblingEnd, storedEnd) }],
+                });
+            }
+
+            it("confirm plan golden: the per-record builder changes nothing", async () => {
+                const rowId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+                const prepareDraftId = "44444444-4444-4444-8444-444444444444";
+                jest.mocked(randomUUID).mockReturnValueOnce(rowId);
+                const { plan: singlePlan } = await planWith({
+                    document: pinnedFactsSource().document,
+                    receiptTokens: [liveToken()],
+                }, {
+                    prepareDraftId,
+                    changes: {
+                        header: { momName: "수정산모" },
+                        sessions: [
+                            { sessionIndex: 2, answers: {}, notes: "관리자 미래 메모" },
+                            { sessionIndex: 3, serviceDate: "2026-09-04" },
+                        ],
+                    },
+                });
+                expect(singlePlan).toMatchObject({
+                    endDate: "2026-09-04",
+                    header: { momName: "수정산모" },
+                    newSessions: [{ sourceRowId: rowId, sessionIndex: 2 }],
+                    documentJob: { requestKey: `service-record-revision:${CASE_ID}:${prepareDraftId}` },
+                    contractOperation: { status: "pending" },
+                    receiptOperation: { status: "pending" },
+                });
+
+                const { preview, prepare } = await previewEarlierSession();
+                const twinPlan = await prepare();
+                expect(twinPlan.endDate).toBe(laterEnd);
+                expect(preview.after.endDate).not.toBe(laterEnd);
+
+                expect([hashConfirmPlan(singlePlan), hashConfirmPlan(twinPlan)]).toEqual([
+                    "4cf8b2c7db4a75aaac0f352606627b5d7a9a743fbd4aafb3deed27621e8237d1",
+                    "f5f679884e3aa27fc7fc51505ff29110c618ec43f1ec570a26072261bc0817fb",
+                ]);
+            });
+
+            it("the edited record's plan takes the household period", async () => {
+                const { prepare } = await previewEarlierSession();
+                const plan = await prepare();
+
+                expect(plan.endDate).toBe(laterEnd);
+                expect(plan.startDate).toBe(plan.household?.startDate);
+                expect(plan.endDate).toBe(plan.household?.endDate);
+            });
+
+            it("the revision payload carries the household period", async () => {
+                const { prepare } = await previewEarlierSession();
+                const plan = await prepare();
+
+                expect(plan.revision?.payload).toMatchObject({
+                    startDate: plan.household?.startDate,
+                    endDate: laterEnd,
+                });
+            });
+
+            it("uses the sibling's earlier start in the plan and revision without changing the edited vector", async () => {
+                const { source, sibling, household } = householdFixture();
+                const siblingStart = "2026-08-31";
+                const laterSibling = withPeriod(sibling, laterEnd, storedEnd);
+                const [firstSession, ...laterSessions] = Array.isArray(laterSibling.plannedSessions) ? laterSibling.plannedSessions : [];
+                if (!firstSession || typeof firstSession !== "object" || Array.isArray(firstSession)) {
+                    throw new Error("expected sibling session 1");
+                }
+                const earlierSibling = {
+                    ...laterSibling,
+                    startDate: siblingStart,
+                    sessions: sibling.sessions.map((day) => day.sessionIndex === 1 ? { ...day, serviceDate: siblingStart } : day),
+                    plannedSessions: [{ ...firstSession, serviceDate: siblingStart, originalDate: siblingStart }, ...laterSessions],
+                };
+                const { preview, prepare } = await previewAndConfirmHousehold(withPeriod(source, storedEnd, storedEnd), moveSessionEarlier, {
+                    ...household,
+                    participants: [{ source: earlierSibling }],
+                });
+                const plan = await prepare();
+
+                expect(preview.after.startDate).toBe(source.startDate);
+                expect(plan.household?.startDate).toBe(siblingStart);
+                expect(plan.startDate).toBe(siblingStart);
+                expect(plan.revision?.payload).toMatchObject({ startDate: siblingStart });
+            });
+
+            it("the deadline uses the household end", async () => {
+                const { prepare } = await previewEarlierSession();
+                const plan = await prepare();
+                const edited = plan.household?.participants.find(({ caseId }) => caseId === plan.caseId);
+
+                expect(edited?.finalizationDueAt).toBe(`${laterEnd}T11:00:00.000Z`);
+                expect(plan.finalizationDueAt).toBe(edited?.finalizationDueAt);
+            });
+
+            it("plan.assignments are the edited record's household rows", async () => {
+                const { prepare } = await previewEarlierSession(laterEnd, laterEnd);
+                const plan = await prepare();
+                const edited = plan.household?.participants.find(({ caseId }) => caseId === plan.caseId);
+
+                expect(edited?.assignments).toEqual([expect.objectContaining({ scheduleId: 55, endDate: laterEnd, datesChanged: false })]);
+                expect(plan.household?.schedules).toEqual([expect.objectContaining({ scheduleId: 55, datesChanged: true })]);
+                expect(plan.assignments).toEqual(edited?.assignments.map((row) => ({ ...row, datesChanged: true })));
+            });
+
+            it("the preview period and assignment periods equal the edited record's household entry", async () => {
+                const { preview } = await previewEarlierSession();
+                const { previewId, period, assignmentPeriods, ...identity } = preview;
+                const edited = preview.household?.records.find(({ edited }) => edited);
+
+                expect(edited?.period.after.endDate).toBe(laterEnd);
+                expect(edited?.assignmentPeriods).toHaveLength(1);
+                expect(period).toEqual(edited?.period);
+                expect(assignmentPeriods).toEqual(edited?.assignmentPeriods);
+                expect(previewId).toBe(hashPreviewPayload(identity));
+            });
+
+            it("the document job still reports no period change", async () => {
+                const { prepare } = await previewEarlierSession();
+                const plan = await prepare();
+
+                expect(plan.documentJob?.payload).toMatchObject({ periodChanged: false });
+            });
+
+            it("the sibling follows a last-session shrink", async () => {
+                const { preview, prepare } = await previewEarlierSession(storedEnd, storedEnd, {
+                    sessions: [{ sessionIndex: 3, serviceDate: "2026-09-03" }],
+                });
+                const plan = await prepare();
+                const sibling = plan.household?.participants.find(({ caseId }) => caseId !== plan.caseId);
+
+                expect(plan.endDate).toBe("2026-09-03");
+                expect(plan.finalizationDueAt).toBe("2026-09-03T11:00:00.000Z");
+                expect(plan.revision?.payload).toMatchObject({ endDate: "2026-09-03" });
+                expect(sibling?.casePlan?.revision?.payload).toMatchObject({ endDate: "2026-09-03" });
+                expect(preview).toHaveProperty("period");
+            });
+
+            it("the sibling's revision carries the household period and its own header", async () => {
+                const { source, sibling, household } = householdFixture();
+                const { prepare } = await previewAndConfirmHousehold(withPeriod(source, laterEnd, storedEnd), moveSessionEarlier, {
+                    ...household,
+                    participants: [{ source: withPeriod(sibling, storedEnd, storedEnd) }],
+                });
+                const plan = await prepare();
+                const casePlan = plan.household?.participants.find(({ caseId }) => caseId === sibling.caseId)?.casePlan;
+
+                expect(casePlan?.revision?.payload).toMatchObject({
+                    startDate: plan.household?.startDate,
+                    endDate: laterEnd,
+                    header: sibling.header,
+                    plannedSessions: expect.arrayContaining([
+                        expect.objectContaining({ sessionIndex: 2, serviceDate: "2026-09-03" }),
+                    ]),
+                });
+            });
+        });
+
+        it("refuses a stale preview when a sibling's session fingerprint changes", async () => {
+            const { source, sibling, household } = householdFixture();
+            const { prepare } = await previewAndConfirmHousehold(source, moveHouseholdSession, household);
+            const changedSibling = {
+                ...sibling,
+                sessions: sibling.sessions.map((session, index) => index === 0 ? { ...session, locked: false } : session),
+            };
+
+            const conflict = await conflictBody(async () =>
+                prepare({ ...household, participants: [{ source: changedSibling }] }));
+            expect(conflict["code"]).toBe("REQUEST_STALE");
+        });
+
+        it("refuses a stale preview when a sibling's header is saved before confirm", async () => {
+            const { source, sibling, household } = householdFixture();
+            const { prepare } = await previewAndConfirmHousehold(source, moveHouseholdSession, household);
+            const changedSibling = {
+                ...sibling,
+                caseVersion: sibling.caseVersion + 1,
+                header: { ...sibling.header, momName: "수정산모" },
+            };
+
+            const conflict = await conflictBody(async () =>
+                prepare({ ...household, participants: [{ source: changedSibling }] }));
+            expect(conflict["code"]).toBe("REQUEST_STALE");
+        });
+
+        it("blocks a shared-household date move without a household snapshot", async () => {
+            const { source } = householdFixture();
+            const { preview, prepare } = await previewAndConfirm(source, moveHouseholdSession);
+
+            expect(preview.blockingReasons.map(({ code }) => code)).toEqual(["HOUSEHOLD_SOURCE_UNAVAILABLE"]);
+            expect(preview).not.toHaveProperty("period");
+            expect(preview).not.toHaveProperty("assignmentPeriods");
+            expect(preview).not.toHaveProperty("household");
+            expect(preview.signatureMetadata.treatment).toBe("manual_review");
+            const conflict = await conflictBody(async () => prepare());
+            expect(conflict).toMatchObject({ code: "REQUEST_CONFLICT" });
+            expect(conflict["blockingReasons"]).toEqual(preview.blockingReasons);
+        });
+
+        it("names a finalized sibling", async () => {
+            const { source, sibling, household } = householdFixture();
+            const { preview } = await previewAndConfirmHousehold(source, moveHouseholdSession, {
+                ...household,
+                participants: [],
+                nonParticipants: [{ caseId: sibling.caseId, babyName: sibling.header.babyName, reason: "finalized" }],
+            });
+
+            expect(preview.blockingReasons).toEqual([expect.objectContaining({
+                code: "HOUSEHOLD_SIBLING_FINALIZED",
+                record: { caseId: sibling.caseId, babyName: sibling.header.babyName },
+            })]);
+        });
+
+        it("a household blocked by the planner shows only the outdated-screen reason to such a caller", async () => {
+            const { source, sibling, household } = householdFixture();
+            const { harness, activeDraft } = await startHouseholdDraft(source, moveHouseholdSession, {
+                ...household,
+                participants: [],
+                nonParticipants: [{ caseId: sibling.caseId, babyName: sibling.header.babyName, reason: "finalized" }],
+            });
+            const preview = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+                expectedDraftVersion: activeDraft.draftVersion,
+            }, { householdDisplay: false });
+
+            expect(preview.blockingReasons).toEqual([outdatedScreenReason]);
+        });
+
+        it("the dry run passes the snapshot's household", async () => {
+            const { source, sibling, household } = householdFixture();
+            const { harness, activeDraft, preview } = await previewAndConfirmHousehold(source, moveHouseholdSession, household);
+            const repository = harness.repository as typeof harness.repository & { loadConfirmSnapshot: jest.Mock };
+            repository.loadConfirmSnapshot = jest.fn().mockResolvedValue({ draft: activeDraft, source, household });
+
+            const plan = await harness.service.planConfirmDryRun(BRANCH_ID, DRAFT_ID, ACTOR_ID, preview.previewId);
+            expect(plan.household?.participants.map(({ caseId }) => caseId)).toEqual([source.caseId, sibling.caseId]);
+            expect(plan.household?.participants.find(({ caseId }) => caseId === sibling.caseId)?.casePlan)
+                .toMatchObject({ caseId: sibling.caseId });
+        });
+
+        it("the dry run returns the sibling case plans", async () => {
+            const { source, sibling, household } = householdFixture();
+            const { harness, activeDraft, preview, prepare } = await previewAndConfirmHousehold(source, moveHouseholdSession, household);
+            const repository = harness.repository as typeof harness.repository & { loadConfirmSnapshot: jest.Mock };
+            repository.loadConfirmSnapshot = jest.fn().mockResolvedValue({ draft: activeDraft, source, household });
+            repository.confirmDraft.mockClear();
+
+            const plan = await harness.service.planConfirmDryRun(BRANCH_ID, DRAFT_ID, ACTOR_ID, preview.previewId);
+            const casePlan = plan.household?.participants.find(({ caseId }) => caseId === sibling.caseId)?.casePlan;
+            const prepared = await prepare();
+
+            expect(casePlan).toMatchObject({ caseId: sibling.caseId });
+            expect(plan).toEqual(prepared);
+            expect(repository.confirmDraft).not.toHaveBeenCalled();
+        });
+
+        it("a shared-household notes edit has no household part", async () => {
+            const { source, sibling, household } = householdFixture();
+            const endDate = "2026-09-04";
+            const plannedSessions = sibling.plannedSessions;
+            if (!Array.isArray(plannedSessions)) throw new Error("expected sibling planned sessions");
+            const lastSession = plannedSessions.at(-1);
+            if (!lastSession || typeof lastSession !== "object" || Array.isArray(lastSession)) {
+                throw new Error("expected a last sibling session");
+            }
+            const divergedSibling = {
+                ...sibling,
+                endDate,
+                plannedSessions: [...plannedSessions.slice(0, -1), { ...lastSession, serviceDate: endDate, originalDate: endDate }],
+            };
+            const { preview, prepare } = await previewAndConfirmHousehold(
+                source,
+                { sessions: [{ sessionIndex: 1, notes: "수정" }] },
+                { ...household, participants: [{ source: divergedSibling }] },
+            );
+
+            expect(preview).not.toHaveProperty("household");
+            expect(await prepare()).not.toHaveProperty("household");
+            const { previewId, period, assignmentPeriods, ...rest } = preview;
+            void period;
+            void assignmentPeriods;
+            expect(previewId).toBe(hashPreviewPayload({ ...rest, keepsStoredPeriod: true }));
         });
 
         it("reports the locked-session hard stop before the shared-household service-day conflict on confirm", async () => {
@@ -4325,27 +4996,24 @@ describe("AdminServiceRecordEditService resume replan", () => {
         it.each([
             ["without a service-day toggle", {}],
             ["with the stored service-day toggle", { serviceDays: { saturday: false, sunday: false, holiday: false } }],
-        ])("keeps the shared-household periods for a header edit %s", async (_description, toggleChanges) => {
+        ])("omits both periods for a shared-household header edit %s", async (_description, toggleChanges) => {
             const source = { ...legacyPeriodSource(), sharedHousehold: true };
             const { preview, prepare } = await previewAndConfirm(source, {
                 header: { momName: "수정" },
                 ...toggleChanges,
             });
 
-            expect(prepare()).toMatchObject({ status: "confirmed", header: { momName: "수정" } });
-            expect(preview.blockingReasons).toEqual([]);
-            const { previewId, period, assignmentPeriods, ...basePayload } = preview;
-            expect(previewId).toBe(hashPreviewPayload(basePayload));
-            expect(preview.period).toEqual({
-                before: { startDate: "2026-09-09", endDate: "2026-09-14" },
-                after: { startDate: "2026-09-09", endDate: "2026-09-11" },
+            expect(prepare()).toMatchObject({
+                status: "confirmed",
+                header: { momName: "수정" },
+                startDate: "2026-09-09",
+                endDate: "2026-09-14",
             });
-            expect(preview.assignmentPeriods).toEqual([{
-                assignmentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-                employeeName: "제공자",
-                before: { startDate: "2026-09-01", endDate: "2026-09-15" },
-                after: { startDate: "2026-09-09", endDate: "2026-09-11" },
-            }]);
+            expect(preview.blockingReasons).toEqual([]);
+            expect(preview).not.toHaveProperty("period");
+            expect(preview).not.toHaveProperty("assignmentPeriods");
+            const { previewId, ...basePayload } = preview;
+            expect(previewId).toBe(hashPreviewPayload({ ...basePayload, keepsStoredPeriod: true }));
         });
 
         it("omits the materialized period when a legacy case has no stored start date", async () => {
@@ -4366,6 +5034,229 @@ describe("AdminServiceRecordEditService resume replan", () => {
             expect(plan.materializedPlannedSessions?.endDate).toBe("2026-09-03");
             expect(plan.materializedPlannedSessions?.endDate).not.toBe(source.endDate);
             expect(preview).not.toHaveProperty("period");
+        });
+
+        function withHouseholdEnd(source: ServiceRecordEditSource, endDate: string): ServiceRecordEditSource {
+            return {
+                ...source,
+                endDate,
+                client: { ...source.client, endDate },
+                assignments: source.assignments.map((assignment) => ({ ...assignment, endDate, scheduleEndDate: endDate })),
+            };
+        }
+
+        it("a kept-period preview keeps its id", async () => {
+            const source = withHouseholdEnd(householdFixture().source, "2026-09-04");
+            const { preview } = await previewAndConfirm(source, { sessions: [{ sessionIndex: 1, notes: "수정" }] });
+
+            expect(preview.previewId).toBe("srp_678de79a4837b0168bec364c5cac07562a360cb86fc7dbbc6c42a0d872c689a9");
+        });
+
+        it("a single-record client has no household part and keeps its preview id", async () => {
+            const { preview, prepare } = await previewAndConfirm(previewSourceSnapshot(), moveHouseholdSession);
+
+            expect(preview).not.toHaveProperty("household");
+            expect(prepare()).not.toHaveProperty("household");
+            expect(preview.previewId).toBe("srp_de632c3193078914b4ba08e3440a6c988092b158aaa729bf155e04e4d5f4b4e5");
+        });
+
+        it("the flag does not change a preview without a household part", async () => {
+            const { harness, activeDraft, preview } = await previewAndConfirm(previewSourceSnapshot(), moveHouseholdSession);
+            const withoutHouseholdDisplay = await harness.service.previewDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
+                expectedDraftVersion: activeDraft.draftVersion,
+            }, { householdDisplay: false });
+
+            expect(withoutHouseholdDisplay.previewId).toBe("srp_de632c3193078914b4ba08e3440a6c988092b158aaa729bf155e04e4d5f4b4e5");
+            expect(withoutHouseholdDisplay).toStrictEqual(preview);
+        });
+
+        function expectKeptHouseholdPeriod({ preview, prepare }: Awaited<ReturnType<typeof previewAndConfirm>>) {
+            expect(preview).not.toHaveProperty("period");
+            expect(preview).not.toHaveProperty("assignmentPeriods");
+            expect(preview).not.toHaveProperty("household");
+
+            const plan = prepare();
+            expect(plan).toMatchObject({
+                status: "confirmed",
+                startDate: "2026-09-01",
+                endDate: "2026-09-04",
+                assignments: [],
+            });
+            expect(plan).not.toHaveProperty("finalizationDueAt");
+            expect(plan).not.toHaveProperty("tokenExpiryMode");
+            expect(plan.revision?.payload).toMatchObject({ endDate: "2026-09-04" });
+            return plan;
+        }
+
+        it("a shared-household notes edit keeps the stored period", async () => {
+            const source = withHouseholdEnd(householdFixture().source, "2026-09-04");
+            const result = await previewAndConfirm(source, { sessions: [{ sessionIndex: 1, notes: "수정" }] });
+
+            expectKeptHouseholdPeriod(result);
+        });
+
+        const soleSnapshot: ServiceRecordEditHouseholdSnapshot = {
+            editedParticipates: false, soleRecord: true, participants: [], nonParticipants: [],
+        };
+
+        function withoutSharedHousehold({ sharedHousehold, ...source }: ServiceRecordEditSource): ServiceRecordEditSource {
+            void sharedHousehold;
+            return source;
+        }
+
+        it("a notes edit on a sole shared record plans its own period", async () => {
+            const source = withHouseholdEnd(householdFixture().source, "2026-09-04");
+            const changes = { sessions: [{ sessionIndex: 1, notes: "수정" }] };
+            const { preview, prepare } = await previewAndConfirmHousehold(source, changes, soleSnapshot);
+            const single = await previewAndConfirm(withoutSharedHousehold(source), changes);
+
+            expect(preview).toHaveProperty("period");
+            const plan = await prepare();
+            const singlePlan = single.prepare();
+            expect(plan.endDate).toBe("2026-09-03");
+            expect(plan.startDate).toBe(singlePlan.startDate);
+            expect(plan.endDate).toBe(singlePlan.endDate);
+            expect(plan.finalizationDueAt).toBe(singlePlan.finalizationDueAt);
+            expect(plan.assignments).toEqual(singlePlan.assignments);
+        });
+
+        it.each([
+            ["a second record appears", true],
+            ["the record becomes the only one", false],
+        ] as const)("a notes confirm is stale when %s after the preview", async (_change, wasSoleRecord) => {
+            const { source, household } = householdFixture();
+            const changes = { sessions: [{ sessionIndex: 1, notes: "수정" }] };
+            const { prepare } = await previewAndConfirmHousehold(
+                withHouseholdEnd(source, "2026-09-04"),
+                changes,
+                wasSoleRecord ? soleSnapshot : household,
+            );
+            const write = jest.fn();
+            const conflict = await conflictBody(async () => write(await prepare(wasSoleRecord ? household : soleSnapshot)));
+
+            expect(conflict).toMatchObject({ code: "REQUEST_STALE" });
+            expect(write).not.toHaveBeenCalled();
+        });
+
+        it("the kept-period decision changes the preview id", async () => {
+            const { source, household } = householdFixture();
+            const stored = withHouseholdEnd(source, "2026-09-04");
+            const changes = { sessions: [{ sessionIndex: 1, notes: "수정" }] };
+            const sole = await previewAndConfirmHousehold(stored, changes, soleSnapshot);
+            const shared = await previewAndConfirmHousehold(stored, changes, household);
+
+            expect(sole.preview.period?.after.endDate).toBe("2026-09-03");
+            expect(shared.preview).not.toHaveProperty("period");
+            expect(shared.preview.previewId).not.toBe(sole.preview.previewId);
+        });
+
+        it("a kept-period preview and its confirm agree", async () => {
+            const { source, household } = householdFixture();
+            const stored = withHouseholdEnd(source, "2026-09-04");
+            const changes = { sessions: [{ sessionIndex: 1, notes: "수정" }] };
+            const { preview, prepare } = await previewAndConfirmHousehold(stored, changes, household);
+
+            expect(preview).not.toHaveProperty("period");
+            expect(preview).not.toHaveProperty("assignmentPeriods");
+            expect(await prepare()).toMatchObject({
+                status: "confirmed",
+                startDate: stored.startDate,
+                endDate: stored.endDate,
+                assignments: [],
+            });
+        });
+
+        it("a date move on a sole shared record has no household part", async () => {
+            const { source } = householdFixture();
+            const { preview, prepare } = await previewAndConfirmHousehold(source, moveHouseholdSession, soleSnapshot);
+            const single = await previewAndConfirm(withoutSharedHousehold(source), moveHouseholdSession);
+            const plan = await prepare();
+
+            function withoutPeriodOperations({ documentJob, contractOperation, receiptOperation, ...rest }: ServiceRecordEditConfirmPlan) {
+                void documentJob;
+                void contractOperation;
+                void receiptOperation;
+                return rest;
+            }
+
+            expect(preview).not.toHaveProperty("household");
+            expect(plan).not.toHaveProperty("household");
+            expect(withoutPeriodOperations(plan)).toEqual(withoutPeriodOperations(single.prepare()));
+        });
+
+        it("a shared-household header edit keeps the stored period", async () => {
+            const source = withHouseholdEnd(householdFixture().source, "2026-09-04");
+            const result = await previewAndConfirm(source, { header: { momName: "수정" } });
+
+            const plan = expectKeptHouseholdPeriod(result);
+            expect(plan.header.momName).toBe("수정");
+        });
+
+        it("a kept-period confirm with no stored end plans no deadline", async () => {
+            const source = { ...householdFixture().source, endDate: null };
+            const { prepare } = await previewAndConfirm(source, { sessions: [{ sessionIndex: 1, notes: "수정" }] });
+
+            const plan = prepare();
+            expect(plan).toMatchObject({
+                status: "confirmed",
+                startDate: "2026-09-01",
+                endDate: null,
+                assignments: [],
+            });
+            expect(plan).not.toHaveProperty("finalizationDueAt");
+            expect(plan.revision?.payload).toMatchObject({ endDate: null });
+        });
+
+        it("a single-record notes edit still plans its own period", async () => {
+            const source = withHouseholdEnd(previewSourceSnapshot(), "2026-09-04");
+            const { preview, prepare } = await previewAndConfirm(source, { sessions: [{ sessionIndex: 1, notes: "수정" }] });
+
+            expect(preview).toHaveProperty("period");
+            expect(prepare().endDate).toBe("2026-09-03");
+        });
+
+        it("a resume replan on a shared-household record plans as before", async () => {
+            const source = goldenSource();
+            const changes = await goldenChanges(source);
+            const single = (await previewAndConfirm(source, changes)).prepare();
+            const shared = (await previewAndConfirm({ ...source, sharedHousehold: true }, changes)).prepare();
+
+            expect(shared.startDate).toBe(single.startDate);
+            expect(shared.endDate).toBe(single.endDate);
+            expect(shared.assignments).toEqual(single.assignments);
+            expect(shared.finalizationDueAt).toBe(single.finalizationDueAt);
+            expect(shared.tokenExpiryMode).toBe(single.tokenExpiryMode);
+        });
+
+        it("a shared-household resume replan corrects periods without moving session dates", async () => {
+            // Session dates were already corrected, but the outgoing assignment still needs its boundary fixed.
+            const source = {
+                ...withHouseholdEnd(datesOnlyCorrectedSource(), "2026-11-03"),
+                sharedHousehold: true,
+            };
+            const { preview, prepare } = await previewAndConfirm(source, await goldenChanges(source));
+            const sessionDates = (sessions: typeof preview.before.sessions) =>
+                sessions.map(({ sessionIndex, serviceDate }) => ({ sessionIndex, serviceDate }));
+
+            expect(preview.blockingReasons).toEqual([]);
+            expect(preview.warnings).toEqual([]);
+            expect(sessionDates(preview.after.sessions)).toEqual(sessionDates(preview.before.sessions));
+            expect(preview.assignmentPeriods?.find(({ assignmentId }) => assignmentId === A_ID)).toMatchObject({
+                before: { endDate: "2026-11-03" },
+                after: { endDate: "2026-10-01" },
+            });
+
+            const plan = prepare();
+            expect(plan).toMatchObject({
+                status: "confirmed",
+                endDate: "2026-11-02",
+                finalizationDueAt: "2026-11-02T11:00:00.000Z",
+                tokenExpiryMode: "raise_only",
+            });
+            expect(plan.assignments.find(({ assignmentId }) => assignmentId === A_ID)).toMatchObject({
+                endDate: "2026-10-01",
+                datesChanged: true,
+            });
         });
     });
 

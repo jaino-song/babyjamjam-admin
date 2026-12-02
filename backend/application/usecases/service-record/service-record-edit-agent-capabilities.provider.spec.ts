@@ -850,6 +850,80 @@ describe("ServiceRecordEditAgentCapabilitiesProvider", () => {
             });
         });
 
+        it("a header edit on a shared-household record with a wider stored period shows no period or link row", async () => {
+            const harness = createHarness({ ...smallSource(), sharedHousehold: true, endDate: "2026-09-04" });
+            const { inspection } = await propose(harness, {
+                clientId: CLIENT_ID,
+                operations: [{ kind: "header", header: { babyWeight: "3.5", babyName: "아기" } }],
+            });
+            expect(inspection.preview).toEqual({
+                sections: [{ title: "제공기록지 헤더", rows: [row("신생아 몸무게", "3.2", "3.5")] }],
+            });
+        });
+
+        it("and the confirm plan keeps that stored end", async () => {
+            const harness = createHarness({ ...smallSource(), sharedHousehold: true, endDate: "2026-09-04" });
+            const { parsed, inspection } = await propose(harness, {
+                clientId: CLIENT_ID,
+                operations: [{ kind: "header", header: { babyWeight: "3.5", babyName: "아기" } }],
+            });
+            await (await approve(harness, parsed, inspection)).run();
+            expect(harness.state.confirmed[0]?.plan).toMatchObject({
+                startDate: "2026-09-01",
+                endDate: "2026-09-04",
+                assignments: [],
+            });
+        });
+
+        it("a header edit on a shared-household record with an earlier stored start shows no start row", async () => {
+            const harness = createHarness({ ...smallSource(), sharedHousehold: true, startDate: "2026-08-31" });
+            const { parsed, inspection } = await propose(harness, {
+                clientId: CLIENT_ID,
+                operations: [{ kind: "header", header: { babyWeight: "3.5", babyName: "아기" } }],
+            });
+            expect(inspection.preview).toEqual({
+                sections: [{ title: "제공기록지 헤더", rows: [row("신생아 몸무게", "3.2", "3.5")] }],
+            });
+            await (await approve(harness, parsed, inspection)).run();
+            expect(harness.state.confirmed[0]?.plan).toMatchObject({
+                startDate: "2026-08-31",
+                endDate: "2026-09-03",
+            });
+        });
+
+        it("a single-record header edit with a wider stored end still shows the end and link rows", async () => {
+            const harness = createHarness({ ...smallSource(), endDate: "2026-09-04" });
+            const { inspection } = await propose(harness, {
+                clientId: CLIENT_ID,
+                operations: [{ kind: "header", header: { babyWeight: "3.5", babyName: "아기" } }],
+            });
+            expect(inspection.preview).toEqual({
+                sections: [
+                    {
+                        title: "서비스 기간·마감",
+                        rows: [
+                            row("서비스 종료일", "2026-09-04", "2026-09-03"),
+                            row("최종 확정 마감", null, "2026-09-03 20:00 KST"),
+                            row("제공기록 링크 만료", "2026-09-12 00:00 KST", "2026-09-11 00:00 KST", "새 종료일 기준으로 맞춰요"),
+                        ],
+                    },
+                    { title: "제공기록지 헤더", rows: [row("신생아 몸무게", "3.2", "3.5")] },
+                    { title: "확인할 사항", rows: [CONTRACT_NOTE] },
+                ],
+            });
+        });
+
+        it("a shared-household record without a stored period shows no period row", async () => {
+            const harness = createHarness({ ...smallSource(), sharedHousehold: true, startDate: null, endDate: null });
+            const { inspection } = await propose(harness, {
+                clientId: CLIENT_ID,
+                operations: [{ kind: "header", header: { babyWeight: "3.5", babyName: "아기" } }],
+            });
+            expect(inspection.preview).toEqual({
+                sections: [{ title: "제공기록지 헤더", rows: [row("신생아 몸무게", "3.2", "3.5")] }],
+            });
+        });
+
         it("applies several operations in order to one draft (header + dateMove)", async () => {
             const harness = createHarness(smallSource());
             const { inspection } = await propose(harness, {
@@ -1116,6 +1190,79 @@ describe("ServiceRecordEditAgentCapabilitiesProvider", () => {
             const harness = createHarness(goldenSource());
             expect(await rejection(() => propose(harness, { operations: [GOLDEN_RESUME] }))).toContain("clientId");
             expect(await rejection(() => propose(harness, { clientId: CLIENT_ID }))).toContain("operations");
+        });
+    });
+
+    describe("household edits", () => {
+        const input = {
+            clientId: CLIENT_ID,
+            operations: [{ kind: "dateMove", sessionIndex: 3, toDate: "2026-09-04" }],
+        };
+        const before = { startDate: "2026-09-01", endDate: "2026-09-03" };
+        const after = { startDate: "2026-09-01", endDate: "2026-09-04" };
+        const householdPlan: NonNullable<ServiceRecordEditConfirmPlan["household"]> = {
+            ...after,
+            clientDatesChanged: true,
+            schedules: [],
+            participants: [],
+        };
+
+        it("refuses a preview that carries a household block", async () => {
+            const harness = createHarness(smallSource());
+            const previewDraft = harness.editor.previewDraft.bind(harness.editor);
+            jest.spyOn(harness.editor, "previewDraft").mockImplementationOnce(async (...args) => ({
+                ...await previewDraft(...args),
+                household: { client: { before, after }, schedules: [], records: [] },
+            }));
+
+            expect(await rejection(() => propose(harness, input))).toContain("[HOUSEHOLD_EDIT_UNSUPPORTED]");
+            expect(activeDrafts(harness)).toEqual([]);
+        });
+
+        it("refuses a dry-run plan that carries household", async () => {
+            const harness = createHarness(smallSource());
+            const planConfirmDryRun = harness.editor.planConfirmDryRun.bind(harness.editor);
+            jest.spyOn(harness.editor, "planConfirmDryRun").mockImplementationOnce(async (...args) => ({
+                ...await planConfirmDryRun(...args),
+                household: householdPlan,
+            }));
+
+            expect(await rejection(() => propose(harness, input))).toContain("[HOUSEHOLD_EDIT_UNSUPPORTED]");
+            expect(activeDrafts(harness)).toEqual([]);
+        });
+
+        it("refuses at execute before confirming", async () => {
+            const harness = createHarness(smallSource());
+            const confirmDraft = jest.spyOn(harness.editor, "confirmDraft");
+            const { parsed, inspection } = await propose(harness, input);
+            const { revalidation, run } = await approve(harness, parsed, inspection);
+            expect(revalidation.valid).toBe(true);
+            const planConfirmDryRun = harness.editor.planConfirmDryRun.bind(harness.editor);
+            jest.spyOn(harness.editor, "planConfirmDryRun").mockImplementationOnce(async (...args) => ({
+                ...await planConfirmDryRun(...args),
+                household: householdPlan,
+            }));
+
+            expect(await rejection(run)).toContain("[HOUSEHOLD_EDIT_UNSUPPORTED]");
+            expect(confirmDraft).not.toHaveBeenCalled();
+            expect(activeDrafts(harness)).toEqual([]);
+        });
+
+        it.each([
+            ["HOUSEHOLD_SOURCE_UNAVAILABLE", "같은 가정의 다른 기록지를 확인하지 못했어요. 잠시 후 다시 요청해 주세요."],
+            ["HOUSEHOLD_SIBLING_FINALIZED", "같은 가정의 다른 기록지가 이미 최종 확정되어 날짜를 함께 바꿀 수 없어요. 사용자에게 그대로 알려 주세요."],
+            ["HOUSEHOLD_SESSION_COUNT_MISMATCH", "같은 가정의 기록지와 회차 수가 달라 날짜를 함께 바꿀 수 없어요. 편집기에서 확인해 달라고 안내하세요."],
+            ["HOUSEHOLD_SIBLING_BLOCKED", "같은 가정의 기록지에 이 변경을 함께 적용할 수 없어요. 편집기에서 확인해 달라고 안내하세요."],
+            ["HOUSEHOLD_SCHEDULE_OVERLAP", "바뀌는 기간이 이 산모의 다른 관리사 일정과 겹쳐요. 사용자에게 날짜를 다시 물어보세요."],
+        ])("explains household blocking code %s", async (code, hint) => {
+            const harness = createHarness(smallSource());
+            const previewDraft = harness.editor.previewDraft.bind(harness.editor);
+            jest.spyOn(harness.editor, "previewDraft").mockImplementationOnce(async (...args) => ({
+                ...await previewDraft(...args),
+                blockingReasons: [{ code, message: "Household edit is blocked." }],
+            }));
+
+            expect(await rejection(() => propose(harness, input))).toContain(hint);
         });
     });
 

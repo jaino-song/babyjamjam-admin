@@ -1,8 +1,9 @@
 import { resolveAdminServiceRecordTarget } from "application/services/admin-service-record-target";
-import { Injectable } from "@nestjs/common";
+import { ConflictException, Injectable } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { createHash, randomUUID } from "node:crypto";
 
+import { assertNoActiveEmployeeScheduleOverlap } from "application/policies/employee-schedule-invariants.policy";
 import {
     INITIAL_FINALIZATION_REQUEST_PREFIX,
     initialFinalizationStateSql,
@@ -12,7 +13,11 @@ import {
     newestInitialFinalizationStateSql,
     releaseTerminalInitialFinalizationKey,
 } from "application/policies/service-record-initial-finalization.policy";
-import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
+import {
+    IMMUTABLE_FINALIZATION_STATUSES,
+    SERVICE_RECORD_CASE_STATUS,
+    ServiceRecordLifecycleService,
+} from "application/services/service-record-lifecycle.service";
 
 import {
     ServiceRecordEditConflictError,
@@ -36,9 +41,11 @@ import {
     type ServiceRecordEditConfirmInput,
     type ServiceRecordEditConfirmStage,
     type ServiceRecordEditConfirmPlan,
+    type ServiceRecordEditConfirmCasePlan,
     type ServiceRecordEditConfirmOperationPlan,
     type ServiceRecordEditConfirmNewSession,
     type ServiceRecordEditConfirmSnapshot,
+    type ServiceRecordEditHouseholdSnapshot,
     type ServiceRecordOwnerJsonConfirmInput,
     type ServiceRecordOwnerWritePrincipal,
     type CreateServiceRecordEditDraftInput,
@@ -70,6 +77,8 @@ import { initialFinalizationSupersessionMarkerSql } from "infrastructure/databas
 import { readHolidayCalendarRows } from "./sb.holiday-calendar.repository";
 import { sha256CanonicalJson } from "application/services/eformsign-document-job.service";
 import { selectCurrentContractDocument } from "application/utils/current-contract-document";
+import { codeOnlyProblemBody } from "application/utils/problem-bodies";
+import { computeServiceStatus } from "domain/value-objects/service-status.vo";
 import {
     persistClientDateMessageAutomationIntent,
     persistScheduleMessageAutomationIntent,
@@ -104,6 +113,38 @@ type RevisionChangeRow = {
 type RevisionClient = Prisma.TransactionClient;
 type DraftClient = Pick<PrismaService, "service_record_edit_draft">;
 type DraftLockClient = DraftClient & Pick<PrismaService, "$queryRaw">;
+type ConfirmCaseTarget = {
+    branchId: string;
+    source: ServiceRecordEditSource;
+    plan: ServiceRecordEditConfirmCasePlan;
+    contentOnly: boolean;
+};
+
+function assertSiblingCasePlan(
+    branchId: string,
+    edited: ServiceRecordEditSource,
+    stored: ServiceRecordEditSource,
+    participant: NonNullable<ServiceRecordEditConfirmPlan["household"]>["participants"][number],
+    plan: ServiceRecordEditConfirmCasePlan,
+): void {
+    const storedDayIds = new Set(stored.sessions.map(({ sourceRowId }) => sourceRowId));
+    const activeKey = `service-record-revision:${stored.caseId}`;
+    const { dispatchContext, documentJob, revision } = plan;
+    if (stored.caseId === edited.caseId || plan.caseId !== participant.caseId
+        || plan.requiredSessionCount !== stored.requiredSessionCount || plan.formVersion !== stored.formVersion
+        || plan.sessions.length !== stored.sessions.length
+        || !plan.sessions.every(({ sourceRowId }) => storedDayIds.delete(sourceRowId))
+        || plan.newSessions.length !== 0
+        || !revision || revision.serviceRecordCaseId !== stored.caseId || revision.branchId !== branchId
+        || !Array.isArray(plan.plannedSessions) || plan.plannedSessions.length !== stored.requiredSessionCount
+        || !documentJob || documentJob.activeKey !== activeKey || !documentJob.requestKey.startsWith(`${activeKey}:`)
+        || (dispatchContext && (dispatchContext.serviceRecordCaseId !== stored.caseId
+            || dispatchContext.clientId !== edited.client.id || dispatchContext.branchId !== branchId))
+        || plan.contractOperation?.status !== "not_required" || plan.receiptOperation?.status !== "not_required"
+        || participant.materializedPlannedSessions !== undefined) {
+        throw new ServiceRecordEditConflictError("Confirmation plan does not match the locked source");
+    }
+}
 
 const ADMIN_CONFIRM_MAX_WAIT_MS = 5_000;
 const ADMIN_CONFIRM_TIMEOUT_MS = 20_000;
@@ -1457,7 +1498,7 @@ function isNonEmptyFutureContent(session: ServiceRecordEditConfirmNewSession): b
 }
 
 function assertFutureSessionPlan(
-    plan: ServiceRecordEditConfirmPlan,
+    plan: Pick<ServiceRecordEditConfirmPlan, "status" | "newSessions">,
     source: ServiceRecordEditSource,
 ): void {
     if (plan.newSessions.length === 0) return;
@@ -1630,6 +1671,11 @@ type BlockingRevisionDocumentStateRow = {
     lastErrorCode: string | null;
 };
 
+type SiblingRevisionDocumentCheck = {
+    unresolved: { row: BlockingRevisionDocumentStateRow; reason: string | null } | null;
+    readyRevisionIds: string[];
+};
+
 function operationRevisionDispatchContext(
     state: ServiceRecordRevisionDocumentState,
 ): ServiceRecordRevisionDispatchContext | null {
@@ -1715,15 +1761,14 @@ export async function assertNoBlockingRevisionDocumentStates(
  * were unavailable at confirm time (see SERVICE_RECORD_BORN_STUCK_ERROR_CODES).
  * It has no provider job and no target document, so it cannot duplicate a
  * send; blocking on it would make the record uneditable forever.
- * Returns whether a terminal INITIAL was ready after lazy key release.
  */
-async function checkRevisionDocumentStatesForConfirm(
+async function lockBlockingRevisionDocumentStates(
     tx: Prisma.TransactionClient,
     input: { branchId: string; clientId: number; serviceRecordCaseId: string },
-): Promise<boolean> {
+): Promise<BlockingRevisionDocumentStateRow[]> {
     const transaction = tx as OptionalQueryTransaction;
-    if (typeof transaction.$queryRaw !== "function") return false;
-    const rows = await transaction.$queryRaw<BlockingRevisionDocumentStateRow[]>(Prisma.sql`
+    if (typeof transaction.$queryRaw !== "function") return [];
+    return transaction.$queryRaw<BlockingRevisionDocumentStateRow[]>(Prisma.sql`
         SELECT
             state.id,
             state.revision_id AS "revisionId",
@@ -1757,25 +1802,66 @@ async function checkRevisionDocumentStatesForConfirm(
         ORDER BY state.created_at ASC, state.id ASC
         FOR UPDATE OF state
     `);
+}
+
+function unresolvedRevisionDocumentState(row: BlockingRevisionDocumentStateRow, reason: string | null) {
+    const detail = reason ?? `${row.operation}:${row.step}`;
+    return new ServiceRecordRevisionOperationUnresolvedError(
+        `A revision document operation is unresolved (${row.operation}:${row.status}:${detail})`,
+        row.operation, row.status, reason,
+    );
+}
+
+async function resolveBlockingRevisionDocumentStates(
+    tx: Prisma.TransactionClient,
+    caseId: string,
+    rows: BlockingRevisionDocumentStateRow[],
+): Promise<boolean> {
     let terminalInitialReady = false;
     for (const blocking of rows) {
         let reason = blocking.lastErrorCode;
         if (blocking.operation === "record_snapshot"
             && isInitialFinalizationWorkflowScopeForRevision(blocking.workflowScope, blocking.revisionId)) {
-            const readiness = await releaseTerminalInitialFinalizationKey(tx, input.serviceRecordCaseId, blocking.revisionId);
+            const readiness = await releaseTerminalInitialFinalizationKey(tx, caseId, blocking.revisionId);
             if (readiness.ready) {
                 terminalInitialReady = true;
                 continue;
             }
             reason = readiness.reason;
         }
-        const detail = reason ?? `${blocking.operation}:${blocking.step}`;
-        throw new ServiceRecordRevisionOperationUnresolvedError(
-            `A revision document operation is unresolved (${blocking.operation}:${blocking.status}:${detail})`,
-            blocking.operation, blocking.status, reason,
-        );
+        throw unresolvedRevisionDocumentState(blocking, reason);
     }
     return terminalInitialReady;
+}
+
+async function checkRevisionDocumentStatesForConfirm(
+    tx: Prisma.TransactionClient,
+    input: { branchId: string; clientId: number; serviceRecordCaseId: string },
+): Promise<boolean> {
+    const rows = await lockBlockingRevisionDocumentStates(tx, input);
+    return resolveBlockingRevisionDocumentStates(tx, input.serviceRecordCaseId, rows);
+}
+
+async function inspectSiblingRevisionDocumentStates(
+    tx: Prisma.TransactionClient,
+    caseId: string,
+    rows: BlockingRevisionDocumentStateRow[],
+): Promise<SiblingRevisionDocumentCheck> {
+    const readyRevisionIds: string[] = [];
+    for (const row of rows) {
+        let reason = row.lastErrorCode;
+        if (row.operation === "record_snapshot"
+            && isInitialFinalizationWorkflowScopeForRevision(row.workflowScope, row.revisionId)) {
+            const readiness = await initialRegenerationReadiness(tx, caseId, row.revisionId);
+            if (readiness.ready) {
+                readyRevisionIds.push(row.revisionId);
+                continue;
+            }
+            reason = readiness.reason;
+        }
+        return { unresolved: { row, reason }, readyRevisionIds };
+    }
+    return { unresolved: null, readyRevisionIds };
 }
 
 /**
@@ -2122,20 +2208,84 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             const source = await this.loadSourceWithClient(tx, branchId, { caseId: draft.serviceRecordCaseId, writable: true });
             if (!source) return null;
             const revisionFactsSource = await loadRevisionFactsSource(tx, branchId, source, new Set(serviceRecordTemplateIds));
-            return { draft, source, revisionFactsSource };
+            const household = await this.loadHouseholdSnapshot(tx, branchId, source);
+            return { draft, source, revisionFactsSource, ...(household ? { household } : {}) };
         }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     }
 
     async loadDraftWithSource(
         branchId: string,
         draftId: string,
-    ): Promise<{ draft: ServiceRecordEditDraft; source: ServiceRecordEditSource } | null> {
+    ): Promise<{ draft: ServiceRecordEditDraft; source: ServiceRecordEditSource; household?: ServiceRecordEditHouseholdSnapshot } | null> {
         return this.prisma.$transaction(async (tx) => {
             const draft = await this.findDraftByIdWithClient(tx, branchId, draftId);
             if (!draft) return null;
             const source = await this.loadSourceWithClient(tx, branchId, { caseId: draft.serviceRecordCaseId, writable: true });
-            return source ? { draft, source } : null;
+            if (!source) return null;
+            const household = await this.loadHouseholdSnapshot(tx, branchId, source);
+            return { draft, source, ...(household ? { household } : {}) };
         }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    }
+
+    private async loadHouseholdSnapshot(
+        tx: Prisma.TransactionClient,
+        branchId: string,
+        source: ServiceRecordEditSource,
+    ): Promise<ServiceRecordEditHouseholdSnapshot | undefined> {
+        if (source.sharedHousehold !== true) return undefined;
+        const clientId = source.client.id;
+        const client = await tx.client.findFirst({
+            where: { id: clientId, branchId },
+            select: { fetalConfirmation: true },
+        });
+        if (!client) return undefined;
+
+        const { records, syncRecords, unbound } = await this.householdSyncRecords(
+            tx, { branchId, clientId }, client.fetalConfirmation === "CONFIRMED",
+        );
+        const syncRecordIds = new Set(syncRecords.map(({ id }) => id));
+        if (records.length < 2) return { editedParticipates: false, soleRecord: true, participants: [], nonParticipants: [] };
+        if (!syncRecordIds.has(source.caseId)) return { editedParticipates: false, participants: [], nonParticipants: [] };
+
+        const participants: ServiceRecordEditHouseholdSnapshot["participants"] = [];
+        for (const { id } of syncRecords) {
+            if (id === source.caseId) continue;
+            const sibling = await this.loadSourceWithClient(tx, branchId, { caseId: id, writable: true });
+            if (!sibling) return undefined;
+            participants.push({ source: sibling });
+        }
+        const nonParticipants: ServiceRecordEditHouseholdSnapshot["nonParticipants"] = records
+            .filter(({ id }) => !syncRecordIds.has(id))
+            .map(({ id, babyName, status }) => ({
+                caseId: id,
+                babyName,
+                reason: IMMUTABLE_FINALIZATION_STATUSES.has(status) ? "finalized"
+                    : status === SERVICE_RECORD_CASE_STATUS.MIGRATION_REVIEW_REQUIRED ? "migration_review"
+                    : unbound ? "superseded_by_unbound" : "inactive_baby",
+            }));
+        return { editedParticipates: true, participants, nonParticipants };
+    }
+
+    // Mirrors ServiceRecordPeriodMismatchService.householdSyncRecords.
+    private async householdSyncRecords(tx: Prisma.TransactionClient, scope: { branchId: string; clientId: number }, confirmed: boolean) {
+        const records = await tx.service_record_case.findMany({
+            where: scope,
+            select: { id: true, babyId: true, status: true, babyName: true },
+            orderBy: { id: "asc" },
+        });
+        const babies = confirmed
+            ? await tx.client_baby.findMany({ where: { ...scope, active: true }, select: { id: true } })
+            : [];
+        const unbound = records.find(({ babyId }) => babyId === null);
+
+        if ((unbound && babies.length > 1) || (babies.length === 0 && (confirmed || records.some(({ babyId }) => babyId !== null)))) {
+            return { records, syncRecords: [], unbound };
+        }
+        const activeBabyIds = new Set(babies.map(({ id }) => id));
+        const syncRecords = records.filter(({ id, babyId, status }) =>
+            !IMMUTABLE_FINALIZATION_STATUSES.has(status) && status !== SERVICE_RECORD_CASE_STATUS.MIGRATION_REVIEW_REQUIRED
+            && (unbound ? id === unbound.id : babyId !== null && activeBabyIds.has(babyId)));
+        return { records, syncRecords, unbound };
     }
 
     async loadSource(
@@ -3785,9 +3935,14 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         );
         if (!discoveredSource) throw new ServiceRecordEditNotFoundError();
         reportStage("source-loaded");
-        if (!lockedSource) await this.lockConfirmSourceTargets(tx, input.branchId, discoveredSource);
+        const householdLockSet = !contentOnly && discoveredSource.sharedHousehold === true
+            ? await this.discoverHouseholdLockSet(tx, input.branchId, discoveredSource.client.id)
+            : undefined;
+        if (!contentOnly) await this.lockConfirmSourceTargets(tx, input.branchId, discoveredSource, householdLockSet);
         reportStage("source-locked");
-        const terminalInitialReady = await this.lockConfirmDraftTargets(tx, input.branchId, discoveredSource, input.draftId);
+        const { terminalInitialReady, siblings: siblingDocumentChecks } = await this.lockConfirmDraftTargets(
+            tx, input.branchId, discoveredSource, input.draftId, householdLockSet,
+        );
         reportStage("draft-locked");
 
         // The parent/case/employee locks serialize all cooperating writers.
@@ -3813,6 +3968,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         const source = lockedSource ?? await this.loadSourceWithClient(tx, input.branchId, { caseId: draft.serviceRecordCaseId, writable: true });
         if (!source) throw new ServiceRecordEditNotFoundError();
         reportStage("source-reloaded");
+        const ownershipChanged = "Service-record ownership changed while confirmation was waiting";
         if (
             source.client.id !== discoveredSource.client.id
             || source.caseId !== discoveredSource.caseId
@@ -3825,8 +3981,22 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 discoveredSource.assignments.map((assignment) => assignment.employeeId).filter((id): id is number => id !== null),
             )
         ) {
-            throw new ServiceRecordEditConflictError("Service-record ownership changed while confirmation was waiting");
+            throw new ServiceRecordEditConflictError(ownershipChanged);
         }
+        if (!contentOnly) {
+            if ((source.sharedHousehold === true) !== (discoveredSource.sharedHousehold === true)) {
+                throw new ServiceRecordEditConflictError(ownershipChanged);
+            }
+            if (householdLockSet) {
+                const { caseIds, employeeIds } = await this.discoverHouseholdLockSet(tx, input.branchId, source.client.id);
+                if (caseIds.length !== householdLockSet.caseIds.length
+                    || caseIds.some((id, index) => id !== householdLockSet.caseIds[index])
+                    || !sameSortedNumbers(employeeIds, householdLockSet.employeeIds)) {
+                    throw new ServiceRecordEditConflictError(ownershipChanged);
+                }
+            }
+        }
+        const household = contentOnly ? undefined : await this.loadHouseholdSnapshot(tx, input.branchId, source);
 
         // Provider/document facts are captured after the common document locks
         // and the fresh source reread.  They stay private to the confirm
@@ -3844,6 +4014,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             draft,
             source,
             revisionFactsSource,
+            ...(household ? { household } : {}),
         };
         const plan = await input.prepare(snapshot);
         reportStage("plan-prepared");
@@ -3854,10 +4025,49 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             throw new ServiceRecordEditConflictError("Confirmation plan source fingerprint is invalid");
         }
         if (contentOnly && (plan.status !== "confirmed" || !plan.revision || plan.clientServiceDays
-            || plan.materializedPlannedSessions || plan.finalizationDueAt || plan.tokenExpiryMode)) {
+            || plan.materializedPlannedSessions || plan.finalizationDueAt || plan.tokenExpiryMode || plan.household)) {
             throw new ServiceRecordEditConflictError("Owner JSON confirmation requires a content-only revision");
+        } else if (plan.household) {
+            const lockedParticipantIds = household?.editedParticipates === true
+                ? [source.caseId, ...household.participants.map(({ source: sibling }) => sibling.caseId)].sort()
+                : [];
+            const plannedParticipantIds = plan.household.participants.map(({ caseId }) => caseId).sort();
+            const lockedScheduleIds = new Set(confirmScheduleIds(source));
+            if (household?.editedParticipates !== true
+                || plan.status !== "confirmed"
+                || plannedParticipantIds.length !== lockedParticipantIds.length
+                || plannedParticipantIds.some((id, index) => id !== lockedParticipantIds[index])
+                || plan.household.schedules.some(({ scheduleId }) => !lockedScheduleIds.has(scheduleId))) {
+                throw new ServiceRecordEditConflictError("Confirmation plan does not match the locked source");
+            }
         }
         assertFutureSessionPlan(plan, source);
+        const participants = plan.household
+            ? [...plan.household.participants].sort((a, b) => a.caseId.localeCompare(b.caseId)).map((participant) => {
+                const stored = participant.caseId === source.caseId ? source
+                    : snapshot.household?.participants.find(({ source: sibling }) => sibling.caseId === participant.caseId)?.source;
+                if (!stored) throw new ServiceRecordEditConflictError();
+                return { participant, stored };
+            })
+            : [];
+        const siblingTargets = new Map<string, ConfirmCaseTarget>();
+        for (const { participant, stored } of participants) {
+            if (!participant.casePlan) continue;
+            assertSiblingCasePlan(input.branchId, source, stored, participant, participant.casePlan);
+            siblingTargets.set(stored.caseId, { branchId: input.branchId, source: stored, plan: participant.casePlan, contentOnly });
+        }
+        for (const caseId of siblingTargets.keys()) {
+            const unresolved = siblingDocumentChecks.get(caseId)?.unresolved;
+            if (unresolved) throw unresolvedRevisionDocumentState(unresolved.row, unresolved.reason);
+        }
+        const readySiblingInitials = new Set<string>();
+        for (const caseId of siblingTargets.keys()) {
+            for (const revisionId of siblingDocumentChecks.get(caseId)?.readyRevisionIds ?? []) {
+                // Readiness has already taken these row locks, before the client job lock.
+                const readiness = await releaseTerminalInitialFinalizationKey(tx, caseId, revisionId);
+                if (readiness.ready) readySiblingInitials.add(caseId);
+            }
+        }
 
         const now = new Date();
         let revision: ServiceRecordRevision | null = null;
@@ -3931,41 +4141,123 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             // document, no case version bump. It shares this transaction with the draft closure.
             await writeActiveTokenExpiry(tx, input.branchId, source.caseId, plan.endDate, "raise_only");
         }
+        const siblings: NonNullable<ServiceRecordEditConfirmResponse["siblings"]> = [];
         if (plan.status === "confirmed") {
-            if (plan.revision) {
-                revision = await this.appendRevisionWithClient(tx, plan.revision);
+            const householdPlan = plan.household;
+            type Period = { startDate: string; endDate: string };
+            const overlaps = (a: Period, b: Period) => a.startDate <= b.endDate && b.startDate <= a.endDate;
+            for (const { participant, stored } of participants) {
+                const storedAssignments = new Map(stored.assignments.map((row) => [row.id, row]));
+                const rows = participant.assignments.map((after) => {
+                    const before = storedAssignments.get(after.assignmentId);
+                    if (!before) throw new ServiceRecordEditConflictError();
+                    return { before, after };
+                });
+                const newlyOverlaps = rows.some((left, index) => rows.slice(index + 1).some((right) =>
+                    overlaps(left.after, right.after) && !overlaps(left.before, right.before)));
+                if (newlyOverlaps) {
+                    throw new ConflictException({
+                        ...codeOnlyProblemBody("REQUEST_CONFLICT"),
+                        blockingReasons: [{
+                            code: "HOUSEHOLD_SIBLING_BLOCKED",
+                            message: "A record of this household cannot follow this change",
+                            ...(stored.caseId !== source.caseId ? { record: { caseId: stored.caseId, babyName: stored.header.babyName } } : {}),
+                        }],
+                    });
+                }
             }
-            const caseUpdate = await tx.service_record_case.update({
-                where: {
-                    id: source.caseId,
-                    ...(contentOnly ? { branchId: input.branchId, clientId: source.client.id, version: source.caseVersion } : {}),
-                },
-                data: {
-                    ...(!contentOnly ? {
-                        startDate: dateValue(plan.startDate),
-                        endDate: dateValue(plan.endDate),
-                        requiredSessionCount: plan.requiredSessionCount,
-                        plannedSessions: plan.plannedSessions === null ? Prisma.JsonNull : toPrismaJson(plan.plannedSessions),
-                        momName: plan.header.momName,
-                        momBirth: plan.header.momBirth,
-                        babyName: plan.header.babyName,
-                        babyBirth: plan.header.babyBirth,
-                        deliveryType: plan.header.deliveryType,
-                        babyWeight: plan.header.babyWeight,
-                        ...(plan.finalizationDueAt ? { finalizationDueAt: new Date(plan.finalizationDueAt) } : {}),
-                    } : {}),
-                    ...(revision ? { currentRevisionId: revision.id } : {}),
-                    // Terminal INITIAL failures have no retry time. Make the new revision due
-                    // for the scheduler in the same write that installs it.
-                    ...(revision && terminalInitialReady && source.caseLifecycle.status === "FINALIZATION_FAILED"
-                        ? { nextAttemptAt: now }
-                        : {}),
-                    version: { increment: 1 },
-                },
-                select: { version: true },
-            });
-            caseVersion = caseUpdate.version;
+            const target: ConfirmCaseTarget = { branchId: input.branchId, source, plan, contentOnly };
+            const siblingWrites: Array<{ target: ConfirmCaseTarget; revision: ServiceRecordRevision | null; caseVersion: number }> = [];
+            ({ revision, caseVersion } = await this.applyCasePlanRevision(tx, target, {
+                period: { startDate: plan.startDate, endDate: plan.endDate },
+                header: plan.header,
+                finalizationDueAt: plan.finalizationDueAt,
+                terminalInitialReady,
+                now,
+            }));
 
+            if (householdPlan) {
+                const scheduleWrites = householdPlan.schedules.filter(({ datesChanged }) => datesChanged)
+                    .sort((a, b) => a.scheduleId - b.scheduleId)
+                    .map(({ scheduleId, startDate, endDate }) => ({
+                        scheduleId, startDate: dateValue(startDate)!, endDate: dateValue(endDate)!,
+                    }));
+                for (const { scheduleId, startDate, endDate } of scheduleWrites) {
+                    const written = await tx.employee_schedule.updateMany({
+                        where: { id: scheduleId, branchId: input.branchId, clientId: source.client.id },
+                        data: { startDate, endDate },
+                    });
+                    if (written.count !== 1) throw new ServiceRecordEditConflictError();
+                }
+                // Compare against every other schedule's planned period, not its old dates.
+                for (const { scheduleId, startDate, endDate } of scheduleWrites) {
+                    const schedule = source.assignments.find((row) => row.scheduleId === scheduleId);
+                    if (!schedule || schedule.primaryEmployeeId === null) throw new ServiceRecordEditConflictError();
+                    await assertNoActiveEmployeeScheduleOverlap(tx, {
+                        branchId: input.branchId,
+                        clientId: source.client.id,
+                        primaryEmployeeId: schedule.primaryEmployeeId,
+                        secondaryEmployeeId: schedule.secondaryEmployeeId,
+                        startDate,
+                        endDate,
+                        replaced: schedule.replaced,
+                        excludeScheduleId: scheduleId,
+                    });
+                }
+                if (householdPlan.clientDatesChanged) {
+                    const where = { id: source.client.id, branchId: input.branchId };
+                    const client = await tx.client.findFirst({ where, select: { serviceStatus: true, bookingConfirmedAt: true } });
+                    if (!client) throw new ServiceRecordEditConflictError();
+                    const startDate = dateValue(householdPlan.startDate);
+                    const endDate = dateValue(householdPlan.endDate);
+                    const written = await tx.client.updateMany({
+                        where,
+                        data: {
+                            startDate,
+                            endDate,
+                            serviceStatus: computeServiceStatus(client.serviceStatus, startDate, endDate, client.bookingConfirmedAt),
+                        },
+                    });
+                    if (written.count !== 1) throw new ServiceRecordEditConflictError();
+                }
+                for (const { participant, stored } of participants) {
+                    if (stored.caseId === source.caseId) continue;
+                    const { caseId, startDate, endDate, finalizationDueAt, materializedPlannedSessions } = participant;
+                    const siblingTarget = siblingTargets.get(caseId);
+                    if (siblingTarget) {
+                        const written = await this.applyCasePlanRevision(tx, siblingTarget, {
+                            period: participant,
+                            finalizationDueAt,
+                            terminalInitialReady: readySiblingInitials.has(caseId),
+                            now,
+                        });
+                        siblingWrites.push({ target: siblingTarget, ...written });
+                        siblings.push({
+                            caseId,
+                            caseVersion: written.caseVersion,
+                            revisionId: written.revision?.id ?? null,
+                            revisionNumber: written.revision?.revisionNumber ?? null,
+                            documentStatus: siblingTarget.plan.documentStatus,
+                        });
+                        continue;
+                    }
+                    if (startDate === stored.startDate && endDate === stored.endDate && materializedPlannedSessions === undefined) continue;
+                    const written = await tx.service_record_case.updateMany({
+                        where: { id: caseId, branchId: input.branchId, clientId: source.client.id, version: stored.caseVersion },
+                        data: {
+                            startDate: dateValue(startDate),
+                            endDate: dateValue(endDate),
+                            ...(finalizationDueAt !== undefined ? { finalizationDueAt: new Date(finalizationDueAt) } : {}),
+                            ...(materializedPlannedSessions !== undefined ? {
+                                plannedSessions: materializedPlannedSessions === null ? Prisma.JsonNull : toPrismaJson(materializedPlannedSessions),
+                            } : {}),
+                            version: { increment: 1 },
+                        },
+                    });
+                    if (written.count !== 1) throw new ServiceRecordEditConflictError();
+                    siblings.push({ caseId, caseVersion: stored.caseVersion + 1, revisionId: null, revisionNumber: null, documentStatus: "not_required" });
+                }
+            }
             if (!contentOnly && !source.sharedHousehold) {
                 await tx.client.updateMany({
                     where: { id: source.client.id, branchId: input.branchId },
@@ -3975,53 +4267,19 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                     },
                 });
             }
-            for (const session of plan.sessions) {
-                const written = await tx.service_record_day.updateMany({
-                    where: { id: session.sourceRowId, branchId: input.branchId, serviceRecordCaseId: source.caseId },
-                    data: {
-                        ...(!contentOnly ? {
-                            serviceDate: dateValue(session.serviceDate) ?? undefined,
-                            ...(session.serviceDate && source.sessions.find((row) => row.sourceRowId === session.sourceRowId)?.serviceDate !== session.serviceDate
-                                ? { periodMismatchKeptAt: null } : {}),
-                            paymentConfirmed: session.paymentConfirmed,
-                        } : {}),
-                        answers: toPrismaJson(session.answers),
-                        etcService: session.etcService,
-                        notes: session.notes,
-                    },
-                });
-                if (written.count !== 1) throw new ServiceRecordEditConflictError();
-            }
-            for (const session of plan.newSessions) {
-                const serviceDate = dateValue(session.serviceDate);
-                if (!serviceDate) {
-                    throw new ServiceRecordEditConflictError("Future session service date is invalid");
+            await this.applyCasePlanDays(tx, target);
+            for (const { target } of siblingWrites) await this.applyCasePlanDays(tx, target);
+            for (const { participant } of participants) {
+                for (const { assignmentId, startDate, endDate, datesChanged } of participant.assignments) {
+                    if (!datesChanged) continue;
+                    const written = await tx.service_record_assignment.updateMany({
+                        where: { id: assignmentId, branchId: input.branchId, serviceRecordCaseId: participant.caseId },
+                        data: { startDate: dateValue(startDate)!, endDate: dateValue(endDate)! },
+                    });
+                    if (written.count !== 1) throw new ServiceRecordEditConflictError();
                 }
-                await tx.service_record_day.create({
-                    data: {
-                        id: session.sourceRowId,
-                        branchId: input.branchId,
-                        scheduleId: session.scheduleId,
-                        serviceRecordCaseId: source.caseId,
-                        caseSessionIndex: session.sessionIndex,
-                        employeeId: session.employeeId,
-                        employeeNameSnapshot: session.employeeNameSnapshot,
-                        formVersion: session.formVersion,
-                        sessionIndex: session.sessionIndex,
-                        serviceDate,
-                        answers: toPrismaJson(session.answers),
-                        etcService: session.etcService,
-                        notes: session.notes,
-                        paymentConfirmed: session.paymentConfirmed,
-                        momApproval: null,
-                        clientSignature: null,
-                        clientSignedAt: null,
-                        locked: false,
-                        submittedAt: null,
-                    },
-                });
             }
-            for (const assignment of plan.assignments) {
+            for (const assignment of householdPlan ? [] : plan.assignments) {
                 // An assignment whose two tables already hold the computed dates is emitted for
                 // message automation only; otherwise both tables are re-synced to those dates.
                 if (contentOnly || assignment.datesChanged === false) continue;
@@ -4047,15 +4305,24 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             if (!contentOnly && plan.endDate) {
                 await writeActiveTokenExpiry(tx, input.branchId, source.caseId, plan.endDate, plan.tokenExpiryMode);
             }
+            if (householdPlan) {
+                for (const { participant, stored } of participants) {
+                    if (stored.caseId !== source.caseId && participant.endDate !== stored.endDate) {
+                        await writeActiveTokenExpiry(tx, input.branchId, stored.caseId, householdPlan.endDate, plan.tokenExpiryMode);
+                    }
+                }
+            }
             reportStage("rows-written");
-            if (plan.documentJob) {
+            const jobs = [plan.documentJob, ...siblingWrites.map(({ target }) => target.plan.documentJob)]
+                .filter((job) => job != null);
+            if (jobs.length > 0) {
                 // The planner emits an explicit boolean.  Only an observed
                 // `false` is safe to narrow: malformed/legacy plans retain
                 // the historical broad fence rather than silently leaving
                 // unrelated work active.
-                const supersessionScope = plan.documentJob.payload["periodChanged"] === false
-                    ? "revision_generation"
-                    : "all";
+                const supersessionScope = jobs.some(({ payload }) => payload["periodChanged"] !== false)
+                    ? "all"
+                    : "revision_generation";
                 await this.invalidateSupersededJobs(
                     tx,
                     input.branchId,
@@ -4064,125 +4331,14 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                     supersessionScope,
                 );
             }
-            if (revision && plan.documentJob && plan.dispatchContext) {
-                const generation = randomUUID();
-                const documentState = await this.createRevisionDocumentStateInTransaction({ tx }, {
-                    branchId: input.branchId,
-                    clientId: source.client.id,
-                    serviceRecordCaseId: source.caseId,
-                    revisionId: revision.id,
-                    operation: "record_snapshot",
-                    generation,
-                    immutableInput: revision.payload,
-                    inputFingerprint: jsonFingerprint(revision.payload),
-                    workflowScope: {
-                        requestKey: plan.documentJob.requestKey,
-                        activeKey: plan.documentJob.activeKey,
-                        caseVersion,
-                        formVersion: source.formVersion,
-                    },
-                    step: plan.documentStatus === "waiting_for_completion"
-                        ? "waiting_for_completion"
-                        : "capability_unverified",
-                    status: plan.documentStatus === "waiting_for_completion"
-                        ? "waiting_for_completion"
-                        : "capability_unverified",
-                    lastErrorCode: plan.documentStatus === "waiting_for_completion"
-                        ? "SERVICE_RECORD_REVISION_WAITING_FOR_COMPLETION"
-                        : "SERVICE_RECORD_REVISION_CAPABILITY_UNVERIFIED",
-                });
-                const documentVersion = plan.documentJob.payload["completeness"] === "partial"
-                    ? null
-                    : await this.allocateServiceRecordRevisionDocumentVersionInTransaction({ tx }, {
-                        branchId: input.branchId,
-                        clientId: source.client.id,
-                        serviceRecordCaseId: source.caseId,
-                        revisionId: revision.id,
-                        documentStateId: documentState.id,
-                        generation,
-                        expectedDocumentVersion: null,
-                    });
-                // Partial revisions are intentionally retained as waiting
-                // operation state. They have no provider job to claim until
-                // all N sessions are genuinely submitted; a queued partial
-                // job would otherwise be mistaken for an executable provider
-                // intent by older workers.
-                if (plan.documentJob.payload["completeness"] !== "partial") {
-                    await this.enqueueRevisionJob(
-                        tx,
-                        input,
-                        plan,
-                        revision,
-                        caseVersion,
-                        generation,
-                        documentState.id,
-                        documentVersion!,
-                    );
-                }
-            }
-
-            // Contract-period and receipt-refresh readiness is independent of
-            // the record renderer.  Persist each operation's server-derived
-            // marker in this same confirmation transaction, including an
-            // explicit `not_required` row when no owned document/token exists.
-            // Provider services consume these rows later; no external work is
-            // started from the confirmation transaction.
-            const auxiliaryOperations = [plan.contractOperation, plan.receiptOperation]
-                .filter((operation): operation is ServiceRecordEditConfirmOperationPlan => operation !== null
-                    && operation !== undefined);
-            const persistedAuxiliaryStates: Array<{
-                operation: ServiceRecordEditConfirmOperationPlan["operation"];
-                state: ServiceRecordRevisionDocumentState;
-            }> = [];
-            for (const operation of auxiliaryOperations) {
-                if (!revision) {
-                    throw new ServiceRecordEditConflictError("Revision operation state requires a persisted revision");
-                }
-                const state = await this.createRevisionDocumentStateInTransaction({ tx }, {
-                    branchId: input.branchId,
-                    clientId: source.client.id,
-                    serviceRecordCaseId: source.caseId,
-                    revisionId: revision.id,
-                    operation: operation.operation,
-                    generation: randomUUID(),
-                    immutableInput: operation.immutableInput,
-                    inputFingerprint: jsonFingerprint(operation.immutableInput),
-                    documentVersion: operation.documentVersion ?? null,
-                    sourceDocumentId: operation.sourceDocumentId ?? null,
-                    targetDocumentId: operation.targetDocumentId ?? null,
-                    templateId: operation.templateId ?? null,
-                    templateVersion: operation.templateVersion ?? null,
-                    workflowScope: operation.workflowScope ?? null,
-                    mirrorGeneration: operation.mirrorGeneration ?? null,
-                    step: operation.step,
-                    status: operation.status,
-                    lastErrorCode: operation.lastErrorCode ?? null,
-                });
-                persistedAuxiliaryStates.push({ operation: operation.operation, state });
-            }
-            if (revision && plan.dispatchContext) {
-                const queuedStates = persistedAuxiliaryStates.filter(({ state }) => state.status === "pending");
-                if (queuedStates.length > 0) {
-                    await this.enqueueRevisionOperationJob(
-                        tx,
-                        {
-                            branchId: input.branchId,
-                            clientId: source.client.id,
-                            actorUserId: input.actorUserId,
-                        },
-                        plan.dispatchContext,
-                        {
-                            revisionId: revision.id,
-                            revisionNumber: revision.revisionNumber,
-                        },
-                        queuedStates,
-                    );
-                }
+            await this.applyCasePlanDocuments(tx, target, { revision, caseVersion, actorUserId: input.actorUserId });
+            for (const { target, revision, caseVersion } of siblingWrites) {
+                await this.applyCasePlanDocuments(tx, target, { revision, caseVersion, actorUserId: input.actorUserId });
             }
             reportStage("documents-prepared");
         }
 
-        if (!contentOnly && !source.sharedHousehold) {
+        if (!contentOnly && (!source.sharedHousehold || plan.household)) {
             await this.persistReevaluationIntents(tx, input.branchId, source, plan, `${input.draftId}:${draft.draftVersion}`, now);
         }
 
@@ -4197,6 +4353,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             revisionNumber: revision?.revisionNumber ?? null,
             documentStatus,
             confirmedAt: now.toISOString(),
+            ...(siblings.length > 0 ? { siblings } : {}),
         };
         const persisted = await tx.service_record_edit_draft.updateMany({
             where: {
@@ -4222,6 +4379,230 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         return response;
     }
 
+    private async applyCasePlanRevision(
+        tx: Prisma.TransactionClient,
+        target: ConfirmCaseTarget,
+        { period, header, finalizationDueAt, terminalInitialReady, now }: {
+            period: Pick<ServiceRecordEditConfirmPlan, "startDate" | "endDate">;
+            header?: ServiceRecordEditSource["header"];
+            finalizationDueAt?: string;
+            terminalInitialReady: boolean;
+            now: Date;
+        },
+    ): Promise<{ revision: ServiceRecordRevision | null; caseVersion: number }> {
+        const { branchId, source, plan, contentOnly } = target;
+        const revision = plan.revision ? await this.appendRevisionWithClient(tx, plan.revision) : null;
+        const caseUpdate = await tx.service_record_case.update({
+            where: {
+                id: source.caseId,
+                ...(contentOnly ? { branchId, clientId: source.client.id, version: source.caseVersion } : {}),
+            },
+            data: {
+                ...(!contentOnly ? {
+                    startDate: dateValue(period.startDate),
+                    endDate: dateValue(period.endDate),
+                    requiredSessionCount: plan.requiredSessionCount,
+                    plannedSessions: plan.plannedSessions === null ? Prisma.JsonNull : toPrismaJson(plan.plannedSessions),
+                    ...(header ? {
+                        momName: header.momName,
+                        momBirth: header.momBirth,
+                        babyName: header.babyName,
+                        babyBirth: header.babyBirth,
+                        deliveryType: header.deliveryType,
+                        babyWeight: header.babyWeight,
+                    } : {}),
+                    ...(finalizationDueAt ? { finalizationDueAt: new Date(finalizationDueAt) } : {}),
+                } : {}),
+                ...(revision ? { currentRevisionId: revision.id } : {}),
+                // Terminal INITIAL failures have no retry time. Make the new revision due
+                // for the scheduler in the same write that installs it.
+                ...(revision && terminalInitialReady && source.caseLifecycle.status === "FINALIZATION_FAILED"
+                    ? { nextAttemptAt: now }
+                    : {}),
+                version: { increment: 1 },
+            },
+            select: { version: true },
+        });
+        return { revision, caseVersion: caseUpdate.version };
+    }
+
+    private async applyCasePlanDays(tx: Prisma.TransactionClient, target: ConfirmCaseTarget): Promise<void> {
+        const { branchId, source, plan, contentOnly } = target;
+        for (const session of plan.sessions) {
+            const written = await tx.service_record_day.updateMany({
+                where: { id: session.sourceRowId, branchId, serviceRecordCaseId: source.caseId },
+                data: {
+                    ...(!contentOnly ? {
+                        serviceDate: dateValue(session.serviceDate) ?? undefined,
+                        ...(session.serviceDate && source.sessions.find((row) => row.sourceRowId === session.sourceRowId)?.serviceDate !== session.serviceDate
+                            ? { periodMismatchKeptAt: null } : {}),
+                        paymentConfirmed: session.paymentConfirmed,
+                    } : {}),
+                    answers: toPrismaJson(session.answers),
+                    etcService: session.etcService,
+                    notes: session.notes,
+                },
+            });
+            if (written.count !== 1) throw new ServiceRecordEditConflictError();
+        }
+        for (const session of plan.newSessions) {
+            const serviceDate = dateValue(session.serviceDate);
+            if (!serviceDate) {
+                throw new ServiceRecordEditConflictError("Future session service date is invalid");
+            }
+            await tx.service_record_day.create({
+                data: {
+                    id: session.sourceRowId,
+                    branchId,
+                    scheduleId: session.scheduleId,
+                    serviceRecordCaseId: source.caseId,
+                    caseSessionIndex: session.sessionIndex,
+                    employeeId: session.employeeId,
+                    employeeNameSnapshot: session.employeeNameSnapshot,
+                    formVersion: session.formVersion,
+                    sessionIndex: session.sessionIndex,
+                    serviceDate,
+                    answers: toPrismaJson(session.answers),
+                    etcService: session.etcService,
+                    notes: session.notes,
+                    paymentConfirmed: session.paymentConfirmed,
+                    momApproval: null,
+                    clientSignature: null,
+                    clientSignedAt: null,
+                    locked: false,
+                    submittedAt: null,
+                },
+            });
+        }
+    }
+
+    private async applyCasePlanDocuments(
+        tx: Prisma.TransactionClient,
+        target: ConfirmCaseTarget,
+        { revision, caseVersion, actorUserId }: {
+            revision: ServiceRecordRevision | null;
+            caseVersion: number;
+            actorUserId: ServiceRecordEditConfirmInput["actorUserId"];
+        },
+    ): Promise<void> {
+        const { branchId, source, plan } = target;
+        if (revision && plan.documentJob && plan.dispatchContext) {
+            const generation = randomUUID();
+            const documentState = await this.createRevisionDocumentStateInTransaction({ tx }, {
+                branchId,
+                clientId: source.client.id,
+                serviceRecordCaseId: source.caseId,
+                revisionId: revision.id,
+                operation: "record_snapshot",
+                generation,
+                immutableInput: revision.payload,
+                inputFingerprint: jsonFingerprint(revision.payload),
+                workflowScope: {
+                    requestKey: plan.documentJob.requestKey,
+                    activeKey: plan.documentJob.activeKey,
+                    caseVersion,
+                    formVersion: source.formVersion,
+                },
+                step: plan.documentStatus === "waiting_for_completion"
+                    ? "waiting_for_completion"
+                    : "capability_unverified",
+                status: plan.documentStatus === "waiting_for_completion"
+                    ? "waiting_for_completion"
+                    : "capability_unverified",
+                lastErrorCode: plan.documentStatus === "waiting_for_completion"
+                    ? "SERVICE_RECORD_REVISION_WAITING_FOR_COMPLETION"
+                    : "SERVICE_RECORD_REVISION_CAPABILITY_UNVERIFIED",
+            });
+            const documentVersion = plan.documentJob.payload["completeness"] === "partial"
+                ? null
+                : await this.allocateServiceRecordRevisionDocumentVersionInTransaction({ tx }, {
+                    branchId,
+                    clientId: source.client.id,
+                    serviceRecordCaseId: source.caseId,
+                    revisionId: revision.id,
+                    documentStateId: documentState.id,
+                    generation,
+                    expectedDocumentVersion: null,
+                });
+            // Partial revisions are intentionally retained as waiting
+            // operation state. They have no provider job to claim until
+            // all N sessions are genuinely submitted; a queued partial
+            // job would otherwise be mistaken for an executable provider
+            // intent by older workers.
+            if (plan.documentJob.payload["completeness"] !== "partial") {
+                await this.enqueueRevisionJob(
+                    tx,
+                    { branchId: target.branchId, actorUserId },
+                    { ...target.plan, clientId: target.source.client.id },
+                    revision,
+                    caseVersion,
+                    generation,
+                    documentState.id,
+                    documentVersion!,
+                );
+            }
+        }
+
+        // Contract-period and receipt-refresh readiness is independent of
+        // the record renderer.  Persist each operation's server-derived
+        // marker in this same confirmation transaction, including an
+        // explicit `not_required` row when no owned document/token exists.
+        // Provider services consume these rows later; no external work is
+        // started from the confirmation transaction.
+        const auxiliaryOperations = [plan.contractOperation, plan.receiptOperation]
+            .filter((operation): operation is ServiceRecordEditConfirmOperationPlan => operation !== null
+                && operation !== undefined);
+        const persistedAuxiliaryStates: Array<{
+            operation: ServiceRecordEditConfirmOperationPlan["operation"];
+            state: ServiceRecordRevisionDocumentState;
+        }> = [];
+        for (const operation of auxiliaryOperations) {
+            if (!revision) {
+                throw new ServiceRecordEditConflictError("Revision operation state requires a persisted revision");
+            }
+            const state = await this.createRevisionDocumentStateInTransaction({ tx }, {
+                branchId,
+                clientId: source.client.id,
+                serviceRecordCaseId: source.caseId,
+                revisionId: revision.id,
+                operation: operation.operation,
+                generation: randomUUID(),
+                immutableInput: operation.immutableInput,
+                inputFingerprint: jsonFingerprint(operation.immutableInput),
+                documentVersion: operation.documentVersion ?? null,
+                sourceDocumentId: operation.sourceDocumentId ?? null,
+                targetDocumentId: operation.targetDocumentId ?? null,
+                templateId: operation.templateId ?? null,
+                templateVersion: operation.templateVersion ?? null,
+                workflowScope: operation.workflowScope ?? null,
+                mirrorGeneration: operation.mirrorGeneration ?? null,
+                step: operation.step,
+                status: operation.status,
+                lastErrorCode: operation.lastErrorCode ?? null,
+            });
+            persistedAuxiliaryStates.push({ operation: operation.operation, state });
+        }
+        if (revision && plan.dispatchContext) {
+            const queuedStates = persistedAuxiliaryStates.filter(({ state }) => state.status === "pending");
+            if (queuedStates.length > 0) {
+                await this.enqueueRevisionOperationJob(
+                    tx,
+                    {
+                        branchId,
+                        clientId: source.client.id,
+                        actorUserId,
+                    },
+                    plan.dispatchContext,
+                    {
+                        revisionId: revision.id,
+                        revisionNumber: revision.revisionNumber,
+                    },
+                    queuedStates,
+                );
+            }
+        }
+    }
+
     /**
      * Date changes leave an independent durable marker
      * for the existing automation reconciler to recalculate future jobs. The
@@ -4236,11 +4617,16 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         confirmation: string,
         intentAt: Date,
     ): Promise<void> {
-        const startDate = plan.status === "confirmed" ? plan.startDate : source.client.startDate;
-        const endDate = plan.status === "confirmed" ? plan.endDate
+        const householdPlan = plan.household;
+        const startDate = householdPlan ? householdPlan.startDate
+            : plan.status === "confirmed" ? plan.startDate : source.client.startDate;
+        const endDate = householdPlan ? householdPlan.endDate
+            : plan.status === "confirmed" ? plan.endDate
             : plan.clientServiceDays && plan.materializedPlannedSessions?.endDate
                 ? plan.materializedPlannedSessions.endDate : source.client.endDate;
-        const scheduleIds = plan.status === "confirmed" ? [...new Set(plan.assignments.filter((assignment) => {
+        const scheduleIds = householdPlan ? householdPlan.schedules.filter(({ datesChanged }) => datesChanged)
+            .map(({ scheduleId }) => scheduleId).sort((a, b) => a - b)
+            : plan.status === "confirmed" ? [...new Set(plan.assignments.filter((assignment) => {
             if (assignment.datesChanged === false || assignment.scheduleId === null) return false;
             const before = source.assignments.find((row) => row.scheduleId === assignment.scheduleId);
             return (dateValue(assignment.startDate) !== null && assignment.startDate !== before?.scheduleStartDate)
@@ -4278,22 +4664,50 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         }
     }
 
+    private async discoverHouseholdLockSet(
+        tx: Prisma.TransactionClient,
+        branchId: string,
+        clientId: number,
+    ): Promise<{ caseIds: string[]; employeeIds: number[] }> {
+        const cases = await tx.service_record_case.findMany({
+            where: { branchId, clientId },
+            select: { id: true },
+            orderBy: { id: "asc" },
+        });
+        const caseIds = cases.map(({ id }) => id);
+        const assignments = await tx.service_record_assignment.findMany({
+            where: { branchId, serviceRecordCaseId: { in: caseIds } },
+            select: { employeeId: true },
+        });
+        const employeeIds = [...new Set(assignments.map(({ employeeId }) => employeeId)
+            .filter((id): id is number => id !== null))].sort((left, right) => left - right);
+        return { caseIds, employeeIds };
+    }
+
     private async lockConfirmSourceTargets(
         tx: Prisma.TransactionClient,
         branchId: string,
         source: ServiceRecordEditSource,
+        household?: { caseIds: string[]; employeeIds: number[] },
     ): Promise<void> {
-        // Common order: client -> sorted employees -> case -> sorted child
-        // schedules/assignments/days/docs -> draft -> revision/jobs.
+        // Common order: client -> sorted employees -> sorted cases -> schedules
+        // -> case children by table -> contract documents -> draft -> revisions/operation/jobs.
         await lockRowsByBranchAndIds(tx, "client", "client", branchId, [source.client.id], false);
-        await lockRowsByBranchAndIds(tx, "employee", "employee", branchId, confirmEmployeeIds(source), false);
-        await lockRowsByBranchAndIds(tx, "service_record_case", "service_record_case", branchId, [source.caseId], true);
+        const sourceEmployeeIds = confirmEmployeeIds(source);
+        const employeeIds = household
+            ? [...new Set([...sourceEmployeeIds, ...household.employeeIds])].sort((left, right) => left - right)
+            : sourceEmployeeIds;
+        const caseIds = household?.caseIds ?? [source.caseId];
+        await lockRowsByBranchAndIds(tx, "employee", "employee", branchId, employeeIds, false);
+        await lockRowsByBranchAndIds(tx, "service_record_case", "service_record_case", branchId, caseIds, true);
 
         const scheduleIds = confirmScheduleIds(source).sort((left, right) => left - right);
         await lockRowsByBranchAndIds(tx, "employee_schedule", "employee_schedule", branchId, [...new Set(scheduleIds)], false);
-        await lockCaseChildren(tx, branchId, source.caseId, "service_record_assignment", "service_record_assignment", "service_record_case_id");
-        await lockCaseChildren(tx, branchId, source.caseId, "service_record_day", "service_record_day", "service_record_case_id");
-        await lockCaseChildren(tx, branchId, source.caseId, "eformsign_doc", "eformsign_doc", "service_record_case_id");
+        for (const table of ["service_record_assignment", "service_record_day", "eformsign_doc"]) {
+            for (const caseId of caseIds) {
+                await lockCaseChildren(tx, branchId, caseId, table, table, "service_record_case_id");
+            }
+        }
         await lockClientOwnedContractDocuments(tx, branchId, source.client.id);
     }
 
@@ -4302,17 +4716,33 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         branchId: string,
         source: ServiceRecordEditSource,
         draftId: string,
-    ): Promise<boolean> {
+        household?: { caseIds: string[]; employeeIds: number[] },
+    ): Promise<{ terminalInitialReady: boolean; siblings: Map<string, SiblingRevisionDocumentCheck> }> {
         await lockRowsByBranchAndIds(tx, "service_record_edit_draft", "service_record_edit_draft", branchId, [draftId], true);
-        await lockCaseChildren(tx, branchId, source.caseId, "service_record_revision", "service_record_revision", "service_record_case_id");
+        for (const caseId of household?.caseIds ?? [source.caseId]) {
+            await lockCaseChildren(tx, branchId, caseId, "service_record_revision", "service_record_revision", "service_record_case_id");
+        }
         // Operation state is a document child and must be locked before jobs
         // in the common order. Only the current revision blocks a new
         // confirmation; retained partial record history is explicitly safe.
-        const terminalInitialReady = await checkRevisionDocumentStatesForConfirm(tx, {
-            branchId,
-            clientId: source.client.id,
-            serviceRecordCaseId: source.caseId,
-        });
+        const owner = { branchId, clientId: source.client.id };
+        const siblings = new Map<string, SiblingRevisionDocumentCheck>();
+        let terminalInitialReady: boolean;
+        if (household) {
+            const lockedStates = new Map<string, BlockingRevisionDocumentStateRow[]>();
+            for (const caseId of [...new Set([...household.caseIds, source.caseId])].sort()) {
+                lockedStates.set(caseId, await lockBlockingRevisionDocumentStates(tx, { ...owner, serviceRecordCaseId: caseId }));
+            }
+            terminalInitialReady = await resolveBlockingRevisionDocumentStates(tx, source.caseId, lockedStates.get(source.caseId) ?? []);
+            for (const [caseId, rows] of lockedStates) {
+                if (caseId === source.caseId) continue;
+                // Readiness locks chunks and provider documents. Do it before the
+                // client job lock, but defer key release until the plan names this sibling.
+                siblings.set(caseId, await inspectSiblingRevisionDocumentStates(tx, caseId, rows));
+            }
+        } else {
+            terminalInitialReady = await checkRevisionDocumentStatesForConfirm(tx, { ...owner, serviceRecordCaseId: source.caseId });
+        }
 
         const transaction = tx as OptionalQueryTransaction;
         if (typeof transaction.$queryRaw === "function") {
@@ -4339,7 +4769,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 select: { id: true },
             });
         }
-        return terminalInitialReady;
+        return { terminalInitialReady, siblings };
     }
 
     private async invalidateSupersededJobs(
@@ -4490,7 +4920,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
     private async enqueueRevisionJob(
         tx: Prisma.TransactionClient,
         input: Pick<ServiceRecordEditConfirmInput, "branchId" | "actorUserId">,
-        plan: ServiceRecordEditConfirmPlan,
+        plan: Pick<ServiceRecordEditConfirmPlan, "clientId" | "documentJob" | "dispatchContext">,
         revision: ServiceRecordRevision,
         caseVersion: number,
         generation: string,

@@ -15,6 +15,7 @@ import type {
     ServiceRecordHeaderErrors,
     SignatureSlotProps,
 } from "@babyjamjam/service-record-ui";
+import type { ServiceRecordEditHouseholdRecordRef } from "@babyjamjam/shared/types/service-record";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
@@ -694,6 +695,9 @@ export function ServiceRecordAdminWizard({
     const changed = !supplemental && (editingHeader
         ? Object.keys(headerPatch).length > 0 : Object.keys(patch).length > 1 || Boolean(dateMove));
     const selectedCase = overview.cases?.find((item) => item.caseId === overview.record?.id);
+    const caseLabels = Object.fromEntries((overview.cases ?? []).map((item) => [item.caseId, serviceRecordCaseLabel(item)]));
+    const recordLabel = ({ caseId, babyName }: ServiceRecordEditHouseholdRecordRef) =>
+        caseLabels && Object.hasOwn(caseLabels, caseId) ? caseLabels[caseId] : babyName?.trim() || "다른 아기";
     const locked = busy || needsReload || Boolean(supplemental) || selectedCase?.retired === true;
     const resetLocal = () => {
         setScreen("overview");
@@ -867,9 +871,8 @@ export function ServiceRecordAdminWizard({
             : "저장 결과를 확인하지 못했습니다. 수정사항은 이 화면에 남아 있어요.");
     };
     /**
-     * A 409 without a blockingOperation means the server no longer has this tab's draft open. That is
-     * either another tab's 수정 확정 closing it (the case is unchanged, so the staged edits stay) or a
-     * real change to the record (the blocking refresh modal). The server is asked which one it was.
+     * A 409 without a blockingOperation needs a source check before showing the
+     * refusal (or the other-tab message) in place of the refresh modal.
      */
     const handleCommitFailure = async (failure: unknown) => {
         if (!(failure instanceof AdminServiceRecordEditApiError) || failure.status !== 409 || readBlockingOperation(failure.body)) {
@@ -881,6 +884,31 @@ export function ServiceRecordAdminWizard({
             if (sameSource(sourceIdentity, state) && state.sourceCaseVersion <= knownVersion.current) {
                 setPreviewOpen(false);
                 setPreview(null);
+                const blockingReasons = failure.blockingReasons;
+                const isScheduleOverlap = isRecord(failure.body) && failure.body.code === "EMPLOYEE_SCHEDULE_OVERLAP";
+                if (blockingReasons.length > 0 || isScheduleOverlap) {
+                    const lines = describeScheduleBlockingReasons(blockingReasons.map((r) => ({ ...r, message: "" })), { recordLabel });
+                    if (isScheduleOverlap) {
+                        lines.push(...describeScheduleBlockingReasons([{ code: "HOUSEHOLD_SCHEDULE_OVERLAP", message: "" }], { recordLabel }));
+                    }
+                    const labels = lines
+                        .filter((line) => line.text !== GENERIC_BLOCKING_REASON)
+                        .map((line) => line.label.replace(/\.$/, ""));
+                    const request = commitRequest.current;
+                    if (request) await adminServiceRecordEditApi.discardDraft(request.draftId, request.draftVersion).catch(() => undefined);
+                    commitRequest.current = null;
+                    setError(`${labels.join(". ") || "지금은 이 수정을 확정할 수 없어요"}. 수정사항은 이 화면에 남아 있어요.`);
+                    return;
+                }
+
+                if (isRecord(failure.body) && failure.body.code === "REQUEST_STALE") {
+                    const request = commitRequest.current;
+                    if (request) await adminServiceRecordEditApi.discardDraft(request.draftId, request.draftVersion).catch(() => undefined);
+                    commitRequest.current = null;
+                    setError("확인하는 사이에 관련 정보가 바뀌어 이 확인이 취소되었어요. 수정 확정을 다시 눌러 바뀐 내용을 확인해 주세요. 수정사항은 이 화면에 남아 있어요.");
+                    return;
+                }
+
                 commitRequest.current = null;
                 setError("다른 화면에서 수정 확정을 시작해서 이 확인이 취소되었어요. 수정 확정을 다시 눌러 주세요.");
                 return;
@@ -953,7 +981,7 @@ export function ServiceRecordAdminWizard({
                 }
                 prepared = { id: state.draft.id, version: state.draft.draftVersion };
             }
-            const result = await adminServiceRecordEditApi.previewDraft(prepared.id, prepared.version);
+            const result = await adminServiceRecordEditApi.previewDraft(prepared.id, prepared.version, { householdDisplay: true });
             if (result.draftId !== prepared.id || result.draftVersion !== prepared.version) {
                 setPreviewOpen(false);
                 setPreview(null);
@@ -1012,7 +1040,9 @@ export function ServiceRecordAdminWizard({
         const confirmedSessionIndexes = new Set(preview?.contentChanges.changedSessionIndexes ?? []);
         let confirmedVersion: number | null = null;
         try {
-            const result = await adminServiceRecordEditApi.confirmDraft(request.draftId, request.draftVersion, request.previewId, request.idempotencyKey);
+            const result = await adminServiceRecordEditApi.confirmDraft(
+                request.draftId, request.draftVersion, request.previewId, request.idempotencyKey, { householdDisplay: true },
+            );
             if (result.status === "confirmed") {
                 setPageConfirmedSessionIndexes((current) => new Set([...current, ...confirmedSessionIndexes]));
             }
@@ -1022,6 +1052,9 @@ export function ServiceRecordAdminWizard({
             setPending(EMPTY_PENDING);
             setPreviewOpen(false);
             publishServiceRecordRevisionSync({ caseId: result.caseId, caseVersion: result.caseVersion });
+            for (const { caseId, caseVersion } of result.siblings ?? []) {
+                publishServiceRecordRevisionSync({ caseId, caseVersion });
+            }
             // `busy` keeps the editor locked while this loads; only a failed load needs the reload prompt.
             try { await refresh(); }
             catch {
@@ -1263,6 +1296,7 @@ export function ServiceRecordAdminWizard({
             )}
             <ServiceRecordEditPreviewDialog open={previewOpen} onOpenChange={(open) => { if (!open) void closePreview(); }}
                 preview={preview} busy={preparing} onConfirm={confirmCommit}
+                caseLabels={caseLabels}
                 sessionChanges={previewSessionChanges} headerChanges={previewHeaderChanges}
                 confirmBusy={busy} confirmError={error} data-component={`${ADMIN_WIZARD_COMPONENT}_commit-preview`} />
             <AdminServiceDateSheet open={dateDialogOpen} onOpenChange={setDateDialogOpen}
