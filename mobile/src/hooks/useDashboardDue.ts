@@ -167,15 +167,41 @@ function isProjectedUpdate(variables: unknown): variables is { id: number; dto: 
 
 const acknowledgedEditSources = new WeakMap<object, WeakMap<Query, number>>();
 
-export function acknowledgeDashboardDueEdit(queryClient: QueryClient, variables: unknown): void {
+function isColdInFlight(query: Query): boolean {
+  return query.state.data === undefined && query.state.fetchStatus !== "idle";
+}
+
+export function acknowledgeDashboardDueEdit(queryClient: QueryClient, variables: unknown): WeakMap<Query, number> | undefined {
   if (!isProjectedUpdate(variables)) return;
   const sources = new WeakMap<Query, number>();
   // A query rebuilt after GC can repeat its key and count, but not its object identity.
   // Resetting a dashboard query would restart the count on the same object; we never reset it.
   for (const query of queryClient.getQueryCache().findAll({ queryKey: dashboardQueryKeys.dueAll() })) {
-    sources.set(query, query.state.dataUpdateCount);
+    // An in-flight first response may still contain pre-save data.
+    sources.set(query, query.state.dataUpdateCount + (isColdInFlight(query) ? 1 : 0));
   }
   acknowledgedEditSources.set(variables, sources);
+  return sources;
+}
+
+export function invalidateDashboardAfterClientWrite(queryClient: QueryClient, sources?: WeakMap<Query, number>): void {
+  const cache = queryClient.getQueryCache();
+  for (const query of cache.findAll({ queryKey: dashboardQueryKeys.dueAll() })) {
+    if (!isColdInFlight(query)) continue;
+    const { dataUpdateCount } = query.state;
+    const promise = query.promise;
+    if (!promise) continue;
+
+    const exactKey = { queryKey: query.queryKey, exact: true };
+    const after = () => {
+      if (cache.find(exactKey) !== query) return;
+      if (query.state.dataUpdateCount <= dataUpdateCount) sources?.delete(query);
+      void queryClient.invalidateQueries(exactKey);
+    };
+    // Invalidation joins an active first fetch but does not wait for inactive or paused ones.
+    void promise.then(after, after);
+  }
+  void queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
 }
 
 const selectUpdate = (mutation: Mutation) => {
