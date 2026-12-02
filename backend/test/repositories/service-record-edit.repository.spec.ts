@@ -2221,6 +2221,231 @@ describe("ServiceRecordEditRepository.loadConfirmSnapshot", () => {
     });
 });
 
+describe("ServiceRecordEditRepository household snapshots", () => {
+    type HouseholdCase = { id: string; babyId: string | null; status: string; babyName: string | null };
+    const edited = { id: caseId, babyId: "baby-1", status: "IN_PROGRESS", babyName: "첫째" };
+    const sibling = { id: "77777777-7777-4777-8777-777777777777", babyId: "baby-2", status: "IN_PROGRESS", babyName: "둘째" };
+    const excludedEdit = { editedParticipates: false, participants: [], nonParticipants: [] };
+
+    function householdFixture({
+        editedCaseId = caseId,
+        records = [edited, sibling],
+        activeBabyIds = [edited.babyId, sibling.babyId],
+        fetalConfirmation = "CONFIRMED",
+        sharedHousehold = true,
+        unreadableCaseId,
+    }: {
+        editedCaseId?: string;
+        records?: HouseholdCase[];
+        activeBabyIds?: string[];
+        fetalConfirmation?: "CONFIRMED" | "UNCONFIRMED";
+        sharedHousehold?: boolean;
+        unreadableCaseId?: string;
+    } = {}) {
+        const base = futureSource();
+        const tx = {
+            service_record_edit_draft: {
+                findFirst: jest.fn().mockResolvedValue(draftRow({ serviceRecordCaseId: editedCaseId })),
+            },
+            client: { findFirst: jest.fn().mockResolvedValue({ fetalConfirmation }) },
+            service_record_case: {
+                findMany: jest.fn(async ({ orderBy }: { orderBy?: { id: string } }) => (
+                    orderBy?.id === "asc" ? [...records].sort((a, b) => a.id.localeCompare(b.id)) : records
+                )),
+            },
+            client_baby: { findMany: jest.fn().mockResolvedValue(activeBabyIds.map((id) => ({ id }))) },
+            $queryRaw: jest.fn(),
+        };
+        const sources = new Map<string, ServiceRecordEditSource>(records.map((record) => [record.id, {
+            ...base,
+            caseId: record.id,
+            ...(sharedHousehold ? { sharedHousehold: true } : {}),
+            header: { ...base.header, babyName: record.babyName },
+            assignments: base.assignments.map((assignment) => ({ ...assignment, serviceRecordCaseId: record.id })),
+        }]));
+        const prisma = transactionalPrisma(tx);
+        const repository = new ServiceRecordEditRepository(prisma as never);
+        const internals = repository as unknown as { loadSourceWithClient: jest.Mock };
+        const loadSource = jest.spyOn(internals, "loadSourceWithClient").mockImplementation(
+            async (_tx: unknown, _branchId: string, target: { caseId: string }) => (
+                target.caseId === unreadableCaseId ? null : (sources.get(target.caseId) ?? null)
+            ),
+        );
+        return { repository, tx, prisma, sources, loadSource, clientId: base.client.id };
+    }
+
+    it("loads the other participating twin as a full source", async () => {
+        const { repository, tx, sources, loadSource } = householdFixture();
+
+        const result = await repository.loadDraftWithSource(branchId, draftId);
+
+        expect(result).toHaveProperty("household", {
+            editedParticipates: true,
+            participants: [{ source: sources.get(sibling.id) }],
+            nonParticipants: [],
+        });
+        expect(loadSource).toHaveBeenCalledWith(tx, branchId, { caseId: sibling.id, writable: true });
+    });
+
+    it.each([
+        { status: "COMPLETED", activeBabyIds: [edited.babyId, sibling.babyId], reason: "finalized" },
+        { status: "MIGRATION_REVIEW_REQUIRED", activeBabyIds: [edited.babyId, sibling.babyId], reason: "migration_review" },
+        { status: "IN_PROGRESS", activeBabyIds: [edited.babyId], reason: "inactive_baby" },
+    ])("reports a sibling excluded as $reason", async ({ status, activeBabyIds, reason }) => {
+        const { repository, loadSource } = householdFixture({
+            records: [edited, { ...sibling, status }],
+            activeBabyIds,
+        });
+
+        const result = await repository.loadDraftWithSource(branchId, draftId);
+
+        expect(result).toHaveProperty("household", {
+            editedParticipates: true,
+            participants: [],
+            nonParticipants: [{ caseId: sibling.id, babyName: sibling.babyName, reason }],
+        });
+        expect(loadSource).toHaveBeenCalledTimes(1);
+    });
+
+    it("excludes the edited bound record when the client is not confirmed", async () => {
+        const { repository, tx } = householdFixture({ fetalConfirmation: "UNCONFIRMED" });
+
+        expect(await repository.loadDraftWithSource(branchId, draftId)).toHaveProperty("household", excludedEdit);
+        expect(tx.client_baby.findMany).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        {
+            scenario: "the confirmed client has two active babies",
+            fetalConfirmation: "CONFIRMED",
+            activeBabyIds: [edited.babyId, sibling.babyId],
+            boundSiblings: [sibling],
+        },
+        {
+            scenario: "the confirmed client has no active babies or bound cases",
+            fetalConfirmation: "CONFIRMED",
+            activeBabyIds: [],
+            boundSiblings: [],
+        },
+        {
+            scenario: "the unconfirmed client has a bound sibling case",
+            fetalConfirmation: "UNCONFIRMED",
+            activeBabyIds: [],
+            boundSiblings: [sibling],
+        },
+    ] as const)("excludes the edited unbound record when $scenario", async ({ fetalConfirmation, activeBabyIds, boundSiblings }) => {
+        const { repository } = householdFixture({
+            records: [{ ...edited, babyId: null }, ...boundSiblings],
+            fetalConfirmation,
+            activeBabyIds: [...activeBabyIds],
+        });
+
+        expect(await repository.loadDraftWithSource(branchId, draftId)).toHaveProperty("household", excludedEdit);
+    });
+
+    it("omits the household if a participating sibling cannot be read", async () => {
+        const { repository, tx, loadSource } = householdFixture({ unreadableCaseId: sibling.id });
+
+        const result = await repository.loadDraftWithSource(branchId, draftId);
+
+        expect(loadSource).toHaveBeenCalledWith(tx, branchId, { caseId: sibling.id, writable: true });
+        expect(result).toMatchObject({ source: { caseId } });
+        expect(result).not.toHaveProperty("household");
+    });
+
+    it("includes the same household alongside the edited record's confirm revision facts", async () => {
+        const { repository, sources } = householdFixture();
+
+        const snapshot = await repository.loadConfirmSnapshot(branchId, draftId);
+
+        expect(snapshot).toHaveProperty("revisionFactsSource", { document: null });
+        expect(snapshot).toHaveProperty("household", {
+            editedParticipates: true,
+            participants: [{ source: sources.get(sibling.id) }],
+            nonParticipants: [],
+        });
+    });
+
+    it("scopes each household query to the branch in the draft transaction without a raw query", async () => {
+        const { repository, tx, prisma, clientId } = householdFixture();
+
+        await repository.loadDraftWithSource(branchId, draftId);
+
+        expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+        expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: "RepeatableRead" });
+        expect(tx.client.findFirst).toHaveBeenCalledWith({
+            where: { id: clientId, branchId },
+            select: { fetalConfirmation: true },
+        });
+        expect(tx.service_record_case.findMany).toHaveBeenCalledWith({
+            where: { branchId, clientId },
+            select: { id: true, babyId: true, status: true, babyName: true },
+            orderBy: { id: "asc" },
+        });
+        expect(tx.client_baby.findMany).toHaveBeenCalledWith({
+            where: { branchId, clientId, active: true },
+            select: { id: true },
+        });
+        expect(tx.$queryRaw).not.toHaveBeenCalled();
+    });
+
+    it("omits the household and makes no household queries for a single-record source", async () => {
+        const { repository, tx } = householdFixture({ records: [edited], sharedHousehold: false });
+
+        const result = await repository.loadDraftWithSource(branchId, draftId);
+
+        expect(result).toMatchObject({ source: { caseId } });
+        expect(result).not.toHaveProperty("household");
+        expect(tx.client.findFirst).not.toHaveBeenCalled();
+        expect(tx.service_record_case.findMany).not.toHaveBeenCalled();
+        expect(tx.client_baby.findMany).not.toHaveBeenCalled();
+    });
+
+    it("classifies the bound sibling as superseded when editing the unbound record", async () => {
+        const { repository } = householdFixture({
+            records: [{ ...edited, babyId: null }, sibling],
+            activeBabyIds: [sibling.babyId],
+        });
+
+        expect(await repository.loadDraftWithSource(branchId, draftId)).toHaveProperty("household", {
+            editedParticipates: true,
+            participants: [],
+            nonParticipants: [{ caseId: sibling.id, babyName: sibling.babyName, reason: "superseded_by_unbound" }],
+        });
+    });
+
+    it("excludes the edited bound record when the unbound record supersedes it", async () => {
+        const { repository } = householdFixture({
+            editedCaseId: sibling.id,
+            records: [{ ...edited, babyId: null }, sibling],
+            activeBabyIds: [sibling.babyId],
+        });
+
+        expect(await repository.loadDraftWithSource(branchId, draftId)).toHaveProperty("household", excludedEdit);
+    });
+
+    const earlier = { id: "11111111-1111-4111-8111-111111111111", babyId: "baby-3", status: "IN_PROGRESS", babyName: "셋째" };
+    it.each([earlier.id, edited.id, sibling.id])("keeps both lists in case ID order when editing %s", async (editedCaseId) => {
+        const finalized = { ...edited, id: "66666666-6666-4666-8666-666666666666", babyId: "baby-4", status: "COMPLETED" };
+        const inactive = { ...sibling, id: "55555555-5555-4555-8555-555555555555", babyId: "baby-5" };
+        const { repository, sources } = householdFixture({
+            editedCaseId,
+            records: [finalized, sibling, earlier, inactive, edited],
+            activeBabyIds: [earlier.babyId, edited.babyId, sibling.babyId, finalized.babyId],
+        });
+
+        expect(await repository.loadDraftWithSource(branchId, draftId)).toHaveProperty("household", {
+            editedParticipates: true,
+            participants: [earlier, edited, sibling].filter(({ id }) => id !== editedCaseId)
+                .map(({ id }) => ({ source: sources.get(id) })),
+            nonParticipants: [
+                { caseId: inactive.id, babyName: inactive.babyName, reason: "inactive_baby" },
+                { caseId: finalized.id, babyName: finalized.babyName, reason: "finalized" },
+            ],
+        });
+    });
+});
+
 describe("ServiceRecordEditRepository.findConfirmedDraftByIdempotencyKey", () => {
     const idempotencyKey = "66666666-6666-4666-8666-666666666666";
     const otherBranchId = "99999999-9999-4999-8999-999999999999";
