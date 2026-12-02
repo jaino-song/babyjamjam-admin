@@ -1,8 +1,10 @@
 "use client";
 
 import { useQuery, useMutation, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { useCallback } from "react";
+
 import { api } from "@/lib/api/client";
-import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
+import { acknowledgeDashboardDueEdit, confirmClientDeleted, dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
 import { serviceRecordQueryKeys } from "@/hooks/useServiceRecords";
 import {
@@ -17,6 +19,8 @@ import type {
     UpdateClientDto, 
     PaginatedResponse 
 } from "@/lib/client/types";
+
+import { clientMutationKeys } from "./client-mutation-keys";
 
 interface UseClientsOptions {
     refetchOnMount?: boolean | "always";
@@ -140,12 +144,16 @@ export function useCreateClient() {
 export function useUpdateClient() {
     const queryClient = useQueryClient();
 
-    return useMutation({
+    const mutation = useMutation({
+        mutationKey: clientMutationKeys.update(),
         mutationFn: async ({ id, dto }: { id: number; dto: UpdateClientDto }) => {
             const { data } = await api.patch(`/clients/${id}`, dto);
             return data as Client;
         },
         onSuccess: (_, variables) => {
+            // Capture before invalidation can land post-commit data. The first
+            // render that sees success may already be displaying that data.
+            acknowledgeDashboardDueEdit(queryClient, variables);
             queryClient.invalidateQueries({ queryKey: messageTriggerKeys.upcoming() });
             queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(variables.id) });
             // Invalidate all client queries (lists + details) using prefix match
@@ -157,6 +165,14 @@ export function useUpdateClient() {
             queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
         },
     });
+
+    // Give each mutation its own WeakMap key even if callers reuse the input object.
+    const { mutate, mutateAsync } = mutation;
+    const submit = useCallback<typeof mutate>((variables, options) => mutate({ ...variables }, options), [mutate]);
+    const submitAsync = useCallback<typeof mutateAsync>(
+        (variables, options) => mutateAsync({ ...variables }, options), [mutateAsync],
+    );
+    return { ...mutation, mutate: submit, mutateAsync: submitAsync };
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -197,6 +213,7 @@ export function useDeleteClient() {
     const queryClient = useQueryClient();
 
     return useMutation<void, Error, number, { previous: QuerySnapshot }>({
+        mutationKey: clientMutationKeys.delete(),
         mutationFn: async (id: number) => {
             await api.delete(`/clients/${id}`);
         },
@@ -215,6 +232,10 @@ export function useDeleteClient() {
         },
         onError: (_error, _id, context) => {
             if (context?.previous) restoreQueries(queryClient, context.previous);
+        },
+        onSuccess: (_data, id) => {
+            // Keep the row hidden before the mutation stops being pending.
+            confirmClientDeleted(queryClient, id);
         },
         onSettled: () => {
             queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });

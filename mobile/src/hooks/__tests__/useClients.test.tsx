@@ -170,3 +170,25 @@ describe("client mutations", () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["dashboard", "due"] });
   });
 });
+
+it("leaves an unobserved dashboard entry untouched and invalidated after a name edit", async () => {
+  const key = ["dashboard", "due", { day: "2026-12-02" }] as const;
+  const before = {
+    counts: { starting: 1, ending: 0, total: 1 },
+    rows: [{ id: 7, name: "Old name", type: "standard" }],
+  };
+  jest.mocked(api.patch).mockResolvedValueOnce({ data: { id: 7 } });
+  const { result } = renderHook(() => ({
+    mutation: useUpdateClient(),
+    queryClient: useQueryClient(),
+  }), { wrapper: createWrapper() });
+  const { queryClient } = result.current;
+  queryClient.setQueryData(key, before);
+
+  await act(async () => {
+    await result.current.mutation.mutateAsync({ id: 7, dto: { name: "New name" } });
+  });
+
+  expect(queryClient.getQueryData(key)).toBe(before);
+  expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+});
