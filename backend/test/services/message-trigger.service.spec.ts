@@ -7802,6 +7802,8 @@ describe("MessageTriggerService", () => {
         });
 
         const staleHoldSyncPaths = [false, true].flatMap((preserve) => [false, true].map((mixed) => ({ preserve, mixed })));
+        const cancelReport = (scope: MessageTriggerJobCancellationScope | undefined, canceledIds: string[]) =>
+            scope?.reportCanceledJobIds ? canceledIds : canceledIds.length;
 
         it.each(staleHoldSyncPaths)("persists a stale quiet-hold candidate only after cancellation (preserve=$preserve, caregiver=$mixed)", async ({ preserve, mixed }) => {
             const sync = await arrangeQuietHeldScheduledJob(phoneChange);
@@ -7810,6 +7812,16 @@ describe("MessageTriggerService", () => {
             const options = preserve ? tickOptions : undefined;
             const upsert = jobRepository.upsertPendingForRuleGeneration;
             const callsForClient = () => upsert.mock.calls.filter(([job]) => job.ruleId === rule.id);
+            const cancel = jobRepository.cancelPendingForRuleGeneration;
+            const cancelUnlessUnchanged = (current: MessageTriggerJobReviewSnapshot, scope?: MessageTriggerJobCancellationScope) => {
+                if (scope?.exceptUnchangedJobs?.some((row) => JSON.stringify(row) === JSON.stringify(reviewedState(current)))) {
+                    return cancelReport(scope, []);
+                }
+                history.set(current.dedupeKey, canceledForClientChange(current));
+                return cancelReport(scope, [current.id]);
+            };
+            cancel.mockImplementationOnce(async (_branch, _rule, _date, _stale, _reason, scope?: MessageTriggerJobCancellationScope) =>
+                cancelUnlessUnchanged(old, scope));
 
             await service.syncClientRulesForClient(branchId, 1, false, false, options);
 
@@ -7822,11 +7834,9 @@ describe("MessageTriggerService", () => {
             const current = Object.assign(structuredClone(old), {
                 recipientPhone: source.phone, payload: { ...old.payload, recipientPhone: source.phone },
             });
-            jobRepository.cancelPendingForRuleGeneration.mockImplementationOnce(async (_branch, _rule, _date, _stale, _reason, scope?: MessageTriggerJobCancellationScope) => {
+            cancel.mockImplementationOnce(async (_branch, _rule, _date, _stale, _reason, scope?: MessageTriggerJobCancellationScope) => {
                 history.set(current.dedupeKey, current);
-                if (scope?.exceptUnchangedJobs?.some((row) => JSON.stringify(row) === JSON.stringify(reviewedState(current)))) return [];
-                history.set(current.dedupeKey, canceledForClientChange(current));
-                return [current.id];
+                return cancelUnlessUnchanged(current, scope);
             });
             upsert.mockClear();
 
@@ -7856,11 +7866,12 @@ describe("MessageTriggerService", () => {
             jobRepository.findQuietHeldClientJobs.mockResolvedValue([old, heldSurvey]);
             sync.prisma.message_log.findMany.mockResolvedValue([{ triggerJobId: old.id }, { triggerJobId: heldSurvey.id }]);
             jobRepository.cancelPendingForRuleGeneration
-                .mockResolvedValueOnce([])
-                .mockImplementationOnce(async () => {
+                .mockImplementationOnce(async (_branch, _rule, _date, _stale, _reason, scope?: MessageTriggerJobCancellationScope) =>
+                    cancelReport(scope, []))
+                .mockImplementationOnce(async (_branch, _rule, _date, _stale, _reason, scope?: MessageTriggerJobCancellationScope) => {
                     const claimed = Object.assign(structuredClone(heldSurvey), { status: "processing" as const });
                     history.set(claimed.dedupeKey, canceledForClientChange(claimed));
-                    return [heldSurvey.id];
+                    return cancelReport(scope, [heldSurvey.id]);
                 });
 
             await service.syncClientRulesForClient(branchId, 1, false, false, preserve ? tickOptions : undefined);
@@ -7870,6 +7881,8 @@ describe("MessageTriggerService", () => {
             ]);
             expect(history.get(old.dedupeKey)).toEqual(old);
             expect(history.get(heldSurvey.dedupeKey)?.status).toBe(preserve ? "canceled" : "pending");
+            expect(jobRepository.cancelPendingForRuleGeneration.mock.calls.slice(0, 2).map((call) => [call[1], call[5]?.reportCanceledJobIds]))
+                .toEqual([[rule.id, true], [survey.id, true]]);
         });
 
         it.each([false, true].flatMap((mixed) => [
@@ -7961,6 +7974,57 @@ describe("MessageTriggerService", () => {
                 payload: expect.objectContaining({ catchUp: catchUpMetadata }),
             })]);
             expect(structuredClone(held)).toEqual(old);
+        });
+
+        it.each([
+            { outcome: "reports the held id", canceled: true },
+            { outcome: "reports no canceled ids", canceled: false },
+        ])("re-evaluates the immediate candidate when needs_setup cancellation $outcome", async ({ canceled }) => {
+            const rule = createRule();
+            const { service, ruleRepository, jobRepository, prisma } = createSyncService();
+            const source = await prisma.client.findFirst();
+            const heldAt = new Date(stableBatchAt.getTime() - 5 * 60_000);
+            const waitingAt = new Date(stableBatchAt.getTime() - 60_000);
+            const heldRecipe = buildClientMessageRecipe(rule, source, heldAt);
+            const waitingRecipe = buildClientMessageRecipe(rule, source, waitingAt);
+            if (!heldRecipe || !waitingRecipe) throw new Error("Expected both greeting recipes");
+            const held = Object.assign(MessageTriggerJobEntity.create(heldRecipe), {
+                id: "held-greeting", nextAttemptAt: new Date(stableBatchAt.getTime() + 60 * 60_000),
+            });
+            const waiting = createJob({
+                id: "waiting-greeting", ruleId: rule.id, status: "needs_setup", scheduledFor: waitingAt,
+                dedupeKey: waitingRecipe.dedupeKey, cancelReason: "필수 정보 누락 (name)",
+                payload: { ...waitingRecipe.payload, catchUp: {
+                    batchId: `client:1:${waitingAt.toISOString()}`, sequence: 1, intervalMinutes: 1,
+                    originalScheduledFor: waitingAt.toISOString(), predecessorDedupeKey: null,
+                } },
+            });
+            ruleRepository.findActiveByEventTypes.mockResolvedValue([rule]);
+            ruleRepository.findByIdIncludingGlobal.mockResolvedValue(rule);
+            jobRepository.findQuietHeldClientJobs.mockResolvedValue([structuredClone(held)]);
+            jobRepository.findPendingByRuleIdsAndClientId.mockResolvedValue([held, waiting]);
+            prisma.client.findFirst.mockResolvedValue({ ...source, ...phoneChange });
+            const cancel = jobRepository.cancelPendingForRuleGeneration;
+            cancel.mockImplementationOnce(async (_branch, _rule, _date, _stale, _reason, scope?: MessageTriggerJobCancellationScope) =>
+                cancelReport(scope, canceled ? [held.id, waiting.id] : []));
+            // Observe the real materialization check: direct sync must not enqueue a fresh immediate job.
+            const persist = jest.spyOn(service as unknown as {
+                persistPendingJob: (job: MessageTriggerJobEntity, rule: MessageTriggerRuleEntity, includePast: boolean) => Promise<unknown>;
+            }, "persistPendingJob");
+
+            await service.syncClientRulesForClient(branchId, 1, false);
+
+            const candidateKey = buildMessageRecipeDedupeKey(rule.id, "client:1", stableBatchAt, rule.recipientType);
+            expect(persist.mock.calls.map(([job, , includePast]) => [job.dedupeKey, includePast])).toEqual(canceled ? [
+                [waiting.dedupeKey, true], [candidateKey, false],
+            ] : []);
+            expect(cancel).toHaveBeenCalledTimes(1);
+            expect(cancel).toHaveBeenCalledWith(branchId, rule.id, rule.updatedAt, false, "Client data changed", {
+                clientId: 1, needsSetup: "within_window", exceptUnchangedJobs: [reviewedState(held)], reportCanceledJobIds: true,
+            });
+            expect(jobRepository.upsertPendingForRuleGeneration.mock.calls.map(([job]) => job)).toEqual(canceled ? [
+                expect.objectContaining({ id: waiting.id, status: "pending", recipientPhone: phoneChange.phone }),
+            ] : []);
         });
 
         it.each([true, false].flatMap((held) => [false, true].flatMap((includePast) => [
