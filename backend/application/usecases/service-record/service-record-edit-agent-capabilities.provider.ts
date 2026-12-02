@@ -459,12 +459,14 @@ function buildApprovalCard(
     sections.push(...chunkSections("관리사 근무 기간", periodRows(view, plan)));
 
     // 서비스 기간, 마감, 링크.
+    const startAfter = plan.startDate ?? preview.after.startDate;
+    const endAfter = plan.endDate ?? preview.after.endDate;
     const infoRows: CardRow[] = [];
-    if (!sameDisplay(view.startDate, preview.after.startDate)) {
-        infoRows.push(cardRow("서비스 시작일", view.startDate, preview.after.startDate));
+    if (!sameDisplay(view.startDate, startAfter)) {
+        infoRows.push(cardRow("서비스 시작일", view.startDate, startAfter));
     }
-    const endChanged = !sameDisplay(view.endDate, preview.after.endDate);
-    if (endChanged) infoRows.push(cardRow("서비스 종료일", view.endDate, preview.after.endDate));
+    const endChanged = !sameDisplay(view.endDate, endAfter);
+    if (endChanged) infoRows.push(cardRow("서비스 종료일", view.endDate, endAfter));
     const resumes = operations.some((operation) => operation.kind === "resumeReplan");
     if (plan.finalizationDueAt) {
         // Show exactly the deadline the confirm plan writes, including ordinary end-date changes.
@@ -473,8 +475,8 @@ function buildApprovalCard(
             infoRows.push(cardRow("최종 확정 마감", formatKstFromIso(view.finalizationDueAt), formatKstFromIso(dueAfter)));
         }
     }
-    if (endChanged && preview.after.endDate) {
-        const expiryAfter = getServiceRecordTokenExpiresAt(new Date(`${preview.after.endDate}T00:00:00.000Z`));
+    if (endChanged && endAfter) {
+        const expiryAfter = getServiceRecordTokenExpiresAt(new Date(`${endAfter}T00:00:00.000Z`));
         const expiryBefore = view.endDate ? getServiceRecordTokenExpiresAt(new Date(`${view.endDate}T00:00:00.000Z`)) : null;
         infoRows.push(cardRow(
             "제공기록 링크 만료",
@@ -537,7 +539,7 @@ function buildApprovalCard(
         null,
         warningText(warning, preview),
     ));
-    const periodChanged = !sameDisplay(view.startDate, preview.after.startDate) || endChanged;
+    const periodChanged = !sameDisplay(view.startDate, startAfter) || endChanged;
     if (contractNeedsManualDates(preview, periodChanged)) {
         noteRows.push(cardRow(
             "계약서 날짜",

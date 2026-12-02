@@ -830,7 +830,7 @@
       "approvalPolicy": "structured",
       "idempotencyPolicy": "action-id",
       "sourceFile": "application/usecases/service-record/service-record-edit-agent-capabilities.provider.ts",
-      "sourceDigest": "3c9b2d468fb74060ff69fc3d8100a956576daea2b0694a9d36a3b3fd4d6197e0"
+      "sourceDigest": "171692d07356f495e9eb18f31107b116fb3c5bb36f9696f9d2f819714e16adbd"
     },
     {
       "name": "service-records.oversight",
