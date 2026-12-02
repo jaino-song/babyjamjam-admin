@@ -2,7 +2,11 @@
 
 import { X } from "lucide-react";
 import { REVIEW_EMPTY_LABEL } from "@babyjamjam/service-record-ui";
-import type { ServiceRecordEditPreviewPeriod } from "@babyjamjam/shared/types/service-record";
+import type {
+    ServiceRecordEditHouseholdRecordRef,
+    ServiceRecordEditPreviewHousehold,
+    ServiceRecordEditPreviewPeriod,
+} from "@babyjamjam/shared/types/service-record";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -25,6 +29,7 @@ export interface ServiceRecordEditPreviewDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     preview: ServiceRecordEditPreviewResponse | null;
+    caseLabels?: Readonly<Record<string, string>>;
     busy?: boolean;
     sessionChanges?: ReadonlyArray<PendingSessionChange>;
     headerChanges?: ReadonlyArray<PendingChangeRow>;
@@ -60,6 +65,41 @@ function PeriodChange({ period, dataComponent }: { period: ServiceRecordEditPrev
 
 function formatAssignmentName(name: string | null): string {
     return name?.trim() || "이름 없는 관리사";
+}
+
+function hasPeriodChange({ before, after }: ServiceRecordEditPreviewPeriod): boolean {
+    return before.startDate !== after.startDate || before.endDate !== after.endDate;
+}
+
+function buildHouseholdRows(
+    household: ServiceRecordEditPreviewHousehold,
+    recordLabel: (record: ServiceRecordEditHouseholdRecordRef) => string,
+) {
+    const rows: { key: string; label: string; period?: ServiceRecordEditPreviewPeriod }[] = [];
+    if (hasPeriodChange(household.client)) {
+        rows.push({ key: "client", label: "고객 정보의 서비스 기간", period: household.client });
+    }
+    for (const schedule of household.schedules) {
+        rows.push({ key: `schedule:${schedule.scheduleId}`, label: `${formatAssignmentName(schedule.employeeName)} 일정`, period: schedule });
+    }
+    for (const { record, edited, period, assignmentPeriods, storesPlan } of household.records) {
+        if (edited) continue;
+        const label = `${recordLabel(record)} 기록지`;
+        if (hasPeriodChange(period)) {
+            rows.push({ key: `period:${record.caseId}`, label: `${label} 기간`, period });
+        }
+        for (const assignment of assignmentPeriods) {
+            rows.push({
+                key: `assignment:${record.caseId}:${assignment.assignmentId}`,
+                label: `${label} · ${formatAssignmentName(assignment.employeeName)} 배정 기간`,
+                period: assignment,
+            });
+        }
+        if (storesPlan) {
+            rows.push({ key: `plan:${record.caseId}`, label: `${label} · 지금 회차 날짜가 그대로 저장돼요.` });
+        }
+    }
+    return rows;
 }
 
 function formatImpactedAssignment(assignment: ServiceRecordEditPreviewImpactedAssignment): string {
@@ -131,6 +171,7 @@ export function ServiceRecordEditPreviewDialog({
     open,
     onOpenChange,
     preview,
+    caseLabels,
     busy = false,
     sessionChanges = [],
     headerChanges = [],
@@ -144,6 +185,14 @@ export function ServiceRecordEditPreviewDialog({
     "data-component": canonicalDataComponent,
 }: ServiceRecordEditPreviewDialogProps) {
     const dataComponent = canonicalDataComponent ?? DEFAULT_DATA_COMPONENT;
+    const recordLabel = ({ caseId, babyName }: ServiceRecordEditHouseholdRecordRef) =>
+        caseLabels && Object.hasOwn(caseLabels, caseId) ? caseLabels[caseId] : babyName?.trim() || "다른 아기";
+    const household = preview?.household;
+    const editedRecord = household?.records.find((record) => record.edited);
+    const servicePeriod = editedRecord
+        ? (hasPeriodChange(editedRecord.period) ? editedRecord.period : undefined)
+        : preview?.period;
+    const householdRows = household ? buildHouseholdRows(household, recordLabel) : [];
     const blockingReasons = preview?.blockingReasons ?? [];
     const hasBlockingReasons = blockingReasons.length > 0;
     const contentChanges = preview?.contentChanges ?? {
@@ -173,7 +222,8 @@ export function ServiceRecordEditPreviewDialog({
         .filter((session) => movedSessionIndexes.has(session.sessionIndex))
         .map((session) => session.assignmentId) ?? []);
     const movedAssignments = impactedAssignments.filter((assignment) => movedAssignmentIds.has(assignment.assignmentId));
-    const assignmentPeriods = new Map(preview?.assignmentPeriods?.map((period) => [period.assignmentId, period]));
+    const assignmentPeriodEntries = household ? editedRecord?.assignmentPeriods : preview?.assignmentPeriods;
+    const assignmentPeriods = new Map(assignmentPeriodEntries?.map((period) => [period.assignmentId, period]));
     const listedAssignments = new Set(movedAssignments.map((assignment) => assignment.assignmentId));
     const assignmentRows = [
         ...movedAssignments.map((assignment) => {
@@ -208,12 +258,12 @@ export function ServiceRecordEditPreviewDialog({
         || preview.documentScope.contract.currentDocumentId !== null);
     const receipt = preview?.documentScope.receipt;
     const receiptAffected = periodChanged && (receipt?.evidence !== "observed" || receipt.tokenIds.length > 0);
-    const documentsAffected = contractAffected || receiptAffected;
+    const documentsAffected = !household && (contractAffected || receiptAffected);
     const affectedSignatureSessions = preview?.signatureMetadata.sessions.filter((session) => session.hasSignature
         && (sessionIndexes.has(session.sessionIndex) || contentChanges.changedSessionIndexes.includes(session.sessionIndex))) ?? [];
     const signatureReviewRequired = preview?.signatureMetadata.treatment === "manual_review" && affectedSignatureSessions.length > 0;
     const hasPreviewChanges = groups.length > 0 || contentChanges.headerChanged || movedAssignments.length > 0
-        || signatureReviewRequired || documentsAffected;
+        || signatureReviewRequired || documentsAffected || householdRows.length > 0;
 
     return (
         <Sheet open={open} onOpenChange={(nextOpen) => !closeDisabled && onOpenChange(nextOpen)}>
@@ -297,7 +347,7 @@ export function ServiceRecordEditPreviewDialog({
                                     <AlertTitle>현재 변경을 적용할 수 없습니다.</AlertTitle>
                                     <AlertDescription>
                                         <ul className="list-disc space-y-1 pl-5">
-                                            {describeScheduleBlockingReasons(blockingReasons).map((reason) => (
+                                            {describeScheduleBlockingReasons(blockingReasons, { recordLabel }).map((reason) => (
                                                 <li key={reason.key}>
                                                     {reason.label}
                                                 </li>
@@ -324,11 +374,11 @@ export function ServiceRecordEditPreviewDialog({
                                     <ChangeRows dataComponent={`${dataComponent}_content_changes_rows`} rows={headerChanges} />
                                 </section>
                             ) : null}
-                            {preview.period ? (
+                            {servicePeriod ? (
                                 <section data-component={`${dataComponent}_content_service-period`} data-slot="service-period" className="flex flex-col gap-2">
                                     <h3 data-component={`${dataComponent}_content_service-period_title`} data-slot="title" className="text-sm font-semibold text-v3-dark">서비스 기간</h3>
                                     <p data-component={`${dataComponent}_content_service-period_value`} data-slot="period-value" className="text-sm text-v3-text-muted">
-                                        <PeriodChange period={preview.period} dataComponent={`${dataComponent}_content_service-period_value`} />
+                                        <PeriodChange period={servicePeriod} dataComponent={`${dataComponent}_content_service-period_value`} />
                                     </p>
                                 </section>
                             ) : null}
@@ -342,6 +392,22 @@ export function ServiceRecordEditPreviewDialog({
                                                 {period ? <>
                                                     {" · "}
                                                     <PeriodChange period={period} dataComponent={`${dataComponent}_content_assignments_item`} />
+                                                </> : null}
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </section>
+                            ) : null}
+                            {householdRows.length > 0 ? (
+                                <section data-component={`${dataComponent}_content_household`} data-slot="household" className="flex flex-col gap-2">
+                                    <h3 data-component={`${dataComponent}_content_household_title`} data-slot="title" className="text-sm font-semibold text-v3-dark">같은 가정에 함께 바뀌는 내용</h3>
+                                    <ul data-component={`${dataComponent}_content_household_list`} data-slot="household-list" className="list-disc space-y-1 pl-5 text-sm text-v3-text-muted">
+                                        {householdRows.map(({ key, label, period }) => (
+                                            <li key={key} data-component={`${dataComponent}_content_household_item`} data-slot="household-item">
+                                                {label}
+                                                {period ? <>
+                                                    {" · "}
+                                                    <PeriodChange period={period} dataComponent={`${dataComponent}_content_household_item`} />
                                                 </> : null}
                                             </li>
                                         ))}
