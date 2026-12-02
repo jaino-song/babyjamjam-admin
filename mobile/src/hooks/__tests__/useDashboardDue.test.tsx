@@ -1,12 +1,14 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
+import { useLayoutEffect } from "react";
 
 import { api } from "@/lib/api/client";
 import { dashboardQueryKeys, patchClientInDashboardDue, removeClientFromDashboardDue, useDashboardDue } from "../useDashboardDue";
+import { useDeleteClient, useUpdateClient } from "../useClients";
 import { useKoreaToday } from "../useKoreaToday";
 
-jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn() } }));
+jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn(), delete: jest.fn(), patch: jest.fn() } }));
 jest.mock("../useKoreaToday", () => ({ useKoreaToday: jest.fn() }));
 
 const get = jest.mocked(api.get);
@@ -222,4 +224,373 @@ it.each([
 ])("leaves $label untouched in either dashboard transform", ({ current }) => {
   expect(removeClientFromDashboardDue(current, 2)).toBe(current);
   expect(patchClientInDashboardDue(current, 2, { name: "새 이름" })).toBe(current);
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+const serverDue = { asOf: summary.asOf, stats: summary.stats, counts: summary.counts, rows: cachedDue.rows };
+const dueKey = dashboardQueryKeys.due(summary.asOf);
+const pendingDelete = jest.mocked(api.delete);
+const pendingPatch = jest.mocked(api.patch);
+type Displayed = ReturnType<typeof useDashboardDue>["data"];
+
+function asPage(data: typeof serverDue) {
+  return {
+    data: {
+      ...pageOne.data,
+      asOf: data.asOf,
+      stats: data.stats,
+      counts: data.counts,
+      data: data.rows,
+      total: data.rows.length,
+    },
+  };
+}
+
+function dashboardFixture(onDisplay?: (value: Displayed) => void) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  queryClient.setQueryData(dueKey, serverDue);
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+  const dashboard = renderHook(() => {
+    const due = useDashboardDue();
+    useLayoutEffect(() => {
+      onDisplay?.(due.data);
+    });
+    return due;
+  }, { wrapper });
+
+  return { queryClient, result: dashboard.result, rerender: dashboard.rerender, wrapper };
+}
+
+function deferGet() {
+  const request = deferred<ReturnType<typeof asPage>>();
+  get.mockReturnValueOnce(request.promise);
+  return request;
+}
+
+function deferDelete() {
+  const request = deferred<{ data: undefined }>();
+  pendingDelete.mockReturnValueOnce(request.promise);
+  return request;
+}
+
+function deferPatch() {
+  const request = deferred<{ data: { id: number } }>();
+  pendingPatch.mockReturnValueOnce(request.promise);
+  return request;
+}
+
+function expectClientTwoHidden(data: Displayed) {
+  expect(data?.rows.map((row) => row.id)).toEqual([1, 3]);
+  expect(data?.counts).toEqual({ starting: 1, ending: 1, total: 2 });
+}
+
+describe("dashboard projection of pending client mutations", () => {
+  beforeEach(() => {
+    pendingDelete.mockReset();
+    pendingPatch.mockReset();
+  });
+
+  it("hides a pending deletion through an existing refetch without cancelling or writing the cache", async () => {
+    const { queryClient, result, wrapper, rerender } = dashboardFixture();
+    const { result: mutation } = renderHook(useDeleteClient, { wrapper });
+    const refresh = deferGet();
+    act(() => { void result.current.refetch(); });
+    expect(get).toHaveBeenCalledTimes(1);
+    const signal = get.mock.calls[0]?.[1]?.signal;
+    expect(signal).toBeInstanceOf(AbortSignal);
+    const request = deferDelete();
+
+    act(() => mutation.current.mutate(2));
+    await waitFor(() => expect(pendingDelete).toHaveBeenCalledWith("/clients/2"));
+    expect(signal?.aborted).toBe(false);
+    expect(get).toHaveBeenCalledTimes(1);
+    await waitFor(() => expectClientTwoHidden(result.current.data));
+    expect(queryClient.getQueryData(dueKey)).toBe(serverDue);
+    const projected = result.current.data;
+    rerender();
+    expect(result.current.data).toBe(projected);
+
+    const fetched = { ...serverDue, stats: { ...serverDue.stats, activeClients: 42 } };
+    act(() => refresh.resolve(asPage(fetched)));
+    await waitFor(() => expect(result.current.data?.stats.activeClients).toBe(42));
+    expect(queryClient.getQueryData(dueKey)).toEqual(fetched);
+    expectClientTwoHidden(result.current.data);
+    expect(mutation.current.isPending).toBe(true);
+
+    get.mockResolvedValueOnce(asPage({ ...fetched, rows: [row1, row3], counts: { starting: 1, ending: 1, total: 2 } }));
+    act(() => request.resolve({ data: undefined }));
+    await waitFor(() => expect(mutation.current.isSuccess).toBe(true));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+  });
+
+  it.each([
+    { label: "name", dto: { name: "Edited name" } },
+    { label: "type", dto: { type: "premium" } },
+    { label: "null type", dto: { type: null } },
+  ])("displays the pending $label edit without changing the cached row or other fields", async ({ dto }) => {
+    const { queryClient, result, wrapper } = dashboardFixture();
+    const { result: mutation } = renderHook(useUpdateClient, { wrapper });
+    const request = deferPatch();
+
+    act(() => mutation.current.mutate({ id: 2, dto }));
+    const expected = { ...clientWithType, ...dto };
+    await waitFor(() => expect(result.current.data?.rows[1]).toEqual(expected));
+    if (dto.type === null) expect(result.current.data?.rows[1]?.type).toBeNull();
+    expect(result.current.data?.rows[1]?.due).toBe(clientWithType.due);
+    expect(result.current.data?.counts).toBe(serverDue.counts);
+    expect(result.current.data?.stats).toBe(serverDue.stats);
+    expect(result.current.data?.rows[0]).toBe(row1);
+    expect(result.current.data?.rows[2]).toBe(row3);
+    expect(queryClient.getQueryData(dueKey)).toBe(serverDue);
+    expect(mutation.current.isPending).toBe(true);
+
+    get.mockResolvedValueOnce(asPage({ ...serverDue, rows: [row1, expected, row3] }));
+    act(() => request.resolve({ data: { id: 2 } }));
+    await waitFor(() => expect(mutation.current.isSuccess).toBe(true));
+  });
+
+  it("keeps the displayed and cached references identical during a date-only edit", async () => {
+    const { queryClient, result, wrapper } = dashboardFixture();
+    const { result: mutation } = renderHook(useUpdateClient, { wrapper });
+    const request = deferPatch();
+    const dto = { startDate: "2026-06-15" };
+
+    act(() => mutation.current.mutate({ id: 2, dto }));
+    await waitFor(() => expect(mutation.current.isPending).toBe(true));
+    expect(pendingPatch).toHaveBeenCalledWith("/clients/2", dto);
+    expect(result.current.data).toBe(queryClient.getQueryData(dueKey));
+    expect(result.current.data).toBe(serverDue);
+
+    get.mockResolvedValueOnce(asPage(serverDue));
+    act(() => request.resolve({ data: { id: 2 } }));
+    await waitFor(() => expect(mutation.current.isSuccess).toBe(true));
+  });
+
+  it("keeps the projection reference when a pending delete gains context or a date-only edit starts", async () => {
+    const { queryClient, result, wrapper, rerender } = dashboardFixture();
+    const { result: mutation } = renderHook(() => ({ remove: useDeleteClient(), edit: useUpdateClient() }), { wrapper });
+    const clientListCancellation = deferred<void>();
+    jest.spyOn(queryClient, "cancelQueries").mockReturnValueOnce(clientListCancellation.promise);
+    const removal = deferDelete();
+    const edit = deferPatch();
+
+    act(() => mutation.current.remove.mutate(2));
+    await waitFor(() => expectClientTwoHidden(result.current.data));
+    expect(pendingDelete).not.toHaveBeenCalled();
+    const projected = result.current.data;
+
+    act(() => clientListCancellation.resolve());
+    await waitFor(() => expect(pendingDelete).toHaveBeenCalledWith("/clients/2"));
+    rerender();
+    expect(result.current.data).toBe(projected);
+
+    act(() => mutation.current.edit.mutate({ id: 2, dto: { startDate: "2026-06-15" } }));
+    await waitFor(() => expect(mutation.current.edit.isPending).toBe(true));
+    rerender();
+    expect(result.current.data).toBe(projected);
+
+    act(() => edit.reject(new Error("PATCH failed")));
+    await waitFor(() => expect(mutation.current.edit.isError).toBe(true));
+    get.mockResolvedValueOnce(asPage(serverDue));
+    act(() => removal.reject(new Error("DELETE failed")));
+    await waitFor(() => expect(mutation.current.remove.isError).toBe(true));
+  });
+
+  it("projects overlapping edits in creation order and keeps fields omitted by the later edit", async () => {
+    const { result, wrapper } = dashboardFixture();
+    const first = renderHook(useUpdateClient, { wrapper });
+    const second = renderHook(useUpdateClient, { wrapper });
+    const requestA = deferPatch();
+    const requestB = deferPatch();
+
+    act(() => first.result.current.mutate({ id: 2, dto: { name: "First edit", type: null } }));
+    await waitFor(() => expect(result.current.data?.rows[1]).toMatchObject({ name: "First edit", type: null }));
+    act(() => second.result.current.mutate({ id: 2, dto: { name: "Second edit" } }));
+    await waitFor(() => expect(result.current.data?.rows[1]).toMatchObject({ name: "Second edit", type: null }));
+
+    act(() => requestB.reject(new Error("second PATCH failed")));
+    await waitFor(() => expect(result.current.data?.rows[1]).toMatchObject({ name: "First edit", type: null }));
+    act(() => requestA.reject(new Error("first PATCH failed")));
+    await waitFor(() => expect(result.current.data).toBe(serverDue));
+  });
+
+  it.each(["delete", "edit"] as const)("keeps a pending %s projected over realtime dashboard invalidation", async (kind) => {
+    const { queryClient, result, wrapper } = dashboardFixture();
+    const { result: mutation } = renderHook(() => ({ remove: useDeleteClient(), edit: useUpdateClient() }), { wrapper });
+    const request = kind === "delete" ? deferDelete() : deferPatch();
+    const editedName = "Edited name";
+    act(() => {
+      if (kind === "delete") mutation.current.remove.mutate(2);
+      else mutation.current.edit.mutate({ id: 2, dto: { name: editedName } });
+    });
+    await waitFor(() => expect(kind === "delete" ? pendingDelete : pendingPatch).toHaveBeenCalledTimes(1));
+
+    const refresh = deferGet();
+    const changedOtherClient = { ...row1, name: "Changed by realtime" };
+    const fetched = { ...serverDue, rows: [changedOtherClient, clientWithType, row3] };
+    await act(async () => {
+      const invalidation = queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      expect(get).toHaveBeenCalledTimes(1);
+      refresh.resolve(asPage(fetched));
+      await invalidation;
+    });
+
+    await waitFor(() => expect(result.current.data?.rows[0]?.name).toBe(changedOtherClient.name));
+    expect(queryClient.getQueryData(dueKey)).toEqual(fetched);
+    if (kind === "delete") {
+      expectClientTwoHidden(result.current.data);
+      expect(mutation.current.remove.isPending).toBe(true);
+    } else {
+      expect(result.current.data?.rows[1]?.name).toBe(editedName);
+      expect(result.current.data?.counts).toEqual(fetched.counts);
+      expect(mutation.current.edit.isPending).toBe(true);
+    }
+
+    get.mockResolvedValueOnce(asPage(fetched));
+    act(() => request.reject(new Error("stop pending request")));
+    await waitFor(() => expect(mutation.current[kind === "delete" ? "remove" : "edit"].isError).toBe(true));
+  });
+
+  it("brings back only the failed deletion after its hook unmounts and another deletion starts", async () => {
+    const { result, wrapper } = dashboardFixture();
+    const first = renderHook(useDeleteClient, { wrapper });
+    const requestA = deferDelete();
+    act(() => first.result.current.mutate(1));
+    await waitFor(() => expect(result.current.data?.rows.map((row) => row.id)).toEqual([2, 3]));
+    first.unmount();
+
+    const second = renderHook(useDeleteClient, { wrapper });
+    const requestB = deferDelete();
+    act(() => second.result.current.mutate(2));
+    await waitFor(() => expect(result.current.data?.rows.map((row) => row.id)).toEqual([3]));
+    expect(result.current.data?.counts).toEqual({ starting: 0, ending: 1, total: 1 });
+
+    get.mockResolvedValueOnce(asPage(serverDue));
+    act(() => requestA.reject(new Error("first DELETE failed")));
+    await waitFor(() => expectClientTwoHidden(result.current.data));
+    expect(second.result.current.isPending).toBe(true);
+
+    get.mockResolvedValueOnce(asPage({ ...serverDue, rows: [row1, row3], counts: { starting: 1, ending: 1, total: 2 } }));
+    act(() => requestB.resolve({ data: undefined }));
+    await waitFor(() => expect(second.result.current.isSuccess).toBe(true));
+    expectClientTwoHidden(result.current.data);
+  });
+
+  it("shows server rows and counts again on delete failure, invalidating without restoring the dashboard cache", async () => {
+    const { queryClient, result, wrapper } = dashboardFixture();
+    const setData = jest.spyOn(queryClient, "setQueryData");
+    const invalidate = jest.spyOn(queryClient, "invalidateQueries");
+    const { result: mutation } = renderHook(useDeleteClient, { wrapper });
+    const request = deferDelete();
+
+    act(() => mutation.current.mutate(2));
+    await waitFor(() => expectClientTwoHidden(result.current.data));
+    const refresh = deferGet();
+    act(() => request.reject(new Error("DELETE failed")));
+
+    await waitFor(() => expect(result.current.data).toBe(serverDue));
+    expect(mutation.current.isError).toBe(true);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["dashboard", "due"] });
+    expect(queryClient.getQueryState(dueKey)?.isInvalidated).toBe(true);
+    expect(setData).not.toHaveBeenCalled();
+
+    act(() => refresh.resolve(asPage(serverDue)));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+  });
+
+  it("shows the old name and type again on edit failure", async () => {
+    const { queryClient, result, wrapper } = dashboardFixture();
+    const setData = jest.spyOn(queryClient, "setQueryData");
+    const { result: mutation } = renderHook(useUpdateClient, { wrapper });
+    const request = deferPatch();
+    const dto = { name: "Edited name", type: null };
+
+    act(() => mutation.current.mutate({ id: 2, dto }));
+    await waitFor(() => expect(result.current.data?.rows[1]).toMatchObject(dto));
+    act(() => request.reject(new Error("PATCH failed")));
+
+    await waitFor(() => expect(result.current.data).toBe(serverDue));
+    expect(result.current.data?.rows[1]).toMatchObject({ name: row2.name, type: clientWithType.type });
+    expect(mutation.current.isError).toBe(true);
+    expect(setData).not.toHaveBeenCalled();
+  });
+
+  it.each(["delete", "edit"] as const)("commits a successful %s without a flash before reconciliation", async (kind) => {
+    const displayed: Displayed[] = [];
+    const { queryClient, result, wrapper } = dashboardFixture((value) => displayed.push(value));
+    const { result: mutation } = renderHook(() => ({ remove: useDeleteClient(), edit: useUpdateClient() }), { wrapper });
+    const refresh = deferGet();
+    const edited = { ...clientWithType, name: "Edited name" };
+    const confirmed = kind === "delete"
+      ? { ...serverDue, counts: { starting: 1, ending: 1, total: 2 }, rows: [row1, row3] }
+      : { ...serverDue, rows: [row1, edited, row3] };
+    const request = deferred<{ data: { id: number } }>();
+    if (kind === "delete") pendingDelete.mockReturnValueOnce(request.promise);
+    else pendingPatch.mockReturnValueOnce(request.promise);
+    const expectConfirmed = (value: Displayed) => {
+      expect(value?.rows).toEqual(confirmed.rows);
+      expect(value?.counts).toEqual(confirmed.counts);
+    };
+
+    displayed.length = 0;
+    act(() => {
+      if (kind === "delete") mutation.current.remove.mutate(2);
+      else mutation.current.edit.mutate({ id: 2, dto: { name: edited.name } });
+    });
+    await waitFor(() => expectConfirmed(result.current.data));
+    expect(displayed.length).toBeGreaterThan(0);
+
+    act(() => request.resolve({ data: { id: 2 } }));
+    await waitFor(() => expect(mutation.current[kind === "delete" ? "remove" : "edit"].isSuccess).toBe(true));
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryState(dueKey)?.fetchStatus).toBe("fetching");
+    expect(queryClient.getQueryData(dueKey)).toEqual(confirmed);
+    expectConfirmed(result.current.data);
+
+    act(() => refresh.resolve(asPage(confirmed)));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    displayed.forEach(expectConfirmed);
+  });
+
+  it("ignores an old dashboard response that arrives after a successful delete", async () => {
+    const { queryClient, result, wrapper } = dashboardFixture();
+    const { result: mutation } = renderHook(useDeleteClient, { wrapper });
+    const oldRefresh = deferGet();
+    const newRefresh = deferGet();
+    act(() => { void result.current.refetch(); });
+    expect(get).toHaveBeenCalledTimes(1);
+    const oldSignal = get.mock.calls[0]?.[1]?.signal;
+    expect(oldSignal).toBeInstanceOf(AbortSignal);
+
+    const request = deferDelete();
+    act(() => mutation.current.mutate(2));
+    await waitFor(() => expect(pendingDelete).toHaveBeenCalledWith("/clients/2"));
+    expect(oldSignal?.aborted).toBe(false);
+    act(() => request.resolve({ data: undefined }));
+    await waitFor(() => expect(mutation.current.isSuccess).toBe(true));
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(oldSignal?.aborted).toBe(true);
+
+    const confirmed = { ...serverDue, rows: [row1, row3], counts: { starting: 1, ending: 1, total: 2 } };
+    await act(async () => oldRefresh.resolve(asPage(serverDue)));
+    expect(queryClient.getQueryData(dueKey)).toEqual(confirmed);
+    expectClientTwoHidden(result.current.data);
+
+    act(() => newRefresh.resolve(asPage(confirmed)));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    expectClientTwoHidden(result.current.data);
+  });
 });
