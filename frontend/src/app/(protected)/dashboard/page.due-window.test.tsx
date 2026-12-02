@@ -2,6 +2,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { dashboardQueryKeys, useDashboardDue, type DashboardDue } from "@/hooks/useDashboardStats";
+import { useKoreaToday } from "@/hooks/useKoreaToday";
 import { api } from "@/lib/api/client";
 import type { Client } from "@/lib/client/types";
 import DashboardPage from "./page";
@@ -15,7 +16,7 @@ jest.mock("@/hooks/useDashboardStats", () => ({
   ...jest.requireActual("@/hooks/useDashboardStats"),
   useDashboardDue: jest.fn(),
 }));
-jest.mock("@/hooks/useKoreaToday", () => ({ useKoreaToday: () => new Date("2026-06-10T03:00:00Z") }));
+jest.mock("@/hooks/useKoreaToday", () => ({ useKoreaToday: jest.fn() }));
 jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn() } }));
 jest.mock("@/hooks/useClients", () => ({ useClient: jest.fn(() => ({})) }));
 jest.mock("@/providers/UserProvider", () => ({ useInitialUser: () => ({ id: "test" }) }));
@@ -82,6 +83,7 @@ let intersect: () => void;
 beforeEach(() => {
   fetchNextPage.mockReset();
   jest.mocked(useDashboardDue).mockReset();
+  jest.mocked(useKoreaToday).mockReturnValue(new Date("2026-06-10T03:00:00Z"));
   jest.mocked(api.get).mockReset();
   let sentinelVisible = false;
   Object.defineProperty(globalThis, "IntersectionObserver", {
@@ -242,7 +244,57 @@ describe("DashboardPage due window", () => {
     await act(async () => { releaseNextPage({ data: second }); });
     await waitFor(() => expect(rowTexts(container, "title")).toEqual(["시작이틀", "종료내일"]));
     expect(statValues(container)[1]).toBe("8");
-    expect(getDue).toHaveBeenCalledTimes(3);
+    expect(client.getQueryData(dashboardQueryKeys.due(50, "2026-06-10"))).toEqual({
+      pages: [refreshed, second], pageParams: [1, 2],
+    });
+    expect(getDue.mock.calls.map(([, options]) => options?.params)).toEqual([
+      { page: 1, limit: 50 }, { page: 1, limit: 50 }, { page: 2, limit: 50 },
+    ]);
+  });
+
+  it("paginates the new Korea day while the previous day's next page is pending", async () => {
+    const previousDay = "2026-06-10";
+    const today = "2026-06-11";
+    jest.mocked(useKoreaToday).mockReturnValue(new Date("2026-06-10T14:59:59Z"));
+    const previousFirst = duePage([startsToday], { totalPages: 2 });
+    const previousSecond = duePage([{ ...endsTomorrow, name: "이전 날짜 둘째 페이지" }], {
+      page: 2, totalPages: 2,
+    });
+    const todayFirst = duePage([startsInTwoDays], {
+      asOf: today, totalPages: 2, counts: { starting: 6, ending: 1, total: 7 },
+    });
+    const todaySecond = duePage([endsTomorrow], { asOf: today, page: 2, totalPages: 2 });
+    let releasePreviousPage!: (response: { data: DashboardDue }) => void;
+    const getDue = jest.mocked(api.get);
+    getDue
+      .mockResolvedValueOnce({ data: previousFirst })
+      .mockImplementationOnce(() => new Promise((resolve) => { releasePreviousPage = resolve; }))
+      .mockResolvedValueOnce({ data: todayFirst })
+      .mockResolvedValueOnce({ data: todaySecond });
+    jest.mocked(useDashboardDue).mockImplementation(
+      jest.requireActual<typeof import("@/hooks/useDashboardStats")>("@/hooks/useDashboardStats").useDashboardDue,
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const dashboard = () => <QueryClientProvider client={client}><DashboardPage /></QueryClientProvider>;
+    const { container, rerender } = render(dashboard());
+    await screen.findByText("시작오늘");
+    act(() => intersect());
+    expect(getDue).toHaveBeenNthCalledWith(2, "/dashboard/due", { params: { page: 2, limit: 50 } });
+
+    jest.mocked(useKoreaToday).mockReturnValue(new Date("2026-06-10T15:00:00Z"));
+    rerender(dashboard());
+    await waitFor(() => expect(statValues(container)[1]).toBe("6"));
+    expect(getDue).toHaveBeenNthCalledWith(3, "/dashboard/due", { params: { page: 1, limit: 50 } });
+    await waitFor(() => expect(getDue).toHaveBeenNthCalledWith(4, "/dashboard/due", { params: { page: 2, limit: 50 } }));
+    await waitFor(() => expect(rowTexts(container, "title")).toEqual(["시작이틀", "종료내일"]));
+    const previousKey = dashboardQueryKeys.due(50, previousDay);
+    expect(client.getQueryState(previousKey)?.fetchStatus).toBe("fetching");
+
+    await act(async () => { releasePreviousPage({ data: previousSecond }); });
+    await waitFor(() => expect(client.getQueryState(previousKey)?.fetchStatus).toBe("idle"));
+    expect(getDue).toHaveBeenCalledTimes(4);
+    expect(rowTexts(container, "title")).toEqual(["시작이틀", "종료내일"]);
+    expect(statValues(container)[1]).toBe("6");
   });
 
   it("requests another page while the sentinel stays visible after a duplicate-only page", () => {
