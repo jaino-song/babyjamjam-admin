@@ -889,7 +889,8 @@ def check_line_delimiters(lines, index, resource):
         key = QUOTED_KEY.fullmatch(line)
         if key is None:
             offender, message = quote_form_error(line, quote)
-            if refusal := pinned_form_error(line):
+            # Use the unquoted text only to decide whether the diagnostic needs a suffix.
+            if refusal := pinned_form_error(line.replace('"', "").replace("'", "")):
                 message += f"; fixing the quotes will not be enough: {refusal[1]}"
             reject("G1.QuoteForm", lines, index, resource, f"column {offender + 1}: {message}")
             return
@@ -1614,6 +1615,12 @@ def check_mutations(lines):
         ("quoted-run-shell-script-with-tail", '    Key: "runShellScript" tail', 26,
          value_tail + pinned_form + "unsupported aws:runShellScript line form; expected '- action: aws:runShellScript'"),
         ("plain-quoted-value-with-tail", '    Key: "x" tail', 13, value_tail),
+        ("quoted-pinned-type", '    "Type": "AWS::SSM::Document"', 13, unquoted_value),
+        ("quoted-pinned-main-steps", '        "mainSteps":', 20, key_needs_value),
+        ("quoted-pinned-action", '          - "action": "aws:runShellScript"', 23, unquoted_value),
+        ("single-quoted-pinned-type-key", "    'Type': AWS::SSM::Document", 5, key_quote),
+        ("quoted-padded-pinned-type", '    "Type":  "AWS::SSM::Document"', 13,
+         one_space + pinned_form + "unsupported AWS::SSM:: type line form; expected '    Type: AWS::SSM::Document'"),
     )
     quote_index = iam_start + 2
     for name, line, column, message in quote_diagnostics:
