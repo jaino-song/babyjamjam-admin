@@ -841,10 +841,13 @@ export const adminServiceRecordEditApi = {
     async previewDraft(
         draftId: string,
         expectedDraftVersion: number,
+        options?: { householdDisplay?: boolean },
     ): Promise<ServiceRecordEditPreviewResponse> {
         const body = await request<unknown>(`${draftIdPath(draftId)}/preview`, {
             method: "POST",
-            headers: { [SERVICE_RECORD_HOUSEHOLD_HEADER]: SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE },
+            headers: options?.householdDisplay === true
+                ? { [SERVICE_RECORD_HOUSEHOLD_HEADER]: SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE }
+                : {},
             body: JSON.stringify({ expectedDraftVersion }),
         });
         return normalizeAdminServiceRecordEditPreview(body);
@@ -855,10 +858,13 @@ export const adminServiceRecordEditApi = {
         expectedDraftVersion: number,
         previewId: string,
         idempotencyKey: string,
+        options?: { householdDisplay?: boolean },
     ): Promise<ServiceRecordEditConfirmResponse> {
         const body = await request<unknown>(`${draftIdPath(draftId)}/confirm`, {
             method: "POST",
-            headers: { [SERVICE_RECORD_HOUSEHOLD_HEADER]: SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE },
+            headers: options?.householdDisplay === true
+                ? { [SERVICE_RECORD_HOUSEHOLD_HEADER]: SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE }
+                : {},
             body: JSON.stringify({ expectedDraftVersion, previewId, idempotencyKey }),
         });
         return normalizeAdminServiceRecordEditConfirm(body);

@@ -981,7 +981,7 @@ export function ServiceRecordAdminWizard({
                 }
                 prepared = { id: state.draft.id, version: state.draft.draftVersion };
             }
-            const result = await adminServiceRecordEditApi.previewDraft(prepared.id, prepared.version);
+            const result = await adminServiceRecordEditApi.previewDraft(prepared.id, prepared.version, { householdDisplay: true });
             if (result.draftId !== prepared.id || result.draftVersion !== prepared.version) {
                 setPreviewOpen(false);
                 setPreview(null);
@@ -1040,7 +1040,9 @@ export function ServiceRecordAdminWizard({
         const confirmedSessionIndexes = new Set(preview?.contentChanges.changedSessionIndexes ?? []);
         let confirmedVersion: number | null = null;
         try {
-            const result = await adminServiceRecordEditApi.confirmDraft(request.draftId, request.draftVersion, request.previewId, request.idempotencyKey);
+            const result = await adminServiceRecordEditApi.confirmDraft(
+                request.draftId, request.draftVersion, request.previewId, request.idempotencyKey, { householdDisplay: true },
+            );
             if (result.status === "confirmed") {
                 setPageConfirmedSessionIndexes((current) => new Set([...current, ...confirmedSessionIndexes]));
             }

@@ -938,7 +938,7 @@ describe("per-session administrator editing", () => {
             adminServiceRecordEditApi.discardDraft, adminServiceRecordEditApi.confirmDraft]
             .reduce((count, method) => count + jest.mocked(method).mock.calls.length, 0);
         expect(requestCount).toBeLessThanOrEqual(4);
-        expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 2);
+        expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 2, { householdDisplay: true });
     });
 
     it("opens a loading preview immediately and marks only preparation as busy on the commit button", async () => {
@@ -1008,14 +1008,28 @@ describe("per-session administrator editing", () => {
         });
         expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledTimes(1);
         expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledWith("draft-1", 1, {}, undefined, undefined, [{ sessionIndex: 3, toDate: "2026-09-10", shiftFollowing: false }]);
-        expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 2);
+        expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 2, { householdDisplay: true });
         expect(adminServiceRecordEditApi.confirmDraft).not.toHaveBeenCalled();
 
         confirmInPreview();
         await waitFor(() => expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledTimes(1));
-        expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledWith("draft-1", 2, "preview-confirm-1", expect.any(String));
+        expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledWith("draft-1", 2, "preview-confirm-1", expect.any(String), { householdDisplay: true });
         await waitFor(() => expect(screen.queryByRole("button", { name: "수정 확정" })).not.toBeInTheDocument());
         expect(screen.queryByRole("button", { name: "수정 취소" })).not.toBeInTheDocument();
+    });
+
+    it("declares household display support on preview and confirm", async () => {
+        const { container } = open();
+        editNote(container);
+        acceptEdit();
+        await screen.findByRole("button", { name: "수정 확정" });
+
+        await startCommit();
+        confirmInPreview();
+        await waitFor(() => expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledTimes(1));
+
+        expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 1, { householdDisplay: true });
+        expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledWith("draft-1", 1, "preview-confirm-1", expect.any(String), { householdDisplay: true });
     });
 
     it("discards the draft and keeps the local edits when the preview is closed", async () => {

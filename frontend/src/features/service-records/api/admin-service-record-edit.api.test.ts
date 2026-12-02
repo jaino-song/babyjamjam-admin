@@ -304,9 +304,13 @@ describe("admin service-record edit API adapter", () => {
         const fetchMock = jest.fn()
             .mockResolvedValueOnce(response(strictPreview(), 200))
             .mockResolvedValueOnce(response(confirmResponse, 200))
+            .mockResolvedValueOnce(response(strictPreview(), 200))
+            .mockResolvedValueOnce(response(confirmResponse, 200))
             .mockResolvedValueOnce(response({ draft: null }, 200));
         global.fetch = fetchMock;
 
+        await adminServiceRecordEditApi.previewDraft("draft-1", 3, { householdDisplay: true });
+        await adminServiceRecordEditApi.confirmDraft("draft-1", 3, "preview-1", "key-1", { householdDisplay: true });
         await adminServiceRecordEditApi.previewDraft("draft-1", 3);
         await adminServiceRecordEditApi.confirmDraft("draft-1", 3, "preview-1", "key-1");
         await adminServiceRecordEditApi.getDraft("42");
@@ -317,6 +321,8 @@ describe("admin service-record edit API adapter", () => {
         expect(requestHeaders.map((headers) => headers.get(SERVICE_RECORD_HOUSEHOLD_HEADER))).toEqual([
             SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE,
             SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE,
+            null,
+            null,
             null,
         ]);
     });
