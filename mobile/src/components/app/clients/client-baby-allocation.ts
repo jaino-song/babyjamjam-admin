@@ -171,17 +171,6 @@ export interface ResolvedClientBabyDraft {
     retiringBabies: (ExistingBaby & { rank: number })[];
 }
 
-export function getVoucherTypeProviderCapacity(
-    type: string,
-): NonNullable<BabyRecordAllocation["rules"]>["providerCapacity"] | undefined {
-    // Use a self-admitting catalog to read capacity without a real issuance year.
-    const catalogYear = 1;
-    return resolveBabyRecordAllocation({
-        service: "voucher", mode: "submission", code: type,
-        issuanceYear: catalogYear, catalog: { [catalogYear]: [type] },
-    }).rules?.providerCapacity;
-}
-
 export function resolveClientBabyDraft({
     type, year, catalogCodes, draft, ids, babies, historicalMaxOrdinal,
 }: {

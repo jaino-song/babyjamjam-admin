@@ -1,34 +1,13 @@
-import { resolveBabyRecordAllocation } from "@babyjamjam/shared";
 import type { ProblemError } from "@babyjamjam/shared/errors/problem-details";
 
-import voucherOptions from "@/components/app/messages/templates/json/voucher.json";
 import type { ClientAllocationWrite } from "@/lib/client/types";
 
 import {
     allocationFieldForPointer,
-    getVoucherTypeProviderCapacity,
     isClientAllocationBodyTooLarge,
     MAX_CLIENT_BABY_COUNT,
     resolveClientBabyDraft,
 } from "./client-baby-allocation";
-
-describe("getVoucherTypeProviderCapacity", () => {
-    const year = 2026;
-    const dCodes = ["D가1형", "D통합1형", "D라1형", "D가2형", "D통합2형", "D라2형"];
-    const catalog = { [year]: [...Object.values(voucherOptions.voucherOptions).flatMap(Object.keys), ...dCodes] };
-
-    it.each(catalog[year])("matches the full-catalog capacity for %s", (code) => {
-        const { rules } = resolveBabyRecordAllocation({
-            service: "voucher", mode: "submission", code, issuanceYear: year, catalog,
-        });
-        if (!rules) throw new Error(`Expected catalog rules for ${code}`);
-        expect(getVoucherTypeProviderCapacity(code)).toBe(rules.providerCapacity);
-    });
-
-    it.each(["", "자부담", "B가3형", "invalid"])("returns no capacity for %j", (code) => {
-        expect(getVoucherTypeProviderCapacity(code)).toBeUndefined();
-    });
-});
 
 const JSON_PARSER_LIMIT = 1024 * 1024;
 

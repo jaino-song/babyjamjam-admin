@@ -710,15 +710,9 @@ describe("contract secondary prefill state matrix", () => {
     mockUseRealProviderPicker = true;
     const contract = signedContract(contractPrefill);
     const common = { ...contract, type, secondaryEmployee: null, providers: [providers[0]] };
-    const client = projection === "unconfirmed" ? unconfirmed(common) : confirmed({
-      ...common,
-      babyAssignments: twins.map((baby) => ({ ...baby, providerSlot: 0 })),
-      ...(projection === "none" ? {
-        fetalType: undefined, fetalConfirmation: undefined, babyCount: undefined,
-        babies: undefined, providers: undefined, historicalMaxOrdinal: undefined,
-        babyAssignments: undefined, allocationVersion: undefined,
-      } : {}),
-    });
+    const client = projection === "none" ? legacy({ ...common, providers: undefined })
+      : projection === "unconfirmed" ? unconfirmed(common)
+      : confirmed({ ...common, babyAssignments: twins.map((baby) => ({ ...baby, providerSlot: 0 })) });
 
     // Seed settled query results before opening the form. The pending queries
     // stay in flight through save, so neither response changes the row mid-test.
@@ -740,8 +734,8 @@ describe("contract secondary prefill state matrix", () => {
       next();
       expect(provider(0)).toHaveDisplayValue("박주");
       // The picker unmounts on the save step. Observe it just before leaving this step.
-      const picker = screen.queryByRole<HTMLInputElement>("combobox", { name: "보조 제공인력 1" });
-      const shownSecondary = picker?.matches(":enabled") ? picker.value : undefined;
+      const picker = screen.getByLabelText<HTMLInputElement>("보조 제공인력 1");
+      const secondaryPicker = { value: picker.value, enabled: picker.matches(":enabled") };
       next();
       await act(async () => {
         const button = screen.queryByRole("button", { name: "저장" });
@@ -749,7 +743,7 @@ describe("contract secondary prefill state matrix", () => {
       });
       const body: UpdateClientDto | undefined = dto();
       if (body) expect(body.address).toBe(editedAddress);
-      return { body, patched: mockUpdateClient.mock.calls.length > 0, refusals: refusalMessages(), shownSecondary };
+      return { body, patched: mockUpdateClient.mock.calls.length > 0, refusals: refusalMessages(), secondaryPicker };
     } finally {
       unmount();
       queryClient.clear();
@@ -764,17 +758,21 @@ describe("contract secondary prefill state matrix", () => {
     expect(prefilled.patched).toBe(control.patched);
     expect(control.refusals).toEqual(expect.arrayContaining(prefilled.refusals));
 
-    // I2: check both the legacy key and slot 1 of a version-guarded allocation.
+    // I2: a legacy row must visibly prefill and send the secondary, even with pending lookups.
     const secondarySlot = prefilled.body?.providers?.find(({ slot }) => slot === 1);
-    const secondaryId = prefilled.body?.secondaryEmployeeId ?? secondarySlot?.employeeId;
-    if (secondaryId != null) {
-      const employee = mockEmployees.find(({ id }) => id === secondaryId);
-      expect(employee).toBeDefined();
-      expect(prefilled.shownSecondary).toBe(employee?.name);
-    }
-    if (row.type === "B가1형" && row.projection !== "none") {
+    expect(secondarySlot).toBeUndefined();
+    if (row.projection === "none") {
+      expect({
+        picker: prefilled.secondaryPicker,
+        body: prefilled.body,
+      }).toEqual({
+        picker: { value: "이보조", enabled: true },
+        body: { address: editedAddress, secondaryEmployeeId: 13 },
+      });
+    } else {
+      const capacityLocksSecondary = row.type === "B가1형" && row.price === "admitting";
+      expect(prefilled.secondaryPicker).toEqual({ value: "", enabled: !capacityLocksSecondary });
       expect(prefilled.body ?? {}).not.toHaveProperty("secondaryEmployeeId");
-      expect(secondarySlot).toBeUndefined();
     }
   });
 });
