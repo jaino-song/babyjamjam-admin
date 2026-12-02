@@ -12,12 +12,17 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = jest.fn();
   jest.mocked(authApi.checkEmailExists).mockResolvedValue({ exists: true });
 });
+afterEach(() => {
+  jest.useRealTimers();
+});
 async function submit() {
+  jest.useFakeTimers();
   render(<RegisterPage />);
   for (const [label, value] of [["이메일", "qa@example.test"], ["이름", "테스트"], ["비밀번호", "Password1!"], ["비밀번호 확인", "Password1!"]]) {
     fireEvent.change(screen.getByLabelText(label), { target: { value } });
   }
-  const note = await screen.findByRole("note");
+  await act(async () => { jest.advanceTimersByTime(250); });
+  const note = screen.getByRole("note");
   expect(note).toHaveAttribute("data-slot", "email-note");
   expect(note).toHaveAttribute("data-component", "mobile_auth_register_form_email-field_note");
   const emailWrap = screen.getByLabelText("이메일").closest(".auth-input-wrap");
@@ -104,14 +109,16 @@ it("registers a new email during the debounce window after an existing email", a
 });
 
 it("returns an existing email to the account form during the debounce window after a new email", async () => {
+  jest.useFakeTimers();
   jest.mocked(authApi.checkEmailExists).mockImplementation(async email => ({ exists: email === "existing@example.test" }));
   jest.mocked(authApi.register).mockResolvedValue({ success: true });
   render(<RegisterPage />);
   for (const [label, value] of [["이메일", "qa@example.test"], ["이름", "테스트"], ["비밀번호", "Password1!"], ["비밀번호 확인", "Password1!"]]) {
     fireEvent.change(screen.getByLabelText(label), { target: { value } });
   }
-  await waitFor(() => expect(authApi.checkEmailExists).toHaveBeenCalledWith("qa@example.test"));
-  expect(await screen.findByText("이메일 확인됨")).toBeInTheDocument();
+  await act(async () => { jest.advanceTimersByTime(250); });
+  expect(authApi.checkEmailExists).toHaveBeenCalledWith("qa@example.test");
+  expect(screen.getByText("이메일 확인됨")).toBeInTheDocument();
 
   fireEvent.change(screen.getByLabelText("이메일"), { target: { value: "existing@example.test" } });
   fireEvent.click(screen.getByRole("button", { name: "다음" }));
@@ -149,9 +156,11 @@ it("continues registration when the direct email lookup rejects", async () => {
 });
 
 it("removes the existing-email note as soon as the email is edited", async () => {
+  jest.useFakeTimers();
   render(<RegisterPage />);
   fireEvent.change(screen.getByLabelText("이메일"), { target: { value: "qa@example.test" } });
-  expect(await screen.findByRole("note")).toHaveTextContent("이미 등록된 이메일이에요.");
+  await act(async () => { jest.advanceTimersByTime(250); });
+  expect(screen.getByRole("note")).toHaveTextContent("이미 등록된 이메일이에요.");
 
   fireEvent.change(screen.getByLabelText("이메일"), { target: { value: "new@example.test" } });
 
