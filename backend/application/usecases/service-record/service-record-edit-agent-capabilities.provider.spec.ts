@@ -850,6 +850,64 @@ describe("ServiceRecordEditAgentCapabilitiesProvider", () => {
             });
         });
 
+        it("a header edit on a shared-household record with a wider stored period shows no period or link row", async () => {
+            const harness = createHarness({ ...smallSource(), sharedHousehold: true, endDate: "2026-09-04" });
+            const { inspection } = await propose(harness, {
+                clientId: CLIENT_ID,
+                operations: [{ kind: "header", header: { babyWeight: "3.5", babyName: "아기" } }],
+            });
+            expect(inspection.preview).toEqual({
+                sections: [{ title: "제공기록지 헤더", rows: [row("신생아 몸무게", "3.2", "3.5")] }],
+            });
+        });
+
+        it("and the confirm plan keeps that stored end", async () => {
+            const harness = createHarness({ ...smallSource(), sharedHousehold: true, endDate: "2026-09-04" });
+            const { parsed, inspection } = await propose(harness, {
+                clientId: CLIENT_ID,
+                operations: [{ kind: "header", header: { babyWeight: "3.5", babyName: "아기" } }],
+            });
+            await (await approve(harness, parsed, inspection)).run();
+            expect(harness.state.confirmed[0]?.plan).toMatchObject({
+                startDate: "2026-09-01",
+                endDate: "2026-09-04",
+                assignments: [],
+            });
+        });
+
+        it("a single-record header edit with a wider stored end still shows the end and link rows", async () => {
+            const harness = createHarness({ ...smallSource(), endDate: "2026-09-04" });
+            const { inspection } = await propose(harness, {
+                clientId: CLIENT_ID,
+                operations: [{ kind: "header", header: { babyWeight: "3.5", babyName: "아기" } }],
+            });
+            expect(inspection.preview).toEqual({
+                sections: [
+                    {
+                        title: "서비스 기간·마감",
+                        rows: [
+                            row("서비스 종료일", "2026-09-04", "2026-09-03"),
+                            row("최종 확정 마감", null, "2026-09-03 20:00 KST"),
+                            row("제공기록 링크 만료", "2026-09-12 00:00 KST", "2026-09-11 00:00 KST", "새 종료일 기준으로 맞춰요"),
+                        ],
+                    },
+                    { title: "제공기록지 헤더", rows: [row("신생아 몸무게", "3.2", "3.5")] },
+                    { title: "확인할 사항", rows: [CONTRACT_NOTE] },
+                ],
+            });
+        });
+
+        it("a shared-household record without a stored period shows no period row", async () => {
+            const harness = createHarness({ ...smallSource(), sharedHousehold: true, startDate: null, endDate: null });
+            const { inspection } = await propose(harness, {
+                clientId: CLIENT_ID,
+                operations: [{ kind: "header", header: { babyWeight: "3.5", babyName: "아기" } }],
+            });
+            expect(inspection.preview).toEqual({
+                sections: [{ title: "제공기록지 헤더", rows: [row("신생아 몸무게", "3.2", "3.5")] }],
+            });
+        });
+
         it("applies several operations in order to one draft (header + dateMove)", async () => {
             const harness = createHarness(smallSource());
             const { inspection } = await propose(harness, {
