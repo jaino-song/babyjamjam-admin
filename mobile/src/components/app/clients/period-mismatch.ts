@@ -1,5 +1,7 @@
 import type { ServiceRecordAssignment, ServiceRecordCase, ServiceRecordSession } from "@babyjamjam/shared/types/service-record";
 
+export const PERIOD_MISMATCH_WARNING_TITLE = "서비스 기간 밖에 기록된 회차가 있어요";
+
 // Temporary app-local extension until the parallel backend/shared type lands.
 export type PeriodMismatchSession = ServiceRecordSession & { periodMismatchKeptAt?: string | null };
 
