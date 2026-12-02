@@ -70,8 +70,9 @@ function parseKinds(data: unknown): unknown[] {
  * Mirrors {@link useEformsignDocsLiveStream}'s resilience: one owned connection
  * that reopens on error, on a silent ~70 s stall, and when the tab becomes
  * visible again. A reconnect echoes the last cursor the backend gave us
- * (`?since=`); when the backend's `ready` says it resumed, the missed changes
- * arrive as ordinary `entity-changed` events and nothing else is refetched.
+ * (`?since=`); when the backend's `ready` says it resumed, one merged
+ * `entity-changed` carries the distinct missed kinds visible to this connection.
+ * If none are visible, there is no replay event. Nothing else is refetched.
  * Every other reopen (no cursor, `resumed: false`, no `ready` — an old
  * backend — or a mid-stream `reset`) invalidates every known root once.
  *
@@ -260,8 +261,8 @@ export function useRealtimeInvalidation(enabled = true, identity: string | null 
                 if (source !== next) return;
                 resetHeartbeat();
                 state.ready = true;
-                // `resumed: true` only when the cursor was honoured and the
-                // missed batches follow as replayed `entity-changed` events.
+                // When `resumed: true`, one merged `entity-changed` carries the distinct
+                // missed kinds, or no replay event follows if none are visible.
                 settleResume(state, !parseResumed((event as MessageEvent).data));
                 remember(event);
             });
