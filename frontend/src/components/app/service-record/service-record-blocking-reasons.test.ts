@@ -23,6 +23,12 @@ describe("describeScheduleBlockingReasons", () => {
         ])[0].text).toBe("고를 수 있는 기간이 아니에요.");
     });
 
+    it("shows the shared-household service-days reason without a session suffix", () => {
+        expect(describeScheduleBlockingReasons([
+            { code: "SHARED_HOUSEHOLD_SERVICE_DAYS", message: "Service days cannot be changed for this household" },
+        ])[0].label).toBe("아기별 기록지가 여러 개인 가정은 여기서 서비스 요일을 바꿀 수 없어요.");
+    });
+
     it("keeps one line per code for mixed codes, in first-seen order", () => {
         const lines = describeScheduleBlockingReasons([
             { code: "NON_SERVICE_DAY", message: "Session 5 is dated x", sessionIndex: 5 },
