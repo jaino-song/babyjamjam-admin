@@ -5,8 +5,8 @@ import { api } from "@/lib/api/client";
 import { registrationScopeHeaders, type ClientRegistrationScope } from "@/features/clients/api/registration-scope";
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
 import { serviceRecordKeys } from "@/features/service-records/hooks/keys";
-import { clientMutationKeys, dashboardQueryKeys } from "@/hooks/dashboard-due-keys";
-import { acknowledgeDashboardDueEdit, confirmClientDeleted } from "@/hooks/dashboard-due-mutations";
+import { clientMutationKeys } from "@/hooks/dashboard-due-keys";
+import { acknowledgeDashboardDueEdit, confirmClientDeleted, invalidateDashboardAfterClientWrite } from "@/hooks/dashboard-due-mutations";
 import { employeeQueryKeys } from "@/hooks/useEmployees";
 import {
     removeById,
@@ -191,8 +191,8 @@ export function useUpdateClient() {
             return data as Client;
         },
         onSuccess: async (updatedClient, variables) => {
-            acknowledgeDashboardDueEdit(queryClient, variables);
-            void queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.overviewAll() });
+            const sources = acknowledgeDashboardDueEdit(queryClient, variables);
+            invalidateDashboardAfterClientWrite(queryClient, sources);
             queryClient.setQueriesData(
                 { queryKey: clientQueryKeys.all },
                 (currentData) => updateClientCacheData(currentData, updatedClient)
@@ -300,7 +300,7 @@ export function useDeleteClient() {
             confirmClientDeleted(queryClient, id);
         },
         onSettled: async () => {
-            void queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.overviewAll() });
+            invalidateDashboardAfterClientWrite(queryClient);
             // Invalidate all client queries (lists + details) using prefix match
             await queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
             // Backend client deletion also cancels that client's pending jobs.

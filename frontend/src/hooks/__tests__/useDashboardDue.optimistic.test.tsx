@@ -1088,6 +1088,7 @@ describe("dashboard projection during the first load and day change", () => {
     expect(result.current.data?.pages[0].asOf).toBe(summary.asOf);
 
     const reconciled = { ...editedDue, asOf: nextDay };
+    get.mockResolvedValueOnce(asPage(reconciled));
     act(() => dayTwoRequest.resolve(asPage(reconciled)));
     await waitFor(() => expect(result.current.data?.pages[0].asOf).toBe(nextDay));
     expect(displayedName()).toBe(editedName);
@@ -1098,7 +1099,7 @@ describe("dashboard projection during the first load and day change", () => {
     deferGet();
     day = dayThree;
     rerender();
-    expect(get).toHaveBeenCalledTimes(3);
+    expect(get).toHaveBeenCalledTimes(4);
     expect(queryClient.getQueryState(dashboardQueryKeys.due(50, dayThree))).toMatchObject({
       data: undefined, status: "pending", fetchStatus: "fetching",
     });
@@ -1629,6 +1630,147 @@ describe.each(clientHookFamilies)("$family client mutations on the desktop dashb
       second.reject(new Error("second edit denied"));
       await done;
     });
+  });
+});
+
+describe.each(clientHookFamilies)("$family client mutations during a first dashboard request", ({ useEdit, useRemove }) => {
+  async function saveRename(wrapper: DashboardFixture["wrapper"]) {
+    const edit = renderHook(useEdit, { wrapper });
+    const patch = deferPatch();
+    let saved!: Promise<unknown>;
+    act(() => {
+      saved = edit.result.current.mutateAsync({ id: 2, dto: { name: "Edited name" } });
+    });
+    await waitFor(() => expect(pendingPatch).toHaveBeenCalledWith("/clients/2", { name: "Edited name" }));
+    await act(async () => {
+      patch.resolve({ data: { id: 2 } });
+      await saved;
+    });
+  }
+
+  it("keeps the saved name through the first load until a second request lands", async () => {
+    const first = deferGet();
+    const { result, wrapper } = dashboardFixture(undefined, false);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    await saveRename(wrapper);
+    expect(result.current.data).toBeUndefined();
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const second = deferGet();
+    act(() => first.resolve(asPage(serverDue)));
+    await waitFor(() => expect(result.current.data?.pages[0].data[1]?.name).toBe("Edited name"));
+    expect(get).toHaveBeenCalledTimes(2);
+
+    act(() => second.resolve(asPage(newerDue)));
+    await waitFor(() => expect(result.current.data?.pages[0].data[1]?.name).toBe("Newer server name"));
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the saved name through rollover and the new day's first response", async () => {
+    const dashboard = dashboardFixture();
+    const { result, wrapper } = dashboard;
+    const first = rollOver(dashboard);
+    await saveRename(wrapper);
+    expect(result.current.isPlaceholderData).toBe(true);
+    expect(result.current.data?.pages[0].data[1]?.name).toBe("Edited name");
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const second = deferGet();
+    act(() => first.resolve(asPage({ ...serverDue, asOf: nextDay })));
+    await waitFor(() => expect(result.current.isPlaceholderData).toBe(false));
+    expect(result.current.data?.pages[0].data[1]?.name).toBe("Edited name");
+    expect(get).toHaveBeenCalledTimes(2);
+
+    act(() => second.resolve(asPage({ ...newerDue, asOf: nextDay })));
+    await waitFor(() => expect(result.current.data?.pages[0].data[1]?.name).toBe("Newer server name"));
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses the server name when the first request fails and the second lands", async () => {
+    const first = deferGet();
+    const { result, wrapper } = dashboardFixture(undefined, false);
+    await saveRename(wrapper);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const second = deferGet();
+    act(() => first.reject(new Error("first dashboard request failed")));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+
+    act(() => second.resolve(asPage(newerDue)));
+    await waitFor(() => expect(result.current.data?.pages[0].data[1]?.name).toBe("Newer server name"));
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("hides a confirmed deletion in the first response and requests a second", async () => {
+    const first = deferGet();
+    const { result, wrapper } = dashboardFixture(undefined, false);
+    const removal = renderHook(useRemove, { wrapper });
+    const request = deferDelete();
+    let deleted!: Promise<unknown>;
+    act(() => { deleted = removal.result.current.mutateAsync(2); });
+    await waitFor(() => expect(pendingDelete).toHaveBeenCalledWith("/clients/2"));
+    await act(async () => {
+      request.resolve({ data: undefined });
+      await deleted;
+    });
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const second = deferGet();
+    act(() => first.resolve(asPage(serverDue)));
+    await waitFor(() => expectClientTwoHidden(result.current.data));
+    expect(get).toHaveBeenCalledTimes(2);
+
+    act(() => second.resolve(asPage(deletedDue)));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not refetch the replacement dashboard after an authority reset", async () => {
+    const first = deferGet();
+    const queryClient = createDashboardQueryClient();
+    const wrapper = dashboardWrapper(queryClient);
+    const branchA = mountDashboard(wrapper);
+    await saveRename(wrapper);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    branchA.unmount();
+    await act(async () => resetAuthorityState(queryClient));
+    const next = deferGet();
+    const branchB = mountDashboard(wrapper);
+    expect(get).toHaveBeenCalledTimes(2);
+
+    await act(async () => first.resolve(asPage(serverDue)));
+    expect(branchB.result.current.data).toBeUndefined();
+    act(() => next.resolve(asPage({
+      ...serverDue,
+      rows: [{ ...row3, id: 901, name: "Branch B" }],
+      counts: { starting: 0, ending: 1, total: 1 },
+    })));
+    await waitFor(() => expect(branchB.result.current.data?.pages[0].data.map(({ id, name }) => ({ id, name })))
+      .toEqual([{ id: 901, name: "Branch B" }]));
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("reconciles on remount when the first request lands without an observer", async () => {
+    const first = deferGet();
+    const wrapper = dashboardWrapper(createDashboardQueryClient());
+    const dashboard = mountDashboard(wrapper);
+    expect(get).toHaveBeenCalledTimes(1);
+    dashboard.unmount();
+
+    await saveRename(wrapper);
+    await act(async () => first.resolve(asPage(serverDue)));
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const second = deferGet();
+    const remounted = mountDashboard(wrapper);
+    expect(remounted.result.current.data?.pages[0].data[1]?.name).toBe("Edited name");
+    expect(get).toHaveBeenCalledTimes(2);
+
+    act(() => second.resolve(asPage(newerDue)));
+    await waitFor(() => expect(remounted.result.current.data?.pages[0].data[1]?.name).toBe("Newer server name"));
+    expect(get).toHaveBeenCalledTimes(2);
   });
 });
 
