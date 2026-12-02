@@ -13,7 +13,9 @@ it("validates six digits, retains returned failure and restarts", async () => {
   fireEvent.click(screen.getByRole("button", { name: "인증하고 계정 연결" }));
   await waitFor(() => expect(onVerify).toHaveBeenCalledWith("123456"));
   expect(await screen.findByText("인증 실패")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "정보 다시 입력" }));
+  const restartButton = screen.getByRole("button", { name: "정보 다시 입력" });
+  await waitFor(() => expect(restartButton).toBeEnabled());
+  fireEvent.click(restartButton);
   expect(onRestart).toHaveBeenCalledTimes(1);
 });
 
@@ -24,16 +26,18 @@ it("connects the failed check to the invalid input and clears it on a new submit
     .mockImplementationOnce(() => new Promise<{ success: boolean }>((resolve) => { finishVerify = resolve; }));
   render(<LinkVerificationStep data-component="desktop_auth_test_verification" onVerify={onVerify} onRestart={jest.fn()} />);
   const input = screen.getByLabelText("인증번호");
+  const submitButton = screen.getByRole("button", { name: "인증하고 계정 연결" });
   expect(input).toHaveAttribute("aria-invalid", "false");
   expect(input).not.toHaveAttribute("aria-describedby");
   fireEvent.change(input, { target: { value: "123456" } });
-  fireEvent.click(screen.getByRole("button", { name: "인증하고 계정 연결" }));
+  fireEvent.click(submitButton);
   const error = await screen.findByRole("alert");
   expect(error).toHaveTextContent("인증 실패");
   expect(error.id).not.toBe("");
   expect(input).toHaveAttribute("aria-invalid", "true");
   expect(input).toHaveAttribute("aria-describedby", error.id);
-  fireEvent.click(screen.getByRole("button", { name: "인증하고 계정 연결" }));
+  await waitFor(() => expect(submitButton).toBeEnabled());
+  fireEvent.click(submitButton);
   await waitFor(() => expect(onVerify).toHaveBeenCalledTimes(2));
   expect(input).toBeDisabled();
   expect(input).toHaveAttribute("aria-invalid", "false");
