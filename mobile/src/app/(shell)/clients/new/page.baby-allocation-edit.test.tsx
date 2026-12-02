@@ -21,11 +21,14 @@ const mockEmployees = [
   { id: 15, name: "새담당", phone: "01000000015" },
 ];
 const mockYears = [2026];
-const mockPrices = Object.fromEntries(["B가2형", "D가2형"].map((type) => [
+const mockPrices = Object.fromEntries(["B가1형", "B가2형", "D가2형"].map((type) => [
   type, [{ type, duration: "10", fullPrice: "100", grant: "75", actualPrice: "25" }],
 ]));
 const mockEmpty: never[] = [];
 let mockContractPrefill: Record<string, unknown>;
+let mockEmployeesLoading: boolean;
+let mockLoadingPriceType: string | undefined;
+const mockBuildClientEditPrefill = jest.fn(() => mockContractPrefill);
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush }),
@@ -37,12 +40,14 @@ jest.mock("@/hooks/useClients", () => ({
   useUpdateClient: () => ({ isPending: false, mutateAsync: mockUpdateClient }),
 }));
 jest.mock("@/hooks/useEmployees", () => ({
-  useEmployees: () => ({ data: mockEmployees, isLoading: false }),
+  useEmployees: () => ({ data: mockEmployeesLoading ? undefined : mockEmployees, isLoading: mockEmployeesLoading }),
 }));
 jest.mock("@/hooks/useVoucherData", () => ({
   useAllVoucherPrices: () => ({ data: mockEmpty }),
   useOutOfPocketPriceInfos: () => ({ data: mockEmpty }),
-  useVoucherPriceInfos: (type: string) => ({ data: mockPrices[type] }),
+  useVoucherPriceInfos: (type: string) => type === mockLoadingPriceType
+    ? { isLoading: true }
+    : { data: mockPrices[type] },
   useVoucherYears: () => ({ data: mockYears }),
 }));
 jest.mock("@/hooks/useBusinessDayCalendar");
@@ -55,7 +60,7 @@ jest.mock("@/hooks/use-navigation-pending", () => ({
 jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn() } }));
 jest.mock("@/services/api", () => ({ eformsignApi: { getDocument: jest.fn() } }));
 jest.mock("@/lib/eformsign/client-prefill", () => ({
-  buildClientEditPrefillFromEformsignDocument: () => mockContractPrefill,
+  buildClientEditPrefillFromEformsignDocument: () => mockBuildClientEditPrefill(),
 }));
 jest.mock("@/components/app/employees/EmployeeFormDialog", () => ({ EmployeeFormDialog: () => null }));
 jest.mock("@/components/app/clients/EmployeeAutocomplete", () => ({
@@ -166,6 +171,12 @@ async function saved() {
   return dto();
 }
 
+function signedContract(prefill: Record<string, unknown>) {
+  mockContractPrefill = prefill;
+  getContract.mockResolvedValue({} as Awaited<ReturnType<typeof eformsignApi.getDocument>>);
+  return { eDocId: "contract", hasSigned: true };
+}
+
 function rejectAllocation(pointer: string) {
   const data = createProblemDetails({
     code: "REQUEST_CONFLICT",
@@ -180,6 +191,9 @@ beforeEach(() => {
   get.mockReset();
   getContract.mockReset();
   mockContractPrefill = {};
+  mockEmployeesLoading = false;
+  mockLoadingPriceType = undefined;
+  mockBuildClientEditPrefill.mockClear();
   mockUpdateClient.mockReset().mockResolvedValue({ id: 7 });
   mockPush.mockClear();
 });
@@ -315,24 +329,161 @@ it("a contract prefill does not fill staff for a terminated client", async () =>
 });
 
 it("a contract prefill on a confirmed client saves as a version-guarded allocation", async () => {
-  mockContractPrefill = { type: "B가2형", secondaryEmployeeName: "새담당" };
-  getContract.mockResolvedValue({} as Awaited<ReturnType<typeof eformsignApi.getDocument>>);
-  // The type is missing, but the record projection still owns the staffing slots.
+  // Keep the projected primary and fill the secondary using the contract's type.
   await open(confirmed({
+    ...signedContract({ type: "B가2형", secondaryEmployeeName: "새담당" }),
     type: null,
-    eDocId: "contract",
     providers: [providers[0]],
     babyAssignments: twins.map((baby) => ({ ...baby, providerSlot: 0 })),
   }));
   go(1);
   await waitFor(() => expect(screen.getByRole("combobox", { name: "바우처 유형" })).toHaveValue("B가2형"));
+  await waitFor(() => expect(provider(1)).toHaveDisplayValue("새담당"));
+  go(2);
+  save();
+  expect(await saved()).toEqual({
+    type: "B가2형",
+    fetalType: "TWINS",
+    babyCount: 2,
+    providers: [providers[0], { slot: 1, employeeId: 15 }],
+    voucherIssuanceYear: 2026,
+    babyAssignments: [{ babyId: "saved-1", providerSlot: 0 }, { babyId: "saved-2", providerSlot: 0 }],
+    expectedAllocationVersion: "opening-version",
+  });
+  expect(dto()).not.toHaveProperty("secondaryEmployeeId");
+});
+
+it("prefills and saves both empty projected pickers for an UNCONFIRMED voucher client", async () => {
+  await open(unconfirmed({
+    ...signedContract({ primaryEmployeeName: "새담당", secondaryEmployeeName: "이보조" }),
+    providers: [],
+  }));
+  go(1);
+  await waitFor(() => expect(provider(0)).toHaveDisplayValue("새담당"));
+  expect(provider(1)).toHaveDisplayValue("이보조");
+  go(2);
+  save();
+  expect(await saved()).toEqual({ primaryEmployeeId: 15, secondaryEmployeeId: 13 });
+});
+
+it("prefills and saves both empty projected pickers for a CONFIRMED twin client", async () => {
+  await open(confirmed({
+    ...signedContract({ primaryEmployeeName: "새담당", secondaryEmployeeName: "이보조" }),
+    providers: [],
+    babyAssignments: twins.map((baby) => ({ ...baby, providerSlot: null })),
+  }));
+  go(1);
+  await waitFor(() => expect(provider(0)).toHaveDisplayValue("새담당"));
+  expect(provider(1)).toHaveDisplayValue("이보조");
+  go(2);
+  save();
+  expect(await saved()).toEqual({
+    fetalType: "TWINS",
+    babyCount: 2,
+    providers: [{ slot: 0, employeeId: 15 }, { slot: 1, employeeId: 13 }],
+    voucherIssuanceYear: 2026,
+    babyAssignments: [{ babyId: "saved-1", providerSlot: 0 }, { babyId: "saved-2", providerSlot: 1 }],
+    expectedAllocationVersion: "opening-version",
+  });
+});
+
+it.each([
+  { type: "B가2형", secondary: "이보조", body: { secondaryEmployeeId: 13 } },
+  { type: "B가1형", secondary: null, body: {} },
+])("prefills a secondary only in an editable slot for $type", async ({ type, secondary, body }) => {
+  const contract = signedContract({ primaryEmployeeName: "새담당", secondaryEmployeeName: "이보조" });
+  await open(unconfirmed({ ...contract, type, providers: [providers[0]] }));
+  await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalled());
+  go(1);
+  expect(provider(0)).toHaveDisplayValue("박주");
+  if (secondary) {
+    expect(provider(1)).toHaveDisplayValue(secondary);
+  } else {
+    expect(screen.getByLabelText("보조 제공인력 1")).toBeDisabled();
+    expect(screen.getByLabelText("보조 제공인력 1")).toHaveValue("");
+  }
+  go(2);
+  save();
+  expect(await saved()).toEqual(body);
+});
+
+it("waits for the picker capacity of the voucher type supplied by the contract", async () => {
+  mockLoadingPriceType = "B가1형";
+  const { queryClient, rerender } = await open(unconfirmed({
+    ...signedContract({ type: "B가1형", secondaryEmployeeName: "이보조" }),
+    type: null,
+    providers: [providers[0]],
+  }));
+  go(1);
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "바우처 유형" })).toHaveValue("B가1형"));
+  expect(provider(1)).toHaveValue("");
+
+  mockLoadingPriceType = undefined;
+  rerender(<QueryClientProvider client={queryClient}><NewClientPage /></QueryClientProvider>);
+  expect(screen.getByLabelText("보조 제공인력 1")).toBeDisabled();
+  expect(screen.getByLabelText("보조 제공인력 1")).toHaveValue("");
+  go(2);
+  save();
+  expect(await saved()).toEqual({ type: "B가1형" });
+});
+
+it.each([
+  { state: "out-of-pocket", voucherClient: false },
+  { state: "voucher without a type", voucherClient: true },
+])("keeps both staff pickers available for $state clients", async ({ voucherClient }) => {
+  await open(unconfirmed({
+    ...signedContract({ primaryEmployeeName: "새담당", secondaryEmployeeName: "이보조" }),
+    voucherClient,
+    type: null,
+    providers: [],
+  }));
+  go(1);
+  await waitFor(() => expect(provider(0)).toHaveDisplayValue("새담당"));
+  expect(provider(1)).toHaveDisplayValue("이보조");
+  go(2);
+  save();
+  expect(await saved()).toEqual({ primaryEmployeeId: 15, secondaryEmployeeId: 13 });
+});
+
+it("does not prefill a secondary who already occupies another projected slot", async () => {
+  await open(confirmed({
+    ...signedContract({ secondaryEmployeeName: "최보조", address: "계약서 주소" }),
+    type: "D가2형",
+    fetalType: "QUADRUPLETS_PLUS",
+    babyCount: 4,
+    babies: household(4),
+    historicalMaxOrdinal: 4,
+    babyAssignments: household(4).map((baby) => ({ ...baby, providerSlot: null })),
+    address: null,
+    providers: [providers[0], { slot: 3, employeeId: 14 }],
+  }));
+  await waitFor(() => expect(field("address")).toHaveValue("계약서 주소"));
+  go(1);
+  expect(provider(3)).toHaveDisplayValue("최보조");
   expect(provider(1)).toHaveValue("");
   go(2);
   save();
-  expect(await saved()).toMatchObject({
-    type: "B가2형", expectedAllocationVersion: "opening-version", providers: [providers[0]],
+  expect(await saved()).toEqual({ address: "계약서 주소" });
+});
+
+it("waits for employees before prefilling an empty projected staff slot", async () => {
+  mockEmployeesLoading = true;
+  const client = unconfirmed({
+    ...signedContract({ primaryEmployeeName: "새담당", address: "계약서 주소" }),
+    address: null,
+    providers: [],
   });
-  expect(dto()).not.toHaveProperty("secondaryEmployeeId");
+  const { queryClient, rerender } = await open(client);
+  await waitFor(() => expect(queryClient.getQueryData(["eformsign-docs", "document", client.eDocId])).toEqual({}));
+  expect(field("address")).toHaveValue("");
+  mockEmployeesLoading = false;
+  rerender(<QueryClientProvider client={queryClient}><NewClientPage /></QueryClientProvider>);
+  await waitFor(() => expect(field("address")).toHaveValue("계약서 주소"));
+  go(1);
+  expect(provider(0)).toHaveDisplayValue("새담당");
+  go(2);
+  save();
+  expect(await saved()).toEqual({ address: "계약서 주소", primaryEmployeeId: 15 });
 });
 
 it("blocks the first multi-baby allocation on a booked active client and sends nothing", async () => {
