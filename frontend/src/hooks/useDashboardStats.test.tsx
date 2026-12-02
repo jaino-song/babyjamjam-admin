@@ -126,6 +126,42 @@ describe("useDashboardDue", () => {
         expect(result.current.data?.pageParams).toEqual([1, 2]);
     });
 
+    it("preserves the refreshed first page when pagination overlaps an in-flight refresh", async () => {
+        const initial = { ...duePage(1, 2), counts: { starting: 7, ending: 0, total: 7 } };
+        const refreshed = {
+            ...duePage(1, 2, "2026-06-11"),
+            stats: data(3),
+            counts: { starting: 8, ending: 0, total: 8 },
+        };
+        const second = { ...refreshed, page: 2, data: duePage(2, 2, refreshed.asOf).data };
+        let releaseRefresh!: (response: { data: DashboardDue }) => void;
+        getDue
+            .mockResolvedValueOnce({ data: initial })
+            .mockImplementationOnce(() => new Promise((resolve) => { releaseRefresh = resolve; }))
+            .mockResolvedValueOnce({ data: second });
+        const { client, wrapper } = setup();
+        const { result } = renderHook(useDashboardDue, { wrapper });
+        await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+
+        const key = dashboardQueryKeys.due(50, "2026-06-10");
+        let callsWhileRefreshing = 0;
+        await act(async () => {
+            const refresh = client.invalidateQueries({ queryKey: key });
+            const nextPage = result.current.fetchNextPage();
+            callsWhileRefreshing = getDue.mock.calls.length;
+            releaseRefresh({ data: refreshed });
+            await refresh;
+            // The panel checks the sentinel again when the refresh settles.
+            if ((await nextPage).hasNextPage) await result.current.fetchNextPage();
+        });
+
+        expect(client.getQueryData(key)).toEqual({ pages: [refreshed, second], pageParams: [1, 2] });
+        expect(callsWhileRefreshing).toBe(2);
+        expect(getDue.mock.calls.map(([, options]) => options?.params)).toEqual([
+            { page: 1, limit: 50 }, { page: 1, limit: 50 }, { page: 2, limit: 50 },
+        ]);
+    });
+
     it("has no next page for an empty response with totalPages zero", async () => {
         getDue.mockResolvedValue({ data: duePage(1, 0) });
         const { wrapper } = setup();

@@ -108,8 +108,19 @@ export default function DashboardPage() {
     router.replace(nextQuery ? `/dashboard?${nextQuery}` : "/dashboard", { scroll: false });
   }, [router, searchParams]);
 
-  const loadMore = useCallback(() => void fetchNextPage(), [fetchNextPage]);
+  const [loadMoreRequest, setLoadMoreRequest] = useState<ReturnType<typeof fetchNextPage>>();
+  const loadMore = useCallback(() => {
+    setLoadMoreRequest(fetchNextPage());
+  }, [fetchNextPage]);
   const retry = useCallback(() => void refetch(), [refetch]);
+
+  useEffect(() => {
+    if (!loadMoreRequest) return;
+    // Let the sentinel disarm for a render even when Query batches fetch state changes.
+    void loadMoreRequest.then(() => {
+      setLoadMoreRequest((current) => current === loadMoreRequest ? undefined : current);
+    });
+  }, [loadMoreRequest]);
 
   const handleSelectClient = useCallback((client: Client) => {
     setSelection({ urlClientId: dashboardClientIdParam, client });
@@ -213,7 +224,7 @@ export default function DashboardPage() {
               onRetry={retry}
               selectedId={selectedClientData?.id}
               onSelect={handleSelectClient}
-              hasMore={hasNextPage && !isError}
+              hasMore={hasNextPage && !isError && !loadMoreRequest}
               onLoadMore={loadMore}
               isFetchingMore={isFetchingNextPage}
             />

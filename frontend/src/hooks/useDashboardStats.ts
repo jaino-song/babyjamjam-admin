@@ -1,6 +1,7 @@
 "use client";
 
 import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useCallback } from "react";
 
 import type { DashboardDueInfo } from "@babyjamjam/shared/utils/dashboard-due-window";
 
@@ -65,7 +66,7 @@ export function useDashboardDue() {
   const day = isoDateInKorea(useKoreaToday());
   const limit = 50;
 
-  return useInfiniteQuery({
+  const query = useInfiniteQuery({
     queryKey: dashboardQueryKeys.due(limit, day),
     queryFn: async ({ pageParam }) => {
       const { data } = await api.get<DashboardDue>("/dashboard/due", {
@@ -78,4 +79,12 @@ export function useDashboardDue() {
     placeholderData: keepPreviousData,
     staleTime: 5 * 60 * 1000,
   });
+
+  const { fetchNextPage: fetchQueryNextPage } = query;
+  const fetchNextPage = useCallback(
+    () => fetchQueryNextPage({ cancelRefetch: false }),
+    [fetchQueryNextPage],
+  );
+
+  return { ...query, fetchNextPage };
 }
