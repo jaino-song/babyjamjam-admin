@@ -714,6 +714,7 @@ export default function NewClientPage() {
     historicalMaxOrdinal: allocationSnapshot?.historicalMaxOrdinal,
   }), [showsVoucherAllocation, allocationSnapshot, store.type, resolvedVoucherYear, voucherPriceInfos, babyDraft, providerIds]);
   const providerCapacity = resolvedDraft.rules?.providerCapacity ?? null;
+  const hasSavedAllocation = allocationSnapshot?.fetalConfirmation === "CONFIRMED";
   const latestProviderCapacity = useRef(providerCapacity);
   useEffect(() => {
     latestProviderCapacity.current = providerCapacity;
@@ -785,10 +786,15 @@ export default function NewClientPage() {
       (showsVoucherAllocation && store.type && isPriceLoading)
     ) return;
 
-    pendingContractSecondaryIdRef.current = null;
     // A fallback picker can still be visible before the catalog admits a one-provider type.
-    if (showsVoucherAllocation && getVoucherTypeProviderCapacity(hydratedStore.type) === 1) return;
+    if (showsVoucherAllocation && getVoucherTypeProviderCapacity(hydratedStore.type) === 1) {
+      pendingContractSecondaryIdRef.current = null;
+      return;
+    }
+    // Prefilling a confirmed allocation makes the save require an admitting catalog.
+    if (showsVoucherAllocation && hasSavedAllocation && providerCapacity === null) return;
 
+    pendingContractSecondaryIdRef.current = null;
     const assignedIds = [hydratedStore.primaryEmployeeId, ...Object.values(hydratedStore.babyDraft.extraProviders)];
     if (
       hydratedStore.primaryEmployeeId != null &&
@@ -803,6 +809,7 @@ export default function NewClientPage() {
     editingContractDocument,
     allVoucherPrices,
     employees,
+    hasSavedAllocation,
     isAllVoucherPricesFetching,
     isAllVoucherPricesLoading,
     isEmployeesLoading,
@@ -919,7 +926,6 @@ export default function NewClientPage() {
   });
   const allocationProblem = getClientAllocationProblem({ shouldWriteAllocation, resolvedDraft, isEditMode, allocationVersion });
   const allocationProblemField = allocationProblem?.field === "voucherIssuanceYear" ? "voucherYear" : allocationProblem?.field;
-  const hasSavedAllocation = allocationSnapshot?.fetalConfirmation === "CONFIRMED";
   const showsRecordOwners = showsVoucherAllocation && resolvedDraft.allocation.status === "resolved"
     && (!isEditMode || hasSavedAllocation || shouldWriteAllocation);
   const historicalStaff = getHistoricalClientStaff(allocationSnapshot);

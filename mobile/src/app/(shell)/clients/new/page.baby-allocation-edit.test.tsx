@@ -31,6 +31,7 @@ let mockContractPrefill: Record<string, unknown>;
 let mockEmployeesLoading: boolean;
 let mockLoadingPriceType: string | undefined;
 let mockMissingCatalogYear: number | undefined;
+let mockUseVoucherPriceQuery: boolean;
 const mockBuildClientEditPrefill = jest.fn(() => mockContractPrefill);
 
 jest.mock("next/navigation", () => ({
@@ -45,14 +46,21 @@ jest.mock("@/hooks/useClients", () => ({
 jest.mock("@/hooks/useEmployees", () => ({
   useEmployees: () => ({ data: mockEmployeesLoading ? undefined : mockEmployees, isLoading: mockEmployeesLoading }),
 }));
-jest.mock("@/hooks/useVoucherData", () => ({
-  ...jest.requireActual("@/hooks/useVoucherData"),
-  useAllVoucherPrices: () => ({ data: mockEmpty }),
-  useOutOfPocketPriceInfos: () => ({ data: mockEmpty }),
-  useVoucherPriceInfos: (type: string, year: number) => type === mockLoadingPriceType
-    ? { isLoading: true }
-    : { data: year === mockMissingCatalogYear ? mockEmpty : mockPrices[type] },
-}));
+jest.mock("@/hooks/useVoucherData", () => {
+  const actual = jest.requireActual<typeof import("@/hooks/useVoucherData")>("@/hooks/useVoucherData");
+  return {
+    ...actual,
+    useAllVoucherPrices: () => ({ data: mockEmpty }),
+    useOutOfPocketPriceInfos: () => ({ data: mockEmpty }),
+    useVoucherPriceInfos(type: string, year: number) {
+      const query = actual.useVoucherPriceInfos(mockUseVoucherPriceQuery ? type : "", year);
+      if (mockUseVoucherPriceQuery) return query;
+      return type === mockLoadingPriceType
+        ? { isLoading: true }
+        : { data: year === mockMissingCatalogYear ? mockEmpty : mockPrices[type] };
+    },
+  };
+});
 jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("@/hooks/useServiceRecords", () => ({}));
 jest.mock("@/providers/LocaleProvider", () => ({ useLocale: () => "ko" }));
@@ -86,6 +94,7 @@ jest.mock("@/components/app/clients/EmployeeAutocomplete", () => ({
 
 const get = jest.fn<ReturnType<typeof api.get>, Parameters<typeof api.get>>();
 const getYears = jest.fn<ReturnType<typeof api.get>, []>();
+const getPrice = jest.fn<ReturnType<typeof api.get>, Parameters<typeof api.get>>();
 const getContract = jest.mocked(eformsignApi.getDocument);
 const allocationBodySizeCheck = jest.mocked(isClientAllocationBodyTooLarge);
 const { isClientAllocationBodyTooLarge: realAllocationBodySizeCheck } = jest.requireActual<
@@ -208,14 +217,18 @@ beforeEach(() => {
   store.getState().reset();
   get.mockReset();
   getYears.mockReset().mockResolvedValue({ data: mockYears });
-  jest.mocked(api.get).mockReset().mockImplementation((...args) =>
-    args[0] === "/voucher-price-infos/years" ? getYears() : get(...args),
-  );
+  getPrice.mockReset();
+  jest.mocked(api.get).mockReset().mockImplementation((...args) => {
+    if (args[0] === "/voucher-price-infos/years") return getYears();
+    if (args[0] === "/voucher-price-infos/type") return getPrice(...args);
+    return get(...args);
+  });
   getContract.mockReset();
   mockContractPrefill = {};
   mockEmployeesLoading = false;
   mockLoadingPriceType = undefined;
   mockMissingCatalogYear = undefined;
+  mockUseVoucherPriceQuery = false;
   mockBuildClientEditPrefill.mockClear();
   allocationBodySizeCheck.mockReset().mockImplementation(realAllocationBodySizeCheck);
   mockUpdateClient.mockReset().mockResolvedValue({ id: 7 });
@@ -549,6 +562,70 @@ it("saves the contract secondary with an address-only edit while voucher years a
   save();
   expect(await saved()).toEqual({ address: "인천시 연수구", secondaryEmployeeId: 13 });
   expect(secondaryBeforeSave).toBe("13");
+});
+
+const catalogRefusal = "해당 연도에 등록된 바우처 유형을 선택해 주세요.";
+const editedAddress = "인천시 연수구";
+const next = () => fireEvent.click(screen.getByRole("button", { name: "다음" }));
+
+async function openConfirmedWithMissingProvisionalCatalog() {
+  mockUseVoucherPriceQuery = true;
+  const finishVoucherYears = deferVoucherYears();
+  getPrice.mockImplementation(async (_path, config) => ({
+    data: config?.params.year === 2025 ? mockPrices["B가2형"] : [],
+  }));
+  const { queryClient } = await open(confirmed({
+    ...signedContract({ secondaryEmployeeName: "이보조" }),
+    secondaryEmployee: null,
+    providers: [providers[0]],
+    babyAssignments: twins.map((baby) => ({ ...baby, providerSlot: 0 })),
+  }));
+  await waitFor(() => {
+    expect(mockBuildClientEditPrefill).toHaveBeenCalled();
+    expect(queryClient.getQueryData(voucherQueryKeys.voucherPriceInfos("B가2형", 2026))).toEqual([]);
+  });
+  expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status).toBe("pending");
+  return finishVoucherYears;
+}
+
+it("saves only the address while the confirmed client's provisional catalog is empty", async () => {
+  await openConfirmedWithMissingProvisionalCatalog();
+  choose(field("address"), editedAddress);
+  next();
+  expect(provider(1)).toBeEnabled();
+  const secondaryBeforeSave = store.getState().secondaryEmployeeId;
+  next();
+  await act(async () => {
+    const button = screen.queryByRole("button", { name: "저장" });
+    if (button) fireEvent.click(button);
+  });
+
+  expect({
+    refusal: screen.queryByText(catalogRefusal)?.textContent ?? null,
+    patches: mockUpdateClient.mock.calls.length,
+  }).toEqual({ refusal: null, patches: 1 });
+  expect(secondaryBeforeSave).toBeNull();
+  expect(dto()).toEqual({ address: editedAddress });
+});
+
+it("applies and saves the pending confirmed contract secondary once the final catalog admits the type", async () => {
+  const finishVoucherYears = await openConfirmedWithMissingProvisionalCatalog();
+  choose(field("address"), editedAddress);
+  next();
+  expect(provider(1)).toHaveDisplayValue("미배정");
+
+  finishVoucherYears([2025]);
+  await waitFor(() => expect(provider(1)).toHaveDisplayValue("이보조"));
+  expect(provider(1)).toBeEnabled();
+  next();
+  save();
+  expect(await saved()).toMatchObject({
+    address: editedAddress,
+    providers: [providers[0], { slot: 1, employeeId: 13 }],
+    voucherIssuanceYear: 2025,
+    expectedAllocationVersion: "opening-version",
+  });
+  expect(dto()).not.toHaveProperty("secondaryEmployeeId");
 });
 
 it("prefills and saves a legacy contract secondary without waiting for voucher prices", async () => {
