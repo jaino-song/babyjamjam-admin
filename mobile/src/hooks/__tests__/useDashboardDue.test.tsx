@@ -839,6 +839,44 @@ describe("dashboard projection during the first load and day change", () => {
     await refetchNewerName(dashboard, nextDay);
   });
 
+  it("does not replay an edit from an earlier placeholder period at the next rollover", async () => {
+    const dashboard = dashboardFixture();
+    const { queryClient, result, rerender, wrapper } = dashboard;
+    const dayTwoRequest = rollOver(dashboard);
+    const change = startClientChange("edit", wrapper);
+    const displayedName = () => result.current.data?.rows.find(({ id }) => id === clientWithType.id)?.name;
+
+    await change.started();
+    await waitFor(() => expect(displayedName()).toBe(editedName));
+    expect(change.mutation().isPending).toBe(true);
+    expect(result.current.data?.asOf).toBe(summary.asOf);
+
+    change.succeed();
+    await waitFor(() => expect(change.mutation().isSuccess).toBe(true));
+    rerender();
+    expect(displayedName()).toBe(editedName);
+    expect(result.current.data?.asOf).toBe(summary.asOf);
+
+    const reconciled = { ...editedDue, asOf: nextDay };
+    act(() => dayTwoRequest.resolve(asPage(reconciled)));
+    await waitFor(() => expect(result.current.data?.asOf).toBe(nextDay));
+    expect(displayedName()).toBe(editedName);
+
+    const newer = await refetchNewerName(dashboard, nextDay);
+
+    const dayThree = "2026-06-12";
+    deferGet();
+    koreaToday.mockReturnValue(new Date("2026-06-11T15:00:00Z"));
+    rerender();
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(queryClient.getQueryState(dashboardQueryKeys.due(dayThree))).toMatchObject({
+      data: undefined, status: "pending", fetchStatus: "fetching",
+    });
+    expect(change.mutation().isSuccess).toBe(true);
+    expect(result.current.data?.asOf).toBe(nextDay);
+    expect(displayedName()).toBe(newer.rows.find(({ id }) => id === clientWithType.id)?.name);
+  });
+
   it("does not replay an old succeeded edit over newer previous-day data at rollover", async () => {
     const dashboard = dashboardFixture();
     const oldEdit = await settleDayOneEdit(dashboard);
