@@ -5,6 +5,7 @@ import { REVIEW_EMPTY_LABEL } from "@babyjamjam/service-record-ui";
 import type {
     ServiceRecordEditHouseholdRecordRef,
     ServiceRecordEditPreviewHousehold,
+    ServiceRecordEditPreviewHouseholdSession,
     ServiceRecordEditPreviewPeriod,
 } from "@babyjamjam/shared/types/service-record";
 
@@ -20,7 +21,7 @@ import type {
 } from "@/features/service-records/types";
 
 import type { PendingChangeRow, PendingSessionChange } from "./pending-session-changes";
-import { describeScheduleBlockingReasons } from "./service-record-blocking-reasons";
+import { describeScheduleBlockingReasons, formatSessionIndices } from "./service-record-blocking-reasons";
 
 const SOURCE_COMPONENT = "ServiceRecordEditPreviewDialog";
 const DEFAULT_DATA_COMPONENT = "desktop_service-record-admin_edit-preview-dialog";
@@ -74,15 +75,21 @@ function hasPeriodChange({ before, after }: ServiceRecordEditPreviewPeriod): boo
 function buildHouseholdRows(
     household: ServiceRecordEditPreviewHousehold,
     recordLabel: (record: ServiceRecordEditHouseholdRecordRef) => string,
+    editedMovedDates: ReadonlyMap<number, { before: string | undefined; after: string | undefined }>,
 ) {
-    const rows: { key: string; label: string; period?: ServiceRecordEditPreviewPeriod }[] = [];
+    const rows: {
+        key: string;
+        label: string;
+        period?: ServiceRecordEditPreviewPeriod;
+        session?: ServiceRecordEditPreviewHouseholdSession;
+    }[] = [];
     if (hasPeriodChange(household.client)) {
         rows.push({ key: "client", label: "고객 정보의 서비스 기간", period: household.client });
     }
     for (const schedule of household.schedules) {
         rows.push({ key: `schedule:${schedule.scheduleId}`, label: `${formatAssignmentName(schedule.employeeName)} 일정`, period: schedule });
     }
-    for (const { record, edited, period, assignmentPeriods, storesPlan } of household.records) {
+    for (const { record, edited, period, assignmentPeriods, storesPlan, sessions, signedSessions } of household.records) {
         if (edited) continue;
         const label = `${recordLabel(record)} 기록지`;
         if (hasPeriodChange(period)) {
@@ -95,7 +102,36 @@ function buildHouseholdRows(
                 period: assignment,
             });
         }
-        if (storesPlan) {
+        const sameMoveIndexes: number[] = [];
+        const differingSessions: ServiceRecordEditPreviewHouseholdSession[] = [];
+        for (const session of sessions ?? []) {
+            const movedDates = editedMovedDates.get(session.sessionIndex);
+            if (movedDates?.before === session.before.slice(0, 10) && movedDates.after === session.after.slice(0, 10)) {
+                sameMoveIndexes.push(session.sessionIndex);
+            } else {
+                differingSessions.push(session);
+            }
+        }
+        if (sameMoveIndexes.length > 0) {
+            rows.push({
+                key: `same-move:${record.caseId}`,
+                label: `${label} · ${formatSessionIndices(sameMoveIndexes)} 서비스 제공일이 똑같이 바뀌어요.`,
+            });
+        }
+        for (const session of differingSessions.sort((left, right) => left.sessionIndex - right.sessionIndex)) {
+            rows.push({
+                key: `session:${record.caseId}:${session.sessionIndex}`,
+                label: `${label} · ${session.sessionIndex}회차 서비스 제공일`,
+                session,
+            });
+        }
+        if (signedSessions?.length) {
+            rows.push({
+                key: `signed-sessions:${record.caseId}`,
+                label: `${label} · ${formatSessionIndices(signedSessions.map(({ sessionIndex }) => sessionIndex))}는 이미 제출되었거나 서명된 기록이에요. 날짜만 바뀌고 서명은 그대로 유지돼요.`,
+            });
+        }
+        if (storesPlan && !sessions?.length) {
             rows.push({ key: `plan:${record.caseId}`, label: `${label} · 지금 회차 날짜가 그대로 저장돼요.` });
         }
     }
@@ -192,7 +228,6 @@ export function ServiceRecordEditPreviewDialog({
     const servicePeriod = editedRecord
         ? (hasPeriodChange(editedRecord.period) ? editedRecord.period : undefined)
         : preview?.period;
-    const householdRows = household ? buildHouseholdRows(household, recordLabel) : [];
     const blockingReasons = preview?.blockingReasons ?? [];
     const hasBlockingReasons = blockingReasons.length > 0;
     const contentChanges = preview?.contentChanges ?? {
@@ -218,6 +253,12 @@ export function ServiceRecordEditPreviewDialog({
             sessionIndexes.add(index);
         }
     }
+    const householdRows = household ? buildHouseholdRows(household, recordLabel, new Map(
+        [...movedSessionIndexes].map((index) => [index, {
+            before: beforeDates.get(index)?.slice(0, 10),
+            after: afterDates.get(index)?.slice(0, 10),
+        }]),
+    )) : [];
     const movedAssignmentIds = new Set(preview?.after.sessions
         .filter((session) => movedSessionIndexes.has(session.sessionIndex))
         .map((session) => session.assignmentId) ?? []);
@@ -402,12 +443,18 @@ export function ServiceRecordEditPreviewDialog({
                                 <section data-component={`${dataComponent}_content_household`} data-slot="household" className="flex flex-col gap-2">
                                     <h3 data-component={`${dataComponent}_content_household_title`} data-slot="title" className="text-sm font-semibold text-v3-dark">같은 가정에 함께 바뀌는 내용</h3>
                                     <ul data-component={`${dataComponent}_content_household_list`} data-slot="household-list" className="list-disc space-y-1 pl-5 text-sm text-v3-text-muted">
-                                        {householdRows.map(({ key, label, period }) => (
+                                        {householdRows.map(({ key, label, period, session }) => (
                                             <li key={key} data-component={`${dataComponent}_content_household_item`} data-slot="household-item">
                                                 {label}
                                                 {period ? <>
                                                     {" · "}
                                                     <PeriodChange period={period} dataComponent={`${dataComponent}_content_household_item`} />
+                                                </> : null}
+                                                {session ? <>
+                                                    {" · "}
+                                                    <span data-component={`${dataComponent}_content_household_item_before`} data-slot="before" className="text-v3-text-muted font-medium">{formatSessionDate(session.before)}</span>
+                                                    {" → "}
+                                                    <span data-component={`${dataComponent}_content_household_item_after`} data-slot="after" className="font-bold text-v3-burgundy">{formatSessionDate(session.after)}</span>
                                                 </> : null}
                                             </li>
                                         ))}

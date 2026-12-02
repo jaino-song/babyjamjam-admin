@@ -127,6 +127,19 @@ const middleMoveHousehold: NonNullable<ServiceRecordEditPreviewResponse["househo
         { ...otherHouseholdRecord, period: unchangedPeriod, assignmentPeriods: [] },
     ],
 };
+const sameMove = { sessionIndex: 1, before: "2026-07-10", after: "2026-07-13" };
+const differingMove = { ...sameMove, before: "2026-07-09" };
+const signedSession = { sessionIndex: 1, hasSignature: true, signedAt: "2026-07-10T01:00:00Z", submittedAt: null };
+const siblingMoveRecord = { ...otherHouseholdRecord, period: unchangedPeriod, assignmentPeriods: [] };
+
+function renderSiblingSessionRows(...records: NonNullable<ServiceRecordEditPreviewResponse["household"]>["records"]) {
+    render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} caseLabels={{ "case-2": "둘째" }}
+        data-component={DATA_COMPONENT} preview={{ ...preview, household: {
+            ...middleMoveHousehold, records: [middleMoveHousehold.records[0], ...records],
+        } }} />);
+    const section = screen.getByRole("heading", { name: HOUSEHOLD_TITLE }).closest("section")!;
+    return within(section).getAllByRole("listitem");
+}
 
 describe("ServiceRecordEditPreviewDialog", () => {
     it("lists the client period, the caregiver schedule and the other record's period", () => {
@@ -189,6 +202,64 @@ describe("ServiceRecordEditPreviewDialog", () => {
         const rows = within(section).getAllByRole("listitem");
         expect(rows).toHaveLength(1);
         expect(rows[0]).toHaveTextContent("둘째 기록지 · 지금 회차 날짜가 그대로 저장돼요.");
+    });
+
+    it("summarises the other record's sessions that move the same way", () => {
+        const rows = renderSiblingSessionRows({ ...siblingMoveRecord, sessions: [sameMove] });
+        expect(rows.map((row) => row.textContent)).toEqual([
+            "둘째 기록지 · 1회차 서비스 제공일이 똑같이 바뀌어요.",
+        ]);
+    });
+
+    it("lists the other record's session whose earlier date differed, before and after", () => {
+        const rows = renderSiblingSessionRows({ ...siblingMoveRecord, sessions: [differingMove] });
+        expect(rows.map((row) => row.textContent)).toEqual([
+            "둘째 기록지 · 1회차 서비스 제공일 · 07.09(목) → 07.13(월)",
+        ]);
+        const base = `${DATA_COMPONENT}_content_household_item`;
+        expect(rows[0]).toHaveAttribute("data-component", base);
+        expect(rows[0]).toHaveAttribute("data-slot", "household-item");
+        const before = rows[0].querySelector('span[data-slot="before"]');
+        const after = rows[0].querySelector('span[data-slot="after"]');
+        expect(before).toHaveAttribute("data-component", `${base}_before`);
+        expect(before).toHaveTextContent(/^07\.09\(목\)$/);
+        expect(after).toHaveAttribute("data-component", `${base}_after`);
+        expect(after).toHaveTextContent(/^07\.13\(월\)$/);
+    });
+
+    it("says the other record's submitted or signed session keeps its signature", () => {
+        const rows = renderSiblingSessionRows({ ...siblingMoveRecord, sessions: [sameMove], signedSessions: [signedSession] });
+        expect(rows[1]?.textContent).toBe("둘째 기록지 · 1회차는 이미 제출되었거나 서명된 기록이에요. 날짜만 바뀌고 서명은 그대로 유지돼요.");
+    });
+
+    it("shows session rows instead of the stored-plan line", () => {
+        const rows = renderSiblingSessionRows({ ...siblingMoveRecord, storesPlan: true, sessions: [sameMove] });
+        expect(rows.map((row) => row.textContent)).toEqual([
+            "둘째 기록지 · 1회차 서비스 제공일이 똑같이 바뀌어요.",
+        ]);
+    });
+
+    it("orders the summary, differing dates and signed sessions separately for each sibling", () => {
+        const rows = renderSiblingSessionRows({
+            ...siblingMoveRecord,
+            sessions: [
+                { sessionIndex: 3, before: "2026-07-14", after: "2026-07-15" },
+                sameMove,
+                { sessionIndex: 2, before: "2026-07-13", after: "2026-07-14" },
+            ],
+            signedSessions: [signedSession],
+        }, {
+            ...siblingMoveRecord,
+            record: { caseId: "case-3", babyName: "셋째" },
+            sessions: [differingMove],
+        });
+        expect(rows.map((row) => row.textContent)).toEqual([
+            "둘째 기록지 · 1회차 서비스 제공일이 똑같이 바뀌어요.",
+            "둘째 기록지 · 2회차 서비스 제공일 · 07.13(월) → 07.14(화)",
+            "둘째 기록지 · 3회차 서비스 제공일 · 07.14(화) → 07.15(수)",
+            "둘째 기록지 · 1회차는 이미 제출되었거나 서명된 기록이에요. 날짜만 바뀌고 서명은 그대로 유지돼요.",
+            "셋째 기록지 · 1회차 서비스 제공일 · 07.09(목) → 07.13(월)",
+        ]);
     });
 
     it("omits the household section when nothing outside the edited record changes", () => {

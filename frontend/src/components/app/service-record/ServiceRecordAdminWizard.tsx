@@ -1042,6 +1042,9 @@ export function ServiceRecordAdminWizard({
             setPending(EMPTY_PENDING);
             setPreviewOpen(false);
             publishServiceRecordRevisionSync({ caseId: result.caseId, caseVersion: result.caseVersion });
+            for (const { caseId, caseVersion } of result.siblings ?? []) {
+                publishServiceRecordRevisionSync({ caseId, caseVersion });
+            }
             // `busy` keeps the editor locked while this loads; only a failed load needs the reload prompt.
             try { await refresh(); }
             catch {

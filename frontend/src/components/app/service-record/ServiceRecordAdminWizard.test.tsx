@@ -2,6 +2,7 @@ import { adminServiceRecordEditApi } from "@/features/service-records/api/admin-
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { createKrBusinessDayCalendar, KR_BUILTIN_CALENDAR as KR_BUILTIN_CALENDAR_FOR_TEST, KR_BUILTIN_HOLIDAYS } from "@/lib/date/business-days";
 import { subscribeServiceRecordCaseChanges } from "@/features/service-records/case-events";
+import { publishServiceRecordRevisionSync } from "@/features/service-records/revision-sync";
 import { AdminServiceRecordEditApiError } from "@/features/service-records/types";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
@@ -23,6 +24,10 @@ import type { AdminServiceRecordEditChanges, AdminServiceRecordEditState } from 
 jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("@/features/service-records/case-events", () => ({
     subscribeServiceRecordCaseChanges: jest.fn(() => () => undefined),
+}));
+jest.mock("@/features/service-records/revision-sync", () => ({
+    ...jest.requireActual("@/features/service-records/revision-sync"),
+    publishServiceRecordRevisionSync: jest.fn(),
 }));
 jest.mock("@babyjamjam/shared/utils/service-record-schedule", () => {
     const actual = jest.requireActual("@babyjamjam/shared/utils/service-record-schedule");
@@ -643,6 +648,7 @@ describe("per-session administrator editing", () => {
     beforeEach(() => {
         jest.mocked(subscribeServiceRecordCaseChanges).mockReset();
         jest.mocked(subscribeServiceRecordCaseChanges).mockImplementation(() => () => undefined);
+        jest.mocked(publishServiceRecordRevisionSync).mockClear();
         // The server stores what was sent; date moves add a serviceDate override per moved session.
         sentChanges = {};
         movedDates = {};
@@ -1922,6 +1928,55 @@ describe("per-session administrator editing", () => {
             return result;
         }
 
+        async function confirmHouseholdPreview() {
+            const period = {
+                before: { startDate: "2026-07-10", endDate: "2026-07-14" },
+                after: { startDate: "2026-07-10", endDate: "2026-07-15" },
+            };
+            jest.mocked(adminServiceRecordEditApi.previewDraft).mockResolvedValueOnce({
+                ...confirmPreviewResponse,
+                household: {
+                    client: period,
+                    schedules: [],
+                    records: ["case-1", "case-2", "case-3"].map((caseId) => ({
+                        record: { caseId, babyName: null }, edited: caseId === "case-1",
+                        fingerprint: `${caseId}-fingerprint`, period, assignmentPeriods: [], storesPlan: false,
+                    })),
+                },
+            } as Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>);
+            await openWithPending();
+            await startCommit();
+            confirmInPreview();
+            await waitFor(() => expect(screen.getByRole("button", { name: "기본정보 수정" })).toBeEnabled());
+        }
+
+        it("announces each sibling after a household confirm", async () => {
+            jest.mocked(adminServiceRecordEditApi.confirmDraft).mockResolvedValueOnce({
+                ...confirmResult,
+                status: "confirmed",
+                documentStatus: "waiting_for_completion",
+                siblings: [
+                    { caseId: "case-2", caseVersion: 4, revisionId: null, revisionNumber: null, documentStatus: "not_required" },
+                    { caseId: "case-3", caseVersion: 7, revisionId: null, revisionNumber: null, documentStatus: "not_required" },
+                ],
+            });
+            await confirmHouseholdPreview();
+
+            expect(jest.mocked(publishServiceRecordRevisionSync).mock.calls).toEqual([
+                [{ caseId: "case-1", caseVersion: 2 }],
+                [{ caseId: "case-2", caseVersion: 4 }],
+                [{ caseId: "case-3", caseVersion: 7 }],
+            ]);
+        });
+
+        it("announces only the edited record when the confirm has no siblings", async () => {
+            await confirmHouseholdPreview();
+
+            expect(jest.mocked(publishServiceRecordRevisionSync).mock.calls).toEqual([
+                [{ caseId: "case-1", caseVersion: 2 }],
+            ]);
+        });
+
         it("opens a blocking modal for a newer case version and 확인 reloads and clears the pending edits", async () => {
             const { container } = await openWithPending();
 
@@ -2168,6 +2223,7 @@ describe("per-session administrator editing", () => {
             expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정중");
             expect(screen.getByRole("button", { name: "수정 확정" })).toBeEnabled();
             expect(global.fetch).not.toHaveBeenCalled();
+            expect(adminServiceRecordEditApi.discardDraft).not.toHaveBeenCalled();
         });
 
         it.each([
