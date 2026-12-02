@@ -28,7 +28,7 @@ import {
   useVoucherYears,
   type VoucherPriceInfo,
 } from "@/hooks/useVoucherData";
-import type { ClientAllocationWrite, CreateClientDto, ServiceStatus, UpdateClientDto } from "@/lib/client/types";
+import type { Client, ClientAllocationWrite, CreateClientDto, ServiceStatus, UpdateClientDto } from "@/lib/client/types";
 import {
   getServiceStatusFormOptions,
   SERVICE_STATUS_BOOKING_HELPER,
@@ -38,17 +38,27 @@ import { api } from "@/lib/api/client";
 import { EmployeeAutocomplete } from "@/components/app/clients/EmployeeAutocomplete";
 import { ClientBabyRecordOwnerControl } from "@/components/app/clients/ClientBabyRecordOwnerControl";
 import {
+  babyField,
   changeClientProvider,
   clientProviderLabel,
   clientRecordLabel,
+  clientRecordRankLabel,
+  CLIENT_ALLOCATION_STALE_MESSAGE,
   CLIENT_PROVIDER_FIELDS,
   CLIENT_PROVIDER_SLOTS,
   getClientAllocationProblem,
   getClientProviderExcludeIds,
+  getHistoricalClientStaff,
+  getInitialClientProviderIds,
   getProviderSlotView,
+  getSavedClientBabyRows,
+  hasClientAllocationProjection,
+  isFirstMultiBabyAllocation,
   MAX_CLIENT_BABY_COUNT,
+  openClientBabyDraft,
   resolveClientAllocationIntent,
   resolveClientBabyDraft,
+  type ClientBabyDraft,
 } from "@/components/app/clients/client-baby-allocation";
 import {
   buildClientUpdatePayload,
@@ -62,7 +72,9 @@ import { EmployeeFormDialog } from "@/components/app/employees/EmployeeFormDialo
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button, ButtonLoadingContent } from "@/components/ui/button";
 import { FormNativeSelect } from "@/components/app/ui/form-section";
+import { LoadingState } from "@/components/app/ui/LoadingState";
 import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
+import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { TogglePill } from "@/components/app/ui/toggle-pill";
 import { Input } from "@/components/app/v3/Input";
 import { useEmployees, type Employee } from "@/hooks/useEmployees";
@@ -110,6 +122,8 @@ const PHONE_DUPLICATE_CHECK_RETRY_DELAY_MS = 1000;
 // Backend `scheduleCode` on a 409 when a service-day change cannot be re-laid automatically.
 const MANUAL_SCHEDULE_REQUIRED_CODE = "REALIGNMENT_REQUIRES_MANUAL_SCHEDULE";
 const PHONE_DUPLICATE_CHECK_FAILED_MESSAGE = "문제가 발생했어요. 새로고침 해주세요.";
+const FIRST_MULTI_BABY_ALLOCATION_MESSAGE = "이미 서비스 중인 고객의 아기별 기록지 배정은 PC 화면에서 해 주세요.";
+const BABY_RETIREMENT_MODAL_BASE = "mobile_clients-new_screen_root_baby-retirement-confirmation";
 
 const WIZARD_STEPS = [
   { title: "기본 정보", desc: "고객님의 기본 정보를 입력해주세요." },
@@ -296,7 +310,18 @@ export default function NewClientPage() {
   const locale = useLocale();
   const createClient = useCreateClient();
   const updateClient = useUpdateClient();
-  const { data: editingClient } = useClient(editingClientId ?? 0);
+  const {
+    data: fetchedClient,
+    isError: failedToLoadClient,
+    isFetching: isFetchingClient,
+    refetch: refetchClient,
+  } = useClient(editingClientId ?? 0, { freshOnMount: true });
+  // Do not replace the opening snapshot when the query refetches under an open draft.
+  const [openedClient, setOpenedClient] = useState<Client>();
+  const editingClient = openedClient?.id === editingClientId ? openedClient : undefined;
+  const isLoadingEditForm = isEditMode && !editingClient;
+  const allocationSnapshot = editingClient && hasClientAllocationProjection(editingClient) ? editingClient : undefined;
+  const allocationVersion = allocationSnapshot?.allocationVersion;
   const { data: employees = [], isLoading: isEmployeesLoading } = useEmployees({
     refetchOnMount: "always",
   });
@@ -414,11 +439,15 @@ export default function NewClientPage() {
     return () => { mountedRef.current = false; };
   }, []);
   const [pendingDurationConfirmation, setPendingDurationConfirmation] = useState<string | null>(null);
+  const [pendingBabyRetirement, setPendingBabyRetirement] = useState<string | null>(null);
+  const confirmedBabyRetirementRef = useRef<string | null>(null);
   const [pendingUnavailableEmployeeConfirmation, setPendingUnavailableEmployeeConfirmation] = useState<{
     employees: Array<{ id: number; name: string }>;
     confirmedPeriod?: string;
   } | null>(null);
   const [errorState, setErrorState] = useState<NormalizedApiError | null>(null);
+  const [allocationSaveMessage, setAllocationSaveMessage] = useState<string | null>(null);
+  const [hasStaleAllocation, setHasStaleAllocation] = useState(false);
   const [failedAllocation, setFailedAllocation] = useState<ClientAllocationWrite>();
   const [clearedAllocationFields, setClearedAllocationFields] = useState<ReadonlySet<ClientWizardFieldId>>(() => new Set());
   const [validatedAllocationField, setValidatedAllocationField] = useState<ClientWizardFieldId>();
@@ -433,6 +462,7 @@ export default function NewClientPage() {
   // The client as the edit form was opened on it. An edit sends only what differs from it, so a field the
   // backend changed meanwhile (the end date, on a session delay) is not written back. Cleared with the form.
   const editBaselineRef = useRef<ClientUpdateFormFields | null>(null);
+  const babyDraftBaselineRef = useRef<ClientBabyDraft | null>(null);
   // The prices the form filled in from its price table while staff had touched nothing, so the table's own
   // fill on open is not mistaken for an edit. `editBaselineRef` keeps the STORED prices untouched.
   const openingTablePricesRef = useRef<Pick<ClientUpdateFormFields, "fullPrice" | "grant" | "actualPrice"> | null>(null);
@@ -500,12 +530,18 @@ export default function NewClientPage() {
     hasUserEditedServicePeriodRef.current = false;
     serviceDaysEditedRef.current = false;
     editBaselineRef.current = null;
+    babyDraftBaselineRef.current = null;
+    setOpenedClient(undefined);
     openingTablePricesRef.current = null;
     previousServicePeriodRef.current = null;
     submissionInFlightRef.current = false;
     setPendingDurationConfirmation(null);
+    setPendingBabyRetirement(null);
+    confirmedBabyRetirementRef.current = null;
     setStartDateConfirmation(null);
     setErrorState(null);
+    setAllocationSaveMessage(null);
+    setHasStaleAllocation(false);
     setFailedAllocation(undefined);
     setClearedAllocationFields(new Set());
     setValidatedAllocationField(undefined);
@@ -582,9 +618,15 @@ export default function NewClientPage() {
   // 편집 모드: 기존 client 데이터를 wizard store에 1회 하이드레이트 (editingClient.id 변경 시 재실행).
   // pricesManuallyEdited=true 로 두어 voucherPriceInfos 자동 입력 effect가 저장된 요금을 덮어쓰지 못하게 한다.
   useEffect(() => {
+    const editingClient = fetchedClient?.id === editingClientId ? fetchedClient : undefined;
     if (!editingClient) return;
     if (lastHydratedIdRef.current === editingClient.id) return;
     lastHydratedIdRef.current = editingClient.id;
+    setOpenedClient(editingClient);
+    const providerIds = getInitialClientProviderIds(editingClient);
+    const nextBabyDraft = openClientBabyDraft(editingClient);
+    babyDraftBaselineRef.current = nextBabyDraft;
+    setBabyDraft(nextBabyDraft);
     hasUserEditedServicePeriodRef.current = false;
     serviceDaysEditedRef.current = false;
     previousServicePeriodRef.current = null;
@@ -596,8 +638,8 @@ export default function NewClientPage() {
       birthDate: normalizeIsoDate(editingClient.birthDate),
       address: editingClient.address || null,
       phone: editingClient.phone || null,
-      primaryEmployeeId: editingClient.primaryEmployee?.id ?? null,
-      secondaryEmployeeId: editingClient.secondaryEmployee?.id ?? null,
+      primaryEmployeeId: providerIds[0],
+      secondaryEmployeeId: providerIds[1],
       type: editingClient.type ?? "",
       duration: editingClient.duration,
       fullPrice: editingClient.fullPrice ?? "",
@@ -621,8 +663,8 @@ export default function NewClientPage() {
     setField("birthDate", normalizeIsoDate(editingClient.birthDate));
     setField("address", editingClient.address ?? "");
     setField("phone", editingClient.phone ?? "");
-    setField("primaryEmployeeId", editingClient.primaryEmployee?.id ?? null);
-    setField("secondaryEmployeeId", editingClient.secondaryEmployee?.id ?? null);
+    setField("primaryEmployeeId", providerIds[0]);
+    setField("secondaryEmployeeId", providerIds[1]);
     setField("type", editingClient.type ?? "");
     setField("duration", editingClient.duration);
     setField("fullPrice", editingClient.fullPrice ?? "");
@@ -639,7 +681,7 @@ export default function NewClientPage() {
     setField("serviceStatus", editingClient.serviceStatus ?? "pre_booking");
     setField("areaId", editingClient.areaId ?? "");
     setPricesManuallyEdited(Boolean(editingClient.fullPrice || editingClient.grant || editingClient.actualPrice));
-  }, [editingClient, setField, setPricesManuallyEdited]);
+  }, [editingClientId, fetchedClient, setBabyDraft, setField, setPricesManuallyEdited]);
 
   useEffect(() => {
     if (!editingClient?.eDocId || !editingContractDocument) return;
@@ -648,8 +690,9 @@ export default function NewClientPage() {
     const prefill = buildClientEditPrefillFromEformsignDocument(editingContractDocument);
     const hasPricePrefill = Boolean(prefill.fullPrice || prefill.grant || prefill.actualPrice);
     const initialVoucherType = resolveVoucherTypeValue(prefill.type);
+    const canPrefillStaff = editingClient.providers === undefined;
 
-    if ((prefill.primaryEmployeeName || prefill.secondaryEmployeeName) && isEmployeesLoading) {
+    if (canPrefillStaff && (prefill.primaryEmployeeName || prefill.secondaryEmployeeName) && isEmployeesLoading) {
       return;
     }
 
@@ -668,16 +711,6 @@ export default function NewClientPage() {
     const matchedDuration = matchedVoucherPrice?.duration ? Number(matchedVoucherPrice.duration) : undefined;
     const voucherType = initialVoucherType ?? resolveVoucherTypeValue(matchedVoucherPrice?.type);
     const voucherDuration = Number.isFinite(matchedDuration) ? matchedDuration : prefill.duration;
-    const primaryEmployee = findEmployeeByContractPrefill(
-      employees,
-      prefill.primaryEmployeeName,
-      prefill.primaryEmployeePhone,
-    );
-    const secondaryEmployee = findEmployeeByContractPrefill(
-      employees,
-      prefill.secondaryEmployeeName,
-      prefill.secondaryEmployeePhone,
-    );
     const hydratedStore = useClientWizardStore.getState();
 
     if (!hydratedStore.birthday && prefill.birthday) setField("birthday", normalizeBirthdayIsoDate(prefill.birthday) ?? prefill.birthday);
@@ -693,13 +726,17 @@ export default function NewClientPage() {
     if (!hydratedStore.endDate && prefill.endDate && !hasUserEditedServicePeriodRef.current) {
       setField("endDate", toIsoDate(prefill.endDate));
     }
-    if (hydratedStore.primaryEmployeeId == null && primaryEmployee) setField("primaryEmployeeId", primaryEmployee.id);
-    if (hydratedStore.secondaryEmployeeId == null && secondaryEmployee) setField("secondaryEmployeeId", secondaryEmployee.id);
+    if (canPrefillStaff) {
+      const primaryEmployee = findEmployeeByContractPrefill(employees, prefill.primaryEmployeeName, prefill.primaryEmployeePhone);
+      const secondaryEmployee = findEmployeeByContractPrefill(employees, prefill.secondaryEmployeeName, prefill.secondaryEmployeePhone);
+      if (hydratedStore.primaryEmployeeId == null && primaryEmployee) setField("primaryEmployeeId", primaryEmployee.id);
+      if (hydratedStore.secondaryEmployeeId == null && secondaryEmployee) setField("secondaryEmployeeId", secondaryEmployee.id);
+    }
     if (hasPricePrefill) {
       setPricesManuallyEdited(true);
     }
   }, [
-    editingClient?.eDocId,
+    editingClient,
     editingContractDocument,
     allVoucherPrices,
     employees,
@@ -813,44 +850,57 @@ export default function NewClientPage() {
     store.type || "",
     resolvedVoucherYear,
   );
-  const isCreatingVoucher = !isEditMode && store.voucherClient;
+  const showsVoucherAllocation = store.voucherClient && (!isEditMode || Boolean(allocationSnapshot));
   const providerIds = useMemo(() => ({
     0: store.primaryEmployeeId,
     1: store.secondaryEmployeeId,
     ...babyDraft.extraProviders,
   }), [store.primaryEmployeeId, store.secondaryEmployeeId, babyDraft.extraProviders]);
   const resolvedDraft = useMemo(() => resolveClientBabyDraft({
-    type: isCreatingVoucher ? store.type : "",
+    type: showsVoucherAllocation ? store.type : "",
     year: resolvedVoucherYear,
     catalogCodes: voucherPriceInfos?.flatMap(({ type }) => type ? [type] : []) ?? [],
     draft: babyDraft,
     ids: providerIds,
-    babies: [],
-    historicalMaxOrdinal: undefined,
-  }), [isCreatingVoucher, store.type, resolvedVoucherYear, voucherPriceInfos, babyDraft, providerIds]);
+    babies: allocationSnapshot?.babies ?? [],
+    historicalMaxOrdinal: allocationSnapshot?.historicalMaxOrdinal,
+  }), [showsVoucherAllocation, allocationSnapshot, store.type, resolvedVoucherYear, voucherPriceInfos, babyDraft, providerIds]);
   const providerCapacity = resolvedDraft.rules?.providerCapacity ?? null;
   const latestProviderCapacity = useRef(providerCapacity);
   useEffect(() => {
     latestProviderCapacity.current = providerCapacity;
   }, [providerCapacity]);
-  // U2 writes on create only. Create intent does not compare an edit baseline.
-  const shouldWriteAllocation = !isEditMode && resolveClientAllocationIntent({
-    isEditMode: false,
+  const shouldWriteAllocation = showsVoucherAllocation && resolveClientAllocationIntent({
+    isEditMode,
+    fetalConfirmation: allocationSnapshot?.fetalConfirmation,
     current: store,
-    baseline: store,
+    baseline: editBaselineRef.current ?? store,
     draft: babyDraft,
-    baselineDraft: babyDraft,
+    baselineDraft: babyDraftBaselineRef.current ?? babyDraft,
     voucherYear,
   });
-  const allocationProblem = getClientAllocationProblem({ shouldWriteAllocation, resolvedDraft, isEditMode });
+  const allocationProblem = getClientAllocationProblem({ shouldWriteAllocation, resolvedDraft, isEditMode, allocationVersion });
   const allocationProblemField = allocationProblem?.field === "voucherIssuanceYear" ? "voucherYear" : allocationProblem?.field;
+  const hasSavedAllocation = allocationSnapshot?.fetalConfirmation === "CONFIRMED";
+  const showsRecordOwners = showsVoucherAllocation && resolvedDraft.allocation.status === "resolved"
+    && (!isEditMode || hasSavedAllocation || shouldWriteAllocation);
+  const historicalStaff = getHistoricalClientStaff(allocationSnapshot);
+  const employeeNames = useMemo(() => {
+    const names = new Map<number, string>();
+    for (const employee of [editingClient?.primaryEmployee, editingClient?.secondaryEmployee, ...employees]) {
+      if (employee) names.set(employee.id, employee.name);
+    }
+    return names;
+  }, [editingClient, employees]);
   const providerLabels = useMemo(() => {
-    const names = new Map(employees.map(({ id, name }) => [id, name]));
     return new Map(resolvedDraft.providers.map(({ slot, employeeId }) => {
-      const name = names.get(employeeId);
+      const name = employeeNames.get(employeeId);
       return [slot, name ? `${clientProviderLabel(slot)} · ${name}` : clientProviderLabel(slot)] as const;
     }));
-  }, [employees, resolvedDraft.providers]);
+  }, [employeeNames, resolvedDraft.providers]);
+  const retirementKey = resolvedDraft.payload && resolvedDraft.retiringBabies.length > 0
+    ? JSON.stringify([store.type, resolvedDraft.payload.fetalType, resolvedDraft.payload.babyCount])
+    : null;
   const {
     data: outOfPocketPriceInfos,
     isLoading: isOutOfPocketPriceLoading,
@@ -1052,7 +1102,7 @@ export default function NewClientPage() {
   };
 
   const changeProvider = (slot: ProviderSlot, employeeId: number | null) => {
-    if (isEditMode) {
+    if (isEditMode && !allocationSnapshot) {
       if (slot === 0 || slot === 1) setField(CLIENT_PROVIDER_FIELDS[slot], employeeId);
       return;
     }
@@ -1216,6 +1266,24 @@ export default function NewClientPage() {
       locale: locale === "en" ? "en-US" : "ko-KR",
       operation: "mutation",
     });
+    if (capturedKey !== lastInitializedFormKeyRef.current || !mountedRef.current) return;
+    const problem = normalized.problem;
+    if (editingClientId !== null && normalized.status === 409
+      && problem?.errors?.some(({ pointer }) => pointer === "/expectedAllocationVersion")) {
+      // Refetch the cache, but keep the open draft and its original version.
+      // The user must reopen before any further save, as on desktop.
+      setHasStaleAllocation(true);
+      setFailedAllocation(submitted);
+      setClearedAllocationFields(new Set());
+      setCurrentStep(1);
+      setErrorState({
+        ...normalized,
+        message: CLIENT_ALLOCATION_STALE_MESSAGE,
+        problem: { ...problem, errors: problem.errors.filter(({ pointer }) => pointer !== "/expectedAllocationVersion") },
+      });
+      void refetchClient();
+      return;
+    }
     // Only the initial update may open confirmations or silently retry a lock.
     const lock = normalized.problem?.startDateLock;
     if (
@@ -1285,9 +1353,10 @@ export default function NewClientPage() {
     setIsRetryingStartDate(true);
     try {
       const { startDateDto, employeeDto } = splitEmployeeChangeFromStartDateChange(remembered.dto);
+      const retryDto: UpdateClientDto = { ...startDateDto, startDateChangeMode };
       await updateClient.mutateAsync({
         id: remembered.id,
-        dto: { ...startDateDto, startDateChangeMode },
+        dto: retryDto,
       });
       if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
       if (employeeDto) {
@@ -1321,7 +1390,8 @@ export default function NewClientPage() {
     } catch (err: unknown) {
       if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
       setStartDateConfirmation(null);
-      await handleMutationError(err, remembered.dto.expectedEndDate !== undefined, false, capturedKey);
+      const submitted = remembered.dto.providers === undefined ? undefined : remembered.dto;
+      await handleMutationError(err, remembered.dto.expectedEndDate !== undefined, false, capturedKey, undefined, undefined, submitted);
     } finally {
       startDateRetryInFlightRef.current = false;
       setIsRetryingStartDate(false);
@@ -1337,7 +1407,9 @@ export default function NewClientPage() {
     confirmedUnavailableEmployeeIds?: number[],
   ) => {
     if (submissionInFlightRef.current || hasUnknownMutationOutcome
-      || startDateConfirmation || startDateRetryInFlightRef.current) return;
+      || startDateConfirmation || startDateRetryInFlightRef.current
+      || hasStaleAllocation || isLoadingEditForm) return;
+    setAllocationSaveMessage(null);
     // The saved period and its duration check depend on the branch calendar.
     if (!calendarReady || endDateUnsupported) {
       // Close the confirmations so they do not hide the calendar notice.
@@ -1354,6 +1426,27 @@ export default function NewClientPage() {
 
     setPendingUnavailableEmployeeConfirmation(null);
     const submittedAllocation = shouldWriteAllocation ? resolvedDraft.payload : undefined;
+    if (shouldWriteAllocation && (!submittedAllocation || (isEditMode && !allocationVersion))) {
+      setPendingDurationConfirmation(null);
+      setAllocationSaveMessage(CLIENT_ALLOCATION_STALE_MESSAGE);
+      return;
+    }
+    if (isFirstMultiBabyAllocation({
+      isEditMode,
+      client: allocationSnapshot,
+      shouldWriteAllocation,
+      allocation: resolvedDraft.allocation,
+    })) {
+      setPendingDurationConfirmation(null);
+      setErrorState(null);
+      setAllocationSaveMessage(FIRST_MULTI_BABY_ALLOCATION_MESSAGE);
+      return;
+    }
+    if (submittedAllocation && retirementKey !== null && confirmedBabyRetirementRef.current !== retirementKey) {
+      setPendingDurationConfirmation(null);
+      setPendingBabyRetirement(retirementKey);
+      return;
+    }
     submissionInFlightRef.current = true;
     let endDateGuardSent = false;
     let updateDto: UpdateClientDto | undefined;
@@ -1361,6 +1454,7 @@ export default function NewClientPage() {
 
     try {
       const fresh = await refreshForSave();
+      if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
       setCalendarSaveFailed(!fresh.ok);
       if (!fresh.ok) {
         // Close the duration dialog so it does not hide the calendar notice.
@@ -1482,6 +1576,9 @@ export default function NewClientPage() {
           baseline: editBaseline,
           current: currentForm,
           allowBusinessDayMismatch: hasMismatch && confirmedPeriod === periodKey,
+          allocation: submittedAllocation && allocationVersion
+            ? { ...submittedAllocation, expectedAllocationVersion: allocationVersion }
+            : undefined,
         });
         endDateGuardSent = updateDto.expectedEndDate !== undefined;
         await updateClient.mutateAsync({ id: editingClientId, dto: updateDto });
@@ -1518,6 +1615,7 @@ export default function NewClientPage() {
   const isBookingUnconfirmed = !isEditMode || editingClient?.bookingConfirmedAt == null;
   const clientsReturnHref = editingClientId !== null ? `/clients?id=${editingClientId}` : "/clients";
   const isSaving = createClient.isPending || updateClient.isPending || isNavigationPending || isRetryingStartDate;
+  const saveProblemMessage = errorState?.message ?? allocationSaveMessage;
   const structuredErrors = useMemo(
     () => presentClientWizardErrors(errorState?.problem?.errors ?? [], locale, failedAllocation)
       .filter(({ fieldId }) => !fieldId || !clearedAllocationFields.has(fieldId)),
@@ -1580,16 +1678,18 @@ export default function NewClientPage() {
   });
 
   useEffect(() => {
-    if (!errorState) return;
+    if (!saveProblemMessage) return;
 
     const timeoutId = window.setTimeout(() => {
       errorSummaryRef.current?.scrollIntoView?.({ block: "start" });
       errorSummaryRef.current?.focus();
     }, 0);
     return () => window.clearTimeout(timeoutId);
-  }, [errorState]);
+  }, [errorState, saveProblemMessage]);
 
   const focusWizardField = (fieldId: ClientWizardFieldId) => {
+    // A fixed-count reduction has no numeric control. The fetal type drives its count.
+    if (fieldId === "babyCount" && resolvedDraft.minimumCount === undefined) fieldId = "fetalType";
     const focusTarget = () => {
       const element = document.getElementById(fieldId);
       const target = element?.matches("input,select,button,textarea,[tabindex]")
@@ -1632,7 +1732,17 @@ export default function NewClientPage() {
     handleStepChange(activeStep + 1);
   };
 
-  const isPrimaryDisabled = isSaving || hasUnknownMutationOutcome || (isLastStep && (!calendarReady || endDateUnsupported));
+  const isPrimaryDisabled = isSaving || isLoadingEditForm || hasUnknownMutationOutcome
+    || (isLastStep && (hasStaleAllocation || !calendarReady || endDateUnsupported));
+  const fetalTypeMessage = allocationMessage("fetalType")
+    ?? (resolvedDraft.minimumCount === undefined ? allocationMessage("babyCount") : null);
+  const savedBabySlots = pendingBabyRetirement && allocationSnapshot
+    ? new Map(getSavedClientBabyRows(allocationSnapshot).map(({ field, providerSlot }) => [field, providerSlot]))
+    : undefined;
+  const savedProviderIds = savedBabySlots && allocationSnapshot
+    && (allocationSnapshot.providers !== undefined || allocationSnapshot.serviceStatus !== "terminated")
+    ? getInitialClientProviderIds(allocationSnapshot)
+    : undefined;
 
   return (
     <>
@@ -1681,7 +1791,7 @@ export default function NewClientPage() {
             </div>
 
             <div className={styles.formScroll} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll">
-              {errorState ? (
+              {saveProblemMessage ? (
                 <Alert
                   ref={errorSummaryRef}
                   id={CLIENT_WIZARD_ERROR_SUMMARY_ID}
@@ -1695,7 +1805,7 @@ export default function NewClientPage() {
                   tabIndex={-1}
                 >
                   <AlertDescription data-component={`${CLIENT_WIZARD_ERROR_SUMMARY_ID}_description`}>
-                    <p data-component={`${CLIENT_WIZARD_ERROR_SUMMARY_ID}_message`}>{errorState.message}</p>
+                    <p data-component={`${CLIENT_WIZARD_ERROR_SUMMARY_ID}_message`}>{saveProblemMessage}</p>
                     {structuredErrors.length > 0 ? (
                       <ul data-component={`${CLIENT_WIZARD_ERROR_SUMMARY_ID}_items`}>
                         {structuredErrors.map((problemError, index) => {
@@ -1730,7 +1840,7 @@ export default function NewClientPage() {
                         })}
                       </ul>
                     ) : null}
-                    {errorState.problem?.requestId ? (
+                    {errorState?.problem?.requestId ? (
                       <p data-component={`${CLIENT_WIZARD_ERROR_SUMMARY_ID}_request-id`}>
                         {locale === "en" ? "Request ID" : "요청 ID"}: {errorState.problem.requestId}
                       </p>
@@ -1744,7 +1854,16 @@ export default function NewClientPage() {
                 </Alert>
               ) : null}
 
-              {activeStep === 0 ? (
+              {isLoadingEditForm ? (
+                failedToLoadClient && !isFetchingClient ? (
+                  <QueryErrorState
+                    dataComponent="mobile_clients-new_screen_root_page_wizard_form-scroll_client-load-error"
+                    onRetry={() => { void refetchClient(); }}
+                  />
+                ) : (
+                  <LoadingState label="불러오는 중" data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_client-loading" />
+                )
+              ) : activeStep === 0 ? (
                 <>
                   <div className={styles.formCard} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card">
                     <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_name-field" label="이름" htmlFor="name" required slot={fieldMessages.slot("name")}>
@@ -1883,17 +2002,17 @@ export default function NewClientPage() {
                         options={[
                           { value: "", label: "선택하세요" },
                           ...VOUCHER_TYPE_SELECT_OPTIONS,
-                          ...(isCreatingVoucher ? D_VOUCHER_TYPE_OPTIONS : []),
+                          ...(showsVoucherAllocation ? D_VOUCHER_TYPE_OPTIONS : []),
                         ]}
                         {...allocationControlProps("type", allocationMessage("type"))}
                       />
                     </Field> : null}
-                    {isCreatingVoucher ? (
+                    {showsVoucherAllocation ? (
                       <Field
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_fetal-type-field"
                         label="태아 유형"
                         htmlFor="fetalType"
-                        slot={allocationMessage("fetalType")}
+                        slot={fetalTypeMessage}
                       >
                         <FormNativeSelect
                           id="fetalType"
@@ -1911,11 +2030,11 @@ export default function NewClientPage() {
                             clearAllocationFields("fetalType", "babyCount");
                             setBabyDraft((current) => ({ ...current, fetalType: option.fetalType }));
                           }}
-                          {...allocationControlProps("fetalType", allocationMessage("fetalType"))}
+                          {...allocationControlProps("fetalType", fetalTypeMessage)}
                         />
                       </Field>
                     ) : null}
-                    {isCreatingVoucher && resolvedDraft.minimumCount !== undefined ? (
+                    {showsVoucherAllocation && resolvedDraft.minimumCount !== undefined ? (
                       <Field
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_baby-count-field"
                         label="실제 아기 수"
@@ -1982,7 +2101,10 @@ export default function NewClientPage() {
                     {CLIENT_PROVIDER_SLOTS.map((slot) => {
                       const field = CLIENT_PROVIDER_FIELDS[slot];
                       const message = allocationMessage(field);
-                      const view = getProviderSlotView({ slot, capacity: providerCapacity, hasMessage: Boolean(message) });
+                      const historicalEmployee = slot === 0 || slot === 1 ? historicalStaff?.[slot] : undefined;
+                      const view = getProviderSlotView({
+                        slot, capacity: providerCapacity, hasHistoricalEmployee: Boolean(historicalEmployee), hasMessage: Boolean(message),
+                      });
                       if (view === "hidden") return null;
                       const suffix = slot === 0 ? "primary-field" : slot === 1 ? "secondary-field" : `provider-${slot}-field`;
                       const base = `mobile_clients-new_screen_root_page_wizard_form-scroll_employee-card_${suffix}`;
@@ -1994,7 +2116,7 @@ export default function NewClientPage() {
                         <Field key={slot} data-component={base} label={label}
                           htmlFor={view === "disabled" ? field : undefined} messageFor={field} slot={message}>
                           {view === "disabled" ? (
-                            <Input id={field} data-component={`${base}_input`} disabled value="" error={Boolean(message)} {...controlProps} />
+                            <Input id={field} data-component={`${base}_input`} disabled value={historicalEmployee?.name ?? ""} error={Boolean(message)} {...controlProps} />
                           ) : (
                             <div id={field} role="group" aria-label={label} aria-describedby={controlProps["aria-describedby"]}>
                               <EmployeeAutocomplete
@@ -2019,7 +2141,7 @@ export default function NewClientPage() {
                     })}
                   </div>
 
-                  {isCreatingVoucher && resolvedDraft.allocation.status === "resolved" ? (
+                  {showsRecordOwners ? (
                     <div className={styles.formCard} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_record-owner-card" data-slot="form-card">
                       <div className={styles.formCardTitle} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_record-owner-card_card-title" data-slot="form-card-title">
                         서비스 제공기록지 담당
@@ -2285,6 +2407,41 @@ export default function NewClientPage() {
         onCancel={() => { void retryStartDateChange("RESTART"); }}
         onConfirm={() => retryStartDateChange("MOVE")}
       />
+      <MobileTwoButtonModal
+        data-component={BABY_RETIREMENT_MODAL_BASE}
+        open={pendingBabyRetirement !== null && pendingBabyRetirement === retirementKey}
+        title="아기 수 변경 확인"
+        description="아기 수를 줄이면 아래 아기의 담당 배정이 해제돼요. 계속할까요?"
+        cancelLabel="취소"
+        confirmLabel="확인"
+        confirmVariant="default"
+        actionOrder="cancel-confirm"
+        onOpenChange={(open) => { if (!open) setPendingBabyRetirement(null); }}
+        onCancel={() => setPendingBabyRetirement(null)}
+        onConfirm={() => {
+          if (pendingBabyRetirement === null || pendingBabyRetirement !== retirementKey) return;
+          confirmedBabyRetirementRef.current = pendingBabyRetirement;
+          setPendingBabyRetirement(null);
+          void handleComplete();
+        }}
+      >
+        {savedBabySlots ? (
+          <ul data-component={`${BABY_RETIREMENT_MODAL_BASE}_affected-babies`} data-slot="affected-babies" className="grid gap-1">
+            {resolvedDraft.retiringBabies.map(({ babyId, rank }) => {
+              const slot = savedBabySlots.get(babyField({ babyId }));
+              const employeeId = slot === 0 || slot === 1 ? savedProviderIds?.[slot]
+                : allocationSnapshot?.providers?.find((provider) => provider.slot === slot)?.employeeId;
+              const owner = slot == null ? "미배정"
+                : (employeeId == null ? undefined : employeeNames.get(employeeId)) ?? clientProviderLabel(slot);
+              return (
+                <li key={babyId} data-component={`${BABY_RETIREMENT_MODAL_BASE}_affected-babies_baby-${rank}`}>
+                  {clientRecordRankLabel(rank)} · {owner}
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
+      </MobileTwoButtonModal>
       <MobileTwoButtonModal
         data-component="mobile_clients-new_screen_root_duration-confirmation"
         open={pendingDurationConfirmation !== null}

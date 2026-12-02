@@ -1,0 +1,446 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createProblemDetails } from "@babyjamjam/shared";
+
+import { clientQueryKeys } from "@/hooks/useClients";
+import { api } from "@/lib/api/client";
+import type { Client } from "@/lib/client/types";
+import { eformsignApi } from "@/services/api";
+import { useClientWizardStore as store } from "@/stores/client-wizard-store";
+
+import NewClientPage from "./page";
+
+const mockUpdateClient = jest.fn();
+const mockPush = jest.fn();
+const mockSearchParams = new URLSearchParams("clientId=7");
+const mockEmployees = [
+  { id: 11, name: "박주", phone: "01000000011" },
+  { id: 12, name: "김보조", phone: "01000000012" },
+  { id: 13, name: "이보조", phone: "01000000013" },
+  { id: 14, name: "최보조", phone: "01000000014" },
+  { id: 15, name: "새담당", phone: "01000000015" },
+];
+const mockYears = [2026];
+const mockPrices = Object.fromEntries(["B가2형", "D가2형"].map((type) => [
+  type, [{ type, duration: "10", fullPrice: "100", grant: "75", actualPrice: "25" }],
+]));
+const mockEmpty: never[] = [];
+let mockContractPrefill: Record<string, unknown>;
+
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: mockPush }),
+  useSearchParams: () => mockSearchParams,
+}));
+jest.mock("@/hooks/useClients", () => ({
+  ...jest.requireActual("@/hooks/useClients"),
+  useCreateClient: () => ({ isPending: false }),
+  useUpdateClient: () => ({ isPending: false, mutateAsync: mockUpdateClient }),
+}));
+jest.mock("@/hooks/useEmployees", () => ({
+  useEmployees: () => ({ data: mockEmployees, isLoading: false }),
+}));
+jest.mock("@/hooks/useVoucherData", () => ({
+  useAllVoucherPrices: () => ({ data: mockEmpty }),
+  useOutOfPocketPriceInfos: () => ({ data: mockEmpty }),
+  useVoucherPriceInfos: (type: string) => ({ data: mockPrices[type] }),
+  useVoucherYears: () => ({ data: mockYears }),
+}));
+jest.mock("@/hooks/useBusinessDayCalendar");
+jest.mock("@/hooks/useServiceRecords", () => ({}));
+jest.mock("@/providers/LocaleProvider", () => ({ useLocale: () => "ko" }));
+jest.mock("@/hooks/use-toast", () => ({ toast: jest.fn() }));
+jest.mock("@/hooks/use-navigation-pending", () => ({
+  useNavigationPending: () => ({ isNavigationPending: false, startNavigation: jest.fn() }),
+}));
+jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn() } }));
+jest.mock("@/services/api", () => ({ eformsignApi: { getDocument: jest.fn() } }));
+jest.mock("@/lib/eformsign/client-prefill", () => ({
+  buildClientEditPrefillFromEformsignDocument: () => mockContractPrefill,
+}));
+jest.mock("@/components/app/employees/EmployeeFormDialog", () => ({ EmployeeFormDialog: () => null }));
+jest.mock("@/components/app/clients/EmployeeAutocomplete", () => ({
+  EmployeeAutocomplete: ({ value, onChange }: { value: number | null; onChange: (id: number | null) => void }) => (
+    <select aria-label="제공인력 검색" value={value ?? ""} onChange={(event) => onChange(Number(event.target.value) || null)}>
+      <option value="">미배정</option>
+      {mockEmployees.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+    </select>
+  ),
+}));
+
+const get = jest.mocked(api.get);
+const getContract = jest.mocked(eformsignApi.getDocument);
+const key = clientQueryKeys.detail(7);
+
+const household = (count: number) => Array.from({ length: count }, (_, i) => ({ babyId: `saved-${i + 1}`, ordinal: i + 1 }));
+const providers = [{ slot: 0, employeeId: 11 }, { slot: 1, employeeId: 12 }] as const;
+const twins = household(2);
+function confirmed(overrides: Partial<Client> = {}): Client {
+  return {
+    id: 7,
+    name: "테스트 고객",
+    birthday: "1990-01-01",
+    dueDate: null,
+    birthDate: null,
+    address: "인천시 남동구",
+    phone: "010-1234-5678",
+    primaryEmployee: mockEmployees[0],
+    secondaryEmployee: mockEmployees[1],
+    voucherClient: true,
+    type: "B가2형",
+    duration: 10,
+    fullPrice: "100",
+    grant: "75",
+    actualPrice: "25",
+    startDate: "2026-11-02",
+    endDate: "2026-11-13",
+    careCenter: false,
+    breastPump: false,
+    serviceStatus: "pre_booking",
+    bookingConfirmedAt: null,
+    eDocId: null,
+    hasSigned: false,
+    documentStatus: null,
+    fetalType: "TWINS",
+    fetalConfirmation: "CONFIRMED",
+    babyCount: 2,
+    babies: twins,
+    providers,
+    historicalMaxOrdinal: 2,
+    babyAssignments: [{ ...twins[0], providerSlot: 0 }, { ...twins[1], providerSlot: 1 }],
+    allocationVersion: "opening-version",
+    ...overrides,
+  };
+}
+
+function unconfirmed(overrides: Partial<Client> = {}): Client {
+  return confirmed({
+    fetalType: null, fetalConfirmation: "UNCONFIRMED", babyCount: 0, babies: [], babyAssignments: [], historicalMaxOrdinal: 0,
+    ...overrides,
+  });
+}
+
+function quadruplets(): Client {
+  const babies = household(5);
+  return confirmed({
+    type: "D가2형", fetalType: "QUADRUPLETS_PLUS", babyCount: 5, babies, historicalMaxOrdinal: 5,
+    providers: [...providers, { slot: 2, employeeId: 13 }, { slot: 3, employeeId: 14 }],
+    babyAssignments: babies.map((baby, index) => ({ ...baby, providerSlot: index === 0 ? 0 : index === 1 ? 3 : 2 })),
+  });
+}
+
+const terminated = () => confirmed({
+  serviceStatus: "terminated",
+  bookingConfirmedAt: "2026-10-01",
+  providers: [],
+  babyAssignments: twins.map((baby) => ({ ...baby, providerSlot: null })),
+});
+const provider = (slot: number) => within(
+  screen.getByRole("group", { name: slot === 0 ? "주 제공인력" : `보조 제공인력 ${slot}` }),
+).getByRole("combobox");
+const field = (id: string) => document.getElementById(id) as HTMLInputElement;
+const go = (step: number) => act(() => store.getState().setCurrentStep(step));
+const choose = (element: HTMLElement, value: string) => fireEvent.change(element, { target: { value } });
+const fetalType = () => screen.getByRole("combobox", { name: "태아 유형" });
+const saveButton = () => screen.getByRole("button", { name: "저장" });
+const save = () => fireEvent.click(saveButton());
+const retirement = () => screen.getByRole("dialog", { name: "아기 수 변경 확인" });
+const dto = () => mockUpdateClient.mock.calls[0]?.[0]?.dto;
+const staleMessage = "담당 배정 정보가 바뀌었어요. 이전 화면으로 돌아갔다가 다시 열어 주세요.";
+
+function renderWizard(queryClient = new QueryClient({
+  defaultOptions: { queries: { staleTime: 30 * 60 * 1000, retry: false } },
+})) {
+  const view = render(<QueryClientProvider client={queryClient}><NewClientPage /></QueryClientProvider>);
+  return { ...view, queryClient };
+}
+
+async function open(client: Client) {
+  get.mockResolvedValue({ data: client });
+  const result = renderWizard();
+  await waitFor(() => expect(field("name")).toHaveValue(client.name));
+  return result;
+}
+
+async function saved() {
+  await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(1));
+  return dto();
+}
+
+function rejectAllocation(pointer: string) {
+  const data = createProblemDetails({
+    code: "REQUEST_CONFLICT",
+    requestId: "req-allocation",
+    errors: [{ pointer, code: "INVALID_VALUE", detail: "현재 아기 및 담당자 배정을 확인해 주세요.", location: "body" }],
+  });
+  mockUpdateClient.mockRejectedValueOnce({ response: { status: 409, data } });
+}
+
+beforeEach(() => {
+  store.getState().reset();
+  get.mockReset();
+  getContract.mockReset();
+  mockContractPrefill = {};
+  mockUpdateClient.mockReset().mockResolvedValue({ id: 7 });
+  mockPush.mockClear();
+});
+
+it("hydrates fetal type, extra providers and owners from a confirmed client", async () => {
+  const client = quadruplets();
+  await open({ ...client, primaryEmployee: mockEmployees[4], secondaryEmployee: null });
+  go(1);
+  expect(fetalType()).toHaveValue("QUADRUPLETS_PLUS");
+  expect(screen.getByRole("spinbutton", { name: "실제 아기 수" })).toHaveValue(5);
+  expect([0, 1, 2, 3].map((slot) => (provider(slot) as HTMLSelectElement).value)).toEqual(["11", "12", "13", "14"]);
+  expect(screen.getByLabelText("첫째 기록지")).toHaveValue("주 제공인력 · 박주");
+  expect(screen.getByLabelText("둘째 기록지")).toHaveValue("3");
+  expect(screen.getByLabelText("다섯째 기록지")).toHaveValue("2");
+});
+
+it("hydrates only from data fetched after mount", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 30 * 60 * 1000, retry: false } } });
+  queryClient.setQueryData(key, confirmed({ name: "캐시 고객", allocationVersion: "cached" }));
+  let finish!: (value: { data: Client }) => void;
+  get.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  renderWizard(queryClient);
+  expect(screen.getByRole("status", { name: "불러오는 중" })).toBeVisible();
+  expect(field("name")).not.toBeInTheDocument();
+  expect(get).toHaveBeenCalledWith("/clients/7");
+  await act(async () => finish({ data: confirmed({ name: "최신 고객", allocationVersion: "fetched" }) }));
+  await waitFor(() => expect(field("name")).toHaveValue("최신 고객"));
+  go(1);
+  choose(provider(0), "15");
+  go(2);
+  save();
+  expect(await saved()).toHaveProperty("expectedAllocationVersion", "fetched");
+});
+
+it("sends `{}` for an untouched confirmed client", async () => {
+  await open(confirmed());
+  go(2);
+  save();
+  expect(await saved()).toEqual({});
+});
+
+it("sends only the address as a legacy diff for a confirmed twin client", async () => {
+  await open(confirmed());
+  choose(field("address"), "인천시 연수구");
+  go(2);
+  save();
+  expect(await saved()).toEqual({ address: "인천시 연수구" });
+});
+
+it("sends the allocation with expectedAllocationVersion and no legacy ids when a provider changes", async () => {
+  await open(confirmed());
+  choose(field("address"), "인천시 연수구");
+  go(1);
+  choose(provider(1), "15");
+  fireEvent.click(screen.getByRole("button", { name: "다음" }));
+  save();
+  const body = await saved();
+  expect(body).toEqual({
+    address: "인천시 연수구",
+    fetalType: "TWINS", babyCount: 2, voucherIssuanceYear: 2026,
+    providers: [{ slot: 0, employeeId: 11 }, { slot: 1, employeeId: 15 }],
+    babyAssignments: [{ babyId: "saved-1", providerSlot: 0 }, { babyId: "saved-2", providerSlot: 1 }],
+    expectedAllocationVersion: "opening-version",
+  });
+  expect(body).not.toHaveProperty("primaryEmployeeId");
+  expect(body).not.toHaveProperty("secondaryEmployeeId");
+  expect(body).not.toHaveProperty("legacyRecordBinding");
+});
+
+it("keeps an unconfirmed B client on the legacy diff until a fetal type is picked", async () => {
+  await open(unconfirmed());
+  go(1);
+  expect(fetalType()).toHaveValue("");
+  choose(provider(1), "15");
+  go(2);
+  save();
+  expect(await saved()).toEqual({ secondaryEmployeeId: 15 });
+  mockUpdateClient.mockClear();
+
+  go(1);
+  choose(fetalType(), "TWINS");
+  go(2);
+  save();
+  expect(await saved()).toMatchObject({ fetalType: "TWINS", expectedAllocationVersion: "opening-version" });
+  expect(dto()).not.toHaveProperty("secondaryEmployeeId");
+});
+
+it("does not resurrect historical staff of a terminated client", async () => {
+  await open(terminated());
+  go(1);
+  expect(screen.getByLabelText("주 제공인력")).toBeDisabled();
+  expect(screen.getByLabelText("주 제공인력")).toHaveValue("박주");
+  expect(screen.getByLabelText("보조 제공인력 1")).toBeDisabled();
+  expect(screen.getByLabelText("보조 제공인력 1")).toHaveValue("김보조");
+  expect(screen.getByLabelText("둘째 기록지")).toHaveDisplayValue("미배정");
+  go(2);
+  save();
+  expect(await saved()).toEqual({});
+});
+
+it("a contract prefill does not fill staff for a terminated client", async () => {
+  mockContractPrefill = { primaryEmployeeName: "새담당", secondaryEmployeeName: "이보조", address: "계약서 주소" };
+  getContract.mockResolvedValue({} as Awaited<ReturnType<typeof eformsignApi.getDocument>>);
+  await open({ ...terminated(), eDocId: "contract", address: null });
+  await waitFor(() => expect(field("address")).toHaveValue("계약서 주소"));
+  go(1);
+  expect(screen.getByLabelText("주 제공인력")).toHaveValue("박주");
+  expect(screen.getByLabelText("보조 제공인력 1")).toHaveValue("김보조");
+  go(2);
+  save();
+  expect(await saved()).toEqual({ address: "계약서 주소" });
+});
+
+it("a contract prefill on a confirmed client saves as a version-guarded allocation", async () => {
+  mockContractPrefill = { type: "B가2형", secondaryEmployeeName: "새담당" };
+  getContract.mockResolvedValue({} as Awaited<ReturnType<typeof eformsignApi.getDocument>>);
+  // The type is missing, but the record projection still owns the staffing slots.
+  await open(confirmed({
+    type: null,
+    eDocId: "contract",
+    providers: [providers[0]],
+    babyAssignments: twins.map((baby) => ({ ...baby, providerSlot: 0 })),
+  }));
+  go(1);
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "바우처 유형" })).toHaveValue("B가2형"));
+  expect(provider(1)).toHaveValue("");
+  go(2);
+  save();
+  expect(await saved()).toMatchObject({
+    type: "B가2형", expectedAllocationVersion: "opening-version", providers: [providers[0]],
+  });
+  expect(dto()).not.toHaveProperty("secondaryEmployeeId");
+});
+
+it("blocks the first multi-baby allocation on a booked active client and sends nothing", async () => {
+  await open(unconfirmed({ serviceStatus: "active", bookingConfirmedAt: "2026-10-01" }));
+  go(1);
+  choose(fetalType(), "TWINS");
+  go(2);
+  save();
+  expect(await screen.findByText("이미 서비스 중인 고객의 아기별 기록지 배정은 PC 화면에서 해 주세요.")).toBeVisible();
+  expect(mockUpdateClient).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["one baby", unconfirmed({ serviceStatus: "active", bookingConfirmedAt: "2026-10-01" }), "SEVERE_SINGLETON", 1],
+  ["a client not yet in service", unconfirmed(), "TWINS", 2],
+  ["a client already confirmed", confirmed({ serviceStatus: "active", bookingConfirmedAt: "2026-10-01" }), "TWINS", 2],
+] as const)("allows the allocation for %s", async (_label, client, fetal, count) => {
+  await open(client);
+  go(1);
+  choose(fetalType(), fetal);
+  choose(provider(1), "15");
+  go(2);
+  save();
+  expect(await saved()).toMatchObject({ fetalType: fetal, babyCount: count, expectedAllocationVersion: "opening-version" });
+});
+
+it("asks before reducing saved babies and sends nothing on cancel", async () => {
+  await open(quadruplets());
+  go(1);
+  choose(screen.getByRole("spinbutton", { name: "실제 아기 수" }), "4");
+  go(2);
+  save();
+  expect(await screen.findByRole("dialog", { name: "아기 수 변경 확인" })).toBeVisible();
+  expect(within(retirement()).getByRole("list")).toHaveTextContent("다섯째 기록지 · 이보조");
+  expect(within(retirement()).getAllByRole("listitem")).toHaveLength(1);
+  fireEvent.click(within(retirement()).getByRole("button", { name: "취소" }));
+  expect(screen.queryByRole("dialog", { name: "아기 수 변경 확인" })).not.toBeInTheDocument();
+  expect(mockUpdateClient).not.toHaveBeenCalled();
+  save();
+  expect(retirement()).toBeVisible();
+});
+
+it("shows a 409 on /babyCount during a reduction on 실제 아기 수", async () => {
+  rejectAllocation("/babyCount");
+  await open(quadruplets());
+  go(1);
+  choose(screen.getByRole("spinbutton", { name: "실제 아기 수" }), "4");
+  go(2);
+  save();
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "아기 수 변경 확인" })).getByRole("button", { name: "확인" }));
+  expect(await saved()).toMatchObject({ babyCount: 4 });
+  const count = await screen.findByRole("spinbutton", { name: "실제 아기 수" });
+  expect(count).toHaveAccessibleDescription("허용되지 않는 값이에요.");
+  choose(count, "5");
+  expect(count).not.toHaveAttribute("aria-invalid", "true");
+});
+
+it("shows the stale message and refetches the client on a 409 for expectedAllocationVersion", async () => {
+  rejectAllocation("/expectedAllocationVersion");
+  const { queryClient } = await open(confirmed());
+  get.mockResolvedValue({ data: confirmed({ allocationVersion: "later-version", name: "다시 가져온 고객" }) });
+  go(1);
+  choose(provider(1), "15");
+  go(2);
+  save();
+  expect(await screen.findByText(staleMessage)).toBeVisible();
+  expect(screen.queryByText(/허용되지 않는 값이에요/)).not.toBeInTheDocument();
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(queryClient.getQueryData<Client>(key)?.allocationVersion).toBe("later-version"));
+
+  go(2);
+  expect(saveButton()).toBeDisabled();
+  save();
+  expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+  expect(store.getState().name).toBe("테스트 고객");
+});
+
+it("retries a start-date lock with the providers body intact", async () => {
+  mockUpdateClient.mockRejectedValueOnce({
+    response: {
+      status: 409,
+      data: {
+        ...createProblemDetails({ code: "SERVICE_RECORD_START_DATE_LOCKED", requestId: "req-allocation-lock" }),
+        startDateLock: { serviceStarted: true, recordedSessionCount: 0 },
+      },
+    },
+  });
+  await open(confirmed());
+  go(1);
+  choose(provider(1), "15");
+  go(2);
+  choose(field("startDate"), "2026-11-03");
+  choose(field("endDate"), "2026-11-16");
+  save();
+  const modal = await screen.findByRole("dialog", { name: "서비스 시작 후 변경" });
+  expect(dto()).toMatchObject({
+    providers: [{ slot: 0, employeeId: 11 }, { slot: 1, employeeId: 15 }],
+    expectedAllocationVersion: "opening-version",
+    expectedEndDate: "2026-11-13",
+    startDate: "2026-11-03",
+  });
+  fireEvent.click(within(modal).getByRole("button", { name: "진행" }));
+  await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(2));
+  expect(mockUpdateClient.mock.calls[1][0]).toEqual({ id: 7, dto: { ...dto(), startDateChangeMode: "CONFIRM_STARTED" } });
+});
+
+it("returns to the allocation field without sending a PATCH when a version is missing", async () => {
+  await open(confirmed({ allocationVersion: undefined }));
+  go(1);
+  choose(provider(1), "15");
+  go(2);
+  save();
+  expect(await screen.findByText(staleMessage)).toBeVisible();
+  expect(fetalType()).toHaveAccessibleDescription(staleMessage);
+  await waitFor(() => expect(fetalType()).toHaveFocus());
+  expect(mockUpdateClient).not.toHaveBeenCalled();
+});
+
+it("shows a fixed-count retirement conflict on the fetal type when there is no count input", async () => {
+  const detail = "허용되지 않는 값이에요.";
+  rejectAllocation("/babyCount");
+  await open(confirmed());
+  go(1);
+  choose(fetalType(), "SEVERE_SINGLETON");
+  go(2);
+  save();
+  const modal = await screen.findByRole("dialog", { name: "아기 수 변경 확인" });
+  expect(within(modal).getByRole("list")).toHaveTextContent("둘째 기록지 · 김보조");
+  fireEvent.click(within(modal).getByRole("button", { name: "확인" }));
+  expect(await saved()).toMatchObject({ babyCount: 1 });
+  await waitFor(() => expect(fetalType()).toHaveAccessibleDescription(detail));
+});

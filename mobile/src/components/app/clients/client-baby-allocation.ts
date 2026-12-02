@@ -60,6 +60,32 @@ export function babyField(baby: { babyId?: string | null; ordinal?: number }): C
 
 type ClientBabyDraftSnapshot = Pick<Client, "fetalConfirmation" | "fetalType" | "babyCount" | "providers" | "babyAssignments">;
 
+export function hasClientAllocationProjection(client: ClientBabyDraftSnapshot & Pick<Client, "babies" | "historicalMaxOrdinal" | "allocationVersion">): boolean {
+    return client.fetalConfirmation !== undefined || client.fetalType !== undefined || client.babyCount !== undefined
+        || client.providers !== undefined || client.babyAssignments !== undefined || client.babies !== undefined
+        || client.historicalMaxOrdinal !== undefined || client.allocationVersion !== undefined;
+}
+
+type ClientStaffSnapshot = Pick<Client, "providers" | "primaryEmployee" | "secondaryEmployee">;
+
+// ClientFormDialog.tsx:1124–1127. When present, even an empty projection supersedes legacy staff.
+export function getInitialClientProviderIds(client: ClientStaffSnapshot): Pick<ClientProviderIds, 0 | 1> {
+    if (client.providers === undefined) {
+        return { 0: client.primaryEmployee?.id ?? null, 1: client.secondaryEmployee?.id ?? null };
+    }
+    return {
+        0: client.providers.find(({ slot }) => slot === 0)?.employeeId ?? null,
+        1: client.providers.find(({ slot }) => slot === 1)?.employeeId ?? null,
+    };
+}
+
+// ClientFormDialog.tsx:1326–1328. Historical staff are labels, not provider inputs.
+export function getHistoricalClientStaff(client?: ClientStaffSnapshot & Pick<Client, "serviceStatus">) {
+    if (client?.serviceStatus === "terminated" && client.providers?.length === 0) {
+        return [client.primaryEmployee, client.secondaryEmployee] as const;
+    }
+}
+
 export function openClientBabyDraft(client?: ClientBabyDraftSnapshot | null): ClientBabyDraft {
     const fetalType = client?.fetalConfirmation === "CONFIRMED" ? client.fetalType ?? null : null;
     const hasExplicitCount = fetalType === "SEVERE_TRIPLETS_PLUS" || fetalType === "QUADRUPLETS_PLUS";
@@ -188,7 +214,7 @@ export function resolveClientBabyDraft({
 const RECORD_RANK_LABELS = ["첫째 기록지", "둘째 기록지", "셋째 기록지", "넷째 기록지", "다섯째 기록지", "여섯째 기록지"];
 const RECORD_RANK_TEMPLATE = "{rank}번째 기록지";
 export const CLIENT_ALLOCATION_STALE_MESSAGE =
-    "담당 배정 정보가 바뀌었어요. 최신 정보를 확인하려면 창을 닫고 다시 열어 주세요.";
+    "담당 배정 정보가 바뀌었어요. 이전 화면으로 돌아갔다가 다시 열어 주세요.";
 
 export function clientRecordRankLabel(rank: number): string {
     return rank <= RECORD_RANK_LABELS.length

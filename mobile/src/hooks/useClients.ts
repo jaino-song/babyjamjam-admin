@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { api } from "@/lib/api/client";
 import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
@@ -84,12 +84,22 @@ export function useAllClients() {
 }
 
 // Fetch single client by ID
-export function useClient(id: number) {
-    return useQuery<Client>({
+type FreshClientResult = Omit<UseQueryResult<Client>, "data"> & { data: Client | undefined };
+
+export function useClient(id: number): UseQueryResult<Client>;
+export function useClient(id: number, options: { freshOnMount: true }): FreshClientResult;
+export function useClient(id: number, options?: { freshOnMount: true }): FreshClientResult {
+    const result = useQuery<Client>({
         queryKey: clientQueryKeys.detail(id),
         queryFn: () => fetchClient(id),
         enabled: isValidClientId(id),
+        ...(options?.freshOnMount ? { refetchOnMount: "always", staleTime: 0 } as const : {}),
     });
+    if (!options?.freshOnMount) return result;
+    // The wizard snapshots a version for the lifetime of the form. A failed
+    // refetch also changes isFetchedAfterMount, so never pair it with cached data.
+    if (result.isFetchedAfterMount && result.isSuccess && !result.isFetching && !result.isPlaceholderData) return result;
+    return { ...result, data: undefined };
 }
 
 // Fetch filtered clients

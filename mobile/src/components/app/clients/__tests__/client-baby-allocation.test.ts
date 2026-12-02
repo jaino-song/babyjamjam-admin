@@ -12,8 +12,11 @@ import {
     getClientAllocationProblem,
     getClientBabyRows,
     getClientProviderExcludeIds,
+    getHistoricalClientStaff,
+    getInitialClientProviderIds,
     getProviderSlotView,
     getSavedClientBabyRows,
+    hasClientAllocationProjection,
     isFirstMultiBabyAllocation,
     listClientProviders,
     MAX_CLIENT_BABY_COUNT,
@@ -29,6 +32,7 @@ const locale = jest.requireActual<typeof import("../../../../../../frontend/src/
     "../../../../../../frontend/src/texts/ko.json",
 );
 const copy = locale.clients.form["baby-record"];
+const staleCopy = "담당 배정 정보가 바뀌었어요. 이전 화면으로 돌아갔다가 다시 열어 주세요.";
 
 const noProviders: ClientProviderIds = { 0: null, 1: null, 2: null, 3: null };
 const allProviders: ClientProviderIds = { 0: 12, 1: 23, 2: 34, 3: 45 };
@@ -304,11 +308,11 @@ describe("getClientAllocationProblem", () => {
         // ClientFormDialog.tsx:1465–1468: a non-digit D count is unresolved and uses the same copy.
         ["non-digit count", { ...gradeD, draft: draftFor("SEVERE_TRIPLETS_PLUS", "3.5") }, { shouldWriteAllocation: true }, { field: "babyCount", text: copy["required-count"].replace("{min}", "3") }],
         // ClientFormDialog.tsx:1465–1468: unresolved fixed-count type uses the stale message.
-        ["fixed count but invalid persisted projection", { ...twins, babies: snapshot.babies }, { shouldWriteAllocation: true }, { field: "fetalType", text: copy.stale }],
+        ["fixed count but invalid persisted projection", { ...twins, babies: snapshot.babies }, { shouldWriteAllocation: true }, { field: "fetalType", text: staleCopy }],
         // ClientFormDialog.tsx:1471–1472: surface the first row requiring a replacement, before checking version.
         ["owner removed", { ...twins, draft: { ...twins.draft, owners: { "baby-2": 1 } }, ids: { ...allProviders, 1: null } }, { isEditMode: true, shouldWriteAllocation: true }, { field: "baby-2", text: copy["choose-replacement"] }],
         // ClientFormDialog.tsx:1473: write on edit requires an allocation version.
-        ["missing version on edit", twins, { isEditMode: true, shouldWriteAllocation: true }, { field: "fetalType", text: copy.stale }],
+        ["missing version on edit", twins, { isEditMode: true, shouldWriteAllocation: true }, { field: "fetalType", text: staleCopy }],
         // ClientFormDialog.tsx:1455–1474: a complete versioned edit has no problem.
         ["valid versioned edit", twins, { isEditMode: true, shouldWriteAllocation: true, allocationVersion: "v1" }, undefined],
         // ClientFormDialog.tsx:1473–1474: create does not require a version.
@@ -389,6 +393,38 @@ describe("allocationFieldForPointer", () => {
     });
 });
 
+describe("edit provider hydration", () => {
+    const primaryEmployee = { id: 12, name: "이전 주 제공인력" };
+    const secondaryEmployee = { id: 23, name: "이전 보조 제공인력" };
+    const legacy = { primaryEmployee, secondaryEmployee };
+
+    // ClientFormDialog.tsx:1124–1127 and 1205–1208. Optional allocation fields are
+    // separate from the staff summaries a legacy client already carries.
+    it("distinguishes missing optional fields from an explicitly empty projection", () => {
+        expect(hasClientAllocationProjection({})).toBe(false);
+        expect(hasClientAllocationProjection({ providers: [] })).toBe(true);
+        expect(hasClientAllocationProjection({ fetalType: null })).toBe(true);
+        expect(hasClientAllocationProjection({ babies: [] })).toBe(true);
+    });
+
+    // ClientFormDialog.tsx:1124–1127. An empty projection is authoritative.
+    it("hydrates from the projection before the legacy summaries, including empty slots", () => {
+        expect(getInitialClientProviderIds(legacy)).toEqual({ 0: 12, 1: 23 });
+        expect(getInitialClientProviderIds({ ...legacy, providers: [{ slot: 1, employeeId: 34 }] })).toEqual({ 0: null, 1: 34 });
+        expect(getInitialClientProviderIds({ ...legacy, providers: [] })).toEqual({ 0: null, 1: null });
+    });
+
+    // ClientFormDialog.tsx:1326–1328. Both termination and the empty projection are required.
+    it("keeps historical names separate from editable ids only after termination", () => {
+        expect(getHistoricalClientStaff({ ...legacy, serviceStatus: "terminated", providers: [] }))
+            .toEqual([primaryEmployee, secondaryEmployee]);
+        expect(getHistoricalClientStaff({ ...legacy, serviceStatus: "active", providers: [] })).toBeUndefined();
+        expect(getHistoricalClientStaff({ ...legacy, serviceStatus: "terminated" })).toBeUndefined();
+        expect(getHistoricalClientStaff({ ...legacy, serviceStatus: "terminated", providers: [{ slot: 0, employeeId: 34 }] }))
+            .toBeUndefined();
+    });
+});
+
 describe("getProviderSlotView", () => {
     it.each([
         // ClientFormDialog.tsx:1355–1356,1701: both legacy slots are editable with null rules.
@@ -407,6 +443,11 @@ describe("getProviderSlotView", () => {
         [3, 4, false, false, "autocomplete"],
         // ClientFormDialog.tsx:1698,1701,1729: historical employee is shown disabled, even below capacity.
         [0, 1, true, false, "disabled"],
+        // ClientFormDialog.tsx:1698 only treats slots 0 and 1 as historical.
+        [2, 3, true, false, "autocomplete"],
+        // ClientFormDialog.tsx:1700–1701: the second picker is usable at capacity 2, but no extras are shown.
+        [1, 2, false, false, "autocomplete"],
+        [2, 2, false, false, "hidden"],
     ] as const)("slot %i / capacity %s / historical %s / message %s → %s", (slot, capacity, hasHistoricalEmployee, hasMessage, expected) => {
         expect(getProviderSlotView({ slot, capacity, hasHistoricalEmployee, hasMessage })).toBe(expected);
     });
