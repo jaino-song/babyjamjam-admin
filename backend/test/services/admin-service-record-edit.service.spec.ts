@@ -5018,6 +5018,37 @@ describe("AdminServiceRecordEditService resume replan", () => {
             expect(shared.finalizationDueAt).toBe(single.finalizationDueAt);
             expect(shared.tokenExpiryMode).toBe(single.tokenExpiryMode);
         });
+
+        it("a shared-household resume replan corrects periods without moving session dates", async () => {
+            // Session dates were already corrected, but the outgoing assignment still needs its boundary fixed.
+            const source = {
+                ...withHouseholdEnd(datesOnlyCorrectedSource(), "2026-11-03"),
+                sharedHousehold: true,
+            };
+            const { preview, prepare } = await previewAndConfirm(source, await goldenChanges(source));
+            const sessionDates = (sessions: typeof preview.before.sessions) =>
+                sessions.map(({ sessionIndex, serviceDate }) => ({ sessionIndex, serviceDate }));
+
+            expect(preview.blockingReasons).toEqual([]);
+            expect(preview.warnings).toEqual([]);
+            expect(sessionDates(preview.after.sessions)).toEqual(sessionDates(preview.before.sessions));
+            expect(preview.assignmentPeriods?.find(({ assignmentId }) => assignmentId === A_ID)).toMatchObject({
+                before: { endDate: "2026-11-03" },
+                after: { endDate: "2026-10-01" },
+            });
+
+            const plan = prepare();
+            expect(plan).toMatchObject({
+                status: "confirmed",
+                endDate: "2026-11-02",
+                finalizationDueAt: "2026-11-02T11:00:00.000Z",
+                tokenExpiryMode: "raise_only",
+            });
+            expect(plan.assignments.find(({ assignmentId }) => assignmentId === A_ID)).toMatchObject({
+                endDate: "2026-10-01",
+                datesChanged: true,
+            });
+        });
     });
 
     describe("PATCH", () => {
