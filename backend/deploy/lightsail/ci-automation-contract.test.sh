@@ -810,6 +810,7 @@ def quote_form_error(line, quote):
         )
 
     offender = quote.start()
+    plain_start = 0
     value = QUOTED_VALUE_START.match(line)
     if value:
         opener = value.start("quote")
@@ -829,26 +830,36 @@ def quote_form_error(line, quote):
             return offender, item_message
         if line[opener] == "'":
             return opener, 'a key may only be quoted with double quotes ("key": value)'
-        if tail == ":":
+        if re.fullmatch(r" *:", tail):
             return offender, 'a quoted key needs a value on the same line ("key": value)'
         if not tail.startswith(": "):
             return offender, 'a quoted key must be followed directly by a colon and one space ("key": value)'
 
+        # The quoted key is the only quoted text that can precede a generic value error.
+        plain_start = offender
         value_start = offender + 2
+        if line.startswith(" ", value_start):
+            return value_start, "exactly one space is accepted here"
         value_quote = quote.re.search(line, value_start)
         if value_quote is None:
             return offender, item_message
         offender = value_quote.start()
         tag = VALUE_TAG.match(line, value_start)
         if tag:
+            gap = tag[0].find("  ")
+            if gap != -1:
+                return value_start + gap + 1, "exactly one space is accepted here"
             value_start = tag.end()
         if offender == value_start:
             tail_offender, message = quoted_tail_error(line, offender)
             if message:
                 return tail_offender, message
             return offender, (
-                'a quoted key takes an unquoted value ("key": value); remove the quotes around the value'
+                'a quoted key takes an unquoted value ("key": value); '
+                'remove the quotes if the value reads the same without them, otherwise use an unquoted key'
             )
+    if " #" in line[plain_start:offender]:
+        return offender, """comments may not contain ' or "; remove it"""
     return offender, (
         f"{line[offender]} is only accepted as one whole quoted value ending the line "
         '''(key: "text", - 'text', or "key": value); reword the text or quote the whole value'''
@@ -1476,16 +1487,24 @@ def check_mutations(lines):
         '''(key: "text", - 'text', or "key": value); reword the text or quote the whole value'''
     )
     comment = "a comment may not follow a quoted value; put it on its own line"
+    comment_quote = """comments may not contain ' or "; remove it"""
     doubled = "a doubled quote is not accepted; reword the text or use the other kind of quote"
     value_tail = "text follows the closing quote; quote the whole value or reword it"
     item_tail = "text follows the closing quote; reword it so that the whole item is one quoted text"
     key_separator = 'a quoted key must be followed directly by a colon and one space ("key": value)'
     key_quote = 'a key may only be quoted with double quotes ("key": value)'
-    unquoted_value = 'a quoted key takes an unquoted value ("key": value); remove the quotes around the value'
+    key_needs_value = 'a quoted key needs a value on the same line ("key": value)'
+    unquoted_value = (
+        'a quoted key takes an unquoted value ("key": value); '
+        'remove the quotes if the value reads the same without them, otherwise use an unquoted key'
+    )
     nested_item = "a quote is not accepted in a nested item (- - …); use a single-level item or text without quotes"
     unclosed = "this quote is not closed on the same line"
+    one_space = "exactly one space is accepted here"
     quote_diagnostics = (
         ("nested-quoted-item", '    - - "x"', 7, nested_item),
+        ("nested-item-marker-boundaries", '    -  - "x"', 8, nested_item),
+        ("near-nested-item-marker", '    - -prefix "value"', 15, f'" {generic}'),
         ("nested-item-with-quote-tail", "    - - 'x' y", 7, nested_item),
         ("nested-quoted-key", '    - - "x": y', 7, nested_item),
         ("nested-item-with-quoted-value", "        - - Key: 'v'", 11, nested_item),
@@ -1505,15 +1524,24 @@ def check_mutations(lines):
         ("different-quote-after-quoted-value", '''    Key: "a"'b''', 13, value_tail),
         ("text-after-quoted-value", '      Description: "Fast" deploy role for the node', 26, value_tail),
         ("text-after-tagged-quoted-value", '    Key: !Sub "a" b', 18, value_tail),
-        ("space-before-quoted-value", '    Key:  "a"', 10, "exactly one space is accepted here"),
-        ("bare-quoted-key", '    "a":', 8, 'a quoted key needs a value on the same line ("key": value)'),
+        ("space-before-quoted-value", '    Key:  "a"', 10, one_space),
+        ("spacing-before-comment-order", '    Description:  "Fixture"# note', 18, one_space),
+        ("bare-quoted-key", '    "a":', 8, key_needs_value),
+        ("padded-bare-quoted-key", '    "a" :', 8, key_needs_value),
+        ("twice-padded-bare-quoted-key", '    "a"  :', 8, key_needs_value),
+        ("padded-bare-quoted-item-key", '    - "a" :', 10, key_needs_value),
+        ("padded-quoted-key-with-value", '    "a" : b', 8, key_separator),
         ("space-after-quoted-key", '    "Key" : value', 10, key_separator),
         ("two-spaces-after-quoted-key", '    "k"  : value', 8, key_separator),
         ("no-space-after-colon", '    "Key":value', 10, key_separator),
         ("quoted-key-and-value", '      "a:b": "c"', 14, unquoted_value),
+        ("quoted-key-and-string-boolean", '    "k": "true"', 10, unquoted_value),
         ("quoted-key-and-tagged-quoted-value",
          '                "aws:SourceArn": !Sub "arn:${AWS::Partition}:ssm:x"', 39, unquoted_value),
         ("quoted-key-and-ref-quoted-value", '    "k": !Ref "v"', 15, unquoted_value),
+        ("quoted-key-and-padded-value", '    "k":  "v"', 10, one_space),
+        ("quoted-key-and-padded-tagged-value", '    "k": !Sub  "v"', 15, one_space),
+        ("quoted-value-tail-order", '    "k": prefix "v" # comment', 17, f'" {generic}'),
         ("quoted-key-and-unclosed-value", '    "k": "abc', 10, unclosed),
         ("quoted-key-and-doubled-quote", "    \"k\": 'it''s'", 14, doubled),
         ("quoted-key-and-unspaced-comment", '    "k": "v"#c', 13, comment),
@@ -1523,7 +1551,11 @@ def check_mutations(lines):
         ("text-after-double-quoted-item", '    - "x" y', 10, item_tail),
         ("colon-after-quoted-item-tail", '    "x" y: z', 8, item_tail),
         ("single-quoted-key", "    'Key': value", 5, key_quote),
+        ("bare-single-quoted-key-order", "    'Key':", 5, key_quote),
         ("padded-single-quoted-key", "    'Key' : value", 5, key_quote),
+        ("double-quote-in-trailing-comment", '    Key: a #"x', 13, comment_quote),
+        ("apostrophe-in-trailing-comment", "    Key: a # it's", 16, comment_quote),
+        ("quote-after-unspaced-hash", '    Key: a#"x', 12, f'" {generic}'),
         ("quote-in-flow-value", '    Key: [a, "b"]', 14, f'" {generic}'),
         ("unclosed-quote-column", '    Key: "abc', 10, unclosed),
     )
