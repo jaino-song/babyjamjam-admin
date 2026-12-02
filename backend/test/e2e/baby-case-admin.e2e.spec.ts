@@ -39,6 +39,7 @@ const ALLOWED = new Set([
 const enabled = process.env["E2E_VENDOR_STUBS"] === "1";
 const describeE2E = enabled ? describe : describe.skip;
 const legacyMode = process.env["DATABASE_URL"] === LEGACY_DB;
+const HOUSEHOLD_DISPLAY_HEADER = { "X-Service-Record-Household": "supported" };
 const at = (date: string) => new Date(`${date}T00:00:00Z`);
 const START = at("2026-09-07");
 const END = at("2026-09-11");
@@ -284,12 +285,12 @@ describeE2E("case-bound administration using the real app and PostgreSQL", () =>
             expectedDraftVersion: draft.draftVersion,
             changes: { sessions: [{ sessionIndex: 1, notes: "QA-Corrected selected day" }] },
         }).expect(200);
-        const { body: preview } = await http.post(`${draftRoute}/preview`).send({
+        const { body: preview } = await http.post(`${draftRoute}/preview`).set(HOUSEHOLD_DISPLAY_HEADER).send({
             expectedDraftVersion: updated.draft.draftVersion,
         }).expect(201);
         expect(preview.blockingReasons).toEqual([]);
         expect(preview.previewId).toBeTruthy();
-        const { body: confirmed } = await http.post(`${draftRoute}/confirm`).send({
+        const { body: confirmed } = await http.post(`${draftRoute}/confirm`).set(HOUSEHOLD_DISPLAY_HEADER).send({
             expectedDraftVersion: updated.draft.draftVersion,
             previewId: preview.previewId, idempotencyKey: randomUUID(),
         }).expect(201);
@@ -306,6 +307,10 @@ describeE2E("case-bound administration using the real app and PostgreSQL", () =>
         fixture: Fixture,
         entry: Fixture["cases"][number],
         dateMove: { sessionIndex: number; toDate: string; shiftFollowing: boolean },
+        options?: {
+            omitHouseholdHeader?: "preview" | "confirm";
+            checkPreviewWithoutHeader?: (preview: ServiceRecordEditPreviewResponse) => void;
+        },
     ) {
         const http = await as(fixture);
         const { body: { draft } } = await http.post(path(fixture, "/draft"))
@@ -314,10 +319,21 @@ describeE2E("case-bound administration using the real app and PostgreSQL", () =>
         const { body: changed } = await http.patch(route).send({
             expectedDraftVersion: draft.draftVersion, changes: {}, dateMove,
         }).expect(200);
-        const { body: preview }: { body: ServiceRecordEditPreviewResponse } = await http.post(`${route}/preview`)
-            .send({ expectedDraftVersion: changed.draft.draftVersion }).expect(201);
-        const { body: saved, status: savedStatus } = await http.post(`${route}/confirm`).send({
-            expectedDraftVersion: changed.draft.draftVersion, previewId: preview.previewId, idempotencyKey: randomUUID(),
+        const expectedDraftVersion = changed.draft.draftVersion;
+        const readPreview = async (withHeader: boolean): Promise<ServiceRecordEditPreviewResponse> => {
+            const previewRequest = http.post(`${route}/preview`);
+            if (withHeader) previewRequest.set(HOUSEHOLD_DISPLAY_HEADER);
+            const { body } = await previewRequest.send({ expectedDraftVersion }).expect(201);
+            return body;
+        };
+        if (options?.checkPreviewWithoutHeader) {
+            options.checkPreviewWithoutHeader(await readPreview(false));
+        }
+        const preview = await readPreview(options?.omitHouseholdHeader !== "preview");
+        const confirmRequest = http.post(`${route}/confirm`);
+        if (options?.omitHouseholdHeader !== "confirm") confirmRequest.set(HOUSEHOLD_DISPLAY_HEADER);
+        const { body: saved, status: savedStatus } = await confirmRequest.send({
+            expectedDraftVersion, previewId: preview.previewId, idempotencyKey: randomUUID(),
         });
         return { preview, saved, savedStatus, route };
     }
@@ -622,6 +638,58 @@ describeE2E("case-bound administration using the real app and PostgreSQL", () =>
                 caseId: afterShrink.first.id, revisionId: expect.any(String),
             }]);
             expect(shrunk.saved.siblings[0].revisionId).not.toBe(extended.saved.siblings[0].revisionId);
+        });
+
+        it("one persisted record of a two-baby client keeps the client and the schedule", async () => {
+            const fixture = await seedFamily(db, { twins: true });
+            const [first, second] = fixture.cases;
+            const { id: secondCaseId, babyId: secondBabyId } = second!.record;
+            expect(secondBabyId).not.toBeNull();
+            await db.service_record_case.delete({ where: { id: secondCaseId } });
+
+            const { preview, saved, savedStatus } = await moveAndConfirm(fixture, first!, {
+                sessionIndex: 5, toDate: "2026-09-14", shiftFollowing: false,
+            });
+
+            expect(preview).not.toHaveProperty("household");
+            expect(savedStatus).toBe(201);
+            expect(saved).not.toHaveProperty("siblings");
+            const [record, client, schedule, secondRecord] = await Promise.all([
+                db.service_record_case.findUniqueOrThrow({ where: { id: first!.record.id }, select: { endDate: true } }),
+                db.client.findUniqueOrThrow({ where: { id: fixture.clientId }, select: { endDate: true } }),
+                db.employee_schedule.findUniqueOrThrow({ where: { id: fixture.schedule.id }, select: { endDate: true } }),
+                db.service_record_case.findFirst({
+                    where: { branchId: fixture.branchId, clientId: fixture.clientId, babyId: secondBabyId },
+                    select: { id: true },
+                }),
+            ]);
+            expect(record.endDate).toEqual(MISMATCH_DATE);
+            expect(client.endDate).toEqual(END);
+            expect(schedule.endDate).toEqual(END);
+            expect(secondRecord).toBeNull();
+        });
+
+        it("a household preview without the display header is blocked and its confirm writes nothing", async () => {
+            const fixture = await seedFamily(db, { twins: true });
+            const before = await periodSnapshot(fixture);
+
+            const { preview, saved, savedStatus } = await moveAndConfirm(fixture, fixture.cases[0]!, {
+                sessionIndex: 5, toDate: "2026-09-14", shiftFollowing: false,
+            }, {
+                omitHouseholdHeader: "confirm",
+                checkPreviewWithoutHeader: (blocked) => {
+                    expect(blocked).not.toHaveProperty("household");
+                    expect(blocked.blockingReasons).toEqual([expect.objectContaining({
+                        code: "HOUSEHOLD_SCREEN_OUTDATED",
+                        message: "화면이 오래되어 이 변경을 확인할 수 없어요. 페이지를 새로 고친 뒤 다시 시도해 주세요.",
+                    })]);
+                },
+            });
+
+            expect(preview.household).toBeDefined();
+            expect(savedStatus).toBe(409);
+            expect(saved).toMatchObject({ code: "REQUEST_STALE" });
+            expect(await periodSnapshot(fixture)).toEqual(before);
         });
 
         it("a signed sibling session moves and keeps its signature", async () => {
