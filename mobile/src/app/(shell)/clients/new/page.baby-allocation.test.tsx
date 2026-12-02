@@ -51,12 +51,13 @@ jest.mock("@/services/api", () => ({ eformsignApi: { getDocument: jest.fn() } })
 // Deliberately let the test picker emit an excluded ID to exercise the wizard's guard,
 // independent of the real picker's search filter.
 jest.mock("@/components/app/clients/EmployeeAutocomplete", () => ({
-  EmployeeAutocomplete: ({ "data-component": base, value, excludeIds, onChange, onManualEntry }: {
+  EmployeeAutocomplete: ({ "data-component": base, value, excludeIds, onChange, onManualEntry, inputId, ariaDescribedBy, error }: {
     "data-component": string; value: number | null; excludeIds: number[];
     onChange: (id: number | null) => void; onManualEntry: () => void;
+    inputId?: string; ariaDescribedBy?: string; error?: boolean;
   }) => (
     <div data-component={base} data-exclude-ids={excludeIds.join(",")}>
-      <select aria-label="제공인력 검색" value={value ?? ""} onChange={(event) => onChange(Number(event.target.value) || null)}>
+      <select id={inputId} aria-describedby={ariaDescribedBy} aria-invalid={error || undefined} value={value ?? ""} onChange={(event) => onChange(Number(event.target.value) || null)}>
         <option value="">미배정</option>
         {mockEmployees.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
       </select>
@@ -85,10 +86,13 @@ const next = () => fireEvent.click(screen.getByRole("button", { name: "다음" }
 const save = () => fireEvent.click(screen.getByRole("button", { name: "등록" }));
 const choose = (element: HTMLElement, value: string) => fireEvent.change(element, { target: { value } });
 const providerLabel = (slot: number) => slot === 0 ? "주 제공인력" : `보조 제공인력 ${slot}`;
-const providerGroup = (slot: number) => screen.getByRole("group", { name: providerLabel(slot) });
-const providerPicker = (slot: number) => within(providerGroup(slot)).getByRole("combobox");
+const providerPicker = (slot: number) => screen.getByRole("combobox", { name: providerLabel(slot) });
 const providerBase = (slot: number) => `employee-card_${slot === 0 ? "primary-field" : slot === 1 ? "secondary-field" : `provider-${slot}-field`}_autocomplete`;
-const openRegistration = (slot: number) => fireEvent.click(within(providerGroup(slot)).getByRole("button", { name: "새 제공인력 등록" }));
+const openRegistration = (slot: number) => {
+  const root = providerPicker(slot).closest<HTMLElement>('[data-exclude-ids]');
+  if (!root) throw new Error("Provider picker root not found");
+  fireEvent.click(within(root).getByRole("button", { name: "새 제공인력 등록" }));
+};
 
 function openWizard(values: Partial<ReturnType<typeof store.getState>> = {}) {
   render(<NewClientPage />);
@@ -360,7 +364,7 @@ it("shows the server /providers/1/employeeId error on 보조 제공인력 1 and 
   readyTwins();
   next();
   save();
-  const secondary = await screen.findByRole("group", { name: "보조 제공인력 1" });
+  const secondary = await screen.findByRole("combobox", { name: "보조 제공인력 1" });
   expect(secondary).toHaveAccessibleDescription("허용되지 않는 값이에요.");
   expect(byPath("employee-card_secondary-field_helper")).toHaveTextContent("허용되지 않는 값이에요.");
   expect(byPath("employee-card_primary-field_helper")).toBeEmptyDOMElement();

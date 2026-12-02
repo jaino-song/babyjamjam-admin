@@ -2152,28 +2152,27 @@ export default function NewClientPage() {
                       const label = clientProviderLabel(slot);
                       const controlProps = allocationControlProps(field, message);
                       return (
-                        <Field key={slot} data-component={base} label={label}
-                          htmlFor={view === "disabled" ? field : undefined} messageFor={field} slot={message}>
+                        <Field key={slot} data-component={base} label={label} htmlFor={field} slot={message}>
                           {view === "disabled" ? (
                             <Input id={field} data-component={`${base}_input`} disabled value={historicalEmployee?.name ?? ""} error={Boolean(message)} {...controlProps} />
                           ) : (
-                            <div id={field} role="group" aria-label={label} aria-describedby={controlProps["aria-describedby"]}>
-                              <EmployeeAutocomplete
-                                data-component={`${base}_autocomplete`}
-                                refreshOnMount
-                                value={providerIds[slot]}
-                                fallbackLabel={legacyEmployee?.id === providerIds[slot] ? legacyEmployee?.name : undefined}
-                                onChange={(id) => changeProvider(slot, id)}
-                                label=""
-                                error={controlProps["aria-invalid"]}
-                                excludeIds={getClientProviderExcludeIds(slot, providerIds, providerCapacity ?? 2)}
-                                allowManualEntry
-                                onManualEntry={() => {
-                                  setEmployeeDialogTarget(slot);
-                                  setIsEmployeeDialogOpen(true);
-                                }}
-                              />
-                            </div>
+                            <EmployeeAutocomplete
+                              data-component={`${base}_autocomplete`}
+                              refreshOnMount
+                              value={providerIds[slot]}
+                              fallbackLabel={legacyEmployee?.id === providerIds[slot] ? legacyEmployee?.name : undefined}
+                              onChange={(id) => changeProvider(slot, id)}
+                              inputId={field}
+                              ariaDescribedBy={controlProps["aria-describedby"]}
+                              label=""
+                              error={controlProps["aria-invalid"]}
+                              excludeIds={getClientProviderExcludeIds(slot, providerIds, providerCapacity ?? 2)}
+                              allowManualEntry
+                              onManualEntry={() => {
+                                setEmployeeDialogTarget(slot);
+                                setIsEmployeeDialogOpen(true);
+                              }}
+                            />
                           )}
                         </Field>
                       );

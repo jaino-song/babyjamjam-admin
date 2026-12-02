@@ -64,8 +64,11 @@ jest.mock("@/lib/eformsign/client-prefill", () => ({
 }));
 jest.mock("@/components/app/employees/EmployeeFormDialog", () => ({ EmployeeFormDialog: () => null }));
 jest.mock("@/components/app/clients/EmployeeAutocomplete", () => ({
-  EmployeeAutocomplete: ({ value, onChange }: { value: number | null; onChange: (id: number | null) => void }) => (
-    <select aria-label="제공인력 검색" value={value ?? ""} onChange={(event) => onChange(Number(event.target.value) || null)}>
+  EmployeeAutocomplete: ({ value, onChange, inputId, ariaDescribedBy, error }: {
+    value: number | null; onChange: (id: number | null) => void;
+    inputId?: string; ariaDescribedBy?: string; error?: boolean;
+  }) => (
+    <select id={inputId} aria-describedby={ariaDescribedBy} aria-invalid={error || undefined} value={value ?? ""} onChange={(event) => onChange(Number(event.target.value) || null)}>
       <option value="">미배정</option>
       {mockEmployees.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
     </select>
@@ -139,9 +142,9 @@ const terminated = () => confirmed({
   providers: [],
   babyAssignments: twins.map((baby) => ({ ...baby, providerSlot: null })),
 });
-const provider = (slot: number) => within(
-  screen.getByRole("group", { name: slot === 0 ? "주 제공인력" : `보조 제공인력 ${slot}` }),
-).getByRole("combobox");
+const provider = (slot: number) => screen.getByRole("combobox", {
+  name: slot === 0 ? "주 제공인력" : `보조 제공인력 ${slot}`,
+});
 const field = (id: string) => document.getElementById(id) as HTMLInputElement;
 const go = (step: number) => act(() => store.getState().setCurrentStep(step));
 const choose = (element: HTMLElement, value: string) => fireEvent.change(element, { target: { value } });
@@ -712,7 +715,7 @@ it("returns to 주 제공인력 when the server refuses to save an empty booked 
   expect(await saved()).toMatchObject({ providers: [] });
 
   expect(await screen.findByRole("heading", { name: "서비스 설정" })).toBeVisible();
-  expect(screen.getByRole("group", { name: "주 제공인력" })).toHaveAccessibleDescription(detail);
+  expect(provider(0)).toHaveAccessibleDescription(detail);
   fireEvent.click(screen.getByRole("link", { name: `주 제공인력: ${detail}` }));
   expect(provider(0)).toHaveFocus();
 });

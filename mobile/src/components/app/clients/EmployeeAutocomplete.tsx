@@ -24,6 +24,8 @@ interface EmployeeAutocompleteProps {
     onChange: (employeeId: number | null, employee: Employee | null) => void;
     inputValue?: string;
     onInputValueChange?: (value: string) => void;
+    inputId?: string;
+    ariaDescribedBy?: string;
     label: string;
     required?: boolean;
     error?: boolean;
@@ -48,6 +50,8 @@ export function EmployeeAutocomplete({
     onChange,
     inputValue,
     onInputValueChange,
+    inputId,
+    ariaDescribedBy,
     label,
     required = false,
     error = false,
@@ -95,6 +99,8 @@ export function EmployeeAutocomplete({
             <Autocomplete<Employee>
                 data-component={dataComponent}
                 name="employee"
+                inputId={inputId}
+                ariaDescribedBy={ariaDescribedBy}
                 value={selectedEmployee}
                 fallbackValueLabel={value != null && employees !== undefined && !selectedEmployee ? fallbackLabel : undefined}
                 onChange={(emp) => onChange(emp?.id ?? null, emp)}
