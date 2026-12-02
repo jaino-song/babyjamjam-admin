@@ -1,3 +1,4 @@
+import { CLIENT_DATA_CHANGED_QUIET_DRAFT_REASON } from "domain/constants/message-automation-policy";
 import { OutboundRecipientBlockedError } from "infrastructure/config/outbound-recipient-policy";
 import { SmsOccurrenceBlockedError, SmsProviderAcceptanceService } from "application/services/sms-provider-acceptance.service";
 import { OPTIONAL_DEPS_METADATA } from "@nestjs/common/constants";
@@ -173,6 +174,28 @@ describe("SmsRetryService", () => {
 
         expect(publicMessageVariables(variables)).toEqual({ recipientName: "합성 고객", title: "안내", optionalTemplateValue: null });
         expect(variables).toEqual(before);
+    });
+
+    it("does not manually retry a retired quiet draft", async () => {
+        const source = Object.assign(createSmsRetryLog(), {
+            status: "failed" as const, triggerJobId: null, attempts: 0, nextRetryAt: null,
+            providerAcceptanceKey: null, providerAcceptanceFingerprint: null, providerAcceptanceState: "prepared" as const,
+            errorMessage: CLIENT_DATA_CHANGED_QUIET_DRAFT_REASON,
+            variables: {
+                ...messageQuietHoldVariables({
+                    originalScheduledFor: new Date("2026-11-03T13:00:00.000Z"),
+                    releaseAt: new Date("2026-11-03T23:00:00.000Z"),
+                    policyRevision: "fixture-policy", reason: "message_quiet_hours:DEFER",
+                }),
+                supersededTriggerJobId: "fixture-job",
+            },
+        });
+
+        await expect(service.retry(source, "manual")).resolves.toBe(source);
+
+        expect(logRepository.startRetryAttempt).not.toHaveBeenCalled();
+        expect(logRepository.update).not.toHaveBeenCalled();
+        expect(aligoService.sendSms).not.toHaveBeenCalled();
     });
 
     it("projects a newly deferred public retry while retaining internal binding and hold provenance", async () => {

@@ -1,3 +1,9 @@
+import { buildClientMessageRecipe } from "application/services/message-trigger-recipes";
+import { ReceiptLinkDeliveryEnricher } from "application/services/receipt-link-delivery-enricher.service";
+import type { IssueReceiptLinkParams } from "application/services/receipt-link-issue.service";
+import { SmsTriggerPayloadEnricherRegistry } from "application/services/sms-trigger-payload-enricher.registry";
+import { MessageTriggerRuleEntity } from "domain/entities/message-trigger-rule.entity";
+import { CLIENT_DATA_CHANGED_QUIET_DRAFT_REASON } from "domain/constants/message-automation-policy";
 import { buildSmsProviderAcceptanceKey, SmsProviderAcceptanceService } from "application/services/sms-provider-acceptance.service";
 import { messageQuietHoldVariables, parseMessageQuietHold } from "domain/message-policy-evaluator";
 import { SystemSettingService } from "application/services/system-setting.service";
@@ -19,6 +25,8 @@ import {
 } from "domain/constants/system-template-registry";
 import {
     MESSAGE_TRIGGER_TEMPLATE_CATALOG,
+    MessageTriggerEventType,
+    MessageTriggerOffsetType,
     MessageTriggerRecipientType,
     MessageTriggerTemplateKey,
 } from "domain/constants/message-trigger-catalog";
@@ -102,6 +110,88 @@ describe("dispatch through a prepared occurrence hold", () => {
         delete variables[SMS_OCCURRENCE_HOLD_FIELD];
         await expect(f.dispatch()).rejects.toThrow("Quiet hold metadata is missing");
         expect(f.aligo.sendSms).not.toHaveBeenCalled();
+    });
+
+    it("accepts a freshly prepared ordinary service-end notice after retiring its quiet draft", async () => {
+        const f = memoryQueue("{{name}} 산모님 영수증 {{receiptUrl}}");
+        const rule = new MessageTriggerRuleEntity("rule-end-notice", f.branchId, "End notice", true,
+            MessageTriggerEventType.SERVICE_END, MessageTriggerOffsetType.IMMEDIATE, 0, MessageTriggerRecipientType.CLIENT,
+            MessageTriggerTemplateKey.SERVICE_END_NOTICE, night, night);
+        f.tables["message_trigger_rule"]!.push({ ...rule, deletedAt: null });
+        const client = {
+            id: 7, name: "이전 합성 고객", phone: "01000000011", endDate: night, startDate: null,
+            type: null, serviceEndNoticeSentAt: null,
+        };
+        const row = f.tables["client"]![0]!;
+        Object.assign(row, client);
+        jest.spyOn(f.core, "readClientAutomationSource").mockResolvedValue(client);
+
+        // Use the real receipt enricher and provider fence with a ready,
+        // signed contract fixture at the document and token boundaries.
+        const generation = { documentId: 42, sourceUpdatedDate: night, sha256: "a".repeat(64) };
+        const url = "https://receipt.test/receipt/efr_contract_fixture";
+        const issue = jest.fn(async ({ onPrepared }: IssueReceiptLinkParams) => {
+            onPrepared?.(generation);
+            return { url };
+        });
+        const checkRecovery = jest.fn().mockResolvedValue({ kind: "ready", documentId: generation.documentId });
+        const activeToken = jest.fn(async () => ({ eformsignDocId: generation.documentId }));
+        const registry = new SmsTriggerPayloadEnricherRegistry();
+        new ReceiptLinkDeliveryEnricher(registry, { issue, checkRecovery } as never,
+            undefined, undefined, { findActiveContractForDelivery: activeToken } as never).onModuleInit();
+        Object.assign(f.sms, { enricherRegistry: registry });
+        Object.assign(f.core, {
+            ruleRepository: { findByIdIncludingGlobal: jest.fn().mockResolvedValue(rule) },
+            receiptRetrySettings: { readMemberEpoch: jest.fn().mockResolvedValue(null) },
+            smsDelivery: f.sms,
+        });
+
+        const raw = f.db.$queryRaw.getMockImplementation()!;
+        (f.db.$queryRaw as jest.Mock<Promise<unknown[]>, [Prisma.Sql]>).mockImplementation(async sql => {
+            if (sql.sql.includes("AS approved") && sql.sql.includes("FROM branch")) return [{ approved: true }];
+            if (sql.sql.includes('FROM "client"') && sql.sql.includes("FOR UPDATE")) return [{ id: client.id }];
+            if (sql.sql.includes("FROM message_log WHERE branch_id") && sql.sql.includes("ORDER BY id FOR UPDATE")) {
+                return structuredClone(f.tables["message_log"]!.filter(log => log["branchId"] === sql.values[0]
+                    && log["triggerJobId"] === sql.values[1] && log["provider"] === "aligo_sms"));
+            }
+            return raw(sql);
+        });
+
+        const recipe = buildClientMessageRecipe(rule, client, night)!;
+        const job = await f.jobs.create(MessageTriggerJobEntity.create({ ...recipe, branchId: f.branchId }));
+        Object.assign(f.tables["message_trigger_job"]![0]!, { originalJobId: null, canceledByUser: false });
+        const dispatch = () => f.core.dispatchPendingJobNow(job.id, { expectedBranchId: f.branchId });
+        expect(await dispatch()).toMatchObject({ status: "pending", nextAttemptAt: release });
+        expect(f.aligo.sendSms).not.toHaveBeenCalled();
+        const held = f.tables["message_log"]![0]!;
+        const key = held["providerAcceptanceKey"];
+        const fingerprint = held["providerAcceptanceFingerprint"];
+        expect(held).toMatchObject({ providerAcceptanceState: "prepared", providerCallStartedAt: null, triggerJobId: job.id });
+
+        client.phone = "01000000022";
+        client.name = "현재 합성 고객";
+        Object.assign(row, client);
+        f.configuration.quietHours.enabled = false;
+        f.configure(f.configuration);
+        jest.setSystemTime(release);
+
+        expect(await dispatch()).toMatchObject({ status: "sent", recipientPhone: client.phone });
+        expect(f.aligo.sendSms).toHaveBeenCalledTimes(1);
+        expect(f.aligo.sendSms).toHaveBeenCalledWith(expect.objectContaining({ receiver: client.phone,
+            message: `${client.name} 산모님 영수증 ${url}` }));
+        expect(issue).toHaveBeenCalledTimes(2);
+        expect(issue).toHaveBeenLastCalledWith(expect.objectContaining({ jobId: job.id, observeRecovery: true }));
+        expect(issue.mock.calls[1]![0]).not.toHaveProperty("existingUrl");
+        expect(checkRecovery).toHaveBeenCalledTimes(2);
+        expect(checkRecovery).toHaveBeenLastCalledWith(f.branchId, client.id, generation.documentId, f.db, generation);
+        expect(activeToken).toHaveBeenCalledTimes(2);
+        expect(f.tables["message_log"]).toEqual([
+            expect.objectContaining({ id: held["id"], status: "failed", triggerJobId: null,
+                providerAcceptanceKey: null, providerAcceptanceFingerprint: null, errorMessage: CLIENT_DATA_CHANGED_QUIET_DRAFT_REASON }),
+            expect.objectContaining({ status: "sent", triggerJobId: job.id, receiver: client.phone,
+                providerAcceptanceState: "accepted", providerAcceptanceKey: key, providerAcceptanceFingerprint: expect.any(String) }),
+        ]);
+        expect(f.tables["message_log"]![1]!["providerAcceptanceFingerprint"]).not.toBe(fingerprint);
     });
 
     it("keeps quiet expiry anchored to the quiet release when occurrence admission is held", async () => {

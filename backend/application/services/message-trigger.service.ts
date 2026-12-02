@@ -4918,24 +4918,48 @@ export class MessageTriggerService {
         const receiver = job.payload.recipientPhone?.trim() || job.recipientPhone;
         const storedPhone = normalizePhone(receiver);
         const currentPhone = normalizePhone(client.phone);
-        if (storedPhone === currentPhone
-            && (currentPhone !== null || (receiver?.trim() ?? "") === (client.phone?.trim() ?? ""))) return true;
+        const samePhone = storedPhone === currentPhone
+            && (currentPhone !== null || (receiver?.trim() ?? "") === (client.phone?.trim() ?? ""));
 
-        // The provider acceptance key is per job and the fingerprint binds the
-        // receiver. An earlier preparation can exist without a quiet hold.
+        const cancelExistingPreparation = async () => {
+            job.cancel(this.claimedClientPhoneChangeCancelReason(job.templateKey));
+            await this.persistTriggerJobStatus(job, "persist phone change with an existing preparation");
+            return false;
+        };
+        if (job.quietHold) {
+            const rebuilt = await this.deriveDispatchRecipe(job, false);
+            if (rebuilt.kind !== "ready") return samePhone ? true : cancelExistingPreparation();
+            if (samePhone && agentBindingHash(agentAutomationSourcePayload(job.payload, job.templateKey))
+                === agentBindingHash(agentAutomationSourcePayload(rebuilt.payload, job.templateKey))) return true;
+
+            const result = await this.jobRepository.retireClaimedQuietDraft(job);
+            if (result === "protected") return cancelExistingPreparation();
+            if (result === "lost") return false;
+            if (!(await this.applyClaimedJobRecipe(job, rebuilt, false))) return false;
+            job.quietHold = undefined;
+            return true;
+        }
+
+        if (samePhone) return true;
+        // An earlier preparation can exist without a quiet hold. Its
+        // per-job acceptance key still binds the original receiver.
         const providerLog = await this.prisma.message_log.findFirst({
             where: this.smsProviderLogWhere(branchId, job.id),
             select: { id: true },
         });
-        if (job.quietHold || providerLog) {
-            job.cancel(this.claimedClientPhoneChangeCancelReason(job.templateKey));
-            await this.persistTriggerJobStatus(job, "persist phone change with an existing preparation");
-            return false;
-        }
+        if (providerLog) return cancelExistingPreparation();
         return this.rebuildClaimedJobFromRecipe(job, false);
     }
 
-    private async rebuildClaimedJobFromRecipe(job: MessageTriggerJobEntity, resend: boolean): Promise<boolean> {
+    private async deriveDispatchRecipe(
+        job: Pick<MessageTriggerJobEntity, "id" | "branchId" | "ruleId" | "clientId" | "employeeScheduleId"
+            | "templateKey" | "recipientType" | "dedupeKey" | "scheduledFor" | "payload" | "createdAt">,
+        resend: boolean,
+    ): Promise<
+        | { kind: "ready"; payload: MessageTriggerJobEntity["payload"]; recipientPhone: string | null }
+        | { kind: "needs-setup"; reason: string | undefined }
+        | { kind: "target-changed" | "newer-sibling" }
+    > {
         const rule = job.branchId
             ? await this.ruleRepository.findByIdIncludingGlobal(job.branchId, job.ruleId)
             : null;
@@ -4953,9 +4977,7 @@ export class MessageTriggerService {
                     const row = set.recipients.find((entry) => entry.ruleId === job.ruleId
                         && entry.employeeScheduleId === job.employeeScheduleId && entry.recipientType === job.recipientType);
                     if (!set.complete || row?.outcome === "needs_setup") {
-                        job.markNeedsSetup(row?.reason ?? job.cancelReason!);
-                        await this.persistTriggerJobStatus(job, "persist unresolved caregiver resend");
-                        return false;
+                        return { kind: "needs-setup", reason: row?.reason ?? undefined };
                     }
                     if (row?.outcome === "ready") recipe = row.recipe ?? null;
                 }
@@ -4976,31 +4998,53 @@ export class MessageTriggerService {
                 ? recipe.scheduledFor.toISOString() === job.payload.catchUp.originalScheduledFor
                 : recipe.dedupeKey === job.dedupeKey && (job.employeeScheduleId !== null
                     || recipe.scheduledFor.getTime() === job.scheduledFor.getTime())));
-        if (!recipe || !identityMatches || (!resend && !recipe.recipientPhone?.trim())) {
-            job.cancel(resend ? RESEND_TARGET_CHANGED_REASON : this.claimedClientPhoneChangeCancelReason(job.templateKey));
-            await this.persistTriggerJobStatus(job, resend ? "persist changed resend target" : "persist changed client recipient");
-            return false;
-        }
-        if (job.employeeScheduleId === null && job.branchId && job.clientId !== null) {
-            if (await this.jobRepository.hasNewerClientRuleSibling({
+        if (!recipe || !identityMatches || (!resend && !recipe.recipientPhone?.trim())) return { kind: "target-changed" };
+        if (job.employeeScheduleId === null && job.branchId && job.clientId !== null
+            && await this.jobRepository.hasNewerClientRuleSibling({
                 branchId: job.branchId,
                 clientId: job.clientId,
                 ruleId: job.ruleId,
                 recipientType: job.recipientType,
                 excludeJobId: job.id,
                 createdAfter: job.createdAt,
-            })) {
-                job.cancel(resend ? RESEND_NEWER_SIBLING_REASON : this.claimedClientPhoneChangeCancelReason(job.templateKey));
-                await this.persistTriggerJobStatus(job, resend ? "persist newer resend sibling" : "persist newer client rule sibling");
-                return false;
-            }
-        }
-        job.payload = {
-            ...recipe.payload,
-            ...(job.payload.catchUp ? { catchUp: job.payload.catchUp } : {}),
-            ...(job.payload.taskAutomationReference ? { taskAutomationReference: job.payload.taskAutomationReference } : {}),
+            })) return { kind: "newer-sibling" };
+
+        return {
+            kind: "ready",
+            recipientPhone: recipe.recipientPhone ?? null,
+            payload: {
+                ...recipe.payload,
+                ...(job.payload.catchUp ? { catchUp: job.payload.catchUp } : {}),
+                ...(job.payload.taskAutomationReference ? { taskAutomationReference: job.payload.taskAutomationReference } : {}),
+            },
         };
-        job.recipientPhone = recipe.recipientPhone ?? null;
+    }
+
+    private async rebuildClaimedJobFromRecipe(job: MessageTriggerJobEntity, resend: boolean): Promise<boolean> {
+        const rebuilt = await this.deriveDispatchRecipe(job, resend);
+        if (rebuilt.kind === "ready") return this.applyClaimedJobRecipe(job, rebuilt, resend);
+        if (rebuilt.kind === "needs-setup") {
+            job.markNeedsSetup(rebuilt.reason ?? job.cancelReason!);
+            await this.persistTriggerJobStatus(job, "persist unresolved caregiver resend");
+            return false;
+        }
+        const newerSibling = rebuilt.kind === "newer-sibling";
+        job.cancel(resend
+            ? (newerSibling ? RESEND_NEWER_SIBLING_REASON : RESEND_TARGET_CHANGED_REASON)
+            : this.claimedClientPhoneChangeCancelReason(job.templateKey));
+        await this.persistTriggerJobStatus(job, newerSibling
+            ? (resend ? "persist newer resend sibling" : "persist newer client rule sibling")
+            : (resend ? "persist changed resend target" : "persist changed client recipient"));
+        return false;
+    }
+
+    private async applyClaimedJobRecipe(
+        job: MessageTriggerJobEntity,
+        rebuilt: Pick<MessageTriggerJobEntity, "payload" | "recipientPhone">,
+        resend: boolean,
+    ): Promise<boolean> {
+        job.payload = rebuilt.payload;
+        job.recipientPhone = rebuilt.recipientPhone;
         // The gate binds the stored digest, so persist before either delivery path.
         if (!resend) {
             const stored = await this.jobRepository.update(job);

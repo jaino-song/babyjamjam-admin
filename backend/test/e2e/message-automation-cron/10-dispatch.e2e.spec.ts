@@ -1,5 +1,8 @@
 import { randomInt } from "node:crypto";
 
+import { CLIENT_DATA_CHANGED_QUIET_DRAFT_REASON } from "domain/constants/message-automation-policy";
+import { defaultMessageAutomationPolicy } from "domain/entities/system-setting.entity";
+import { parseMessageQuietHold } from "domain/message-policy-evaluator";
 import { OCCURRENCE_ALREADY_ACCEPTED } from "domain/entities/message-occurrence";
 import { ALIGO_SMS_API_PORT } from "domain/ports/aligo-sms-api.port";
 import {
@@ -589,6 +592,115 @@ describeE2E("message-automation cron dispatch happy path and gates (real DB)", (
         expect(await prisma.message_occurrence_manual_attempt.count({
             where: { branchId: BRANCH_ID, state: "accepted", log: { clientId } },
         })).toBe(2);
+    });
+
+    it("releases a changed-phone greeting through a new draft and an unchanged greeting through its original draft", async () => {
+        const createGreeting = async (tag: string) => {
+            const { name, phone } = freshRecipientData(tag);
+            const response = await harness.http().post("/clients").send({
+                name, phone, voucherClient: false, breastPump: false,
+                applyMessageAutomation: true, suppressGreetingSms: false,
+            });
+            expect(response.status).toBe(201);
+            const id = response.body.id as number;
+            trackedClientIds.push(id);
+            const job = await prisma.message_trigger_job.findFirstOrThrow({
+                where: { branchId: BRANCH_ID, clientId: id, templateKey: GREETING_TEMPLATE, employeeScheduleId: null },
+            });
+            expect(job.status).toBe("pending");
+            expect(toDigits(job.recipientPhone ?? "")).toBe(phone);
+            expect(job.dedupeKey).toBe(`${job.ruleId}:client:${id}:CLIENT:${job.scheduledFor.toISOString()}`);
+            if (!trackedRuleIds.includes(job.ruleId)) trackedRuleIds.push(job.ruleId);
+            return { phone, job };
+        };
+        const changed = await createGreeting("quiet-changed");
+        const unchanged = await createGreeting("quiet-unchanged");
+        const newPhone = freshRecipientData("quiet-new-recipient").phone;
+        const greetings = [changed, unchanged];
+        const readGreeting = (id: string) => prisma.message_trigger_job.findUniqueOrThrow({ where: { id } });
+        const policyKey = `branch:${BRANCH_ID}:message_automation:policy`;
+        const original = await prisma.system_setting.findUnique({ where: { key: policyKey } });
+        const policy = defaultMessageAutomationPolicy();
+        const asKstTime = (epochMinutes: number) => {
+            const minute = (epochMinutes + 9 * 60) % (24 * 60);
+            return `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
+        };
+        const nowMinutes = Math.floor(Date.now() / 60_000);
+        Object.assign(policy.quietHours, { enabled: true, start: asKstTime(nowMinutes - 15),
+            end: asKstTime(nowMinutes + 15), recipientGroups: ["CLIENT"] });
+        const storePolicy = (value: string) => prisma.system_setting.upsert({
+            where: { key: policyKey }, create: { key: policyKey, value }, update: { value },
+        });
+        const callsBefore = stub.sendCalls.length;
+        const fixturePhones = [changed.phone, unchanged.phone, newPhone];
+        const fixtureCalls = () => stub.sendCalls.slice(callsBefore).map(call => toDigits(call.receiver))
+            .filter(phone => fixturePhones.includes(phone));
+        try {
+            await storePolicy(JSON.stringify(policy));
+            await harness.prepareFreshDispatchWindow();
+            await harness.tick.dispatch();
+            expect(fixtureCalls()).toEqual([]);
+            const drafts = await Promise.all(greetings.map(async ({ job }) => {
+                const heldJob = await readGreeting(job.id);
+                const logs = await prisma.message_log.findMany({ where: { branchId: BRANCH_ID, triggerJobId: job.id } });
+                expect(logs).toHaveLength(1);
+                const log = logs[0]!;
+                const hold = parseMessageQuietHold(log.variables);
+                expect(hold?.originalScheduledFor).toEqual(job.scheduledFor);
+                expect(heldJob).toMatchObject({ status: "pending", scheduledFor: job.scheduledFor, nextAttemptAt: hold!.releaseAt });
+                expect(log).toMatchObject({ status: "pending", providerAcceptanceState: "prepared",
+                    providerCallStartedAt: null, providerAcceptanceFingerprint: expect.stringMatching(/\S/) });
+                return log;
+            }));
+
+            // Leave the real held jobs and their fingerprints intact. Only
+            // move the two release timestamps together and bypass the save-time
+            // policy/client synchronizers to exercise the dispatcher.
+            policy.quietHours.enabled = false;
+            await storePolicy(JSON.stringify(policy));
+            await prisma.$transaction(async tx => {
+                for (const [index, { job }] of greetings.entries()) {
+                    const draft = drafts[index]!;
+                    const releaseAt = new Date(Math.max(job.scheduledFor.getTime(), Date.now() - 60_000));
+                    expect(releaseAt.getTime()).toBeLessThan(Date.now());
+                    await tx.message_trigger_job.update({ where: { id: job.id }, data: { nextAttemptAt: releaseAt } });
+                    await tx.message_log.update({
+                        where: { id: draft.id },
+                        data: { variables: { ...draft.variables as Prisma.JsonObject, quietHoursReleaseAt: releaseAt.toISOString() } },
+                    });
+                }
+                await tx.client.update({
+                    where: { id: changed.job.clientId!, branchId: BRANCH_ID },
+                    data: { phone: newPhone, phoneNormalized: newPhone },
+                });
+            });
+            await harness.prepareFreshDispatchWindow();
+            await harness.tick.dispatch();
+
+            expect(fixtureCalls().sort()).toEqual([newPhone, unchanged.phone].sort());
+            expect(await readGreeting(changed.job.id)).toMatchObject({ status: "sent", recipientPhone: newPhone,
+                scheduledFor: changed.job.scheduledFor, payload: { recipientPhone: newPhone } });
+            expect(await readGreeting(unchanged.job.id)).toMatchObject({ status: "sent", recipientPhone: unchanged.job.recipientPhone,
+                scheduledFor: unchanged.job.scheduledFor });
+            const retired = await prisma.message_log.findUniqueOrThrow({ where: { id: drafts[0]!.id } });
+            expect(retired).toMatchObject({
+                status: "failed", providerAcceptanceState: "prepared", providerCallStartedAt: null,
+                providerAcceptanceKey: null, providerAcceptanceFingerprint: null, triggerJobId: null,
+                errorMessage: CLIENT_DATA_CHANGED_QUIET_DRAFT_REASON,
+                variables: { quietHoursDisposition: "DEFER", supersededTriggerJobId: changed.job.id },
+            });
+            const newLogs = await prisma.message_log.findMany({ where: { branchId: BRANCH_ID, triggerJobId: changed.job.id } });
+            expect(newLogs).toEqual([expect.objectContaining({ status: "sent", receiver: newPhone,
+                providerAcceptanceState: "accepted", providerAcceptanceKey: drafts[0]!.providerAcceptanceKey })]);
+            expect(newLogs[0]!.id).not.toBe(retired.id);
+            expect(newLogs[0]!.providerAcceptanceFingerprint).not.toBe(drafts[0]!.providerAcceptanceFingerprint);
+            expect(await prisma.message_log.findMany({ where: { branchId: BRANCH_ID, triggerJobId: unchanged.job.id } }))
+                .toEqual([expect.objectContaining({ id: drafts[1]!.id, status: "sent", receiver: unchanged.phone,
+                    providerAcceptanceState: "accepted", providerAcceptanceFingerprint: drafts[1]!.providerAcceptanceFingerprint })]);
+        } finally {
+            if (original) await storePolicy(original.value);
+            else await prisma.system_setting.deleteMany({ where: { key: policyKey } });
+        }
     });
 
     it("7. the SystemSettingService setter fences automation off: pending automatic jobs are canceled on disable, zero sends", async () => {

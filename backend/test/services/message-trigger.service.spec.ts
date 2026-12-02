@@ -1,12 +1,12 @@
-import { SmsProviderAcceptanceService } from "application/services/sms-provider-acceptance.service";
+import { buildSmsProviderAcceptanceKey, SmsProviderAcceptanceService } from "application/services/sms-provider-acceptance.service";
 import { MessageQuietHoursService } from "application/services/message-quiet-hours.service";
-import { parseMessageQuietHold } from "domain/message-policy-evaluator";
+import { messageQuietHoldVariables, parseMessageQuietHold } from "domain/message-policy-evaluator";
 import { isSelectedMessageJobExpired } from "application/services/message-trigger-recipes";
 import { MessageAutomationIntentService } from "application/services/message-automation-intent.service";
 import { persistClientDateMessageAutomationIntent, persistScheduleMessageAutomationIntent } from "application/services/message-automation-intent-writer";
 import { lockServiceRecordWriteSet } from "application/policies/service-record-write-lock.policy";
 import { CLIENT_DATE_AUTOMATION_CHANGED_REASON, MESSAGE_AUTOMATION_INTENT_RULE_ID, MESSAGE_AUTOMATION_INTENT_RETRY_REASON } from "domain/constants/message-automation-intent";
-import { MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON } from "domain/constants/message-automation-policy";
+import { CLIENT_DATA_CHANGED_QUIET_DRAFT_REASON, MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON } from "domain/constants/message-automation-policy";
 import type { SmsTriggerDeliveryPreparation } from "application/services/sms-trigger-delivery.service";
 import { ClientAutomationImpactService } from "application/services/client-automation-impact.service";
 import { ClientAutomationSourceReader } from "application/services/client-automation-source.reader";
@@ -4099,7 +4099,8 @@ describe("MessageTriggerService", () => {
                 templateKey,
             });
             const recipe = buildClientMessageRecipe(rule, oldClient, new Date(due.getTime() - 60_000))!;
-            const job = MessageTriggerJobEntity.create({ ...recipe, branchId });
+            const job = Object.assign(MessageTriggerJobEntity.create({ ...recipe, branchId }),
+                { id: "30000000-0000-4000-8000-000000000001" });
             if (shape === "catch-up") {
                 job.payload.catchUp = {
                     batchId: `client:${oldClient.id}:${due.toISOString()}`, sequence: 1, intervalMinutes: 3,
@@ -4120,9 +4121,11 @@ describe("MessageTriggerService", () => {
                 return written;
             });
             const prepared: Array<{ payload: MessageTriggerJobEntity["payload"]; phone: string | null; writeCount: number }> = [];
+            const preparedHolds: Array<MessageTriggerJobEntity["quietHold"]> = [];
             const prepare = fx.deliveryService.prepareJob.getMockImplementation()!;
             fx.deliveryService.prepareJob.mockImplementation(async (candidate: MessageTriggerJobEntity) => {
                 prepared.push({ payload: structuredClone(candidate.payload), phone: candidate.recipientPhone, writeCount: writes.length });
+                preparedHolds.push(structuredClone(candidate.quietHold));
                 return prepare(candidate);
             });
             const sendToProvider = jest.fn();
@@ -4130,7 +4133,7 @@ describe("MessageTriggerService", () => {
                 sendToProvider(candidate.payload.recipientPhone?.trim() || candidate.recipientPhone);
                 return true;
             });
-            return { ...fx, client, job, rule, recipe, readRecipeSource, findProviderLog, writes, prepared, sendToProvider };
+            return { ...fx, client, job, rule, recipe, readRecipeSource, findProviderLog, writes, prepared, preparedHolds, sendToProvider };
         };
 
         it.each([
@@ -4219,14 +4222,59 @@ describe("MessageTriggerService", () => {
             expect(fx.prisma.client.findFirst).toHaveBeenCalledTimes(1);
         });
 
-        const applyExistingPreparation = (fx: ReturnType<typeof phoneEditFixture>, hold: "quiet" | "occurrence") => {
+        const applyExistingPreparation = (fx: ReturnType<typeof phoneEditFixture>) => {
             fx.findProviderLog.mockResolvedValue({ id: 123 });
-            if (hold === "quiet") {
-                fx.job.quietHold = {
-                    originalScheduledFor: fx.job.scheduledFor, releaseAt: due,
-                    policyRevision: "fixture-policy", reason: "message_quiet_hours:DEFER",
-                };
-            }
+        };
+
+        const applyQuietPreparation = (fx: ReturnType<typeof phoneEditFixture>) => {
+            const hold = {
+                originalScheduledFor: fx.job.scheduledFor, releaseAt: due,
+                policyRevision: "fixture-policy", reason: "message_quiet_hours:DEFER",
+            };
+            const draft = {
+                id: 123, triggerJobId: fx.job.id as string | null, status: "pending", errorMessage: null as string | null,
+                attempts: 0, nextRetryAt: null, updatedAt: due, providerAcceptanceState: "prepared",
+                providerAcceptanceKey: buildSmsProviderAcceptanceKey("automation", `${branchId}:${fx.job.id}`),
+                providerAcceptanceFingerprint: "original-quiet-fingerprint", providerAcceptedAt: null, aligoMid: null,
+                providerCallStartedAt: null as Date | null, variables: messageQuietHoldVariables(hold),
+            };
+            const logs = [draft];
+            const current = { scheduledFor: fx.job.scheduledFor, nextAttemptAt: due, payload: fx.job.payload };
+            const retireWrite = jest.fn(async ({ data }: { data: Prisma.message_logUpdateManyMutationInput }) => {
+                Object.assign(draft, data);
+                return { count: 1 };
+            });
+            const retirementTx = {
+                $queryRaw: async (sql: Prisma.Sql) => sql.sql.includes("FROM message_trigger_job") ? [current] : logs,
+                message_log: { updateMany: retireWrite },
+            };
+            const repository = new SbMessageTriggerJobRepository({
+                $transaction: async (work: (tx: typeof retirementTx) => Promise<unknown>) => work(retirementTx),
+            } as never);
+            const retirement = jest.fn((candidate: MessageTriggerJobEntity) => repository.retireClaimedQuietDraft(candidate));
+            Object.assign(fx.transaction.message_trigger_job, { findFirst: jest.fn().mockResolvedValue(current) });
+            Object.assign(fx.jobRepository, {
+                readQuietHold: jest.fn(async () => draft.triggerJobId ? hold : null),
+                retireClaimedQuietDraft: retirement,
+            });
+            fx.findProviderLog.mockImplementation(async () => draft.triggerJobId ? draft : null);
+            fx.job.payload.templateVariables[SMS_DELIVERY_SNAPSHOT_VARIABLE] = "original-quiet-prepared";
+            return { draft, logs, retirement, retireWrite, hold };
+        };
+
+        const expectQuietReplacement = (fx: ReturnType<typeof phoneEditFixture>,
+            quiet: ReturnType<typeof applyQuietPreparation>, phone: string) => {
+            const rebuilt = buildClientMessageRecipe(fx.rule, fx.client, fx.recipe.scheduledFor)!.payload;
+            expect(fx.sendToProvider.mock.calls).toEqual([[phone]]);
+            expect(quiet.retirement).toHaveBeenCalledTimes(1);
+            expect(quiet.retirement.mock.invocationCallOrder[0]).toBeLessThan(fx.jobRepository.update.mock.invocationCallOrder[0]!);
+            expect(quiet.draft).toMatchObject({ status: "failed", triggerJobId: null, errorMessage: CLIENT_DATA_CHANGED_QUIET_DRAFT_REASON });
+            expect(fx.writes[0]).toMatchObject({
+                status: "processing", claimToken: "claim-a", recipientPhone: phone, payload: rebuilt,
+            });
+            expect(fx.prepared).toEqual([{ payload: rebuilt, phone, writeCount: 1 }]);
+            expect(fx.preparedHolds).toEqual([undefined]);
+            expect(fx.job.status).toBe("sent");
         };
 
         const expectPhoneChangeCancellation = async (fx: ReturnType<typeof phoneEditFixture>) => {
@@ -4251,19 +4299,97 @@ describe("MessageTriggerService", () => {
             await expectPhoneChangeCancellation(fx);
         });
 
-        it.each(["quiet", "occurrence"] as const)("cancels a %s hold with a prepared log if the phone changed", async (hold) => {
+        it("retires the quiet draft and sends once to the new client phone", async () => {
             const fx = phoneEditFixture();
-            applyExistingPreparation(fx, hold);
+            const quiet = applyQuietPreparation(fx);
+
+            await fx.service.dispatchDueJobs();
+
+            expectQuietReplacement(fx, quiet, newPhone);
+        });
+
+        it("retires the quiet draft and sends the current name when only content changed", async () => {
+            const fx = phoneEditFixture();
+            fx.client.phone = oldPhone;
+            const quiet = applyQuietPreparation(fx);
+
+            await fx.service.dispatchDueJobs();
+
+            expectQuietReplacement(fx, quiet, oldPhone);
+            expect(fx.prepared[0]?.payload.templateVariables["name"]).toBe("현재 고객 이름");
+        });
+
+        it("cancels an occurrence hold with a prepared log if the phone changed", async () => {
+            const fx = phoneEditFixture();
+            applyExistingPreparation(fx);
             await expectPhoneChangeCancellation(fx);
             expect(fx.findProviderLog).toHaveBeenCalledTimes(1);
             expect(fx.readRecipeSource).not.toHaveBeenCalled();
+        });
+
+        it.each(["started", "second provider log", "wrong acceptance key"])("leaves a protected quiet draft untouched: %s", async (failure) => {
+            const fx = phoneEditFixture();
+            const quiet = applyQuietPreparation(fx);
+            if (failure === "started") quiet.draft.providerCallStartedAt = due;
+            if (failure === "wrong acceptance key") quiet.draft.providerAcceptanceKey = "another-job";
+            if (failure === "second provider log") quiet.logs.push({ ...quiet.draft, id: 124 });
+            const before = structuredClone(quiet.logs);
+
+            await expectPhoneChangeCancellation(fx);
+
+            expect(quiet.retirement).toHaveBeenCalledTimes(1);
+            expect(quiet.retireWrite).not.toHaveBeenCalled();
+            expect(quiet.logs).toEqual(before);
+        });
+
+        it.each(["missing phone", "different slot", "newer sibling", "missing rule"])(
+            "cancels a held phone mismatch without touching the draft when the message has a %s", async cause => {
+                const fx = phoneEditFixture();
+                const quiet = applyQuietPreparation(fx);
+                const before = structuredClone(quiet.draft);
+                if (cause === "missing phone") fx.client.phone = null;
+                if (cause === "different slot") fx.client.startDate = new Date("2026-06-11");
+                if (cause === "newer sibling") fx.jobRepository.hasNewerClientRuleSibling.mockResolvedValue(true);
+                if (cause === "missing rule") fx.ruleRepository.findByIdIncludingGlobal.mockResolvedValue(null);
+
+                await expectPhoneChangeCancellation(fx);
+
+                expect(quiet.retirement).not.toHaveBeenCalled();
+                expect(quiet.draft).toEqual(before);
+            },
+        );
+
+        it("does not rebuild or prepare if retirement loses the claim", async () => {
+            const fx = phoneEditFixture();
+            const quiet = applyQuietPreparation(fx);
+            quiet.retireWrite.mockResolvedValue({ count: 0 });
+
+            await fx.service.dispatchDueJobs();
+
+            expect(quiet.retirement).toHaveBeenCalledTimes(1);
+            expect(fx.writes).toEqual([]);
+            expect(fx.deliveryService.prepareJob).not.toHaveBeenCalled();
+            expect(fx.sendToProvider).not.toHaveBeenCalled();
+        });
+
+        it("retires a changed-phone quiet draft for an ordinary service-end notice", async () => {
+            const fx = phoneEditFixture("dated", MessageTriggerTemplateKey.SERVICE_END_NOTICE);
+            const quiet = applyQuietPreparation(fx);
+            fx.job.payload.templateVariables["receiptUrl"] = "https://receipt.test/receipt/efr_previous";
+            fx.job.payload.buttonUrl = fx.job.payload.templateVariables["receiptUrl"];
+
+            await fx.service.dispatchDueJobs();
+
+            expectQuietReplacement(fx, quiet, newPhone);
+            expect(fx.prepared[0]?.payload.templateVariables).not.toHaveProperty("receiptUrl");
+            expect(fx.prepared[0]?.payload).not.toHaveProperty("buttonUrl");
         });
 
         it.each(["prepared log", "missing phone", "newer sibling"] as const)(
             "persists the base-compatible service-end phone cancellation with a %s",
             async (cause) => {
                 const fx = phoneEditFixture("dated", MessageTriggerTemplateKey.SERVICE_END_NOTICE);
-                if (cause === "prepared log") applyExistingPreparation(fx, "occurrence");
+                if (cause === "prepared log") applyExistingPreparation(fx);
                 if (cause === "missing phone") fx.client.phone = null;
                 if (cause === "newer sibling") fx.jobRepository.hasNewerClientRuleSibling.mockResolvedValue(true);
 
@@ -4278,12 +4404,35 @@ describe("MessageTriggerService", () => {
             },
         );
 
-        it.each(["quiet", "occurrence"] as const)("dispatches a %s hold as before if the phone stayed the same", async (hold) => {
+        it("dispatches an occurrence hold as before if the phone stayed the same", async () => {
             const fx = phoneEditFixture();
             fx.client.phone = oldPhone;
-            applyExistingPreparation(fx, hold);
+            applyExistingPreparation(fx);
             await expectUnchangedDispatch(fx);
         });
+
+        it.each(["dated", "catch-up", "missing client", "missing rule", "different slot"] as const)(
+            "releases a same-phone quiet hold through its original draft: %s", async shape => {
+                const fx = phoneEditFixture(shape === "catch-up" ? shape : "dated");
+                fx.client.phone = oldPhone;
+                fx.client.name = fx.job.payload.clientName!;
+                const quiet = applyQuietPreparation(fx);
+                if (shape === "missing client") fx.prisma.client.findFirst.mockResolvedValue(null);
+                if (shape === "missing rule") fx.ruleRepository.findByIdIncludingGlobal.mockResolvedValue(null);
+                if (shape === "different slot") fx.client.startDate = new Date("2026-06-11");
+                const payload = structuredClone(fx.job.payload);
+                const draft = structuredClone(quiet.draft);
+
+                await fx.service.dispatchDueJobs();
+
+                expect(fx.sendToProvider.mock.calls).toEqual([[oldPhone]]);
+                expect(fx.prepared).toEqual([{ payload, phone: oldPhone, writeCount: 0 }]);
+                expect(fx.preparedHolds).toEqual([quiet.hold]);
+                expect(quiet.retirement).not.toHaveBeenCalled();
+                expect(quiet.draft).toEqual(draft);
+                expect(fx.job.status).toBe("sent");
+            },
+        );
 
         it("stops before preparation when the rebuild write returns another owner's claim", async () => {
             const fx = phoneEditFixture();

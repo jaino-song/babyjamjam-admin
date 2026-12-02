@@ -5,6 +5,7 @@ import {
     MessageTriggerTemplateKey,
 } from "domain/constants/message-trigger-catalog";
 import {
+    CLIENT_DATA_CHANGED_QUIET_DRAFT_REASON,
     CLIENT_RECIPIENT_PHONE_CHANGED_REASON,
     MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON,
     TRIGGER_JOB_MAX_ATTEMPTS,
@@ -3569,6 +3570,131 @@ describeReal("TIME-1 real PostgreSQL cadence and reclaim fences", () => {
         job.defer("transient", "reclaim");
         expect(await repository.reclaimWithClaimFence(job, snapshot)).toBe(false);
         expect(await handle.raw.message_trigger_job.findUnique({ where: { id: job.id } })).toMatchObject(change);
+    });
+});
+
+describe("retiring a claimed quiet draft", () => {
+    function fixture() {
+        const branchId = "20000000-0000-4000-8000-000000000001";
+        const scheduledFor = new Date("2026-11-03T13:00:00.000Z");
+        const releaseAt = new Date("2026-11-03T23:00:00.000Z");
+        const job = Object.assign(MessageTriggerJobEntity.create({
+            branchId, scheduledFor, clientId: 7, ruleId: "fixture-rule",
+            recipientType: MessageTriggerRecipientType.CLIENT, templateKey: MessageTriggerTemplateKey.CLIENT_GREETING,
+            recipientPhone: "01000000011", dedupeKey: "fixture-quiet-retirement",
+            payload: { clientId: 7, memberId: "7", recipientName: "synthetic", recipientPhone: "01000000011", templateVariables: {} },
+        }), { id: "20000000-0000-4000-8000-000000000002" });
+        job.markProcessing("fixture-claim", new Date(Date.now() + 60_000));
+        job.nextAttemptAt = releaseAt;
+        job.quietHold = { originalScheduledFor: scheduledFor, releaseAt, policyRevision: "fixture-policy", reason: "message_quiet_hours:DEFER" };
+        const current = { scheduledFor, nextAttemptAt: releaseAt as Date | null, payload: { ...job.payload } };
+        const log = {
+            id: 41, status: "pending", attempts: 0, nextRetryAt: null, updatedAt: scheduledFor,
+            providerAcceptanceKey: buildSmsProviderAcceptanceKey("automation", `${branchId}:${job.id}`),
+            providerAcceptanceFingerprint: "fixture-fingerprint", providerAcceptanceState: "prepared",
+            providerCallStartedAt: null, providerAcceptedAt: null, aligoMid: null,
+            variables: { ...messageQuietHoldVariables(job.quietHold), name: "synthetic" },
+        };
+        const tx = {
+            $queryRaw: jest.fn().mockResolvedValueOnce([current]).mockResolvedValueOnce([log]),
+            message_log: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        };
+        const transaction = jest.fn(async (run: (client: typeof tx) => Promise<unknown>) => run(tx));
+        const repository = new SbMessageTriggerJobRepository({ $transaction: transaction } as never);
+        return { job, current, log, tx, transaction, run: () => repository.retireClaimedQuietDraft(job) };
+    }
+
+    it("locks the exact current claim and only retires its one proven draft, preserving the DEFER variables", async () => {
+        const f = fixture();
+        const { job, log } = f;
+        expect(await f.run()).toBe("retired");
+
+        expect(f.transaction).toHaveBeenCalledTimes(1);
+        const [claimSql, logsSql] = f.tx.$queryRaw.mock.calls.map(([sql]) => sql as Prisma.Sql);
+        expect(claimSql!.sql).toMatch(/status = 'processing'\s+AND claim_token = \? AND processing_deadline_at = \?/);
+        expect(claimSql!.sql).toContain("FOR UPDATE");
+        expect(claimSql!.values.slice(0, 4)).toEqual([job.id, job.branchId, job.claimToken, job.processingDeadlineAt]);
+        expect(logsSql!.sql).toContain("provider = 'aligo_sms' ORDER BY id FOR UPDATE");
+        expect(logsSql!.values).toEqual([job.branchId, job.id]);
+        expect(f.tx.message_log.updateMany).toHaveBeenCalledTimes(1);
+        expect(f.tx.message_log.updateMany).toHaveBeenCalledWith({
+            where: {
+                id: log.id, branchId: job.branchId, triggerJobId: job.id, provider: "aligo_sms", status: "pending",
+                attempts: 0, nextRetryAt: null, providerAcceptanceState: "prepared", providerCallStartedAt: null,
+                providerAcceptedAt: null, aligoMid: null, updatedAt: log.updatedAt,
+                providerAcceptanceKey: log.providerAcceptanceKey, providerAcceptanceFingerprint: log.providerAcceptanceFingerprint,
+                variables: { equals: log.variables },
+            },
+            data: {
+                status: "failed", errorMessage: CLIENT_DATA_CHANGED_QUIET_DRAFT_REASON, nextRetryAt: null, triggerJobId: null,
+                providerAcceptanceKey: null, providerAcceptanceFingerprint: null, variables: {
+                    ...log.variables, supersededTriggerJobId: job.id,
+                    supersededProviderAcceptanceKey: log.providerAcceptanceKey,
+                    supersededProviderAcceptanceFingerprint: log.providerAcceptanceFingerprint,
+                },
+            },
+        });
+    });
+
+    it.each([
+        { status: "failed" }, { attempts: 1 }, { nextRetryAt: new Date() },
+        { providerAcceptanceState: "started" }, { providerCallStartedAt: new Date() },
+        { providerAcceptedAt: new Date() }, { aligoMid: "fixture-mid" }, { providerAcceptanceKey: "another-job" },
+        { providerAcceptanceFingerprint: null }, { providerAcceptanceFingerprint: " " },
+        { variables: {} }, { variables: { quietHoursDisposition: "DEFER" } },
+    ])("does not touch a draft that fails a proof field: %j", async override => {
+        const f = fixture();
+        Object.assign(f.log, override);
+        expect(await f.run()).toBe("protected");
+        expect(f.tx.message_log.updateMany).not.toHaveBeenCalled();
+    });
+
+    it.each(["partial", "uncertain", "delivered", "manual-provider-rejected"])("protects DEFER with retrySafety %s", async retrySafety => {
+        const f = fixture();
+        Object.assign(f.log.variables, { retrySafety });
+        expect(await f.run()).toBe("protected");
+        expect(f.tx.message_log.updateMany).not.toHaveBeenCalled();
+    });
+
+    it.each(["none", "second provider log", "no hold", "original time", "stored schedule", "release time", "policy revision",
+        "not queued", "release after due time", "other linked log"] as const)("refuses a quiet association with %s", async cause => {
+        const f = fixture();
+        if (cause === "none" || cause === "second provider log") {
+            f.tx.$queryRaw.mockReset().mockResolvedValueOnce([f.current])
+                .mockResolvedValueOnce(cause === "none" ? [] : [f.log, { ...f.log, id: f.log.id + 1 }]);
+        }
+        if (cause === "no hold") f.job.quietHold = undefined;
+        if (cause === "original time") Object.assign(f.log.variables, { quietHoursOriginalScheduledFor: "2026-11-03T13:10:00.000Z" });
+        if (cause === "stored schedule") f.current.scheduledFor = new Date("2026-11-03T13:10:00.000Z");
+        if (cause === "release time") Object.assign(f.log.variables, { quietHoursReleaseAt: "2026-11-03T23:10:00.000Z" });
+        if (cause === "policy revision") Object.assign(f.log.variables, { quietHoursPolicyRevision: "new-revision" });
+        if (cause === "not queued") f.current.nextAttemptAt = null;
+        if (cause === "release after due time") f.current.nextAttemptAt = f.current.scheduledFor;
+        if (cause === "other linked log") f.current.payload.existingMessageLogId = 99;
+
+        expect(await f.run()).toBe("protected");
+        expect(f.tx.message_log.updateMany).not.toHaveBeenCalled();
+    });
+
+    it.each(["status", "claim token", "deadline", "claim not found", "deadline elapsed"] as const)(
+        "does not touch the draft after losing the claim: %s", async cause => {
+            const f = fixture();
+            if (cause === "status") f.job.status = "pending";
+            if (cause === "claim token") f.job.claimToken = null;
+            if (cause === "deadline") f.job.processingDeadlineAt = null;
+            if (cause === "claim not found") f.tx.$queryRaw.mockReset().mockResolvedValue([]);
+            if (cause === "deadline elapsed") f.job.processingDeadlineAt = new Date(Date.now() - 1);
+
+            expect(await f.run()).toBe("lost");
+            expect(f.tx.message_log.updateMany).not.toHaveBeenCalled();
+        },
+    );
+
+    it("reports a lost write when the exact draft no longer matches", async () => {
+        const f = fixture();
+        f.tx.message_log.updateMany.mockResolvedValue({ count: 0 });
+        expect(await f.run()).toBe("lost");
+        expect(f.tx.message_log.updateMany).toHaveBeenCalledTimes(1);
     });
 });
 
