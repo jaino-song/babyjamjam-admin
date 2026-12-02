@@ -153,6 +153,7 @@ describe("useChatStream auth recovery", () => {
         const sentAt = getAppAuthRefreshGeneration();
         const fetchMock = jest.fn().mockResolvedValue(createResponse({ ok: false, status: 401 }));
         globalThis.fetch = fetchMock as typeof fetch;
+        refreshAppAuthSessionMock.mockImplementation(async () => { advanceAppAuthRefreshGeneration(); });
         jest.spyOn(console, "error").mockImplementation(() => undefined);
 
         const { result } = renderHook(() => useChatStream());
@@ -166,6 +167,33 @@ describe("useChatStream auth recovery", () => {
         expect(refreshAppAuthSessionMock).toHaveBeenNthCalledWith(1, sentAt);
         expect(result.current.error).toBe(SESSION_EXPIRED_MESSAGE);
         expect(result.current.state).toBe("error");
+    });
+
+    test("forces one refresh when the generation advances during 401 body cancellation", async () => {
+        const fetchMock = jest
+            .fn()
+            .mockResolvedValueOnce(createResponse({
+                body: new ReadableStream({ cancel: advanceAppAuthRefreshGeneration }),
+                ok: false,
+                status: 401,
+            }))
+            .mockResolvedValueOnce(createResponse({ ok: false, status: 401 }))
+            .mockResolvedValueOnce(createResponse({
+                body: createSSEStream(['data: {"type":"done","sessionId":"recovered-session"}\n\n']),
+                ok: true,
+                status: 200,
+            }));
+        globalThis.fetch = fetchMock as typeof fetch;
+
+        const { result } = renderHook(() => useChatStream());
+
+        await act(async () => {
+            await result.current.sendMessage("안녕");
+        });
+
+        expect(refreshAppAuthSessionMock).toHaveBeenCalledTimes(2);
+        expect(refreshAppAuthSessionMock).toHaveBeenNthCalledWith(2);
+        expect(fetchMock).toHaveBeenCalledTimes(3);
     });
 
     test("shows a session-expired message when the retried stream is still unauthorized", async () => {

@@ -109,9 +109,14 @@ async function refreshSession(signal: AbortSignal, ...args: [sentAtGeneration?: 
 }
 
 /**
- * A 401 from `/api/auth/me` triggers the shared refresh and a re-probe, skipping the
- * rotation if the generation is stale. If that skip was possible and the re-probe is
- * still 401, force one refresh and probe once more.
+ * `/api/auth/me` is the freshness check: a 2xx means the cookies a new
+ * EventSource will send are good, so no refresh is spent. A 401 goes through
+ * the app-wide single-flight `refreshAppAuthSession` — the sole sanctioned
+ * refresh entry, because refresh tokens are single-use and a second concurrent
+ * refresh can revoke the session — with the generation read before the probe,
+ * so a refresh that completed since is not repeated, and the probe runs again.
+ * Only if that refresh may have been skipped and the re-probe is still 401 is
+ * one more refresh (no generation) made and the probe repeated once.
  */
 async function ensureSession(signal: AbortSignal): Promise<void> {
     const sentAt = getAppAuthRefreshGeneration();
