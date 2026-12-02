@@ -841,6 +841,22 @@ describe("ClientServiceRecords period mismatch", () => {
         expect(screen.queryByText(/3회차 서비스 제공일/)).not.toBeInTheDocument();
     });
 
+    it("proposes the later planned end without changing the submitted session line", () => {
+        const data = overview([session(1, "2026-12-08")]);
+        data.record = { ...data.record!, startDate: "2026-12-01", endDate: "2026-12-07", plannedEndDate: "2026-12-16" };
+        renderComponent(data);
+        expect(screen.getByText("1회차 서비스 제공일(2026.12.08)이 고객의 서비스 기간(2026.12.01 ~ 2026.12.07)보다 뒤예요. 고객 정보의 서비스 종료일을 2026.12.16으로 바꿀까요?")).toBeInTheDocument();
+    });
+
+    it("does not show the notice for a planned end with only in-period or kept sessions", () => {
+        const data = overview([session(1, "2026-11-10"), session(2, "2026-11-19", "2026-11-20T00:00:00Z")]);
+        data.record = { ...data.record!, plannedEndDate: "2026-11-26" };
+        renderComponent(data);
+        expect(screen.queryByText(title)).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "유지" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "변경" })).not.toBeInTheDocument();
+    });
+
     it.each(["FINALIZING", "FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"])(
         "hides mismatch actions for %s while keeping the out-of-period mark",
         (status) => {

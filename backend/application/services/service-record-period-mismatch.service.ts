@@ -56,7 +56,7 @@ function isOutOfPeriodDay(
         && (date < record.startDate.toISOString().slice(0, 10) || afterEnd);
 }
 
-function plannedEndAfterPeriod(
+export function plannedEndAfterPeriod(
     record: Pick<service_record_case, "endDate" | "requiredSessionCount" | "plannedSessions">,
     calendar: KrBusinessDayCalendar,
 ): string | null {
