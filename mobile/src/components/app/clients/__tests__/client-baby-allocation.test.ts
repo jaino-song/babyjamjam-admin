@@ -5,10 +5,13 @@ import type { Client, ClientAllocationWrite } from "@/lib/client/types";
 import {
     allocationFieldForPointer,
     babyField,
+    changeClientProvider,
     clientProviderLabel,
+    clientRecordLabel,
     clientRecordRankLabel,
     getClientAllocationProblem,
     getClientBabyRows,
+    getClientProviderExcludeIds,
     getProviderSlotView,
     getSavedClientBabyRows,
     isFirstMultiBabyAllocation,
@@ -17,6 +20,7 @@ import {
     openClientBabyDraft,
     resolveClientAllocationIntent,
     resolveClientBabyDraft,
+    showsClientRecordOwnerSelect,
     type ClientBabyDraft,
     type ClientProviderIds,
 } from "../client-baby-allocation";
@@ -57,6 +61,47 @@ function observableAllocation(allocation: BabyRecordAllocation) {
     const assignments = Array.from({ length: allocation.babyCount }, (_, index) => assignmentAtRank(index + 1));
     return { ...values, assignments, byOrdinal: assignments.map((row) => row && assignmentFor(row.ordinal)) };
 }
+
+describe("desktop step-2 provider and owner controls", () => {
+    it("excludes other staffed slots below capacity, including slots 2 and 3 (ClientFormDialog.tsx:1710–1713)", () => {
+        expect(getClientProviderExcludeIds(0, allProviders, 4)).toEqual([23, 34, 45]);
+        expect(getClientProviderExcludeIds(1, allProviders, 4)).toEqual([12, 34, 45]);
+        expect(getClientProviderExcludeIds(2, allProviders, 4)).toEqual([12, 23, 45]);
+        expect(getClientProviderExcludeIds(3, allProviders, 4)).toEqual([12, 23, 34]);
+        expect(getClientProviderExcludeIds(0, allProviders, 2)).toEqual([23]);
+        expect(getClientProviderExcludeIds(0, { ...allProviders, 1: null }, 2)).toEqual([]);
+    });
+
+    it("rejects disabled and duplicate changes, storing extra slots in the draft (ClientFormDialog.tsx:1498–1508)", () => {
+        const draft = { ...draftFor("TRIPLETS"), extraProviders: { 2: 34, 3: 45 }, owners: { "baby-2": 2 as const } };
+        expect(changeClientProvider(3, 46, allProviders, draft, 3)).toBeUndefined();
+        expect(changeClientProvider(0, 23, allProviders, draft, 4)).toBeUndefined();
+        // Slot 3's saved choice does not participate at capacity 3.
+        const extra = changeClientProvider(2, 45, allProviders, draft, 3);
+        expect(extra).toEqual({ ids: { ...allProviders, 2: 45 }, draft: { ...draft, extraProviders: { 2: 45, 3: 45 } } });
+        const primary = changeClientProvider(0, null, allProviders, draft, 4);
+        expect(primary?.ids).toEqual({ ...allProviders, 0: null });
+        expect(primary?.draft).toBe(draft);
+    });
+
+    it("uses the single and ranked labels (ClientBabyRecordOwners.tsx:53)", () => {
+        expect(clientRecordLabel(1, 1)).toBe(copy["single-record"]);
+        expect(clientRecordLabel(1, 2)).toBe(copy["record-1"]);
+        expect(clientRecordLabel(2, 2)).toBe(copy["record-2"]);
+    });
+
+    it("uses a select only for a replacement or actionable change (ClientBabyRecordOwners.tsx:59–60)", () => {
+        const fixed = { needsReplacement: false, canChangeProvider: false, providerSlot: 0 as const, availableProviderSlots: [0, 1] as const };
+        const oneSlot = { ...fixed, canChangeProvider: true, availableProviderSlots: [0] as const };
+        expect(showsClientRecordOwnerSelect(fixed, true, true)).toBe(false);
+        expect(showsClientRecordOwnerSelect(oneSlot, true, false)).toBe(false);
+        expect(showsClientRecordOwnerSelect(oneSlot, true, true)).toBe(true);
+        expect(showsClientRecordOwnerSelect({ ...oneSlot, availableProviderSlots: [0, 1] }, true, false)).toBe(true);
+        expect(showsClientRecordOwnerSelect({ ...oneSlot, providerSlot: null }, true, false)).toBe(true);
+        expect(showsClientRecordOwnerSelect({ ...fixed, needsReplacement: true }, true, false)).toBe(true);
+        expect(showsClientRecordOwnerSelect({ ...fixed, needsReplacement: true }, false, false)).toBe(false);
+    });
+});
 
 describe("parity with the real desktop baby allocation helper", () => {
     const desktop = jest.requireActual<Pick<typeof import("../client-baby-allocation"),

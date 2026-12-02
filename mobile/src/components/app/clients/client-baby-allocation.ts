@@ -31,6 +31,29 @@ export interface ClientBabyDraft {
     owners: Partial<Record<ClientBabyField, ProviderSlot>>;
 }
 
+// ClientFormDialog.tsx:1710–1713. Hidden slots retain their drafts but are not candidates.
+export function getClientProviderExcludeIds(
+    slot: ProviderSlot, ids: ClientProviderIds, capacity: number,
+): number[] {
+    return CLIENT_PROVIDER_SLOTS.flatMap((other) => {
+        const id = ids[other];
+        return other !== slot && other < capacity && id !== null ? [id] : [];
+    });
+}
+
+// ClientFormDialog.tsx:1498–1508. Slots 0/1 are stored separately from the baby draft.
+export function changeClientProvider(
+    slot: ProviderSlot, employeeId: number | null, ids: ClientProviderIds, draft: ClientBabyDraft, capacity: number,
+): { ids: ClientProviderIds; draft: ClientBabyDraft } | undefined {
+    if (slot >= capacity || (employeeId !== null && getClientProviderExcludeIds(slot, ids, capacity).includes(employeeId))) {
+        return undefined;
+    }
+    return {
+        ids: { ...ids, [slot]: employeeId },
+        draft: slot < 2 ? draft : { ...draft, extraProviders: { ...draft.extraProviders, [slot]: employeeId } },
+    };
+}
+
 export function babyField(baby: { babyId?: string | null; ordinal?: number }): ClientBabyField {
     return `baby-${baby.babyId ?? baby.ordinal}`;
 }
@@ -171,6 +194,21 @@ export function clientRecordRankLabel(rank: number): string {
     return rank <= RECORD_RANK_LABELS.length
         ? RECORD_RANK_LABELS[rank - 1] ?? `clients.form.baby-record.record-${rank}`
         : RECORD_RANK_TEMPLATE.replace("{rank}", String(rank));
+}
+
+// ClientBabyRecordOwners.tsx:53.
+export function clientRecordLabel(rank: number, rowCount: number): string {
+    return rowCount === 1 ? "아기 기록지" : clientRecordRankLabel(rank);
+}
+
+// ClientBabyRecordOwners.tsx:59–60.
+export function showsClientRecordOwnerSelect(
+    row: Pick<ClientBabyRow, "needsReplacement" | "canChangeProvider" | "providerSlot" | "availableProviderSlots">,
+    changeable: boolean,
+    hasMessage: boolean,
+): boolean {
+    return changeable && (row.needsReplacement || (row.canChangeProvider
+        && (row.providerSlot === null || row.availableProviderSlots.length > 1 || hasMessage)));
 }
 
 export function clientProviderLabel(slot: ProviderSlot): string {

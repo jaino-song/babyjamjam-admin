@@ -1,0 +1,308 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createProblemDetails } from "@babyjamjam/shared";
+
+import { useClientWizardStore } from "@/stores/client-wizard-store";
+
+import NewClientPage from "./page";
+
+const mockCreateClient = jest.fn();
+const mockPush = jest.fn();
+const mockSearchParams = new URLSearchParams();
+const mockEmployees = [
+  { id: 11, name: "박주" }, { id: 12, name: "김보조" }, { id: 13, name: "이보조" }, { id: 14, name: "최보조" },
+];
+const mockCatalogYears = [2026, 2027];
+const mockPrices = Object.fromEntries(["A가1형", "B가1형", "B가2형", "C가2형"].map((type) => [
+  type, [{ type, duration: "10", fullPrice: "100", grant: "75", actualPrice: "25" }],
+]));
+const mockEmpty: never[] = [];
+
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: mockPush }),
+  useSearchParams: () => mockSearchParams,
+}));
+jest.mock("@tanstack/react-query", () => ({ useQuery: () => ({}) }));
+jest.mock("@/hooks/useClients", () => ({
+  useClient: () => ({}),
+  useCreateClient: () => ({ isPending: false, mutateAsync: mockCreateClient }),
+  useUpdateClient: () => ({ isPending: false }),
+}));
+jest.mock("@/hooks/useEmployees", () => ({
+  useEmployees: () => ({ data: mockEmployees, isLoading: false }),
+}));
+jest.mock("@/hooks/useVoucherData", () => ({
+  useAllVoucherPrices: () => ({ data: mockEmpty }),
+  useOutOfPocketPriceInfos: () => ({ data: mockEmpty }),
+  useVoucherPriceInfos: (type: string, year: number) => ({
+    data: year === 2026 ? mockPrices[type] : mockEmpty,
+  }),
+  useVoucherYears: () => ({ data: mockCatalogYears }),
+}));
+jest.mock("@/hooks/useBusinessDayCalendar");
+jest.mock("@/providers/LocaleProvider", () => ({ useLocale: () => "ko" }));
+jest.mock("@/hooks/use-toast", () => ({ toast: jest.fn() }));
+jest.mock("@/hooks/use-navigation-pending", () => ({
+  useNavigationPending: () => ({ isNavigationPending: false, startNavigation: jest.fn() }),
+}));
+jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn() } }));
+jest.mock("@/services/api", () => ({ eformsignApi: { getDocument: jest.fn() } }));
+
+// Deliberately let the test picker emit an excluded ID to exercise the wizard's guard,
+// independent of the real picker's search filter.
+jest.mock("@/components/app/clients/EmployeeAutocomplete", () => ({
+  EmployeeAutocomplete: ({ "data-component": base, value, excludeIds, onChange, onManualEntry }: {
+    "data-component": string; value: number | null; excludeIds: number[];
+    onChange: (id: number | null) => void; onManualEntry: () => void;
+  }) => (
+    <div data-component={base} data-exclude-ids={excludeIds.join(",")}>
+      <select aria-label="제공인력 검색" value={value ?? ""} onChange={(event) => onChange(Number(event.target.value) || null)}>
+        <option value="">미배정</option>
+        {mockEmployees.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+      </select>
+      <button type="button" onClick={onManualEntry}>새 제공인력 등록</button>
+    </div>
+  ),
+}));
+jest.mock("@/components/app/employees/EmployeeFormDialog", () => ({
+  EmployeeFormDialog: ({ open, onClose, onSuccess, assignmentLabel }: {
+    open: boolean; onClose: () => void; onSuccess: (employee: { id: number; name: string }) => void; assignmentLabel: string;
+  }) => open ? (
+    <div role="dialog" aria-label={assignmentLabel}>
+      {mockEmployees.map((employee) => (
+        <button key={employee.id} type="button" onClick={() => { onSuccess(employee); onClose(); }}>{employee.name}</button>
+      ))}
+    </div>
+  ) : null,
+}));
+
+const store = useClientWizardStore;
+const prefix = "mobile_clients-new_screen_root_page_wizard_form-scroll";
+const byPath = (suffix: string) => document.querySelector<HTMLElement>(`[data-component="${prefix}_${suffix}"]`);
+const typeSelect = () => screen.getByRole("combobox", { name: "바우처 유형" });
+const fetalSelect = () => screen.getByRole("combobox", { name: "태아 유형" });
+const next = () => fireEvent.click(screen.getByRole("button", { name: "다음" }));
+const save = () => fireEvent.click(screen.getByRole("button", { name: "등록" }));
+const choose = (element: HTMLElement, value: string) => fireEvent.change(element, { target: { value } });
+const providerLabel = (slot: number) => slot === 0 ? "주 제공인력" : `보조 제공인력 ${slot}`;
+const providerGroup = (slot: number) => screen.getByRole("group", { name: providerLabel(slot) });
+const providerPicker = (slot: number) => within(providerGroup(slot)).getByRole("combobox");
+const providerBase = (slot: number) => `employee-card_${slot === 0 ? "primary-field" : slot === 1 ? "secondary-field" : `provider-${slot}-field`}_autocomplete`;
+const openRegistration = (slot: number) => fireEvent.click(within(providerGroup(slot)).getByRole("button", { name: "새 제공인력 등록" }));
+
+function openWizard(values: Partial<ReturnType<typeof store.getState>> = {}) {
+  render(<NewClientPage />);
+  act(() => store.setState({ currentStep: 1, name: "테스트 고객", endDate: "2026-12-15", voucherClient: true, ...values }));
+}
+
+function readyTwins() {
+  openWizard({ type: "B가2형", primaryEmployeeId: 11, secondaryEmployeeId: 12 });
+  choose(fetalSelect(), "TWINS");
+}
+
+beforeEach(() => {
+  store.getState().reset();
+  mockCreateClient.mockReset().mockResolvedValue({ id: 1 });
+  mockPush.mockClear();
+});
+
+it("shows 태아 유형 under 바우처 유형, disabled as 단태아 for an A code", () => {
+  openWizard();
+  expect(fetalSelect()).toBeDisabled();
+  expect(fetalSelect()).toHaveDisplayValue("태아 유형 선택");
+  choose(typeSelect(), "A가1형");
+  expect(fetalSelect()).toBeDisabled();
+  expect(fetalSelect()).toHaveDisplayValue("단태아");
+  expect(within(fetalSelect()).getAllByRole("option")).toHaveLength(1);
+  const row = byPath("voucher-card_fetal-type-field");
+  expect(row?.previousElementSibling).toContainElement(typeSelect());
+  expect(row?.nextElementSibling).toContainElement(screen.getByRole("combobox", { name: "기간" }));
+});
+
+it("renders 주 and 보조 1 only for B2 and adds 보조 2 for C2", () => {
+  openWizard({ type: "B가2형" });
+  expect(providerPicker(0)).toBeVisible();
+  expect(providerPicker(1)).toBeVisible();
+  expect(byPath(providerBase(2))).not.toBeInTheDocument();
+  expect(byPath(providerBase(3))).not.toBeInTheDocument();
+  choose(typeSelect(), "C가2형");
+  expect(providerPicker(2)).toBeVisible();
+  expect(byPath(providerBase(3))).not.toBeInTheDocument();
+});
+
+it.each(["A가1형", "B가1형"])("disables 보조 제공인력 1 for the capacity-1 grade %s", (type) => {
+  openWizard({ type, secondaryEmployeeId: 12 });
+  const disabled = screen.getByRole("textbox", { name: "보조 제공인력 1" });
+  expect(disabled).toBe(byPath("employee-card_secondary-field_input"));
+  expect(disabled).toBeDisabled();
+  expect(disabled).toHaveValue("");
+});
+
+it("ignores a duplicate employee and a slot above capacity and excludes the other active slots from each picker", () => {
+  openWizard({ type: "C가2형", primaryEmployeeId: 11, secondaryEmployeeId: 12 });
+  choose(providerPicker(2), "13");
+  expect(byPath(providerBase(0))).toHaveAttribute("data-exclude-ids", "12,13");
+  expect(byPath(providerBase(1))).toHaveAttribute("data-exclude-ids", "11,13");
+  expect(byPath(providerBase(2))).toHaveAttribute("data-exclude-ids", "11,12");
+  choose(providerPicker(0), "12");
+  expect(store.getState().primaryEmployeeId).toBe(11);
+  openRegistration(2);
+  const dialog = screen.getByRole("dialog", { name: "보조 제공인력 2에 배정" });
+  choose(typeSelect(), "B가2형");
+  fireEvent.click(within(dialog).getByRole("button", { name: "최보조" }));
+  expect(store.getState().babyDraft.extraProviders[2]).toBe(13);
+  expect(byPath(providerBase(0))).toHaveAttribute("data-exclude-ids", "12");
+});
+
+it("keeps the draft when the voucher type changes and brings an extra provider back when capacity returns", () => {
+  openWizard({ type: "C가2형", primaryEmployeeId: 11 });
+  choose(fetalSelect(), "TRIPLETS");
+  choose(providerPicker(2), "13");
+  choose(screen.getByRole("combobox", { name: "기간" }), "10");
+  const draft = store.getState().babyDraft;
+  choose(typeSelect(), "B가2형");
+  expect(store.getState()).toMatchObject({ duration: null, fullPrice: "", grant: "", actualPrice: "" });
+  expect(fetalSelect()).toHaveDisplayValue("태아 유형 선택");
+  expect(store.getState().babyDraft).toBe(draft);
+  expect(byPath(providerBase(2))).not.toBeInTheDocument();
+  choose(typeSelect(), "C가2형");
+  expect(fetalSelect()).toHaveDisplayValue("삼태아");
+  expect(providerPicker(2)).toHaveValue("13");
+  choose(screen.getByRole("combobox", { name: "바우처 연도" }), "2027");
+  expect(fetalSelect()).toBeDisabled();
+  expect(store.getState().babyDraft).toBe(draft);
+  fireEvent.click(screen.getByRole("tab", { name: "자부담 고객" }));
+  expect(store.getState().type).toBe("");
+  expect(screen.queryByLabelText("태아 유형")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "바우처 고객" }));
+  expect(store.getState().type).toBe("");
+  expect(store.getState().babyDraft).toBe(draft);
+});
+
+it("locks a single record as 아기 기록지 · 주 제공인력 · 이름", () => {
+  openWizard({ type: "A가1형", primaryEmployeeId: 11 });
+  const owner = screen.getByRole("textbox", { name: "아기 기록지 담당자" });
+  expect(owner).toHaveValue("주 제공인력 · 박주");
+  expect(owner).toHaveAttribute("readonly");
+  expect(byPath("record-owner-card")?.previousElementSibling).toBe(byPath("employee-card"));
+  expect(byPath("record-owner-card_card-title")).toHaveTextContent("서비스 제공기록지 담당");
+  expect(byPath("record-owner-card")).not.toHaveTextContent("아기별 제공기록지를 작성할 제공인력을 지정해 주세요.");
+});
+
+it("locks 첫째 기록지 and offers a select for 둘째 기록지, retaining an explicit owner until replaced", () => {
+  readyTwins();
+  const first = screen.getByRole("textbox", { name: "첫째 기록지 담당자" });
+  const second = () => screen.getByRole("combobox", { name: "둘째 기록지 담당자" });
+  expect(first).toHaveValue("주 제공인력 · 박주");
+  expect(first).toHaveAttribute("readonly");
+  expect(second()).toHaveDisplayValue("보조 제공인력 1 · 김보조");
+  expect(second()).toHaveAttribute("data-component", `${prefix}_record-owner-card_baby-2-field_select-wrap_select`);
+  choose(second(), "0");
+  choose(providerPicker(0), "13");
+  expect(second()).toHaveDisplayValue("주 제공인력 · 이보조");
+  choose(second(), "1");
+  choose(providerPicker(1), "");
+  expect(second()).toHaveDisplayValue("담당자 선택");
+  next();
+  expect(second()).toHaveAccessibleDescription("담당 제공인력을 다시 선택해 주세요.");
+  choose(second(), "0");
+  expect(screen.getByRole("textbox", { name: "둘째 기록지 담당자" })).toHaveValue("주 제공인력 · 이보조");
+});
+
+it("blocks 다음 on step 2 with the message on the offending field and clears it when edited", () => {
+  openWizard({ type: "B가2형" });
+  next();
+  expect(store.getState().currentStep).toBe(1);
+  expect(fetalSelect()).toHaveAccessibleDescription("태아 유형 선택");
+  expect(fetalSelect()).toHaveFocus();
+  choose(fetalSelect(), "TWINS");
+  expect(fetalSelect()).not.toHaveAttribute("aria-invalid", "true");
+  expect(byPath("voucher-card_fetal-type-field_helper")).toBeEmptyDOMElement();
+  next();
+  expect(store.getState().currentStep).toBe(2);
+});
+
+it("posts the allocation body without legacy ids for a voucher create", async () => {
+  readyTwins();
+  next();
+  save();
+  await waitFor(() => expect(mockCreateClient).toHaveBeenCalledTimes(1));
+  const body = mockCreateClient.mock.calls[0][0];
+  expect(body).toMatchObject({
+    voucherClient: true, type: "B가2형", fetalType: "TWINS", babyCount: 2, voucherIssuanceYear: 2026,
+    providers: [{ slot: 0, employeeId: 11 }, { slot: 1, employeeId: 12 }],
+    babyAssignments: [{ ordinal: 1, providerSlot: 0 }, { ordinal: 2, providerSlot: 1 }],
+  });
+  expect(body).not.toHaveProperty("primaryEmployeeId");
+  expect(body).not.toHaveProperty("secondaryEmployeeId");
+});
+
+it.each([false, true])("keeps the legacy body with no type (voucherClient=%s)", async (voucherClient) => {
+  openWizard({ voucherClient, primaryEmployeeId: 11 });
+  next();
+  save();
+  await waitFor(() => expect(mockCreateClient).toHaveBeenCalledTimes(1));
+  expect(mockCreateClient).toHaveBeenCalledWith({
+    name: "테스트 고객", birthday: null, dueDate: null, birthDate: null, address: null, phone: null,
+    primaryEmployeeId: 11, secondaryEmployeeId: null, type: null, duration: null, fullPrice: null,
+    grant: voucherClient ? null : "0", actualPrice: null, startDate: null, endDate: "2026-12-15",
+    careCenter: false, voucherClient, breastPump: false, allowSaturdayService: false, allowSundayService: false,
+    allowHolidayService: false, serviceStatus: "pre_booking", areaId: null,
+  });
+});
+
+it("confirms an unavailable provider and re-posts providers with confirmedUnavailableEmployeeIds", async () => {
+  mockCreateClient.mockRejectedValueOnce({ response: { status: 409, data: {
+    code: "EMPLOYEE_ACTIVATION_CONFIRMATION_REQUIRED", unavailableEmployees: [{ id: 12, name: "김보조" }],
+  } } });
+  readyTwins();
+  next();
+  save();
+  const dialog = await screen.findByRole("dialog", { name: "제공인력 배정 확인" });
+  expect(within(dialog).getByText(/김보조 제공인력은/)).toBeVisible();
+  fireEvent.click(within(dialog).getByRole("button", { name: "확인" }));
+  await waitFor(() => expect(mockCreateClient).toHaveBeenCalledTimes(2));
+  expect(mockCreateClient.mock.calls[1][0]).toEqual({
+    ...mockCreateClient.mock.calls[0][0], confirmedUnavailableEmployeeIds: [12],
+  });
+  expect(mockCreateClient.mock.calls[1][0]).not.toHaveProperty("secondaryEmployeeId");
+});
+
+it("returns to step 2 when the end date moves the voucher year out of the catalog", async () => {
+  openWizard({ type: "A가1형" });
+  next();
+  fireEvent.change(screen.getByLabelText("종료일"), { target: { value: "2027-01-08" } });
+  expect(store.getState().endDate).toBe("2027-01-08");
+  save();
+  expect(store.getState().currentStep).toBe(1);
+  expect(typeSelect()).toHaveAccessibleDescription("해당 연도에 등록된 바우처 유형을 선택해 주세요.");
+  await waitFor(() => expect(typeSelect()).toHaveFocus());
+  expect(mockCreateClient).not.toHaveBeenCalled();
+});
+
+it("shows the server /providers/1/employeeId error on 보조 제공인력 1 and clears it on edit", async () => {
+  mockCreateClient.mockRejectedValueOnce({ response: { status: 400, data: createProblemDetails({
+    code: "VALIDATION_FAILED", requestId: "qa-allocation-error", outcome: "NOT_APPLIED",
+    errors: [{ pointer: "/providers/1/employeeId", code: "INVALID_VALUE", detail: "보조 제공인력을 확인해 주세요.", location: "body" }],
+  }) } });
+  readyTwins();
+  next();
+  save();
+  const secondary = await screen.findByRole("group", { name: "보조 제공인력 1" });
+  expect(secondary).toHaveAccessibleDescription("허용되지 않는 값이에요.");
+  expect(byPath("employee-card_secondary-field_helper")).toHaveTextContent("허용되지 않는 값이에요.");
+  expect(byPath("employee-card_primary-field_helper")).toBeEmptyDOMElement();
+  choose(providerPicker(1), "13");
+  expect(byPath("employee-card_secondary-field_helper")).toBeEmptyDOMElement();
+});
+
+it("places an inline-registered employee into the slot that opened the dialog, through the guarded change", () => {
+  openWizard({ type: "B가2형", primaryEmployeeId: 11 });
+  openRegistration(1);
+  const dialog = () => screen.getByRole("dialog", { name: "보조 제공인력 1에 배정" });
+  fireEvent.click(within(dialog()).getByRole("button", { name: "박주" }));
+  expect(store.getState().secondaryEmployeeId).toBeNull();
+  openRegistration(1);
+  fireEvent.click(within(dialog()).getByRole("button", { name: "김보조" }));
+  expect(store.getState()).toMatchObject({ primaryEmployeeId: 11, secondaryEmployeeId: 12 });
+  expect(providerPicker(1)).toHaveValue("12");
+});

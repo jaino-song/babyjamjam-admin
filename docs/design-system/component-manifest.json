@@ -2913,6 +2913,18 @@
         ]
       },
       {
+        "name": "ClientBabyRecordOwnerControl",
+        "layer": "molecule",
+        "import": "@/components/app/clients/ClientBabyRecordOwnerControl",
+        "file": "mobile/src/components/app/clients/ClientBabyRecordOwnerControl.tsx",
+        "exports": [
+          "ClientBabyRecordOwnerControl"
+        ],
+        "replaces": [
+          "page-local select or locked input for a baby record owner"
+        ]
+      },
+      {
         "name": "useClientDetailController",
         "layer": "hook",
         "import": "@/components/app/clients/client-detail-controller",

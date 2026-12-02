@@ -301,7 +301,7 @@ test.describe("clients/new wizard", () => {
         return Boolean(workSection.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING);
       }))
       .toBe(true);
-    await expect(dialog.locator('[data-component="mobile_employees_form-dialog_card_assignment"]')).toContainText("제공인력 1에 배정");
+    await expect(dialog.locator('[data-component="mobile_employees_form-dialog_card_assignment"]')).toContainText("주 제공인력에 배정");
     await expect(dialog.locator('[data-component="mobile_employees_form-dialog_card_section-basic_field-name"] input')).toHaveValue("최가나");
     await expect(dialog.locator('[data-component="mobile_employees_form-dialog_card_section-basic_field-birthday"] input')).toHaveAttribute("placeholder", "1958-03-03");
     await expect(dialog.locator('[data-component="employees-form-dialog-submit"]')).toHaveText("등록");
@@ -387,6 +387,10 @@ test.describe("clients/new wizard", () => {
         address: "인천광역시 연수구 테스트로 10",
         phone: "010-1111-2222",
         type: VOUCHER_TYPE,
+        fetalType: "SINGLETON",
+        babyCount: 1,
+        providers: [],
+        babyAssignments: [{ ordinal: 1, providerSlot: null }],
         duration: 10,
         fullPrice: "1300000",
         grant: "1000000",
@@ -400,5 +404,7 @@ test.describe("clients/new wizard", () => {
         areaId: null,
       })
     );
+    expect(createdPayload).not.toHaveProperty("primaryEmployeeId");
+    expect(createdPayload).not.toHaveProperty("secondaryEmployeeId");
   });
 });

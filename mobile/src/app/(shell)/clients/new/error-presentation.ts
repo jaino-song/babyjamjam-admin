@@ -1,6 +1,16 @@
 import { resolveProblemPresentation } from "@babyjamjam/shared";
 import type { ProblemError } from "@babyjamjam/shared/errors/problem-details";
 
+import {
+  allocationFieldForPointer,
+  babyField,
+  clientProviderLabel,
+  clientRecordLabel,
+  CLIENT_PROVIDER_FIELDS,
+  CLIENT_PROVIDER_SLOTS,
+  type ClientBabyField,
+} from "@/components/app/clients/client-baby-allocation";
+import type { ClientAllocationWrite } from "@/lib/client/types";
 import { t, type Locale } from "@/lib/i18n/translations";
 import { SERVICE_STATUS_BOOKING_REFUSAL } from "@/lib/client/service-status-form-options";
 
@@ -31,7 +41,9 @@ export const CLIENT_WIZARD_FIELD_IDS = [
   "serviceStatus",
 ] as const;
 
-export type ClientWizardFieldId = typeof CLIENT_WIZARD_FIELD_IDS[number];
+export type LegacyClientWizardFieldId = typeof CLIENT_WIZARD_FIELD_IDS[number];
+export type ClientWizardFieldId = LegacyClientWizardFieldId
+  | "voucherYear" | "fetalType" | "babyCount" | "provider-2" | "provider-3" | ClientBabyField;
 
 export interface ClientWizardStructuredError {
   detail: string;
@@ -81,7 +93,7 @@ const FIELD_POINTERS: Readonly<Record<string, ClientWizardFieldId>> = {
   "/service_status": "serviceStatus",
 };
 
-const FIELD_LABEL_KEYS: Readonly<Record<ClientWizardFieldId, string>> = {
+const FIELD_LABEL_KEYS: Readonly<Record<LegacyClientWizardFieldId, string>> = {
   name: "clients.form.name",
   phone: "clients.form.phone",
   birthday: "clients.form.birthday",
@@ -106,7 +118,7 @@ const FIELD_LABEL_KEYS: Readonly<Record<ClientWizardFieldId, string>> = {
   serviceStatus: "clients.form.contract-status",
 };
 
-const FIELD_LABEL_FALLBACKS: Readonly<Record<ClientWizardFieldId, Readonly<Record<Locale, string>>>> = {
+const FIELD_LABEL_FALLBACKS: Readonly<Record<LegacyClientWizardFieldId, Readonly<Record<Locale, string>>>> = {
   name: { ko: "이름", en: "Name" },
   phone: { ko: "연락처", en: "Phone" },
   birthday: { ko: "생년월일", en: "Birthday" },
@@ -131,7 +143,7 @@ const FIELD_LABEL_FALLBACKS: Readonly<Record<ClientWizardFieldId, Readonly<Recor
   serviceStatus: { ko: "계약 상태", en: "Contract status" },
 };
 
-const FIELD_STEPS: Readonly<Record<ClientWizardFieldId, number>> = {
+const FIELD_STEPS: Readonly<Partial<Record<ClientWizardFieldId, number>>> = {
   name: 0,
   phone: 0,
   birthday: 0,
@@ -156,37 +168,57 @@ const FIELD_STEPS: Readonly<Record<ClientWizardFieldId, number>> = {
   serviceStatus: 2,
 };
 
-export function getClientWizardFieldId(problemError: ProblemError): ClientWizardFieldId | undefined {
+export function getClientWizardFieldId(
+  problemError: ProblemError,
+  submitted?: ClientAllocationWrite,
+): ClientWizardFieldId | undefined {
   if (problemError.location !== undefined && problemError.location !== "body") {
     return undefined;
   }
 
-  return FIELD_POINTERS[problemError.pointer];
+  if (submitted) {
+    const field = allocationFieldForPointer(problemError, submitted);
+    if (field === "voucherIssuanceYear") return "voucherYear";
+    if (field && field !== "legacy-record-baby") return field;
+  }
+  return Object.hasOwn(FIELD_POINTERS, problemError.pointer) ? FIELD_POINTERS[problemError.pointer] : undefined;
 }
 
 export function getClientWizardFieldStep(fieldId: ClientWizardFieldId): number {
-  return FIELD_STEPS[fieldId];
+  return FIELD_STEPS[fieldId] ?? 1;
 }
 
-function getClientWizardFieldLabel(fieldId: ClientWizardFieldId, locale: Locale): string {
-  const key = FIELD_LABEL_KEYS[fieldId];
+function getClientWizardFieldLabel(fieldId: ClientWizardFieldId, locale: Locale, submitted?: ClientAllocationWrite): string {
+  if (submitted) {
+    const slot = CLIENT_PROVIDER_SLOTS.find((slot) => CLIENT_PROVIDER_FIELDS[slot] === fieldId);
+    if (slot !== undefined) return clientProviderLabel(slot);
+    const index = submitted.babyAssignments.findIndex((row) => babyField(row) === fieldId);
+    if (index >= 0) return clientRecordLabel(index + 1, submitted.babyCount);
+  }
+  if (fieldId === "fetalType") return "태아 유형";
+  if (fieldId === "babyCount") return "실제 아기 수";
+  if (fieldId === "voucherYear") return locale === "en" ? "Voucher year" : "바우처 연도";
+  const legacyField = CLIENT_WIZARD_FIELD_IDS.find((field) => field === fieldId);
+  if (!legacyField) return resolveProblemPresentation(locale).unmappedField;
+  const key = FIELD_LABEL_KEYS[legacyField];
   const translated = t(locale, key);
-  return translated === key ? FIELD_LABEL_FALLBACKS[fieldId][locale] : translated;
+  return translated === key ? FIELD_LABEL_FALLBACKS[legacyField][locale] : translated;
 }
 
 export function presentClientWizardErrors(
   errors: readonly ProblemError[],
   locale: Locale,
+  submitted?: ClientAllocationWrite,
 ): ClientWizardStructuredError[] {
   const unmappedField = resolveProblemPresentation(locale).unmappedField;
 
   return errors.map((problemError, index) => {
-    const fieldId = getClientWizardFieldId(problemError);
+    const fieldId = getClientWizardFieldId(problemError, submitted);
     return {
       // 고객-04: the server's catalog text does not say what to do; the form shows its own sentence.
       detail: fieldId === "serviceStatus" ? SERVICE_STATUS_BOOKING_REFUSAL : problemError.detail,
       fieldId,
-      label: fieldId ? getClientWizardFieldLabel(fieldId, locale) : unmappedField,
+      label: fieldId ? getClientWizardFieldLabel(fieldId, locale, submitted) : unmappedField,
       pointer: problemError.pointer || "/",
       summaryId: `${CLIENT_WIZARD_ERROR_SUMMARY_ID}_item-${index}`,
     };
