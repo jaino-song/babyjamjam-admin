@@ -66,3 +66,19 @@ ignoreUntil = 2027-01-31T00:00:00Z
 # Revisit when a fixed minimatch is reachable within the dependents' ranges
 # or when this entry expires.
 reason = "No fix exists in minimatch 9.x or 10.x, and the affected versions are limited to Jest and TypeScript ESLint tooling."
+
+# Exposure review (2026-12-02): `pnpm why minimatch -r` shows affected 9.0.9
+# via glob 10.5.0 and Jest 30 in backend/shared devDependencies, and affected
+# 10.2.4 via @typescript-eslint/typescript-estree in backend/frontend/mobile
+# lint devDependencies. Neither appears under `pnpm why minimatch -r --prod`.
+# The frontend/mobile production dependency chain (@sentry/nextjs, directly
+# and via @sentry/webpack-plugin, then @sentry/bundler-plugins and glob 14.0.6)
+# resolves fixed minimatch 11.0.10. Minimatch 3.1.5 is outside the affected range.
+# No caller of minimatch.escape() or glob's re-exported escape() was found in
+# repository code or the installed consumers of the affected versions.
+# Revisit when a fixed minimatch is reachable within the dependents' ranges
+# or when this entry expires.
+[[IgnoredVulns]]
+id = "GHSA-c859-jr93-m5j4"
+ignoreUntil = 2027-01-31T00:00:00Z
+reason = "No fix exists in minimatch 9.x or 10.x, and the reviewed Jest and TypeScript ESLint paths do not call the affected escape API."
