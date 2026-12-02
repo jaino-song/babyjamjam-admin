@@ -67,7 +67,12 @@ function createPlaceholderCapture() {
     // source per observer and retain it when TanStack reuses the placeholder.
     // Erase the query generics as QueryCache does, since only its identity is used.
     capture = previousData && previousQuery
-      ? { data: previousData, query: previousQuery as unknown as Query, dataUpdateCount: previousQuery.state.dataUpdateCount }
+      ? {
+        data: previousData,
+        query: previousQuery as unknown as Query,
+        dataUpdateCount: previousQuery.state.dataUpdateCount,
+        isPlaceholderData: true,
+      }
       : undefined;
     return previousData;
   };
@@ -98,7 +103,7 @@ export function useDashboardDue(day: string) {
   const { data, isPlaceholderData } = query;
   const ownQuery = data && !isPlaceholderData ? queryClient.getQueryCache().find({ queryKey, exact: true }) : undefined;
   const displayedSource = isPlaceholderData ? placeholder.sourceFor(data)
-    : ownQuery && { query: ownQuery, dataUpdateCount: ownQuery.state.dataUpdateCount };
+    : ownQuery && { query: ownQuery, dataUpdateCount: ownQuery.state.dataUpdateCount, isPlaceholderData: false };
   const projected = useDashboardDueProjection(queryClient, data, displayedSource);
   return { ...query, data: projected };
 }

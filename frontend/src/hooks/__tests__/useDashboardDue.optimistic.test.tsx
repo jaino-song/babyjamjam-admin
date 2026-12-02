@@ -1414,6 +1414,72 @@ const clientHookFamilies = [
   { family: "feature", useEdit: useFeatureUpdate, useRemove: useFeatureDelete },
 ];
 
+it.each(clientHookFamilies)("keeps a $family acknowledged edit on a frozen placeholder after its source advances", async ({ useEdit }) => {
+  const dashboard = dashboardFixture();
+  const { queryClient, result, wrapper } = dashboard;
+  const edit = renderHook(useEdit, { wrapper });
+  const save = deferPatch();
+  const displayedRow = () => result.current.data?.pages[0].data[1];
+
+  act(() => edit.result.current.mutate({ id: 2, dto: { name: editedName } }));
+  await waitFor(() => expect(displayedRow()?.name).toBe(editedName));
+  expect(edit.result.current.isPending).toBe(true);
+
+  const oldDayRequest = deferGet();
+  let oldDayFetch!: Promise<void>;
+  act(() => { oldDayFetch = queryClient.invalidateQueries({ queryKey: dueKey, exact: true }); });
+  expect(queryClient.getQueryState(dueKey)).toMatchObject({ dataUpdateCount: 1, fetchStatus: "fetching" });
+  const nextDayRequest = rollOver(dashboard);
+  expect(result.current.isPlaceholderData).toBe(true);
+  expect(result.current.data?.pages[0].asOf).toBe(summary.asOf);
+
+  const refreshedRow = { ...row3, name: "Other client's refreshed name" };
+  await act(async () => {
+    oldDayRequest.resolve(asPage({ ...serverDue, rows: [row1, clientWithType, refreshedRow] }));
+    await oldDayFetch;
+  });
+  expect(queryClient.getQueryState(dueKey)?.dataUpdateCount).toBe(2);
+  expect(queryClient.getQueryData<InfiniteData<DashboardDue>>(dueKey)?.pages[0].data[2].name).toBe(refreshedRow.name);
+  expect(result.current.data?.pages[0].data[2].name).toBe(row3.name);
+  expect(displayedRow()?.name).toBe(editedName);
+
+  act(() => save.resolve({ data: { id: 2 } }));
+  await waitFor(() => expect(edit.result.current.isSuccess).toBe(true));
+  dashboard.rerender();
+  expect(result.current.isPlaceholderData).toBe(true);
+  expect(result.current.data?.pages[0].data[2].name).toBe(row3.name);
+  expect(displayedRow()?.name).toBe(editedName);
+
+  act(() => nextDayRequest.resolve(asPage({ ...editedDue, asOf: nextDay })));
+  await waitFor(() => expect(result.current.isPlaceholderData).toBe(false));
+  expect(result.current.data?.pages[0].asOf).toBe(nextDay);
+  expect(displayedRow()?.name).toBe(editedName);
+});
+
+it.each(clientHookFamilies)("keeps the reconciled server name on a placeholder captured after a $family edit", async ({ useEdit }) => {
+  const dashboard = dashboardFixture();
+  const { queryClient, result, wrapper } = dashboard;
+  const edit = renderHook(useEdit, { wrapper });
+  const save = deferPatch();
+  const displayedName = () => result.current.data?.pages[0].data[1].name;
+
+  act(() => edit.result.current.mutate({ id: 2, dto: { name: editedName } }));
+  await waitFor(() => expect(displayedName()).toBe(editedName));
+  const reconciliation = deferGet();
+  act(() => save.resolve({ data: { id: 2 } }));
+  await waitFor(() => expect(edit.result.current.isSuccess).toBe(true));
+  expect(queryClient.getQueryState(dueKey)).toMatchObject({ dataUpdateCount: 1, fetchStatus: "fetching" });
+
+  act(() => reconciliation.resolve(asPage(newerDue)));
+  await waitFor(() => expect(displayedName()).toBe("Newer server name"));
+  expect(queryClient.getQueryState(dueKey)?.dataUpdateCount).toBe(2);
+
+  rollOver(dashboard);
+  expect(result.current.isPlaceholderData).toBe(true);
+  expect(result.current.data?.pages[0].asOf).toBe(summary.asOf);
+  expect(displayedName()).toBe("Newer server name");
+});
+
 describe.each(clientHookFamilies)("$family client mutations on the desktop dashboard", ({ useEdit, useRemove }) => {
   it("projects a pending delete, rolls it back on failure and invalidates overview on settlement", async () => {
     const { queryClient, result, wrapper } = dashboardFixture();

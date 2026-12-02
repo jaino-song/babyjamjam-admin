@@ -120,9 +120,13 @@ export function useDashboardDueProjection(
   const operations: DashboardDueOperation[] = [];
   const latestSuccessByClient = useMemo(() => latestSuccessfulFields(updates), [updates]);
   for (const { mutationId, status, variables, sources } of updates) {
+    const acknowledgedCount = displayedSource && sources?.get(displayedSource.query);
+    // A frozen placeholder may predate the live source's count at acknowledgement.
     const applyEdit = status === "pending" || (
-      status === "success" && displayedSource !== undefined
-      && sources?.get(displayedSource.query) === displayedSource.dataUpdateCount
+      status === "success" && displayedSource !== undefined && acknowledgedCount !== undefined
+      && (displayedSource.isPlaceholderData
+        ? displayedSource.dataUpdateCount <= acknowledgedCount
+        : displayedSource.dataUpdateCount === acknowledgedCount)
     );
     if (applyEdit && isProjectedUpdate(variables)) {
       const { id, dto } = variables;

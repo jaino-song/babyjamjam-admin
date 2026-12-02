@@ -6,7 +6,7 @@ import type { Client } from "@/lib/client/types";
 import { dashboardQueryKeys } from "./dashboard-due-keys";
 
 export type ClientPatch = Partial<Pick<Client, "name" | "type">>;
-export type DisplayedDueSource = { query: Query; dataUpdateCount: number };
+export type DisplayedDueSource = { query: Query; dataUpdateCount: number; isPlaceholderData: boolean };
 
 const emptyDeletedIds: ReadonlySet<number> = new Set();
 const getServerDeletedIds = () => emptyDeletedIds;
