@@ -1,6 +1,6 @@
 import { Profiler, StrictMode, type ProfilerOnRenderCallback } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createProblemDetails } from "@babyjamjam/shared";
 
 import { isClientAllocationBodyTooLarge } from "@/components/app/clients/client-baby-allocation";
@@ -9,6 +9,7 @@ import { clientQueryKeys } from "@/hooks/useClients";
 import { voucherQueryKeys, type VoucherPriceInfo } from "@/hooks/useVoucherData";
 import { api } from "@/lib/api/client";
 import type { Client, UpdateClientDto } from "@/lib/client/types";
+import { getQueryRetryDelay, shouldRetryQuery } from "@/lib/queryClient";
 import { eformsignApi } from "@/services/api";
 import { useClientWizardStore as store } from "@/stores/client-wizard-store";
 
@@ -85,9 +86,13 @@ jest.mock("@/hooks/use-navigation-pending", () => ({
 }));
 jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn() } }));
 jest.mock("@/services/api", () => ({ eformsignApi: { getDocument: jest.fn() } }));
-jest.mock("@/lib/eformsign/client-prefill", () => ({
-  buildClientEditPrefillFromEformsignDocument: () => mockBuildClientEditPrefill(),
-}));
+jest.mock("@/lib/eformsign/client-prefill", () => {
+  const actual = jest.requireActual<typeof import("@/lib/eformsign/client-prefill")>("@/lib/eformsign/client-prefill");
+  return {
+    buildClientEditPrefillFromEformsignDocument: (document: Parameters<typeof actual.buildClientEditPrefillFromEformsignDocument>[0]) =>
+      document.fields ? actual.buildClientEditPrefillFromEformsignDocument(document) : mockBuildClientEditPrefill(),
+  };
+});
 jest.mock("@/components/app/clients/client-baby-allocation", () => {
   const actual = jest.requireActual<typeof import("@/components/app/clients/client-baby-allocation")>(
     "@/components/app/clients/client-baby-allocation",
@@ -602,8 +607,9 @@ const addressOnlySave = { address: editedAddress };
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
 }
 
 function deferContract(prefill: Record<string, unknown>) {
@@ -620,6 +626,190 @@ function expectWaiting(element: HTMLElement) {
 
 const primaryButton = () => screen.getByText(/^(다음|저장)$/).closest("button") as HTMLButtonElement;
 const tick = async (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
+
+describe("opening contract query settlement", () => {
+  type ContractDocument = Awaited<ReturnType<typeof eformsignApi.getDocument>>;
+  const contractKey = ["eformsign-docs", "document", "contract"] as const;
+  const client = confirmed({ ...noProviders, dueDate: "2026-10-30" });
+  const signedClient = { ...client, eDocId: "contract", hasSigned: true };
+  const cachedDocument = { id: "contract", fields: [{ id: "providerName", value: "새담당" }] } as ContractDocument;
+  const newDocument = { id: "contract", fields: [{ id: "providerName", value: "이보조" }] } as ContractDocument;
+  const requestError = new Error("Contract request failed");
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    mockUseRealProviderPicker = true;
+    focusManager.setFocused(true);
+    onlineManager.setOnline(true);
+  });
+
+  afterEach(() => {
+    focusManager.setFocused(undefined);
+    onlineManager.setOnline(true);
+  });
+
+  function seedContract(fresh = false) {
+    const queryClient = newWizardQueryClient();
+    queryClient.setQueryDefaults(contractKey, { retry: shouldRetryQuery, retryDelay: getQueryRetryDelay });
+    queryClient.setQueryData(contractKey, cachedDocument, { updatedAt: Date.now() - (fresh ? 1_000 : 61_000) });
+    return queryClient;
+  }
+
+  function openingRequest() {
+    const request = deferred<ContractDocument>();
+    getContract.mockReturnValueOnce(request.promise);
+    return request;
+  }
+
+  function expectEmptyWait() {
+    expectWaiting(provider(0));
+    expectWaiting(waitingAction());
+    expect(provider(0)).toHaveValue("");
+  }
+
+  function expectUnlockedWithoutStaff() {
+    expect(provider(0)).toBeEnabled();
+    expect(provider(0)).toHaveValue("");
+    expect(primaryButton()).toBeEnabled();
+    expect(store.getState().primaryEmployeeId).toBeNull();
+  }
+
+  async function saveEditedAddress() {
+    go(0);
+    choose(field("address"), editedAddress);
+    go(2);
+    save();
+    return saved();
+  }
+
+  it("C1 waits through retries, discards retained data on failure, and saves the same PATCH as the control", async () => {
+    const control = await open(client);
+    const controlPatch = await saveEditedAddress();
+    expect(controlPatch).toEqual(addressOnlySave);
+    control.unmount();
+    mockUpdateClient.mockClear();
+
+    const queryClient = seedContract();
+    const request = openingRequest();
+    getContract.mockRejectedValue(requestError);
+    await open(signedClient, queryClient);
+    go(1);
+    expect(queryClient.getQueryState(contractKey)).toMatchObject({ status: "success", fetchStatus: "fetching", data: cachedDocument });
+    expectEmptyWait();
+
+    await act(async () => request.reject(requestError));
+    await tick(6_999);
+    expect(getContract).toHaveBeenCalledTimes(3);
+    expect(queryClient.getQueryState(contractKey)).toMatchObject({ status: "success", fetchStatus: "fetching", data: cachedDocument });
+    expectEmptyWait();
+
+    await tick(10);
+    expect(getContract).toHaveBeenCalledTimes(4);
+    expect(queryClient.getQueryState(contractKey)).toMatchObject({ status: "error", fetchStatus: "idle", data: cachedDocument });
+    expectUnlockedWithoutStaff();
+    expect(await saveEditedAddress()).toEqual(controlPatch);
+  });
+
+  it("C2 publishes the refreshed employee without publishing the cached employee in any commit", async () => {
+    const queryClient = seedContract();
+    const request = openingRequest();
+    const commits: Array<number | null> = [];
+    await open(signedClient, queryClient, false, () => commits.push(store.getState().primaryEmployeeId));
+    go(1);
+    expectEmptyWait();
+
+    await act(async () => request.resolve(newDocument));
+    await waitFor(() => expect(provider(0)).toHaveValue("이보조"));
+    expect(provider(0)).toBeEnabled();
+    expect(commits[0]).toBeNull();
+    const published = commits.indexOf(13);
+    expect(published).toBeGreaterThan(0);
+    expect(commits.slice(0, published).every((id) => id === null)).toBe(true);
+    expect(commits.slice(published).every((id) => id === 13)).toBe(true);
+  });
+
+  it("C3 uses a fresh cached document immediately without an opening request", async () => {
+    const queryClient = seedContract(true);
+    await open(signedClient, queryClient);
+    go(1);
+    expect(queryClient.getQueryState(contractKey)).toMatchObject({ status: "success", fetchStatus: "idle" });
+    expect(getContract).not.toHaveBeenCalled();
+    expect(provider(0)).toBeEnabled();
+    expect(provider(0)).toHaveValue("새담당");
+  });
+
+  async function expectEmptyAtDeadline() {
+    await tick(9_800);
+    expectEmptyWait();
+    await tick(200);
+    expectUnlockedWithoutStaff();
+  }
+
+  it("C4 discards cached data at the 10 s limit even if the opening request is still fetching", async () => {
+    const queryClient = seedContract();
+    const request = openingRequest();
+    await open(signedClient, queryClient);
+    go(1);
+    expectEmptyWait();
+    await expectEmptyAtDeadline();
+    expect(queryClient.getQueryState(contractKey)?.fetchStatus).toBe("fetching");
+
+    await act(async () => request.resolve(newDocument));
+    await tick(10);
+    expectUnlockedWithoutStaff();
+  });
+
+  it("C5 stays empty and waiting with stale data when an offline opening pauses the query", async () => {
+    const queryClient = seedContract();
+    // The mocked client lookup still hydrates the form while only the contract is paused.
+    queryClient.setQueryDefaults(key, { networkMode: "always" });
+    queryClient.setQueryData(voucherQueryKeys.voucherYears, mockYears);
+    onlineManager.setOnline(false);
+    await open(signedClient, queryClient);
+    go(1);
+    expect(queryClient.getQueryState(contractKey)).toMatchObject({ status: "success", fetchStatus: "paused", data: cachedDocument });
+    expect(getContract).not.toHaveBeenCalled();
+    expectEmptyWait();
+    await expectEmptyAtDeadline();
+  });
+
+  it("C5 stays empty and waiting with stale data when loss of focus pauses a retry", async () => {
+    const queryClient = seedContract();
+    const request = openingRequest();
+    await open(signedClient, queryClient);
+    go(1);
+    expectEmptyWait();
+
+    await act(async () => request.reject(requestError));
+    act(() => focusManager.setFocused(false));
+    await tick(1_010);
+    expect(queryClient.getQueryState(contractKey)).toMatchObject({ status: "success", fetchStatus: "paused", data: cachedDocument });
+    expect(getContract).toHaveBeenCalledTimes(1);
+    expectEmptyWait();
+    await tick(8_800);
+    expectEmptyWait();
+    await tick(200);
+    expectUnlockedWithoutStaff();
+  });
+
+  it("C6 waits for an opening refetch despite an earlier error, then publishes the new employee", async () => {
+    const queryClient = seedContract();
+    await expect(queryClient.fetchQuery({
+      queryKey: contractKey, queryFn: () => Promise.reject(requestError), retry: false, staleTime: 0,
+    })).rejects.toThrow(requestError.message);
+    expect(queryClient.getQueryState(contractKey)).toMatchObject({ status: "error", fetchStatus: "idle", data: cachedDocument });
+
+    const request = openingRequest();
+    await open(signedClient, queryClient);
+    go(1);
+    expect(queryClient.getQueryState(contractKey)).toMatchObject({ status: "error", fetchStatus: "fetching", data: cachedDocument });
+    expectEmptyWait();
+
+    await act(async () => request.resolve(newDocument));
+    await waitFor(() => expect(provider(0)).toHaveValue("이보조"));
+    expect(provider(0)).toBeEnabled();
+  });
+});
 
 it("shows waiting in both provider pickers and stops forward movement until the legacy staff are visible", async () => {
   mockUseRealProviderPicker = true;

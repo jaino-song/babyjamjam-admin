@@ -463,7 +463,12 @@ export default function NewClientPage() {
   // A service-day edit recalculates the end date but is not a price edit.
   const serviceDaysEditedRef = useRef(false);
   const isWaitingForContract = useEffectEvent(() => waiting !== null);
-  const { data: editingContractDocument, isError: editingContractFailed } = useQuery({
+  const {
+    data: editingContractDocument,
+    isError: editingContractFailed,
+    isFetching: editingContractFetching,
+    isPaused: editingContractPaused,
+  } = useQuery({
     queryKey: ["eformsign-docs", "document", editingClient?.eDocId],
     queryFn: async () => {
       const documentId = editingClient?.eDocId;
@@ -476,10 +481,13 @@ export default function NewClientPage() {
     staleTime: 1000 * 60,
   });
 
+  // A refetch can retain both cached data and an earlier error until it settles.
+  const editingContractState = editingContractFetching || editingContractPaused
+    ? "unsettled" : editingContractFailed ? "failed" : "settled";
   const isContractWaiting = waiting !== null;
-  const contractPrefill = useMemo(() => isContractWaiting && editingContractDocument
+  const contractPrefill = useMemo(() => isContractWaiting && editingContractState === "settled" && editingContractDocument
     ? buildClientEditPrefillFromEformsignDocument(editingContractDocument)
-    : null, [isContractWaiting, editingContractDocument]);
+    : null, [isContractWaiting, editingContractState, editingContractDocument]);
   const { data: voucherYears = [], isLoading: isVoucherYearsLoading, isFetching: isVoucherYearsFetching } = useVoucherYears();
   const resolvedVoucherYear = useMemo(
     () => voucherYear ?? resolveVoucherLookupYear(store.endDate, voucherYears),
@@ -1355,7 +1363,7 @@ export default function NewClientPage() {
 
   useEffect(() => {
     if (!waiting || !editingClient?.eDocId) return;
-    if (editingContractFailed || Date.now() >= waiting.deadline || contractProposal?.status === "abort") {
+    if (editingContractState === "failed" || Date.now() >= waiting.deadline || contractProposal?.status === "abort") {
       setContractWait(null);
       return;
     }
@@ -1387,7 +1395,7 @@ export default function NewClientPage() {
     }
     useClientWizardStore.setState({ ...patch, ...(pricesManuallyEdited && { pricesManuallyEdited: true }) });
     setContractWait(null);
-  }, [waiting, editingClient, editingContractFailed, contractProposal, store, serviceDaysKey, periodEdited]);
+  }, [waiting, editingClient, editingContractState, contractProposal, store, serviceDaysKey, periodEdited]);
 
   useEffect(() => {
     if (pendingDurationConfirmation === null) return;
