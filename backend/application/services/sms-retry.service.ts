@@ -1115,7 +1115,8 @@ export class SmsRetryService {
                 ? currentPhone === receiver
                 : currentNormalized === receiverNormalized;
             if (matches) return { kind: "unchanged" };
-            if (currentNormalized !== null && !Object.prototype.hasOwnProperty.call(job.payload, "taskAutomationReference")
+            if (currentNormalized !== null && sourceLog.clientId === row.clientId
+                && !Object.prototype.hasOwnProperty.call(job.payload, "taskAutomationReference")
                 && !isManualMessageTriggerJob(job) && !this.isStaffSentRetrySource(sourceLog)) {
                 return { kind: "readdress", receiver: currentNormalized, recipientPhone: currentPhone };
             }

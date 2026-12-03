@@ -1806,6 +1806,22 @@ describe("SmsRetryService", () => {
         });
 
         it.each([
+            ["no client ID", null],
+            ["a different client ID", 8],
+        ] as const)("supersedes an automatic retry with %s on the failed log when the job client's phone changed", async (_label, clientId) => {
+            const { retryService, source, db } = changedPhone();
+            source.clientId = clientId;
+
+            const result = await retryService.retry(source, "automatic");
+
+            expect(source).toMatchObject({ errorMessage: CLIENT_PHONE_CHANGED_RETRY_REASON, nextRetryAt: null });
+            expect(result).toBe(source);
+            expect(logRepository.update).toHaveBeenCalledWith(source, db);
+            expect(logRepository.startRetryAttempt).not.toHaveBeenCalled();
+            expect(aligoService.sendSms).not.toHaveBeenCalled();
+        });
+
+        it.each([
             ["same number", "01012345678", "01012345678", true],
             ["different formatting", "010-1234-5678", "01012345678", true],
             ["same unnormalizable number after trimming", " 12345 ", "12345", true],
