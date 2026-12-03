@@ -1,0 +1,193 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import type {
+    ClientEndDateChangePreview,
+    ServiceRecordEditPreviewHouseholdRecord,
+    ServiceRecordEditPreviewView,
+    ServiceRecordPlannedSession,
+} from "@babyjamjam/shared/types/service-record";
+
+import { ClientEndDateChangeModal } from "../ClientEndDateChangeModal";
+
+const dc = "mobile_clients_end-date-change_modal";
+const before = { startDate: "2026-04-03", endDate: "2026-04-30" };
+const after = { startDate: "2026-04-03", endDate: "2026-04-28" };
+const period = { before, after };
+const sessionCount = { before: 20, after: 18 };
+
+function session(sessionIndex: number, serviceDate: string): ServiceRecordPlannedSession {
+    return { sessionIndex, serviceDate, originalDate: serviceDate, assignmentId: "assignment", scheduleId: 1, employeeId: 2, provenanceVersion: "1" };
+}
+
+const basePreview: ServiceRecordEditPreviewView = {
+    requiredSessionCount: 20,
+    before: { ...before, sessions: [session(19, "2026-04-29"), session(20, "2026-04-30")] },
+    after: { ...after, sessions: [] },
+    contentChanges: { headerChanged: false, changedSessionIndexes: [] },
+    impactedAssignments: [],
+    blockingReasons: [],
+    signatureMetadata: { treatment: "preserve_existing", evidence: "observed", sessions: [] },
+    documentScope: {
+        evidence: "observed",
+        serviceRecordSnapshot: { documentIds: [], snapshotVersion: null, chunks: [] },
+        currentRevision: { id: null, revisionNumber: null, formVersion: null },
+        form: { version: null },
+        contract: { currentDocumentId: null, stage: null },
+    },
+};
+
+const trim: ClientEndDateChangePreview = {
+    kind: "TRIM", period, sessionCount: 20, decisionKey: "key", refusal: null,
+    preview: { ...basePreview, removedSessionIndexes: [20, 19], sessionCount },
+};
+const slide: ClientEndDateChangePreview = {
+    ...trim,
+    kind: "SLIDE",
+    period: { before, after: { ...after, startDate: "2026-04-01" } },
+    preview: null,
+};
+
+function record(caseId: string, babyName: string | null, edited: boolean, removedSessionIndexes: number[]): ServiceRecordEditPreviewHouseholdRecord {
+    return { record: { caseId, babyName }, edited, removedSessionIndexes, sessionCount, period, fingerprint: caseId, assignmentPeriods: [], storesPlan: true };
+}
+
+function show(answer: ClientEndDateChangePreview | null, loading = false) {
+    const onConfirm = jest.fn();
+    const onDismiss = jest.fn();
+    render(<ClientEndDateChangeModal
+        data-component={dc}
+        pending={answer ? { endDate: answer.period.after.endDate ?? after.endDate, answer } : null}
+        loading={loading}
+        onConfirm={onConfirm}
+        onDismiss={onDismiss}
+    />);
+    return { onConfirm, onDismiss };
+}
+
+function rows() {
+    return [...screen.getByRole("dialog").querySelectorAll(`[data-component^="${dc}_rows_"][data-slot]`)]
+        .filter((row) => row.getAttribute("data-component") === `${dc}_rows_${row.getAttribute("data-slot")}`);
+}
+
+function expectChange(slot: string, label: string, beforeText: string, afterText: string) {
+    const row = screen.getByRole("dialog").querySelector<HTMLElement>(`[data-component="${dc}_rows_${slot}"]`)!;
+    expect(row).toHaveAttribute("data-slot", slot);
+    expect(within(row).getByText(label, { exact: true })).toBeInTheDocument();
+    expect(row.querySelector('[data-slot="before"]')).toHaveTextContent(beforeText);
+    expect(row.querySelector('[data-slot="after"]')).toHaveTextContent(afterText);
+    expect(row).toHaveTextContent(`${beforeText} → ${afterText}`);
+}
+
+describe("ClientEndDateChangeModal", () => {
+    it("asks whether to move the start for a slide", () => {
+        const { onConfirm, onDismiss } = show(slide);
+
+        const dialog = screen.getByRole("dialog", { name: "서비스 기간 변경" });
+        expect(dialog).toHaveAttribute("data-source-component", "MobileTwoButtonModal");
+        expect(dialog).toHaveAccessibleDescription("20일 제공일을 유지한 채 시작일도 변경할까요?");
+        expectChange("start-date", "시작일", "2026.04.03", "2026.04.01");
+        expectChange("end-date", "종료일", "2026.04.30", "2026.04.28");
+        expect(rows()).toHaveLength(2);
+
+        const buttons = within(dialog).getAllByRole("button");
+        expect(buttons.map((button) => button.textContent)).toEqual(["취소", "수정"]);
+        fireEvent.click(buttons[1]);
+        fireEvent.click(buttons[0]);
+        expect(onConfirm).toHaveBeenCalledTimes(1);
+        expect(onDismiss).toHaveBeenCalledTimes(1);
+    });
+
+    it("uses 없음 when a date is missing", () => {
+        show({ ...slide, period: { ...slide.period, before: { ...before, startDate: null } } });
+
+        expectChange("start-date", "시작일", "없음", "2026.04.01");
+    });
+
+    it("lists removed sessions for a trim", () => {
+        show(trim);
+
+        expect(screen.getByRole("dialog", { name: "수정 내용 확인" })).toHaveAccessibleDescription("");
+        expectChange("period", "서비스 기간", "2026.04.03 ~ 2026.04.30", "2026.04.03 ~ 2026.04.28");
+        expectChange("session-count", "회차 수", "20회", "18회");
+        const [, , nineteenth, twentieth] = rows();
+        expect(nineteenth).toHaveAttribute("data-slot", "removed-session-19");
+        expect(nineteenth).toHaveTextContent("19회차 04.29(수) 삭제");
+        expect(twentieth).toHaveAttribute("data-slot", "removed-session-20");
+        expect(twentieth).toHaveTextContent("20회차 04.30(목) 삭제");
+        expect(screen.getByRole("button", { name: "수정 확정" })).toBeEnabled();
+    });
+
+    it("lists a sibling record's removed sessions", () => {
+        show({ ...trim, preview: {
+            ...basePreview,
+            household: {
+                client: period,
+                schedules: [],
+                records: [
+                    record("edited", "첫째", true, [19, 20]),
+                    record("second", " 둘째 ", false, [20, 19]),
+                    record("third", null, false, [15, 19, 20]),
+                    record("fourth", "넷째", false, []),
+                ],
+            },
+        } });
+
+        expectChange("sibling-second-session-count", "둘째 기록지 · 회차 수", "20회", "18회");
+        expect(screen.getByText("둘째 기록지 · 19–20회차 삭제")).toHaveAttribute("data-slot", "sibling-second-removed");
+        expectChange("sibling-third-session-count", "다른 아기 기록지 · 회차 수", "20회", "18회");
+        expect(screen.getByText("다른 아기 기록지 · 15회차, 19–20회차 삭제")).toHaveAttribute("data-slot", "sibling-third-removed");
+        expect(screen.queryByText(/첫째 기록지|넷째 기록지/)).not.toBeInTheDocument();
+    });
+
+    it("shows only the period when a trim removes nothing", () => {
+        show({ ...trim, preview: basePreview });
+
+        expectChange("period", "서비스 기간", "2026.04.03 ~ 2026.04.30", "2026.04.03 ~ 2026.04.28");
+        expect(rows()).toHaveLength(1);
+        expect(screen.queryByText(/회차 수|삭제/)).not.toBeInTheDocument();
+    });
+
+    it("shows only the period for an extend", () => {
+        const extension = { ...after, endDate: "2026-05-04" };
+        show({ ...trim, kind: "EXTEND", period: { before, after: extension }, preview: {
+            ...basePreview, after: { ...extension, sessions: [] },
+        } });
+
+        expectChange("period", "서비스 기간", "2026.04.03 ~ 2026.04.30", "2026.04.03 ~ 2026.05.04");
+        expect(rows()).toHaveLength(1);
+        expect(screen.queryByText(/회차 수|삭제/)).not.toBeInTheDocument();
+    });
+
+    it("renders nothing without a pending answer", () => {
+        show(null);
+
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it.each(["REFUSED", "NONE"] as const)("renders nothing for %s", (kind) => {
+        show({ ...trim, kind, decisionKey: null, sessionCount: null, preview: null,
+            refusal: kind === "REFUSED" ? { code: "SUBMITTED_SESSION", title: "변경 불가", detail: "제출된 회차가 있어요." } : null });
+
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("disables the buttons while loading", () => {
+        const { onDismiss } = show(trim, true);
+
+        expect(screen.getByRole("button", { name: "취소" })).toBeDisabled();
+        const confirm = screen.getByRole("button", { name: "처리 중" });
+        expect(confirm).toHaveAttribute("data-component", `${dc}_confirm-button`);
+        expect(confirm).toBeDisabled();
+        expect(confirm).toHaveAttribute("aria-busy", "true");
+        fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+        expect(onDismiss).not.toHaveBeenCalled();
+    });
+
+    it("uses the default confirm style", () => {
+        show(trim);
+
+        const confirm = screen.getByRole("button", { name: "수정 확정" });
+        expect(confirm).toHaveAttribute("data-component", `${dc}_confirm-button`);
+        expect(confirm).toHaveClass("bg-primary");
+        expect(confirm).not.toHaveClass("bg-destructive");
+    });
+});
