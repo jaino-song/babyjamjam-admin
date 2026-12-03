@@ -1,5 +1,5 @@
 import { MessageRetrySchedulerService } from "application/services/message-retry-scheduler.service";
-import { SmsRetryService } from "application/services/sms-retry.service";
+import { SmsRetryApprovalUnavailableError, SmsRetryService } from "application/services/sms-retry.service";
 import { MessageLogEntity } from "domain/entities/message-log.entity";
 import { IMessageLogRepository } from "domain/repositories/message-log.repository.interface";
 import { createSchedulerLeaseMock } from "../utils/mocks/scheduler-lease.mock";
@@ -41,13 +41,13 @@ describe("MessageRetrySchedulerService", () => {
 
     let scheduler: MessageRetrySchedulerService;
     let logRepository: ReturnType<typeof createMockLogRepository>;
-    let smsRetryService: { retry: jest.Mock };
+    let smsRetryService: { retry: jest.Mock; getRetryDelayMs: jest.Mock };
     let systemSettingService: { getMessageSettingsPolicyEnabled: jest.Mock };
     let nowSpy: jest.SpyInstance<number, []>;
 
     beforeEach(() => {
         logRepository = createMockLogRepository();
-        smsRetryService = { retry: jest.fn().mockResolvedValue(undefined) };
+        smsRetryService = { retry: jest.fn().mockResolvedValue(undefined), getRetryDelayMs: jest.fn().mockResolvedValue(300_000) };
         systemSettingService = {
             getMessageSettingsPolicyEnabled: jest.fn().mockResolvedValue(true),
         };
@@ -130,6 +130,34 @@ describe("MessageRetrySchedulerService", () => {
 
         expect(smsRetryService.retry).toHaveBeenCalledWith(providerRejectedLog, "automatic", expect.any(Function));
         expect(logRepository.update).not.toHaveBeenCalled();
+    });
+
+    it("does not spend an attempt while sender approval is unavailable and continues to the next row", async () => {
+        const due = createLog("aligo_sms");
+        const next = createLog("aligo_sms", undefined, "trigger-78");
+        const markFailed = jest.spyOn(due, "markFailed");
+        const { status, nextRetryAt, attempts } = due;
+        smsRetryService.retry.mockRejectedValueOnce(new SmsRetryApprovalUnavailableError(new Error("approval read failed")));
+        logRepository.findPendingRetriesSystemScope.mockResolvedValue([due, next]);
+
+        await scheduler.retryFailedMessages();
+
+        expect(smsRetryService.retry).toHaveBeenNthCalledWith(2, next, "automatic", expect.any(Function));
+        expect(markFailed).not.toHaveBeenCalled();
+        expect(logRepository.update).not.toHaveBeenCalled();
+        expect(due).toMatchObject({ status, nextRetryAt, attempts });
+    });
+
+    it("still records a failed attempt for an unexpected retry error", async () => {
+        const due = createLog("aligo_sms");
+        const markFailed = jest.spyOn(due, "markFailed");
+        smsRetryService.retry.mockRejectedValueOnce(new Error("retry failed"));
+        logRepository.findPendingRetriesSystemScope.mockResolvedValue([due]);
+
+        await scheduler.retryFailedMessages();
+
+        expect(markFailed).toHaveBeenCalledWith("retry failed", 300_000);
+        expect(logRepository.update).toHaveBeenCalledWith(due);
     });
 
     it("passes a live lease predicate to an SMS retry already in progress", async () => {

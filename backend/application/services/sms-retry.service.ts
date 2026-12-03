@@ -17,7 +17,7 @@ import { AligoDefaultSenderPolicyService } from "./aligo-default-sender-policy.s
 import { parseMessageQuietHold, publicMessageVariables, type MessageQuietHold } from "domain/message-policy-evaluator";
 import { isSelectedMessageJobExpired } from "./message-trigger-recipes";
 import { MessageQuietHoursService, isQuietHoursCanceled, recordQuietHoursRefusal, runSmsQuietHoursAdmission, QUIET_HOURS_CANCEL_REASON, QUIET_HOURS_DEFER_REASON } from "./message-quiet-hours.service";
-import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, Optional, ServiceUnavailableException } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional, ServiceUnavailableException } from "@nestjs/common";
 import type { message_trigger_job, Prisma } from "@prisma/client";
 import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
 import { SystemSettingService } from "./system-setting.service";
@@ -58,6 +58,9 @@ import {
     countSmsRecipients,
     isSmsPreSendError,
 } from "./sms-provider-outcome.service";
+import { isKnownFailure } from "./sms-carrier-check-classifier";
+import { ALIGO_HISTORY_NO_SUBSCRIBER_REASON } from "./sms-history-reconciliation.lookup";
+import { ALIGO_HISTORY_ACTOR } from "./sms-history-reconciliation.service";
 import { readAutomationRetrySeal, type AutomationRetrySealState } from "./automation-retry-seal";
 import { MessageTriggerJobEntity, type MessageTriggerJobPayload, type MessageTriggerJobStatus } from "domain/entities/message-trigger-job.entity";
 import { isCaregiverTriggerTemplate, MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
@@ -83,6 +86,53 @@ const MIN_READDRESSED_RETRY_RECHECK_MS = 60_000;
 export class SmsRetryTimingPolicyUnavailableError extends ServiceUnavailableException {
     constructor() {
         super("SMS retry timing policy is unavailable");
+    }
+}
+
+export class SmsRetryApprovalUnavailableError extends ServiceUnavailableException {
+    constructor(cause: unknown) {
+        super("SMS retry sender approval is unavailable");
+        this.cause = cause;
+    }
+}
+
+function isSenderApprovalDenial(error: unknown): boolean {
+    return error instanceof ForbiddenException || error instanceof NotFoundException;
+}
+
+function hasPositiveNonDeliveryEvidence(log: MessageLogEntity): boolean {
+    switch (log.providerAcceptanceState) {
+        case "prepared":
+            return log.providerCallStartedAt === null;
+        case "rejected":
+            return true;
+        case "reconciled_not_delivered":
+            return !!log.providerReconciledBy && (log.providerReconciledBy !== ALIGO_HISTORY_ACTOR
+                || log.providerReconciliationReason === ALIGO_HISTORY_NO_SUBSCRIBER_REASON);
+        case "accepted": {
+            if (log.carrierResultState !== "failed" || !Array.isArray(log.carrierResults)) return false;
+            let hasFailure = false;
+            for (const result of log.carrierResults) {
+                if (!result || typeof result !== "object" || Array.isArray(result)) return false;
+                const { receiver, smsState, sendDate, verdict } = result as Record<string, unknown>;
+                if (typeof receiver !== "string" || (sendDate !== null && typeof sendDate !== "string")) return false;
+                if (verdict === "missing") {
+                    if (smsState !== null || sendDate !== null) return false;
+                    continue;
+                }
+                if (typeof smsState !== "string") return false;
+                if (verdict === "failure") {
+                    // The classifier also assigns failure to unknown final states.
+                    if (!isKnownFailure(smsState)) return false;
+                    hasFailure = true;
+                } else if (verdict !== "success" && verdict !== "pending") {
+                    return false;
+                }
+            }
+            return hasFailure;
+        }
+        default:
+            return false;
     }
 }
 
@@ -117,8 +167,13 @@ type AutomaticRetrySource =
     | { kind: "job"; row: message_trigger_job; job: MessageTriggerJobEntity };
 
 type ClientRetryPhone =
-    | { kind: "unchanged" | "supersede" }
+    | { kind: "unchanged" | "supersede" | "unconfirmed" }
     | { kind: "readdress"; receiver: string };
+
+// The branch-scoped adapter supports a transaction for this read.
+interface SmsRetryLogRepository extends IMessageLogRepository {
+    findRetryFamilyInBranch(branchId: string, id: number, transaction?: Prisma.TransactionClient): Promise<MessageLogEntity[]>;
+}
 
 @Injectable()
 export class SmsRetryService {
@@ -127,7 +182,7 @@ export class SmsRetryService {
 
     constructor(
         @Inject(MESSAGE_LOG_REPOSITORY)
-        private readonly logRepository: IMessageLogRepository,
+        private readonly logRepository: SmsRetryLogRepository,
         private readonly aligoService: AligoService,
         private readonly messageSenderApprovalService: MessageSenderApprovalService,
         @Optional()
@@ -344,7 +399,7 @@ export class SmsRetryService {
 
                     const retrySource = await this.readAutomaticRetrySource(transaction, sourceLog);
                     const phone = await this.readClientRetryPhone(transaction, sourceLog, retrySource);
-                    if (phone.kind === "supersede") {
+                    if (phone.kind === "supersede" || phone.kind === "unconfirmed") {
                         sourceLog.markRetrySuperseded(CLIENT_PHONE_CHANGED_RETRY_REASON);
                         await this.logRepository.update(sourceLog, transaction);
                         return { kind: "terminal", log: sourceLog };
@@ -393,6 +448,7 @@ export class SmsRetryService {
                     try {
                         await this.messageSenderApprovalService.ensureApproved(retryLog.branchId ?? sourceLog.branchId!, transaction);
                     } catch (approvalError) {
+                        if (!isSenderApprovalDenial(approvalError)) throw new SmsRetryApprovalUnavailableError(approvalError);
                         const reason = approvalError instanceof Error ? approvalError.message : String(approvalError);
                         retryLog.status = "failed";
                         retryLog.errorMessage = reason;
@@ -483,6 +539,9 @@ export class SmsRetryService {
             const phone = manualPhoneCandidate && tx
                 ? await this.readClientRetryPhone(tx, sourceLog, await this.readAutomaticRetrySource(tx, sourceLog))
                 : undefined;
+            if (phone?.kind === "unconfirmed") {
+                throw new ConflictException(codeOnlyProblemBody("MESSAGE_RESEND_DELIVERY_UNCONFIRMED"));
+            }
             let retryDraft: MessageLogEntity;
             if (tx && phone?.kind === "readdress") {
                 retryDraft = this.createRetryAttempt(sourceLog, retryDelayMs, phone);
@@ -511,6 +570,7 @@ export class SmsRetryService {
                 try {
                     await this.messageSenderApprovalService.ensureApproved(retryLog.branchId, tx);
                 } catch (approvalError) {
+                    if (tx && !isSenderApprovalDenial(approvalError)) throw new SmsRetryApprovalUnavailableError(approvalError);
                     const reason = approvalError instanceof Error ? approvalError.message : String(approvalError);
                     this.logger.warn(`[Retry] SMS blocked by approval gate for log ${retryLog.id} (branchId=${retryLog.branchId}): ${reason}`);
                     retryLog.status = "failed";
@@ -1123,6 +1183,10 @@ export class SmsRetryService {
             if (currentNormalized !== null && sourceLog.clientId === row.clientId
                 && !Object.prototype.hasOwnProperty.call(job.payload, "taskAutomationReference")
                 && !isManualMessageTriggerJob(job) && !this.isStaffSentRetrySource(sourceLog)) {
+                const family = await this.logRepository.findRetryFamilyInBranch(sourceLog.branchId, sourceLog.id, transaction);
+                if (!hasPositiveNonDeliveryEvidence(sourceLog) || !family.every(hasPositiveNonDeliveryEvidence)) {
+                    return { kind: "unconfirmed" };
+                }
                 return { kind: "readdress", receiver: currentNormalized };
             }
         }

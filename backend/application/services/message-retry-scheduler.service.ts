@@ -6,7 +6,7 @@ import {
 } from "domain/repositories/message-log.repository.interface";
 import { SchedulerExecutionGuard } from "./scheduler-execution.guard";
 import { SchedulerLeaseService } from "./scheduler-lease.service";
-import { SmsRetryService, SmsRetryTimingPolicyUnavailableError } from "./sms-retry.service";
+import { SmsRetryApprovalUnavailableError, SmsRetryService, SmsRetryTimingPolicyUnavailableError } from "./sms-retry.service";
 import { SystemSettingService } from "./system-setting.service";
 import { SmsHistoryReconciliationService } from "./sms-history-reconciliation.service";
 import { parseMessageQuietHold } from "domain/message-policy-evaluator";
@@ -176,6 +176,10 @@ export class MessageRetrySchedulerService {
                         await this.logRepository.update(log);
                     }
                 } catch (error) {
+                    if (error instanceof SmsRetryApprovalUnavailableError) {
+                        this.logger.warn(`[Retry] Sender approval unavailable for log ${log.id}; stored retry unchanged`);
+                        continue;
+                    }
                     try {
                         captureBackendError(error instanceof Error ? error : new Error("Message retry scheduler retry failed"), {
                             handled: true,

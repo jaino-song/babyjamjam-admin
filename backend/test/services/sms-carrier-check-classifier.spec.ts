@@ -2,6 +2,7 @@ import type { AligoSmsDeliveryDetailRow } from "domain/ports/aligo-sms-api.port"
 import {
     classifyCarrierCheck,
     formatCarrierFailureMessage,
+    isKnownFailure,
 } from "application/services/sms-carrier-check-classifier";
 
 const row = (receiver: string, smsState: string, sendDate: string | null = null): AligoSmsDeliveryDetailRow => ({
@@ -118,6 +119,19 @@ describe("classifyCarrierCheck", () => {
 
         const reversed = classifyCarrierCheck(["01011112222"], [row("010-1111-2222", "발송완료")]);
         expect(reversed.outcome).toBe("delivered");
+    });
+});
+
+describe("isKnownFailure", () => {
+    it.each([
+        "가입자없음", "결번", "수신거부", "전원꺼짐", "단말기", "스팸", "번호이동",
+        "착신", "음영", "기타", "실패", "오류", "차단", "통신사 기타 원인",
+    ])("recognizes %s", state => {
+        expect(isKnownFailure(state)).toBe(true);
+    });
+
+    it.each(["발송 완료", "발송완료", "발송중", ""])("does not recognize %j as a known failure", state => {
+        expect(isKnownFailure(state)).toBe(false);
     });
 });
 

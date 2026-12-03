@@ -27,7 +27,7 @@ const KNOWN_FAILURE_TOKENS = [
 
 const digitsOnly = (value: string): string => value.replace(/\D/g, "");
 const isPending = (state: string): boolean => PENDING_TOKENS.some((token) => state.includes(token));
-const isKnownFailure = (state: string): boolean => KNOWN_FAILURE_TOKENS.some((token) => state.includes(token));
+export const isKnownFailure = (state: string): boolean => KNOWN_FAILURE_TOKENS.some((token) => state.includes(token));
 
 function verdictFor(state: string): CarrierRecipientVerdict {
     if (SUCCESS_STATES.has(state)) return "success";

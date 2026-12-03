@@ -13,7 +13,7 @@ import { createLegacyAutomationDeliveryGate } from "../fixtures/legacy-automatio
 import { ConflictException, ForbiddenException, Logger, NotFoundException } from "@nestjs/common";
 import { AligoService } from "application/services/aligo.service";
 import { MessageSenderApprovalService } from "application/services/message-sender-approval.service";
-import { SmsRetryService } from "application/services/sms-retry.service";
+import { SmsRetryApprovalUnavailableError, SmsRetryService } from "application/services/sms-retry.service";
 import { SmsAutomationSafeguardService } from "application/services/sms-automation-safeguard.service";
 import { MessageLogEntity } from "domain/entities/message-log.entity";
 import { IMessageLogRepository } from "domain/repositories/message-log.repository.interface";
@@ -23,6 +23,18 @@ import { createAgentAutomationTaskCommitReference } from "application/agent/agen
 import { agentAutomationConcreteJobDigest } from "application/services/agent-automation-job-binding";
 import { buildAutomationRetrySealVariables, readAutomationRetrySeal } from "application/services/automation-retry-seal";
 import { SERVICE_RECORD_LINK_PRE_BOOKING_REASON, SERVICE_RECORD_LINK_RESCHEDULED_REASON, SERVICE_RECORD_LINK_RULE_ID, SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY } from "domain/constants/service-record-link-message";
+
+import type { Request, Response } from "express";
+import { mapHttpProblem } from "infrastructure/filters/problem-response";
+
+const mapRetryProblem = (error: unknown) => mapHttpProblem(error, { method: "POST" } as Request, { locals: {} } as Response);
+
+async function expectApprovalUnavailable(result: Promise<unknown>, cause: unknown) {
+    const error = await result.catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(SmsRetryApprovalUnavailableError);
+    expect((error as SmsRetryApprovalUnavailableError).cause).toBe(cause);
+    expect(mapRetryProblem(error)).toMatchObject({ code: "DEPENDENCY_UNAVAILABLE", status: 503 });
+}
 
 const CLIENT_PHONE_CHANGED_RETRY_REASON = "고객 전화번호가 변경되어 이전 번호로 자동 재발송하지 않았습니다";
 
@@ -1241,6 +1253,21 @@ describe("SmsRetryService", () => {
         );
     });
 
+    it("records an approval read failure on a manual non-candidate without a transaction", async () => {
+        const source = createSmsRetryLog();
+        logRepository.findByIdInBranch.mockResolvedValue(source);
+        const cause = new Error("approval read failed");
+        messageSenderApprovalService.ensureApproved.mockRejectedValueOnce(cause);
+
+        const result = await service.retryById(source.branchId!, source.id);
+
+        expect(messageSenderApprovalService.ensureApproved).toHaveBeenCalledWith(source.branchId, undefined);
+        expect(logRepository.startRetryAttempt).toHaveBeenCalledWith(source, expect.any(MessageLogEntity), "manual");
+        expect(result).toMatchObject({ id: 78, status: "failed", attempts: 2, nextRetryAt: null, errorMessage: cause.message });
+        expect(logRepository.update).toHaveBeenCalledWith(expect.objectContaining({ id: result.id, errorMessage: cause.message }));
+        expect(aligoService.sendSms).not.toHaveBeenCalled();
+    });
+
     it("denies an automatic retry while the branch automation parent is disabled before mutating or calling the provider", async () => {
         const sourceLog = createSmsRetryLog();
         sourceLog.triggerJobId = "job-automatic";
@@ -1763,7 +1790,9 @@ describe("SmsRetryService", () => {
             const fixture = harness({ clientPhone, quietDecision });
             Object.assign(fixture.source, { recipientPhone: "010-1234-5678", recipientName: "김지니",
                 providerAcceptanceKey: "source-acceptance-key", providerAcceptanceFingerprint: "source-fingerprint" });
+            fixture.source.providerAcceptanceState = "rejected";
             logRepository.findByIdInBranch.mockResolvedValue(fixture.source);
+            logRepository.findRetryFamilyInBranch.mockResolvedValue([fixture.source]);
             aligoService.sendSms.mockResolvedValue(newReceiverResponse);
             return fixture;
         };
@@ -1820,14 +1849,52 @@ describe("SmsRetryService", () => {
             },
         );
 
-        it("still permanently records an automatic retry approval failure in the activation transaction", async () => {
-            const { retryService, source, db } = changedPhone();
-            messageSenderApprovalService.ensureApproved.mockRejectedValueOnce(new Error("approval unavailable"));
+        describe.each(["automatic", "manual"] as const)("%s sender approval in a transaction", invocation => {
+            const start = (retryService: SmsRetryService, source: MessageLogEntity) => invocation === "automatic"
+                ? retryService.retry(source, invocation) : retryService.retryById(source.branchId!, source.id);
 
-            const result = await retryService.retry(source, "automatic");
+            it.each([ForbiddenException, NotFoundException])("records a real denial from %p as terminal", async Denial => {
+                const { retryService, source, db } = changedPhone();
+                const denial = new Denial("approval denied");
+                messageSenderApprovalService.ensureApproved.mockRejectedValueOnce(denial);
 
-            expect(result).toMatchObject({ id: 78, status: "failed", attempts: 2, nextRetryAt: null, errorMessage: "approval unavailable" });
-            expect(logRepository.update).toHaveBeenCalledWith(result, db);
+                const result = await start(retryService, source);
+
+                expect(result).toMatchObject({ id: 78, status: "failed", attempts: 2, nextRetryAt: null, errorMessage: denial.message });
+                expect(logRepository.update).toHaveBeenCalledWith(result, db);
+                expect(aligoService.sendSms).not.toHaveBeenCalled();
+            });
+
+            it.each([
+                new Error("approval read failed"),
+                Object.assign(new Error("Prisma statement failed"), { code: "P2010", meta: { code: "22012" } }),
+                null,
+            ])("does not consume an attempt when %p", async cause => {
+                const { retryService, source, db } = changedPhone();
+                messageSenderApprovalService.ensureApproved.mockRejectedValueOnce(cause);
+
+                await expectApprovalUnavailable(start(retryService, source), cause);
+                expect(logRepository.startRetryAttempt).toHaveBeenCalledWith(source, expect.any(MessageLogEntity), invocation, db);
+                expect(messageSenderApprovalService.ensureApproved).toHaveBeenCalledWith(source.branchId, db);
+                expect(logRepository.update).not.toHaveBeenCalled();
+                expect(aligoService.sendSms).not.toHaveBeenCalled();
+            });
+        });
+
+        it("bubbles an approval read failure from the automatic record-link admission wrapper", async () => {
+            const { retryService, source, db, runAdmission } = harness({ applies: false, quietDecision: allow });
+            source.templateKey = SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY;
+            // Isolate approval handling after the record-link provenance fence has passed.
+            jest.spyOn(retryService as unknown as { permitsRecordLinkRetry(): Promise<boolean> }, "permitsRecordLinkRetry")
+                .mockResolvedValue(true);
+            const cause = new Error("approval read failed");
+            messageSenderApprovalService.ensureApproved.mockRejectedValueOnce(cause);
+
+            await expectApprovalUnavailable(retryService.retry(source, "automatic"), cause);
+            expect(runAdmission).toHaveBeenCalledWith(source.branchId, source.receiver, expect.any(Function));
+            expect(logRepository.startRetryAttempt).toHaveBeenCalledWith(source, expect.any(MessageLogEntity), "automatic", db);
+            expect(messageSenderApprovalService.ensureApproved).toHaveBeenCalledWith(source.branchId, db);
+            expect(logRepository.update).not.toHaveBeenCalled();
             expect(aligoService.sendSms).not.toHaveBeenCalled();
         });
 
@@ -1966,6 +2033,96 @@ describe("SmsRetryService", () => {
             expect(logRepository.startRetryAttempt.mock.calls[0]?.[3]).toBe(db);
             expect(messageSenderApprovalService.ensureApproved.mock.calls[0]?.[0]).toBe(source.branchId);
             expect(messageSenderApprovalService.ensureApproved.mock.calls[0]?.[1]).toBe(db);
+        });
+
+        const carrierResult = (smsState: string, verdict = "failure") => ({
+            receiver: "01012345678", smsState, sendDate: null, verdict,
+        });
+        const carrierFailed = (...carrierResults: unknown[]): Partial<MessageLogEntity> => ({
+            providerAcceptanceState: "accepted", carrierResultState: "failed", carrierResults,
+        });
+        const unknownCarrierResult = carrierResult("발송 완료");
+        const knownCarrierResult = carrierResult("통신사 기타 오류");
+        const rejected: Partial<MessageLogEntity> = { providerAcceptanceState: "rejected" };
+        const historyActor = "system:aligo-history";
+        const noSubscriberReason = "발송 실패: 잘못된 번호";
+        type EvidenceCase = { label: string; evidence: Partial<MessageLogEntity>; root?: Partial<MessageLogEntity> };
+        const confirmed: EvidenceCase[] = [
+            { label: "prepared before the provider call", evidence: { providerAcceptanceState: "prepared", providerCallStartedAt: null } },
+            { label: "provider rejected", evidence: rejected },
+            { label: "staff reconciliation", evidence: { providerAcceptanceState: "reconciled_not_delivered", providerReconciledBy: "staff-1" } },
+            { label: "history reconciliation for a wrong number", evidence: { providerAcceptanceState: "reconciled_not_delivered",
+                providerReconciledBy: historyActor, providerReconciliationReason: noSubscriberReason } },
+            { label: "carrier failures with only recognized tokens", evidence: carrierFailed(knownCarrierResult, carrierResult("결번")) },
+            { label: "rejected child of a rejected root", evidence: rejected, root: rejected },
+        ];
+        const unconfirmed: EvidenceCase[] = [
+            { label: "legacy with no start timestamp", evidence: { providerAcceptanceState: "legacy", providerCallStartedAt: null } },
+            { label: "prepared with a start timestamp", evidence: { providerAcceptanceState: "prepared", providerCallStartedAt: new Date(0) } },
+            { label: "carrier failure with an unrecognized state among known ones", evidence: carrierFailed(knownCarrierResult, unknownCarrierResult) },
+            { label: "carrier failure with no failure verdict", evidence: carrierFailed(carrierResult("발송완료", "success")) },
+            { label: "carrier failure with a malformed entry", evidence: carrierFailed(knownCarrierResult, { verdict: "success" }) },
+            { label: "provider acceptance without a failed carrier result", evidence: { providerAcceptanceState: "accepted" } },
+            { label: "history reconciliation with an absent outcome", evidence: { providerAcceptanceState: "reconciled_not_delivered",
+                providerReconciledBy: historyActor, providerReconciliationReason: "발송 실패: 응답 없음", errorMessage: noSubscriberReason } },
+            { label: "reconciliation without an actor", evidence: { providerAcceptanceState: "reconciled_not_delivered", providerReconciledBy: null } },
+            { label: "rejected child of a root with unrecognized carrier failure", evidence: rejected, root: carrierFailed(unknownCarrierResult) },
+        ];
+        const setEvidence = (source: MessageLogEntity, { evidence, root }: EvidenceCase) => {
+            Object.assign(source, evidence);
+            if (!root) return;
+            const ancestor = Object.assign(createSmsRetryLog(source.templateKey, 76), root);
+            source.variables = { ...source.variables, retryOfLogId: String(ancestor.id) };
+            logRepository.findRetryFamilyInBranch.mockResolvedValue([ancestor, source]);
+        };
+
+        describe.each(["automatic", "manual"] as const)("%s re-addressing evidence", invocation => {
+            it.each(confirmed)("sends to the current number after $label", async evidenceCase => {
+                const { retryService, source, db } = changedPhone();
+                setEvidence(source, evidenceCase);
+
+                const result = invocation === "automatic" ? await retryService.retry(source, invocation)
+                    : await retryService.retryById(source.branchId!, source.id);
+
+                expect(result).toMatchObject({ receiver: newReceiver, status: "sent" });
+                expect(logRepository.findRetryFamilyInBranch).toHaveBeenCalledWith(source.branchId, source.id, db);
+                expectReaddressedSend();
+            });
+
+            it.each(unconfirmed)("does not re-address after $label", async evidenceCase => {
+                const { retryService, source, db } = changedPhone();
+                setEvidence(source, evidenceCase);
+                const before = structuredClone(source);
+
+                if (invocation === "automatic") {
+                    await expect(retryService.retry(source, invocation)).resolves.toBe(source);
+                    expect(source).toMatchObject({ errorMessage: CLIENT_PHONE_CHANGED_RETRY_REASON, nextRetryAt: null, attempts: before.attempts });
+                    expect(logRepository.update).toHaveBeenCalledTimes(1);
+                    expect(logRepository.update).toHaveBeenCalledWith(source, db);
+                } else {
+                    const error = await retryService.retryById(source.branchId!, source.id).catch((failure: unknown) => failure);
+                    expect(error).toBeInstanceOf(ConflictException);
+                    expect(mapRetryProblem(error)).toMatchObject({ status: 409, code: "MESSAGE_RESEND_DELIVERY_UNCONFIRMED" });
+                    expect(source).toMatchObject(before);
+                    expect(logRepository.update).not.toHaveBeenCalled();
+                }
+                expect(logRepository.findRetryFamilyInBranch).toHaveBeenCalledWith(source.branchId, source.id, db);
+                expect(logRepository.startRetryAttempt).not.toHaveBeenCalled();
+                expect(aligoService.sendSms).not.toHaveBeenCalled();
+            });
+
+            it.each(unconfirmed)("keeps a same-number retry after $label", async evidenceCase => {
+                const { retryService, source, db } = changedPhone(allow, "010-1234-5678");
+                setEvidence(source, evidenceCase);
+                aligoService.sendSms.mockResolvedValue(okResponse);
+
+                const result = invocation === "automatic" ? await retryService.retry(source, invocation)
+                    : await retryService.retryById(source.branchId!, source.id);
+
+                expect(result).toMatchObject({ receiver: source.receiver, status: "sent" });
+                expect(logRepository.findRetryFamilyInBranch).not.toHaveBeenCalledWith(source.branchId, source.id, db);
+                expect(aligoService.sendSms).toHaveBeenCalledWith(expect.objectContaining({ receiver: source.receiver }));
+            });
         });
 
         it.each([
@@ -2120,20 +2277,26 @@ describe("SmsRetryService", () => {
             expect(aligoService.sendSms).not.toHaveBeenCalled();
         });
 
-        it.each(["approval failure", "lost claim"])("preserves %s for an unchanged manual candidate inside the wrapper", async outcome => {
+        it("does not consume an attempt for an approval read failure on an unchanged manual candidate", async () => {
             const { retryService, source, db } = harness({ quietDecision: allow });
             logRepository.findByIdInBranch.mockResolvedValue(source);
-            if (outcome === "lost claim") {
-                logRepository.startRetryAttempt.mockResolvedValueOnce({ kind: "lost" });
-                await expect(retryService.retryById(source.branchId!, source.id)).rejects.toMatchObject({ status: 409 });
-                expect(messageSenderApprovalService.ensureApproved).not.toHaveBeenCalled();
-            } else {
-                messageSenderApprovalService.ensureApproved.mockRejectedValueOnce(new Error("approval unavailable"));
-                const result = await retryService.retryById(source.branchId!, source.id);
-                expect(result).toMatchObject({ receiver: source.receiver, status: "failed", errorMessage: "approval unavailable" });
-                expect(logRepository.update).toHaveBeenCalledWith(expect.objectContaining({ id: result.id, status: "failed" }), db);
-                expect(messageSenderApprovalService.ensureApproved).toHaveBeenCalledWith(source.branchId, db);
-            }
+            const cause = new Error("approval read failed");
+            messageSenderApprovalService.ensureApproved.mockRejectedValueOnce(cause);
+
+            await expectApprovalUnavailable(retryService.retryById(source.branchId!, source.id), cause);
+            expect(logRepository.startRetryAttempt).toHaveBeenCalledWith(source, expect.objectContaining({ receiver: source.receiver }), "manual", db);
+            expect(messageSenderApprovalService.ensureApproved).toHaveBeenCalledWith(source.branchId, db);
+            expect(logRepository.update).not.toHaveBeenCalled();
+            expect(aligoService.sendSms).not.toHaveBeenCalled();
+        });
+
+        it("preserves a lost claim for an unchanged manual candidate inside the wrapper", async () => {
+            const { retryService, source, db } = harness({ quietDecision: allow });
+            logRepository.findByIdInBranch.mockResolvedValue(source);
+            logRepository.startRetryAttempt.mockResolvedValueOnce({ kind: "lost" });
+
+            await expect(retryService.retryById(source.branchId!, source.id)).rejects.toMatchObject({ status: 409 });
+            expect(messageSenderApprovalService.ensureApproved).not.toHaveBeenCalled();
             expect(logRepository.startRetryAttempt).toHaveBeenCalledWith(source, expect.objectContaining({ receiver: source.receiver }), "manual", db);
             expect(aligoService.sendSms).not.toHaveBeenCalled();
         });

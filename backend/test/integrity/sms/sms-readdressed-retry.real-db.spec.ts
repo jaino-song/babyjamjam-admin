@@ -9,7 +9,7 @@ import { MessageRetrySchedulerService } from "application/services/message-retry
 import { MessageSenderApprovalService } from "application/services/message-sender-approval.service";
 import { SmsAutomationSafeguardService } from "application/services/sms-automation-safeguard.service";
 import { buildSmsProviderAcceptanceFingerprint, SmsProviderAcceptanceService } from "application/services/sms-provider-acceptance.service";
-import { SmsRetryService } from "application/services/sms-retry.service";
+import { SmsRetryApprovalUnavailableError, SmsRetryService } from "application/services/sms-retry.service";
 import {
     MessageTriggerEventType, MessageTriggerRecipientType, MessageTriggerTemplateKey,
 } from "domain/constants/message-trigger-catalog";
@@ -104,7 +104,12 @@ describeReal("SMS re-addressed retry (PostgreSQL)", () => {
         return { digits, formatted: `${digits.slice(0, 3)}-${digits.slice(3, 7)}-${digits.slice(7)}` };
     }
 
-    async function rejectedSource(tag: string, shape?: "mismatched-client" | "staff-sent") {
+    function rejectedSource(tag: string, shape?: "mismatched-client" | "staff-sent") {
+        return failedSource(tag, shape);
+    }
+
+    async function failedSource(tag: string, shape?: "mismatched-client" | "staff-sent" | { carrierSmsState: string }) {
+        const carrierSmsState = typeof shape === "object" ? shape.carrierSmsState : undefined;
         const oldPhone = testPhone();
         const newPhone = testPhone();
         const client = await createClient(db.raw, tracker, {
@@ -131,14 +136,29 @@ describeReal("SMS re-addressed retry (PostgreSQL)", () => {
             } : {}) },
         });
         const started = await boundary.beginProviderCall(MessageLogMapper.toDomain(prepared));
-        send.mockResolvedValueOnce("rejected");
-        expect(await send(started.receiver)).toBe("rejected");
-        started.providerAcceptanceState = "rejected";
-        started.status = "failed";
-        started.errorMessage = "Fixture provider rejection";
-        started.attempts = 1;
-        started.lastAttemptAt = new Date();
-        await boundary.persist(started);
+        if (carrierSmsState === undefined) {
+            send.mockResolvedValueOnce("rejected");
+            expect(await send(started.receiver)).toBe("rejected");
+            started.providerAcceptanceState = "rejected";
+            started.status = "failed";
+            started.errorMessage = "Fixture provider rejection";
+            started.attempts = 1;
+            started.lastAttemptAt = new Date();
+            await boundary.persist(started);
+        } else {
+            const mid = randomUUID();
+            expect(await send(started.receiver)).toBe("accepted");
+            started.recordProviderResult({ accepted: true, providerMessageId: mid });
+            started.status = "sent";
+            started.scheduleCarrierCheck(new Date());
+            await boundary.persist(started);
+            const logs = new SbMessageLogRepository(db.service);
+            await expect(logs.saveCarrierCheckResult({
+                id: started.id, expectedMid: mid, state: "failed", checkedAt: new Date(),
+                results: [{ receiver: started.receiver, smsState: carrierSmsState, sendDate: null, verdict: "failure" }],
+                failureMessage: "Fixture carrier failure",
+            })).resolves.toBe("saved_status_failed");
+        }
         send.mockClear();
 
         await db.raw.client.update({ where: { id: client.id }, data: { phone: newPhone.formatted, phoneNormalized: newPhone.digits } });
@@ -151,7 +171,8 @@ describeReal("SMS re-addressed retry (PostgreSQL)", () => {
             })).id;
         }
         const source = await db.raw.message_log.update({
-            where: { id: prepared.id }, data: { clientId, nextRetryAt: new Date(Date.now() - MINUTE_MS) },
+            where: { id: prepared.id },
+            data: { clientId, nextRetryAt: carrierSmsState === undefined ? new Date(Date.now() - MINUTE_MS) : null },
         });
         return { source, newReceiver: newPhone.digits };
     }
@@ -376,11 +397,32 @@ describeReal("SMS re-addressed retry (PostgreSQL)", () => {
         });
     });
 
-    it.each(["automatic", "manual"] as const)("commits the failed %s attempt after the approval read raises a SQL error", async invocation => {
+    it.each([
+        { smsState: "발송 완료", confirmed: false },
+        { smsState: "가입자없음", confirmed: true },
+    ])("uses the raw carrier state $smsState to decide whether a manual retry can re-address", async ({ smsState, confirmed }) => {
+        const { retry } = await wire(defaultMessageAutomationPolicy());
+        const { source, newReceiver } = await failedSource("carrier-failed", { carrierSmsState: smsState });
+
+        if (confirmed) {
+            const result = await retry.retryById(branchId, source.id);
+            const child = await expectSent(source, newReceiver);
+            expect(result).toMatchObject({ id: child.id, receiver: newReceiver, status: "sent" });
+        } else {
+            await expect(retry.retryById(branchId, source.id)).rejects.toMatchObject({
+                status: 409, response: { code: "MESSAGE_RESEND_DELIVERY_UNCONFIRMED" },
+            });
+            expect(await childrenOf(source)).toEqual([]);
+            expect(await reloadSource(source)).toEqual(source);
+            expect(send).not.toHaveBeenCalled();
+        }
+    });
+
+    it.each(["automatic", "manual"] as const)("rolls back the %s attempt after a SQL read failure and sends on the next try", async invocation => {
         const { scheduler, retry, approval } = await wire(defaultMessageAutomationPolicy());
         const { source, newReceiver } = await rejectedSource(`approval-error-${invocation}`);
         let sqlError: Error | undefined;
-        // Inject the failure inside the real approval savepoint, not at the savepoint wrapper.
+        // Fail a real statement on the interactive transaction client.
         const read = jest.spyOn(approval as unknown as {
             readState(id: string, tx: Prisma.TransactionClient): ReturnType<MessageSenderApprovalService["getState"]>;
         }, "readState").mockImplementationOnce(async (_id, tx) => {
@@ -394,29 +436,34 @@ describeReal("SMS re-addressed retry (PostgreSQL)", () => {
         });
 
         try {
-            const result = invocation === "manual" ? await retry.retryById(branchId, source.id) : await scheduler.retryFailedMessages();
+            if (invocation === "manual") {
+                const first = retry.retryById(branchId, source.id);
+                await expect(first).rejects.toBeInstanceOf(SmsRetryApprovalUnavailableError);
+                await expect(first).rejects.toMatchObject({ status: 503, cause: sqlError });
+            } else {
+                await expect(scheduler.retryFailedMessages()).resolves.toBeUndefined();
+            }
             expect(read).toHaveBeenCalledTimes(1);
             const [readBranch, tx] = read.mock.calls[0] ?? [];
             expect(readBranch).toBe(branchId);
             expect(tx).not.toBe(db.service);
-            if (!sqlError) throw new Error("The approval read did not capture a SQL error");
             expect(sqlError).toMatchObject({ code: "P2010", meta: expect.objectContaining({ code: "22012" }) });
 
-            const failure = { receiver: newReceiver, recipientPhone: newReceiver, status: "failed", errorMessage: sqlError.message,
-                attempts: source.attempts + 1, nextRetryAt: null, providerAcceptanceState: "prepared", providerCallStartedAt: null };
-            const child = await onlyChild(source);
-            expect(child).toMatchObject({ ...failure, variables: expect.objectContaining({ retryInvocation: invocation }) });
-            expect((await reloadSource(source)).nextRetryAt).toBeNull();
+            const stored = await reloadSource(source);
+            expect(stored).toEqual(source);
+            expect(stored.nextRetryAt!.getTime()).toBeLessThanOrEqual(Date.now());
+            expect(await childrenOf(source)).toEqual([]);
             expect(send).not.toHaveBeenCalled();
-            if (invocation === "manual") {
-                expect(result).toMatchObject({ ...failure, id: child.id });
-                expect(result?.variables).toEqual({
-                    fixtureTag: "approval-error-manual", retryOfLogId: String(source.id),
-                    retryAttempt: String(source.attempts + 1), retrySafety: "uncertain",
-                });
-            }
         } finally {
             read.mockRestore();
         }
+
+        if (invocation === "manual") {
+            await expect(retry.retryById(branchId, source.id)).resolves.toMatchObject({ status: "sent", receiver: newReceiver });
+        } else {
+            await expect(scheduler.retryFailedMessages()).resolves.toBeUndefined();
+        }
+        const child = await expectSent(source, newReceiver);
+        expect(child.variables).toMatchObject({ retryInvocation: invocation });
     });
 });

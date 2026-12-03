@@ -284,20 +284,6 @@ describe("MessageSenderApprovalService", () => {
     });
 
     describe("ensureApproved", () => {
-        const savepoint = "SAVEPOINT sender_approval_read";
-        const rollback = "ROLLBACK TO SAVEPOINT sender_approval_read";
-        const release = "RELEASE SAVEPOINT sender_approval_read";
-
-        function expectReadInSavepoint(transaction: ReturnType<typeof createMockPrisma>, ...cleanup: string[]) {
-            expect(transaction.$executeRaw.mock.calls).toEqual(
-                [savepoint, ...cleanup].map(statement => [[statement]]),
-            );
-            expect(transaction.branch.findUnique).toHaveBeenCalledTimes(1);
-            const expectedOrder = transaction.$executeRaw.mock.invocationCallOrder.slice();
-            expectedOrder.splice(1, 0, ...transaction.branch.findUnique.mock.invocationCallOrder);
-            expect(expectedOrder).toEqual([...expectedOrder].sort((a, b) => a - b));
-        }
-
         it("should resolve when the branch is approved", async () => {
             prisma.branch.findUnique.mockResolvedValue({
                 smsSenderApprovalStatus: "approved",
@@ -346,10 +332,10 @@ describe("MessageSenderApprovalService", () => {
             expect(transaction.branch.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "branch-1" } }));
             expect(prisma.branch.findUnique).not.toHaveBeenCalled();
             expect(prisma.$executeRaw).not.toHaveBeenCalled();
-            expectReadInSavepoint(transaction, release);
+            expect(transaction.$executeRaw).not.toHaveBeenCalled();
         });
 
-        it("rolls back and releases the savepoint when the branch is missing", async () => {
+        it("throws NotFoundException directly when the transaction finds no branch", async () => {
             const transaction = createMockPrisma();
             transaction.branch.findUnique.mockResolvedValue(null);
 
@@ -357,42 +343,9 @@ describe("MessageSenderApprovalService", () => {
 
             await expect(approval).rejects.toBeInstanceOf(NotFoundException);
             await expect(approval).rejects.toMatchObject({ status: 404, response: { code: "RESOURCE_NOT_FOUND" } });
-            expectReadInSavepoint(transaction, rollback, release);
-        });
-
-        it("rolls back and releases the savepoint before rethrowing the original read error", async () => {
-            const transaction = createMockPrisma();
-            const readError = new Error("approval statement canceled");
-            transaction.branch.findUnique.mockRejectedValue(readError);
-
-            await expect(service.ensureApproved("branch-1", transaction as unknown as Prisma.TransactionClient))
-                .rejects.toBe(readError);
-            expectReadInSavepoint(transaction, rollback, release);
-        });
-
-        it("preserves the original read error when rollback fails", async () => {
-            const transaction = createMockPrisma();
-            const readError = new Error("approval statement canceled");
-            transaction.branch.findUnique.mockRejectedValue(readError);
-            transaction.$executeRaw.mockResolvedValueOnce(0).mockRejectedValueOnce(new Error("rollback failed"));
-
-            await expect(service.ensureApproved("branch-1", transaction as unknown as Prisma.TransactionClient))
-                .rejects.toBe(readError);
-            expectReadInSavepoint(transaction, rollback);
-        });
-
-        it("preserves the original read error when release after rollback fails", async () => {
-            const transaction = createMockPrisma();
-            const readError = new Error("approval statement canceled");
-            transaction.branch.findUnique.mockRejectedValue(readError);
-            transaction.$executeRaw
-                .mockResolvedValueOnce(0)
-                .mockResolvedValueOnce(0)
-                .mockRejectedValueOnce(new Error("release failed"));
-
-            await expect(service.ensureApproved("branch-1", transaction as unknown as Prisma.TransactionClient))
-                .rejects.toBe(readError);
-            expectReadInSavepoint(transaction, rollback, release);
+            expect(transaction.branch.findUnique).toHaveBeenCalledTimes(1);
+            expect(prisma.branch.findUnique).not.toHaveBeenCalled();
+            expect(transaction.$executeRaw).not.toHaveBeenCalled();
         });
     });
 });
