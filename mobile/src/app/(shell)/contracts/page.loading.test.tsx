@@ -5,7 +5,10 @@ import ts from "typescript";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MoreVertical, X } from "lucide-react";
 
-import { Button, ButtonLoadingContent } from "@/components/ui/button";
+import { ApprovalTwoButtonModal } from "@/components/app/ui/ApprovalTwoButtonModal";
+import * as modalLook from "@/components/app/ui/two-button-modal-look";
+import { ActionRow } from "@/components/ui/action-row";
+import { Button } from "@/components/ui/button";
 import { MobileDetailActions, type DetailAction } from "@/components/app/mobile-redesign/detail-sheet";
 
 const source = ts.createSourceFile("page.tsx", readFileSync(require.resolve("./page"), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -28,20 +31,38 @@ function evaluate<T>(node: ts.Node, scope: Record<string, unknown>): T {
   const script = ts.transpileModule(`(${node.getText(source)})`, {
     compilerOptions: { target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.React },
   }).outputText;
-  return vm.runInNewContext(script, { React, Button, ButtonLoadingContent, MoreVertical, X, ...scope }) as T;
+  return vm.runInNewContext(script, { React, Button, ActionRow, ApprovalTwoButtonModal, ...modalLook, MoreVertical, X, ...scope }) as T;
 }
 
-const finalize = findNode((node) => ts.isJsxElement(node)
-  && node.openingElement.attributes.properties.some((prop) => ts.isJsxAttribute(prop)
-    && prop.name.getText(source) === "onClick" && prop.getText(source).includes("handleFinalizeSubmit")));
+function findSurface(component: string) {
+  return findNode((node) => ts.isJsxElement(node)
+    && node.openingElement.attributes.properties.some((prop) => ts.isJsxAttribute(prop)
+      && prop.name.getText(source) === "data-component" && prop.initializer?.getText(source) === JSON.stringify(component)));
+}
 
-it.each([false, true])("preserves the raw finalize button's idle recipe and uses only a Spinner while busy=%s", (busy) => {
+const finalize = findSurface("mobile_contracts_finalize-dialog");
+
+it.each([false, true])("shares the finalize modal look and uses only a Spinner while busy=%s", (busy) => {
   const handleFinalizeSubmit = jest.fn();
-  render(evaluate<React.ReactElement>(finalize, { isFinalizeSubmitting: busy, handleFinalizeSubmit }));
+  const closeFinalizeDialog = jest.fn();
+  render(evaluate<React.ReactElement>(finalize, {
+    isFinalizeSubmitting: busy, handleFinalizeSubmit, closeFinalizeDialog,
+    CONTRACT_FINALIZE_END_DATE_INPUT_ID: "mobile_contracts_finalize-dialog_end-date",
+    finalizeEndDateInput: "261130", finalizeErrorHint: null, setFinalizeEndDateInput: jest.fn(),
+  }));
+  const question = screen.getByText("계약을 완료 처리하기 전에 서비스 종료일을 확인해주세요.");
+  expect(question).toHaveClass("text-balance", "py-5");
+  expect(question.parentElement).toHaveClass("max-w-[340px]", "min-h-[180px]");
+  expect(screen.getByRole("heading", { name: "최종 확인" })).toHaveClass("sr-only");
+  expect(screen.getByRole("textbox")).toHaveFocus();
+  const cancel = screen.getByRole("button", { name: "취소" });
   const button = screen.getByRole("button", { name: busy ? "처리 중" : "완료" });
-  expect(button.tagName).toBe("BUTTON");
-  expect(button).toHaveClass("flex-[2]", "rounded-xl", "bg-v3-primary", "py-3", "text-[0.88rem]", "font-bold", "text-white", "shadow-[0_4px_14px_rgba(20,50,100,0.18)]", "disabled:opacity-45");
-  expect(button).not.toHaveClass("h-10", "hover:bg-primary/90", "btn-press");
+  expect(cancel.parentElement).toHaveClass("grid-cols-2");
+  expect(cancel).toHaveAttribute("data-variant", "neutral");
+  expect(button).toHaveAttribute("data-variant", "default");
+  expect(button).toHaveClass("h-10", "text-sm", "btn-press");
+  fireEvent.click(cancel);
+  expect(closeFinalizeDialog).toHaveBeenCalledTimes(busy ? 0 : 1);
   if (busy) {
     expect(button).toBeDisabled();
     expect(button).toHaveClass("relative");
@@ -60,6 +81,20 @@ it.each([false, true])("preserves the raw finalize button's idle recipe and uses
     fireEvent.click(button);
     expect(handleFinalizeSubmit).toHaveBeenCalledTimes(1);
   }
+});
+
+it.each(["", "QA-산모"])("passes one paragraph to the receipt-send confirmation (%p)", (receiptSendCustomerName) => {
+  const node = findNode((item) => ts.isJsxSelfClosingElement(item)
+    && item.tagName.getText(source) === "ApprovalTwoButtonModal"
+    && item.attributes.properties.some((prop) => ts.isJsxAttribute(prop)
+      && prop.name.getText(source) === "data-component"
+      && prop.initializer?.getText(source).includes("receipt-send-confirm")));
+  const modal = evaluate<React.ReactElement<React.ComponentProps<typeof ApprovalTwoButtonModal>>>(node, {
+    receiptSendCustomerName, isReceiptSendConfirmOpen: true, isSendingReceiptLink: false,
+    handleSendReceiptLink: jest.fn(), isReceiptSendDecisionLocked: false,
+  });
+  const copy = `${receiptSendCustomerName ? "QA-산모 산모님께 " : ""}본인부담금 영수증 링크가 담긴 문자를 1분 내 발송합니다. 링크는 30일간 유효하며, 산모님이 생년월일로 본인 확인 후 열람합니다. 서비스 종료 안내 문자를 보낼까요?`;
+  expect(modal.props).toMatchObject({ description: copy, isDescriptionVisuallyHidden: false });
 });
 
 it.each([false, true])("passes the idle re-request label and accessible busyLabel to detail actions (busy=%s)", (busy) => {

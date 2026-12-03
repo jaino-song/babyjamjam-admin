@@ -1,135 +1,122 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import { ApprovalTwoButtonModal } from "./ApprovalTwoButtonModal";
 
+const props = {
+  "data-component": "mobile_tests_approval-modal_default",
+  open: true,
+  title: "서비스 일정 변경",
+  description: "3회차 서비스 제공 날짜를 조정합니다.",
+  approvalLabel: "일정 변경",
+};
+
+const questionClasses = [
+  "break-keep", "[overflow-wrap:anywhere]", "py-5", "text-center", "text-balance",
+  "text-sm", "font-semibold", "leading-5", "text-v3-dark",
+];
+
 describe("ApprovalTwoButtonModal", () => {
-  it("renders the standard mobile approval actions and closes from either action", () => {
-    const handleOpenChange = jest.fn();
-    const handleApprove = jest.fn();
-
-    render(
-      <ApprovalTwoButtonModal
-        data-component="mobile_tests_approval-modal_default"
-        open
-        onOpenChange={handleOpenChange}
-        title="요청을 완료하지 못했습니다."
-        description="잠시 후 다시 시도해 주세요."
-        isDescriptionVisuallyHidden={false}
-        cancelLabel="닫기"
-        approvalLabel="확인"
-        onApprove={handleApprove}
-      />,
-    );
-
-    const dialog = screen.getByRole("dialog", { name: "요청을 완료하지 못했습니다." });
-    expect(dialog).toHaveAttribute("data-component", "mobile_tests_approval-modal_default");
-    expect(dialog).toHaveClass(
-      "w-[calc(min(100vw,390px)-2rem)]",
-      "max-w-[358px]",
-      "rounded-[24px]",
-    );
-    expect(screen.getByText("잠시 후 다시 시도해 주세요.")).not.toHaveClass("sr-only");
-    expect(screen.getByText("요청을 완료하지 못했습니다.")).toHaveClass("break-keep", "[overflow-wrap:anywhere]");
-    expect(screen.getByText("잠시 후 다시 시도해 주세요.")).toHaveClass("break-keep", "[overflow-wrap:anywhere]");
-    expect(screen.getByRole("button", { name: "닫기" })).toHaveClass("h-11", "text-base", "leading-6");
-
-    fireEvent.click(screen.getByRole("button", { name: "닫기" }));
-    expect(handleOpenChange).toHaveBeenCalledWith(false);
-
-    fireEvent.click(screen.getByRole("button", { name: "확인" }));
-    expect(handleApprove).toHaveBeenCalledTimes(1);
+  it("shows the title in the question style when the description is hidden", () => {
+    render(<ApprovalTwoButtonModal {...props} onOpenChange={jest.fn()} onApprove={jest.fn()} />);
+    const dialog = screen.getByRole("dialog", { name: props.title });
+    const title = within(dialog).getByRole("heading", { name: props.title });
+    expect(title).toHaveClass(...questionClasses);
+    expect(title).not.toHaveClass("sr-only");
+    expect(within(dialog).getByText(props.description)).toHaveClass("sr-only");
+    expect(dialog).toHaveAccessibleDescription(props.description);
   });
 
-  it("locks both actions while approval is pending", () => {
-    render(
-      <ApprovalTwoButtonModal
-        data-component="mobile_tests_approval-modal_pending"
-        open
-        onOpenChange={jest.fn()}
-        title="계약서를 생성하고 있습니다."
-        description="잠시만 기다려 주세요."
-        approvalLabel="확인"
-        pendingLabel="처리 중..."
-        isPending
-        onApprove={jest.fn()}
-      />,
-    );
-
-    expect(screen.getByRole("button", { name: "취소" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "처리 중..." })).toBeDisabled();
-    expect(screen.getByText("잠시만 기다려 주세요.")).toHaveClass("sr-only");
+  it("shows only the description in the question style and keeps the title as its accessible name", () => {
+    render(<ApprovalTwoButtonModal {...props} isDescriptionVisuallyHidden={false} onOpenChange={jest.fn()} onApprove={jest.fn()} />);
+    const dialog = screen.getByRole("dialog", { name: props.title });
+    const title = within(dialog).getByRole("heading", { name: props.title });
+    const description = within(dialog).getByText(props.description);
+    expect(title).toHaveClass("sr-only");
+    expect(description).not.toHaveClass("sr-only");
+    expect(description).toHaveClass(...questionClasses);
+    expect(dialog).toHaveAccessibleDescription(props.description);
+    expect(dialog).toHaveAttribute("data-component", props["data-component"]);
+    expect(dialog).toHaveAttribute("data-source-component", "ApprovalTwoButtonModal");
+    expect(dialog).toHaveClass("flex", "flex-col", "w-[calc(100vw-2.5rem)]", "max-w-[340px]", "min-h-[180px]", "rounded-2xl", "border", "bg-background", "p-5", "shadow-lg");
+    expect(title.parentElement).toHaveClass("flex", "flex-1", "flex-col", "justify-center", "gap-1");
   });
 
-  it.each(["compact", "detail"] as const)("uses layout B and renders modal body content for size %s", (size) => {
+  it.each([
+    ["positive", "default", "bg-primary"],
+    ["destructive", "destructive", "bg-destructive"],
+  ] as const)("renders neutral cancel and %s approval in equal columns", (approvalVariant, buttonVariant, background) => {
+    const onOpenChange = jest.fn();
+    const onApprove = jest.fn();
+    render(<ApprovalTwoButtonModal {...props} approvalVariant={approvalVariant} onOpenChange={onOpenChange} onApprove={onApprove} />);
+    const cancel = screen.getByRole("button", { name: "취소" });
+    const approve = screen.getByRole("button", { name: props.approvalLabel });
+    const actions = cancel.parentElement;
+    expect(actions).toHaveClass("mt-2", "grid", "grid-cols-2", "gap-2");
+    expect(actions).not.toHaveClass("grid-cols-[minmax(0,1fr)_minmax(0,2fr)]");
+    expect(screen.getAllByRole("button")).toEqual([cancel, approve]);
+    expect(cancel).toHaveAttribute("data-variant", "neutral");
+    expect(cancel).toHaveClass("border-v3-border", "bg-white", "text-v3-text-muted");
+    expect(approve).toHaveAttribute("data-variant", buttonVariant);
+    expect(approve).toHaveClass(background);
+    for (const button of [cancel, approve]) {
+      expect(button).toHaveClass("h-10", "text-sm", "min-w-0");
+      expect(button).not.toHaveClass("w-1/2");
+    }
+
+    fireEvent.click(cancel);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    fireEvent.click(approve);
+    expect(onApprove).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["spinner", "text"] as const)("blocks dismissal and actions while pending (%s)", (pendingDisplay) => {
+    const onOpenChange = jest.fn();
+    const onApprove = jest.fn();
+    render(<ApprovalTwoButtonModal {...props} isPending pendingDisplay={pendingDisplay} pendingLabel="처리 중..." onOpenChange={onOpenChange} onApprove={onApprove} />);
+    const dialog = screen.getByRole("dialog", { name: props.title });
+    const cancel = within(dialog).getByRole("button", { name: "취소" });
+    const approve = within(dialog).getByRole("button", { name: "처리 중..." });
+    expect(cancel).toBeDisabled();
+    expect(approve).toBeDisabled();
+    expect(approve).toHaveAttribute("aria-busy", "true");
+    expect(Boolean(approve.querySelector('[data-slot="button-spinner"]'))).toBe(pendingDisplay === "spinner");
+    fireEvent.click(cancel);
+    fireEvent.click(approve);
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(onApprove).not.toHaveBeenCalled();
+  });
+
+  it("keeps the detail height cap, scrolls the body and prevents autofocus", () => {
     render(
-      <ApprovalTwoButtonModal
-        data-component="mobile_tests_approval-modal_detail"
-        open
-        onOpenChange={jest.fn()}
-        title="서비스 일정 변경"
-        description="3회차 서비스 제공 날짜를 조정합니다."
-        isDescriptionVisuallyHidden={false}
-        size={size}
-        approvalLabel="일정 변경"
-        onApprove={jest.fn()}
-      >
+      <ApprovalTwoButtonModal {...props} size="detail" onOpenChange={jest.fn()} onApprove={jest.fn()}>
         <label htmlFor="schedule-date">3회차 서비스 제공 날짜</label>
         <input id="schedule-date" type="date" />
       </ApprovalTwoButtonModal>,
     );
-
-    const dialog = screen.getByRole("dialog", { name: "서비스 일정 변경" });
-    const title = screen.getByRole("heading", { name: "서비스 일정 변경" });
-    const header = title.parentElement;
-    const description = screen.getByText("3회차 서비스 제공 날짜를 조정합니다.");
-    const cancel = screen.getByRole("button", { name: "취소" });
-    const approve = screen.getByRole("button", { name: "일정 변경" });
-
-    expect(dialog).toHaveClass("max-w-[358px]");
-    expect(dialog).not.toHaveClass("min-h-[176px]");
-    expect(header).toHaveClass(
-      "flex", "flex-col", "items-center", "justify-center", "gap-1.5", "text-center",
-    );
-    expect(header).not.toHaveClass("flex-1");
-    expect(header).not.toHaveClass("text-left");
-    expect(title).toHaveClass(
-      "text-center", "text-xl", "leading-7", "break-keep", "[overflow-wrap:anywhere]", "font-bold", "text-v3-dark",
-    );
-    expect(title).not.toHaveClass("text-left");
-    expect(description).toHaveClass(
-      "mt-0", "text-center", "text-base", "leading-6", "break-keep", "[overflow-wrap:anywhere]", "text-v3-text-muted",
-    );
-    expect(description).not.toHaveClass("sr-only");
-    expect(cancel.parentElement).toHaveClass("mt-6", "grid", "grid-cols-[minmax(0,1fr)_minmax(0,2fr)]", "gap-2");
-    expect(cancel.parentElement).not.toHaveClass("mt-4");
-    expect(cancel).toHaveClass("h-11", "min-w-0", "flex-1", "text-base", "leading-6");
-    expect(approve).toHaveClass("h-11", "min-w-0", "flex-[2_1_0]", "text-base", "leading-6", "rounded-full");
-    expect(screen.getAllByRole("button")).toEqual([cancel, approve]);
-    expect(screen.getByLabelText("3회차 서비스 제공 날짜")).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog", { name: props.title });
+    const input = within(dialog).getByLabelText("3회차 서비스 제공 날짜");
+    expect(dialog).toHaveClass("max-h-[calc(100dvh-2rem)]", "max-w-[340px]");
+    expect(input.parentElement).toHaveClass("min-h-0", "overflow-y-auto");
+    expect(document.body).toHaveFocus();
   });
 
-  it("keeps equal action widths for the public service-record modal", () => {
+  it("does not scroll the compact body and can disable just approval", () => {
     render(
-      <ApprovalTwoButtonModal
-        data-component="mobile_service-record_submit-modal"
-        open
-        onOpenChange={jest.fn()}
-        title="제출 확인"
-        description="제출할까요?"
-        approvalLabel="확인"
-        buttonRatio="equal"
-        onApprove={jest.fn()}
-      />,
+      <ApprovalTwoButtonModal {...props} approvalDisabled onOpenChange={jest.fn()} onApprove={jest.fn()}>
+        <span>본문</span>
+      </ApprovalTwoButtonModal>,
     );
+    const dialog = screen.getByRole("dialog", { name: props.title });
+    expect(dialog).not.toHaveClass("max-h-[calc(100dvh-2rem)]");
+    expect(within(dialog).getByText("본문").parentElement).not.toHaveClass("overflow-y-auto");
+    expect(within(dialog).getByRole("button", { name: "취소" })).toBeEnabled();
+    expect(within(dialog).getByRole("button", { name: props.approvalLabel })).toBeDisabled();
+  });
 
-    const buttons = screen.getAllByRole("button");
-    expect(buttons).toHaveLength(2);
-    expect(buttons[0]).toHaveTextContent("취소");
-    expect(buttons[1]).toHaveTextContent("확인");
-    for (const button of buttons) {
-      expect(button).toHaveClass("h-11", "w-1/2", "rounded-full");
-      expect(button).not.toHaveClass("flex-1");
-      expect(button).not.toHaveClass("flex-[2_1_0]");
-    }
+  it("does not expose a button ratio override", () => {
+    type HasButtonRatio = "buttonRatio" extends keyof React.ComponentProps<typeof ApprovalTwoButtonModal> ? true : false;
+    const hasButtonRatio: HasButtonRatio = false;
+    expect(hasButtonRatio).toBe(false);
   });
 });

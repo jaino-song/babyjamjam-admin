@@ -61,6 +61,7 @@ describe.each(["wizard", "dialog"] as const)("mobile %s deleted phone choice (re
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
     await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    return button;
   }
 
   async function expectClosed() {
@@ -122,6 +123,22 @@ describe.each(["wizard", "dialog"] as const)("mobile %s deleted phone choice (re
     const heading = within(dialog).getByRole("heading", { name: title });
     expect(heading).toBeVisible();
     expect(heading).not.toHaveClass("sr-only");
+  });
+
+  it("shows only the heading when a second conflict has an empty detail after cancel", async () => {
+    const button = await submit(conflict());
+    const first = await screen.findByRole("dialog", { name: title });
+    expect(first).toHaveAccessibleDescription(question);
+    fireEvent.click(within(first).getByRole("button", { name: "취소" }));
+    await waitFor(() => expect(first).not.toBeInTheDocument());
+    await waitFor(() => expect(button).toBeEnabled());
+
+    jest.mocked(api.post).mockRejectedValueOnce(conflict(undefined, ""));
+    fireEvent.click(button);
+    const second = await screen.findByRole("dialog", { name: title });
+    expect(api.post).toHaveBeenCalledTimes(2);
+    expect(second).not.toHaveAttribute("aria-describedby");
+    expect(within(second).getByRole("heading", { name: title })).not.toHaveClass("sr-only");
   });
 
   it("keeps the full question mounted during the exit animation after cancel", async () => {

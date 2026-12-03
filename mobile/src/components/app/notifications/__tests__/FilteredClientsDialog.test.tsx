@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { FilteredClientsDialog } from '../FilteredClientsDialog';
 import type { Client } from '@/lib/client/types';
 
@@ -53,8 +53,13 @@ jest.mock('@/hooks/useClients', () => ({
 }));
 
 jest.mock('../../clients/ClientDetailModal', () => ({
-    ClientDetailModal: ({ open, client }: { open: boolean; client: Client | null }) => (
-        open ? <div data-testid="client-detail-modal">{client?.name}</div> : null
+    ClientDetailModal: ({ open, client, onDelete }: {
+        open: boolean; client: Client | null; onDelete: (id: number) => void;
+    }) => (
+        open ? <div data-testid="client-detail-modal">
+            {client?.name}
+            {client && <button type="button" onClick={() => onDelete(client.id)}>고객 삭제</button>}
+        </div> : null
     ),
 }));
 
@@ -199,6 +204,32 @@ describe('FilteredClientsDialog', () => {
                 expect(screen.getByTestId('client-detail-modal')).toBeInTheDocument();
             });
         });
+    });
+
+    it('shows the full delete question and keeps only the failure heading visible on error', async () => {
+        mockFilteredClients = [mockClient];
+        mockDeleteMutateAsync.mockRejectedValueOnce(new Error("Delete failed"));
+        const error = jest.spyOn(console, "error").mockImplementation(() => {});
+        try {
+            render(<FilteredClientsDialog open onClose={jest.fn()} filterType="starting-soon" />);
+            fireEvent.click(screen.getByText(mockClient.name));
+            fireEvent.click(within(screen.getByTestId("client-detail-modal")).getByText("고객 삭제"));
+            const approval = screen.getByRole("dialog", { name: "고객을 삭제하시겠습니까?" });
+            const copy = "삭제한 고객은 목록에서 사라지고 복구할 수 없어요. 고객을 삭제하시겠어요?";
+            expect(approval).toHaveAccessibleDescription(copy);
+            expect(within(approval).getByText(copy)).toHaveClass("text-balance");
+            expect(within(approval).getByRole("heading")).toHaveClass("sr-only");
+
+            fireEvent.click(within(approval).getByRole("button", { name: "삭제" }));
+            const failure = await screen.findByRole("dialog", { name: "삭제하지 못했어요" });
+            const heading = within(failure).getByRole("heading", { name: "삭제하지 못했어요" });
+            expect(heading).toHaveClass("text-balance");
+            expect(heading).not.toHaveClass("sr-only");
+            const descriptionId = failure.getAttribute("aria-describedby") ?? "";
+            expect(document.getElementById(descriptionId)).toHaveClass("sr-only");
+        } finally {
+            error.mockRestore();
+        }
     });
 
     describe('given user clicks close button', () => {

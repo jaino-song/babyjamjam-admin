@@ -773,11 +773,11 @@
         "141:10-141:15|pageLocalComponent"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "1543:13-1549:14|rawUiElement",
-        "1555:13-1561:14|rawUiElement",
-        "1937:25-1949:26|rawUiElement",
-        "2034:15-2039:16|rawUiElement",
-        "2042:15-2049:16|rawUiElement"
+        "1552:13-1558:14|rawUiElement",
+        "1564:13-1570:14|rawUiElement",
+        "1946:25-1958:26|rawUiElement",
+        "2043:15-2048:16|rawUiElement",
+        "2051:15-2058:16|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/consultations/page.tsx": {
@@ -812,38 +812,31 @@
     },
     "mobile/src/app/(shell)/contracts/page.tsx": {
       "ui-architecture/no-page-local-components": [
-        "1403:10-1403:24|pageLocalComponent",
-        "1428:10-1428:31|pageLocalComponent",
-        "288:10-288:33|pageLocalComponent"
+        "1410:10-1410:24|pageLocalComponent",
+        "1435:10-1435:31|pageLocalComponent",
+        "295:10-295:33|pageLocalComponent"
       ],
       "ui-architecture/no-page-style-constants": [
-        "237:7-237:32|pageStyleConstant"
+        "244:7-244:32|pageStyleConstant"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "1862:13-1868:14|rawUiElement",
-        "3223:13-3233:15|rawUiElement",
-        "3240:15-3245:16|rawUiElement",
-        "3248:15-3255:16|rawUiElement"
+        "1869:13-1875:14|rawUiElement",
+        "3230:13-3240:15|rawUiElement"
       ],
       "ui-architecture/no-visual-tailwind-in-pages": [
-        "1663:27-1663:155|visualTailwindInPage",
-        "1673:25-1673:70|visualTailwindInPage",
-        "1681:27-1681:96|visualTailwindInPage",
-        "1689:27-1689:96|visualTailwindInPage",
-        "1701:27-1701:96|visualTailwindInPage",
-        "3214:24-3214:96|visualTailwindInPage",
-        "3215:26-3215:111|visualTailwindInPage",
-        "3216:27-3216:71|visualTailwindInPage",
-        "3217:26-3217:66|visualTailwindInPage",
-        "3220:30-3220:111|visualTailwindInPage",
-        "3226:25-3226:172|visualTailwindInPage",
-        "3235:30-3235:82|visualTailwindInPage",
-        "3242:27-3242:111|visualTailwindInPage",
-        "3250:27-3250:208|visualTailwindInPage",
-        "3277:24-3277:91|visualTailwindInPage",
-        "3278:26-3278:139|visualTailwindInPage",
-        "3285:25-3285:65|visualTailwindInPage",
-        "3293:23-3293:56|visualTailwindInPage"
+        "1670:27-1670:155|visualTailwindInPage",
+        "1680:25-1680:70|visualTailwindInPage",
+        "1688:27-1688:96|visualTailwindInPage",
+        "1696:27-1696:96|visualTailwindInPage",
+        "1708:27-1708:96|visualTailwindInPage",
+        "3221:24-3221:96|visualTailwindInPage",
+        "3227:30-3227:111|visualTailwindInPage",
+        "3233:25-3233:172|visualTailwindInPage",
+        "3242:30-3242:82|visualTailwindInPage",
+        "3288:24-3288:91|visualTailwindInPage",
+        "3289:26-3289:139|visualTailwindInPage",
+        "3296:25-3296:65|visualTailwindInPage",
+        "3304:23-3304:56|visualTailwindInPage"
       ]
     },
     "mobile/src/app/(shell)/dashboard/page.tsx": {

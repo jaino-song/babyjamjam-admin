@@ -436,7 +436,9 @@ describe("ClientServiceRecords", () => {
         await user.click(screen.getByRole("button", { name: "제공기록지 링크 발송" }));
 
         expect(screen.getByRole("dialog", { name: "제공기록지 메시지를 재전송하시겠습니까?" })).toBeInTheDocument();
-        expect(screen.getByText("기존 링크가 그대로 포함된 메시지를 다시 전송합니다.")).toBeInTheDocument();
+        const description = "기존 링크가 그대로 포함된 메시지를 다시 전송합니다. 제공기록지 메시지를 재전송하시겠습니까?";
+        expect(screen.getByText(description)).toHaveClass("text-balance");
+        expect(mockResendModalRenders.at(-1)).toMatchObject({ description, isDescriptionVisuallyHidden: false });
         expect(mockMutateAsync).not.toHaveBeenCalled();
 
         await user.click(screen.getByRole("button", { name: "메시지 재전송" }));
@@ -477,7 +479,10 @@ describe("ClientServiceRecords", () => {
             const dialog = screen.getByRole("dialog", { name: RESEND_DIALOG });
             const approve = within(dialog).getByRole("button", { name: "메시지 재전송" });
             expect(approve).toBeDisabled();
-            expect(within(dialog).getByText(/발송 처리 중이에요/)).toBeInTheDocument();
+            const description = "발송 처리 중이에요. 끝난 뒤에 다시 보낼 수 있어요.";
+            expect(dialog).toHaveAccessibleDescription(description);
+            expect(within(dialog).getByText(description)).toHaveClass("text-balance");
+            expect(mockResendModalRenders.at(-1)).toMatchObject({ description, isDescriptionVisuallyHidden: false });
             await user.click(approve);
             expect(mockMutateAsync).not.toHaveBeenCalled();
         });

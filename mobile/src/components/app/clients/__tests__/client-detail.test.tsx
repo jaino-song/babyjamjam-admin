@@ -77,7 +77,9 @@ describe("customer message retry", () => {
     expect(screen.getByRole("button", { name: "재발송" })).toBeEnabled();
     await userEvent.setup().click(screen.getByRole("button", { name: "재발송" }));
     expect(mockRetryHistory).not.toHaveBeenCalled();
-    expect(screen.getByRole("dialog")).toHaveTextContent("메시지를 다시 보낼까요?");
+    const dialog = screen.getByRole("dialog", { name: "메시지를 다시 보낼까요?" });
+    expect(dialog).toHaveAccessibleDescription("고객 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?");
+    expect(screen.getByText("고객 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?")).toHaveClass("text-balance");
     await userEvent.setup().click(screen.getByRole("button", { name: "재발송" }));
     await waitFor(() => expect(mockRetryHistory).toHaveBeenCalledWith(901));
     expect(mockUseRetryHistory).toHaveBeenCalledWith(client.id);
