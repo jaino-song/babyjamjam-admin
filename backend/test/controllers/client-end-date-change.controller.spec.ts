@@ -4,7 +4,7 @@ import { validate } from "class-validator";
 import type { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
 import type { ClientService } from "application/services/client.service";
 import { ClientController } from "interface/controllers/client.controller";
-import { ClientEndDateChangePreviewDto } from "interface/dto/client.dto";
+import { ClientEndDateChangePreviewDto, UpdateClientDto } from "interface/dto/client.dto";
 
 const branchId = "branch";
 const dto = { endDate: "2026-04-28", expectedEndDate: null };
@@ -42,5 +42,33 @@ describe("ClientEndDateChangePreviewDto", () => {
 
     it.each([{ endDate: dto.endDate }, dto])("accepts %j", async (body) => {
         expect(await check(body)).toEqual([]);
+    });
+});
+
+describe("ClientController end-date decision on update", () => {
+    const endDateChange = { kind: "SLIDE", decisionKey: "a".repeat(64) } as const;
+    const check = (decision: object) => validate(plainToInstance(UpdateClientDto, { endDateChange: decision }), {
+        whitelist: true, forbidNonWhitelisted: true,
+    });
+
+    it("accepts a SLIDE decision and passes it to update", async () => {
+        expect(await check(endDateChange)).toEqual([]);
+        const update = jest.fn();
+        const controller = new ClientController({ update } as unknown as ClientService);
+        controller.update({ branchId, userId: "user" }, 19, plainToInstance(UpdateClientDto, {
+            endDate: dto.endDate, endDateChange,
+        }));
+        expect(update).toHaveBeenCalledWith(branchId, 19, expect.objectContaining({ endDate: dto.endDate, endDateChange }));
+    });
+
+    it.each([
+        [{ ...endDateChange, kind: "NONE" }, "kind"],
+        [{ ...endDateChange, decisionKey: "a".repeat(63) }, "decisionKey"],
+        [{ ...endDateChange, decisionKey: "A".repeat(64) }, "decisionKey"],
+        [{ ...endDateChange, extra: true }, "extra"],
+    ])("rejects an invalid nested decision %j", async (decision, property) => {
+        expect(await check(decision)).toEqual([expect.objectContaining({
+            property: "endDateChange", children: [expect.objectContaining({ property })],
+        })]);
     });
 });

@@ -320,4 +320,20 @@ describe("buildClientEndDateChangeView", () => {
             ],
         });
     });
+
+    it("gives each sibling record its own period and assignment", () => {
+        const primary = caseView("a");
+        const siblingStart = "2026-04-06";
+        const siblingAssignment = {
+            ...assignment, id: "sibling-live", serviceRecordCaseId: "b", startDate: siblingStart,
+        };
+        const sibling = caseView("b", [siblingAssignment]);
+        sibling.source.startDate = siblingStart;
+        const classification = classify({ cases: [record({ rows: submitted }), record({ caseId: "b" })] });
+        expect(classification.kind).toBe("TRIM");
+        const records = build(classification, [primary, sibling])?.household?.records;
+
+        expect(records?.[1]?.period.before).toEqual({ startDate: siblingStart, endDate: baseClient.endDate });
+        expect(records?.[1]?.assignmentPeriods?.map(({ assignmentId }) => assignmentId)).toEqual([siblingAssignment.id]);
+    });
 });
