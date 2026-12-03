@@ -6,6 +6,7 @@ import {
     buildClientEndDateChangeView,
     classifyClientEndDateChange,
     clientEndDateChangeCase,
+    type ClientEndDateChangeCase,
     type ClientEndDateChangeCaseViewInput,
 } from "application/policies/client-end-date-change.policy";
 import { resolveServiceRecordScheduleProjection } from "application/policies/service-record-edit-preview.policy";
@@ -48,14 +49,18 @@ export class ClientEndDateChangeService {
         if (expectedEndDate !== undefined && expectedEndDate !== client.endDate) throw writeTargetChanged();
 
         const activeBabies = facts.babies.filter(({ active }) => active);
-        const open: Array<{ caseId: string; rank: number }> = [];
+        const open: Array<{ caseId: string; rank: number; trimBlocked: boolean }> = [];
         const retiredSubmittedDates: string[] = [];
         let finalizedCaseCount = 0;
         for (const entry of facts.cases) {
             const rank = activeBabies.findIndex(({ id }) => id === entry.babyId) + 1;
             if (IMMUTABLE_FINALIZATION_STATUSES.has(entry.status)) finalizedCaseCount += 1;
             else if (entry.babyId !== null && rank === 0) retiredSubmittedDates.push(...entry.submittedDates);
-            else open.push({ caseId: entry.caseId, rank: rank || Infinity });
+            else open.push({
+                caseId: entry.caseId,
+                rank: rank || Infinity,
+                trimBlocked: entry.status === "MIGRATION_REVIEW_REQUIRED" || entry.hasRevision,
+            });
         }
         open.sort((left, right) => left.rank - right.rank);
 
@@ -64,10 +69,13 @@ export class ClientEndDateChangeService {
             client,
         );
         const cases: ClientEndDateChangeCaseViewInput[] = [];
-        for (const { caseId } of open) {
+        const classificationCases: ClientEndDateChangeCase[] = [];
+        for (const { caseId, trimBlocked } of open) {
             const source = await loadCase(caseId);
             if (!source) throw writeTargetChanged();
-            cases.push({ source, projection: resolveServiceRecordScheduleProjection(source, calendar) });
+            const entry = { source, projection: resolveServiceRecordScheduleProjection(source, calendar) };
+            cases.push(entry);
+            classificationCases.push({ ...clientEndDateChangeCase(entry), trimBlocked });
         }
 
         const classification = classifyClientEndDateChange({
@@ -86,7 +94,7 @@ export class ClientEndDateChangeService {
             calendar,
             finalizedCaseCount,
             retiredSubmittedDates,
-            cases: cases.map(clientEndDateChangeCase),
+            cases: classificationCases,
         });
         return { classification, facts, cases };
     }

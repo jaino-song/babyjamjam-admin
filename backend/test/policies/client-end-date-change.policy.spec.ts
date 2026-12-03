@@ -262,6 +262,37 @@ function build(
     });
 }
 
+describe("classifyClientEndDateChange trim eligibility", () => {
+    it("refuses a trim when a case cannot be trimmed", () => {
+        expect(classify({ cases: [record({ rows: submitted, trimBlocked: true })] })).toMatchObject({
+            kind: "REFUSED", refusalCode: "REQUEST_CONFLICT", decisionKey: null,
+        });
+        expect(classify({ cases: [record({ rows: submitted })] }).kind).toBe("TRIM");
+    });
+
+    it("ignores the flag when nothing is trimmed", () => {
+        const cases = [
+            { kind: "EXTEND", overrides: { requestedEndDate: longEnd }, rows: submitted },
+            { kind: "SLIDE", overrides: {}, rows: [] },
+            { kind: "TRIM", overrides: { client: { ...baseClient, endDate: longEnd }, requestedEndDate: baseClient.endDate }, rows: submitted },
+        ];
+        for (const { kind, overrides, rows } of cases) {
+            const withoutFlag = classify({ ...overrides, cases: [record({ rows })] });
+            const withFlag = classify({ ...overrides, cases: [record({ rows, trimBlocked: true })] });
+            expect(withFlag).toMatchObject({ kind, decisionKey: withoutFlag.decisionKey });
+            expect(withFlag.decisionKey).not.toBeNull();
+            if (kind === "TRIM") expect(withFlag.trim).toEqual([{ caseId: "a", before: 20, after: 20, removedSessionIndexes: [] }]);
+        }
+    });
+
+    it("keeps the more specific refusal", () => {
+        const rows = [...submitted, { sessionIndex: 20, serviceDate: "2026-04-27", submitted: true }];
+        expect(classify({ cases: [record({ rows, trimBlocked: true })] })).toMatchObject({
+            kind: "REFUSED", refusalCode: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION", decisionKey: null,
+        });
+    });
+});
+
 describe("buildClientEndDateChangeView", () => {
     const trim = classify({ cases: [record({ rows: submitted })] });
     const extend = classify({ cases: [record({ rows: submitted })], requestedEndDate: longEnd });
