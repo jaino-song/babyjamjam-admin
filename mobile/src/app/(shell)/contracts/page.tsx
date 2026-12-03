@@ -3218,7 +3218,7 @@ export default function ContractsPage() {
       />
 
       {isFinalizeDialogOpen && finalizeDoc ? (
-        <div className="fixed inset-0 z-[150] flex items-center justify-center bg-black/60 p-6" data-component="mobile_contracts_finalize-dialog">
+        <div className="fixed inset-0 z-[150] flex items-center justify-center bg-black/60 p-5" data-component="mobile_contracts_finalize-dialog">
           <div className={TWO_BUTTON_MODAL_SURFACE}>
             <h2 className={TWO_BUTTON_MODAL_HIDDEN_TITLE}>최종 확인</h2>
             <p className={TWO_BUTTON_MODAL_QUESTION}>

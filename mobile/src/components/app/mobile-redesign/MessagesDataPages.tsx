@@ -612,6 +612,7 @@ export function MessagesHistoryPage() {
   const [statusFilter, setStatusFilter] = useState<MessageRecordStatusFilter>("all");
   const [jobPendingCancel, setJobPendingCancel] = useState<UpcomingMessageTriggerJob | null>(null);
   const [retryTarget, setRetryTarget] = useState<MessageLogRecord | null>(null);
+  const [shownRetryRecipient, setShownRetryRecipient] = useState("수신자");
   const [isFilterPanelOpen, setIsFilterPanelOpen] = useState(false);
   const [searchValue, setSearchValue] = useState("");
   const [relativeDateFilter, setRelativeDateFilter] = useState<MessageHistoryRelativeDateFilter>("all");
@@ -773,6 +774,7 @@ export function MessagesHistoryPage() {
         || getResendableJobId(selectedRecord) !== null
       )
     ) {
+      setShownRetryRecipient(selectedRecord.recipientName?.trim() || "수신자");
       setRetryTarget(selectedRecord);
     }
   };
@@ -1179,7 +1181,7 @@ export function MessagesHistoryPage() {
           if (!open && !retryMutation.isPending && !resendMutation.isPending) setRetryTarget(null);
         }}
         title="메시지를 다시 보낼까요?"
-        description={`${retryTarget?.recipientName?.trim() || "수신자"} 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?`}
+        description={`${shownRetryRecipient} 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?`}
         isDescriptionVisuallyHidden={false}
         approvalLabel="재발송"
         pendingLabel="재발송 중"
