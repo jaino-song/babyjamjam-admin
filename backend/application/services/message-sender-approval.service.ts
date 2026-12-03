@@ -253,10 +253,31 @@ export class MessageSenderApprovalService {
     }
 
     async ensureApproved(branchId: string, transaction?: Prisma.TransactionClient): Promise<void> {
-        const state = transaction ? await this.readState(branchId, transaction) : await this.getState(branchId);
+        const state = transaction
+            ? await this.readStateInSavepoint(branchId, transaction)
+            : await this.getState(branchId);
         if (state.approvalStatus !== "approved") {
             throw new ForbiddenException(codeOnlyProblemBody("ACCESS_DENIED"));
         }
+    }
+
+    private async readStateInSavepoint(branchId: string, tx: Prisma.TransactionClient): Promise<BranchSenderApprovalRecord> {
+        await tx.$executeRaw`SAVEPOINT sender_approval_read`;
+        let state: BranchSenderApprovalRecord;
+        try {
+            state = await this.readState(branchId, tx);
+        } catch (error) {
+            try {
+                // Recover from a failed statement so the caller can record the failed attempt.
+                await tx.$executeRaw`ROLLBACK TO SAVEPOINT sender_approval_read`;
+                await tx.$executeRaw`RELEASE SAVEPOINT sender_approval_read`;
+            } catch {
+                // Do not mask the read failure if the transaction cannot be recovered.
+            }
+            throw error;
+        }
+        await tx.$executeRaw`RELEASE SAVEPOINT sender_approval_read`;
+        return state;
     }
 
     private normalizeStatus(

@@ -1,9 +1,10 @@
-import { ForbiddenException } from "@nestjs/common";
+import { ForbiddenException, NotFoundException } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
 import { MessageSenderApprovalService } from "application/services/message-sender-approval.service";
 import { PrismaService } from "infrastructure/database/prisma.service";
 
 const createMockPrisma = () => ({
+    $executeRaw: jest.fn().mockResolvedValue(0),
     branch: {
         findMany: jest.fn(),
         findUnique: jest.fn(),
@@ -283,6 +284,20 @@ describe("MessageSenderApprovalService", () => {
     });
 
     describe("ensureApproved", () => {
+        const savepoint = "SAVEPOINT sender_approval_read";
+        const rollback = "ROLLBACK TO SAVEPOINT sender_approval_read";
+        const release = "RELEASE SAVEPOINT sender_approval_read";
+
+        function expectReadInSavepoint(transaction: ReturnType<typeof createMockPrisma>, ...cleanup: string[]) {
+            expect(transaction.$executeRaw.mock.calls).toEqual(
+                [savepoint, ...cleanup].map(statement => [[statement]]),
+            );
+            expect(transaction.branch.findUnique).toHaveBeenCalledTimes(1);
+            const expectedOrder = transaction.$executeRaw.mock.invocationCallOrder.slice();
+            expectedOrder.splice(1, 0, ...transaction.branch.findUnique.mock.invocationCallOrder);
+            expect(expectedOrder).toEqual([...expectedOrder].sort((a, b) => a - b));
+        }
+
         it("should resolve when the branch is approved", async () => {
             prisma.branch.findUnique.mockResolvedValue({
                 smsSenderApprovalStatus: "approved",
@@ -292,6 +307,7 @@ describe("MessageSenderApprovalService", () => {
 
             await expect(service.ensureApproved("branch-1")).resolves.toBeUndefined();
             expect(prisma.branch.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "branch-1" } }));
+            expect(prisma.$executeRaw).not.toHaveBeenCalled();
         });
 
         it("should throw when the branch is not approved", async () => {
@@ -308,6 +324,7 @@ describe("MessageSenderApprovalService", () => {
                 status: 403, response: { code: "ACCESS_DENIED" },
             });
             expect(prisma.branch.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "branch-1" } }));
+            expect(prisma.$executeRaw).not.toHaveBeenCalled();
         });
 
         it.each(["approved", "pending"])("uses only the transaction when sender approval is %s", async status => {
@@ -328,6 +345,54 @@ describe("MessageSenderApprovalService", () => {
             }
             expect(transaction.branch.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "branch-1" } }));
             expect(prisma.branch.findUnique).not.toHaveBeenCalled();
+            expect(prisma.$executeRaw).not.toHaveBeenCalled();
+            expectReadInSavepoint(transaction, release);
+        });
+
+        it("rolls back and releases the savepoint when the branch is missing", async () => {
+            const transaction = createMockPrisma();
+            transaction.branch.findUnique.mockResolvedValue(null);
+
+            const approval = service.ensureApproved("branch-1", transaction as unknown as Prisma.TransactionClient);
+
+            await expect(approval).rejects.toBeInstanceOf(NotFoundException);
+            await expect(approval).rejects.toMatchObject({ status: 404, response: { code: "RESOURCE_NOT_FOUND" } });
+            expectReadInSavepoint(transaction, rollback, release);
+        });
+
+        it("rolls back and releases the savepoint before rethrowing the original read error", async () => {
+            const transaction = createMockPrisma();
+            const readError = new Error("approval statement canceled");
+            transaction.branch.findUnique.mockRejectedValue(readError);
+
+            await expect(service.ensureApproved("branch-1", transaction as unknown as Prisma.TransactionClient))
+                .rejects.toBe(readError);
+            expectReadInSavepoint(transaction, rollback, release);
+        });
+
+        it("preserves the original read error when rollback fails", async () => {
+            const transaction = createMockPrisma();
+            const readError = new Error("approval statement canceled");
+            transaction.branch.findUnique.mockRejectedValue(readError);
+            transaction.$executeRaw.mockResolvedValueOnce(0).mockRejectedValueOnce(new Error("rollback failed"));
+
+            await expect(service.ensureApproved("branch-1", transaction as unknown as Prisma.TransactionClient))
+                .rejects.toBe(readError);
+            expectReadInSavepoint(transaction, rollback);
+        });
+
+        it("preserves the original read error when release after rollback fails", async () => {
+            const transaction = createMockPrisma();
+            const readError = new Error("approval statement canceled");
+            transaction.branch.findUnique.mockRejectedValue(readError);
+            transaction.$executeRaw
+                .mockResolvedValueOnce(0)
+                .mockResolvedValueOnce(0)
+                .mockRejectedValueOnce(new Error("release failed"));
+
+            await expect(service.ensureApproved("branch-1", transaction as unknown as Prisma.TransactionClient))
+                .rejects.toBe(readError);
+            expectReadInSavepoint(transaction, rollback, release);
         });
     });
 });
