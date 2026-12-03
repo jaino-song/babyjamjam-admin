@@ -24,8 +24,8 @@ describe("getLastPlannedSessionDate", () => {
   it("uses the highest session index, not the array order or the latest date within one record", () => {
     expect(getLastPlannedSessionDate([{
       cases: [active],
-      ...selected("A", entry(2, "2026-09-15"), entry(1, "2026-09-17")),
-    }])).toBe("2026-09-15");
+      ...selected("A", entry(1, "2026-09-17"), entry(3, "2026-09-16"), entry(2, "2026-09-15")),
+    }])).toBe("2026-09-16");
   });
 
   it("uses the latest last-session date across active records and ignores a retired record", () => {
