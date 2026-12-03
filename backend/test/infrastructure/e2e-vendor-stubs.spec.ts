@@ -294,11 +294,13 @@ describe("assertVendorStubsConfigured (boot-time guard)", () => {
         await expect(stub.getSmsDeliveryDetails(String(first.msg_id))).resolves.toEqual({
             resultCode: 1,
             message: "stubbed",
+            complete: true,
             rows: [{ mdid: "1", receiver: "01012345678", smsState: "발송완료", sendDate: null }],
         });
         await expect(stub.getSmsDeliveryDetails(String(second.msg_id))).resolves.toMatchObject({
+            complete: true,
             rows: [{ receiver: "01000000000", smsState: "가입자없음" }],
         });
-        await expect(stub.getSmsDeliveryDetails("999")).resolves.toMatchObject({ resultCode: 1, rows: [] });
+        await expect(stub.getSmsDeliveryDetails("999")).resolves.toMatchObject({ resultCode: 1, complete: true, rows: [] });
     });
 });

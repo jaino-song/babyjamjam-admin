@@ -211,10 +211,31 @@ describe("AligoApiClient SMS", () => {
             expect(result).toEqual({
                 resultCode: 1,
                 message: "success",
+                complete: false,
                 rows: [
                     { mdid: "987", receiver: "01011112222", smsState: "발송완료", sendDate: "2026-10-14 10:00:00" },
                     { mdid: null, receiver: "1033334444", smsState: "", sendDate: null },
                 ],
+            });
+        });
+
+        it("reports a well-formed terminal page as complete", async () => {
+            const { client } = createClient(credentials);
+            const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(jsonResponse({
+                result_code: 1,
+                message: "ok",
+                next_yn: "N",
+                list: [{ receiver: "01011112222", sms_state: "가입자없음" }],
+            }));
+
+            const result = await client.getSmsDeliveryDetails("1");
+
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            expect(result).toEqual({
+                resultCode: 1,
+                message: "ok",
+                complete: true,
+                rows: [{ mdid: null, receiver: "01011112222", smsState: "가입자없음", sendDate: null }],
             });
         });
 
@@ -229,6 +250,78 @@ describe("AligoApiClient SMS", () => {
             expect(fetchMock).toHaveBeenCalledTimes(2);
             expect((fetchMock.mock.calls[1]?.[1]?.body as FormData).get("page")).toBe("2");
             expect(result.rows.map((r) => r.receiver)).toEqual(["01011112222", "01033334444"]);
+            expect(result).toMatchObject({ complete: true });
+        });
+
+        it.each([
+            { label: "missing", pagination: {} },
+            { label: "invalid", pagination: { next_yn: "n" } },
+        ])("stops on $label next_yn but does not report completeness", async ({ pagination }) => {
+            const { client } = createClient(credentials);
+            const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(jsonResponse({
+                result_code: 1,
+                message: "ok",
+                list: [{ receiver: "01011112222", sms_state: "가입자없음" }],
+                ...pagination,
+            }));
+
+            const result = await client.getSmsDeliveryDetails("1");
+
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            expect(result).toEqual({
+                resultCode: 1,
+                message: "ok",
+                complete: false,
+                rows: [{ mdid: null, receiver: "01011112222", smsState: "가입자없음", sendDate: null }],
+            });
+        });
+
+        it("keeps prior rows when the terminal page has a non-array list", async () => {
+            const { client } = createClient(credentials);
+            const fetchMock = jest.spyOn(global, "fetch")
+                .mockResolvedValueOnce(jsonResponse({ result_code: 1, message: "first", next_yn: "Y", list: [{ receiver: "01011112222", sms_state: "가입자없음" }] }))
+                .mockResolvedValueOnce(jsonResponse({ result_code: 1, message: "last", next_yn: "N", list: {} }));
+
+            const result = await client.getSmsDeliveryDetails("1");
+
+            expect(fetchMock).toHaveBeenCalledTimes(2);
+            expect(result).toEqual({
+                resultCode: 1,
+                message: "last",
+                complete: false,
+                rows: [{ mdid: null, receiver: "01011112222", smsState: "가입자없음", sendDate: null }],
+            });
+        });
+
+        it.each([
+            { label: "a primitive item", item: "not an object", receiver: "", smsState: "" },
+            { label: "a null item", item: null, receiver: "", smsState: "" },
+            { label: "an array item", item: [], receiver: "", smsState: "" },
+            { label: "a missing receiver", item: { sms_state: "결번" }, receiver: "", smsState: "결번" },
+            { label: "a numeric receiver", item: { receiver: 1033334444, sms_state: "결번" }, receiver: "1033334444", smsState: "결번" },
+            { label: "a missing sms_state", item: { receiver: "01033334444" }, receiver: "01033334444", smsState: "" },
+            { label: "a numeric sms_state", item: { receiver: "01033334444", sms_state: 1 }, receiver: "01033334444", smsState: "" },
+        ])("keeps the normalized row but reports incomplete for $label", async ({ item, receiver, smsState }) => {
+            const { client } = createClient(credentials);
+            const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(jsonResponse({
+                result_code: 1,
+                message: "ok",
+                next_yn: "N",
+                list: [{ receiver: "01011112222", sms_state: "가입자없음" }, item],
+            }));
+
+            const result = await client.getSmsDeliveryDetails("1");
+
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            expect(result).toEqual({
+                resultCode: 1,
+                message: "ok",
+                complete: false,
+                rows: [
+                    { mdid: null, receiver: "01011112222", smsState: "가입자없음", sendDate: null },
+                    { mdid: null, receiver, smsState, sendDate: null },
+                ],
+            });
         });
 
         it("caps paging at 20 pages", async () => {
@@ -241,6 +334,7 @@ describe("AligoApiClient SMS", () => {
 
             expect(fetchMock).toHaveBeenCalledTimes(20);
             expect(result.rows).toHaveLength(20);
+            expect(result).toMatchObject({ complete: false });
         });
 
         it("returns a non-1 result_code without throwing and stops paging", async () => {
@@ -252,7 +346,7 @@ describe("AligoApiClient SMS", () => {
             const result = await client.getSmsDeliveryDetails("1");
 
             expect(fetchMock).toHaveBeenCalledTimes(2);
-            expect(result).toEqual({ resultCode: -101, message: "인증오류", rows: [] });
+            expect(result).toEqual({ resultCode: -101, message: "인증오류", complete: false, rows: [] });
         });
 
         it("throws on HTTP non-OK responses", async () => {

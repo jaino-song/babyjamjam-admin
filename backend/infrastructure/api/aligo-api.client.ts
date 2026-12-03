@@ -157,6 +157,7 @@ export class AligoApiClient implements IAligoSmsApiPort {
         const rows: AligoSmsDeliveryDetailRow[] = [];
         let resultCode = 1;
         let message = "";
+        let allPagesWellFormed = true;
 
         for (let page = 1; page <= ALIGO_LIST_MAX_PAGES; page += 1) {
             const formData = new FormData();
@@ -185,18 +186,30 @@ export class AligoApiClient implements IAligoSmsApiPort {
             resultCode = this.toNumber(body["result_code"], 0);
             message = typeof body["message"] === "string" ? body["message"] : "";
             if (resultCode !== 1) {
-                return { resultCode, message, rows: [] };
+                return { resultCode, message, rows: [], complete: false };
             }
 
-            const list = Array.isArray(body["list"]) ? body["list"] as unknown[] : [];
-            for (const item of list) {
-                rows.push(this.normalizeDeliveryDetailRow(item));
+            const list = body["list"];
+            if (!Array.isArray(list)) {
+                allPagesWellFormed = false;
+            } else {
+                for (const item of list as unknown[]) {
+                    const fields = item && typeof item === "object" && !Array.isArray(item)
+                        ? item as Record<string, unknown>
+                        : {};
+                    if (typeof fields["receiver"] !== "string" || typeof fields["sms_state"] !== "string") {
+                        allPagesWellFormed = false;
+                    }
+                    rows.push(this.normalizeDeliveryDetailRow(item));
+                }
             }
 
-            if (body["next_yn"] !== "Y") break;
+            if (body["next_yn"] !== "Y") {
+                return { resultCode, message, rows, complete: allPagesWellFormed && body["next_yn"] === "N" };
+            }
         }
 
-        return { resultCode, message, rows };
+        return { resultCode, message, rows, complete: false };
     }
 
     private normalizeDeliveryDetailRow(item: unknown): AligoSmsDeliveryDetailRow {
