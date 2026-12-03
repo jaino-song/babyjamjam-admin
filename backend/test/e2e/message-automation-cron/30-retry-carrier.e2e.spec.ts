@@ -48,7 +48,6 @@ const UNBOUND_RETRY_SUPERSEDED_REASON
     = "발송 작업 소유자를 확인할 수 없어 자동 재전송을 중단했습니다. 필요하면 명시적으로 다시 요청해 주세요.";
 // message-retry-scheduler.service.ts:129.
 const LEGACY_PROVIDER_RETRY_SUPERSEDED_REASON = "지원이 종료된 메시지 공급자라 재시도하지 않습니다.";
-const CLIENT_PHONE_CHANGED_RETRY_REASON = "고객 전화번호가 변경되어 이전 번호로 자동 재발송하지 않았습니다";
 // message-trigger.service.ts dispatchClaimedJob: sendJob/sendPreparedJob returning
 // false (provider did not accept) marks the claimed job failed with this reason.
 const JOB_DELIVERY_FAILED_REASON = "Provider disabled or delivery failed";
@@ -324,7 +323,7 @@ describeE2E("message-automation cron retry + carrier (real DB)", () => {
         expect(sourceAfter?.nextRetryAt).toBeNull();
     });
 
-    it("supersedes a rejected send after the client's phone changes", async () => {
+    it("retries a rejected send at the client's current phone after the phone changes", async () => {
         const receiver = phoneDigits(++scenarioSeq);
         const currentPhone = phoneDigits(++scenarioSeq);
         aligoStub.script(receiver, "reject");
@@ -343,14 +342,19 @@ describeE2E("message-automation cron retry + carrier (real DB)", () => {
             where: { id: clientId },
             data: { phone: currentPhone, phoneNormalized: currentPhone },
         });
-        aligoStub.script(receiver, "accept");
         await harness.forceRetryDue(source!.id);
         await harness.tick.retry();
 
-        expect(aligoStub.sendCalls).toHaveLength(sendCountBefore + 1);
-        expect(await readRetryAttempt(source!.id)).toBeNull();
+        expect(aligoStub.sendCalls).toHaveLength(sendCountBefore + 2);
+        expect(digits(aligoStub.sendCalls[sendCountBefore + 1]!.receiver)).toBe(currentPhone);
+        expect(aligoStub.sendCalls[sendCountBefore + 1]!.message).toBe(source!.messageBody);
+        expect(await readRetryAttempt(source!.id)).toMatchObject({
+            receiver: currentPhone, recipientPhone: currentPhone, messageBody: source!.messageBody,
+            status: "sent", providerAcceptanceState: "accepted",
+        });
+        expect(await harness.prisma.message_log.count({ where: { triggerJobId: jobId, provider: "aligo_sms" } })).toBe(2);
         expect(await readLogByJobId(jobId)).toMatchObject({
-            id: source!.id, receiver, status: "failed", nextRetryAt: null, errorMessage: CLIENT_PHONE_CHANGED_RETRY_REASON,
+            id: source!.id, receiver, status: "failed", nextRetryAt: null, errorMessage: source!.errorMessage,
         });
     });
 

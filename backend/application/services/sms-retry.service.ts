@@ -66,6 +66,7 @@ import { agentBindingHash } from "domain/repositories/agent-linked-action.types"
 import { getEffectiveClientServiceStatus } from "domain/repositories/client.repository.interface";
 import { SERVICE_RECORD_LINK_PRE_BOOKING_REASON, SERVICE_RECORD_LINK_RESCHEDULED_REASON, SERVICE_RECORD_LINK_RULE_ID, SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY } from "domain/constants/service-record-link-message";
 import { MESSAGE_TRIGGER_JOB_REPOSITORY, IMessageTriggerJobRepository } from "domain/repositories/message-trigger-job.repository.interface";
+import { isManualMessageTriggerJob } from "domain/constants/message-trigger-job-ownership";
 
 const INVALID_RETRY_SCHEDULE_REASON =
     "예약 발송 일시 형식이 올바르지 않아 재시도하지 않았습니다. 예약일과 예약시간을 확인해 주세요.";
@@ -113,6 +114,10 @@ type AutomaticRetryAuthorityState =
 type AutomaticRetrySource =
     | Extract<AutomationRetrySealState, { kind: "invalid" }>
     | { kind: "job"; row: message_trigger_job; job: MessageTriggerJobEntity };
+
+type ClientRetryPhone =
+    | { kind: "unchanged" | "supersede" }
+    | { kind: "readdress"; receiver: string; recipientPhone: string };
 
 @Injectable()
 export class SmsRetryService {
@@ -337,16 +342,33 @@ export class SmsRetryService {
                     }
 
                     const retrySource = await this.readAutomaticRetrySource(transaction, sourceLog);
-                    const phoneSkip = await this.supersedeForChangedClientPhone(transaction, sourceLog, retrySource);
-                    if (phoneSkip) return { kind: "terminal", log: phoneSkip };
+                    const phone = await this.readClientRetryPhone(transaction, sourceLog, retrySource);
+                    if (phone.kind === "supersede") {
+                        sourceLog.markRetrySuperseded(CLIENT_PHONE_CHANGED_RETRY_REASON);
+                        await this.logRepository.update(sourceLog, transaction);
+                        return { kind: "terminal", log: sourceLog };
+                    }
 
                     const retryAuthority = await this.verifyAutomaticRetryAuthority(transaction, sourceLog, true, retrySource);
                     const retryDelayMs = await this.getRetryDelayMs(sourceLog.branchId);
-                    const retryDraft = this.createRetryAttempt(sourceLog, retryDelayMs);
+                    const retryDraft = this.createRetryAttempt(sourceLog, retryDelayMs, phone);
                     if (retryAuthority.kind === "valid") {
                         this.applyAuthorizedSnapshot(retryDraft, retryAuthority.snapshot);
                     }
-                    await this.checkQuietRetryBeforeStart(sourceLog, transaction);
+                    if (phone.kind === "readdress") {
+                        const decision = await this.readReaddressedRetryAdmission(retryDraft, transaction);
+                        if (decision.action === "DEFER") {
+                            // Wait on the source, without inserting or consuming a retry attempt.
+                            const moved = await transaction.message_log.updateMany({
+                                where: { id: sourceLog.id, branchId: sourceLog.branchId, status: sourceLog.status,
+                                    nextRetryAt: sourceLog.nextRetryAt, updatedAt: sourceLog.updatedAt },
+                                data: { nextRetryAt: decision.reevaluateAt },
+                            });
+                            return moved.count === 1 ? { kind: "terminal", log: sourceLog } : { kind: "claimed", log: null };
+                        }
+                    } else {
+                        await this.checkQuietRetryBeforeStart(sourceLog, transaction);
+                    }
                     const retryStart = await this.logRepository.startRetryAttempt(
                         sourceLog,
                         retryDraft,
@@ -444,16 +466,30 @@ export class SmsRetryService {
             return sourceLog;
         }
         const retryDelayMs = await this.getRetryDelayMs(sourceLog.branchId);
+        const recordLink = sourceLog.templateKey === SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY;
+        const manualPhoneCandidate = invocation === "manual" && Boolean(sourceLog.branchId && sourceLog.triggerJobId
+            && sourceLog.clientId && this.quietHours) && !recordLink && !grouped && !this.isStaffSentRetrySource(sourceLog);
         const start = async (tx?: Prisma.TransactionClient) => {
             if (grouped && !tx) return null;
             if (tx && !await this.permitsRecordLinkRetry(sourceLog, tx, invocation)) {
                 await this.retireRefusedAutomaticLegacyRecordLinkRetry(sourceLog, tx, invocation, grouped);
                 return null;
             }
-            await this.checkQuietRetryBeforeStart(sourceLog, tx);
+            const phone = manualPhoneCandidate && tx
+                ? await this.readClientRetryPhone(tx, sourceLog, await this.readAutomaticRetrySource(tx, sourceLog))
+                : undefined;
+            let retryDraft: MessageLogEntity;
+            if (tx && phone?.kind === "readdress") {
+                retryDraft = this.createRetryAttempt(sourceLog, retryDelayMs, phone);
+                const decision = await this.readReaddressedRetryAdmission(retryDraft, tx);
+                if (decision.action === "DEFER") throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+            } else {
+                await this.checkQuietRetryBeforeStart(sourceLog, tx);
+                retryDraft = this.createRetryAttempt(sourceLog, retryDelayMs);
+            }
             const retryStart = await this.logRepository.startRetryAttempt(
                 sourceLog,
-                this.createRetryAttempt(sourceLog, retryDelayMs),
+                retryDraft,
                 invocation,
                 ...(tx ? [tx] as const : []),
             );
@@ -485,7 +521,8 @@ export class SmsRetryService {
             const providerAttempt = await this.admitRetry(sourceLog, retryLog, tx, invocation, leaseHeld, standaloneSnapshot);
             return { retryLog, providerAttempt };
         };
-        const admitted = sourceLog.templateKey === SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY && this.quietHours && sourceLog.branchId
+        // Acquire the branch lock before startRetryAttempt takes the retry-family and source-row locks.
+        const admitted = (recordLink || manualPhoneCandidate) && this.quietHours && sourceLog.branchId
             ? await this.quietHours.runAdmission(sourceLog.branchId, sourceLog.receiver, (_decision, tx) => start(tx))
             : await start();
         if (!admitted) return null;
@@ -886,6 +923,11 @@ export class SmsRetryService {
             }, transaction);
     }
 
+    private readReaddressedRetryAdmission(retry: MessageLogEntity, transaction: Prisma.TransactionClient) {
+        return runSmsQuietHoursAdmission(this.quietHours, this.systemSettingService, retry.branchId, retry.receiver,
+            async decision => decision, transaction);
+    }
+
     private async assertQuietRetryRecipients(source: MessageLogEntity, current: MessageLogEntity, tx: Prisma.TransactionClient): Promise<void> {
         const conflict = () => new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
         if (!source.branchId || source.branchId !== current.branchId || source.receiver !== current.receiver
@@ -1039,25 +1081,30 @@ export class SmsRetryService {
         }
     }
 
-    private async supersedeForChangedClientPhone(
+    private isStaffSentRetrySource(sourceLog: MessageLogEntity): boolean {
+        return sourceLog.variables["origin"] === "ADMIN_DIRECT"
+            || Object.prototype.hasOwnProperty.call(sourceLog.variables, "manualRecipientBindings");
+    }
+
+    private async readClientRetryPhone(
         transaction: Prisma.TransactionClient,
         sourceLog: MessageLogEntity,
         retrySource: AutomaticRetrySource,
-    ): Promise<MessageLogEntity | null> {
-        if (retrySource.kind !== "job" || !sourceLog.branchId) return null;
+    ): Promise<ClientRetryPhone> {
+        if (retrySource.kind !== "job" || !sourceLog.branchId) return { kind: "unchanged" };
         const { row, job } = retrySource;
         if (row.recipientType !== MessageTriggerRecipientType.CLIENT || row.clientId === null
             || row.employeeScheduleId !== null || isCaregiverTriggerTemplate(job.templateKey)
             || row.ruleId === SERVICE_RECORD_LINK_RULE_ID
-            || isStandaloneReceiptJob({ ...job, standaloneRequestId: row.standaloneRequestId })) return null;
+            || isStandaloneReceiptJob({ ...job, standaloneRequestId: row.standaloneRequestId })) return { kind: "unchanged" };
         if (job.payload[AGENT_AUTOMATION_JOB_SEAL_PAYLOAD_KEY] !== undefined
-            || readAutomationRetrySeal(job, sourceLog.variables).kind !== "legacy") return null;
+            || readAutomationRetrySeal(job, sourceLog.variables).kind !== "legacy") return { kind: "unchanged" };
 
         const client = await transaction.client.findFirst({
             where: { id: row.clientId, branchId: sourceLog.branchId, deletedAt: null },
             select: { phone: true },
         });
-        if (!client) return null;
+        if (!client) return { kind: "unchanged" };
 
         const currentPhone = client.phone?.trim();
         if (currentPhone) {
@@ -1067,12 +1114,14 @@ export class SmsRetryService {
             const matches = currentNormalized === null && receiverNormalized === null
                 ? currentPhone === receiver
                 : currentNormalized === receiverNormalized;
-            if (matches) return null;
+            if (matches) return { kind: "unchanged" };
+            if (currentNormalized !== null && !Object.prototype.hasOwnProperty.call(job.payload, "taskAutomationReference")
+                && !isManualMessageTriggerJob(job) && !this.isStaffSentRetrySource(sourceLog)) {
+                return { kind: "readdress", receiver: currentNormalized, recipientPhone: currentPhone };
+            }
         }
 
-        sourceLog.markRetrySuperseded(CLIENT_PHONE_CHANGED_RETRY_REASON);
-        await this.logRepository.update(sourceLog, transaction);
-        return sourceLog;
+        return { kind: "supersede" };
     }
 
     /**
@@ -1369,7 +1418,7 @@ export class SmsRetryService {
         });
     }
 
-    private createRetryAttempt(sourceLog: MessageLogEntity, retryDelayMs: number): MessageLogEntity {
+    private createRetryAttempt(sourceLog: MessageLogEntity, retryDelayMs: number, phone?: ClientRetryPhone): MessageLogEntity {
         const now = new Date(Date.now());
         const recoveryAt = new Date(now.getTime() + retryDelayMs);
         const retryAttempt = sourceLog.attempts + 1;
@@ -1377,37 +1426,38 @@ export class SmsRetryService {
             "retry",
             `${sourceLog.providerAcceptanceKey ?? `legacy:${sourceLog.id}`}:revision:${sourceLog.updatedAt.toISOString()}:attempt:${retryAttempt}`,
         );
-        const providerAcceptanceFingerprint = sourceLog.providerAcceptanceFingerprint
+        const sourceVariables = withoutAligoHistoryBookkeeping(sourceLog.variables);
+        delete sourceVariables["retryInvocation"];
+        delete sourceVariables["retrySenderIdentity"];
+        const variables = {
+            ...sourceVariables,
+            retryOfLogId: String(sourceLog.id),
+            retryAttempt: String(retryAttempt),
+            // Persist conservatively so a crash before the result can't cause a second submission.
+            retrySafety: "uncertain",
+        };
+        const readdress = phone?.kind === "readdress" ? phone : undefined;
+        const receiver = readdress?.receiver ?? sourceLog.receiver;
+        const providerAcceptanceFingerprint = (readdress ? null : sourceLog.providerAcceptanceFingerprint)
             ?? buildSmsProviderAcceptanceFingerprint({
                 branchId: sourceLog.branchId,
                 triggerJobId: sourceLog.triggerJobId,
                 templateKey: sourceLog.templateKey,
-                receiver: sourceLog.receiver,
+                receiver,
                 message: sourceLog.messageBody,
-                variables: sourceLog.variables,
+                variables: readdress ? variables : sourceLog.variables,
                 retryAttempt,
             });
-        const sourceVariables = withoutAligoHistoryBookkeeping(sourceLog.variables);
-        delete sourceVariables["retryInvocation"];
-        delete sourceVariables["retrySenderIdentity"];
         return MessageLogEntity.reconstitute(
             0,
             sourceLog.branchId,
             sourceLog.provider,
             sourceLog.templateKey,
             sourceLog.triggerJobId,
-            sourceLog.receiver,
+            receiver,
             sourceLog.clientId,
             sourceLog.messageBody,
-            {
-                ...sourceVariables,
-                retryOfLogId: String(sourceLog.id),
-                retryAttempt: String(retryAttempt),
-                // Persist the attempt conservatively before the provider call. If the
-                // process exits after submission but before the result update, the
-                // scheduler must not submit the same SMS again automatically.
-                retrySafety: "uncertain",
-            },
+            variables,
             "pending",
             null,
             null,
@@ -1417,7 +1467,7 @@ export class SmsRetryService {
             now,
             now,
             sourceLog.recipientName,
-            sourceLog.recipientPhone,
+            readdress?.recipientPhone ?? sourceLog.recipientPhone,
             providerAcceptanceKey,
             providerAcceptanceFingerprint,
             "prepared",
