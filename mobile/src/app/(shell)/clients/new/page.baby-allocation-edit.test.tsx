@@ -30,6 +30,7 @@ const mockPrices = Object.fromEntries(["A가1형", "B가1형", "B가2형", "D가
 ]));
 const mockEmpty: never[] = [];
 let mockContractPrefill: Record<string, unknown>;
+let mockEmployeeList: typeof mockEmployees;
 let mockEmployeesLoading: boolean;
 let mockEmployeesFetching: boolean;
 type PriceLookup = { data: VoucherPriceInfo[]; isLoading?: boolean; isFetching?: boolean; isError?: boolean };
@@ -53,7 +54,7 @@ jest.mock("@/hooks/useClients", () => ({
 }));
 jest.mock("@/hooks/useEmployees", () => ({
   useEmployees: () => ({
-    data: mockEmployeesLoading ? undefined : mockEmployees,
+    data: mockEmployeesLoading ? undefined : mockEmployeeList,
     isLoading: mockEmployeesLoading,
     isFetching: mockEmployeesFetching,
     refetch: jest.fn(),
@@ -268,6 +269,7 @@ beforeEach(() => {
   });
   getContract.mockReset();
   mockContractPrefill = {};
+  mockEmployeeList = mockEmployees;
   mockEmployeesLoading = false;
   mockEmployeesFetching = false;
   mockAllPrices = { data: mockEmpty };
@@ -1167,6 +1169,146 @@ describe("contract prefill final-state publication", () => {
     const control = await saveContract(false);
     expect(control).toEqual({ address, ...savedDates });
     expect(await saveContract(true)).toEqual(control);
+  });
+
+  describe("confirmed allocation and contract type prefill", () => {
+    const emptyService = { ...noProviders, type: null, fullPrice: null, grant: null, actualPrice: null };
+    const contractClient = confirmed({ ...emptyService, address: null });
+
+    async function savePublishedContract(client: Client, contract: Record<string, unknown>, onRender?: ProfilerOnRenderCallback) {
+      mockUpdateClient.mockClear();
+      const { unmount } = await open({ ...client, ...signedContract(contract) }, undefined, false, onRender);
+      try {
+        await waitFor(() => expect(field("address")).toHaveValue(address));
+        next();
+        const typeSelect = field("type");
+        expect(typeSelect).toBeEnabled();
+        next();
+        expect(screen.queryByText(catalogRefusal)).not.toBeInTheDocument();
+        expect(saveButton()).toBeEnabled();
+        save();
+        expect(screen.queryByRole("dialog", { name: "아기 수 변경 확인" })).not.toBeInTheDocument();
+        expect(screen.queryByText(catalogRefusal)).not.toBeInTheDocument();
+        expect(screen.queryByText(staleMessage)).not.toBeInTheDocument();
+        expect(typeSelect).toHaveValue("");
+        return await saved();
+      } finally {
+        unmount();
+      }
+    }
+
+    it.each(["A가1형", "C가1형"])("D1 saves only the address when the contract supplies %s", async (contractType) => {
+      const control = await savePublishedContract(contractClient, { address });
+      expect(control).toEqual({ address });
+      expect(await savePublishedContract(contractClient, { address, type: contractType })).toEqual(control);
+    });
+
+    it("D2 uses the final year's catalog and saves the period without any of the refused service group", async () => {
+      years2026And2027();
+      mockAllPricesByYear[2027] = { data: mockPrices.B가1형 };
+      mockTypePricesByYear[2027] = { [type]: { data: [] } };
+      const client = { ...contractClient, startDate: null, endDate: null };
+      const control = await savePublishedContract(client, { address, startDate });
+      expect(control).toEqual({ address, ...savedDates });
+      const { commits, onRender } = recordCommits();
+      expect(await savePublishedContract(client, { ...lateContract, type, duration: 15 }, onRender)).toEqual(control);
+      const firstWaiting = commits.findIndex(({ waiting }) => waiting);
+      expect(firstWaiting).toBeGreaterThanOrEqual(0);
+      const before = { ...emptyFields, duration: 10 };
+      expectOnePublish(commits.slice(firstWaiting), before, { ...before, address, ...dates });
+      expect(store.getState()).toMatchObject({
+        ...dates, duration: 10, type: "", fullPrice: "", grant: "", actualPrice: "",
+        primaryEmployeeId: null, secondaryEmployeeId: null, pricesManuallyEdited: false,
+      });
+    });
+
+    it("D3 publishes and saves the admitted type, prices and staff", async () => {
+      mockAllPrices = admitted;
+      await open({ ...contractClient, ...signedContract({ address, type, ...prices, ...namedPeople }) });
+      await waitFor(() => expect(field("address")).toHaveValue(address));
+      expect(store.getState()).toMatchObject({ type, ...prices, primaryEmployeeId: 15, secondaryEmployeeId: 13 });
+      next();
+      next();
+      save();
+      expect(await saved()).toMatchObject({
+        address, type, ...prices, expectedAllocationVersion: "opening-version",
+        providers: [{ slot: 0, employeeId: 15 }, { slot: 1, employeeId: 13 }],
+      });
+    });
+
+    it.each(["A가1형", "C가1형"])("D4 still publishes %s for an unconfirmed client", async (contractType) => {
+      const client = unconfirmed({ ...emptyService, address: null });
+      await open({ ...client, ...signedContract({ address, type: contractType }) });
+      await waitFor(() => expect(field("address")).toHaveValue(address));
+      next();
+      expect(field("type")).toHaveValue(contractType);
+      next();
+      save();
+      expect(await saved()).toEqual({ address, type: contractType });
+    });
+
+    it("D4 still publishes the priced contract on a year move for an unconfirmed client", async () => {
+      years2026And2027();
+      mockAllPricesByYear[2027] = { data: mockPrices.B가1형 };
+      mockTypePricesByYear[2027] = { [type]: { data: [] } };
+      const client = unconfirmed({ ...emptyService, address: null, startDate: null, endDate: null });
+      await open({ ...client, ...signedContract({ ...lateContract, type, duration: 15 }) });
+      await waitFor(() => expect(field("address")).toHaveValue(address));
+      expect(store.getState()).toMatchObject({ type, ...dates, ...prices, duration: 10, primaryEmployeeId: 15, secondaryEmployeeId: 13 });
+      next();
+      next();
+      save();
+      expect(await saved()).toMatchObject({ address, ...savedDates, ...prices, type, primaryEmployeeId: 15, secondaryEmployeeId: 13 });
+      expect(dto()).not.toHaveProperty("expectedAllocationVersion");
+    });
+
+    it("D5 drops only staff when the staff gate refuses a person but admits the type", async () => {
+      mockAllPrices = admitted;
+      // Exercise a staff-gate refusal with a matched but invalid employee ID.
+      mockEmployeeList = [...mockEmployees, { id: -1, name: "계약보조", workArea: [], phone: "01000000016" }];
+      await open({ ...contractClient, ...signedContract({ address, type, ...prices,
+        ...namedPeople, secondaryEmployeeName: "계약보조",
+      }) });
+      await waitFor(() => expect(field("address")).toHaveValue(address));
+      expect(store.getState()).toMatchObject({ type, ...prices, primaryEmployeeId: null, secondaryEmployeeId: null });
+      next();
+      next();
+      save();
+      expect(await saved()).toMatchObject({ address, type, ...prices, providers: [] });
+    });
+
+    it("D6 keeps contract prices when staff are refused and there is no type candidate", async () => {
+      mockAllPrices = admitted;
+      mockTypePricesByYear = { 2026: { [type]: { data: [] } } };
+      await open({ ...contractClient, type, ...signedContract({ address, ...prices, ...namedPeople }) });
+      await waitFor(() => expect(field("address")).toHaveValue(address));
+      expect(store.getState()).toMatchObject({ type, ...prices, primaryEmployeeId: null, secondaryEmployeeId: null });
+      next();
+      next();
+      save();
+      expect(await saved()).toEqual({ address, ...prices });
+    });
+
+    it("D7 removes a price-inferred type and recomputes dates without the contract duration", async () => {
+      const singleton = { ...row, type: "A가1형" };
+      mockAllPrices = { data: [singleton] };
+      mockTypePricesByYear = { 2026: { [singleton.type]: { data: [singleton] } } };
+      const client = { ...contractClient, duration: null, startDate: null, endDate: null };
+      const earlyStart = "2026-11-02";
+      const control = await savePublishedContract(client, { address, startDate: earlyStart });
+      expect(control).toEqual({ address, startDate: earlyStart, endDate: null, duration: null, expectedEndDate: null });
+      expect(await savePublishedContract(client, { address, startDate: earlyStart, ...prices })).toEqual(control);
+    });
+
+    it("D8 aborts a priced contract with an empty catalog before considering reduction", async () => {
+      const { metadata, finish } = deferContract({ address, type: "A가1형", ...prices });
+      await open({ ...contractClient, ...metadata });
+      expectWaiting(field("address"));
+      await finish();
+      await waitFor(() => expect(field("address")).toBeEnabled());
+      expect(field("address")).toHaveValue("");
+      expect(await saveAddressOnly()).toEqual(addressOnlySave);
+    });
   });
 
   it("A6 aborts a 2026–2027 duration cycle immediately", async () => {

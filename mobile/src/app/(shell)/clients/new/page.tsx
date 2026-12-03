@@ -129,10 +129,11 @@ const FIRST_MULTI_BABY_ALLOCATION_MESSAGE = "이미 서비스 중인 고객의 �
 const BABY_RETIREMENT_MODAL_BASE = "mobile_clients-new_screen_root_baby-retirement-confirmation";
 
 const CONTRACT_PREFILL_LIMIT_MS = 10_000;
+const CONTRACT_BASIC_FIELDS = ["birthday", "dueDate", "address", "phone", "startDate", "endDate"] as const;
 const CONTRACT_PREFILL_FIELDS = [
-  "birthday", "dueDate", "address", "phone",
+  ...CONTRACT_BASIC_FIELDS,
   "type", "duration", "fullPrice", "grant", "actualPrice",
-  "startDate", "endDate", "primaryEmployeeId", "secondaryEmployeeId",
+  "primaryEmployeeId", "secondaryEmployeeId",
 ] as const;
 type ContractPrefillField = typeof CONTRACT_PREFILL_FIELDS[number];
 type ContractPrefillPatch = Partial<Pick<ReturnType<typeof useClientWizardStore.getState>, ContractPrefillField>>;
@@ -495,23 +496,28 @@ export default function NewClientPage() {
     if (!contractFields || !contractPrefill) return null;
     const canFill = (field: ContractPrefillField) => contractFields.has(field) && !store[field];
     const endDate = toIsoDate(contractPrefill.endDate);
-    const direct = {
+    const basic = {
       birthday: canFill("birthday") ? (normalizeBirthdayIsoDate(contractPrefill.birthday) ?? contractPrefill.birthday) : undefined,
       dueDate: canFill("dueDate") ? toIsoDate(contractPrefill.dueDate) || undefined : undefined,
       address: canFill("address") ? contractPrefill.address : undefined,
       phone: canFill("phone") ? contractPrefill.phone : undefined,
-      fullPrice: canFill("fullPrice") ? contractPrefill.fullPrice : undefined,
-      grant: canFill("grant") ? contractPrefill.grant : undefined,
-      actualPrice: canFill("actualPrice") ? contractPrefill.actualPrice : undefined,
       startDate: canFill("startDate") ? toIsoDate(contractPrefill.startDate) || undefined : undefined,
       endDate: canFill("endDate") && !periodEdited &&
         (contractFields.has("duration") || Number(endDate.slice(0, 4)) === resolvedVoucherYear) ? endDate || undefined : undefined,
     };
-    return Object.fromEntries(Object.entries(direct).filter(([, value]) => value)) as ContractPrefillPatch;
+    const prices = {
+      fullPrice: canFill("fullPrice") ? contractPrefill.fullPrice : undefined,
+      grant: canFill("grant") ? contractPrefill.grant : undefined,
+      actualPrice: canFill("actualPrice") ? contractPrefill.actualPrice : undefined,
+    };
+    return {
+      basic: Object.fromEntries(Object.entries(basic).filter(([, value]) => value)) as ContractPrefillPatch,
+      prices: Object.fromEntries(Object.entries(prices).filter(([, value]) => value)) as ContractPrefillPatch,
+    };
   }, [contractFields, contractPrefill, periodEdited, resolvedVoucherYear, store]);
 
-  const proposalStartDate = contractDirect?.startDate ?? store.startDate;
-  const proposalEndDate = contractDirect?.endDate ?? store.endDate;
+  const proposalStartDate = contractDirect?.basic.startDate ?? store.startDate;
+  const proposalEndDate = contractDirect?.basic.endDate ?? store.endDate;
   const hasContractPrices = Boolean(contractPrefill?.fullPrice || contractPrefill?.grant || contractPrefill?.actualPrice);
   const resolveProposalYear = (date: string) => voucherYear ?? resolveVoucherLookupYear(date, voucherYears);
   const undatedProposalYear = resolveProposalYear(proposalEndDate);
@@ -1181,7 +1187,7 @@ export default function NewClientPage() {
 
   const firstDuration = getContractDuration(store.duration, contractPrefill?.duration, firstMatch, preserveProposalDuration);
   const firstHasDuration = firstDuration || (store.voucherClient && getVoucherDuration(
-    firstTypePrices.data, firstDuration, { ...store, ...contractDirect }, preserveProposalDuration,
+    firstTypePrices.data, firstDuration, { ...store, ...contractDirect?.prices }, preserveProposalDuration,
   ));
   // If the first catalog yields no duration, there is no derived date to look up.
   // Use the undated (or explicit end-date) year in that case, even if it falls outside the date pair.
@@ -1209,24 +1215,15 @@ export default function NewClientPage() {
     if (!hasCandidate) return { status: "abort" } as const;
     if (isEmployeesLoading || isEmployeesFetching || firstProposalYear === undefined || (!calendarReady && !calendarError)) return null;
 
-    const visited = new Set<number>();
-    let year = firstProposalYear;
-    // There are at most two observed year keys. The third visit can only repeat a key.
-    for (let hop = 0; hop < 3; hop++) {
-      if (visited.has(year)) return { status: "abort" } as const;
-      visited.add(year);
-      const lookup = year === firstProposalYear
-        ? { catalog: firstProposalCatalog, typed: firstTypePrices, match: firstMatch, type: firstProposalType }
-        : year === secondProposalYear
-          ? { catalog: secondProposalCatalog, typed: secondTypePrices, match: secondMatch, type: secondProposalType }
-          : null;
-      if (!lookup || isLookupBusy(lookup.catalog) || isLookupBusy(lookup.typed)) return null;
-
-      const patch = { ...contractDirect };
-      if (lookup.type && !store.type) patch.type = lookup.type;
-      const duration = getContractDuration(store.duration, contractPrefill.duration, lookup.match, preserveProposalDuration);
+    const buildPeriod = (
+      patch: ContractPrefillPatch,
+      typedPrices?: readonly VoucherPriceInfo[],
+      matchedPrice?: VoucherPriceInfo,
+      contractDuration?: number,
+    ) => {
+      const duration = getContractDuration(store.duration, contractDuration, matchedPrice, preserveProposalDuration);
       const effective = store.voucherClient
-        ? getVoucherDuration(lookup.typed.data, duration, { ...store, ...patch }, preserveProposalDuration)
+        ? getVoucherDuration(typedPrices, duration, { ...store, ...patch }, preserveProposalDuration)
         : findOutOfPocketPriceInfo(outOfPocketPriceInfos, duration)?.duration ?? null;
       // Use the same fallback that the rendered form uses for a duration absent from the table.
       const chosen = effective ?? duration;
@@ -1244,6 +1241,27 @@ export default function NewClientPage() {
           patch.endDate = autoEndDate;
         }
       }
+      return { chosen, effective, autoEndDate };
+    };
+
+    const visited = new Set<number>();
+    let year = firstProposalYear;
+    // There are at most two observed year keys. The third visit can only repeat a key.
+    for (let hop = 0; hop < 3; hop++) {
+      if (visited.has(year)) return { status: "abort" } as const;
+      visited.add(year);
+      const lookup = year === firstProposalYear
+        ? { catalog: firstProposalCatalog, typed: firstTypePrices, match: firstMatch, type: firstProposalType }
+        : year === secondProposalYear
+          ? { catalog: secondProposalCatalog, typed: secondTypePrices, match: secondMatch, type: secondProposalType }
+          : null;
+      if (!lookup || isLookupBusy(lookup.catalog) || isLookupBusy(lookup.typed)) return null;
+
+      const patch = { ...contractDirect.basic, ...contractDirect.prices };
+      if (lookup.type && !store.type) patch.type = lookup.type;
+      const period = buildPeriod(patch, lookup.typed.data, lookup.match, contractPrefill.duration);
+      if (!period) return null;
+      const { chosen, effective, autoEndDate } = period;
 
       const finalYear = voucherYear ?? resolveVoucherLookupYear(patch.endDate ?? store.endDate, voucherYears);
       if (finalYear !== year) {
@@ -1275,6 +1293,12 @@ export default function NewClientPage() {
         babies: allocationSnapshot?.babies ?? [],
         historicalMaxOrdinal: allocationSnapshot?.historicalMaxOrdinal,
       });
+      const allocationIsBlocked = (ids: typeof providerIds) => {
+        const gate = getAllocationSaveGate({
+          shouldWriteAllocation: true, resolvedDraft: allocationFor(ids), isEditMode, allocationVersion, type: lookup.type,
+        });
+        return gate.problem || gate.missingPayload || gate.requiresRetirement(retirementConfirmation);
+      };
       const primary = fields.has("primaryEmployeeId") && store.primaryEmployeeId === null
         ? findEmployeeByContractPrefill(employees, contractPrefill.primaryEmployeeName, contractPrefill.primaryEmployeePhone)
         : undefined;
@@ -1289,20 +1313,33 @@ export default function NewClientPage() {
         && getProviderSlotView({
           slot: 1, capacity, hasHistoricalEmployee: Boolean(historicalStaff?.[1]),
         }) === "autocomplete" ? secondary.id : store.secondaryEmployeeId;
+      const checksSavedAllocation = hasSavedAllocation && showsVoucherAllocation;
       if (nextPrimary !== store.primaryEmployeeId || nextSecondary !== store.secondaryEmployeeId) {
-        const gate = hasSavedAllocation && showsVoucherAllocation && getAllocationSaveGate({
-          shouldWriteAllocation: true,
-          resolvedDraft: allocationFor({ ...providerIds, 0: nextPrimary, 1: nextSecondary }),
-          isEditMode, allocationVersion, type: lookup.type,
-        });
-        if (!gate || !(gate.problem || gate.missingPayload || gate.requiresRetirement(retirementConfirmation))) {
+        if (!checksSavedAllocation || !allocationIsBlocked({ ...providerIds, 0: nextPrimary, 1: nextSecondary })) {
           if (nextPrimary !== store.primaryEmployeeId) patch.primaryEmployeeId = nextPrimary;
           if (nextSecondary !== store.secondaryEmployeeId) patch.secondaryEmployeeId = nextSecondary;
         }
       }
 
+      if (checksSavedAllocation && patch.type && allocationIsBlocked({
+        ...providerIds, 0: patch.primaryEmployeeId ?? store.primaryEmployeeId, 1: patch.secondaryEmployeeId ?? store.secondaryEmployeeId,
+      })) {
+        // 저장된 배정을 막는 유형이면 계약의 서비스 항목 전체를 빼고 기본 정보와 날짜만 다시 계산한다.
+        if (!CONTRACT_BASIC_FIELDS.some((field) => fields.has(field) && contractPrefill[field])) {
+          return { status: "abort" } as const;
+        }
+        const reduced = { ...contractDirect.basic };
+        // Without a type or contract prices, only the saved duration can derive the end date.
+        const reducedPeriod = buildPeriod(reduced);
+        if (!reducedPeriod) return null;
+        return {
+          status: "publish", patch: reduced, tableFillKey: null, autoEndDate: reducedPeriod.autoEndDate,
+          effectiveDuration: reducedPeriod.effective, pricesManuallyEdited: false,
+        } as const;
+      }
+
       const tableFillKey = tableAmounts && getTableFillKey(lookup.type, year, effective, tableAmounts);
-      return { status: "publish", patch, tableFillKey, autoEndDate, effectiveDuration: effective } as const;
+      return { status: "publish", patch, tableFillKey, autoEndDate, effectiveDuration: effective, pricesManuallyEdited: hasContractPrices } as const;
     }
     return null;
   }, [
@@ -1324,7 +1361,7 @@ export default function NewClientPage() {
     }
     if (!contractProposal || useClientWizardStore.getState() !== store) return;
 
-    const { patch, tableFillKey, autoEndDate, effectiveDuration } = contractProposal;
+    const { patch, tableFillKey, autoEndDate, effectiveDuration, pricesManuallyEdited } = contractProposal;
     if (!waiting.fields.has("duration")) {
       contractPreservedDuration.current = { value: store.duration };
     }
@@ -1348,9 +1385,9 @@ export default function NewClientPage() {
         actualPrice: patch.actualPrice ?? store.actualPrice,
       };
     }
-    useClientWizardStore.setState({ ...patch, ...(hasContractPrices && { pricesManuallyEdited: true }) });
+    useClientWizardStore.setState({ ...patch, ...(pricesManuallyEdited && { pricesManuallyEdited: true }) });
     setContractWait(null);
-  }, [waiting, editingClient, editingContractFailed, contractProposal, store, serviceDaysKey, periodEdited, hasContractPrices]);
+  }, [waiting, editingClient, editingContractFailed, contractProposal, store, serviceDaysKey, periodEdited]);
 
   useEffect(() => {
     if (pendingDurationConfirmation === null) return;
