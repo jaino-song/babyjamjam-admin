@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { Profiler, StrictMode, type ProfilerOnRenderCallback } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createProblemDetails } from "@babyjamjam/shared";
@@ -32,7 +32,10 @@ const mockEmpty: never[] = [];
 let mockContractPrefill: Record<string, unknown>;
 let mockEmployeesLoading: boolean;
 let mockEmployeesFetching: boolean;
-let mockAllPrices: { data: VoucherPriceInfo[]; isLoading?: boolean; isFetching?: boolean; isError?: boolean };
+type PriceLookup = { data: VoucherPriceInfo[]; isLoading?: boolean; isFetching?: boolean; isError?: boolean };
+let mockAllPrices: PriceLookup;
+let mockAllPricesByYear: Record<number, PriceLookup>;
+let mockTypePricesByYear: Record<number, Record<string, PriceLookup>>;
 let mockTypeDisabledPending: boolean;
 let mockMissingCatalogYear: number | undefined;
 let mockUseVoucherPriceQuery: boolean;
@@ -60,13 +63,15 @@ jest.mock("@/hooks/useVoucherData", () => {
   const actual = jest.requireActual<typeof import("@/hooks/useVoucherData")>("@/hooks/useVoucherData");
   return {
     ...actual,
-    useAllVoucherPrices: () => mockAllPrices,
+    useAllVoucherPrices: (year?: number) => year === undefined
+      ? { data: mockEmpty, isLoading: false, isFetching: false }
+      : mockAllPricesByYear[year] ?? mockAllPrices,
     useOutOfPocketPriceInfos: () => ({ data: mockEmpty }),
     useVoucherPriceInfos(type: string, year: number) {
       const query = actual.useVoucherPriceInfos(mockUseVoucherPriceQuery ? type : "", year);
       if (mockUseVoucherPriceQuery) return query;
       if (mockTypeDisabledPending && !type) return { isPending: true, isLoading: false, isFetching: false };
-      return { data: year === mockMissingCatalogYear ? mockEmpty : mockPrices[type] };
+      return mockTypePricesByYear[year]?.[type] ?? { data: year === mockMissingCatalogYear ? mockEmpty : mockPrices[type] };
     },
   };
 });
@@ -213,18 +218,20 @@ const newWizardQueryClient = () => new QueryClient({
   defaultOptions: { queries: { staleTime: 30 * 60 * 1000, retry: false } },
 });
 
-function renderWizard(queryClient = newWizardQueryClient(), strict = false) {
+function renderWizard(queryClient = newWizardQueryClient(), strict = false, onRender?: ProfilerOnRenderCallback) {
   const wizard = () => {
-    const page = <QueryClientProvider client={queryClient}><NewClientPage /></QueryClientProvider>;
+    const page = <QueryClientProvider client={queryClient}>
+      {onRender ? <Profiler id="wizard" onRender={onRender}><NewClientPage /></Profiler> : <NewClientPage />}
+    </QueryClientProvider>;
     return strict ? <StrictMode>{page}</StrictMode> : page;
   };
   const view = render(wizard());
   return { ...view, queryClient, refresh: () => view.rerender(wizard()) };
 }
 
-async function open(client: Client, queryClient?: QueryClient, strict?: boolean) {
+async function open(client: Client, queryClient?: QueryClient, strict?: boolean, onRender?: ProfilerOnRenderCallback) {
   get.mockResolvedValue({ data: client });
-  const result = renderWizard(queryClient, strict);
+  const result = renderWizard(queryClient, strict, onRender);
   await waitFor(() => expect(field("name")).toHaveValue(client.name));
   return result;
 }
@@ -264,6 +271,8 @@ beforeEach(() => {
   mockEmployeesLoading = false;
   mockEmployeesFetching = false;
   mockAllPrices = { data: mockEmpty };
+  mockAllPricesByYear = {};
+  mockTypePricesByYear = {};
   mockTypeDisabledPending = false;
   mockMissingCatalogYear = undefined;
   mockUseVoucherPriceQuery = false;
@@ -957,6 +966,312 @@ it("shows basic, voucher-price and period inputs waiting before filling them fro
       unmount();
     }
   }
+});
+
+describe("contract prefill final-state publication", () => {
+  const address = "계약 주소";
+  const startDate = "2026-12-28";
+  const endDate = "2027-01-11";
+  const dates = { startDate, endDate };
+  const savedDates = { ...dates, duration: 10, expectedEndDate: null };
+  const prices = { fullPrice: "400", grant: "300", actualPrice: "100" };
+  const type = "B가2형";
+  const row = { id: 71, type, duration: "10", ...prices };
+  const admitted = { data: [row] };
+  const yearPair = [2026, 2027];
+  const emptyClient = legacy({
+    address: null, startDate: null, endDate: null, type: null, duration: null,
+    fullPrice: null, grant: null, actualPrice: null, primaryEmployee: null, secondaryEmployee: null,
+  });
+  const emptyFields = {
+    birthday: "1990-01-01", phone: "010-1234-5678",
+    address: "", startDate: "", endDate: "", type: "", duration: null,
+    fullPrice: "", grant: "", actualPrice: "", dueDate: "", primaryEmployeeId: null, secondaryEmployeeId: null,
+  };
+  const lateContract = { address, startDate, duration: 10, ...prices, ...namedPeople };
+  const readFields = () => {
+    const current = store.getState();
+    return Object.fromEntries(Object.keys(emptyFields).map((key) => [key, current[key as keyof typeof emptyFields]]));
+  };
+
+  function recordCommits(lockField = "address") {
+    const commits: Array<{ values: ReturnType<typeof readFields>; waiting: boolean }> = [];
+    return {
+      commits,
+      onRender: () => commits.push({
+        values: readFields(), waiting: field(lockField)?.getAttribute("aria-busy") === "true",
+      }),
+    };
+  }
+
+  function years2026And2027() {
+    getYears.mockResolvedValue({ data: yearPair });
+    mockAllPricesByYear = { 2026: admitted, 2027: admitted };
+    mockTypePricesByYear = { 2026: { [type]: admitted }, 2027: { [type]: admitted } };
+  }
+
+  function expectOnePublish(
+    commits: ReturnType<typeof recordCommits>["commits"],
+    before: ReturnType<typeof readFields>,
+    after: ReturnType<typeof readFields>,
+  ) {
+    const index = commits.findIndex(({ values }) => Object.keys(after).some((key) => values[key] !== before[key]));
+    expect(index).toBeGreaterThan(0);
+    expect(commits.slice(0, index)).toEqual(commits.slice(0, index).map(() => ({ values: before, waiting: true })));
+    expect(commits[index]).toEqual({ values: after, waiting: false });
+    expect(commits.slice(index + 1)).toEqual(commits.slice(index + 1).map(() => ({ values: after, waiting: false })));
+    return index;
+  }
+
+  async function saveAddressOnly() {
+    choose(field("address"), editedAddress);
+    go(2);
+    save();
+    return saved();
+  }
+
+  it.each([
+    ["A1", "pending"],
+    ["A2", "empty"],
+  ])("%s discards the entire proposal when the final year's catalog is %s", async (id) => {
+    jest.useFakeTimers();
+    years2026And2027();
+    mockAllPricesByYear[2027] = { ...admitted, isFetching: true };
+    mockTypePricesByYear[2027] = { [type]: { ...admitted, isLoading: true } };
+    const control = await open(emptyClient);
+    const expected = await saveAddressOnly();
+    expect(expected).toEqual(addressOnlySave);
+    control.unmount();
+    mockUpdateClient.mockClear();
+
+    const { metadata, finish } = deferContract(lateContract);
+    const { commits, onRender } = recordCommits();
+    const view = await open({ ...emptyClient, ...metadata }, undefined, false, onRender);
+    commits.length = 0;
+    await finish();
+    await tick(20);
+    expectWaiting(field("address"));
+    expect(readFields()).toEqual(emptyFields);
+    if (id === "A1") {
+      await tick(9_800);
+      expectWaiting(field("address"));
+      await tick(200);
+    } else {
+      mockAllPricesByYear[2027] = { data: [] };
+      mockTypePricesByYear[2027] = { [type]: { data: [] } };
+      view.refresh();
+    }
+    expect(field("address")).toBeEnabled();
+    expect(readFields()).toEqual(emptyFields);
+    expect(commits.every(({ values }) => Object.keys(emptyFields).every((key) =>
+      values[key] === emptyFields[key as keyof typeof emptyFields]))).toBe(true);
+    if (id === "A1") {
+      mockAllPricesByYear[2027] = admitted;
+      mockTypePricesByYear[2027] = { [type]: admitted };
+      view.refresh();
+      await tick(20);
+      expect(readFields()).toEqual(emptyFields);
+    }
+    expect(await saveAddressOnly()).toEqual(expected);
+  });
+
+  it("A3 publishes address, dates, type, prices and staff in the same commit after the next year settles", async () => {
+    jest.useFakeTimers();
+    years2026And2027();
+    mockAllPricesByYear[2027] = { ...admitted, isFetching: true };
+    mockTypePricesByYear[2027] = { [type]: { ...admitted, isFetching: true } };
+    const { metadata, finish } = deferContract(lateContract);
+    const { commits, onRender } = recordCommits();
+    const { refresh } = await open({ ...emptyClient, ...metadata }, undefined, false, onRender);
+    commits.length = 0;
+    refresh();
+    await finish();
+    await tick(20);
+    expectWaiting(field("address"));
+    mockAllPricesByYear[2027] = admitted;
+    refresh();
+    expectWaiting(field("address"));
+    expect(readFields()).toEqual(emptyFields);
+
+    mockTypePricesByYear[2027] = { [type]: admitted };
+    refresh();
+    const after = { ...emptyFields, ...dates, ...prices, address, type, duration: 10, primaryEmployeeId: 15, secondaryEmployeeId: 13 };
+    const publishedStore = store.getState();
+    for (let i = 0; i < 5; i++) refresh();
+    const index = expectOnePublish(commits, emptyFields, after);
+    expect(commits.length - index - 1).toBeGreaterThanOrEqual(5);
+    expect(store.getState()).toBe(publishedStore);
+    expect(field("address")).toHaveValue(address);
+    next();
+    expect(field("type")).toHaveValue(type);
+    expect(provider(0)).toHaveValue("15");
+    expect(provider(1)).toHaveValue("13");
+    next();
+    expect(field("startDate")).toHaveValue(startDate);
+    expect(field("endDate")).toHaveValue(endDate);
+    save();
+    expect(await saved()).toEqual({
+      address, ...savedDates, ...prices, type, primaryEmployeeId: 15, secondaryEmployeeId: 13,
+    });
+  });
+
+  it("A4 keeps the same-year contract values and publishes them together", async () => {
+    mockAllPrices = admitted;
+    const sameYear = { startDate: "2026-11-02", endDate: "2026-11-13" };
+    const basics = { address, phone: "010-2222-3333", birthday: "1991-01-01" };
+    const { metadata, finish } = deferContract({ ...basics, ...sameYear, type, ...prices });
+    const { commits, onRender } = recordCommits();
+    await open({ ...emptyClient, ...metadata, phone: "", birthday: "" }, undefined, false, onRender);
+    commits.length = 0;
+    await finish();
+    await waitFor(() => expect(field("address")).toHaveValue(address));
+    expectOnePublish(
+      commits,
+      { ...emptyFields, phone: "", birthday: "" },
+      { ...emptyFields, ...sameYear, ...prices, ...basics, type, duration: 10 },
+    );
+    expect(field("phone")).toHaveValue(basics.phone);
+    expect(field("birthday")).toHaveValue(basics.birthday);
+    expect(store.getState().pricesManuallyEdited).toBe(true);
+  });
+
+  it("A5 refuses confirmed staff using the final year but saves the rest exactly like the staff-free contract", async () => {
+    years2026And2027();
+    mockAllPricesByYear[2027] = { data: [] };
+    mockTypePricesByYear[2027] = { [type]: { data: [] } };
+    const client = confirmed({ ...noProviders, address: null, startDate: null, endDate: null });
+    const incoming = { startDate, address };
+
+    // Same confirmed client and staff, without the year-changing date: the 2026 gate admits them.
+    const admitting = await open({ ...client, ...signedContract({ address, ...namedPeople }) });
+    await waitFor(() => expect(field("address")).toBeEnabled());
+    expect(store.getState()).toMatchObject({ primaryEmployeeId: 15, secondaryEmployeeId: 13 });
+    admitting.unmount();
+
+    async function saveContract(withStaff: boolean) {
+      mockUpdateClient.mockClear();
+      const view = await open({ ...client, ...signedContract(withStaff ? { ...incoming, ...namedPeople } : incoming) });
+      try {
+        await waitFor(() => expect(field("address")).toBeEnabled());
+        next();
+        expect(provider(0)).toHaveValue("");
+        expect(provider(1)).toHaveValue("");
+        next();
+        expect(field("endDate")).toHaveValue(endDate);
+        save();
+        return await saved();
+      } finally {
+        view.unmount();
+      }
+    }
+    const control = await saveContract(false);
+    expect(control).toEqual({ address, ...savedDates });
+    expect(await saveContract(true)).toEqual(control);
+  });
+
+  it("A6 aborts a 2026–2027 duration cycle immediately", async () => {
+    jest.useFakeTimers();
+    years2026And2027();
+    const short = { data: [{ ...row, duration: "5" }] };
+    mockAllPricesByYear[2027] = short;
+    mockTypePricesByYear[2027] = { [type]: short };
+    const { metadata, finish } = deferContract({ ...lateContract, startDate: "2026-12-21" });
+    await open({ ...emptyClient, ...metadata });
+    expectWaiting(field("address"));
+    await finish();
+    await tick(20);
+    const unlockedImmediately = !field("address").disabled;
+    if (!unlockedImmediately) {
+      await tick(9_800);
+      expectWaiting(field("address"));
+      await tick(200);
+      expect(field("address")).toBeEnabled();
+    }
+    expect(unlockedImmediately).toBe(true);
+    expect(readFields()).toEqual(emptyFields);
+  });
+
+  it.each([["with a start date", true], ["with just an address", false]])(
+    "A7 handles a failed calendar %s", async (_scenario, withStart) => {
+      jest.useFakeTimers();
+      years2026And2027();
+      const calendar = useBusinessDayCalendar();
+      const calendarHook = jest.mocked(useBusinessDayCalendar);
+      calendarHook.mockReturnValue({ ...calendar, ready: false, error: "load-failed" });
+      try {
+        const { metadata, finish } = deferContract(withStart ? { address, startDate } : { address });
+        const { refresh } = await open({ ...emptyClient, ...metadata, duration: 10 });
+        await finish();
+        await tick(20);
+        if (withStart) {
+          expectWaiting(field("address"));
+          expect(field("address")).toHaveValue("");
+          await tick(9_800);
+          expectWaiting(field("address"));
+          await tick(200);
+          expect(field("address")).toHaveValue("");
+          calendarHook.mockReturnValue(calendar);
+          refresh();
+          expect(store.getState()).toMatchObject({ startDate: "", endDate: "" });
+        } else {
+          expect(field("address")).toHaveValue(address);
+        }
+        expect(field("address")).toBeEnabled();
+      } finally {
+        calendarHook.mockReturnValue(calendar);
+      }
+    },
+  );
+
+  it("uses the service-day switch during the wait to derive the end date instead of publishing the contract end", async () => {
+    jest.useFakeTimers();
+    years2026And2027();
+    const { metadata, finish } = deferContract({ startDate, endDate: "2026-12-31" });
+    await open(legacy({
+      ...metadata, startDate: null, endDate: null, dueDate: "2026-10-30",
+      secondaryEmployee: mockEmployees[1],
+    }));
+    next();
+    fireEvent.click(screen.getByRole("button", { name: "토요일 서비스" }));
+    next();
+    expectWaiting(field("endDate"));
+    await finish();
+    await tick(20);
+    expect(field("endDate")).toHaveValue("2027-01-08");
+    expect(store.getState().allowSaturdayService).toBe(true);
+  });
+
+  it("waits for the final year of a stored D type even when its row is missing from all prices", async () => {
+    jest.useFakeTimers();
+    years2026And2027();
+    const dType = "D가2형";
+    mockTypePricesByYear[2027] = { [dType]: { data: mockPrices[dType], isFetching: true } };
+    const { metadata, finish } = deferContract({ address, startDate });
+    const { refresh } = await open(legacy({ ...metadata, address: null, startDate: null, endDate: null, type: dType }));
+    await finish();
+    await tick(20);
+    expectWaiting(field("address"));
+    mockTypePricesByYear[2027] = { [dType]: { data: mockPrices[dType] } };
+    refresh();
+    expect(field("address")).toHaveValue(address);
+    expect(field("address")).toBeEnabled();
+  });
+
+  it("A8 waits for a known catalog key instead of aborting on the disabled empty lookup", async () => {
+    jest.useFakeTimers();
+    years2026And2027();
+    const finishYears = deferVoucherYears();
+    const { metadata, finish } = deferContract(lateContract);
+    await open({ ...emptyClient, ...metadata });
+    await finish();
+    await tick(20);
+    expectWaiting(field("address"));
+    expect(readFields()).toEqual(emptyFields);
+    await act(async () => finishYears(yearPair));
+    await tick(20);
+    expect(field("address")).toBeEnabled();
+    expect(readFields()).toMatchObject({ ...dates, ...prices, type, duration: 10, address });
+  });
 });
 
 describe("contract staff prefill state matrix", () => {

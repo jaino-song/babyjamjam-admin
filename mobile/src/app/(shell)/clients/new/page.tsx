@@ -10,7 +10,7 @@ import {
 import type { NormalizedApiError } from "@babyjamjam/shared/errors/problem-details";
 
 
-import { useState, useMemo, useEffect, useRef, type ReactNode } from "react";
+import { useState, useMemo, useEffect, useEffectEvent, useRef, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ChevronLeft, X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
@@ -135,11 +135,11 @@ const CONTRACT_PREFILL_FIELDS = [
   "startDate", "endDate", "primaryEmployeeId", "secondaryEmployeeId",
 ] as const;
 type ContractPrefillField = typeof CONTRACT_PREFILL_FIELDS[number];
+type ContractPrefillPatch = Partial<Pick<ReturnType<typeof useClientWizardStore.getState>, ContractPrefillField>>;
 type ContractPrefillWait = {
   sessionKey: string;
   deadline: number;
   fields: ReadonlySet<ContractPrefillField>;
-  nonStaffApplied: boolean;
 };
 
 function getAllocationSaveGate({
@@ -339,6 +339,46 @@ const findVoucherPriceByAmounts = (
   });
 };
 
+function isLookupBusy(lookup: { isLoading?: boolean; isFetching?: boolean }) {
+  return lookup.isLoading || lookup.isFetching;
+}
+
+function getContractDuration(
+  duration: number | null,
+  fallback: number | undefined,
+  match: VoucherPriceInfo | undefined,
+  preserveDuration: boolean,
+) {
+  if (duration !== null || preserveDuration) return duration;
+  const matched = match?.duration ? Number(match.duration) : NaN;
+  return Number.isFinite(matched) ? matched : fallback ?? null;
+}
+
+function getVoucherDuration(
+  prices: readonly VoucherPriceInfo[] | undefined,
+  duration: number | null,
+  amounts: { fullPrice?: string; grant?: string; actualPrice?: string },
+  preserveDuration: boolean,
+) {
+  if (duration !== null && prices?.some((row) => Number(row.duration) === duration)) return duration;
+  if (preserveDuration || !prices) return null;
+  const match = findVoucherPriceByAmounts(prices, amounts);
+  const inferred = match?.duration ? Number(match.duration) : NaN;
+  return Number.isFinite(inferred) ? inferred : null;
+}
+
+function getTableAmounts(
+  price: { fullPrice: string | null; grant?: string | null; actualPrice?: string | null },
+  voucherClient: boolean,
+) {
+  const fullPrice = parsePrice(price.fullPrice);
+  return {
+    fullPrice,
+    grant: voucherClient ? parsePrice(price.grant) : "0",
+    actualPrice: voucherClient ? parsePrice(price.actualPrice) : fullPrice,
+  };
+}
+
 export default function NewClientPage() {
   const router = useRouter();
   const { isNavigationPending, startNavigation } = useNavigationPending();
@@ -413,6 +453,9 @@ export default function NewClientPage() {
   const [contractWait, setContractWait] = useState<ContractPrefillWait | null>(null);
   const waiting = contractWait?.sessionKey === formSessionKey ? contractWait : null;
   const hasUserEditedServicePeriodRef = useRef(false);
+  // A service-day edit recalculates the end date but is not a price edit.
+  const serviceDaysEditedRef = useRef(false);
+  const isWaitingForContract = useEffectEvent(() => waiting !== null);
   const { data: editingContractDocument, isError: editingContractFailed } = useQuery({
     queryKey: ["eformsign-docs", "document", editingClient?.eDocId],
     queryFn: async () => {
@@ -430,14 +473,58 @@ export default function NewClientPage() {
   const contractPrefill = useMemo(() => isContractWaiting && editingContractDocument
     ? buildClientEditPrefillFromEformsignDocument(editingContractDocument)
     : null, [isContractWaiting, editingContractDocument]);
-  const contractEndDate = waiting?.fields.has("endDate") && !store.endDate && !hasUserEditedServicePeriodRef.current
-    ? toIsoDate(contractPrefill?.endDate) : "";
-  const contractStartDate = waiting?.fields.has("startDate") && !store.startDate ? toIsoDate(contractPrefill?.startDate) : "";
-  // The branch holiday calendar. The service period is saved, so its
-  // computations wait for `ready`; before then `calendar` is the built-in list.
+  const { data: voucherYears = [], isLoading: isVoucherYearsLoading, isFetching: isVoucherYearsFetching } = useVoucherYears();
+  const resolvedVoucherYear = useMemo(
+    () => voucherYear ?? resolveVoucherLookupYear(store.endDate, voucherYears),
+    [store.endDate, voucherYear, voucherYears],
+  );
+  const voucherYearOptions = useMemo(
+    () => voucherYears.map((year) => ({ value: String(year), label: `${year}년` })),
+    [voucherYears],
+  );
+  const periodEdited = hasUserEditedServicePeriodRef.current;
+  const recalculateEndDate = periodEdited || serviceDaysEditedRef.current;
+  const contractFields = waiting?.fields;
+  const contractDirect = useMemo(() => {
+    if (!contractFields || !contractPrefill) return null;
+    const canFill = (field: ContractPrefillField) => contractFields.has(field) && !store[field];
+    const endDate = toIsoDate(contractPrefill.endDate);
+    const direct = {
+      birthday: canFill("birthday") ? (normalizeBirthdayIsoDate(contractPrefill.birthday) ?? contractPrefill.birthday) : undefined,
+      dueDate: canFill("dueDate") ? toIsoDate(contractPrefill.dueDate) || undefined : undefined,
+      address: canFill("address") ? contractPrefill.address : undefined,
+      phone: canFill("phone") ? contractPrefill.phone : undefined,
+      fullPrice: canFill("fullPrice") ? contractPrefill.fullPrice : undefined,
+      grant: canFill("grant") ? contractPrefill.grant : undefined,
+      actualPrice: canFill("actualPrice") ? contractPrefill.actualPrice : undefined,
+      startDate: canFill("startDate") ? toIsoDate(contractPrefill.startDate) || undefined : undefined,
+      endDate: canFill("endDate") && !periodEdited &&
+        (contractFields.has("duration") || Number(endDate.slice(0, 4)) === resolvedVoucherYear) ? endDate || undefined : undefined,
+    };
+    return Object.fromEntries(Object.entries(direct).filter(([, value]) => value)) as ContractPrefillPatch;
+  }, [contractFields, contractPrefill, periodEdited, resolvedVoucherYear, store]);
+
+  const proposalStartDate = contractDirect?.startDate ?? store.startDate;
+  const proposalEndDate = contractDirect?.endDate ?? store.endDate;
+  const hasContractPrices = Boolean(contractPrefill?.fullPrice || contractPrefill?.grant || contractPrefill?.actualPrice);
+  const resolveProposalYear = (date: string) => voucherYear ?? resolveVoucherLookupYear(date, voucherYears);
+  const undatedProposalYear = resolveProposalYear(proposalEndDate);
+  const mayDeriveEndDate = Boolean(contractFields?.has("endDate") && !store.endDate &&
+    (!proposalEndDate || recalculateEndDate) && isStrictIsoDate(proposalStartDate));
+  const mayChooseDuration = Boolean(store.duration || (contractFields?.has("duration") &&
+    (contractPrefill?.duration || hasContractPrices || store.fullPrice || store.grant || store.actualPrice)));
+  const deriveEndDate = mayDeriveEndDate && mayChooseDuration;
+  const startCalendarYear = Number(proposalStartDate.slice(0, 4));
+  const initialProposalYear = deriveEndDate ? resolveProposalYear(`${startCalendarYear}-01-01`) : undatedProposalYear;
+  const nextProposalYear = deriveEndDate ? resolveProposalYear(`${startCalendarYear + 1}-01-01`) : initialProposalYear;
+  const proposalYearsKnown = contractDirect !== null && !isVoucherYearsLoading && !isVoucherYearsFetching;
+  const firstProposalYear = proposalYearsKnown ? initialProposalYear : undefined;
+  const firstProposalCatalog = useAllVoucherPrices(firstProposalYear);
+
+  // The calendar needs the actual dates, not the voucher lookup year's fallback.
   const calendarYears = useMemo(
-    () => calendarYearsForDates(store.startDate || contractStartDate, store.endDate || contractEndDate),
-    [store.endDate, store.startDate, contractStartDate, contractEndDate],
+    () => calendarYearsForDates(proposalStartDate, deriveEndDate ? "" : proposalEndDate),
+    [deriveEndDate, proposalStartDate, proposalEndDate],
   );
   const {
     calendar,
@@ -467,27 +554,6 @@ export default function NewClientPage() {
   // The auto calculation reached a year the branch calendar does not cover. The end date is
   // cleared (never left stale), a notice is shown and saving is blocked until it is resolved.
   const [endDateUnsupported, setEndDateUnsupported] = useState(false);
-  const { data: voucherYears = [], isLoading: isVoucherYearsLoading, isFetching: isVoucherYearsFetching } = useVoucherYears();
-  const resolvedVoucherYear = useMemo(
-    () => voucherYear ?? resolveVoucherLookupYear(store.endDate, voucherYears),
-    [store.endDate, voucherYear, voucherYears],
-  );
-  const voucherYearOptions = useMemo(
-    () => voucherYears.map((year) => ({ value: String(year), label: `${year}년` })),
-    [voucherYears],
-  );
-  // If an admissible contract end date will change the year, settle that year’s
-  // catalog before publishing any of the contract values.
-  const contractVoucherYear = contractEndDate && waiting?.fields.has("duration")
-    ? voucherYear ?? resolveVoucherLookupYear(contractEndDate, voucherYears)
-    : resolvedVoucherYear;
-  const voucherLookupYear = isEditMode ? contractVoucherYear : undefined;
-  const {
-    data: allVoucherPrices = [],
-    isLoading: isAllVoucherPricesLoading,
-    isFetching: isAllVoucherPricesFetching,
-    isError: isAllVoucherPricesError,
-  } = useAllVoucherPrices(voucherLookupYear);
   const prefillName = useClientDialogStore((s) => s.prefillName);
   const prefillClient = useClientDialogStore((s) => s.prefillClient);
   const clearPrefillName = useClientDialogStore((s) => s.clearPrefillName);
@@ -525,9 +591,6 @@ export default function NewClientPage() {
   const lastInitializedFormKeyRef = useRef<string | null>(null);
   const lastHydratedIdRef = useRef<number | null>(null);
   const contractPreservedDuration = useRef<{ value: number | null } | null>(null);
-  // A service-day switch was flipped. It re-runs the auto end date like a duration change does, but it is
-  // not a price edit, so it must not flip `hasUserEditedServicePeriodRef` (which re-baselines the prices).
-  const serviceDaysEditedRef = useRef(false);
   // The client as the edit form was opened on it. An edit sends only what differs from it, so a field the
   // backend changed meanwhile (the end date, on a session delay) is not written back. Cleared with the form.
   const editBaselineRef = useRef<ClientUpdateFormFields | null>(null);
@@ -760,7 +823,7 @@ export default function NewClientPage() {
         return true;
       }));
       if (fields.size > 0) {
-        setContractWait({ sessionKey: formSessionKey, deadline: Date.now() + CONTRACT_PREFILL_LIMIT_MS, fields, nonStaffApplied: false });
+        setContractWait({ sessionKey: formSessionKey, deadline: Date.now() + CONTRACT_PREFILL_LIMIT_MS, fields });
       }
     }
     setOpenedClient(editingClient);
@@ -769,7 +832,6 @@ export default function NewClientPage() {
   const {
     data: voucherPriceInfos,
     isLoading: isPriceLoading,
-    isFetching: isPriceFetching,
     isError: isVoucherPriceError,
   } = useVoucherPriceInfos(
     store.type || "",
@@ -911,6 +973,7 @@ export default function NewClientPage() {
   const {
     data: outOfPocketPriceInfos,
     isLoading: isOutOfPocketPriceLoading,
+    isFetching: isOutOfPocketPriceFetching,
     isError: isOutOfPocketPriceError,
   } = useOutOfPocketPriceInfos();
 
@@ -998,22 +1061,17 @@ export default function NewClientPage() {
     : !chosenDuration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
 
   useEffect(() => {
-    if (!isLoadingEditForm && !waiting && selectedPriceInfo && !pricesManuallyEdited) {
-      const fullPrice = parsePrice(selectedPriceInfo.fullPrice);
-      const hasVoucherAmounts = store.voucherClient && "grant" in selectedPriceInfo && "actualPrice" in selectedPriceInfo;
-      const grant = hasVoucherAmounts ? parsePrice(selectedPriceInfo.grant) : "0";
-      const actualPrice = hasVoucherAmounts ? parsePrice(selectedPriceInfo.actualPrice) : fullPrice;
-      setField("fullPrice", fullPrice);
-      setField("grant", grant);
-      setField("actualPrice", actualPrice);
-      if (!hasUserEditedServicePeriodRef.current) {
-        openingTablePricesRef.current = { fullPrice, grant, actualPrice };
-      }
+    if (isLoadingEditForm || isWaitingForContract() || !selectedPriceInfo || pricesManuallyEdited) return;
+    const amounts = getTableAmounts(selectedPriceInfo, store.voucherClient);
+    const current = useClientWizardStore.getState();
+    if (!hasUserEditedServicePeriodRef.current) openingTablePricesRef.current = amounts;
+    if (current.fullPrice !== amounts.fullPrice || current.grant !== amounts.grant || current.actualPrice !== amounts.actualPrice) {
+      useClientWizardStore.setState(amounts);
     }
-  }, [isLoadingEditForm, waiting, selectedPriceInfo, pricesManuallyEdited, setField, store.voucherClient]);
+  }, [isLoadingEditForm, selectedPriceInfo, pricesManuallyEdited, store.voucherClient]);
 
   useEffect(() => {
-    if (isLoadingEditForm || (waiting && !waiting.nonStaffApplied) || hasPreservedContractDuration
+    if (isLoadingEditForm || isWaitingForContract() || hasPreservedContractDuration
       || !store.voucherClient || !store.type || hasValidStoreDuration || !voucherPriceInfos) return;
 
     const matchedVoucherPrice = findVoucherPriceByAmounts(voucherPriceInfos, {
@@ -1027,7 +1085,6 @@ export default function NewClientPage() {
     }
   }, [
     isLoadingEditForm,
-    waiting,
     hasPreservedContractDuration,
     hasValidStoreDuration,
     setField,
@@ -1047,6 +1104,7 @@ export default function NewClientPage() {
   // 종료일은 저장되는 값이라 지점 캘린더가 로드된 뒤에만 계산한다. 로드 중에 건너뛴 계산은
   // 캘린더가 준비되는 순간 한 번만 실행하고, 캘린더 객체/버전이 바뀌어도 다시 계산하지 않는다.
   useEffect(() => {
+    if (isLoadingEditForm || isWaitingForContract()) return;
     const previousServicePeriod = previousServicePeriodRef.current;
     const servicePeriodChanged = previousServicePeriod === null
       || previousServicePeriod.startDate !== store.startDate
@@ -1096,126 +1154,184 @@ export default function NewClientPage() {
     autoEndDateRef.current = endIso;
     if (store.endDate === endIso) return;
     setField("endDate", endIso);
-  }, [calendarReady, chosenDuration, effectiveDuration, serviceDaysKey, setField, store.endDate, store.startDate]);
+  }, [calendarReady, chosenDuration, effectiveDuration, isLoadingEditForm, serviceDaysKey, setField, store.endDate, store.startDate]);
+
+  const preserveProposalDuration = !contractFields?.has("duration");
+  const directType = resolveVoucherTypeValue(contractPrefill?.type);
+  const canProposeType = contractFields?.has("type") && !store.type;
+  const firstMatch = hasContractPrices ? findVoucherPriceByAmounts(firstProposalCatalog.data ?? [], contractPrefill ?? {}) : undefined;
+  const firstProposalType = firstProposalYear === undefined ? "" : store.type ||
+    (canProposeType ? directType ?? resolveVoucherTypeValue(firstMatch?.type) ?? "" : "");
+  const firstTypePrices = useVoucherPriceInfos(firstProposalType, firstProposalYear);
+
+  const firstDuration = getContractDuration(store.duration, contractPrefill?.duration, firstMatch, preserveProposalDuration);
+  const firstHasDuration = firstDuration || (store.voucherClient && getVoucherDuration(
+    firstTypePrices.data, firstDuration, { ...store, ...contractDirect }, preserveProposalDuration,
+  ));
+  // If the first catalog yields no duration, there is no derived date to look up.
+  // Use the undated (or explicit end-date) year in that case, even if it falls outside the date pair.
+  const otherProposalYear = !firstHasDuration && !isLookupBusy(firstProposalCatalog) && !isLookupBusy(firstTypePrices)
+    && undatedProposalYear !== initialProposalYear ? undatedProposalYear : nextProposalYear;
+  const secondProposalYear = proposalYearsKnown && otherProposalYear !== firstProposalYear ? otherProposalYear : undefined;
+  const secondProposalCatalog = useAllVoucherPrices(secondProposalYear);
+  const secondMatch = hasContractPrices ? findVoucherPriceByAmounts(secondProposalCatalog.data ?? [], contractPrefill ?? {}) : undefined;
+  const secondProposalType = secondProposalYear === undefined ? "" : store.type ||
+    (canProposeType ? directType ?? resolveVoucherTypeValue(secondMatch?.type) ?? "" : "");
+  const secondTypePrices = useVoucherPriceInfos(secondProposalType, secondProposalYear);
+
+  const retirementConfirmation = confirmedBabyRetirementRef.current;
+  const contractProposal = useMemo(() => {
+    if (!waiting || !contractPrefill || !contractDirect) return null;
+    const { fields } = waiting;
+    const directValues = {
+      ...contractPrefill,
+      primaryEmployeeId: contractPrefill.primaryEmployeeName,
+      secondaryEmployeeId: contractPrefill.secondaryEmployeeName,
+    };
+    const hasCandidate = Array.from(fields).some((field) =>
+      Boolean(directValues[field]) || ((field === "type" || field === "duration") && hasContractPrices),
+    );
+    if (!hasCandidate) return { status: "abort" } as const;
+    if (isEmployeesLoading || isEmployeesFetching || firstProposalYear === undefined || (!calendarReady && !calendarError)) return null;
+
+    const visited = new Set<number>();
+    let year = firstProposalYear;
+    // There are at most two observed year keys. The third visit can only repeat a key.
+    for (let hop = 0; hop < 3; hop++) {
+      if (visited.has(year)) return { status: "abort" } as const;
+      visited.add(year);
+      const lookup = year === firstProposalYear
+        ? { catalog: firstProposalCatalog, typed: firstTypePrices, match: firstMatch, type: firstProposalType }
+        : year === secondProposalYear
+          ? { catalog: secondProposalCatalog, typed: secondTypePrices, match: secondMatch, type: secondProposalType }
+          : null;
+      if (!lookup || isLookupBusy(lookup.catalog) || isLookupBusy(lookup.typed)) return null;
+
+      const patch = { ...contractDirect };
+      if (lookup.type && !store.type) patch.type = lookup.type;
+      const duration = getContractDuration(store.duration, contractPrefill.duration, lookup.match, preserveProposalDuration);
+      const effective = store.voucherClient
+        ? getVoucherDuration(lookup.typed.data, duration, { ...store, ...patch }, preserveProposalDuration)
+        : findOutOfPocketPriceInfo(outOfPocketPriceInfos, duration)?.duration ?? null;
+      // Use the same fallback that the rendered form uses for a duration absent from the table.
+      const chosen = effective ?? duration;
+      if (fields.has("duration") && store.duration === null && chosen) patch.duration = chosen;
+      let autoEndDate: string | null = null;
+      if (fields.has("endDate") && !store.endDate) {
+        if (!calendarReady && (patch.startDate || patch.duration || (mayDeriveEndDate && chosen))) return null;
+        if (mayDeriveEndDate && chosen) {
+          try {
+            autoEndDate = serviceCalendar.calcEndDateBusinessDays(proposalStartDate, chosen);
+          } catch {
+            return null;
+          }
+          if (!autoEndDate) return null;
+          patch.endDate = autoEndDate;
+        }
+      }
+
+      const finalYear = voucherYear ?? resolveVoucherLookupYear(patch.endDate ?? store.endDate, voucherYears);
+      if (finalYear !== year) {
+        year = finalYear;
+        continue;
+      }
+      if (hasContractPrices && (lookup.catalog.isError || !lookup.catalog.data?.length)) return { status: "abort" } as const;
+
+      // The ordinary fill is part of this decision, not a subsequent effect.
+      if (!store.voucherClient && !hasContractPrices && !store.pricesManuallyEdited && fields.has("fullPrice")
+        && chosen && (isOutOfPocketPriceLoading || isOutOfPocketPriceFetching)) return null;
+      const selected = store.voucherClient
+        ? lookup.typed.data?.find((row) => Number(row.duration) === effective)
+        : findOutOfPocketPriceInfo(outOfPocketPriceInfos, effective);
+      const tableAmounts = !hasContractPrices && !store.pricesManuallyEdited && selected
+        ? getTableAmounts(selected, store.voucherClient) : null;
+      if (tableAmounts) {
+        for (const field of ["fullPrice", "grant", "actualPrice"] as const) {
+          if (fields.has(field)) patch[field] = tableAmounts[field];
+        }
+      }
+
+      const allocationFor = (ids: typeof providerIds) => resolveClientBabyDraft({
+        type: lookup.type,
+        year,
+        catalogCodes: lookup.typed.data?.flatMap(({ type }) => type ? [type] : []) ?? [],
+        draft: store.babyDraft,
+        ids,
+        babies: allocationSnapshot?.babies ?? [],
+        historicalMaxOrdinal: allocationSnapshot?.historicalMaxOrdinal,
+      });
+      const primary = fields.has("primaryEmployeeId") && store.primaryEmployeeId === null
+        ? findEmployeeByContractPrefill(employees, contractPrefill.primaryEmployeeName, contractPrefill.primaryEmployeePhone)
+        : undefined;
+      const secondary = fields.has("secondaryEmployeeId") && store.secondaryEmployeeId === null
+        ? findEmployeeByContractPrefill(employees, contractPrefill.secondaryEmployeeName, contractPrefill.secondaryEmployeePhone)
+        : undefined;
+      const extraIds = Object.values(store.babyDraft.extraProviders);
+      const nextPrimary = primary && ![store.secondaryEmployeeId, ...extraIds].includes(primary.id)
+        ? primary.id : store.primaryEmployeeId;
+      const capacity = showsVoucherAllocation && secondary ? allocationFor(providerIds).rules?.providerCapacity ?? null : null;
+      const nextSecondary = secondary && nextPrimary !== null && ![nextPrimary, ...extraIds].includes(secondary.id)
+        && getProviderSlotView({
+          slot: 1, capacity, hasHistoricalEmployee: Boolean(historicalStaff?.[1]),
+        }) === "autocomplete" ? secondary.id : store.secondaryEmployeeId;
+      if (nextPrimary !== store.primaryEmployeeId || nextSecondary !== store.secondaryEmployeeId) {
+        const gate = hasSavedAllocation && showsVoucherAllocation && getAllocationSaveGate({
+          shouldWriteAllocation: true,
+          resolvedDraft: allocationFor({ ...providerIds, 0: nextPrimary, 1: nextSecondary }),
+          isEditMode, allocationVersion, type: lookup.type,
+        });
+        if (!gate || !(gate.problem || gate.missingPayload || gate.requiresRetirement(retirementConfirmation))) {
+          if (nextPrimary !== store.primaryEmployeeId) patch.primaryEmployeeId = nextPrimary;
+          if (nextSecondary !== store.secondaryEmployeeId) patch.secondaryEmployeeId = nextSecondary;
+        }
+      }
+
+      return { status: "publish", patch, tableAmounts, autoEndDate, effectiveDuration: effective } as const;
+    }
+    return null;
+  }, [
+    waiting, contractPrefill, contractDirect, hasContractPrices, store, preserveProposalDuration,
+    isEmployeesLoading, isEmployeesFetching, firstProposalYear, secondProposalYear, calendarReady, calendarError,
+    firstProposalCatalog, firstTypePrices, firstMatch, firstProposalType,
+    secondProposalCatalog, secondTypePrices, secondMatch, secondProposalType,
+    outOfPocketPriceInfos, isOutOfPocketPriceLoading, isOutOfPocketPriceFetching,
+    mayDeriveEndDate, serviceCalendar, proposalStartDate, voucherYear, voucherYears,
+    providerIds, allocationSnapshot, employees, showsVoucherAllocation, historicalStaff, hasSavedAllocation,
+    isEditMode, allocationVersion, retirementConfirmation,
+  ]);
 
   useEffect(() => {
     if (!waiting || !editingClient?.eDocId) return;
-    const finish = () => setContractWait(null);
-    if (editingContractFailed || Date.now() >= waiting.deadline) {
-      finish();
+    if (editingContractFailed || Date.now() >= waiting.deadline || contractProposal?.status === "abort") {
+      setContractWait(null);
       return;
     }
-    if (!contractPrefill) return;
+    if (!contractProposal || useClientWizardStore.getState() !== store) return;
 
-    const prefill = contractPrefill;
-    const { fields } = waiting;
-    const hasPricePrefill = Boolean(prefill.fullPrice || prefill.grant || prefill.actualPrice);
-    const directValues = {
-      ...prefill,
-      primaryEmployeeId: prefill.primaryEmployeeName,
-      secondaryEmployeeId: prefill.secondaryEmployeeName,
+    const { patch, tableAmounts, autoEndDate, effectiveDuration } = contractProposal;
+    if (!waiting.fields.has("duration") && (patch.type || patch.fullPrice || patch.grant || patch.actualPrice || (patch.endDate && !autoEndDate))) {
+      contractPreservedDuration.current = { value: store.duration };
+    }
+    previousServicePeriodRef.current = {
+      startDate: patch.startDate ?? store.startDate,
+      duration: effectiveDuration,
+      serviceDaysKey,
     };
-    const hasCandidate = Array.from(fields).some((field) =>
-      Boolean(directValues[field]) || ((field === "type" || field === "duration") && hasPricePrefill),
-    );
-    if (!hasCandidate) {
-      finish();
-      return;
+    endDateCalcSkippedRef.current = false;
+    if (patch.endDate) {
+      autoEndDateRef.current = autoEndDate;
+      setEndDateUnsupported(false);
     }
-    if (isEmployeesLoading || isEmployeesFetching || isVoucherYearsLoading || isVoucherYearsFetching
-      || isAllVoucherPricesLoading || isAllVoucherPricesFetching || (!calendarReady && !calendarError)) return;
-    if (hasPricePrefill && (isAllVoucherPricesError || allVoucherPrices.length === 0)) {
-      finish();
-      return;
-    }
-
-    const current = useClientWizardStore.getState();
-    // An earlier effect may have calculated an end date for a different voucher year.
-    if (current.endDate !== store.endDate || current.type !== store.type || current.duration !== store.duration) return;
-
-    if (!waiting.nonStaffApplied) {
-      const matchedPrice = hasPricePrefill ? findVoucherPriceByAmounts(allVoucherPrices, prefill) : undefined;
-      const matchedDuration = matchedPrice?.duration ? Number(matchedPrice.duration) : undefined;
-      const endDate = toIsoDate(prefill.endDate);
-      const values = {
-        birthday: normalizeBirthdayIsoDate(prefill.birthday) ?? prefill.birthday,
-        dueDate: toIsoDate(prefill.dueDate),
-        address: prefill.address,
-        phone: prefill.phone,
-        type: resolveVoucherTypeValue(prefill.type) ?? resolveVoucherTypeValue(matchedPrice?.type),
-        duration: Number.isFinite(matchedDuration) ? matchedDuration : prefill.duration,
-        fullPrice: prefill.fullPrice,
-        grant: prefill.grant,
-        actualPrice: prefill.actualPrice,
-        startDate: toIsoDate(prefill.startDate),
-        endDate: !hasUserEditedServicePeriodRef.current
-          && (fields.has("duration") || Number(endDate.slice(0, 4)) === resolvedVoucherYear) ? endDate : undefined,
+    if (tableAmounts && !periodEdited) {
+      openingTablePricesRef.current = {
+        fullPrice: patch.fullPrice ?? store.fullPrice,
+        grant: patch.grant ?? store.grant,
+        actualPrice: patch.actualPrice ?? store.actualPrice,
       };
-      // The opening set is fixed. Update only still-empty fields in a single store notification.
-      const patch = Object.fromEntries(Object.entries(values).filter(([field, value]) =>
-        value && fields.has(field as ContractPrefillField) && !current[field as ContractPrefillField],
-      ));
-      if (Object.keys(patch).length > 0 || hasPricePrefill) {
-        if (!fields.has("duration") && (patch.type || patch.fullPrice || patch.grant || patch.actualPrice || patch.endDate)) {
-          contractPreservedDuration.current = { value: current.duration };
-        }
-        if (!fields.has("endDate") && (patch.startDate || patch.duration)) {
-          previousServicePeriodRef.current = {
-            startDate: patch.startDate ? values.startDate : current.startDate,
-            duration: patch.duration ? values.duration : effectiveDuration,
-            serviceDaysKey,
-          };
-          endDateCalcSkippedRef.current = false;
-        }
-        useClientWizardStore.setState({ ...patch, ...(hasPricePrefill && { pricesManuallyEdited: true }) });
-      }
-      setContractWait({ ...waiting, nonStaffApplied: true });
-      return;
     }
-
-    if (isPriceLoading || isPriceFetching) return;
-    const primary = fields.has("primaryEmployeeId") && current.primaryEmployeeId === null
-      ? findEmployeeByContractPrefill(employees, prefill.primaryEmployeeName, prefill.primaryEmployeePhone)
-      : undefined;
-    const secondary = fields.has("secondaryEmployeeId") && current.secondaryEmployeeId === null
-      ? findEmployeeByContractPrefill(employees, prefill.secondaryEmployeeName, prefill.secondaryEmployeePhone)
-      : undefined;
-    const extraIds = Object.values(current.babyDraft.extraProviders);
-    const nextPrimary = primary && ![current.secondaryEmployeeId, ...extraIds].includes(primary.id)
-      ? primary.id : current.primaryEmployeeId;
-    const nextSecondary = secondary && nextPrimary !== null && ![nextPrimary, ...extraIds].includes(secondary.id)
-      && getProviderSlotView({
-        slot: 1, capacity: providerCapacity, hasHistoricalEmployee: Boolean(historicalStaff?.[1]),
-      }) === "autocomplete" ? secondary.id : current.secondaryEmployeeId;
-    if (nextPrimary !== current.primaryEmployeeId || nextSecondary !== current.secondaryEmployeeId) {
-      const candidate = { primaryEmployeeId: nextPrimary, secondaryEmployeeId: nextSecondary };
-      const proposed = hasSavedAllocation && showsVoucherAllocation
-        ? resolveClientBabyDraft({
-          type: current.type,
-          year: resolvedVoucherYear,
-          catalogCodes: voucherPriceInfos?.flatMap(({ type }) => type ? [type] : []) ?? [],
-          draft: current.babyDraft,
-          ids: { 0: nextPrimary, 1: nextSecondary, ...current.babyDraft.extraProviders },
-          babies: allocationSnapshot?.babies ?? [],
-          historicalMaxOrdinal: allocationSnapshot?.historicalMaxOrdinal,
-        }) : null;
-      const gate = proposed && getAllocationSaveGate({
-        shouldWriteAllocation: true, resolvedDraft: proposed, isEditMode, allocationVersion,
-        type: current.type,
-      });
-      if (!gate || !(gate.problem || gate.missingPayload || gate.requiresRetirement(confirmedBabyRetirementRef.current))) {
-        useClientWizardStore.setState(candidate);
-      }
-    }
-    finish();
-  }, [
-    waiting, editingClient, editingContractFailed, contractPrefill, allVoucherPrices, employees,
-    isEmployeesLoading, isEmployeesFetching, isVoucherYearsLoading, isVoucherYearsFetching,
-    isAllVoucherPricesLoading, isAllVoucherPricesFetching, isAllVoucherPricesError, calendarReady, calendarError,
-    resolvedVoucherYear, store.type, store.endDate, store.duration, effectiveDuration, serviceDaysKey,
-    isPriceLoading, isPriceFetching, providerCapacity, historicalStaff, hasSavedAllocation, showsVoucherAllocation,
-    voucherPriceInfos, allocationSnapshot, isEditMode, allocationVersion,
-  ]);
+    useClientWizardStore.setState({ ...patch, ...(hasContractPrices && { pricesManuallyEdited: true }) });
+    setContractWait(null);
+  }, [waiting, editingClient, editingContractFailed, contractProposal, store, serviceDaysKey, periodEdited, hasContractPrices]);
 
   useEffect(() => {
     if (pendingDurationConfirmation === null) return;
