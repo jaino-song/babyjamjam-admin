@@ -1,4 +1,5 @@
 import type { FetalType, ProviderSlot } from "@babyjamjam/shared/client/baby-record-allocation";
+import { CLIENT_END_DATE_CHANGE_DECISION_KINDS, type ClientEndDateChangeDecision } from "@babyjamjam/shared/types/service-record";
 import { START_DATE_CHANGE_MODES, type StartDateChangeMode } from "@babyjamjam/shared/types/start-date-change";
 import { Allow, ValidateNested, ArrayNotEmpty, ArrayUnique, IsArray, IsBoolean, IsDateString, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Matches, Max, Min, ValidateIf } from "class-validator";
 import { Transform, Type } from "class-transformer";
@@ -220,12 +221,27 @@ class LegacyRecordBindingDto {
     babyOrdinal!: number;
 }
 
+export class ClientEndDateChangeDecisionDto implements ClientEndDateChangeDecision {
+    @IsIn(CLIENT_END_DATE_CHANGE_DECISION_KINDS)
+    kind!: ClientEndDateChangeDecision["kind"];
+
+    @IsString()
+    @Matches(/^[0-9a-f]{64}$/)
+    decisionKey!: string;
+}
+
 export class UpdateClientDto extends ClientAllocationDto {
     @ValidateIf((_, value) => value !== undefined)
     @IsObject()
     @ValidateNested()
     @Type(() => LegacyRecordBindingDto)
     legacyRecordBinding?: LegacyRecordBindingDto;
+
+    @ValidateIf((_, value) => value !== undefined)
+    @IsObject()
+    @ValidateNested()
+    @Type(() => ClientEndDateChangeDecisionDto)
+    endDateChange?: ClientEndDateChangeDecisionDto;
 
     @Allow()
     expectedAllocationVersion?: string;

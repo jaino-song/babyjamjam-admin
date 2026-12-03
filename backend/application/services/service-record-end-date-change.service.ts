@@ -1,0 +1,119 @@
+import type { ClientEndDateChangeDecision } from "@babyjamjam/shared/types/service-record";
+import type { StartDateChangeMode } from "@babyjamjam/shared/types/start-date-change";
+import { ConflictException, Inject, Injectable } from "@nestjs/common";
+import type { Prisma } from "@prisma/client";
+
+import type { ClientEndDateChangeClassification } from "application/policies/client-end-date-change.policy";
+import { codeOnlyProblemBody } from "application/utils/problem-bodies";
+import {
+    SERVICE_RECORD_EDIT_REPOSITORY,
+    type IServiceRecordEditRepository,
+} from "domain/repositories/service-record-edit.repository.interface";
+import type { KrBusinessDayCalendar } from "domain/utils/business-days";
+
+import { ClientEndDateChangeService } from "./client-end-date-change.service";
+import type { StartDateChangeDecision } from "./service-record-lifecycle.service";
+
+interface ServiceDayFlags {
+    allowSaturdayService?: boolean | null;
+    allowSundayService?: boolean | null;
+    allowHolidayService?: boolean | null;
+}
+
+interface ResolveEndDateChangeInput {
+    branchId: string;
+    clientId: number;
+    currentClient: ServiceDayFlags & { startDate: Date | null; endDate: Date | null; duration: number | null };
+    requested: {
+        startDate?: Date | null;
+        endDate?: Date | null;
+        duration?: number | null;
+        allowSaturdayService?: boolean;
+        allowSundayService?: boolean;
+        allowHolidayService?: boolean;
+        startDateChangeMode?: StartDateChangeMode;
+        hasAllocationInput: boolean;
+    };
+    decision: ClientEndDateChangeDecision;
+    calendar: KrBusinessDayCalendar;
+}
+
+interface ResolvedEndDateChange {
+    kind: ClientEndDateChangeDecision["kind"];
+    startDate: Date | null;
+    startDateChangeDecision: StartDateChangeDecision | null;
+    sessionCounts: ReadonlyMap<string, number>;
+    classification: ClientEndDateChangeClassification;
+}
+
+const serviceDayFlags = ["allowSaturdayService", "allowSundayService", "allowHolidayService"] as const;
+const toDbDate = (date: string): Date => new Date(`${date}T00:00:00.000Z`);
+
+function staleDecision(): ConflictException {
+    return new ConflictException(codeOnlyProblemBody("CLIENT_END_DATE_CHANGE_STALE"));
+}
+
+@Injectable()
+export class ServiceRecordEndDateChangeService {
+    constructor(
+        private readonly endDateChange: ClientEndDateChangeService,
+        @Inject(SERVICE_RECORD_EDIT_REPOSITORY) private readonly repository: IServiceRecordEditRepository,
+    ) {}
+
+    async resolveInTransaction(
+        tx: Prisma.TransactionClient,
+        { branchId, clientId, currentClient, requested, decision, calendar }: ResolveEndDateChangeInput,
+    ): Promise<ResolvedEndDateChange> {
+        const { startDate, endDate, duration, startDateChangeMode, hasAllocationInput } = requested;
+        if (
+            !endDate || endDate.getTime() === currentClient.endDate?.getTime()
+            || (startDate !== undefined && startDate?.getTime() !== currentClient.startDate?.getTime())
+            || (duration !== undefined && duration !== currentClient.duration)
+            || serviceDayFlags.some((flag) => requested[flag] !== undefined && requested[flag] !== (currentClient[flag] ?? false))
+            || startDateChangeMode !== undefined
+            || hasAllocationInput
+        ) {
+            throw staleDecision();
+        }
+
+        const { classification, cases } = await this.endDateChange.classify(
+            tx,
+            (caseId) => this.repository.loadSourceInTransaction(tx, branchId, { clientId, caseId }),
+            { branchId, clientId, endDate: endDate.toISOString().slice(0, 10), calendar },
+        );
+        const { kind, decisionKey, sessionCount, slide } = classification;
+        if (kind !== decision.kind || decisionKey !== decision.decisionKey) throw staleDecision();
+        if (kind === "TRIM") throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+        if (sessionCount === null) throw staleDecision();
+
+        const sessionCounts = new Map(cases.map(({ source }) => [source.caseId, sessionCount]));
+        if (kind === "EXTEND") {
+            return { kind, startDate: null, startDateChangeDecision: null, sessionCounts, classification };
+        }
+        if (!slide) throw staleDecision();
+
+        const sources = new Map(cases.map(({ source }) => [source.caseId, source]));
+        const slideCases = slide.cases.map(({ caseId }) => {
+            const source = sources.get(caseId);
+            if (!source) throw staleDecision();
+            return {
+                caseId,
+                previousStartDate: source.startDate ? toDbDate(source.startDate) : currentClient.startDate,
+                recordedSessionCount: source.sessions.length,
+            };
+        });
+        const recordedSessionCount = slideCases.reduce((sum, entry) => sum + entry.recordedSessionCount, 0);
+        return {
+            kind,
+            startDate: toDbDate(slide.startDate),
+            startDateChangeDecision: slideCases.length === 0 ? null : {
+                mode: recordedSessionCount > 0 ? "MOVE" : "CONFIRM_STARTED",
+                previousStartDate: currentClient.startDate,
+                recordedSessionCount,
+                cases: slideCases,
+            },
+            sessionCounts,
+            classification,
+        };
+    }
+}

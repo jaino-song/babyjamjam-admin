@@ -243,6 +243,7 @@ export class ClientController {
             allowHolidayService: dto.allowHolidayService,
             areaId: dto.areaId,
             expectedEndDate: dto.expectedEndDate,
+            endDateChange: dto.endDateChange,
             ...(hasAllocationInput(dto) ? {
                 fetalType: dto.fetalType,
                 babyCount: dto.babyCount,
