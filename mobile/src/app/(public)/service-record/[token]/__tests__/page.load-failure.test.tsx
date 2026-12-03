@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { useTokenBusinessDayCalendar } from "@/hooks/useTokenBusinessDayCalendar";
 import { dismissServiceRecordGuide } from "@/test-utils/service-record-guide";
 
 import ServiceRecordPage from "../page";
@@ -16,12 +17,12 @@ jest.mock("@/components/app/service-record/SignaturePad", () => ({
     ),
 }));
 jest.mock("@/hooks/useTokenBusinessDayCalendar", () => ({
-    useTokenBusinessDayCalendar: () => ({
+    useTokenBusinessDayCalendar: jest.fn(() => ({
         calendar: { isBusinessDay: () => true, diffBusinessDays: () => 5 },
         ready: true,
         error: null,
         retry: jest.fn(),
-    }),
+    })),
 }));
 
 type TestSentryScope = {
@@ -212,6 +213,21 @@ describe("service-record page load failures", () => {
         expect(paths()).toEqual(["/link", "/link", "/context"]);
     });
 
+    it("calls fetch with only the URL for a /holidays read", async () => {
+        const { useTokenBusinessDayCalendar: useRealCalendar } =
+            jest.requireActual<typeof import("@/hooks/useTokenBusinessDayCalendar")>("@/hooks/useTokenBusinessDayCalendar");
+        serve(Object.fromEntries([2025, 2026, 2027].map((year) => [
+            `/holidays?year=${year}`, () => json({ year, revision: 1, supported: true, holidays: [] }),
+        ])));
+
+        await jest.mocked(useTokenBusinessDayCalendar).withImplementation(useRealCalendar, async () => {
+            render(<ServiceRecordPage />);
+            await advance();
+        });
+        const holidayCall = fetchMock.mock.calls.find(([input]) => input === `/api${PAGE}/holidays?year=2026`);
+        expect(holidayCall).toHaveLength(1);
+    });
+
     it("times out four hung /link reads on schedule, then recovers on manual retry", async () => {
         serve({ "/link": hungRequest });
         const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
@@ -294,6 +310,34 @@ describe("service-record page load failures", () => {
             fingerprint: ["service-record", "context", "GET", "/api/service-record/[Filtered]/context", "network"],
         });
         expect(paths()).toEqual(["/link", "/context"]);
+        await advance(1000);
+        expect(screen.getByRole("button", { name: "기록 시작" })).toBeInTheDocument();
+        expect(paths()).toEqual(["/link", "/context", "/context"]);
+        expect(mockCapturedEvents).toHaveLength(1);
+    });
+
+    it("reports a cut-off /context body as a timeout without AbortSignal.reason", async () => {
+        const context = jest.fn<ReturnType<Reply>, Parameters<Reply>>(overview).mockImplementationOnce(({ signal } = {}) => {
+            if (!signal) throw new Error("Expected a signal on the /context read");
+            Object.defineProperty(signal, "reason", { get: () => undefined });
+            return {
+                ...json({}),
+                json: () => waitForAbort(signal, new DOMException("The operation was aborted.", "AbortError")),
+            };
+        });
+        serve({ "/context": context });
+        render(<ServiceRecordPage />);
+        await advance(19_999);
+        expectLoading();
+        expect(mockCapturedEvents).toHaveLength(0);
+
+        await advance(1);
+        expect(paths()).toEqual(["/link", "/context"]);
+        expect(mockCapturedEvents).toHaveLength(1);
+        expect(mockCapturedEvents[0]?.tags).toMatchObject({
+            operation: "context", error_kind: "timeout", error_name: "TimeoutError",
+        });
+
         await advance(1000);
         expect(screen.getByRole("button", { name: "기록 시작" })).toBeInTheDocument();
         expect(paths()).toEqual(["/link", "/context", "/context"]);
@@ -468,6 +512,16 @@ describe("service-record page load failures", () => {
         expect(screen.getByLabelText("휴대폰 번호")).toBeInTheDocument();
         await advance(7000);
         expect(paths()).toEqual(["/link", "/context"]);
+    });
+
+    it("shows the phone step without reading a never-ending /context 401 body", async () => {
+        const parse = jest.fn(() => new Promise<unknown>(() => {}));
+        serve({ "/context": () => ({ ...json({}, 401), json: parse }) });
+        render(<ServiceRecordPage />);
+        await advance();
+
+        expect(parse).not.toHaveBeenCalled();
+        expect(screen.getByLabelText("휴대폰 번호")).toBeInTheDocument();
     });
 
     it.each([503, 408, 429])("shows a general error without retrying if /verify answers %i", async (status) => {

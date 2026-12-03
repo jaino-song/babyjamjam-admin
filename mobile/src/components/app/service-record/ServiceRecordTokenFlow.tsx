@@ -208,9 +208,12 @@ async function readWithRetry<T>(
 ): Promise<ReadResult<T>> {
     for (let retry = 0; run.isCurrent(); retry++) {
         const controller = new AbortController();
+        // Older engines abort without exposing the reason on the signal.
+        let timeoutReason: DOMException | undefined;
         const timer = setTimeout(() => {
             if (run.isCurrent()) {
-                controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
+                timeoutReason = new DOMException("The operation timed out.", "TimeoutError");
+                controller.abort(timeoutReason);
             }
         }, READ_ATTEMPT_TIMEOUT_MS);
         try {
@@ -227,7 +230,7 @@ async function readWithRetry<T>(
                 } catch {
                     const requestContext = getServiceRecordRequestContext(path, "GET");
                     if (controller.signal.aborted) {
-                        captureServiceRecordError(controller.signal.reason, requestContext);
+                        captureServiceRecordError(timeoutReason, requestContext);
                     } else if (run.isCurrent()) {
                         captureServiceRecordUnreadableBody(response, requestContext);
                     }
