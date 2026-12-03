@@ -36,3 +36,20 @@ it("reports server failures without browser-only tags or state", () => {
     visibility: null,
   }));
 });
+
+it("replaces unlisted names and details on the server", () => {
+  const error = Object.assign(new TypeError("Fake private fetch detail"), { name: "FakePrivateError" });
+  expect(captureServiceRecordError(error, {
+    operation: "context",
+    method: "GET",
+    path: "/api/service-record/[Filtered]/context",
+  })).toBe(true);
+
+  expect(mockScope.setTag).toHaveBeenLastCalledWith("error_name", "other");
+  expect(mockScope.setContext).toHaveBeenLastCalledWith("serviceRecord", expect.objectContaining({
+    runtime: "server",
+    errorKind: "network",
+    errorName: "other",
+    errorDetail: "unrecognized",
+  }));
+});

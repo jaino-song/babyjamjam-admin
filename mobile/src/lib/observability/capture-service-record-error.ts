@@ -30,8 +30,19 @@ interface ServiceRecordErrorContext {
 }
 
 const reportedErrors = new WeakSet<object>();
-const MAX_ERROR_NAME_LENGTH = 64;
-const MAX_ERROR_DETAIL_LENGTH = 120;
+const ERROR_NAMES = new Set([
+  "Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError",
+  "AggregateError", "DOMException", "AbortError", "TimeoutError", "NetworkError", "SecurityError",
+  "NotAllowedError", "InvalidStateError", "NotSupportedError", "QuotaExceededError", "DataCloneError",
+  "ChunkLoadError", "AxiosError", "CanceledError",
+]);
+const ERROR_DETAILS = new Set([
+  "Failed to fetch", "Load failed", "NetworkError when attempting to fetch resource.", "fetch failed",
+  "Network request failed", "The network connection was lost.", "The Internet connection appears to be offline.",
+  "The request timed out.", "cancelled", "The operation was aborted.", "The operation was aborted. ",
+  "The operation was aborted due to timeout", "This operation was aborted", "The user aborted a request.",
+  "signal is aborted without reason", "Fetch is aborted", "The operation timed out.", "signal timed out",
+]);
 const MIN_OPAQUE_ID_LENGTH = 16;
 // Literal collection operations found in document BFF routes and API callers.
 const DOCUMENT_COLLECTION_ROUTES = new Set([
@@ -52,13 +63,44 @@ function templateDocumentPath(path: string): string {
   )).join("/");
 }
 
+function readDiagnostic(read: () => unknown): unknown {
+  try {
+    return read();
+  } catch {
+    // Treat a throwing diagnostic getter as missing without dropping the event.
+    return undefined;
+  }
+}
+
 function isAxiosErrorLike(error: unknown): error is AxiosError {
-  return (
-    typeof error === "object"
-    && error !== null
-    && "isAxiosError" in error
-    && error.isAxiosError === true
-  );
+  return readDiagnostic(() => (
+    typeof error === "object" && error !== null && "isAxiosError" in error
+      ? error.isAxiosError
+      : undefined
+  )) === true;
+}
+
+function getReportableErrorCode(code: unknown): string | null {
+  return typeof code === "string" && /^[A-Z][A-Z0-9_]{1,39}$/.test(code) ? code : null;
+}
+
+function getBorrowableStackLines(stack: unknown, name: unknown, message: unknown): string[] {
+  if (typeof stack !== "string" || stack.length === 0) return [];
+
+  if (typeof name === "string" && typeof message === "string") {
+    const header = message === "" ? name : `${name}: ${message}`;
+    if (stack === header) return [];
+    if (stack.startsWith(`${header}\n`)) {
+      const lines = stack.slice(header.length + 1).split("\n");
+      // A cached V8 stack may still include the rest of a shortened message.
+      return lines.every((line) => /^ {4}at \S/.test(line)) ? lines : [];
+    }
+  }
+
+  // WebKit and Gecko omit the header. Ignore whitespace only in known frame prefixes.
+  const framePrefix = /^(?:[A-Za-z.]+(?: [A-Za-z.]+)?\*)*(?:(?:global|module|eval) code)?/;
+  const lines = stack.split("\n");
+  return lines.every((line) => !/\s/.test(line.trim().replace(framePrefix, ""))) ? lines : [];
 }
 
 function getRequestPath(url: string | undefined): string {
@@ -106,152 +148,163 @@ export function captureServiceRecordError(
   error: unknown,
   context?: ServiceRecordErrorContext,
 ): boolean {
-  if (typeof error === "object" && error !== null && reportedErrors.has(error)) return false;
+  try {
+    if (typeof error === "object" && error !== null && reportedErrors.has(error)) return false;
 
-  const axiosError = isAxiosErrorLike(error) ? error : null;
-  if (axiosError?.code === "ERR_CANCELED") return false;
+    const axiosError = isAxiosErrorLike(error) ? error : null;
+    if (axiosError?.code === "ERR_CANCELED") return false;
 
-  const status = context?.status ?? axiosError?.response?.status;
-  if (typeof status === "number" && status < 500) return false;
+    const status = context?.status ?? axiosError?.response?.status;
+    if (typeof status === "number" && status < 500) return false;
 
-  const method = (
-    context?.method
-    ?? axiosError?.config?.method
-    ?? "unknown"
-  ).toUpperCase();
-  const rawPath = context?.path ?? getRequestPath(axiosError?.config?.url);
-  if (!context && !isServiceRecordSentrySignal(rawPath)) return false;
+    const method = (
+      context?.method
+      ?? axiosError?.config?.method
+      ?? "unknown"
+    ).toUpperCase();
+    const rawPath = context?.path ?? getRequestPath(axiosError?.config?.url);
+    if (!context && !isServiceRecordSentrySignal(rawPath)) return false;
 
-  if (typeof error === "object" && error !== null) {
-    reportedErrors.add(error);
-  }
-
-  const path = sanitizeSentryUrl(rawPath) ?? "unknown";
-  const statusLabel = status ? String(status) : "network";
-  const operation = context?.operation ?? getServiceRecordOperation(rawPath, method);
-  const originalError = typeof error === "object" && error !== null ? error : null;
-  const originalName = originalError && "name" in originalError ? originalError.name : undefined;
-  const errorKind = getServiceRecordErrorKind(error, originalName, status, method, axiosError);
-  const errorName = sanitizeSentryText(typeof originalName === "string" && originalName.length > 0
-    ? originalName
-    : "unknown").slice(0, MAX_ERROR_NAME_LENGTH);
-  let errorDetail: string | null = null;
-  if (
-    !axiosError
-    && (errorKind === "network" || errorKind === "abort" || errorKind === "timeout")
-    && originalError && "message" in originalError
-  ) {
-    const { message } = originalError;
-    if (typeof message === "string" && message.length > 0) {
-      errorDetail = sanitizeSentryText(message).slice(0, MAX_ERROR_DETAIL_LENGTH);
+    if (typeof error === "object" && error !== null) {
+      reportedErrors.add(error);
     }
-  }
-  const browserState = typeof window === "undefined"
-    ? null
-    : { online: navigator.onLine, visibility: document.visibilityState };
-  const runtime = browserState ? "browser" : "server";
-  const capturedError = Object.assign(
-    new Error(`Service-record ${operation} failed: ${method} ${path} (${statusLabel})`),
-    { name: "ServiceRecordError" },
-  );
-  if (error instanceof Error && error.stack) {
-    capturedError.stack = [
-      capturedError.toString(),
-      ...sanitizeSentryText(error.stack).split("\n").slice(1),
-    ].join("\n");
-  }
 
-  Sentry.withScope((scope) => {
-    scope.setLevel(status && status >= 500 ? "error" : "warning");
-    scope.setTag(SERVICE_RECORD_SENTRY_TAG, SERVICE_RECORD_SENTRY_FEATURE);
-    scope.setTag("app", "mobile");
-    scope.setTag("runtime", runtime);
-    scope.setTag("operation", operation);
-    scope.setTag("handled", "true");
-    scope.setTag("status_code", statusLabel);
-    scope.setTag("error_kind", errorKind);
-    scope.setTag("error_name", errorName);
-    if (browserState) {
-      scope.setTag("client_online", String(browserState.online));
-      scope.setTag("page_visibility", browserState.visibility);
+    const path = sanitizeSentryUrl(rawPath) ?? "unknown";
+    const statusLabel = status ? String(status) : "network";
+    const operation = context?.operation ?? getServiceRecordOperation(rawPath, method);
+    const originalError = typeof error === "object" && error !== null ? error : null;
+    const originalName = readDiagnostic(() => originalError && "name" in originalError ? originalError.name : undefined);
+    const errorKind = getServiceRecordErrorKind(error, originalName, status, method, axiosError);
+    const errorName = typeof originalName === "string" && originalName.length > 0
+      ? (ERROR_NAMES.has(originalName) ? originalName : "other")
+      : "unknown";
+    const shouldReportDetail = !axiosError && (errorKind === "network" || errorKind === "abort" || errorKind === "timeout");
+    const hasEngineStack = error instanceof Error;
+    const originalMessage = shouldReportDetail || hasEngineStack
+      ? readDiagnostic(() => originalError && "message" in originalError ? originalError.message : undefined)
+      : undefined;
+    const errorDetail = shouldReportDetail && typeof originalMessage === "string" && originalMessage.length > 0
+      ? (ERROR_DETAILS.has(originalMessage) ? originalMessage : "unrecognized")
+      : null;
+    const browserState = typeof window === "undefined"
+      ? null
+      : { online: navigator.onLine, visibility: document.visibilityState };
+    const runtime = browserState ? "browser" : "server";
+    const capturedError = Object.assign(
+      new Error(`Service-record ${operation} failed: ${method} ${path} (${statusLabel})`),
+      { name: "ServiceRecordError" },
+    );
+    const originalStack = hasEngineStack ? readDiagnostic(() => error.stack) : undefined;
+    const borrowedLines = getBorrowableStackLines(originalStack, originalName, originalMessage);
+    if (borrowedLines.length > 0) {
+      capturedError.stack = [
+        capturedError.toString(),
+        sanitizeSentryText(borrowedLines.join("\n")),
+      ].join("\n");
     }
-    scope.setContext("serviceRecord", {
-      operation,
-      method,
-      path,
-      status: status ?? null,
-      code: context?.code ?? axiosError?.code ?? null,
-      runtime,
-      errorKind,
-      errorName,
-      errorDetail,
-      online: browserState?.online ?? null,
-      visibility: browserState?.visibility ?? null,
+
+    Sentry.withScope((scope) => {
+      scope.setLevel(status && status >= 500 ? "error" : "warning");
+      scope.setTag(SERVICE_RECORD_SENTRY_TAG, SERVICE_RECORD_SENTRY_FEATURE);
+      scope.setTag("app", "mobile");
+      scope.setTag("runtime", runtime);
+      scope.setTag("operation", operation);
+      scope.setTag("handled", "true");
+      scope.setTag("status_code", statusLabel);
+      scope.setTag("error_kind", errorKind);
+      scope.setTag("error_name", errorName);
+      if (browserState) {
+        scope.setTag("client_online", String(browserState.online));
+        scope.setTag("page_visibility", browserState.visibility);
+      }
+      scope.setContext("serviceRecord", {
+        operation,
+        method,
+        path,
+        status: status ?? null,
+        code: getReportableErrorCode(context?.code ?? axiosError?.code),
+        runtime,
+        errorKind,
+        errorName,
+        errorDetail,
+        online: browserState?.online ?? null,
+        visibility: browserState?.visibility ?? null,
+      });
+      if (method !== "RENDER") {
+        scope.setFingerprint(["service-record", operation, method, path, statusLabel]);
+      }
+      Sentry.captureException(capturedError);
     });
-    if (method !== "RENDER") {
-      scope.setFingerprint(["service-record", operation, method, path, statusLabel]);
-    }
-    Sentry.captureException(capturedError);
-  });
-  return true;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function captureApiError(error: unknown): boolean {
-  if (!isAxiosErrorLike(error) || error.code === "ERR_CANCELED") return false;
-  if (reportedErrors.has(error)) return false;
+  try {
+    if (!isAxiosErrorLike(error) || error.code === "ERR_CANCELED") return false;
+    if (reportedErrors.has(error)) return false;
 
-  const status = error.response?.status;
-  if (error.response && (typeof status !== "number" || status < 500)) return false;
+    const status = error.response?.status;
+    if (error.response && (typeof status !== "number" || status < 500)) return false;
 
-  const rawPath = getRequestPath(error.config?.url);
-  const documentPath = templateDocumentPath(rawPath);
-  // Delegate before recording: the service-record capture owns the shared dedupe entry.
-  if (isServiceRecordSentrySignal(documentPath)) return captureServiceRecordError(error);
-  reportedErrors.add(error);
+    const rawPath = getRequestPath(error.config?.url);
+    const documentPath = templateDocumentPath(rawPath);
+    // Delegate before recording: the service-record capture owns the shared dedupe entry.
+    if (isServiceRecordSentrySignal(documentPath)) return captureServiceRecordError(error);
+    reportedErrors.add(error);
 
-  const method = sanitizeSentryText((error.config?.method ?? "unknown").toUpperCase());
-  // Sanitize the document template; never attach request/response bodies or query strings.
-  const path = (sanitizeSentryUrl(documentPath) ?? "unknown")
-    .split("/")
-    .map((segment) => /^\d+$/.test(segment) || (segment.length >= MIN_OPAQUE_ID_LENGTH && /\d/.test(segment)) ? ":id" : segment)
-    .join("/");
-  const statusLabel = status === undefined ? "network" : String(status);
-  const runtime = typeof window === "undefined" ? "server" : "browser";
-  const capturedError = Object.assign(
-    new Error(`API request failed: ${method} ${path} (${statusLabel})`),
-    { name: "ApiRequestError" },
-  );
+    const method = sanitizeSentryText((error.config?.method ?? "unknown").toUpperCase());
+    // Sanitize the document template; never attach request/response bodies or query strings.
+    const path = (sanitizeSentryUrl(documentPath) ?? "unknown")
+      .split("/")
+      .map((segment) => /^\d+$/.test(segment) || (segment.length >= MIN_OPAQUE_ID_LENGTH && /\d/.test(segment)) ? ":id" : segment)
+      .join("/");
+    const statusLabel = status === undefined ? "network" : String(status);
+    const runtime = typeof window === "undefined" ? "server" : "browser";
+    const capturedError = Object.assign(
+      new Error(`API request failed: ${method} ${path} (${statusLabel})`),
+      { name: "ApiRequestError" },
+    );
 
-  Sentry.withScope((scope) => {
-    scope.setLevel(status !== undefined && status >= 500 ? "error" : "warning");
-    scope.setTag("feature", "api");
-    scope.setTag("app", "mobile");
-    scope.setTag("runtime", runtime);
-    scope.setTag("handled", "true");
-    scope.setTag("status_code", statusLabel);
-    scope.setContext("api", {
-      method,
-      path,
-      status: status ?? null,
-      code: error.code ? sanitizeSentryText(error.code) : null,
-      runtime,
+    Sentry.withScope((scope) => {
+      scope.setLevel(status !== undefined && status >= 500 ? "error" : "warning");
+      scope.setTag("feature", "api");
+      scope.setTag("app", "mobile");
+      scope.setTag("runtime", runtime);
+      scope.setTag("handled", "true");
+      scope.setTag("status_code", statusLabel);
+      scope.setContext("api", {
+        method,
+        path,
+        status: status ?? null,
+        code: getReportableErrorCode(error.code),
+        runtime,
+      });
+      scope.setFingerprint(["api-error", method, path, statusLabel]);
+      Sentry.captureException(capturedError);
     });
-    scope.setFingerprint(["api-error", method, path, statusLabel]);
-    Sentry.captureException(capturedError);
-  });
-  return true;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function captureSessionRefreshNetworkError(error: unknown): boolean {
-  // Fetch network failures are TypeErrors; HTTP refresh outcomes have their own error class.
-  if (!(error instanceof TypeError) || reportedErrors.has(error)) return false;
-  reportedErrors.add(error);
-  // Construct an allowlisted API failure, never forwarding the raw message or stack.
-  return captureApiError({
-    isAxiosError: true,
-    code: "ERR_NETWORK",
-    config: { method: "post", url: "/api/auth/refresh" },
-  });
+  try {
+    // Fetch network failures are TypeErrors; HTTP refresh outcomes have their own error class.
+    if (!(error instanceof TypeError) || reportedErrors.has(error)) return false;
+    reportedErrors.add(error);
+    // Construct an allowlisted API failure, never forwarding the raw message or stack.
+    return captureApiError({
+      isAxiosError: true,
+      code: "ERR_NETWORK",
+      config: { method: "post", url: "/api/auth/refresh" },
+    });
+  } catch {
+    return false;
+  }
 }
 
 export async function captureAndFlushApiError(error: unknown): Promise<void> {
@@ -278,10 +331,14 @@ export function captureServiceRecordResponseError(
   response: Pick<Response, "status">,
   context: Omit<ServiceRecordErrorContext, "status">,
 ): void {
-  if (response.status < 500) return;
+  try {
+    if (response.status < 500) return;
 
-  captureServiceRecordError(
-    new Error(`Service-record request returned ${response.status}`),
-    { ...context, status: response.status },
-  );
+    captureServiceRecordError(
+      new Error(`Service-record request returned ${response.status}`),
+      { ...context, status: response.status },
+    );
+  } catch {
+    // Response metadata may be unavailable.
+  }
 }
