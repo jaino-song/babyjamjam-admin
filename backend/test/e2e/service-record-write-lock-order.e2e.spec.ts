@@ -6,14 +6,11 @@ import {
     lockServiceRecordCaseForWrite,
     lockServiceRecordWriteSet,
 } from "application/policies/service-record-write-lock.policy";
-import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
-import { PrismaService } from "infrastructure/database/prisma.service";
 
 import {
     assertApprovedServiceRecordWriteLockDatabaseTarget,
     createApprovedServiceRecordWriteLockClient,
 } from "./helpers/service-record-write-lock-order.helper";
-import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
 
 const E2E_ENABLED = process.env["SERVICE_RECORD_WRITE_LOCK_E2E"] === "1";
 const describeE2E = E2E_ENABLED ? describe : describe.skip;
@@ -53,10 +50,6 @@ describeE2E("service-record write-lock order (real PostgreSQL)", () => {
     let employeeId: number;
     let scheduleId: number;
     let caseId: string;
-    let mirrorDocumentRowId: number;
-    let mirrorDocumentId: string;
-    const mirrorDetailSourceUpdatedDate = new Date("2026-09-01T01:00:00.000Z");
-    const mirrorDetailSyncedAt = new Date("2026-09-01T01:01:00.000Z");
     let changedScheduleId: number | undefined;
 
     beforeAll(async () => {
@@ -120,44 +113,6 @@ describeE2E("service-record write-lock order (real PostgreSQL)", () => {
             select: { id: true },
         });
         caseId = record.id;
-        mirrorDocumentId = `task3-lock-mirror-${process.pid}-${Date.now()}`;
-        const mirrorDocument = await prisma.eformsign_doc.create({
-            data: {
-                documentId: mirrorDocumentId,
-                createdDate: new Date("2026-09-01T00:00:00.000Z"),
-                updatedDate: new Date("2026-09-01T00:00:00.000Z"),
-                statusType: "060",
-                statusDetail: "task3",
-                stepType: "05",
-                stepIndex: "1",
-                stepName: "task3",
-                stepRecipientType: "01",
-                stepRecipientName: "Task 3 Lock Client",
-                stepRecipientSms: "01000000000",
-                expiredDate: new Date("2026-10-01T00:00:00.000Z"),
-                branchId,
-                clientId,
-                serviceRecordCaseId: caseId,
-                documentKind: "contract",
-                detailPayload: { task: "task3" },
-                detailSourceUpdatedDate: mirrorDetailSourceUpdatedDate,
-                detailSyncedAt: mirrorDetailSyncedAt,
-                syncStatus: "ready",
-            },
-            select: { id: true },
-        });
-        mirrorDocumentRowId = mirrorDocument.id;
-        await prisma.eformsign_doc_file.createMany({
-            data: ["document", "audit_trail"].map((fileType) => ({
-                eformsignDocId: mirrorDocumentRowId,
-                fileType,
-                content: Buffer.from(`task3-${fileType}`),
-                contentType: "application/pdf",
-                byteSize: `task3-${fileType}`.length,
-                sha256: "c".repeat(64),
-                sourceUpdatedDate: mirrorDetailSourceUpdatedDate,
-            })),
-        });
     });
 
     afterAll(async () => {
@@ -166,9 +121,6 @@ describeE2E("service-record write-lock order (real PostgreSQL)", () => {
         // no append-only revision rows are created by this lock proof.
         // Guard every id individually: if beforeAll fails part way through,
         // an undefined id must never become an unscoped delete predicate.
-        if (mirrorDocumentRowId) {
-            await prisma.eformsign_doc.deleteMany({ where: { id: mirrorDocumentRowId } });
-        }
         if (caseId) {
             await prisma.service_record_day.deleteMany({ where: { serviceRecordCaseId: caseId } });
             await prisma.service_record_assignment.deleteMany({ where: { serviceRecordCaseId: caseId } });
@@ -331,112 +283,5 @@ describeE2E("service-record write-lock order (real PostgreSQL)", () => {
         });
         expect(new ConflictException({ code: "SERVICE_RECORD_WRITE_TARGET_CHANGED" })).toBeInstanceOf(ConflictException);
         await Promise.all([writer.$disconnect(), mutator.$disconnect()]);
-    });
-
-    it("serializes mirrored end-date sync behind a common writer and rechecks document generation ownership", async () => {
-        const mirror = createApprovedServiceRecordWriteLockClient();
-        const commonWriter = createApprovedServiceRecordWriteLockClient();
-        const observer = createApprovedServiceRecordWriteLockClient();
-        await Promise.all([mirror.$connect(), commonWriter.$connect(), observer.$connect()]);
-
-        let writerReady!: () => void;
-        const writerLocked = new Promise<void>((resolve) => { writerReady = resolve; });
-        let releaseWriter!: () => void;
-        const writerRelease = new Promise<void>((resolve) => { releaseWriter = resolve; });
-        const commonWriterResult = commonWriter.$transaction(async (tx) => {
-            await tx.$executeRaw(Prisma.sql`SET LOCAL lock_timeout = '1000ms'`);
-            await lockServiceRecordWriteSet(tx, {
-                branchId,
-                clientId,
-                caseId,
-                scheduleIds: [scheduleId],
-                employeeIds: [employeeId],
-            });
-            writerReady();
-            await writerRelease;
-        });
-        await writerLocked;
-
-        const lifecycle = new ServiceRecordLifecycleService(mirror as unknown as PrismaService, createHolidayCalendarStub());
-        const mirroredSync = lifecycle.syncEndDateFromMirroredContract({
-            branchId,
-            clientId,
-            endDate: new Date("2026-09-05T00:00:00.000Z"),
-            documentId: mirrorDocumentId,
-            detailSourceUpdatedDate: mirrorDetailSourceUpdatedDate,
-            detailSyncedAt: mirrorDetailSyncedAt,
-        });
-
-        let mirrorWaitingForClientLock = false;
-        for (let attempt = 0; attempt < 200; attempt += 1) {
-            const waiting = await observer.$queryRaw<Array<{ count: number }>>(Prisma.sql`
-                SELECT count(*)::int AS count
-                FROM pg_stat_activity
-                WHERE datname = current_database()
-                  AND wait_event_type = 'Lock'
-                  AND state = 'active'
-            `);
-            if ((waiting[0]?.count ?? 0) > 0) {
-                mirrorWaitingForClientLock = true;
-                break;
-            }
-            await new Promise((resolve) => setTimeout(resolve, 10));
-        }
-        expect(mirrorWaitingForClientLock).toBe(true);
-
-        const changedSourceUpdatedDate = new Date("2026-09-01T02:00:00.000Z");
-        const changedSyncedAt = new Date("2026-09-01T02:01:00.000Z");
-        await observer.eformsign_doc.update({
-            where: { id: mirrorDocumentRowId },
-            data: {
-                clientId: null,
-                detailSourceUpdatedDate: changedSourceUpdatedDate,
-                detailSyncedAt: changedSyncedAt,
-            },
-        });
-        await observer.eformsign_doc_file.updateMany({
-            where: { eformsignDocId: mirrorDocumentRowId },
-            data: { sourceUpdatedDate: changedSourceUpdatedDate },
-        });
-
-        releaseWriter();
-        await expect(mirroredSync).resolves.toBe(false);
-        await expect(commonWriterResult).resolves.toBeUndefined();
-
-        const [clientAfter, caseAfter, documentAfter] = await Promise.all([
-            observer.client.findUnique({
-                where: { id: clientId },
-                select: { endDate: true },
-            }),
-            observer.service_record_case.findUnique({
-                where: { id: caseId },
-                select: { endDate: true },
-            }),
-            observer.eformsign_doc.findUnique({
-                where: { id: mirrorDocumentRowId },
-                select: {
-                    branchId: true,
-                    clientId: true,
-                    serviceRecordCaseId: true,
-                    detailSourceUpdatedDate: true,
-                    detailSyncedAt: true,
-                },
-            }),
-        ]);
-        expect(clientAfter?.endDate).toEqual(new Date("2026-09-02T00:00:00.000Z"));
-        expect(caseAfter?.endDate).toEqual(new Date("2026-09-02T00:00:00.000Z"));
-        expect(documentAfter).toMatchObject({
-            branchId,
-            clientId: null,
-            serviceRecordCaseId: caseId,
-            detailSourceUpdatedDate: changedSourceUpdatedDate,
-            detailSyncedAt: changedSyncedAt,
-        });
-
-        await Promise.all([
-            mirror.$disconnect(),
-            commonWriter.$disconnect(),
-            observer.$disconnect(),
-        ]);
     });
 });

@@ -3333,14 +3333,6 @@
       "discovery_task_id": "1.1.01"
     },
     {
-      "path": "backend/application/usecases/eformsign-doc/sync-client-end-date.usecase.ts",
-      "root": "backend/application/",
-      "kind": "runtime",
-      "candidate_count": 10,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.01"
-    },
-    {
       "path": "backend/application/usecases/eformsign-doc/update-eformsign-doc-status.usecase.ts",
       "root": "backend/application/",
       "kind": "runtime",
@@ -10550,14 +10542,6 @@
     },
     {
       "path": "backend/test/usecases/eformsign-doc/service-record-field-mapper.spec.ts",
-      "root": "backend/test/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.07"
-    },
-    {
-      "path": "backend/test/usecases/eformsign-doc/sync-client-end-date.usecase.spec.ts",
       "root": "backend/test/",
       "kind": "test",
       "candidate_count": 0,
@@ -37838,93 +37822,6 @@
       "review_task": "1.1-batch-b",
       "spec_mapping_status": "mapped-em-v1",
       "spec_mapping_note": "mapper internal invariants; classify source errors, preserve cause"
-    },
-    {
-      "id": "owner-e06db83c3931",
-      "path": "backend/application/usecases/eformsign-doc/sync-client-end-date.usecase.ts",
-      "root": "backend/application/",
-      "classification": "no-direct-error-boundary",
-      "reason": "Logs and returns undefined; plain Errors only under throwOnError.",
-      "seams": [
-        {
-          "line": 15,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 46,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 51,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 74,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 91,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 104,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 112,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 124,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 138,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 143,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.01",
-      "spec_ids": [
-        "EM-ARCH-03",
-        "EM-ARCH-05",
-        "EM-OBS-01"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "webhook/mirror completion reconciliation"
-      ],
-      "test_evidence": [
-        "backend/test/usecases/eformsign-doc/sync-client-end-date.usecase.spec.ts"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-b",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "logs and returns undefined; do not mask failure, structured logging"
     },
     {
       "id": "owner-a8c5e53dd20c",
