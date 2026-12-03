@@ -6,9 +6,10 @@ const mockScope = {
 };
 const mockCaptureException = jest.fn();
 const mockFlush = jest.fn().mockResolvedValue(true);
+const mockWithScope = jest.fn((callback: (scope: typeof mockScope) => void) => callback(mockScope));
 
 jest.mock("@sentry/nextjs", () => ({
-  withScope: (callback: (scope: typeof mockScope) => void) => callback(mockScope),
+  withScope: (callback: (scope: typeof mockScope) => void) => mockWithScope(callback),
   captureException: (error: unknown) => mockCaptureException(error),
   flush: (timeout: number) => mockFlush(timeout),
 }));
@@ -29,6 +30,25 @@ const requestContext = {
   method: "GET",
   path: "/api/service-record/[Filtered]/context",
 } as const;
+
+const fakeCredential = "efa_FAKEFAKEFAKEFAKEFAKE0123456789";
+const fakeName = "홍길동";
+const fakeFrameUrl = "https://x.example/a";
+const multilineMessage = `Failed to fetch\nfor ${fakeName} ${fakeCredential} ${fakeFrameUrl}`;
+
+function throwingRead(): never {
+  throw new Error("Diagnostic read failed");
+}
+
+function getCapturedError(): Error {
+  expect(mockCaptureException).toHaveBeenCalledTimes(1);
+  return mockCaptureException.mock.calls[0][0] as Error;
+}
+
+function expectGeneratedStack(error: Error) {
+  expect(error.stack?.split("\n")[0]).toBe(error.toString());
+  expect(error.stack).toContain("at captureServiceRecordError (");
+}
 
 function getScopedEvent() {
   return {
@@ -183,17 +203,50 @@ describe("captureServiceRecordError", () => {
     expect(mockScope.setFingerprint).not.toHaveBeenCalled();
   });
 
-  it("sanitizes the original name before limiting it to 64 characters", () => {
+  it("replaces a long unlisted name instead of forwarding a sanitized prefix", () => {
     const error = Object.assign(new Error("failed"), { name: `Bearer fake-name-credential ${"N".repeat(70)}` });
-    const name = `Bearer [Filtered] ${"N".repeat(46)}`;
     captureServiceRecordError(error, requestContext);
 
-    expect(name).toHaveLength(64);
-    expect(mockScope.setTag).toHaveBeenCalledWith("error_name", name);
-    expect(getScopedEvent().contexts.serviceRecord).toMatchObject({ errorName: name });
+    expect(mockScope.setTag).toHaveBeenCalledWith("error_name", "other");
+    expect(getScopedEvent().contexts.serviceRecord).toMatchObject({ errorName: "other" });
   });
 
-  it.each(["Failed to fetch", "Load failed"])("retains browser fetch detail %s", (detail) => {
+  it.each([
+    "Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError",
+    "AggregateError", "DOMException", "AbortError", "TimeoutError", "NetworkError", "SecurityError",
+    "NotAllowedError", "InvalidStateError", "NotSupportedError", "QuotaExceededError", "DataCloneError",
+    "ChunkLoadError", "AxiosError", "CanceledError",
+  ])("retains the listed name %s in both diagnostic fields", (name) => {
+    expect(captureServiceRecordError({ name }, requestContext)).toBe(true);
+    const event = getScopedEvent();
+    expect(event.tags.error_name).toBe(name);
+    expect(event.contexts.serviceRecord?.errorName).toBe(name);
+  });
+
+  it.each([fakeCredential, fakeName, "010 1234 5678", "typeerror", " Error"])(
+    "rejects the unlisted name %j in both diagnostic fields", (name) => {
+      expect(captureServiceRecordError({ name }, requestContext)).toBe(true);
+      const event = getScopedEvent();
+      expect(event.tags.error_name).toBe("other");
+      expect(event.contexts.serviceRecord?.errorName).toBe("other");
+      expect(JSON.stringify(event)).not.toContain(name);
+    },
+  );
+
+  it.each([{}, { name: 42 }, { name: "" }, 42])("uses unknown for a missing or unusable name on %j", (error) => {
+    expect(captureServiceRecordError(error, requestContext)).toBe(true);
+    const event = getScopedEvent();
+    expect(event.tags.error_name).toBe("unknown");
+    expect(event.contexts.serviceRecord?.errorName).toBe("unknown");
+  });
+
+  it.each([
+    "Failed to fetch", "Load failed", "NetworkError when attempting to fetch resource.", "fetch failed",
+    "Network request failed", "The network connection was lost.", "The Internet connection appears to be offline.",
+    "The request timed out.", "cancelled", "The operation was aborted.", "The operation was aborted. ",
+    "The operation was aborted due to timeout", "This operation was aborted", "The user aborted a request.",
+    "signal is aborted without reason", "Fetch is aborted", "The operation timed out.", "signal timed out",
+  ])("retains browser fetch detail %s", (detail) => {
     captureServiceRecordError(new TypeError(detail), requestContext);
 
     const event = getScopedEvent();
@@ -213,7 +266,7 @@ describe("captureServiceRecordError", () => {
     expect(JSON.stringify(event)).not.toContain(error.message);
   });
 
-  it("scrubs fetch detail before capture and preserves the new fields through beforeSend", () => {
+  it("replaces unlisted fetch detail and preserves diagnostic fields through beforeSend", () => {
     jest.spyOn(navigator, "onLine", "get").mockReturnValue(false);
     jest.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     const linkToken = `efl_${"x".repeat(43)}`;
@@ -228,13 +281,12 @@ describe("captureServiceRecordError", () => {
     const diagnostics = {
       errorKind: "network",
       errorName: "TypeError",
-      errorDetail: "Load failed /api/service-record/[Filtered]/link Bearer [Filtered] [Phone]",
+      errorDetail: "unrecognized",
       online: false,
       visibility: "hidden",
     };
     expect(event.tags.feature).toBe("service-records");
     expect(event.contexts.serviceRecord).toMatchObject(diagnostics);
-    expect(String(event.contexts.serviceRecord?.errorDetail).length).toBeLessThanOrEqual(120);
     const sanitized = sanitizeSentryEvent(event);
     expect(sanitized.tags).toMatchObject({
       error_kind: "network",
@@ -245,14 +297,74 @@ describe("captureServiceRecordError", () => {
     expect(sanitized.contexts?.serviceRecord).toMatchObject(diagnostics);
     const serialized = JSON.stringify(sanitized);
     for (const secret of [linkToken, bearerToken, phone]) {
+      expect(JSON.stringify(event)).not.toContain(secret);
       expect(serialized).not.toContain(secret);
     }
   });
 
-  it("limits an allowed detail to 120 characters", () => {
+  it("replaces a 121-character unlisted detail instead of truncating it", () => {
     captureServiceRecordError(new TypeError("x".repeat(121)), requestContext);
 
-    expect(getScopedEvent().contexts.serviceRecord).toMatchObject({ errorDetail: "x".repeat(120) });
+    expect(getScopedEvent().contexts.serviceRecord).toMatchObject({ errorDetail: "unrecognized" });
+  });
+
+  it("does not send names, phone numbers or bare credentials in unlisted fetch detail", () => {
+    const fakePhone = "+82 10 1234 5678";
+    const error = new TypeError(`Load failed for ${fakeName} ${fakePhone} ${fakeCredential}`);
+    expect(captureServiceRecordError(error, requestContext)).toBe(true);
+    const event = getScopedEvent();
+    const sanitized = sanitizeSentryEvent(event);
+    expect(event.contexts.serviceRecord?.errorDetail).toBe("unrecognized");
+    expect(sanitized.contexts?.serviceRecord?.errorDetail).toBe("unrecognized");
+    for (const value of [fakeName, fakePhone, fakeCredential]) {
+      expect(JSON.stringify(event)).not.toContain(value);
+      expect(JSON.stringify(sanitized)).not.toContain(value);
+    }
+  });
+
+  it.each(["Failed to fetch ", "failed to fetch"])("rejects the near-match detail %j", (message) => {
+    captureServiceRecordError(new TypeError(message), requestContext);
+    expect(getScopedEvent().contexts.serviceRecord?.errorDetail).toBe("unrecognized");
+  });
+
+  it.each([
+    ["AbortError", "The operation was aborted.", "abort"],
+    ["TimeoutError", "The operation timed out.", "timeout"],
+  ])("keeps listed detail for a non-Axios %s", (name, message, kind) => {
+    expect(captureServiceRecordError({ name, message }, requestContext)).toBe(true);
+    expect(getScopedEvent().contexts.serviceRecord).toMatchObject({ errorKind: kind, errorDetail: message });
+  });
+
+  it.each([undefined, "", 42])("withholds unusable detail %j on a network error", (message) => {
+    const error = Object.assign(new TypeError(), { message });
+    captureServiceRecordError(error, requestContext);
+    expect(getScopedEvent().contexts.serviceRecord?.errorDetail).toBeNull();
+  });
+
+  it.each([
+    ["ERR_NETWORK", "ERR_NETWORK"],
+    ["E1", "E1"],
+    ["E".repeat(40), "E".repeat(40)],
+    [fakeCredential, null],
+    ["err_network", null],
+    ["E", null],
+    ["E".repeat(41), null],
+  ] as const)("reports the service-record Axios code %j as %j", (code, expected) => {
+    expect(captureServiceRecordError(createAxiosError({ code, url: requestContext.path }))).toBe(true);
+    expect(getScopedEvent().contexts.serviceRecord?.code).toBe(expected);
+  });
+
+  it.each([[fakeName, null], ["ERR_BAD_RESPONSE", "ERR_BAD_RESPONSE"]] as const)(
+    "validates context code %j without falling back to the Axios code", (code, expected) => {
+      expect(captureServiceRecordError(createAxiosError({ code: "ERR_NETWORK" }), { ...requestContext, code })).toBe(true);
+      expect(getScopedEvent().contexts.serviceRecord?.code).toBe(expected);
+    },
+  );
+
+  it("does not coerce a non-string service-record code", () => {
+    const error = Object.assign(createAxiosError({ url: requestContext.path }), { code: ["ERR_NETWORK"] });
+    expect(captureServiceRecordError(error)).toBe(true);
+    expect(getScopedEvent().contexts.serviceRecord?.code).toBeNull();
   });
 
   it.each([
@@ -285,6 +397,168 @@ describe("captureServiceRecordError", () => {
     expect(mockScope.setFingerprint).toHaveBeenCalledWith([
       "service-record", "context", "GET", requestContext.path, "network",
     ]);
+  });
+
+  it.each([
+    ["name", () => ({ get name() { return throwingRead(); } }), { errorName: "unknown" }],
+    ["message", () => Object.defineProperty(new TypeError(), "message", { get: throwingRead }), {
+      errorKind: "network", errorDetail: null,
+    }],
+    ["stack", () => Object.defineProperty(new Error(), "stack", { get: throwingRead }), {}],
+    ["isAxiosError", () => Object.defineProperty(new TypeError("Failed to fetch"), "isAxiosError", { get: throwingRead }), {
+      errorKind: "network", errorDetail: "Failed to fetch",
+    }],
+  ] as const)("captures once when the %s getter throws", (property, createError, diagnostics) => {
+    expect(captureServiceRecordError(createError(), requestContext)).toBe(true);
+    const captured = getCapturedError();
+    const event = getScopedEvent();
+    expect(event.contexts.serviceRecord).toMatchObject(diagnostics);
+    expect(event.tags.error_name).toBe(event.contexts.serviceRecord?.errorName);
+    if (property === "stack") expectGeneratedStack(captured);
+  });
+
+  it("returns false on a Sentry capture throw and keeps the dedupe entry", () => {
+    mockCaptureException.mockImplementationOnce(throwingRead);
+    const error = new Error("failed");
+    expect(captureServiceRecordError(error, requestContext)).toBe(false);
+    expect(captureServiceRecordError(error, requestContext)).toBe(false);
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns quietly when Sentry capture throws for a 503 response", () => {
+    mockCaptureException.mockImplementationOnce(throwingRead);
+    expect(() => captureServiceRecordResponseError({ status: 503 }, requestContext)).not.toThrow();
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns quietly when reading the response status or context throws", () => {
+    expect(() => captureServiceRecordResponseError({ get status() { return throwingRead(); } }, requestContext)).not.toThrow();
+    expect(() => captureServiceRecordResponseError({ status: 503 }, {
+      ...requestContext, get path() { return throwingRead(); },
+    })).not.toThrow();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it("resolves without flushing when Sentry capture throws", async () => {
+    mockCaptureException.mockImplementationOnce(throwingRead);
+    await expect(captureAndFlushServiceRecordError(createAxiosError({ url: requestContext.path }))).resolves.toBeUndefined();
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    expect(mockFlush).not.toHaveBeenCalled();
+  });
+
+  it("returns false when a browser diagnostic getter throws", () => {
+    jest.spyOn(navigator, "onLine", "get").mockImplementationOnce(throwingRead);
+    expect(captureServiceRecordError(new TypeError("Failed to fetch"), requestContext)).toBe(false);
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it("strips the full multiline V8 message and keeps the original frame lines", () => {
+    const original = new TypeError(multilineMessage);
+    const originalFrames = original.stack?.split("\n").slice(2) ?? [];
+    expect(originalFrames.length).toBeGreaterThan(0);
+
+    captureServiceRecordError(original, requestContext);
+    const captured = getCapturedError();
+    const capturedLines = captured.stack?.split("\n") ?? [];
+    expect(capturedLines[0]).toBe(captured.toString());
+    expect(capturedLines).toContain(originalFrames[0]);
+    expect(captured.stack).not.toContain(fakeName);
+    expect(captured.stack).not.toContain(fakeCredential);
+    expect(captured.stack).not.toContain(fakeFrameUrl);
+  });
+
+  it("strips the full multiline V8 name from the borrowed stack", () => {
+    const original = Object.assign(new Error("failed"), { name: `CustomError\n${fakeName} ${fakeFrameUrl}` });
+    const originalFrame = original.stack?.split("\n")[2];
+    expect(originalFrame).toMatch(/^ {4}at \S/);
+
+    captureServiceRecordError(original, requestContext);
+    const captured = getCapturedError();
+    expect(captured.stack?.split("\n")).toContain(originalFrame);
+    expect(captured.stack).not.toContain("CustomError");
+    expect(captured.stack).not.toContain(fakeName);
+    expect(captured.stack).not.toContain(fakeFrameUrl);
+  });
+
+  it("keeps the generated stack if the V8 header no longer matches", () => {
+    const original = new Error(`old ${fakeName} ${fakeFrameUrl}`);
+    expect(original.stack).toContain(`old ${fakeName} ${fakeFrameUrl}`);
+    original.message = "changed";
+
+    captureServiceRecordError(original, requestContext);
+    const captured = getCapturedError();
+    expectGeneratedStack(captured);
+    expect(captured.stack).not.toContain(fakeName);
+    expect(captured.stack).not.toContain(fakeFrameUrl);
+  });
+
+  it("rejects non-frame lines after a V8 header shortened to a prefix of the cached message", () => {
+    const original = new TypeError(multilineMessage);
+    expect(original.stack).toContain(multilineMessage);
+    original.message = "Failed to fetch";
+
+    captureServiceRecordError(original, requestContext);
+    const captured = getCapturedError();
+    expectGeneratedStack(captured);
+    expect(captured.stack).not.toContain(fakeName);
+    expect(captured.stack).not.toContain(fakeCredential);
+    expect(captured.stack).not.toContain(fakeFrameUrl);
+  });
+
+  it("borrows the original V8 frames for a single-line fetch message", () => {
+    const original = new TypeError("Failed to fetch");
+    const originalFrames = original.stack?.split("\n").slice(1) ?? [];
+    expect(originalFrames.length).toBeGreaterThan(0);
+
+    captureServiceRecordError(original, requestContext);
+    const captured = getCapturedError();
+    expect(captured.stack?.split("\n")).toEqual([captured.toString(), ...originalFrames]);
+  });
+
+  it("borrows V8 frames with a name-only header for an empty message", () => {
+    const frame = "    at request (https://app.example/main.js:1:1)";
+    const original = Object.assign(new TypeError(""), { stack: `TypeError\n${frame}` });
+    captureServiceRecordError(original, requestContext);
+    const captured = getCapturedError();
+    expect(captured.stack?.split("\n")).toEqual([captured.toString(), frame]);
+  });
+
+  it.each([
+    ["Gecko", "promise callback*load@https://app.example/_next/chunk.js:10:5", "async*render@https://app.example/_next/chunk.js:20:5"],
+    ["Gecko chained async markers", "async*setTimeout handler*load@https://app.example/_next/chunk.js:10:5", "promise callback*async*render@https://app.example/_next/chunk.js:20:5"],
+    ["WebKit", "render@https://app.example/_next/chunk.js:10:5", "global code@https://app.example/_next/main.js:1:1"],
+    ["WebKit code labels", "module code@https://app.example/_next/chunk.js:10:5", "eval code@https://app.example/_next/main.js:1:1"],
+  ])("borrows both header-less %s frames", (_engine, first, second) => {
+    const original = Object.defineProperty(new Error(), "stack", { value: `${first}\n${second}` });
+    captureServiceRecordError(original, requestContext);
+    const captured = getCapturedError();
+    expect(captured.stack?.split("\n")).toEqual([captured.toString(), first, second]);
+  });
+
+  it("rejects a header-less stack with whitespace inside a candidate frame", () => {
+    const first = "render@https://app.example/_next/chunk.js:10:5";
+    const original = Object.defineProperty(new Error(), "stack", { value: `${first}\nfor ${fakeName} ${fakeFrameUrl}:1:1` });
+    captureServiceRecordError(original, requestContext);
+    const captured = getCapturedError();
+    expectGeneratedStack(captured);
+    expect(captured.stack).not.toContain(first);
+    expect(captured.stack).not.toContain(fakeName);
+    expect(captured.stack).not.toContain(fakeFrameUrl);
+  });
+
+  it.each([undefined, 42, "", "Error"])("keeps the generated stack for unusable stack %j", (stack) => {
+    const original = Object.defineProperty(new Error(), "stack", { value: stack });
+    captureServiceRecordError(original, requestContext);
+    expectGeneratedStack(getCapturedError());
+  });
+
+  it("still sanitizes borrowed frame lines", () => {
+    const frame = "    at request (https://app.example/api/service-record/efl_fake-fixture/link:1:1)";
+    const original = Object.assign(new Error(), { stack: `Error\n${frame}` });
+    captureServiceRecordError(original, requestContext);
+    const captured = getCapturedError();
+    expect(captured.stack).toContain("    at request (https://app.example/api/service-record/[Filtered]/link:1:1)");
+    expect(captured.stack).not.toContain("efl_fake-fixture");
   });
 
   it("flushes captured proxy failures before the serverless response finishes", async () => {
@@ -336,6 +610,35 @@ describe("captureApiError", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockFlush.mockResolvedValue(true);
+  });
+
+  it.each([["ERR_BAD_RESPONSE", "ERR_BAD_RESPONSE"], [`${fakeCredential} ${fakeName}`, null]] as const)(
+    "reports the API code %j as %j on a 502", (code, expected) => {
+      expect(captureApiError(createAxiosError({ status: 502, url: "/api/clients/1", code }))).toBe(true);
+      expect(getScopedEvent().contexts.api?.code).toBe(expected);
+    },
+  );
+
+  it("treats a throwing isAxiosError getter as non-Axios", () => {
+    expect(captureApiError({ get isAxiosError() { return throwingRead(); } })).toBe(false);
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it("returns quietly for a throwing config getter and retries errors not yet recorded", async () => {
+    const getConfig = jest.fn(throwingRead);
+    const error = Object.defineProperty(createAxiosError({}), "config", { get: getConfig });
+    expect(captureApiError(error)).toBe(false);
+    expect(captureServiceRecordError(error)).toBe(false);
+    await expect(captureAndFlushApiError(error)).resolves.toBeUndefined();
+    expect(getConfig).toHaveBeenCalledTimes(3);
+    expect(mockCaptureException).not.toHaveBeenCalled();
+    expect(mockFlush).not.toHaveBeenCalled();
+  });
+
+  it("returns false when entering a Sentry scope throws", () => {
+    mockWithScope.mockImplementationOnce(throwingRead);
+    expect(captureApiError(createAxiosError({ status: 502 }))).toBe(false);
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
   it("preserves the raw service-record revision document retry path", () => {
@@ -531,6 +834,12 @@ describe("API document path templates and opaque id bounds", () => {
 
 describe("captureSessionRefreshNetworkError", () => {
   beforeEach(() => jest.clearAllMocks());
+
+  it("returns false when the instanceof check throws", () => {
+    const failure = new Proxy(new TypeError(), { getPrototypeOf: throwingRead });
+    expect(captureSessionRefreshNetworkError(failure)).toBe(false);
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
 
   it("deduplicates a shared refresh network failure without forwarding its raw details", () => {
     const failure = new TypeError("https://private.example/refresh?token=private-fixture");
