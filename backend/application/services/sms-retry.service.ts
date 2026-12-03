@@ -78,6 +78,7 @@ const AUTOMATION_RETRY_SEAL_INVALID_REASON =
     "자동 문자 권한 증거가 현재 작업과 일치하지 않아 자동 재전송을 중단했습니다. 작업을 다시 검토해 주세요.";
 const CLIENT_PHONE_CHANGED_RETRY_REASON =
     "고객 전화번호가 변경되어 이전 번호로 자동 재발송하지 않았습니다";
+const MIN_READDRESSED_RETRY_RECHECK_MS = 60_000;
 
 export class SmsRetryTimingPolicyUnavailableError extends ServiceUnavailableException {
     constructor() {
@@ -117,7 +118,7 @@ type AutomaticRetrySource =
 
 type ClientRetryPhone =
     | { kind: "unchanged" | "supersede" }
-    | { kind: "readdress"; receiver: string; recipientPhone: string };
+    | { kind: "readdress"; receiver: string };
 
 @Injectable()
 export class SmsRetryService {
@@ -358,11 +359,15 @@ export class SmsRetryService {
                     if (phone.kind === "readdress") {
                         const decision = await this.readReaddressedRetryAdmission(retryDraft, transaction);
                         if (decision.action === "DEFER") {
-                            // Wait on the source, without inserting or consuming a retry attempt.
+                            // Recheck policy on the source without inserting or consuming a retry attempt.
+                            const nextRetryAt = new Date(Math.min(
+                                decision.reevaluateAt.getTime(),
+                                Date.now() + Math.max(retryDelayMs, MIN_READDRESSED_RETRY_RECHECK_MS),
+                            ));
                             const moved = await transaction.message_log.updateMany({
                                 where: { id: sourceLog.id, branchId: sourceLog.branchId, status: sourceLog.status,
                                     nextRetryAt: sourceLog.nextRetryAt, updatedAt: sourceLog.updatedAt },
-                                data: { nextRetryAt: decision.reevaluateAt },
+                                data: { nextRetryAt },
                             });
                             return moved.count === 1 ? { kind: "terminal", log: sourceLog } : { kind: "claimed", log: null };
                         }
@@ -386,7 +391,7 @@ export class SmsRetryService {
                     }
 
                     try {
-                        await this.messageSenderApprovalService.ensureApproved(retryLog.branchId ?? sourceLog.branchId!);
+                        await this.messageSenderApprovalService.ensureApproved(retryLog.branchId ?? sourceLog.branchId!, transaction);
                     } catch (approvalError) {
                         const reason = approvalError instanceof Error ? approvalError.message : String(approvalError);
                         retryLog.status = "failed";
@@ -504,7 +509,7 @@ export class SmsRetryService {
             const retryLog = retryStart.log;
             if (retryLog.branchId) {
                 try {
-                    await this.messageSenderApprovalService.ensureApproved(retryLog.branchId);
+                    await this.messageSenderApprovalService.ensureApproved(retryLog.branchId, tx);
                 } catch (approvalError) {
                     const reason = approvalError instanceof Error ? approvalError.message : String(approvalError);
                     this.logger.warn(`[Retry] SMS blocked by approval gate for log ${retryLog.id} (branchId=${retryLog.branchId}): ${reason}`);
@@ -1118,7 +1123,7 @@ export class SmsRetryService {
             if (currentNormalized !== null && sourceLog.clientId === row.clientId
                 && !Object.prototype.hasOwnProperty.call(job.payload, "taskAutomationReference")
                 && !isManualMessageTriggerJob(job) && !this.isStaffSentRetrySource(sourceLog)) {
-                return { kind: "readdress", receiver: currentNormalized, recipientPhone: currentPhone };
+                return { kind: "readdress", receiver: currentNormalized };
             }
         }
 
@@ -1468,7 +1473,7 @@ export class SmsRetryService {
             now,
             now,
             sourceLog.recipientName,
-            readdress?.recipientPhone ?? sourceLog.recipientPhone,
+            readdress ? receiver : sourceLog.recipientPhone,
             providerAcceptanceKey,
             providerAcceptanceFingerprint,
             "prepared",

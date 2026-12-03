@@ -1759,8 +1759,8 @@ describe("SmsRetryService", () => {
         const defer = (): MessageQuietHoursDecision => ({ action: "DEFER", reevaluateAt: releaseAt });
         const newReceiverResponse = { ...okResponse, request: { ...okResponse.request, receiver: newReceiver } };
 
-        const changedPhone = (quietDecision: (receiver: string) => MessageQuietHoursDecision = allow) => {
-            const fixture = harness({ clientPhone: newClientPhone, quietDecision });
+        const changedPhone = (quietDecision: (receiver: string) => MessageQuietHoursDecision = allow, clientPhone = newClientPhone) => {
+            const fixture = harness({ clientPhone, quietDecision });
             Object.assign(fixture.source, { recipientPhone: "010-1234-5678", recipientName: "김지니",
                 providerAcceptanceKey: "source-acceptance-key", providerAcceptanceFingerprint: "source-fingerprint" });
             logRepository.findByIdInBranch.mockResolvedValue(fixture.source);
@@ -1772,7 +1772,7 @@ describe("SmsRetryService", () => {
             expect(logRepository.startRetryAttempt).toHaveBeenCalledTimes(1);
             const [parent, draft] = logRepository.startRetryAttempt.mock.calls[0]! as [MessageLogEntity, MessageLogEntity];
             expect(parent).toBe(source);
-            expect(draft).toMatchObject({ receiver: "01087654321", recipientPhone: "010-8765-4321", recipientName: "김지니",
+            expect(draft).toMatchObject({ receiver: "01087654321", recipientPhone: "01087654321", recipientName: "김지니",
                 messageBody: "안녕하세요 김지니 산모님", triggerJobId: "job-1", attempts: 1, providerAcceptanceState: "prepared",
                 variables: { retryOfLogId: "77", retryAttempt: "2", retrySafety: "uncertain" } });
             expect(draft.providerAcceptanceFingerprint).not.toBe("source-fingerprint");
@@ -1794,7 +1794,7 @@ describe("SmsRetryService", () => {
         };
 
         it("re-addresses an automatic retry when the client's phone changed", async () => {
-            const { retryService, source, runAdmission } = changedPhone();
+            const { retryService, source, db, runAdmission } = changedPhone();
 
             const result = await retryService.retry(source, "automatic");
 
@@ -1803,6 +1803,32 @@ describe("SmsRetryService", () => {
             expect(result).toMatchObject({ status: "sent", providerAcceptanceState: "accepted", attempts: 2 });
             expect(source.errorMessage).not.toBe(CLIENT_PHONE_CHANGED_RETRY_REASON);
             expect(runAdmission.mock.calls.map(call => call[1])).toEqual([newReceiver, newReceiver]);
+            expect(logRepository.startRetryAttempt.mock.calls[0]?.[3]).toBe(db);
+            expect(messageSenderApprovalService.ensureApproved.mock.calls[0]?.[0]).toBe(source.branchId);
+            expect(messageSenderApprovalService.ensureApproved.mock.calls[0]?.[1]).toBe(db);
+        });
+
+        it.each(["010-8765-4321", "010 8765 4321", "  010,8765,4321  "])(
+            "stores the provider-bound phone on a retry for %s", async clientPhone => {
+                const { retryService, source } = changedPhone(allow, clientPhone);
+
+                await retryService.retry(source, "automatic");
+
+                const draft = expectReaddressedDraft(source);
+                expect(draft.recipientPhone).toBe(draft.receiver);
+                expectReaddressedSend();
+            },
+        );
+
+        it("still permanently records an automatic retry approval failure in the activation transaction", async () => {
+            const { retryService, source, db } = changedPhone();
+            messageSenderApprovalService.ensureApproved.mockRejectedValueOnce(new Error("approval unavailable"));
+
+            const result = await retryService.retry(source, "automatic");
+
+            expect(result).toMatchObject({ id: 78, status: "failed", attempts: 2, nextRetryAt: null, errorMessage: "approval unavailable" });
+            expect(logRepository.update).toHaveBeenCalledWith(result, db);
+            expect(aligoService.sendSms).not.toHaveBeenCalled();
         });
 
         it.each([
@@ -1929,7 +1955,7 @@ describe("SmsRetryService", () => {
         });
 
         it("re-addresses a manual retry when the client's phone changed", async () => {
-            const { retryService, source, runAdmission } = changedPhone();
+            const { retryService, source, db, runAdmission } = changedPhone();
 
             const result = await retryService.retryById(source.branchId!, source.id);
 
@@ -1937,10 +1963,21 @@ describe("SmsRetryService", () => {
             expectReaddressedSend();
             expect(result).toMatchObject({ status: "sent", providerAcceptanceState: "accepted", attempts: 2 });
             expect(runAdmission.mock.calls.map(call => call[1])).toEqual([source.receiver, newReceiver, newReceiver]);
+            expect(logRepository.startRetryAttempt.mock.calls[0]?.[3]).toBe(db);
+            expect(messageSenderApprovalService.ensureApproved.mock.calls[0]?.[0]).toBe(source.branchId);
+            expect(messageSenderApprovalService.ensureApproved.mock.calls[0]?.[1]).toBe(db);
         });
 
-        it.each([1, 0])("defers a re-addressed automatic retry with guarded update count %i", async count => {
+        it.each([
+            { timing: "quiet hours end first", count: 1, untilRelease: 120_000, expectedDelay: 120_000 },
+            { timing: "retry interval elapses first", count: 1, untilRelease: 600_000, expectedDelay: 300_000 },
+            { timing: "retry interval is below one minute", count: 1, untilRelease: 600_000, retryDelay: 10_000, expectedDelay: 60_000 },
+            { timing: "source claim was lost", count: 0, untilRelease: 600_000, expectedDelay: 300_000 },
+        ])("defers a re-addressed automatic retry when $timing", async ({ count, untilRelease, retryDelay, expectedDelay }) => {
             const { retryService, source, db, runAdmission } = changedPhone(receiver => receiver === newReceiver ? defer() : allow());
+            const now = releaseAt.getTime() - untilRelease;
+            nowSpy.mockReturnValue(now);
+            if (retryDelay !== undefined) jest.spyOn(retryService, "getRetryDelayMs").mockResolvedValue(retryDelay);
             db.message_log.updateMany.mockResolvedValue({ count });
             const { id, branchId, status, nextRetryAt, updatedAt, attempts, errorMessage } = source;
 
@@ -1948,7 +1985,7 @@ describe("SmsRetryService", () => {
 
             expect(db.message_log.updateMany).toHaveBeenCalledTimes(1);
             expect(db.message_log.updateMany).toHaveBeenCalledWith({
-                where: { id, branchId, status, nextRetryAt, updatedAt }, data: { nextRetryAt: releaseAt },
+                where: { id, branchId, status, nextRetryAt, updatedAt }, data: { nextRetryAt: new Date(now + expectedDelay) },
             });
             expect(result).toBe(count === 1 ? source : null);
             expect(source).toMatchObject({ status, attempts, errorMessage });
@@ -1956,6 +1993,39 @@ describe("SmsRetryService", () => {
             expect(logRepository.update).not.toHaveBeenCalled();
             expect(logRepository.startRetryAttempt).not.toHaveBeenCalled();
             expect(aligoService.sendSms).not.toHaveBeenCalled();
+        });
+
+        it.each(["CANCEL", "ALLOW"] as const)("applies %s after a parked automatic retry comes due again", async action => {
+            const quietDecision = jest.fn().mockImplementationOnce(defer).mockReturnValue({ action, reevaluateAt: null });
+            const { retryService, source, db } = changedPhone(quietDecision);
+            const now = releaseAt.getTime() - 600_000;
+            nowSpy.mockReturnValue(now);
+
+            await expect(retryService.retry(source, "automatic")).resolves.toBe(source);
+            expect(logRepository.startRetryAttempt).not.toHaveBeenCalled();
+            expect(aligoService.sendSms).not.toHaveBeenCalled();
+
+            // Reload the guarded write as the scheduler would, before the original release time.
+            const { nextRetryAt } = db.message_log.updateMany.mock.calls[0]![0].data;
+            expect(nextRetryAt).toEqual(new Date(now + 300_000));
+            Object.assign(source, { nextRetryAt, updatedAt: new Date(now) });
+            nowSpy.mockReturnValue(nextRetryAt.getTime());
+            const result = await retryService.retry(source, "automatic");
+
+            const draft = expectReaddressedDraft(source);
+            expect(quietDecision.mock.calls).toEqual([[newReceiver], [newReceiver], [newReceiver]]);
+            if (action === "CANCEL") {
+                expect(db.message_log.updateMany).toHaveBeenCalledWith({
+                    where: { id: 78, branchId: source.branchId, providerAcceptanceState: "prepared",
+                        providerAcceptanceKey: draft.providerAcceptanceKey, providerAcceptanceFingerprint: draft.providerAcceptanceFingerprint },
+                    data: expect.objectContaining({ status: "failed", nextRetryAt: null, errorMessage: "message_quiet_hours:CANCEL" }),
+                });
+                expect(result).toMatchObject({ receiver: newReceiver, status: "failed", errorMessage: "message_quiet_hours:CANCEL" });
+                expect(aligoService.sendSms).not.toHaveBeenCalled();
+            } else {
+                expect(result).toMatchObject({ receiver: newReceiver, status: "sent", providerAcceptanceState: "accepted", attempts: 2 });
+                expectReaddressedSend();
+            }
         });
 
         it("refuses a re-addressed manual retry when the new receiver is deferred", async () => {
@@ -2062,6 +2132,7 @@ describe("SmsRetryService", () => {
                 const result = await retryService.retryById(source.branchId!, source.id);
                 expect(result).toMatchObject({ receiver: source.receiver, status: "failed", errorMessage: "approval unavailable" });
                 expect(logRepository.update).toHaveBeenCalledWith(expect.objectContaining({ id: result.id, status: "failed" }), db);
+                expect(messageSenderApprovalService.ensureApproved).toHaveBeenCalledWith(source.branchId, db);
             }
             expect(logRepository.startRetryAttempt).toHaveBeenCalledWith(source, expect.objectContaining({ receiver: source.receiver }), "manual", db);
             expect(aligoService.sendSms).not.toHaveBeenCalled();
@@ -2151,7 +2222,7 @@ describe("SmsRetryService", () => {
 
             const [parent, draft] = logRepository.startRetryAttempt.mock.calls[1]! as [MessageLogEntity, MessageLogEntity];
             expect(parent).toBe(first);
-            expect(draft).toMatchObject({ receiver: newReceiver, recipientPhone: newClientPhone.trim(), attempts: 2,
+            expect(draft).toMatchObject({ receiver: newReceiver, recipientPhone: newReceiver, attempts: 2,
                 providerAcceptanceFingerprint: firstDraft.providerAcceptanceFingerprint, variables: { retryOfLogId: "78", retryAttempt: "3" } });
             expect(runAdmission.mock.calls.every(call => call[1] === newReceiver)).toBe(true);
             expect(aligoService.sendSms).toHaveBeenCalledTimes(2);
