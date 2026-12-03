@@ -2177,8 +2177,11 @@ function ClientFormContent({
                     if (!isCurrentSession(session)) return false;
                     setPendingDurationConfirmation(null);
                     const normalized = normalizeApiError(cause, { operation: "read" });
-                    if (normalized.problem) setMutationError(cause, { endDateGuardSent: true });
-                    else setErrorAndScroll(normalized.message);
+                    if (normalized.problem?.code === "SERVICE_RECORD_WRITE_TARGET_CHANGED") {
+                        setMutationError(cause, { endDateGuardSent: true });
+                    } else {
+                        setErrorAndScroll(normalized.message);
+                    }
                     return false;
                 } finally {
                     if (session === formSessionRef.current) setIsCheckingStartDate(false);

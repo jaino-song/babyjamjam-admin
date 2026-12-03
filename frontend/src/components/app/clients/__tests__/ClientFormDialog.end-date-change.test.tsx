@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { createProblemDetails } from "@babyjamjam/shared";
+import { createProblemDetails, type ProblemOutcome } from "@babyjamjam/shared";
 import type {
   ClientEndDateChangePreview,
   ServiceRecordEditPreviewView,
@@ -124,9 +124,13 @@ const trim: ClientEndDateChangePreview = {
   preview: trimPreview,
 };
 
-function problem(code: "CLIENT_END_DATE_CHANGE_STALE" | "SERVICE_RECORD_WRITE_TARGET_CHANGED") {
+function problem(
+  code: "CLIENT_END_DATE_CHANGE_STALE" | "SERVICE_RECORD_WRITE_TARGET_CHANGED" | "INTERNAL_ERROR" | "REQUEST_CONFLICT",
+  status = 409,
+  outcome?: ProblemOutcome,
+) {
   return {
-    response: { status: 409, data: createProblemDetails({ code, status: 409, requestId: "req-end-date-1" }) },
+    response: { status, data: createProblemDetails({ code, status, outcome, requestId: "req-end-date-1" }) },
   };
 }
 
@@ -497,6 +501,41 @@ describe("ClientFormDialog end-date change", () => {
     save();
     await findSlide();
     expect(mockPost).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { reason: "a server error with an unknown outcome", cause: problem("INTERNAL_ERROR", 500, "UNKNOWN") },
+    { reason: "a refused preview request", cause: problem("REQUEST_CONFLICT", 409, "UNKNOWN") },
+  ])("lets the user try again after $reason", async ({ cause }) => {
+    mockPost.mockRejectedValueOnce(cause);
+    await openForm();
+    changeEnd();
+    save();
+
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(screen.queryByText("다시 실행하기 전에 작업 상태를 확인해 주세요.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+    expect(mockPatch).not.toHaveBeenCalled();
+
+    save();
+    await findSlide();
+    expect(mockPost).toHaveBeenCalledTimes(2);
+    expect(mockPatch).not.toHaveBeenCalled();
+  });
+
+  it("lets the user try again when the preview after a stale save fails", async () => {
+    mockPost.mockResolvedValueOnce({ data: slide }).mockRejectedValueOnce(problem("INTERNAL_ERROR", 500, "UNKNOWN"));
+    mockPatch.mockRejectedValueOnce(problem("CLIENT_END_DATE_CHANGE_STALE"));
+    await openForm();
+    changeEnd();
+    save();
+    clickIn(await findSlide(), "수정");
+
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(screen.queryByText("다시 실행하기 전에 작업 상태를 확인해 주세요.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+    expect(mockPost).toHaveBeenCalledTimes(2);
+    expect(mockPatch).toHaveBeenCalledTimes(1);
   });
 
   it("closing the preview dialog saves nothing", async () => {
