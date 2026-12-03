@@ -1,6 +1,10 @@
-import { getReadRetryDelay, isTransientReadStatus, MAX_READ_RETRIES } from "./transient-read";
+import { getReadRetryDelay, isTransientReadStatus, MAX_READ_RETRIES, READ_ATTEMPT_TIMEOUT_MS } from "./transient-read";
 
 describe("service-record transient reads", () => {
+    it("limits each read attempt to 20 seconds", () => {
+        expect(READ_ATTEMPT_TIMEOUT_MS).toBe(20_000);
+    });
+
     it("allows up to three retries with one-, two- and four-second delays", () => {
         expect(MAX_READ_RETRIES).toBe(3);
         expect([0, 1, 2].map(getReadRetryDelay)).toEqual([1000, 2000, 4000]);
