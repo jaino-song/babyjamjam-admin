@@ -2035,6 +2035,85 @@ describe("SmsRetryService", () => {
             expect(messageSenderApprovalService.ensureApproved.mock.calls[0]?.[1]).toBe(db);
         });
 
+        type SourceClaimChange = Partial<Pick<MessageLogEntity, "status" | "nextRetryAt" | "updatedAt">>;
+
+        const setFamilyWithStartedChild = (source: MessageLogEntity, sourceChange: SourceClaimChange | null) => {
+            const child = Object.assign(createSmsRetryLog(source.templateKey, 78), {
+                status: "pending", providerAcceptanceState: "started", providerCallStartedAt: new Date(0),
+                variables: { retryOfLogId: String(source.id) },
+            });
+            const family = sourceChange === null ? [child] : [Object.assign(createSmsRetryLog(), structuredClone(source), sourceChange), child];
+            // The contender appears after the manual preflight but before the branch-locked family read.
+            logRepository.findRetryFamilyInBranch.mockImplementation(async (_branch, _id, tx) => tx ? family : [source]);
+        };
+
+        const staleSources: { label: string; change: SourceClaimChange | null }[] = [
+            { label: "updatedAt changed", change: { updatedAt: new Date(0) } },
+            { label: "nextRetryAt changed", change: { nextRetryAt: null } },
+            { label: "status changed", change: { status: "pending" } },
+            { label: "source missing", change: null },
+        ];
+
+        describe.each(["automatic", "manual"] as const)("%s claim on a changed phone", invocation => {
+            it.each(staleSources)("reports a lost claim when $label", async ({ change }) => {
+                const { retryService, source, db } = changedPhone();
+                const originalError = source.errorMessage;
+                setFamilyWithStartedChild(source, change);
+                logRepository.startRetryAttempt.mockResolvedValueOnce({ kind: "lost" });
+
+                if (invocation === "automatic") {
+                    await expect(retryService.retry(source, invocation)).resolves.toBeNull();
+                } else {
+                    await expect(retryService.retryById(source.branchId!, source.id)).rejects.toMatchObject({
+                        status: 409, response: { code: "REQUEST_CONFLICT" },
+                    });
+                }
+
+                expect(logRepository.startRetryAttempt).toHaveBeenCalledTimes(1);
+                expect(logRepository.startRetryAttempt).toHaveBeenCalledWith(source, expect.objectContaining({ receiver: newReceiver }), invocation, db);
+                expect(logRepository.update).not.toHaveBeenCalled();
+                expect(source.errorMessage).toBe(originalError);
+                expect(aligoService.sendSms).not.toHaveBeenCalled();
+            });
+
+            it("keeps delivery unconfirmed when an unchanged source has a started child", async () => {
+                const { retryService, source, db } = changedPhone();
+                setFamilyWithStartedChild(source, {});
+
+                if (invocation === "automatic") {
+                    await expect(retryService.retry(source, invocation)).resolves.toBe(source);
+                    expect(source.errorMessage).toBe(CLIENT_PHONE_CHANGED_RETRY_REASON);
+                    expect(logRepository.update).toHaveBeenCalledWith(source, db);
+                } else {
+                    await expect(retryService.retryById(source.branchId!, source.id)).rejects.toMatchObject({
+                        status: 409, response: { code: "MESSAGE_RESEND_DELIVERY_UNCONFIRMED" },
+                    });
+                    expect(logRepository.update).not.toHaveBeenCalled();
+                }
+
+                expect(logRepository.startRetryAttempt).not.toHaveBeenCalled();
+                expect(aligoService.sendSms).not.toHaveBeenCalled();
+            });
+        });
+
+        it("reports a lost claim when deferral of a stale source moves no row", async () => {
+            const { retryService, source, db } = changedPhone(() => defer());
+            setFamilyWithStartedChild(source, { updatedAt: new Date(0) });
+            db.message_log.updateMany.mockResolvedValue({ count: 0 });
+            const { id, branchId, status, nextRetryAt, updatedAt, errorMessage } = source;
+
+            await expect(retryService.retry(source, "automatic")).resolves.toBeNull();
+
+            expect(db.message_log.updateMany).toHaveBeenCalledTimes(1);
+            expect(db.message_log.updateMany).toHaveBeenCalledWith({
+                where: { id, branchId, status, nextRetryAt, updatedAt }, data: { nextRetryAt: expect.any(Date) },
+            });
+            expect(source).toMatchObject({ errorMessage, nextRetryAt });
+            expect(logRepository.update).not.toHaveBeenCalled();
+            expect(logRepository.startRetryAttempt).not.toHaveBeenCalled();
+            expect(aligoService.sendSms).not.toHaveBeenCalled();
+        });
+
         const carrierResult = (smsState: string, verdict = "failure") => ({
             receiver: "01012345678", smsState, sendDate: null, verdict,
         });
@@ -2053,6 +2132,7 @@ describe("SmsRetryService", () => {
             { label: "staff reconciliation", evidence: { providerAcceptanceState: "reconciled_not_delivered", providerReconciledBy: "staff-1" } },
             { label: "history reconciliation for a wrong number", evidence: { providerAcceptanceState: "reconciled_not_delivered",
                 providerReconciledBy: historyActor, providerReconciliationReason: noSubscriberReason } },
+            { label: "one known carrier failure", evidence: carrierFailed(knownCarrierResult) },
             { label: "carrier failures with only recognized tokens", evidence: carrierFailed(knownCarrierResult, carrierResult("결번")) },
             { label: "rejected child of a rejected root", evidence: rejected, root: rejected },
         ];
@@ -2062,6 +2142,12 @@ describe("SmsRetryService", () => {
             { label: "carrier failure with an unrecognized state among known ones", evidence: carrierFailed(knownCarrierResult, unknownCarrierResult) },
             { label: "carrier failure with no failure verdict", evidence: carrierFailed(carrierResult("발송완료", "success")) },
             { label: "carrier failure with a malformed entry", evidence: carrierFailed(knownCarrierResult, { verdict: "success" }) },
+            { label: "carrier failure mixed with success", evidence: carrierFailed(knownCarrierResult, carrierResult("발송완료", "success")) },
+            { label: "carrier failure mixed with pending", evidence: carrierFailed(knownCarrierResult, carrierResult("전송중", "pending")) },
+            { label: "carrier failure mixed with missing", evidence: carrierFailed(knownCarrierResult, {
+                ...knownCarrierResult, smsState: null, sendDate: null, verdict: "missing",
+            }) },
+            { label: "carrier failure with a malformed receiver only", evidence: carrierFailed({ ...knownCarrierResult, receiver: 123 }) },
             { label: "provider acceptance without a failed carrier result", evidence: { providerAcceptanceState: "accepted" } },
             { label: "history reconciliation with an absent outcome", evidence: { providerAcceptanceState: "reconciled_not_delivered",
                 providerReconciledBy: historyActor, providerReconciliationReason: "발송 실패: 응답 없음", errorMessage: noSubscriberReason } },

@@ -110,26 +110,15 @@ function hasPositiveNonDeliveryEvidence(log: MessageLogEntity): boolean {
             return !!log.providerReconciledBy && (log.providerReconciledBy !== ALIGO_HISTORY_ACTOR
                 || log.providerReconciliationReason === ALIGO_HISTORY_NO_SUBSCRIBER_REASON);
         case "accepted": {
-            if (log.carrierResultState !== "failed" || !Array.isArray(log.carrierResults)) return false;
-            let hasFailure = false;
+            if (log.carrierResultState !== "failed" || !Array.isArray(log.carrierResults) || log.carrierResults.length === 0) return false;
             for (const result of log.carrierResults) {
                 if (!result || typeof result !== "object" || Array.isArray(result)) return false;
                 const { receiver, smsState, sendDate, verdict } = result as Record<string, unknown>;
                 if (typeof receiver !== "string" || (sendDate !== null && typeof sendDate !== "string")) return false;
-                if (verdict === "missing") {
-                    if (smsState !== null || sendDate !== null) return false;
-                    continue;
-                }
-                if (typeof smsState !== "string") return false;
-                if (verdict === "failure") {
-                    // The classifier also assigns failure to unknown final states.
-                    if (!isKnownFailure(smsState)) return false;
-                    hasFailure = true;
-                } else if (verdict !== "success" && verdict !== "pending") {
-                    return false;
-                }
+                // The classifier also assigns failure to unknown final states.
+                if (verdict !== "failure" || typeof smsState !== "string" || !isKnownFailure(smsState)) return false;
             }
-            return hasFailure;
+            return true;
         }
         default:
             return false;
@@ -1184,10 +1173,15 @@ export class SmsRetryService {
                 && !Object.prototype.hasOwnProperty.call(job.payload, "taskAutomationReference")
                 && !isManualMessageTriggerJob(job) && !this.isStaffSentRetrySource(sourceLog)) {
                 const family = await this.logRepository.findRetryFamilyInBranch(sourceLog.branchId, sourceLog.id, transaction);
-                if (!hasPositiveNonDeliveryEvidence(sourceLog) || !family.every(hasPositiveNonDeliveryEvidence)) {
-                    return { kind: "unconfirmed" };
+                const freshSource = family.find(log => log.id === sourceLog.id);
+                const readdress = { kind: "readdress", receiver: currentNormalized } as const;
+                if (!freshSource || freshSource.status !== sourceLog.status
+                    || freshSource.nextRetryAt?.getTime() !== sourceLog.nextRetryAt?.getTime()
+                    || freshSource.updatedAt.getTime() !== sourceLog.updatedAt.getTime()) {
+                    // Let the existing claim guards resolve the stale source without a supersede write.
+                    return readdress;
                 }
-                return { kind: "readdress", receiver: currentNormalized };
+                return family.every(hasPositiveNonDeliveryEvidence) ? readdress : { kind: "unconfirmed" };
             }
         }
 

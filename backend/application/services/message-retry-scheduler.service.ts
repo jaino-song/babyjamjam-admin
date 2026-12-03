@@ -176,10 +176,6 @@ export class MessageRetrySchedulerService {
                         await this.logRepository.update(log);
                     }
                 } catch (error) {
-                    if (error instanceof SmsRetryApprovalUnavailableError) {
-                        this.logger.warn(`[Retry] Sender approval unavailable for log ${log.id}; stored retry unchanged`);
-                        continue;
-                    }
                     try {
                         captureBackendError(error instanceof Error ? error : new Error("Message retry scheduler retry failed"), {
                             handled: true,
@@ -190,6 +186,10 @@ export class MessageRetrySchedulerService {
                     }
                     if (error instanceof SmsRetryTimingPolicyUnavailableError) {
                         this.logger.warn(`[Retry] Timing policy unavailable for log ${log.id}; stored retry unchanged`);
+                        continue;
+                    }
+                    if (error instanceof SmsRetryApprovalUnavailableError) {
+                        this.logger.warn(`[Retry] Sender approval unavailable for log ${log.id}; stored retry unchanged`);
                         continue;
                     }
                     let retryDelayMs: number;

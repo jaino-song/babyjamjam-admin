@@ -374,8 +374,9 @@ describeReal("SMS re-addressed retry (PostgreSQL)", () => {
                 expect(manual.value.id).toBe(child.id);
                 expect(child.variables).toMatchObject({ retryInvocation: "manual" });
                 await expect(retryCall.mock.results[automaticCall]?.value).resolves.toBeNull();
+                expect((await reloadSource(source)).errorMessage).toBe("Fixture provider rejection");
             } else {
-                expect(manual.reason).toMatchObject({ status: 409 });
+                expect(manual.reason).toMatchObject({ status: 409, response: { code: "REQUEST_CONFLICT" } });
                 expect(child.variables).toMatchObject({ retryInvocation: "automatic" });
                 await expect(retryCall.mock.results[automaticCall]?.value).resolves.toMatchObject({ id: child.id });
             }

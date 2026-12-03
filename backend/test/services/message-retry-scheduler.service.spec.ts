@@ -2,6 +2,7 @@ import { MessageRetrySchedulerService } from "application/services/message-retry
 import { SmsRetryApprovalUnavailableError, SmsRetryService } from "application/services/sms-retry.service";
 import { MessageLogEntity } from "domain/entities/message-log.entity";
 import { IMessageLogRepository } from "domain/repositories/message-log.repository.interface";
+import { captureBackendError } from "infrastructure/observability/service-record-sentry";
 import { createSchedulerLeaseMock } from "../utils/mocks/scheduler-lease.mock";
 
 jest.mock("infrastructure/observability/service-record-sentry", () => ({
@@ -137,12 +138,15 @@ describe("MessageRetrySchedulerService", () => {
         const next = createLog("aligo_sms", undefined, "trigger-78");
         const markFailed = jest.spyOn(due, "markFailed");
         const { status, nextRetryAt, attempts } = due;
-        smsRetryService.retry.mockRejectedValueOnce(new SmsRetryApprovalUnavailableError(new Error("approval read failed")));
+        const error = new SmsRetryApprovalUnavailableError(new Error("approval read failed"));
+        smsRetryService.retry.mockRejectedValueOnce(error);
         logRepository.findPendingRetriesSystemScope.mockResolvedValue([due, next]);
 
         await scheduler.retryFailedMessages();
 
         expect(smsRetryService.retry).toHaveBeenNthCalledWith(2, next, "automatic", expect.any(Function));
+        expect(captureBackendError).toHaveBeenCalledTimes(1);
+        expect(captureBackendError).toHaveBeenCalledWith(error, { handled: true, operation: "message-retry-scheduler:retry" });
         expect(markFailed).not.toHaveBeenCalled();
         expect(logRepository.update).not.toHaveBeenCalled();
         expect(due).toMatchObject({ status, nextRetryAt, attempts });
