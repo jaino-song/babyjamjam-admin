@@ -334,6 +334,22 @@ describe("ClientFormDialog end-date changes", () => {
         expect(await slideDialog()).toBeInTheDocument();
     });
 
+    it("does not save when an in-flight NONE preview resolves after the dialog closes", async () => {
+        let resolvePreview!: (response: PreviewResponse) => void;
+        preview.mockReturnValueOnce(new Promise((resolve) => { resolvePreview = resolve; }));
+        const { rerender, props } = await renderEdit();
+        save();
+        expect(preview).toHaveBeenCalledWith(client.id, previewBody);
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+
+        rerender(<ClientFormDialog {...props} open={false} />);
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        // Keep the dialog closed so reopening cannot cancel the request in this test.
+        await act(async () => { resolvePreview({ data: none }); });
+
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+    });
+
     it("drops the modal when the dialog closes", async () => {
         const { rerender, props } = await renderEdit();
         save();
