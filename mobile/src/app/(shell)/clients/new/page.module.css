@@ -310,7 +310,13 @@
   opacity: 1;
 }
 
-.loadingSelect::after {
+.pageRoot :is([data-slot="form-row"], [data-slot="autocomplete"] > div):has(> input[aria-busy="true"]),
+.pageRoot .priceInput:has(> input[aria-busy="true"]) {
+  position: relative;
+}
+
+.loadingSelect::after,
+.pageRoot :is([data-slot="form-row"], [data-slot="autocomplete"] > div, .priceInput):has(> input[aria-busy="true"])::after {
   content: "";
   position: absolute;
   top: 50%;
@@ -323,6 +329,19 @@
   border-radius: 50%;
   animation: selectSpin 0.7s linear infinite;
   pointer-events: none;
+}
+
+.pageRoot [data-slot="form-row"]:has(> input[aria-busy="true"])::after {
+  top: auto;
+  bottom: 15px;
+}
+
+.pageRoot .priceInput:has(> input[aria-busy="true"])::after {
+  right: 32px;
+}
+
+.pageRoot input[aria-busy="true"] {
+  cursor: progress;
 }
 
 @keyframes selectSpin {

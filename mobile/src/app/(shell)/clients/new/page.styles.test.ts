@@ -168,3 +168,15 @@ it("uses exact grid tracks for padded wizard actions", () => {
   expect(rule(".wizardActions")).toContain("grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);");
   expect(rule(".wizardActions > :only-child")).toContain("grid-column: 1 / -1;");
 });
+
+it("uses the existing in-control spinner for busy selects, inputs and provider pickers", () => {
+  const spinner = rule('.pageRoot :is([data-slot="form-row"], [data-slot="autocomplete"] > div, .priceInput):has(> input[aria-busy="true"])::after');
+  expect(spinner).toContain("animation: selectSpin");
+  expect(spinner).toContain("pointer-events: none;");
+  const busyControls = scanRules(css).filter(({ selector }) => selector.includes('aria-busy="true"'));
+  expect(busyControls.length).toBeGreaterThan(0);
+  expect(busyControls.every(({ selector, declarations }) => !selector.includes("data-component")
+    && declarations.every(({ name }) => !["font", "font-size"].includes(name)))).toBe(true);
+  expect(source).toContain('wrapClassName={isFieldWaiting("type") ? styles.loadingSelect : undefined}');
+  expect(source).toContain("<ButtonLoadingContent loading={isPrimaryLoading}");
+});

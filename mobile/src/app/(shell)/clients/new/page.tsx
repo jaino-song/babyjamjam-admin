@@ -61,6 +61,7 @@ import {
   resolveClientAllocationIntent,
   resolveClientBabyDraft,
   type ClientBabyDraft,
+  type ResolvedClientBabyDraft,
 } from "@/components/app/clients/client-baby-allocation";
 import {
   buildClientUpdatePayload,
@@ -126,6 +127,42 @@ const MANUAL_SCHEDULE_REQUIRED_CODE = "REALIGNMENT_REQUIRES_MANUAL_SCHEDULE";
 const PHONE_DUPLICATE_CHECK_FAILED_MESSAGE = "문제가 발생했어요. 새로고침 해주세요.";
 const FIRST_MULTI_BABY_ALLOCATION_MESSAGE = "이미 서비스 중인 고객의 아기별 기록지 배정은 PC 화면에서 해 주세요.";
 const BABY_RETIREMENT_MODAL_BASE = "mobile_clients-new_screen_root_baby-retirement-confirmation";
+
+const CONTRACT_PREFILL_LIMIT_MS = 10_000;
+const CONTRACT_PREFILL_FIELDS = [
+  "birthday", "dueDate", "address", "phone",
+  "type", "duration", "fullPrice", "grant", "actualPrice",
+  "startDate", "endDate", "primaryEmployeeId", "secondaryEmployeeId",
+] as const;
+type ContractPrefillField = typeof CONTRACT_PREFILL_FIELDS[number];
+type ContractPrefillWait = {
+  sessionKey: string;
+  deadline: number;
+  fields: ReadonlySet<ContractPrefillField>;
+  nonStaffApplied: boolean;
+};
+
+function getAllocationSaveGate({
+  shouldWriteAllocation, resolvedDraft, isEditMode, allocationVersion, type,
+}: {
+  shouldWriteAllocation: boolean;
+  resolvedDraft: ResolvedClientBabyDraft;
+  isEditMode: boolean;
+  allocationVersion?: string;
+  type: string;
+}) {
+  const problem = getClientAllocationProblem({ shouldWriteAllocation, resolvedDraft, isEditMode, allocationVersion });
+  const { payload, retiringBabies } = resolvedDraft;
+  const retirementKey = payload && retiringBabies.length > 0
+    ? JSON.stringify([type, payload.fetalType, payload.babyCount])
+    : null;
+  return {
+    problem,
+    retirementKey,
+    missingPayload: shouldWriteAllocation && (!payload || (isEditMode && !allocationVersion)),
+    requiresRetirement: (confirmed: string | null) => shouldWriteAllocation && retirementKey !== null && confirmed !== retirementKey,
+  };
+}
 
 const WIZARD_STEPS = [
   { title: "기본 정보", desc: "고객님의 기본 정보를 입력해주세요." },
@@ -324,7 +361,7 @@ export default function NewClientPage() {
   const isLoadingEditForm = isEditMode && !editingClient;
   const allocationSnapshot = editingClient && hasClientAllocationProjection(editingClient) ? editingClient : undefined;
   const allocationVersion = allocationSnapshot?.allocationVersion;
-  const { data: employees = [], isLoading: isEmployeesLoading } = useEmployees({
+  const { data: employees = [], isLoading: isEmployeesLoading, isFetching: isEmployeesFetching } = useEmployees({
     refetchOnMount: "always",
   });
   const store = useClientWizardStore();
@@ -372,11 +409,35 @@ export default function NewClientPage() {
     locale,
   });
   const { reset: resetFieldMessages } = fieldMessages;
+  const formSessionKey = isEditMode ? `edit:${editingClientId}` : "create";
+  const [contractWait, setContractWait] = useState<ContractPrefillWait | null>(null);
+  const waiting = contractWait?.sessionKey === formSessionKey ? contractWait : null;
+  const hasUserEditedServicePeriodRef = useRef(false);
+  const { data: editingContractDocument, isError: editingContractFailed } = useQuery({
+    queryKey: ["eformsign-docs", "document", editingClient?.eDocId],
+    queryFn: async () => {
+      const documentId = editingClient?.eDocId;
+      if (!documentId) {
+        throw new Error("documentId is required");
+      }
+      return eformsignApi.getDocument(documentId);
+    },
+    enabled: Boolean(isEditMode && editingClient?.eDocId),
+    staleTime: 1000 * 60,
+  });
+
+  const isContractWaiting = waiting !== null;
+  const contractPrefill = useMemo(() => isContractWaiting && editingContractDocument
+    ? buildClientEditPrefillFromEformsignDocument(editingContractDocument)
+    : null, [isContractWaiting, editingContractDocument]);
+  const contractEndDate = waiting?.fields.has("endDate") && !store.endDate && !hasUserEditedServicePeriodRef.current
+    ? toIsoDate(contractPrefill?.endDate) : "";
+  const contractStartDate = waiting?.fields.has("startDate") && !store.startDate ? toIsoDate(contractPrefill?.startDate) : "";
   // The branch holiday calendar. The service period is saved, so its
   // computations wait for `ready`; before then `calendar` is the built-in list.
   const calendarYears = useMemo(
-    () => calendarYearsForDates(store.startDate, store.endDate),
-    [store.endDate, store.startDate],
+    () => calendarYearsForDates(store.startDate || contractStartDate, store.endDate || contractEndDate),
+    [store.endDate, store.startDate, contractStartDate, contractEndDate],
   );
   const {
     calendar,
@@ -406,7 +467,7 @@ export default function NewClientPage() {
   // The auto calculation reached a year the branch calendar does not cover. The end date is
   // cleared (never left stale), a notice is shown and saving is blocked until it is resolved.
   const [endDateUnsupported, setEndDateUnsupported] = useState(false);
-  const { data: voucherYears = [] } = useVoucherYears();
+  const { data: voucherYears = [], isLoading: isVoucherYearsLoading, isFetching: isVoucherYearsFetching } = useVoucherYears();
   const resolvedVoucherYear = useMemo(
     () => voucherYear ?? resolveVoucherLookupYear(store.endDate, voucherYears),
     [store.endDate, voucherYear, voucherYears],
@@ -415,11 +476,17 @@ export default function NewClientPage() {
     () => voucherYears.map((year) => ({ value: String(year), label: `${year}년` })),
     [voucherYears],
   );
-  const voucherLookupYear = isEditMode ? resolvedVoucherYear : undefined;
+  // If an admissible contract end date will change the year, settle that year’s
+  // catalog before publishing any of the contract values.
+  const contractVoucherYear = contractEndDate && waiting?.fields.has("duration")
+    ? voucherYear ?? resolveVoucherLookupYear(contractEndDate, voucherYears)
+    : resolvedVoucherYear;
+  const voucherLookupYear = isEditMode ? contractVoucherYear : undefined;
   const {
     data: allVoucherPrices = [],
     isLoading: isAllVoucherPricesLoading,
     isFetching: isAllVoucherPricesFetching,
+    isError: isAllVoucherPricesError,
   } = useAllVoucherPrices(voucherLookupYear);
   const prefillName = useClientDialogStore((s) => s.prefillName);
   const prefillClient = useClientDialogStore((s) => s.prefillClient);
@@ -457,9 +524,7 @@ export default function NewClientPage() {
   const [hasUnknownMutationOutcome, setHasUnknownMutationOutcome] = useState(false);
   const lastInitializedFormKeyRef = useRef<string | null>(null);
   const lastHydratedIdRef = useRef<number | null>(null);
-  const lastHydratedContractDocIdRef = useRef<string | null>(null);
-  const pendingContractSecondaryIdRef = useRef<number | null>(null);
-  const hasUserEditedServicePeriodRef = useRef(false);
+  const contractPreservedDuration = useRef<{ value: number | null } | null>(null);
   // A service-day switch was flipped. It re-runs the auto end date like a duration change does, but it is
   // not a price edit, so it must not flip `hasUserEditedServicePeriodRef` (which re-baselines the prices).
   const serviceDaysEditedRef = useRef(false);
@@ -477,19 +542,6 @@ export default function NewClientPage() {
   } | null>(null);
   const submissionInFlightRef = useRef(false);
   const errorSummaryRef = useRef<HTMLDivElement>(null);
-
-  const { data: editingContractDocument } = useQuery({
-    queryKey: ["eformsign-docs", "document", editingClient?.eDocId],
-    queryFn: async () => {
-      const documentId = editingClient?.eDocId;
-      if (!documentId) {
-        throw new Error("documentId is required");
-      }
-      return eformsignApi.getDocument(documentId);
-    },
-    enabled: Boolean(isEditMode && editingClient?.eDocId),
-    staleTime: 1000 * 60,
-  });
 
   const phoneDigits = useMemo(() => store.phone.replace(/\D/g, ""), [store.phone]);
   const originalPhoneDigits = useMemo(
@@ -524,14 +576,27 @@ export default function NewClientPage() {
   };
 
 
-  const formSessionKey = isEditMode ? `edit:${editingClientId}` : "create";
+  const firstWaitingStep = waiting ? Math.min(...Array.from(waiting.fields, getClientWizardFieldStep)) : Infinity;
+  const canMoveForwardTo = (step: number) => step <= firstWaitingStep;
+  const isFieldWaiting = (field: ContractPrefillField) => waiting?.fields.has(field) === true;
+  const waitingInputProps = (field: ContractPrefillField) => isFieldWaiting(field)
+    ? { disabled: true, "aria-busy": true } as const
+    : {};
+  const waitDeadline = waiting?.deadline;
+  useEffect(() => {
+    if (waitDeadline === undefined) return;
+    const timeout = window.setTimeout(() => {
+      setContractWait((current) => current?.sessionKey === formSessionKey && current.deadline === waitDeadline ? null : current);
+    }, Math.max(0, waitDeadline - Date.now()));
+    return () => window.clearTimeout(timeout);
+  }, [formSessionKey, waitDeadline]);
 
   useEffect(() => {
     if (lastInitializedFormKeyRef.current === formSessionKey) return;
     lastInitializedFormKeyRef.current = formSessionKey;
     lastHydratedIdRef.current = null;
-    lastHydratedContractDocIdRef.current = null;
-    pendingContractSecondaryIdRef.current = null;
+    setContractWait(null);
+    contractPreservedDuration.current = null;
     hasUserEditedServicePeriodRef.current = false;
     serviceDaysEditedRef.current = false;
     editBaselineRef.current = null;
@@ -628,7 +693,6 @@ export default function NewClientPage() {
     if (!editingClient) return;
     if (lastHydratedIdRef.current === editingClient.id) return;
     lastHydratedIdRef.current = editingClient.id;
-    setOpenedClient(editingClient);
     const providerIds = getInitialClientProviderIds(editingClient);
     const nextBabyDraft = openClientBabyDraft(editingClient);
     babyDraftBaselineRef.current = nextBabyDraft;
@@ -687,11 +751,25 @@ export default function NewClientPage() {
     setField("serviceStatus", editingClient.serviceStatus ?? "pre_booking");
     setField("areaId", editingClient.areaId ?? "");
     setPricesManuallyEdited(Boolean(editingClient.fullPrice || editingClient.grant || editingClient.actualPrice));
-  }, [editingClientId, fetchedClient, setBabyDraft, setField, setPricesManuallyEdited]);
+    if (editingClient.eDocId) {
+      const hydrated = useClientWizardStore.getState();
+      const fields = new Set(CONTRACT_PREFILL_FIELDS.filter((field) => {
+        if (hydrated[field] !== null && hydrated[field] !== "") return false;
+        if ((field === "primaryEmployeeId" || field === "secondaryEmployeeId") && hydrated.serviceStatus === "terminated") return false;
+        if ((field === "type" || field === "grant" || field === "actualPrice") && !hydrated.voucherClient) return false;
+        return true;
+      }));
+      if (fields.size > 0) {
+        setContractWait({ sessionKey: formSessionKey, deadline: Date.now() + CONTRACT_PREFILL_LIMIT_MS, fields, nonStaffApplied: false });
+      }
+    }
+    setOpenedClient(editingClient);
+  }, [editingClientId, fetchedClient, formSessionKey, setBabyDraft, setField, setPricesManuallyEdited]);
 
   const {
     data: voucherPriceInfos,
     isLoading: isPriceLoading,
+    isFetching: isPriceFetching,
     isError: isVoucherPriceError,
   } = useVoucherPriceInfos(
     store.type || "",
@@ -718,108 +796,6 @@ export default function NewClientPage() {
   useEffect(() => {
     latestProviderCapacity.current = providerCapacity;
   }, [providerCapacity]);
-  useEffect(() => {
-    if (!editingClient?.eDocId || !editingContractDocument) return;
-    if (lastHydratedContractDocIdRef.current !== editingClient.eDocId) {
-      const prefill = buildClientEditPrefillFromEformsignDocument(editingContractDocument);
-      const hasPricePrefill = Boolean(prefill.fullPrice || prefill.grant || prefill.actualPrice);
-      const initialVoucherType = resolveVoucherTypeValue(prefill.type);
-      const canPrefillStaff = editingClient.serviceStatus !== "terminated";
-      const hydratedStore = useClientWizardStore.getState();
-      const canPrefillPrimary = canPrefillStaff && hydratedStore.primaryEmployeeId == null && prefill.primaryEmployeeName;
-      const canPrefillSecondary = canPrefillStaff && hydratedStore.secondaryEmployeeId == null && prefill.secondaryEmployeeName;
-
-      if ((canPrefillPrimary || canPrefillSecondary) && isEmployeesLoading) {
-        return;
-      }
-
-      if (
-        hasPricePrefill &&
-        (isAllVoucherPricesLoading || isAllVoucherPricesFetching || allVoucherPrices.length === 0)
-      ) {
-        return;
-      }
-
-      lastHydratedContractDocIdRef.current = editingClient.eDocId;
-
-      const matchedVoucherPrice = hasPricePrefill
-        ? findVoucherPriceByAmounts(allVoucherPrices, prefill)
-        : undefined;
-      const matchedDuration = matchedVoucherPrice?.duration ? Number(matchedVoucherPrice.duration) : undefined;
-      const voucherType = initialVoucherType ?? resolveVoucherTypeValue(matchedVoucherPrice?.type);
-      const voucherDuration = Number.isFinite(matchedDuration) ? matchedDuration : prefill.duration;
-
-      if (!hydratedStore.birthday && prefill.birthday) setField("birthday", normalizeBirthdayIsoDate(prefill.birthday) ?? prefill.birthday);
-      if (!hydratedStore.dueDate && prefill.dueDate) setField("dueDate", toIsoDate(prefill.dueDate));
-      if (!hydratedStore.address && prefill.address) setField("address", prefill.address);
-      if (!hydratedStore.phone && prefill.phone) setField("phone", prefill.phone);
-      if (!hydratedStore.type && voucherType) setField("type", voucherType);
-      if (hydratedStore.duration == null && voucherDuration != null) setField("duration", voucherDuration);
-      if (!hydratedStore.fullPrice && prefill.fullPrice) setField("fullPrice", prefill.fullPrice);
-      if (!hydratedStore.grant && prefill.grant) setField("grant", prefill.grant);
-      if (!hydratedStore.actualPrice && prefill.actualPrice) setField("actualPrice", prefill.actualPrice);
-      if (!hydratedStore.startDate && prefill.startDate) setField("startDate", toIsoDate(prefill.startDate));
-      if (!hydratedStore.endDate && prefill.endDate && !hasUserEditedServicePeriodRef.current) {
-        setField("endDate", toIsoDate(prefill.endDate));
-      }
-      if (canPrefillPrimary) {
-        const primary = findEmployeeByContractPrefill(employees, prefill.primaryEmployeeName, prefill.primaryEmployeePhone);
-        const assignedIds = [hydratedStore.secondaryEmployeeId, ...Object.values(hydratedStore.babyDraft.extraProviders)];
-        if (primary && !assignedIds.includes(primary.id)) setField("primaryEmployeeId", primary.id);
-      }
-      if (canPrefillSecondary) {
-        const secondary = findEmployeeByContractPrefill(employees, prefill.secondaryEmployeeName, prefill.secondaryEmployeePhone);
-        pendingContractSecondaryIdRef.current = secondary?.id ?? null;
-      }
-      if (hasPricePrefill) {
-        setPricesManuallyEdited(true);
-      }
-    }
-
-    const secondaryId = pendingContractSecondaryIdRef.current;
-    if (secondaryId === null) return;
-    const hydratedStore = useClientWizardStore.getState();
-    // Settle the contract's type and end date before applying any pending staff.
-    if (hydratedStore.type !== store.type || hydratedStore.endDate !== store.endDate) return;
-
-    pendingContractSecondaryIdRef.current = null;
-    // Allocation-aware edits require the user to pick the secondary explicitly.
-    if (showsVoucherAllocation) return;
-
-    const assignedIds = [hydratedStore.primaryEmployeeId, ...Object.values(hydratedStore.babyDraft.extraProviders)];
-    if (
-      hydratedStore.primaryEmployeeId != null &&
-      hydratedStore.secondaryEmployeeId == null &&
-      !assignedIds.includes(secondaryId)
-    ) {
-      setField("secondaryEmployeeId", secondaryId);
-    }
-  }, [
-    editingClient,
-    editingContractDocument,
-    allVoucherPrices,
-    employees,
-    isAllVoucherPricesFetching,
-    isAllVoucherPricesLoading,
-    isEmployeesLoading,
-    setField,
-    setPricesManuallyEdited,
-    showsVoucherAllocation,
-    store.actualPrice,
-    store.address,
-    store.birthday,
-    store.dueDate,
-    store.duration,
-    store.endDate,
-    store.fullPrice,
-    store.grant,
-    store.phone,
-    store.primaryEmployeeId,
-    store.secondaryEmployeeId,
-    store.startDate,
-    store.type,
-  ]);
-
   useEffect(() => {
     if (phoneDigits.length !== 11) {
       return;
@@ -911,7 +887,10 @@ export default function NewClientPage() {
     baselineDraft: babyDraftBaselineRef.current ?? babyDraft,
     voucherYear,
   });
-  const allocationProblem = getClientAllocationProblem({ shouldWriteAllocation, resolvedDraft, isEditMode, allocationVersion });
+  const allocationSaveGate = getAllocationSaveGate({
+    shouldWriteAllocation, resolvedDraft, isEditMode, allocationVersion, type: store.type,
+  });
+  const { problem: allocationProblem, retirementKey } = allocationSaveGate;
   const allocationProblemField = allocationProblem?.field === "voucherIssuanceYear" ? "voucherYear" : allocationProblem?.field;
   const showsRecordOwners = showsVoucherAllocation && resolvedDraft.allocation.status === "resolved"
     && (!isEditMode || hasSavedAllocation || shouldWriteAllocation);
@@ -929,9 +908,6 @@ export default function NewClientPage() {
       return [slot, name ? `${clientProviderLabel(slot)} · ${name}` : clientProviderLabel(slot)] as const;
     }));
   }, [employeeNames, resolvedDraft.providers]);
-  const retirementKey = resolvedDraft.payload && resolvedDraft.retiringBabies.length > 0
-    ? JSON.stringify([store.type, resolvedDraft.payload.fetalType, resolvedDraft.payload.babyCount])
-    : null;
   const {
     data: outOfPocketPriceInfos,
     isLoading: isOutOfPocketPriceLoading,
@@ -953,8 +929,10 @@ export default function NewClientPage() {
       : outOfPocketDurations.includes(store.duration)
   );
 
+  const hasPreservedContractDuration = contractPreservedDuration.current !== null
+    && store.duration === contractPreservedDuration.current.value;
   const inferredDurationFromPrices = useMemo(() => {
-    if (!store.voucherClient || !voucherPriceInfos || hasValidStoreDuration) return null;
+    if (hasPreservedContractDuration || !store.voucherClient || !voucherPriceInfos || hasValidStoreDuration) return null;
 
     const matchedVoucherPrice = findVoucherPriceByAmounts(voucherPriceInfos, {
       fullPrice: store.fullPrice,
@@ -963,7 +941,7 @@ export default function NewClientPage() {
     });
     const matchedDuration = matchedVoucherPrice?.duration ? Number(matchedVoucherPrice.duration) : undefined;
     return matchedDuration !== undefined && Number.isFinite(matchedDuration) ? matchedDuration : null;
-  }, [hasValidStoreDuration, store.actualPrice, store.fullPrice, store.grant, store.voucherClient, voucherPriceInfos]);
+  }, [hasPreservedContractDuration, hasValidStoreDuration, store.actualPrice, store.fullPrice, store.grant, store.voucherClient, voucherPriceInfos]);
   const effectiveDuration = hasValidStoreDuration ? store.duration : inferredDurationFromPrices;
   // A duration the client already carries (an edit, or a prefill) counts as chosen
   // even when it is no longer on the current price list: it stays in the select
@@ -1020,7 +998,7 @@ export default function NewClientPage() {
     : !chosenDuration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
 
   useEffect(() => {
-    if (selectedPriceInfo && !pricesManuallyEdited) {
+    if (!isLoadingEditForm && !waiting && selectedPriceInfo && !pricesManuallyEdited) {
       const fullPrice = parsePrice(selectedPriceInfo.fullPrice);
       const hasVoucherAmounts = store.voucherClient && "grant" in selectedPriceInfo && "actualPrice" in selectedPriceInfo;
       const grant = hasVoucherAmounts ? parsePrice(selectedPriceInfo.grant) : "0";
@@ -1032,10 +1010,11 @@ export default function NewClientPage() {
         openingTablePricesRef.current = { fullPrice, grant, actualPrice };
       }
     }
-  }, [selectedPriceInfo, pricesManuallyEdited, setField, store.voucherClient]);
+  }, [isLoadingEditForm, waiting, selectedPriceInfo, pricesManuallyEdited, setField, store.voucherClient]);
 
   useEffect(() => {
-    if (!store.voucherClient || !store.type || hasValidStoreDuration || !voucherPriceInfos) return;
+    if (isLoadingEditForm || (waiting && !waiting.nonStaffApplied) || hasPreservedContractDuration
+      || !store.voucherClient || !store.type || hasValidStoreDuration || !voucherPriceInfos) return;
 
     const matchedVoucherPrice = findVoucherPriceByAmounts(voucherPriceInfos, {
       fullPrice: store.fullPrice,
@@ -1047,6 +1026,9 @@ export default function NewClientPage() {
       setField("duration", matchedDuration);
     }
   }, [
+    isLoadingEditForm,
+    waiting,
+    hasPreservedContractDuration,
     hasValidStoreDuration,
     setField,
     store.actualPrice,
@@ -1117,6 +1099,125 @@ export default function NewClientPage() {
   }, [calendarReady, chosenDuration, effectiveDuration, serviceDaysKey, setField, store.endDate, store.startDate]);
 
   useEffect(() => {
+    if (!waiting || !editingClient?.eDocId) return;
+    const finish = () => setContractWait(null);
+    if (editingContractFailed || Date.now() >= waiting.deadline) {
+      finish();
+      return;
+    }
+    if (!contractPrefill) return;
+
+    const prefill = contractPrefill;
+    const { fields } = waiting;
+    const hasPricePrefill = Boolean(prefill.fullPrice || prefill.grant || prefill.actualPrice);
+    const directValues = {
+      ...prefill,
+      primaryEmployeeId: prefill.primaryEmployeeName,
+      secondaryEmployeeId: prefill.secondaryEmployeeName,
+    };
+    const hasCandidate = Array.from(fields).some((field) =>
+      Boolean(directValues[field]) || ((field === "type" || field === "duration") && hasPricePrefill),
+    );
+    if (!hasCandidate) {
+      finish();
+      return;
+    }
+    if (isEmployeesLoading || isEmployeesFetching || isVoucherYearsLoading || isVoucherYearsFetching
+      || isAllVoucherPricesLoading || isAllVoucherPricesFetching || (!calendarReady && !calendarError)) return;
+    if (hasPricePrefill && (isAllVoucherPricesError || allVoucherPrices.length === 0)) {
+      finish();
+      return;
+    }
+
+    const current = useClientWizardStore.getState();
+    // An earlier effect may have calculated an end date for a different voucher year.
+    if (current.endDate !== store.endDate || current.type !== store.type || current.duration !== store.duration) return;
+
+    if (!waiting.nonStaffApplied) {
+      const matchedPrice = hasPricePrefill ? findVoucherPriceByAmounts(allVoucherPrices, prefill) : undefined;
+      const matchedDuration = matchedPrice?.duration ? Number(matchedPrice.duration) : undefined;
+      const endDate = toIsoDate(prefill.endDate);
+      const values = {
+        birthday: normalizeBirthdayIsoDate(prefill.birthday) ?? prefill.birthday,
+        dueDate: toIsoDate(prefill.dueDate),
+        address: prefill.address,
+        phone: prefill.phone,
+        type: resolveVoucherTypeValue(prefill.type) ?? resolveVoucherTypeValue(matchedPrice?.type),
+        duration: Number.isFinite(matchedDuration) ? matchedDuration : prefill.duration,
+        fullPrice: prefill.fullPrice,
+        grant: prefill.grant,
+        actualPrice: prefill.actualPrice,
+        startDate: toIsoDate(prefill.startDate),
+        endDate: !hasUserEditedServicePeriodRef.current
+          && (fields.has("duration") || Number(endDate.slice(0, 4)) === resolvedVoucherYear) ? endDate : undefined,
+      };
+      // The opening set is fixed. Update only still-empty fields in a single store notification.
+      const patch = Object.fromEntries(Object.entries(values).filter(([field, value]) =>
+        value && fields.has(field as ContractPrefillField) && !current[field as ContractPrefillField],
+      ));
+      if (Object.keys(patch).length > 0 || hasPricePrefill) {
+        if (!fields.has("duration") && (patch.type || patch.fullPrice || patch.grant || patch.actualPrice || patch.endDate)) {
+          contractPreservedDuration.current = { value: current.duration };
+        }
+        if (!fields.has("endDate") && (patch.startDate || patch.duration)) {
+          previousServicePeriodRef.current = {
+            startDate: patch.startDate ? values.startDate : current.startDate,
+            duration: patch.duration ? values.duration : effectiveDuration,
+            serviceDaysKey,
+          };
+          endDateCalcSkippedRef.current = false;
+        }
+        useClientWizardStore.setState({ ...patch, ...(hasPricePrefill && { pricesManuallyEdited: true }) });
+      }
+      setContractWait({ ...waiting, nonStaffApplied: true });
+      return;
+    }
+
+    if (isPriceLoading || isPriceFetching) return;
+    const primary = fields.has("primaryEmployeeId") && current.primaryEmployeeId === null
+      ? findEmployeeByContractPrefill(employees, prefill.primaryEmployeeName, prefill.primaryEmployeePhone)
+      : undefined;
+    const secondary = fields.has("secondaryEmployeeId") && current.secondaryEmployeeId === null
+      ? findEmployeeByContractPrefill(employees, prefill.secondaryEmployeeName, prefill.secondaryEmployeePhone)
+      : undefined;
+    const extraIds = Object.values(current.babyDraft.extraProviders);
+    const nextPrimary = primary && ![current.secondaryEmployeeId, ...extraIds].includes(primary.id)
+      ? primary.id : current.primaryEmployeeId;
+    const nextSecondary = secondary && nextPrimary !== null && ![nextPrimary, ...extraIds].includes(secondary.id)
+      && getProviderSlotView({
+        slot: 1, capacity: providerCapacity, hasHistoricalEmployee: Boolean(historicalStaff?.[1]),
+      }) === "autocomplete" ? secondary.id : current.secondaryEmployeeId;
+    if (nextPrimary !== current.primaryEmployeeId || nextSecondary !== current.secondaryEmployeeId) {
+      const candidate = { primaryEmployeeId: nextPrimary, secondaryEmployeeId: nextSecondary };
+      const proposed = hasSavedAllocation && showsVoucherAllocation
+        ? resolveClientBabyDraft({
+          type: current.type,
+          year: resolvedVoucherYear,
+          catalogCodes: voucherPriceInfos?.flatMap(({ type }) => type ? [type] : []) ?? [],
+          draft: current.babyDraft,
+          ids: { 0: nextPrimary, 1: nextSecondary, ...current.babyDraft.extraProviders },
+          babies: allocationSnapshot?.babies ?? [],
+          historicalMaxOrdinal: allocationSnapshot?.historicalMaxOrdinal,
+        }) : null;
+      const gate = proposed && getAllocationSaveGate({
+        shouldWriteAllocation: true, resolvedDraft: proposed, isEditMode, allocationVersion,
+        type: current.type,
+      });
+      if (!gate || !(gate.problem || gate.missingPayload || gate.requiresRetirement(confirmedBabyRetirementRef.current))) {
+        useClientWizardStore.setState(candidate);
+      }
+    }
+    finish();
+  }, [
+    waiting, editingClient, editingContractFailed, contractPrefill, allVoucherPrices, employees,
+    isEmployeesLoading, isEmployeesFetching, isVoucherYearsLoading, isVoucherYearsFetching,
+    isAllVoucherPricesLoading, isAllVoucherPricesFetching, isAllVoucherPricesError, calendarReady, calendarError,
+    resolvedVoucherYear, store.type, store.endDate, store.duration, effectiveDuration, serviceDaysKey,
+    isPriceLoading, isPriceFetching, providerCapacity, historicalStaff, hasSavedAllocation, showsVoucherAllocation,
+    voucherPriceInfos, allocationSnapshot, isEditMode, allocationVersion,
+  ]);
+
+  useEffect(() => {
     if (pendingDurationConfirmation === null) return;
     if (pendingDurationConfirmation !== serviceDateDurationCheck.periodKey) {
       setPendingDurationConfirmation(null);
@@ -1134,7 +1235,6 @@ export default function NewClientPage() {
   };
 
   const changeProvider = (slot: ProviderSlot, employeeId: number | null) => {
-    if (slot === 1) pendingContractSecondaryIdRef.current = null;
     if (isEditMode && !allocationSnapshot) {
       if (slot === 0 || slot === 1) setField(CLIENT_PROVIDER_FIELDS[slot], employeeId);
       return;
@@ -1152,6 +1252,7 @@ export default function NewClientPage() {
   };
 
   const handleTypeChange = (newType: string) => {
+    contractPreservedDuration.current = null;
     hasUserEditedServicePeriodRef.current = true;
     clearAllocationFields("type", "fetalType", "babyCount");
     setField("type", newType);
@@ -1164,6 +1265,7 @@ export default function NewClientPage() {
   };
 
   const handleVoucherYearChange = (newYear: string) => {
+    contractPreservedDuration.current = null;
     hasUserEditedServicePeriodRef.current = true;
     clearAllocationFields("voucherYear", "type");
     const parsedYear = Number(newYear);
@@ -1177,12 +1279,14 @@ export default function NewClientPage() {
   };
 
   const handlePriceChange = (field: "fullPrice" | "grant" | "actualPrice", value: string) => {
+    contractPreservedDuration.current = null;
     hasUserEditedServicePeriodRef.current = true;
     setPricesManuallyEdited(true);
     setField(field, value);
   };
 
   const handleVoucherClientChange = (voucherClient: boolean) => {
+    contractPreservedDuration.current = null;
     hasUserEditedServicePeriodRef.current = true;
     clearAllocationFields("type");
     setPricesManuallyEdited(false);
@@ -1254,7 +1358,7 @@ export default function NewClientPage() {
   };
 
   const handleStepChange = (newStep: number) => {
-    if (newStep > currentStep && !validateStep(currentStep)) return;
+    if (newStep > currentStep && (!canMoveForwardTo(newStep) || !validateStep(currentStep))) return;
     setCurrentStep(newStep);
   };
 
@@ -1452,7 +1556,7 @@ export default function NewClientPage() {
   ) => {
     if (submissionInFlightRef.current || hasUnknownMutationOutcome
       || startDateConfirmation || startDateRetryInFlightRef.current
-      || hasStaleAllocation || isLoadingEditForm) return;
+      || hasStaleAllocation || isLoadingEditForm || waiting) return;
     setAllocationSaveMessage(null);
     setAllocationBodyTooLarge(false);
     // The saved period and its duration check depend on the branch calendar.
@@ -1471,7 +1575,7 @@ export default function NewClientPage() {
 
     setPendingUnavailableEmployeeConfirmation(null);
     const submittedAllocation = shouldWriteAllocation ? resolvedDraft.payload : undefined;
-    if (shouldWriteAllocation && (!submittedAllocation || (isEditMode && !allocationVersion))) {
+    if (allocationSaveGate.missingPayload) {
       setPendingDurationConfirmation(null);
       setAllocationSaveMessage(CLIENT_ALLOCATION_STALE_MESSAGE);
       return;
@@ -1487,7 +1591,7 @@ export default function NewClientPage() {
       setAllocationSaveMessage(FIRST_MULTI_BABY_ALLOCATION_MESSAGE);
       return;
     }
-    if (submittedAllocation && retirementKey !== null && confirmedBabyRetirementRef.current !== retirementKey) {
+    if (allocationSaveGate.requiresRetirement(confirmedBabyRetirementRef.current)) {
       setPendingDurationConfirmation(null);
       setPendingBabyRetirement(retirementKey);
       return;
@@ -1614,7 +1718,15 @@ export default function NewClientPage() {
         // Send only what the user changed since the form was opened; see `editBaselineRef`.
         updateDto = buildClientUpdatePayload({
           baseline: editBaseline,
-          current: currentForm,
+          current: {
+            ...currentForm,
+            primaryEmployeeId: getProviderSlotView({
+              slot: 0, capacity: providerCapacity, hasHistoricalEmployee: Boolean(historicalStaff?.[0]),
+            }) === "autocomplete" ? currentForm.primaryEmployeeId : editBaseline.primaryEmployeeId,
+            secondaryEmployeeId: getProviderSlotView({
+              slot: 1, capacity: providerCapacity, hasHistoricalEmployee: Boolean(historicalStaff?.[1]),
+            }) === "autocomplete" ? currentForm.secondaryEmployeeId : editBaseline.secondaryEmployeeId,
+          },
           allowBusinessDayMismatch: hasMismatch && confirmedPeriod === periodKey,
           allocation: submittedAllocation && allocationVersion
             ? { ...submittedAllocation, expectedAllocationVersion: allocationVersion }
@@ -1763,6 +1875,7 @@ export default function NewClientPage() {
 
     const targetStep = getClientWizardFieldStep(fieldId);
     if (targetStep !== activeStep) {
+      if (targetStep > activeStep && !canMoveForwardTo(targetStep)) return;
       setCurrentStep(targetStep);
       window.setTimeout(focusTarget, 0);
       return;
@@ -1773,6 +1886,7 @@ export default function NewClientPage() {
 
   const goBackToClients = () => {
     if (isSaving) return;
+    if (isContractWaiting) setContractWait(null);
     router.push(clientsReturnHref);
   };
 
@@ -1790,7 +1904,9 @@ export default function NewClientPage() {
     handleStepChange(activeStep + 1);
   };
 
-  const isPrimaryDisabled = isSaving || isLoadingEditForm || hasUnknownMutationOutcome
+  const isWaitingForPrimaryAction = isContractWaiting && (isLastStep || !canMoveForwardTo(activeStep + 1));
+  const isPrimaryLoading = isSaving || isWaitingForPrimaryAction;
+  const isPrimaryDisabled = isPrimaryLoading || isLoadingEditForm || hasUnknownMutationOutcome
     || (isLastStep && (hasStaleAllocation || !calendarReady || endDateUnsupported));
   const fetalTypeMessage = allocationMessage("fetalType")
     ?? (resolvedDraft.minimumCount === undefined ? allocationMessage("babyCount") : null);
@@ -1940,6 +2056,7 @@ export default function NewClientPage() {
                     <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_phone-field" label="연락처" htmlFor="phone" required slot={phoneMessage}>
                       <Input
                         id="phone"
+                        {...waitingInputProps("phone")}
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_phone-field_phone-input"
                         value={store.phone}
                         onChange={(e) => setField("phone", formatKoreanPhoneNumber(e.target.value))}
@@ -1959,6 +2076,7 @@ export default function NewClientPage() {
                     <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field" label="생년월일" htmlFor="birthday" required slot={fieldMessages.slot("birthday")}>
                       <Input
                         id="birthday"
+                        {...waitingInputProps("birthday")}
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field_birthday-input"
                         value={store.birthday}
                         onChange={(e) => setField("birthday", formatIsoDateInput(e.target.value))}
@@ -1974,6 +2092,7 @@ export default function NewClientPage() {
                     <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field" label="출산 예정일" htmlFor="dueDate" slot={fieldMessages.slot("dueDate")}>
                       <Input
                         id="dueDate"
+                        {...waitingInputProps("dueDate")}
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field_due-date-input"
                         value={store.dueDate}
                         onChange={(e) => setField("dueDate", formatIsoDateInput(e.target.value))}
@@ -2004,6 +2123,7 @@ export default function NewClientPage() {
                     <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_address-field" label="주소" htmlFor="address" slot={fieldMessages.slot("address")}>
                       <Input
                         id="address"
+                        {...waitingInputProps("address")}
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_address-field_address-input"
                         value={store.address}
                         onChange={(e) => setField("address", e.target.value)}
@@ -2026,6 +2146,7 @@ export default function NewClientPage() {
                         <TogglePill
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_customer-type-field_toggle"
                         value={store.voucherClient}
+                        disabled={Boolean(waiting)}
                         onValueChange={handleVoucherClientChange}
                         leftLabel="바우처 고객"
                         rightLabel="자부담 고객"
@@ -2044,6 +2165,7 @@ export default function NewClientPage() {
                     {store.voucherClient ? <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-year-field" label="바우처 연도" htmlFor="voucherYear" slot={allocationMessage("voucherYear")}>
                       <FormNativeSelect
                         id="voucherYear"
+                        disabled={Boolean(waiting)}
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-year-field_select-wrap"
                         value={resolvedVoucherYear.toString()}
                         onValueChange={handleVoucherYearChange}
@@ -2054,6 +2176,10 @@ export default function NewClientPage() {
                     {store.voucherClient ? <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-type-field" label="바우처 유형" htmlFor="type" slot={allocationMessage("type")}>
                       <FormNativeSelect
                         id="type"
+                        disabled={Boolean(waiting)}
+                        aria-busy={isFieldWaiting("type") || undefined}
+                        hideIcon={isFieldWaiting("type")}
+                        wrapClassName={isFieldWaiting("type") ? styles.loadingSelect : undefined}
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_voucher-type-field_select-wrap"
                         value={store.type}
                         onValueChange={handleTypeChange}
@@ -2130,18 +2256,20 @@ export default function NewClientPage() {
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_duration-field_select-wrap"
                         value={chosenDuration?.toString() || ""}
                         onValueChange={(value) => {
+                          contractPreservedDuration.current = null;
                           hasUserEditedServicePeriodRef.current = true;
                           setField("duration", value ? Number(value) : null);
                           setPricesManuallyEdited(false);
                         }}
-                        disabled={store.voucherClient
+                        disabled={isFieldWaiting("duration") || (store.voucherClient
                           ? !store.type || isPriceLoading || isVoucherPriceUnavailable
-                          : isOutOfPocketPriceLoading || isOutOfPocketPriceError}
-                        hideIcon={store.voucherClient ? isPriceLoading : isOutOfPocketPriceLoading}
-                        className={(store.voucherClient ? isPriceLoading : isOutOfPocketPriceLoading)
+                          : isOutOfPocketPriceLoading || isOutOfPocketPriceError)}
+                        aria-busy={isFieldWaiting("duration") || undefined}
+                        hideIcon={isFieldWaiting("duration") || (store.voucherClient ? isPriceLoading : isOutOfPocketPriceLoading)}
+                        className={!isFieldWaiting("duration") && (store.voucherClient ? isPriceLoading : isOutOfPocketPriceLoading)
                           ? "disabled:!bg-transparent disabled:!opacity-100"
                           : undefined}
-                        wrapClassName={(store.voucherClient ? isPriceLoading : isOutOfPocketPriceLoading)
+                        wrapClassName={isFieldWaiting("duration") || (store.voucherClient ? isPriceLoading : isOutOfPocketPriceLoading)
                           ? styles.loadingSelect
                           : undefined}
                         options={[
@@ -2170,14 +2298,17 @@ export default function NewClientPage() {
                         : slot === 1 ? editingClient?.secondaryEmployee : undefined;
                       const label = clientProviderLabel(slot);
                       const controlProps = allocationControlProps(field, message);
+                      const busy = (slot === 0 || slot === 1) && isFieldWaiting(CLIENT_PROVIDER_FIELDS[slot]);
                       return (
                         <Field key={slot} data-component={base} label={label} htmlFor={field} slot={message}>
                           {view === "disabled" ? (
-                            <Input id={field} data-component={`${base}_input`} disabled value={historicalEmployee?.name ?? ""} error={Boolean(message)} {...controlProps} />
+                            <Input id={field} data-component={`${base}_input`} disabled aria-busy={busy || undefined} value={historicalEmployee?.name ?? ""} error={Boolean(message)} {...controlProps} />
                           ) : (
                             <EmployeeAutocomplete
                               data-component={`${base}_autocomplete`}
                               refreshOnMount
+                              disabled={busy || undefined}
+                              aria-busy={busy || undefined}
                               value={providerIds[slot]}
                               fallbackLabel={legacyEmployee?.id === providerIds[slot] ? legacyEmployee?.name : undefined}
                               onChange={(id) => changeProvider(slot, id)}
@@ -2241,12 +2372,13 @@ export default function NewClientPage() {
                       <div className={styles.priceInput} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_full-price-field_input-wrap">
                         <Input
                           id="fullPrice"
+                          {...waitingInputProps("fullPrice")}
                           data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_full-price-field_input-wrap_input"
                           value={arePriceInputsLocked ? "" : formatPrice(store.fullPrice)}
                           onChange={(e) => handlePriceChange("fullPrice", e.target.value.replace(/,/g, ""))}
                           inputMode="numeric"
                           placeholder="0"
-                          disabled={arePriceInputsLocked}
+                          disabled={isFieldWaiting("fullPrice") || arePriceInputsLocked}
                           error={fieldErrorMessageIds.fullPrice.length > 0}
                           aria-invalid={fieldErrorMessageIds.fullPrice.length > 0}
                           aria-describedby={fieldErrorMessageIds.fullPrice.join(" ") || undefined}
@@ -2258,6 +2390,7 @@ export default function NewClientPage() {
                       <div className={styles.priceInput} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_grant-field_input-wrap">
                         <Input
                           id="grant"
+                          {...waitingInputProps("grant")}
                           data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_grant-field_input-wrap_input"
                           value={formatPrice(store.grant)}
                           onChange={(e) => handlePriceChange("grant", e.target.value.replace(/,/g, ""))}
@@ -2274,6 +2407,7 @@ export default function NewClientPage() {
                       <div className={styles.priceInput} data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_actual-price-field_input-wrap">
                         <Input
                           id="actualPrice"
+                          {...waitingInputProps("actualPrice")}
                           data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_actual-price-field_input-wrap_input"
                           value={formatPrice(store.actualPrice)}
                           onChange={(e) => handlePriceChange("actualPrice", e.target.value.replace(/,/g, ""))}
@@ -2352,6 +2486,7 @@ export default function NewClientPage() {
                     <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_start-date-field" label="시작일" htmlFor="startDate" slot={fieldMessages.slot("startDate")}>
                       <Input
                         id="startDate"
+                        {...waitingInputProps("startDate")}
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_start-date-field_start-date-input"
                         value={store.startDate}
                         onChange={(e) => {
@@ -2370,6 +2505,7 @@ export default function NewClientPage() {
                     <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_end-date-field" label="종료일" htmlFor="endDate" slot={fieldMessages.slot("endDate")}>
                       <Input
                         id="endDate"
+                        {...waitingInputProps("endDate")}
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_end-date-field_end-date-input"
                         value={store.endDate}
                         onChange={(e) => {
@@ -2406,12 +2542,12 @@ export default function NewClientPage() {
               <button
                 type="button"
                 onClick={handleNext}
-                disabled={isSaving || isPrimaryDisabled}
-                aria-busy={isSaving || undefined}
-                data-loading={isSaving ? "" : undefined}
-                className={cn(isSaving && "relative", styles.wizardButton, styles.primaryButton)}
+                disabled={isPrimaryDisabled}
+                aria-busy={isPrimaryLoading || undefined}
+                data-loading={isPrimaryLoading ? "" : undefined}
+                className={cn(isPrimaryLoading && "relative", styles.wizardButton, styles.primaryButton)}
               >
-                <ButtonLoadingContent loading={isSaving} loadingLabel={isEditMode ? "저장 중" : "등록 중"}>
+                <ButtonLoadingContent loading={isPrimaryLoading} loadingLabel={isWaitingForPrimaryAction ? undefined : isEditMode ? "저장 중" : "등록 중"}>
                   {isLastStep ? (isEditMode ? "저장" : "등록") : "다음"}
                 </ButtonLoadingContent>
               </button>
