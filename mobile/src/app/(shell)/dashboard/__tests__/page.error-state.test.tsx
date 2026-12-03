@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import DashboardPage from "../page";
@@ -6,6 +6,7 @@ import { useInfiniteClients } from "@/hooks/useInfiniteClients";
 import { useDashboardAnalytics } from "@/hooks/useDashboardAnalytics";
 import { useClientMessageHistory } from "@/hooks/useClientMessageHistory";
 import { ClientDetailContent } from "@/components/app/clients/client-detail";
+import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
 
 jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("@/hooks/useIssueContract", () => ({ useIssueContract: () => jest.fn() }));
@@ -24,7 +25,7 @@ jest.mock("@/hooks/useClientMessageHistory", () => ({ useClientMessageHistory: j
 jest.mock("@/hooks/useListInfiniteScroll", () => ({ useListInfiniteScroll: () => ({ visibleCount: 8, isInitialLoad: true, hasMore: false }) }));
 jest.mock("@/components/app/clients/ClientFormDialog", () => ({ ClientFormDialog: () => null }));
 jest.mock("@/components/app/clients/client-detail", () => ({ ClientDetailContent: jest.fn(() => null) }));
-jest.mock("@/components/app/ui/MobileTwoButtonModal", () => ({ MobileTwoButtonModal: () => null }));
+jest.mock("@/components/app/ui/MobileTwoButtonModal", () => ({ MobileTwoButtonModal: jest.fn(() => null) }));
 jest.mock("@/components/app/mobile-redesign/detail-sheet", () => ({ MobileDetailSheet: ({ list, detail }: { list: ReactNode; detail: ReactNode }) => <>{list}{detail}</> }));
 
 const clientsQuery = jest.mocked(useInfiniteClients);
@@ -42,6 +43,20 @@ beforeEach(() => {
   historyQuery.mockReturnValue({ notificationLogs: [], hasMore: false, isLoading: false, isError: false, isFetching: false, refetch: jest.fn() } as unknown as ReturnType<typeof useClientMessageHistory>);
   clientsQuery.mockReturnValue({ allClients: [], isLoading: false, isError: false, isFetching: false, refetch: retryClients } as unknown as ReturnType<typeof useInfiniteClients>);
   analyticsQuery.mockReturnValue({ data: { activeClients: 0, upcomingThisMonth: 0, contractsPendingSignature: 0, contractsNotSent: 0 }, isLoading: false, isError: false, isFetching: false, refetch: retryAnalytics } as unknown as ReturnType<typeof useDashboardAnalytics>);
+});
+
+it("passes the full client deletion question to the dashboard modal", () => {
+  clientsQuery.mockReturnValue({ allClients: [cachedClient], isLoading: false } as unknown as ReturnType<typeof useInfiniteClients>);
+  render(<DashboardPage />);
+  fireEvent.click(screen.getByText(cachedClient.name));
+  const props = detailContent.mock.lastCall?.[0];
+  expect(props?.onDelete).toBeDefined();
+  act(() => { props?.onDelete?.(cachedClient.id); });
+
+  expect(jest.mocked(MobileTwoButtonModal).mock.lastCall?.[0]).toMatchObject({
+    open: true,
+    description: "삭제한 고객은 목록에서 사라지고 복구할 수 없어요. 고객을 삭제하시겠어요?",
+  });
 });
 
 it("retries the failed client query and recovers to a real empty result", () => {

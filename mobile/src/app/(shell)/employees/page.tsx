@@ -357,7 +357,7 @@ export default function EmployeesPage() {
         data-component="mobile_employees_detail-sheet_delete-modal"
         open={deleteTarget != null}
         title={t(locale, "employees.delete-confirm.title")}
-        description={t(locale, "employees.delete-confirm.message")}
+        description={`${t(locale, "employees.delete-confirm.message")} ${t(locale, "employees.delete-confirm.title")}`}
         cancelLabel={t(locale, "common.cancel")}
         confirmLabel={t(locale, "common.delete")}
         loading={deleteEmployee.isPending}

@@ -323,7 +323,7 @@ export function useClientDetailController({
       data-component={`${dataComponent}_delete-confirm-modal`}
       open={deleteTargetClientId != null && deleteTargetClientId === resolvedClientId}
       title={t(locale, "common.delete")}
-      description={t(locale, "clients.delete-confirm")}
+      description={`${t(locale, "clients.delete-confirm")} ${t(locale, "clients.delete-confirm-question")}`}
       cancelLabel={t(locale, "common.cancel")}
       confirmLabel={t(locale, "common.delete")}
       loading={deleteClient.isPending}

@@ -510,8 +510,8 @@ describe("contract void workflow", () => {
     renderVoid();
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: CONTRACT_VOID_COPY.action }));
-    expect(screen.getByRole("dialog")).toHaveTextContent(CONTRACT_VOID_COPY.confirmTitle);
-    expect(screen.getByRole("dialog")).toHaveTextContent(CONTRACT_VOID_COPY.confirmDescription);
+    const dialog = screen.getByRole("dialog", { name: CONTRACT_VOID_COPY.confirmTitle });
+    expect(dialog).toHaveAccessibleDescription("파기하면 되돌릴 수 없습니다. 서명 전 계약서는 서명 링크도 함께 취소됩니다. 계약을 파기할까요?");
     expect(screen.getByRole("button", { name: CONTRACT_VOID_COPY.cancel })).toHaveFocus();
     await user.click(screen.getByRole("button", { name: CONTRACT_VOID_COPY.cancel }));
     expect(eformsignApi.voidDocument).not.toHaveBeenCalled();

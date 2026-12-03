@@ -12,6 +12,7 @@ import {
 } from "@/hooks/useEmployees";
 import { useInfiniteEmployees } from "@/hooks/useInfiniteEmployees";
 import { GROUPS } from "@/lib/employee/list-helpers";
+import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
 
 const mockRefetchWorkHistory = jest.fn();
 const mockFetchNextPage = jest.fn();
@@ -42,13 +43,15 @@ jest.mock("@/components/app/employees/EmployeeFormDialog", () => ({
 }));
 
 jest.mock("@/components/app/ui/MobileTwoButtonModal", () => ({
-  MobileTwoButtonModal: () => null,
+  MobileTwoButtonModal: jest.fn(() => null),
 }));
 
 jest.mock("@/components/ui/dropdown-menu", () => ({
   DropdownMenu: ({ children }: { children: ReactNode }) => <>{children}</>,
   DropdownMenuContent: ({ children }: { children: ReactNode }) => <>{children}</>,
-  DropdownMenuItem: ({ children }: { children: ReactNode }) => <>{children}</>,
+  DropdownMenuItem: ({ children, onClick }: { children: ReactNode; onClick: () => void }) => (
+    <button type="button" onClick={onClick}>{children}</button>
+  ),
   DropdownMenuTrigger: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
 
@@ -118,7 +121,7 @@ jest.mock("@/components/app/mobile-redesign/detail-sheet", () => ({
   InfoRow: ({ label, value }: { label: string; value: ReactNode }) => (
     <div>{label}: {value}</div>
   ),
-  MobileDetailHeader: ({ title }: { title: string }) => <h1>{title}</h1>,
+  MobileDetailHeader: ({ title, menu }: { title: string; menu?: ReactNode }) => <><h1>{title}</h1>{menu}</>,
   MobileDetailPage: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   MobileDetailSheet: ({ list, detail }: { list: ReactNode; detail: ReactNode }) => (
     <div>{list}{detail}</div>
@@ -159,7 +162,9 @@ jest.mock("@/hooks/useListInfiniteScroll", () => ({
 }));
 
 jest.mock("@/lib/i18n/translations", () => ({
-  t: () => "알 수 없음",
+  t: (locale: "ko" | "en", key: string) => key.startsWith("employees.delete-confirm.")
+    ? jest.requireActual("@/lib/i18n/translations").t(locale, key)
+    : "알 수 없음",
 }));
 
 const mockedUseInfiniteEmployees = jest.mocked(useInfiniteEmployees);
@@ -231,6 +236,15 @@ describe("EmployeesPage work history query states", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockedUseEmployeeWorkHistory.mockReturnValue(makeWorkHistoryResult());
+  });
+
+  it("passes the full provider deletion question to the modal", () => {
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "삭제" }));
+    expect(jest.mocked(MobileTwoButtonModal).mock.lastCall?.[0]).toMatchObject({
+      open: true,
+      description: "삭제한 제공인력은 목록에서 사라져요. 제공인력을 삭제하시겠어요?",
+    });
   });
 
   it("keeps cached history rows visible and offers a polite retry after refetch failure", () => {

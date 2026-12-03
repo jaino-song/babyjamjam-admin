@@ -5,6 +5,16 @@ import type { ReactNode } from "react";
 
 import { ActionRow } from "@/components/ui/action-row";
 import { Button, type ButtonProps } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+
+import {
+  TWO_BUTTON_MODAL_ACTIONS,
+  TWO_BUTTON_MODAL_BUTTON,
+  TWO_BUTTON_MODAL_HEADER,
+  TWO_BUTTON_MODAL_HIDDEN_TITLE,
+  TWO_BUTTON_MODAL_QUESTION,
+  TWO_BUTTON_MODAL_SURFACE,
+} from "./two-button-modal-look";
 
 const SOURCE_COMPONENT = "MobileTwoButtonModal";
 
@@ -47,6 +57,7 @@ export function MobileTwoButtonModal({
   onConfirm,
 }: MobileTwoButtonModalProps) {
   const sub = (suffix: string) => `${dataComponent}_${suffix}`;
+  const hasDescription = typeof description === "string" && description.length > 0;
   const confirmButton = (
     <Button
       data-component={sub("confirm-button")}
@@ -55,7 +66,7 @@ export function MobileTwoButtonModal({
       disabled={loading || confirmDisabled}
       loading={loading}
       loadingLabel={loadingLabel}
-      className="min-w-0 flex-[2_1_0]"
+      className={TWO_BUTTON_MODAL_BUTTON}
     >
       {confirmLabel}
     </Button>
@@ -63,10 +74,10 @@ export function MobileTwoButtonModal({
   const cancelButton = (
     <Button
       data-component={sub("cancel-button")}
-      variant="outline"
+      variant="neutral"
       onClick={onCancel}
       disabled={loading || cancelDisabled}
-      className="min-w-0 flex-1"
+      className={TWO_BUTTON_MODAL_BUTTON}
     >
       {cancelLabel}
     </Button>
@@ -83,28 +94,34 @@ export function MobileTwoButtonModal({
           data-component={dataComponent}
           data-source-component={SOURCE_COMPONENT}
           aria-busy={loading}
-          className="fixed top-1/2 left-1/2 z-[201] grid w-[calc(100vw-2.5rem)] max-w-[340px] -translate-x-1/2 -translate-y-1/2 gap-3 rounded-2xl border bg-background p-5 shadow-lg outline-none duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=open]:fade-in-0 data-[state=closed]:fade-out-0 data-[state=open]:zoom-in-95 data-[state=closed]:zoom-out-95"
+          {...(!hasDescription && { "aria-describedby": undefined })}
+          className={cn(
+            TWO_BUTTON_MODAL_SURFACE,
+            "fixed top-1/2 left-1/2 z-[201] -translate-x-1/2 -translate-y-1/2 outline-none duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=open]:fade-in-0 data-[state=closed]:fade-out-0 data-[state=open]:zoom-in-95 data-[state=closed]:zoom-out-95",
+          )}
         >
           <div
-            className="flex flex-col gap-1 text-left"
+            className={TWO_BUTTON_MODAL_HEADER}
             data-component={sub("header")}
             data-testid="mobile-two-button-modal-header"
           >
             <DialogPrimitive.Title
               data-component={sub("title")}
-              className="break-keep [overflow-wrap:anywhere] text-center text-base font-bold text-v3-dark"
+              className={hasDescription ? TWO_BUTTON_MODAL_HIDDEN_TITLE : TWO_BUTTON_MODAL_QUESTION}
             >
               {title}
             </DialogPrimitive.Title>
-            <DialogPrimitive.Description
-              data-component={sub("description")}
-              className="break-keep [overflow-wrap:anywhere] text-sm leading-5 text-v3-text-muted"
-            >
-              {description}
-            </DialogPrimitive.Description>
+            {hasDescription && (
+              <DialogPrimitive.Description
+                data-component={sub("description")}
+                className={TWO_BUTTON_MODAL_QUESTION}
+              >
+                {description}
+              </DialogPrimitive.Description>
+            )}
           </div>
           {children}
-          <ActionRow className="mt-2 gap-2" data-component={sub("actions")}>
+          <ActionRow className={TWO_BUTTON_MODAL_ACTIONS} data-component={sub("actions")}>
             {cancelButton}
             {confirmButton}
           </ActionRow>
