@@ -23,6 +23,7 @@ const offset = (date: Date, days: number): string => {
     copy.setUTCDate(copy.getUTCDate() + days);
     return isoDate(copy)!;
 };
+export { offset as offsetServiceRecordDate };
 
 interface PeriodParams {
     branchId: string;
@@ -40,7 +41,7 @@ interface PeriodFitResult {
 
 type PeriodFitDay = Pick<service_record_day, "locked" | "caseSessionIndex" | "sessionIndex" | "serviceDate" | "periodMismatchKeptAt">;
 
-function isOutOfPeriodDay(
+export function isOutOfPeriodDay(
     day: PeriodFitDay,
     record: { startDate: Date | null; endDate: Date | null },
     total: number,
