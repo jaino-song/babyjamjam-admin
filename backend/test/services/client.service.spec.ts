@@ -152,7 +152,7 @@ describe("ClientService", () => {
                 findMany: jest.fn().mockResolvedValue([]),
                 update: jest.fn(),
             },
-            service_record_day: { updateMany: jest.fn() },
+            service_record_day: { findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn() },
             area: {
                 findFirst: jest.fn().mockResolvedValue({ id: "incheon" }),
             },
@@ -4839,18 +4839,270 @@ describe("ClientService", () => {
             Object.assign(lockedClient, { id: 1 });
             Object.assign(openClient, { id: 2 });
             listClientsUsecase.execute.mockResolvedValue([lockedClient, openClient]);
-            prismaService.service_record_case.findMany.mockResolvedValue([{ clientId: 1 }]);
+            prismaService.service_record_case.findMany.mockImplementation(async ({ where }) =>
+                where.status?.in ? [{ clientId: 1 }] : [],
+            );
 
             const result = await service.findAll(branchId);
 
             expect(result.map((client) => [client.id, client.serviceRecordPeriodLocked])).toEqual([[1, true], [2, false]]);
-            expect(prismaService.service_record_case.findMany).toHaveBeenCalledTimes(1);
+            expect(prismaService.service_record_case.findMany.mock.calls.filter(([args]) => args.where.status?.in))
+                .toHaveLength(1);
             expect(prismaService.service_record_case.findMany).toHaveBeenCalledWith({
                 where: {
                     clientId: { in: [1, 2] },
                     status: { in: ["FINALIZING", "FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"] },
                 },
                 select: { clientId: true },
+            });
+        });
+
+        describe("servicePeriodMismatch", () => {
+            const periodCase = (overrides: Partial<Pick<Prisma.service_record_caseGetPayload<{
+                include: { baby: { select: { active: true } } };
+            }>, "id" | "branchId" | "clientId" | "status" | "startDate" | "endDate" | "babyId" | "baby"
+                | "requiredSessionCount" | "currentRevisionId" | "currentUsableRevisionId"
+                | "currentUsableDocumentVersion" | "plannedSessions">> = {}) => ({
+                id: "case-1",
+                branchId,
+                clientId: 1,
+                status: "IN_PROGRESS",
+                startDate: new Date("2026-03-16"),
+                endDate: new Date("2026-03-20"),
+                babyId: null,
+                baby: null,
+                requiredSessionCount: 5,
+                currentRevisionId: null,
+                currentUsableRevisionId: null,
+                currentUsableDocumentVersion: null,
+                plannedSessions: null,
+                ...overrides,
+            });
+
+            const periodDay = (overrides: Partial<Pick<Prisma.service_record_dayGetPayload<object>,
+                "id" | "branchId" | "serviceRecordCaseId" | "serviceDate" | "locked" | "periodMismatchKeptAt"
+                | "caseSessionIndex" | "sessionIndex">> = {}) => ({
+                id: "day-1",
+                branchId,
+                serviceRecordCaseId: "case-1",
+                serviceDate: new Date("2026-03-21"),
+                locked: true,
+                periodMismatchKeptAt: null,
+                caseSessionIndex: 5,
+                sessionIndex: 1,
+                ...overrides,
+            });
+
+            const stubCaseRead = (rows: ReturnType<typeof periodCase>[]) =>
+                prismaService.service_record_case.findMany.mockImplementation(findManyFrom(rows));
+            const stubDayRead = (rows: ReturnType<typeof periodDay>[]) =>
+                prismaService.service_record_day.findMany.mockImplementation(findManyFrom(rows));
+            const client = (id: number, allowSaturdayService = false) =>
+                Object.assign(createClientEntity(), { id, allowSaturdayService });
+
+            beforeEach(() => {
+                listClientsUsecase.execute.mockResolvedValue([client(1)]);
+                jest.mocked(holidayCalendar.forBranch).mockResolvedValue(branchCalendar2026([]));
+            });
+
+            // Verify the rows returned by the reader as well as the output bit. The
+            // in-memory guard alone could hide an accidentally widened query.
+            it.each([
+                { name: "one day after the end", day: periodDay(), fetched: true, flag: true },
+                { name: "seven days before the start", day: periodDay({ serviceDate: new Date("2026-03-09") }), fetched: true, flag: true },
+                { name: "seven days after the end", day: periodDay({ serviceDate: new Date("2026-03-27") }), fetched: true, flag: true },
+                { name: "kept", day: periodDay({ periodMismatchKeptAt: new Date("2026-03-22") }), fetched: false, flag: false },
+                { name: "unlocked", day: periodDay({ locked: false }), fetched: false, flag: false },
+                { name: "at the start", day: periodDay({ serviceDate: new Date("2026-03-16") }), fetched: false, flag: false },
+                { name: "at the end", day: periodDay({ serviceDate: new Date("2026-03-20") }), fetched: false, flag: false },
+                { name: "eight days before the start", day: periodDay({ serviceDate: new Date("2026-03-08") }), fetched: false, flag: false },
+                { name: "eight days after the end", day: periodDay({ serviceDate: new Date("2026-03-28") }), fetched: false, flag: false },
+                { name: "from a different case", day: periodDay({ serviceRecordCaseId: "other-case" }), fetched: false, flag: false },
+                { name: "from a different branch", day: periodDay({ branchId: "org-2" }), fetched: false, flag: false },
+                { name: "above the total", day: periodDay({ caseSessionIndex: 6 }), fetched: true, flag: false },
+            ])("applies the day read filter to a day $name", async ({ day, fetched, flag }) => {
+                stubCaseRead([periodCase()]);
+                stubDayRead([day]);
+
+                const [row] = await service.findAll(branchId);
+
+                expect(await prismaService.service_record_day.findMany.mock.results[0]?.value).toEqual(fetched ? [day] : []);
+                expect(row?.servicePeriodMismatch).toBe(flag);
+            });
+
+            it.each([
+                ["kept", periodDay({ periodMismatchKeptAt: new Date("2026-03-22") })],
+                ["unlocked", periodDay({ locked: false })],
+                ["in the period", periodDay({ serviceDate: new Date("2026-03-18") })],
+                ["eight days before the start", periodDay({ serviceDate: new Date("2026-03-08") })],
+                ["eight days after the end", periodDay({ serviceDate: new Date("2026-03-28") })],
+                ["above the total", periodDay({ caseSessionIndex: 6 })],
+                ["below one", periodDay({ caseSessionIndex: 0 })],
+                ["above the total using the fallback index", periodDay({ caseSessionIndex: null, sessionIndex: 6 })],
+            ])("rechecks a day returned by Prisma that is %s", async (_name, day) => {
+                stubCaseRead([periodCase()]);
+                prismaService.service_record_day.findMany.mockResolvedValue([day]);
+
+                const [row] = await service.findAll(branchId);
+
+                expect(row?.servicePeriodMismatch).toBe(false);
+            });
+
+            it("uses the session index when the case session index is absent", async () => {
+                stubCaseRead([periodCase()]);
+                prismaService.service_record_day.findMany.mockResolvedValue([periodDay({ caseSessionIndex: null })]);
+
+                const [row] = await service.findAll(branchId);
+
+                expect(row?.servicePeriodMismatch).toBe(true);
+            });
+
+            it.each([
+                ["FINALIZING", false],
+                ["FINALIZATION_FAILED", false],
+                ["DOCUMENTS_CREATED", false],
+                ["COMPLETED", false],
+                ["TERMINATED_REVIEW_REQUIRED", true],
+                ["MIGRATION_REVIEW_REQUIRED", true],
+            ])("checks period mismatch for %s only when the case is mutable", async (status, flag) => {
+                stubCaseRead([periodCase({ status })]);
+                stubDayRead([periodDay()]);
+
+                const [row] = await service.findAll(branchId);
+
+                expect(row?.servicePeriodMismatch).toBe(flag);
+                expect(prismaService.service_record_day.findMany).toHaveBeenCalledTimes(flag ? 1 : 0);
+            });
+
+            it("does not read days for a retired baby", async () => {
+                // The fixture is returned by the case reader, so this tests the in-memory filter.
+                stubCaseRead([periodCase({ babyId: "retired-baby", baby: { active: false } })]);
+                stubDayRead([periodDay()]);
+
+                const [row] = await service.findAll(branchId);
+
+                expect(row?.servicePeriodMismatch).toBe(false);
+                expect(prismaService.service_record_day.findMany).not.toHaveBeenCalled();
+            });
+
+            it("flags the household when a non-retired sibling case qualifies", async () => {
+                stubCaseRead([
+                    periodCase({ babyId: "retired-baby", baby: { active: false } }),
+                    periodCase({ id: "case-2", babyId: "active-baby", baby: { active: true } }),
+                ]);
+                const siblingDay = periodDay({ id: "day-2", serviceRecordCaseId: "case-2" });
+                stubDayRead([periodDay(), siblingDay]);
+
+                const [row] = await service.findAll(branchId);
+
+                expect(await prismaService.service_record_day.findMany.mock.results[0]?.value).toEqual([siblingDay]);
+                expect(row?.servicePeriodMismatch).toBe(true);
+            });
+
+            it("scopes the case read to the requested branch and client ids, returning a flag for each row", async () => {
+                listClientsUsecase.execute.mockResolvedValue([client(1), client(2)]);
+                const qualifyingCase = periodCase();
+                stubCaseRead([
+                    qualifyingCase,
+                    periodCase({ id: "other-branch", branchId: "org-2", clientId: 2 }),
+                    periodCase({ id: "not-requested", clientId: 3 }),
+                ]);
+                stubDayRead([periodDay(), periodDay({
+                    id: "other-branch-day",
+                    serviceRecordCaseId: "other-branch",
+                })]);
+
+                const rows = await service.findAll(branchId);
+
+                expect(await prismaService.service_record_case.findMany.mock.results[1]?.value).toEqual([qualifyingCase]);
+                expect(rows.map(({ id, servicePeriodMismatch }) => [id, servicePeriodMismatch])).toEqual([[1, true], [2, false]]);
+            });
+
+            it.each(["startDate", "endDate"] as const)("does not read cases without a %s", async (missingDate) => {
+                stubCaseRead([periodCase({ [missingDate]: null })]);
+                stubDayRead([periodDay()]);
+
+                const [row] = await service.findAll(branchId);
+
+                expect(await prismaService.service_record_case.findMany.mock.results[1]?.value).toEqual([]);
+                expect(row?.servicePeriodMismatch).toBe(false);
+                expect(prismaService.service_record_day.findMany).not.toHaveBeenCalled();
+            });
+
+            it.each([1, 3])("uses one mismatch case read and one day read for %i clients", async (size) => {
+                const clients = [client(1), client(2), client(3)].slice(0, size);
+                listClientsUsecase.execute.mockResolvedValue(clients);
+                stubCaseRead(clients.map(({ id }) => periodCase({ id: `case-${id}`, clientId: id })));
+                stubDayRead(clients.map(({ id }) => periodDay({ id: `day-${id}`, serviceRecordCaseId: `case-${id}` })));
+
+                const rows = await service.findAll(branchId);
+
+                expect(rows.map((row) => row.servicePeriodMismatch)).toEqual(clients.map(() => true));
+                expect(prismaService.service_record_case.findMany).toHaveBeenCalledTimes(2); // Includes the existing finalized read.
+                expect(prismaService.service_record_day.findMany).toHaveBeenCalledTimes(1);
+            });
+
+            it("does not read days when the client has no service-record case", async () => {
+                stubCaseRead([]);
+                stubDayRead([]);
+
+                const [row] = await service.findAll(branchId);
+
+                expect(row?.servicePeriodMismatch).toBe(false);
+                expect(prismaService.service_record_day.findMany).not.toHaveBeenCalled();
+            });
+
+            it("does not read cases or days for an empty client list", async () => {
+                listClientsUsecase.execute.mockResolvedValue([]);
+                stubCaseRead([]);
+                stubDayRead([]);
+
+                expect(await service.findAll(branchId)).toEqual([]);
+                expect(prismaService.service_record_case.findMany).not.toHaveBeenCalled();
+                expect(prismaService.service_record_day.findMany).not.toHaveBeenCalled();
+            });
+
+            it("uses the client's Saturday policy to count legacy sessions", async () => {
+                listClientsUsecase.execute.mockResolvedValue([client(1), client(2, true)]);
+                // Friday alone allows one session, but Friday + Saturday allows two.
+                const dates = {
+                    startDate: new Date("2026-03-20"), endDate: new Date("2026-03-21"), requiredSessionCount: null,
+                };
+                stubCaseRead([periodCase(dates), periodCase({ ...dates, id: "case-2", clientId: 2 })]);
+                const day = { serviceDate: new Date("2026-03-22"), caseSessionIndex: 2 };
+                stubDayRead([periodDay(day), periodDay({ ...day, id: "day-2", serviceRecordCaseId: "case-2" })]);
+
+                const rows = await service.findAll(branchId);
+
+                expect(rows.map((row) => row.servicePeriodMismatch)).toEqual([false, true]);
+            });
+
+            it("uses the authoritative total when it exceeds the calendar count", async () => {
+                // Friday is the only business day in the period, but the case owes two sessions.
+                stubCaseRead([periodCase({
+                    startDate: new Date("2026-03-20"), endDate: new Date("2026-03-20"), requiredSessionCount: 2,
+                })]);
+                stubDayRead([periodDay({ caseSessionIndex: 2 })]);
+
+                const [row] = await service.findAll(branchId);
+
+                expect(row?.servicePeriodMismatch).toBe(true);
+            });
+
+            it("leaves an unsupported holiday year unflagged without losing other cases", async () => {
+                listClientsUsecase.execute.mockResolvedValue([client(1), client(2)]);
+                stubCaseRead([
+                    periodCase({ startDate: new Date("2010-03-15"), endDate: new Date("2010-03-19"), requiredSessionCount: null }),
+                    periodCase({ id: "case-2", clientId: 2 }),
+                ]);
+                stubDayRead([
+                    periodDay({ serviceDate: new Date("2010-03-20"), caseSessionIndex: 1 }),
+                    periodDay({ id: "day-2", serviceRecordCaseId: "case-2" }),
+                ]);
+
+                const rows = await service.findAll(branchId);
+
+                expect(rows.map((row) => row.servicePeriodMismatch)).toEqual([false, true]);
             });
         });
 
@@ -5994,6 +6246,7 @@ describe("ClientService", () => {
             });
             expect(getStats).toHaveBeenCalledWith(branchId);
             expect(clientRepository.findDashboardDueCandidates).toHaveBeenCalledWith(branchId, now);
+            expect(result.data.map((row) => row.servicePeriodMismatch)).toEqual([false, false, false, false, false, false]);
             expect(result.data.map(({ id, due }) => ({ id, due }))).toEqual([
                 { id: 9, due: { group: "starting", date: "2026-12-02", businessDaysLeft: 0 } },
                 { id: 10, due: { group: "starting", date: "2026-12-03", businessDaysLeft: 1 } },
@@ -6611,6 +6864,7 @@ describe("ClientService", () => {
 
             // Assert
             expect(findClientByIdUsecase.execute).toHaveBeenCalledWith(branchId, 1);
+            expect(result?.servicePeriodMismatch).toBe(false);
             expect(result).toMatchObject({
                 id: 1,
                 name: "Test Client",
@@ -8343,6 +8597,7 @@ describe("ClientService", () => {
             // Assert
             expect(listClientsPaginatedUsecase.execute).toHaveBeenCalledWith(branchId, 1, 10, "Test");
             expect(result.data).toHaveLength(1);
+            expect(result.data[0]?.servicePeriodMismatch).toBe(false);
             expect(result.total).toBe(1);
             expect(result.page).toBe(1);
             expect(result.totalPages).toBe(1);

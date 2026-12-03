@@ -104,7 +104,11 @@ export function useKeepPeriodMismatch() {
             return data;
         },
         onSuccess: async (_, { clientId }) => {
-            await queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(clientId) });
+            await Promise.all([
+                queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(clientId) }),
+                queryClient.invalidateQueries({ queryKey: clientQueryKeys.lists() }),
+                queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() }),
+            ]);
         },
     });
 }

@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { api } from "@/lib/api/client";
 import { clientQueryKeys } from "@/hooks/useClients";
+import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import { resetServiceRecordLink, serviceRecordQueryKeys, useFitPeriodMismatch, useKeepPeriodMismatch, useSendServiceRecordLink } from "../useServiceRecords";
 
 jest.mock("@/lib/api/client", () => ({ api: { post: jest.fn() } }));
@@ -36,6 +37,36 @@ it("keeps the requested indexes and awaits the overview refresh", async () => {
     expect(settled).toBe(false);
     await act(async () => { finishRefresh(); expect(await mutation).toEqual(response); });
     queryClient.clear();
+});
+
+it.each([true, false])("invalidates both list caches only after a successful keep (success: %s)", async (success) => {
+    const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+    const listKey = [...clientQueryKeys.lists(), { scope: "all-pages", limit: 50 }];
+    const dueKey = dashboardQueryKeys.due("2026-12-03");
+    const flaggedClient = { id: 12, servicePeriodMismatch: true };
+    queryClient.setQueryData(listKey, { data: [flaggedClient] });
+    queryClient.setQueryData(dueKey, { rows: [flaggedClient] });
+    const wrapper = ({ children }: PropsWithChildren) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const response = { keptSessionIndexes: [1] };
+    const error = new Error("keep failed");
+    if (success) jest.mocked(api.post).mockResolvedValueOnce({ data: response });
+    else jest.mocked(api.post).mockRejectedValueOnce(error);
+    const { result, unmount } = renderHook(useKeepPeriodMismatch, { wrapper });
+
+    try {
+        await act(async () => {
+            const keep = result.current.mutateAsync({ clientId: 12, sessionIndexes: [1] });
+            if (success) await expect(keep).resolves.toEqual(response);
+            else await expect(keep).rejects.toBe(error);
+        });
+        expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(success);
+        expect(queryClient.getQueryState(dueKey)?.isInvalidated).toBe(success);
+    } finally {
+        unmount();
+        queryClient.clear();
+    }
 });
 
 it("fits with an empty body, returns the period, and refreshes overview, client details, client lists, and dashboard due", async () => {

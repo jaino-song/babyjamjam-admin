@@ -66,6 +66,8 @@ export interface ServiceRecordEditPreviewBlockingReason {
     message: string;
     sessionIndex?: number;
     assignmentId?: string;
+    /** The household record this reason is about; absent for reasons about the edited record. */
+    record?: ServiceRecordEditHouseholdRecordRef;
 }
 
 export type ServiceRecordEditEvidence = "observed" | "unverified";
@@ -199,6 +201,49 @@ export interface ServiceRecordEditPreviewServiceDays {
     after: ServiceRecordEditServiceDays;
 }
 
+/** One baby's record of a household. `babyName` is the record header's value; the UI owns the fallback label. */
+export interface ServiceRecordEditHouseholdRecordRef {
+    caseId: string;
+    babyName: string | null;
+}
+
+export interface ServiceRecordEditPreviewHouseholdSchedule {
+    scheduleId: number;
+    employeeName: string | null;
+    before: ServiceRecordEditPreviewPeriod["after"];
+    after: ServiceRecordEditPreviewPeriod["after"];
+}
+
+export interface ServiceRecordEditPreviewHouseholdSession {
+    sessionIndex: number;
+    before: string;
+    after: string;
+}
+
+export interface ServiceRecordEditPreviewHouseholdRecord {
+    record: ServiceRecordEditHouseholdRecordRef;
+    /** True for the record the draft edits. */
+    edited: boolean;
+    /** Server fingerprint of this record's rows; part of the preview identity. */
+    fingerprint: string;
+    period: ServiceRecordEditPreviewPeriod;
+    assignmentPeriods: ServiceRecordEditPreviewAssignmentPeriod[];
+    /** True when confirming stores this record's currently derived session dates as its plan. */
+    storesPlan: boolean;
+    /** Sessions of this record that move with the edited record's. */
+    sessions?: ServiceRecordEditPreviewHouseholdSession[];
+    /** Signed or submitted sessions among `sessions`; their signatures are kept. */
+    signedSessions?: ServiceRecordEditSignatureSessionMetadata[];
+}
+
+/** Everything a confirm writes outside the edited record's own sessions. */
+export interface ServiceRecordEditPreviewHousehold {
+    client: ServiceRecordEditPreviewPeriod;
+    schedules: ServiceRecordEditPreviewHouseholdSchedule[];
+    /** Every participating record, the edited one included. */
+    records: ServiceRecordEditPreviewHouseholdRecord[];
+}
+
 /**
  * Server-owned preview contract. The identifier is bound to every value that
  * a later atomic confirm will recheck; clients cannot supply provenance or
@@ -223,6 +268,8 @@ export interface ServiceRecordEditPreviewResponse {
     impactedAssignmentDetails?: ServiceRecordEditPreviewImpactedAssignment[];
     period?: ServiceRecordEditPreviewPeriod;
     assignmentPeriods?: ServiceRecordEditPreviewAssignmentPeriod[];
+    /** Present only when confirming also writes the client, shared schedules or other records. Hashed, unlike `period`. */
+    household?: ServiceRecordEditPreviewHousehold;
     blockingReasons: ServiceRecordEditPreviewBlockingReason[];
     signatureMetadata: ServiceRecordEditSignatureMetadata;
     documentScope: ServiceRecordEditDocumentScope;
@@ -241,6 +288,14 @@ export type ServiceRecordEditConfirmDocumentStatus =
     | "capability_unverified"
     | "pending";
 
+export interface ServiceRecordEditConfirmSiblingResult {
+    caseId: string;
+    caseVersion: number;
+    revisionId: string | null;
+    revisionNumber: number | null;
+    documentStatus: ServiceRecordEditConfirmDocumentStatus;
+}
+
 export interface ServiceRecordEditConfirmResponse {
     status: ServiceRecordEditConfirmStatus;
     caseId: string;
@@ -252,6 +307,8 @@ export interface ServiceRecordEditConfirmResponse {
     revisionNumber: number | null;
     documentStatus: ServiceRecordEditConfirmDocumentStatus;
     confirmedAt: string;
+    /** Other household records this confirm wrote; absent when it wrote none. */
+    siblings?: ServiceRecordEditConfirmSiblingResult[];
 }
 
 /**

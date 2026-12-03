@@ -13,6 +13,7 @@ export interface AgentActionSweepLease { isHeld(): boolean }
 export class AgentActionSweepLockService implements OnModuleDestroy {
     private readonly logger = new Logger(AgentActionSweepLockService.name);
     private readonly redis: Redis | null;
+    private connectPromise?: Promise<void>;
 
     constructor(config: ConfigService) {
         const url = config.get<string>("VALKEY_URL")?.trim();
@@ -31,7 +32,12 @@ export class AgentActionSweepLockService implements OnModuleDestroy {
     async runExclusive<T>(work: (lease: AgentActionSweepLease) => Promise<T>): Promise<T> {
         const redis = this.redis;
         if (!redis) throw new Error("Valkey is not configured for agent action sweep");
-        if (redis.status === "wait") await redis.connect();
+        if (!this.connectPromise && redis.status === "wait") {
+            this.connectPromise = redis.connect().finally(() => {
+                this.connectPromise = undefined;
+            });
+        }
+        if (this.connectPromise) await this.connectPromise;
         if (redis.status !== "ready") throw new Error(`Valkey connection is ${redis.status}`);
         const token = randomUUID();
         if (await redis.set(LOCK_KEY, token, "PX", LEASE_MS, "NX") !== "OK") return work({ isHeld: () => false });

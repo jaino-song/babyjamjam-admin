@@ -1,3 +1,5 @@
+import type { ServiceRecordEditHouseholdRecordRef } from "@babyjamjam/shared/types/service-record";
+
 /**
  * Frontend representation of the administrator draft contract.  The source
  * snapshot is provenance owned by the backend and is intentionally opaque to
@@ -85,14 +87,16 @@ export const SERVICE_RECORD_SCHEDULE_CODES = [
 
 export type ServiceRecordScheduleCode = (typeof SERVICE_RECORD_SCHEDULE_CODES)[number];
 
-/** A blocking reason reduced to what the browser needs: a code and the session it concerns. */
+/** A blocking reason reduced to its code and the affected session or record, if supplied. */
 export interface ServiceRecordScheduleBlockingReasonRef {
     code: string;
     sessionIndex?: number;
+    record?: ServiceRecordEditHouseholdRecordRef;
 }
 
 const BLOCKING_REASON_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/;
 const MAX_BLOCKING_REASON_REFS = 50;
+const MAX_BLOCKING_REASON_CASE_ID_LENGTH = 64;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -117,19 +121,25 @@ function readServiceRecordScheduleSessionIndex(body: unknown): number | undefine
         : undefined;
 }
 
-/** The body's `blockingReasons`, each cut down to a well-formed code and an optional session index. */
+/** The body's `blockingReasons`, each cut down to a well-formed code and optional session and record references. */
 export function readServiceRecordScheduleBlockingReasons(body: unknown): ServiceRecordScheduleBlockingReasonRef[] {
     if (!isPlainRecord(body) || !Array.isArray(body.blockingReasons)) return [];
     const reasons: ServiceRecordScheduleBlockingReasonRef[] = [];
     for (const entry of body.blockingReasons) {
         if (reasons.length >= MAX_BLOCKING_REASON_REFS) break;
         if (!isPlainRecord(entry) || typeof entry.code !== "string" || !BLOCKING_REASON_CODE_PATTERN.test(entry.code)) continue;
-        const { sessionIndex } = entry;
+        const { sessionIndex, record } = entry;
+        const recordRef = isPlainRecord(record) && typeof record.caseId === "string"
+            && record.caseId !== "" && record.caseId.length <= MAX_BLOCKING_REASON_CASE_ID_LENGTH
+            && (typeof record.babyName === "string" || record.babyName === null)
+            ? { caseId: record.caseId, babyName: record.babyName }
+            : undefined;
         reasons.push({
             code: entry.code,
             ...(typeof sessionIndex === "number" && Number.isSafeInteger(sessionIndex) && sessionIndex > 0
                 ? { sessionIndex }
                 : {}),
+            ...(recordRef ? { record: recordRef } : {}),
         });
     }
     return reasons;

@@ -140,6 +140,11 @@ const CODE_HINTS: Record<string, string> = {
     SCHEDULE_WITH_DATE_MOVE: "일정 전체 변경은 날짜 이동·회차별 날짜 변경과 함께 요청할 수 없어요.",
     UNSUPPORTED_HOLIDAY_YEAR: "공휴일 정보가 없는 연도의 날짜는 선택할 수 없어요. 사용자에게 다른 날짜를 물어보세요.",
     CASE_FINALIZED: "이미 최종 확정된 제공기록지라 회차를 다시 계획할 수 없어요.",
+    HOUSEHOLD_SOURCE_UNAVAILABLE: "같은 가정의 다른 기록지를 확인하지 못했어요. 잠시 후 다시 요청해 주세요.",
+    HOUSEHOLD_SIBLING_FINALIZED: "같은 가정의 다른 기록지가 이미 최종 확정되어 날짜를 함께 바꿀 수 없어요. 사용자에게 그대로 알려 주세요.",
+    HOUSEHOLD_SESSION_COUNT_MISMATCH: "같은 가정의 기록지와 회차 수가 달라 날짜를 함께 바꿀 수 없어요. 편집기에서 확인해 달라고 안내하세요.",
+    HOUSEHOLD_SIBLING_BLOCKED: "같은 가정의 기록지에 이 변경을 함께 적용할 수 없어요. 편집기에서 확인해 달라고 안내하세요.",
+    HOUSEHOLD_SCHEDULE_OVERLAP: "바뀌는 기간이 이 산모의 다른 관리사 일정과 겹쳐요. 사용자에게 날짜를 다시 물어보세요.",
     SERVICE_RECORD_WRITE_TARGET_CHANGED: "그 사이 제공기록지가 바뀌었어요. 처음부터 다시 요청해 주세요.",
     REQUEST_NOT_PENDING: "제공기록지 임시 초안이 더 이상 유효하지 않아요. 처음부터 다시 요청해 주세요.",
 };
@@ -454,12 +459,14 @@ function buildApprovalCard(
     sections.push(...chunkSections("관리사 근무 기간", periodRows(view, plan)));
 
     // 서비스 기간, 마감, 링크.
+    const startAfter = plan.startDate ?? preview.after.startDate;
+    const endAfter = plan.endDate ?? preview.after.endDate;
     const infoRows: CardRow[] = [];
-    if (!sameDisplay(view.startDate, preview.after.startDate)) {
-        infoRows.push(cardRow("서비스 시작일", view.startDate, preview.after.startDate));
+    if (!sameDisplay(view.startDate, startAfter)) {
+        infoRows.push(cardRow("서비스 시작일", view.startDate, startAfter));
     }
-    const endChanged = !sameDisplay(view.endDate, preview.after.endDate);
-    if (endChanged) infoRows.push(cardRow("서비스 종료일", view.endDate, preview.after.endDate));
+    const endChanged = !sameDisplay(view.endDate, endAfter);
+    if (endChanged) infoRows.push(cardRow("서비스 종료일", view.endDate, endAfter));
     const resumes = operations.some((operation) => operation.kind === "resumeReplan");
     if (plan.finalizationDueAt) {
         // Show exactly the deadline the confirm plan writes, including ordinary end-date changes.
@@ -468,8 +475,8 @@ function buildApprovalCard(
             infoRows.push(cardRow("최종 확정 마감", formatKstFromIso(view.finalizationDueAt), formatKstFromIso(dueAfter)));
         }
     }
-    if (endChanged && preview.after.endDate) {
-        const expiryAfter = getServiceRecordTokenExpiresAt(new Date(`${preview.after.endDate}T00:00:00.000Z`));
+    if (endChanged && endAfter) {
+        const expiryAfter = getServiceRecordTokenExpiresAt(new Date(`${endAfter}T00:00:00.000Z`));
         const expiryBefore = view.endDate ? getServiceRecordTokenExpiresAt(new Date(`${view.endDate}T00:00:00.000Z`)) : null;
         infoRows.push(cardRow(
             "제공기록 링크 만료",
@@ -532,7 +539,7 @@ function buildApprovalCard(
         null,
         warningText(warning, preview),
     ));
-    const periodChanged = !sameDisplay(view.startDate, preview.after.startDate) || endChanged;
+    const periodChanged = !sameDisplay(view.startDate, startAfter) || endChanged;
     if (contractNeedsManualDates(preview, periodChanged)) {
         noteRows.push(cardRow(
             "계약서 날짜",
@@ -970,6 +977,9 @@ export class ServiceRecordEditAgentCapabilitiesProvider implements AgentCapabili
             const plan = preview.blockingReasons.length === 0
                 ? await this.editor.planConfirmDryRun(branchId, current.id, userId, preview.previewId)
                 : null;
+            if (preview.household !== undefined || plan?.household !== undefined) {
+                throw new AgentActionCertainFailureError("[HOUSEHOLD_EDIT_UNSUPPORTED] 아기별 기록지가 여러 개인 가정은 채팅에서 제공기록지 날짜를 바꿀 수 없어요. 편집기에서 변경해 달라고 사용자에게 안내하세요.");
+            }
             outcome = {
                 ok: true,
                 value: await use({ draft: current, preview, plan, operations: applied, settle: () => { settled = true; } }),

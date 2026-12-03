@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient, type UseQueryResult } from "@tan
 import { useCallback } from "react";
 
 import { api } from "@/lib/api/client";
-import { acknowledgeDashboardDueEdit, confirmClientDeleted, dashboardQueryKeys } from "@/hooks/useDashboardDue";
+import { acknowledgeDashboardDueEdit, confirmClientDeleted, invalidateDashboardAfterClientWrite } from "@/hooks/useDashboardDue";
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
 import { serviceRecordQueryKeys } from "@/hooks/useServiceRecords";
 import {
@@ -135,7 +135,7 @@ export function useCreateClient() {
             queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
             // Dashboard summary counters derive from clients (review finding:
             // with staleTime 60s they otherwise show stale counts post-mutation).
-            queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
+            invalidateDashboardAfterClientWrite(queryClient);
         },
     });
 }
@@ -153,7 +153,7 @@ export function useUpdateClient() {
         onSuccess: (_, variables) => {
             // Capture before invalidation can land post-commit data. The first
             // render that sees success may already be displaying that data.
-            acknowledgeDashboardDueEdit(queryClient, variables);
+            const sources = acknowledgeDashboardDueEdit(queryClient, variables);
             queryClient.invalidateQueries({ queryKey: messageTriggerKeys.upcoming() });
             queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(variables.id) });
             // Invalidate all client queries (lists + details) using prefix match
@@ -162,7 +162,7 @@ export function useUpdateClient() {
             queryClient.invalidateQueries({ 
                 queryKey: clientQueryKeys.detail(variables.id) 
             });
-            queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
+            invalidateDashboardAfterClientWrite(queryClient, sources);
         },
     });
 
@@ -239,7 +239,7 @@ export function useDeleteClient() {
         },
         onSettled: () => {
             queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
-            queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
+            invalidateDashboardAfterClientWrite(queryClient);
             // Backend client deletion also cancels that client's pending jobs.
             queryClient.invalidateQueries({ queryKey: messageTriggerKeys.upcoming() });
         },

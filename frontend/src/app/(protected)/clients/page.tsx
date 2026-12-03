@@ -59,6 +59,7 @@ import { ServiceRecordMissingStatMini } from "@/components/app/clients/ServiceRe
 import { ClientDetailPanel, type ClientDetailTabKey } from "@/components/app/clients/ClientDetailPanel";
 import { getClientDisplayLabel } from "@/components/app/clients/client-display";
 import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
+import { PeriodMismatchIndicator } from "@/components/app/ui/period-mismatch-indicator";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { StaleDataNotice } from "@/components/app/ui/StaleDataNotice";
 import { AutomationStatusNotice } from "@/components/app/ui/automation-status-notice";
@@ -81,8 +82,7 @@ import {
     DetailPanel,
     InfoCard,
     StatusBadge,
-    AnimatedSlotList,
-    AnimatedSlotListItemContent,
+    AnimatedSlotList, AnimatedSlotListItemContent,
     HeaderActionButton,
     EmptyState,
     PageSection,
@@ -893,13 +893,11 @@ export default function ClientsPage() {
 	                                                </>
 	                                            );
 	                                        }
-
 	                                        if (!client) return null;
 	                                        const clientBadges = getClientBadges(client);
 	                                        const sortedClientBadges = prioritizeClientBadges(clientBadges);
 	                                        const primaryClientBadge = getPrimaryClientBadge(clientBadges);
                                             const [firstClientBadge, ...remainingClientBadges] = sortedClientBadges;
-
 	                                        return (
 	                                            <AnimatedSlotListItemContent
 	                                                data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item"
@@ -916,7 +914,9 @@ export default function ClientsPage() {
 	                                                        ) : null}
 	                                                    </>
 	                                                }
-                                                    status={firstClientBadge ? (
+                                                    status={client.servicePeriodMismatch === true ? (
+                                                        <PeriodMismatchIndicator data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_status_period-mismatch-warning" />
+                                                    ) : firstClientBadge ? (
                                                         <div className="flex items-center gap-[calc(4px*var(--glint-ui-scale,1))]">
                                                             <StatusBadge
                                                                 status={firstClientBadge.status}

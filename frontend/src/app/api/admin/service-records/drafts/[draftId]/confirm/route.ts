@@ -11,6 +11,7 @@ import {
     readJsonObjectBody,
 } from "@/lib/api/route-utils";
 import { jsonResponse } from "@/app/api/admin/service-records/_lib/proxy";
+import { SERVICE_RECORD_HOUSEHOLD_HEADER } from "@/features/service-records/api/admin-service-record-edit.api";
 import { pickServiceRecordScheduleErrorExtension } from "@/features/service-records/types/admin-edit";
 
 export const maxDuration = 60;
@@ -83,10 +84,16 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     try {
         const body = await readJsonObjectBody(request);
+        const householdSupport = request.headers.get(SERVICE_RECORD_HOUSEHOLD_HEADER);
         const response = await serverAPIClient.post(
             `/admin/service-records/drafts/${encodeURIComponent(draftId)}/confirm`,
             body,
-            { headers: getAuthHeaders(token) },
+            {
+                headers: {
+                    ...getAuthHeaders(token),
+                    ...(householdSupport === null ? {} : { [SERVICE_RECORD_HOUSEHOLD_HEADER]: householdSupport }),
+                },
+            },
         );
         return jsonResponse(response.data ?? {}, response.status);
     } catch (error) {

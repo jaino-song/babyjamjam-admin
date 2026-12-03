@@ -51,7 +51,7 @@ import { getServiceRecordAdminHref } from "@/lib/frontend-origin";
 import { cn } from "@/lib/utils";
 import { useGetAuthUser } from "@/hooks/useGetAuthUser";
 
-import { displayPeriodDate, outOfPeriodSessions, periodMismatchQuestion, periodFitToast } from "./period-mismatch";
+import { displayPeriodDate, outOfPeriodSessions, PERIOD_MISMATCH_WARNING_TITLE, periodMismatchQuestion, periodFitToast } from "./period-mismatch";
 
 export interface ServiceRecordLinkResetSelection {
     caseId: string;
@@ -343,7 +343,7 @@ function ClientServiceRecordsContent({
                                 data-component={alertDataComponent}
                                 dataComponents={{ icon: `${alertDataComponent}_icon`, content: `${alertDataComponent}_content` }}
                             >
-                                <AlertTitle className="leading-[1.35]" data-component={`${alertDataComponent}_content_title`}>서비스 기간 밖에 기록된 회차가 있어요</AlertTitle>
+                                <AlertTitle className="leading-[1.35]" data-component={`${alertDataComponent}_content_title`}>{PERIOD_MISMATCH_WARNING_TITLE}</AlertTitle>
                                 <AlertDescription data-component={`${alertDataComponent}_content_description`}>
                                     {[...unkept.map((session) =>
                                         `${session.sessionIndex}회차 서비스 제공일(${displayPeriodDate(session.serviceDate)})이 고객의 서비스 기간(${displayPeriodDate(periodStart)} ~ ${displayPeriodDate(periodEnd)})보다 ${session.serviceDate.slice(0, 10) < periodStart.slice(0, 10) ? "앞이에요." : "뒤예요."}`,

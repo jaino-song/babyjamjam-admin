@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import DashboardPage from "../page";
 import { compactDashboardBadges } from "../dashboard-badges";
 import { ClientDetailContent } from "@/components/app/clients/client-detail";
+import { DashboardRedesign } from "@/components/app/mobile-redesign/DashboardRedesign";
 import { useDashboardDue, type DashboardDueData } from "@/hooks/useDashboardDue";
 
 const mockQueryClient = {
@@ -33,6 +34,10 @@ jest.mock("@/hooks/use-toast", () => ({ toast: jest.fn() }));
 jest.mock("@/components/app/clients/ClientFormDialog", () => ({ ClientFormDialog: () => null }));
 jest.mock("@/components/app/clients/client-detail", () => ({ ClientDetailContent: jest.fn(() => null) }));
 jest.mock("@/components/app/ui/MobileTwoButtonModal", () => ({ MobileTwoButtonModal: () => null }));
+jest.mock("@/components/app/mobile-redesign/DashboardRedesign", () => {
+  const actual = jest.requireActual<typeof import("@/components/app/mobile-redesign/DashboardRedesign")>("@/components/app/mobile-redesign/DashboardRedesign");
+  return { DashboardRedesign: jest.fn(actual.DashboardRedesign) };
+});
 jest.mock("@/components/app/mobile-redesign/detail-sheet", () => ({
   MobileDetailSheet: ({ list, detail }: { list: ReactNode; detail: ReactNode }) => <>{list}{detail}</>,
 }));
@@ -129,6 +134,27 @@ it("compacts badges for 전체 and keeps all badges for 시작 예정", () => {
   expect(badges()).toHaveTextContent(/^계약서 필요\+2$/);
   // Grouped rows already hold the originals, so unused compaction would be invisible here.
   expect(compact).not.toHaveBeenCalled();
+});
+
+it("sets periodMismatch only for true server flags in both compacted and grouped rows", () => {
+  mockDue({
+    counts: { starting: 3, ending: 0, total: 3 },
+    rows: [
+      { ...rows[0], servicePeriodMismatch: true },
+      { ...rows[1], servicePeriodMismatch: false },
+      { ...rows[2], due: rows[0].due },
+    ],
+  });
+  render(<DashboardPage />);
+
+  for (const filter of ["전체 3", "시작 예정 3"]) {
+    fireEvent.click(screen.getByRole("button", { name: filter }));
+    const mappedRows = jest.mocked(DashboardRedesign).mock.lastCall?.[0].sections[0]?.rows ?? [];
+    expect(mappedRows.map((row) => row.id)).toEqual([1, 3, 7]);
+    expect(mappedRows[0]).toHaveProperty("periodMismatch", true);
+    expect(mappedRows[1]).not.toHaveProperty("periodMismatch");
+    expect(mappedRows[2]).not.toHaveProperty("periodMismatch");
+  }
 });
 
 it("invalidates the dashboard due list after a detail sheet client update", () => {

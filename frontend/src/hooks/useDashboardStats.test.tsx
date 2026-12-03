@@ -115,7 +115,7 @@ describe("useDashboardDue", () => {
         expect(key).toEqual(["dashboard", "overview", "due", { limit: 50, day: "2026-06-10" }]);
         expect(key.slice(0, 2)).toEqual(dashboardQueryKeys.overviewAll());
         expect(client.getQueryData(key)).toEqual({ pages: [duePage(1, 1)], pageParams: [1] });
-        expect(getDue).toHaveBeenCalledWith("/dashboard/due", { params: { page: 1, limit: 50 } });
+        expect(getDue).toHaveBeenCalledWith("/dashboard/due", { params: { page: 1, limit: 50 }, transformRequest: [expect.any(Function)] });
     });
 
     it("fetches page + 1 and stops when page equals totalPages", async () => {
@@ -126,7 +126,7 @@ describe("useDashboardDue", () => {
 
         await act(async () => { await result.current.fetchNextPage(); });
 
-        expect(getDue).toHaveBeenNthCalledWith(2, "/dashboard/due", { params: { page: 2, limit: 50 } });
+        expect(getDue).toHaveBeenNthCalledWith(2, "/dashboard/due", { params: { page: 2, limit: 50 }, transformRequest: [expect.any(Function)] });
         await waitFor(() => expect(result.current.hasNextPage).toBe(false));
         expect(result.current.data?.pageParams).toEqual([1, 2]);
     });
@@ -156,7 +156,7 @@ describe("useDashboardDue", () => {
         rerender();
 
         await waitFor(() => expect(getDue).toHaveBeenCalledTimes(2));
-        expect(getDue).toHaveBeenNthCalledWith(2, "/dashboard/due", { params: { page: 1, limit: 50 } });
+        expect(getDue).toHaveBeenNthCalledWith(2, "/dashboard/due", { params: { page: 1, limit: 50 }, transformRequest: [expect.any(Function)] });
         expect(result.current.isLoading).toBe(false);
         expect(result.current.isPlaceholderData).toBe(true);
         expect(result.current.data?.pages).toEqual([yesterday]);
@@ -179,7 +179,7 @@ describe("useDashboardDue", () => {
         await act(async () => { await client.invalidateQueries({ queryKey: dashboardQueryKeys.overviewAll() }); });
 
         expect(getDue).toHaveBeenCalledTimes(4);
-        expect(getDue).toHaveBeenNthCalledWith(3, "/dashboard/due", { params: { page: 1, limit: 50 } });
-        expect(getDue).toHaveBeenNthCalledWith(4, "/dashboard/due", { params: { page: 2, limit: 50 } });
+        expect(getDue).toHaveBeenNthCalledWith(3, "/dashboard/due", { params: { page: 1, limit: 50 }, transformRequest: [expect.any(Function)] });
+        expect(getDue).toHaveBeenNthCalledWith(4, "/dashboard/due", { params: { page: 2, limit: 50 }, transformRequest: [expect.any(Function)] });
     });
 });

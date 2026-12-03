@@ -5,6 +5,49 @@ import {
 } from "./service-record-blocking-reasons";
 
 describe("describeScheduleBlockingReasons", () => {
+    it("tells the admin to refresh an outdated household display", () => {
+        const [line] = describeScheduleBlockingReasons([
+            { code: "HOUSEHOLD_SCREEN_OUTDATED", message: "Household display support required" },
+        ]);
+        expect(line.label).toBe("화면이 오래되어 이 변경을 확인할 수 없어요. 페이지를 새로 고친 뒤 다시 시도해 주세요.");
+    });
+
+    it.each([
+        ["HOUSEHOLD_SOURCE_UNAVAILABLE", "같은 가정의 다른 기록지를 확인할 수 없어요. 잠시 후 다시 시도해 주세요."],
+        ["HOUSEHOLD_SIBLING_FINALIZED", "같은 가정의 다른 기록지가 이미 최종 확정되어 날짜를 함께 바꿀 수 없어요."],
+        ["HOUSEHOLD_SESSION_COUNT_MISMATCH", "같은 가정의 기록지와 회차 수가 달라 날짜를 함께 바꿀 수 없어요."],
+        ["HOUSEHOLD_SIBLING_BLOCKED", "같은 가정의 기록지에 이 변경을 함께 적용할 수 없어요."],
+        ["HOUSEHOLD_SCHEDULE_OVERLAP", "바뀌는 기간이 이 고객의 다른 제공인력 일정과 겹쳐요."],
+    ])("maps each household code to its Korean copy (%s)", (code, copy) => {
+        expect(describeScheduleBlockingReasons([{ code, message: "Household conflict" }])[0].label).toBe(copy);
+    });
+
+    it("appends each named record once", () => {
+        const reason = { code: "HOUSEHOLD_SIBLING_BLOCKED", message: "Sibling blocked" };
+        const second = { caseId: "case-2", babyName: null };
+        const first = { caseId: "case-1", babyName: null };
+        const lines = describeScheduleBlockingReasons([
+            { ...reason, record: second, sessionIndex: 3 },
+            { ...reason, record: first, sessionIndex: 1 },
+            { ...reason, record: second, sessionIndex: 2 },
+        ], { recordLabel: (record) => record.caseId === "case-2" ? "둘째" : "첫째" });
+        expect(lines.map(({ label }) => label)).toEqual([
+            "같은 가정의 기록지에 이 변경을 함께 적용할 수 없어요 (1–3회차, 둘째, 첫째)",
+        ]);
+    });
+
+    it("uses the baby name, then the fallback, without a resolver", () => {
+        const reason = { code: "HOUSEHOLD_SIBLING_BLOCKED", message: "Sibling blocked" };
+        const lines = describeScheduleBlockingReasons([
+            { ...reason, record: { caseId: "case-2", babyName: " 하늘 " } },
+            { ...reason, record: { caseId: "case-3", babyName: null } },
+            { ...reason, record: { caseId: "case-4", babyName: "  " } },
+        ]);
+        expect(lines.map(({ label }) => label)).toEqual([
+            "같은 가정의 기록지에 이 변경을 함께 적용할 수 없어요 (하늘, 다른 아기)",
+        ]);
+    });
+
     it("groups 15 same-code reasons into one line with a 회차 range", () => {
         const reasons = Array.from({ length: 15 }, (_, index) => ({
             code: "MISSING_ASSIGNMENT_PROVENANCE",

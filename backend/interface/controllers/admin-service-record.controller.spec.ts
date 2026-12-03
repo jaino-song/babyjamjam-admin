@@ -31,6 +31,8 @@ describe("AdminServiceRecordController query boundary", () => {
     };
     const editService = {
         startDraft: jest.fn(),
+        previewDraft: jest.fn(),
+        confirmDraft: jest.fn(),
     };
 
     const guard = {
@@ -161,6 +163,34 @@ describe("AdminServiceRecordController query boundary", () => {
         expect(() => new AdminServiceRecordNoQueryPipe().transform(["branchId"])).toThrow(
             /query parameter/,
         );
+    });
+
+    it.each([
+        { header: "supported", householdDisplay: true },
+        { header: undefined, householdDisplay: false },
+        { header: "Supported", householdDisplay: false },
+    ])("passes household display support from the request header ($header)", async ({ header, householdDisplay }) => {
+        const draftId = "22222222-2222-4222-8222-222222222222";
+        const previewBody = { expectedDraftVersion: 2 };
+        const confirmBody = {
+            ...previewBody,
+            previewId: `srp_${"a".repeat(64)}`,
+            idempotencyKey: "33333333-3333-4333-8333-333333333333",
+        };
+        const preview = request(app.getHttpServer()).post(`/admin/service-records/drafts/${draftId}/preview`);
+        if (header !== undefined) {
+            preview.set("X-Service-Record-Household", header);
+        }
+        await preview.send(previewBody).expect(201);
+
+        const confirm = request(app.getHttpServer()).post(`/admin/service-records/drafts/${draftId}/confirm`);
+        if (header !== undefined) {
+            confirm.set("X-Service-Record-Household", header);
+        }
+        await confirm.send(confirmBody).expect(201);
+
+        expect(editService.previewDraft).toHaveBeenCalledWith(BRANCH_ID, draftId, "admin-1", previewBody, { householdDisplay });
+        expect(editService.confirmDraft).toHaveBeenCalledWith(BRANCH_ID, draftId, "admin-1", confirmBody, { householdDisplay });
     });
 });
 

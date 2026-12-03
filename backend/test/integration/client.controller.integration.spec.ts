@@ -67,6 +67,7 @@ describe("ClientController (Integration)", () => {
         documentStatus: null,
         badges: [],
         actionRequired: null,
+        servicePeriodMismatch: false,
     });
 
     beforeEach(async () => {

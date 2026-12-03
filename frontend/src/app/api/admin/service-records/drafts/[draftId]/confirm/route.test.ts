@@ -4,6 +4,10 @@
 import { NextRequest } from "next/server";
 
 import { createProblemDetails } from "@babyjamjam/shared";
+import {
+    SERVICE_RECORD_HOUSEHOLD_HEADER,
+    SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE,
+} from "@/features/service-records/api/admin-service-record-edit.api";
 import { serverAPIClient } from "@/lib/api/server";
 
 import { maxDuration, POST } from "./route";
@@ -24,9 +28,9 @@ function createRequest(): NextRequest {
     });
 }
 
-function upstreamConflict(extra: Record<string, unknown>) {
+function upstreamConflict(extra: Record<string, unknown>, code: "REQUEST_CONFLICT" | "EMPLOYEE_SCHEDULE_OVERLAP" = "REQUEST_CONFLICT") {
     const problem = createProblemDetails({
-        code: "REQUEST_CONFLICT",
+        code,
         requestId: "req-draft-confirm",
         outcome: "NOT_APPLIED",
     });
@@ -45,6 +49,36 @@ describe("POST /api/admin/service-records/drafts/[draftId]/confirm", () => {
 
     beforeEach(() => {
         mockPost.mockReset();
+    });
+
+    it("forwards the household display header", async () => {
+        mockPost.mockResolvedValue({ status: 200, data: {} });
+        const request = createRequest();
+        const incomingValue = `${SERVICE_RECORD_HOUSEHOLD_HEADER_VALUE}-future`;
+        request.headers.set(SERVICE_RECORD_HOUSEHOLD_HEADER, incomingValue);
+        request.headers.set("X-Unrelated", "ignored");
+
+        const response = await POST(request, { params: Promise.resolve({ draftId: "draft-1" }) });
+
+        expect(response.status).toBe(200);
+        expect(mockPost).toHaveBeenCalledWith(
+            "/admin/service-records/drafts/draft-1/confirm",
+            { expectedDraftVersion: 2, previewId: "preview-1", idempotencyKey: "key-1" },
+            { headers: { Authorization: "Bearer access-token", [SERVICE_RECORD_HOUSEHOLD_HEADER]: incomingValue } },
+        );
+    });
+
+    it("does not invent the header", async () => {
+        mockPost.mockResolvedValue({ status: 200, data: {} });
+
+        const response = await POST(createRequest(), { params: Promise.resolve({ draftId: "draft-1" }) });
+
+        expect(response.status).toBe(200);
+        expect(mockPost).toHaveBeenCalledWith(
+            "/admin/service-records/drafts/draft-1/confirm",
+            { expectedDraftVersion: 2, previewId: "preview-1", idempotencyKey: "key-1" },
+            { headers: { Authorization: "Bearer access-token" } },
+        );
     });
 
     it("rejects an unauthenticated confirm with a registered 401 problem body", async () => {
@@ -89,6 +123,34 @@ describe("POST /api/admin/service-records/drafts/[draftId]/confirm", () => {
         expect(body).toMatchObject({ code: "REQUEST_CONFLICT", status: 409 });
         expect(body.blockingReasons).toEqual([{ code: "LOCKED_SESSION_DATE_CHANGED", sessionIndex: 3 }]);
         expect(body).not.toHaveProperty("internalNote");
+    });
+
+    it("keeps only the public record reference on a household blocking reason", async () => {
+        mockPost.mockRejectedValue(upstreamConflict({
+            blockingReasons: [{
+                code: "HOUSEHOLD_SIBLING_BLOCKED",
+                record: { caseId: "case-2", babyName: "둘째아기", privateField: "do not leak" },
+                message: "private",
+            }],
+        }));
+
+        const response = await POST(createRequest(), { params: Promise.resolve({ draftId: "draft-1" }) });
+
+        expect(response.status).toBe(409);
+        const body = await response.json();
+        expect(body.code).toBe("REQUEST_CONFLICT");
+        expect(body.blockingReasons).toEqual([
+            { code: "HOUSEHOLD_SIBLING_BLOCKED", record: { caseId: "case-2", babyName: "둘째아기" } },
+        ]);
+    });
+
+    it("keeps the code of an upstream EMPLOYEE_SCHEDULE_OVERLAP problem", async () => {
+        mockPost.mockRejectedValue(upstreamConflict({}, "EMPLOYEE_SCHEDULE_OVERLAP"));
+
+        const response = await POST(createRequest(), { params: Promise.resolve({ draftId: "draft-1" }) });
+
+        expect(response.status).toBe(409);
+        await expect(response.json()).resolves.toMatchObject({ code: "EMPLOYEE_SCHEDULE_OVERLAP" });
     });
 
     it("keeps a known scheduleCode but drops one outside the allow-list", async () => {

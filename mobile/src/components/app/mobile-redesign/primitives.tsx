@@ -5,6 +5,7 @@ import Link from "next/link";
 import type { ComponentProps, CSSProperties, ReactNode, RefObject } from "react";
 import { ChevronDown, ChevronRight, FileCheck2, type LucideIcon } from "lucide-react";
 
+import { PeriodMismatchIndicator } from "@/components/app/ui/period-mismatch-indicator";
 import { StatusPill } from "@/components/app/ui/status-badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
@@ -903,9 +904,11 @@ export function ClientLikeRow({
           )}
         </div>
       </div>
-      <div className="list-right">
+      <div className="list-right">{row.periodMismatch === true ? (
+        <PeriodMismatchIndicator data-component={`${dataComponent}_period-mismatch-warning`} />
+      ) : (
         <ListRowBadges data-component={`${dataComponent}_badges`} badges={badges} />
-      </div>
+      )}</div>
     </div>
   );
 }

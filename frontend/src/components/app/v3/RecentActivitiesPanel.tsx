@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef } from "react";
 import Link from "next/link";
 import { LoadingState } from "@/components/app/ui/LoadingState";
+import { PeriodMismatchIndicator } from "@/components/app/ui/period-mismatch-indicator";
 import { AlertTriangle, Users } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -208,7 +209,9 @@ export function RecentActivitiesPanel({
                     title={item.client.name}
                     subtitle={formatDashboardDueLabel(item.due, asOf)}
                     status={
-                      sortedClientBadges.length > 0
+                      item.client.servicePeriodMismatch === true ? (
+                        <PeriodMismatchIndicator data-component="desktop_dashboard_split_activities-panel_list-panel_list_item_content-status_period-mismatch-warning" />
+                      ) : sortedClientBadges.length > 0
                         ? sortedClientBadges.map((badge) => (
                             <StatusBadge
                               key={badge.key}

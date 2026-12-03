@@ -85,6 +85,7 @@ import {
 import { EformsignApiDocumentResponse } from "domain/repositories/eformsign.client.interface";
 import { normalizeClientPricing } from "domain/services/client-pricing";
 import { isoDateInKorea, type KrBusinessDayCalendar } from "domain/utils/business-days";
+import { withClientServiceDays } from "domain/utils/client-service-days";
 import {
     DASHBOARD_DUE_WINDOW_BUSINESS_DAYS,
     selectDashboardDueClients,
@@ -114,6 +115,12 @@ import { MessageTriggerService } from "./message-trigger.service";
 import { MessageAutomationIntentService } from "./message-automation-intent.service";
 import { ServiceRecordLinkService } from "./service-record-link.service";
 import { IMMUTABLE_FINALIZATION_STATUSES, ServiceRecordLifecycleService } from "./service-record-lifecycle.service";
+import {
+    hasAuthoritativeServiceRecordCount,
+    isOutOfPeriodDay,
+    offsetServiceRecordDate,
+    servicePeriodSessionCount,
+} from "./service-record-period-mismatch.service";
 import { ServiceRecordStartDateChangeService } from "./service-record-start-date-change.service";
 import { SystemSettingService } from "./system-setting.service";
 import { permitsRecordLinkRecovery, recordLinkClientStatus, type RecordLinkStatusInputs } from "infrastructure/database/repositories/record-link-recovery.repository";
@@ -244,6 +251,8 @@ export interface ClientWithEmployees extends Partial<ClientAllocationProjection>
     actionRequired: ClientActionRequired | null;
     /** 서비스 기록이 확정 단계라 시작일·종료일·서비스 기간을 바꿀 수 없어요. */
     serviceRecordPeriodLocked?: boolean;
+    /** 기간 밖에 제출됐고 아직 유지하지 않은 회차가 있는 편집 가능 기록지가 있어요. */
+    servicePeriodMismatch: boolean;
     primaryEmployee: { id: number; name: string; phone: string | null } | null;
     secondaryEmployee: { id: number; name: string; phone: string | null } | null;
 }
@@ -1858,8 +1867,9 @@ export class ClientService {
         // 현재 페이지 고객의 계약 문서만 한 번에 조회하고, 고객별 최신 상태를 사용한다.
         const latestContractMap = await this.findLatestContractByClientId(clientIds);
 
-        // Display-only: the cached branch calendar is enough for the badges.
+        // Display-only: the cached branch calendar is enough for badges and period warnings.
         const calendar = await this.holidayCalendar.forBranch(branchid);
+        const periodMismatchClientIds = await this.loadServicePeriodMismatchClientIds(clients, clientIds, branchid, calendar);
 
         // Compute and update service status for each client (lazy update strategy)
         const clientsNeedingUpdate: {
@@ -1950,6 +1960,7 @@ export class ClientService {
                     badges,
                     actionRequired,
                     serviceRecordPeriodLocked: periodLockedClientIds.has(client.id),
+                    servicePeriodMismatch: periodMismatchClientIds.has(client.id),
                     ...(allocation ? allocationProjection(allocation) : {}),
                     primaryEmployee: schedule?.primaryEmployee
                         ? {
@@ -1974,6 +1985,93 @@ export class ClientService {
         }
 
         return result;
+    }
+
+    private async loadServicePeriodMismatchClientIds(
+        clients: ClientEntity[],
+        clientIds: number[],
+        branchid: string,
+        calendar: KrBusinessDayCalendar,
+    ): Promise<Set<number>> {
+        const cases = await this.prismaService.service_record_case.findMany({
+            where: {
+                branchId: branchid,
+                clientId: { in: clientIds },
+                status: { notIn: [...IMMUTABLE_FINALIZATION_STATUSES] },
+                startDate: { not: null },
+                endDate: { not: null },
+            },
+            select: {
+                id: true,
+                clientId: true,
+                babyId: true,
+                status: true,
+                startDate: true,
+                endDate: true,
+                requiredSessionCount: true,
+                currentRevisionId: true,
+                currentUsableRevisionId: true,
+                currentUsableDocumentVersion: true,
+                plannedSessions: true,
+                baby: { select: { active: true } },
+            },
+        });
+        const openCases = cases.flatMap((record) => {
+            const { clientId, startDate, endDate } = record;
+            if (clientId === null || startDate === null || endDate === null) return [];
+            if (record.babyId !== null && record.baby?.active === false) return [];
+            return [{ record, clientId, startDate, endDate }];
+        });
+        const mismatched = new Set<number>();
+        if (openCases.length === 0) return mismatched;
+
+        // The service dates are UTC-midnight @db.Date values. Fetch only the
+        // two seven-day windows the shared keep predicate can accept.
+        const days = await this.prismaService.service_record_day.findMany({
+            where: {
+                branchId: branchid,
+                locked: true,
+                periodMismatchKeptAt: null,
+                OR: openCases.map(({ record, startDate, endDate }) => ({
+                    serviceRecordCaseId: record.id,
+                    serviceDate: {
+                        gte: new Date(offsetServiceRecordDate(startDate, -7)),
+                        lte: new Date(offsetServiceRecordDate(endDate, 7)),
+                    },
+                    NOT: [{ serviceDate: { gte: startDate, lte: endDate } }],
+                })),
+            },
+            select: {
+                serviceRecordCaseId: true,
+                locked: true,
+                caseSessionIndex: true,
+                sessionIndex: true,
+                serviceDate: true,
+                periodMismatchKeptAt: true,
+            },
+        });
+
+        const daysByCaseId = new Map<string, typeof days>();
+        for (const day of days) {
+            if (day.serviceRecordCaseId === null) continue;
+            const caseDays = daysByCaseId.get(day.serviceRecordCaseId);
+            if (caseDays) caseDays.push(day);
+            else daysByCaseId.set(day.serviceRecordCaseId, [day]);
+        }
+        const clientsById = new Map(clients.map((client) => [client.id, client]));
+        for (const { record, clientId, startDate, endDate } of openCases) {
+            const caseDays = daysByCaseId.get(record.id);
+            if (!caseDays || mismatched.has(clientId)) continue;
+            const total = servicePeriodSessionCount(
+                startDate, endDate, record.requiredSessionCount,
+                withClientServiceDays(calendar, clientsById.get(clientId)),
+                hasAuthoritativeServiceRecordCount(record),
+            );
+            if (caseDays.some((day) => day.periodMismatchKeptAt == null && isOutOfPeriodDay(day, record, total))) {
+                mismatched.add(clientId);
+            }
+        }
+        return mismatched;
     }
 
     /**

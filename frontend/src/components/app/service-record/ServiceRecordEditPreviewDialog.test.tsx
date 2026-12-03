@@ -89,7 +89,238 @@ const preview: ServiceRecordEditPreviewResponse = {
     },
 };
 
+const HOUSEHOLD_TITLE = "같은 가정에 함께 바뀌는 내용";
+const householdPeriod = {
+    before: { startDate: "2026-07-10", endDate: "2026-07-14" },
+    after: { startDate: "2026-07-10", endDate: "2026-07-16" },
+};
+const unchangedPeriod = { before: householdPeriod.before, after: householdPeriod.before };
+const editedHouseholdRecord = {
+    record: { caseId: "case-1", babyName: null },
+    edited: true,
+    fingerprint: "case-1-fingerprint",
+    period: householdPeriod,
+    assignmentPeriods: [{ assignmentId: "assignment-1", employeeName: "새로운 관리사", ...householdPeriod }],
+    storesPlan: false,
+};
+const otherHouseholdRecord = {
+    record: { caseId: "case-2", babyName: " 하늘 " },
+    edited: false,
+    fingerprint: "case-2-fingerprint",
+    period: householdPeriod,
+    assignmentPeriods: [{ assignmentId: "assignment-2", employeeName: null, ...householdPeriod }],
+    storesPlan: false,
+};
+const household: NonNullable<ServiceRecordEditPreviewResponse["household"]> = {
+    client: householdPeriod,
+    schedules: [
+        { scheduleId: 7, employeeName: "임선녀", ...householdPeriod },
+        { scheduleId: 8, employeeName: null, ...householdPeriod },
+    ],
+    records: [editedHouseholdRecord, otherHouseholdRecord],
+};
+const middleMoveHousehold: NonNullable<ServiceRecordEditPreviewResponse["household"]> = {
+    client: unchangedPeriod,
+    schedules: [],
+    records: [
+        { ...editedHouseholdRecord, period: unchangedPeriod, assignmentPeriods: [] },
+        { ...otherHouseholdRecord, period: unchangedPeriod, assignmentPeriods: [] },
+    ],
+};
+const sameMove = { sessionIndex: 1, before: "2026-07-10", after: "2026-07-13" };
+const differingMove = { ...sameMove, before: "2026-07-09" };
+const signedSession = { sessionIndex: 1, hasSignature: true, signedAt: "2026-07-10T01:00:00Z", submittedAt: null };
+const siblingMoveRecord = { ...otherHouseholdRecord, period: unchangedPeriod, assignmentPeriods: [] };
+
+function renderSiblingSessionRows(...records: NonNullable<ServiceRecordEditPreviewResponse["household"]>["records"]) {
+    render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} caseLabels={{ "case-2": "둘째" }}
+        data-component={DATA_COMPONENT} preview={{ ...preview, household: {
+            ...middleMoveHousehold, records: [middleMoveHousehold.records[0], ...records],
+        } }} />);
+    const section = screen.getByRole("heading", { name: HOUSEHOLD_TITLE }).closest("section")!;
+    return within(section).getAllByRole("listitem");
+}
+
 describe("ServiceRecordEditPreviewDialog", () => {
+    it("lists the client period, the caregiver schedule and the other record's period", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} data-component={DATA_COMPONENT}
+            preview={{
+                ...preview, household, after: preview.before,
+                contentChanges: { headerChanged: false, changedSessionIndexes: [] },
+                impactedAssignments: [], blockingReasons: [],
+            }} />);
+        const title = screen.getByRole("heading", { name: HOUSEHOLD_TITLE });
+        const section = title.closest("section")!;
+        const base = `${DATA_COMPONENT}_content_household`;
+        expect(section).toHaveAttribute("data-component", base);
+        expect(section).toHaveAttribute("data-slot", "household");
+        expect(title).toHaveAttribute("data-component", `${base}_title`);
+        expect(title).toHaveAttribute("data-slot", "title");
+        const list = within(section).getByRole("list");
+        expect(list).toHaveAttribute("data-component", `${base}_list`);
+        expect(list).toHaveAttribute("data-slot", "household-list");
+        const rows = within(list).getAllByRole("listitem");
+        const range = "2026.07.10 ~ 2026.07.14 → 2026.07.10 ~ 2026.07.16";
+        expect(rows).toHaveLength(5);
+        [
+            "고객 정보의 서비스 기간",
+            "임선녀 일정",
+            "이름 없는 관리사 일정",
+            "하늘 기록지 기간",
+            "하늘 기록지 · 이름 없는 관리사 배정 기간",
+        ].forEach((label, index) => {
+            expect(rows[index]).toHaveTextContent(`${label} · ${range}`);
+            expect(rows[index]).toHaveAttribute("data-component", `${base}_item`);
+            expect(rows[index]).toHaveAttribute("data-slot", "household-item");
+            expect(rows[index].querySelector('[data-slot="after"]')).toHaveAttribute("data-component", `${base}_item_after`);
+        });
+        expect(section.previousElementSibling).toHaveAttribute("data-slot", "assignments");
+        expect(screen.queryByText("변경된 내용이 없어요.")).not.toBeInTheDocument();
+    });
+
+    it("labels the other record by caseLabels, then the baby name, then the fallback", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} caseLabels={{ "case-2": "둘째" }}
+            preview={{ ...preview, household: { ...household, records: [
+                editedHouseholdRecord,
+                otherHouseholdRecord,
+                { ...otherHouseholdRecord, record: { caseId: "case-3", babyName: " 별 " } },
+                { ...otherHouseholdRecord, record: { caseId: "case-4", babyName: " " } },
+            ] } }} />);
+        const section = screen.getByRole("heading", { name: HOUSEHOLD_TITLE }).closest("section")!;
+        expect(section).toHaveTextContent("둘째 기록지 기간");
+        expect(section).toHaveTextContent("별 기록지 기간");
+        expect(section).toHaveTextContent("다른 아기 기록지 기간");
+        expect(section).not.toHaveTextContent("하늘");
+    });
+
+    it("shows the stored-plan line", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} caseLabels={{ "case-2": "둘째" }}
+            preview={{ ...preview, household: { ...middleMoveHousehold, records: [
+                middleMoveHousehold.records[0], { ...middleMoveHousehold.records[1], storesPlan: true },
+            ] } }} />);
+        const section = screen.getByRole("heading", { name: HOUSEHOLD_TITLE }).closest("section")!;
+        const rows = within(section).getAllByRole("listitem");
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toHaveTextContent("둘째 기록지 · 지금 회차 날짜가 그대로 저장돼요.");
+    });
+
+    it("summarises the other record's sessions that move the same way", () => {
+        const rows = renderSiblingSessionRows({ ...siblingMoveRecord, sessions: [sameMove] });
+        expect(rows.map((row) => row.textContent)).toEqual([
+            "둘째 기록지 · 1회차 서비스 제공일이 똑같이 바뀌어요.",
+        ]);
+    });
+
+    it("lists the other record's session whose earlier date differed, before and after", () => {
+        const rows = renderSiblingSessionRows({ ...siblingMoveRecord, sessions: [differingMove] });
+        expect(rows.map((row) => row.textContent)).toEqual([
+            "둘째 기록지 · 1회차 서비스 제공일 · 07.09(목) → 07.13(월)",
+        ]);
+        const base = `${DATA_COMPONENT}_content_household_item`;
+        expect(rows[0]).toHaveAttribute("data-component", base);
+        expect(rows[0]).toHaveAttribute("data-slot", "household-item");
+        const before = rows[0].querySelector('span[data-slot="before"]');
+        const after = rows[0].querySelector('span[data-slot="after"]');
+        expect(before).toHaveAttribute("data-component", `${base}_before`);
+        expect(before).toHaveTextContent(/^07\.09\(목\)$/);
+        expect(after).toHaveAttribute("data-component", `${base}_after`);
+        expect(after).toHaveTextContent(/^07\.13\(월\)$/);
+    });
+
+    it("says the other record's submitted or signed session keeps its signature", () => {
+        const rows = renderSiblingSessionRows({ ...siblingMoveRecord, sessions: [sameMove], signedSessions: [signedSession] });
+        expect(rows[1]?.textContent).toBe("둘째 기록지 · 1회차는 이미 제출되었거나 서명된 기록이에요. 날짜만 바뀌고 서명은 그대로 유지돼요.");
+    });
+
+    it("shows session rows instead of the stored-plan line", () => {
+        const rows = renderSiblingSessionRows({ ...siblingMoveRecord, storesPlan: true, sessions: [sameMove] });
+        expect(rows.map((row) => row.textContent)).toEqual([
+            "둘째 기록지 · 1회차 서비스 제공일이 똑같이 바뀌어요.",
+        ]);
+    });
+
+    it("orders the summary, differing dates and signed sessions separately for each sibling", () => {
+        const rows = renderSiblingSessionRows({
+            ...siblingMoveRecord,
+            sessions: [
+                { sessionIndex: 3, before: "2026-07-14", after: "2026-07-15" },
+                sameMove,
+                { sessionIndex: 2, before: "2026-07-13", after: "2026-07-14" },
+            ],
+            signedSessions: [signedSession],
+        }, {
+            ...siblingMoveRecord,
+            record: { caseId: "case-3", babyName: "셋째" },
+            sessions: [differingMove],
+        });
+        expect(rows.map((row) => row.textContent)).toEqual([
+            "둘째 기록지 · 1회차 서비스 제공일이 똑같이 바뀌어요.",
+            "둘째 기록지 · 2회차 서비스 제공일 · 07.13(월) → 07.14(화)",
+            "둘째 기록지 · 3회차 서비스 제공일 · 07.14(화) → 07.15(수)",
+            "둘째 기록지 · 1회차는 이미 제출되었거나 서명된 기록이에요. 날짜만 바뀌고 서명은 그대로 유지돼요.",
+            "셋째 기록지 · 1회차 서비스 제공일 · 07.09(목) → 07.13(월)",
+        ]);
+    });
+
+    it("omits the household section when nothing outside the edited record changes", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()}
+            preview={{ ...preview, household: middleMoveHousehold }} />);
+        expect(screen.queryByRole("heading", { name: HOUSEHOLD_TITLE })).not.toBeInTheDocument();
+    });
+
+    it("hides the document section for a household block in which nothing outside the edited record changes", () => {
+        const linkedContractPreview = { ...preview, documentScope: { ...preview.documentScope, receipt: {
+            evidence: "observed" as const, eformsignDocId: null, tokenIds: [], sourceDocumentId: null,
+        } } };
+        const { rerender } = render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} preview={linkedContractPreview} />);
+        expect(screen.getByRole("heading", { name: "전자문서" })).toBeVisible();
+        rerender(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()}
+            preview={{ ...linkedContractPreview, household: middleMoveHousehold }} />);
+        expect(screen.queryByRole("heading", { name: "전자문서" })).not.toBeInTheDocument();
+    });
+
+    it("hides 서비스 기간 when preview.period changes but the edited household record's period does not", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()}
+            preview={{ ...preview, period: householdPeriod, household: middleMoveHousehold }} />);
+        expect(screen.queryByRole("heading", { name: "서비스 기간" })).not.toBeInTheDocument();
+    });
+
+    it("takes the edited record's period and assignment rows from the household block", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()}
+            preview={{
+                ...preview,
+                period: { before: householdPeriod.before, after: { startDate: "2026-07-10", endDate: "2026-07-18" } },
+                assignmentPeriods: [{ assignmentId: "assignment-1", employeeName: "기존 관리사", ...householdPeriod }],
+                household,
+            }} />);
+        const servicePeriod = screen.getByRole("heading", { name: "서비스 기간" }).closest("section");
+        expect(servicePeriod).toHaveTextContent("2026.07.10 ~ 2026.07.14 → 2026.07.10 ~ 2026.07.16");
+        expect(servicePeriod).not.toHaveTextContent("2026.07.18");
+        const assignments = screen.getByRole("heading", { name: "배정 영향" }).closest("section")!;
+        expect(within(assignments).getAllByRole("listitem")).toHaveLength(1);
+        expect(assignments).toHaveTextContent("새로운 관리사 · 2026.07.10 ~ 2026.07.14 → 2026.07.10 ~ 2026.07.16");
+        expect(assignments).not.toHaveTextContent("기존 관리사");
+    });
+
+    it("hides the document section when a household block is present", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} preview={{ ...preview, household,
+            documentScope: { ...preview.documentScope, receipt: {
+                evidence: "observed", eformsignDocId: null, tokenIds: [], sourceDocumentId: null,
+            } },
+        }} />);
+        expect(screen.getByRole("heading", { name: HOUSEHOLD_TITLE })).toBeVisible();
+        expect(screen.queryByRole("heading", { name: "전자문서" })).not.toBeInTheDocument();
+    });
+
+    it("names the blocking record", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} onConfirm={jest.fn()} caseLabels={{ "case-2": "둘째" }}
+            preview={{ ...preview, blockingReasons: [{
+                code: "HOUSEHOLD_SIBLING_BLOCKED", message: "Sibling blocked", record: otherHouseholdRecord.record,
+            }] }} />);
+        expect(screen.getByText("같은 가정의 기록지에 이 변경을 함께 적용할 수 없어요 (둘째)")).toBeVisible();
+        expect(screen.queryByRole("button", { name: "수정 확정" })).not.toBeInTheDocument();
+    });
+
     it("groups changed dates and content into ascending primary-bordered session boxes", () => {
         const onOpenChange = jest.fn();
         render(<ServiceRecordEditPreviewDialog open onOpenChange={onOpenChange} onConfirm={jest.fn()} preview={preview}
