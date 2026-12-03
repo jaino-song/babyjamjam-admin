@@ -265,6 +265,68 @@ describe("mobile edit page start-date confirmation", () => {
     update: mockUpdateClient,
   });
 
+  const documentTitle = "확인이 필요해요";
+  const contractList = "계약서와 달라지는 수정 사항";
+  const recordList = "제공기록지와 달라지는 수정 사항";
+  const bothCompleted = { documentStatus: "completed", serviceRecordCompleted: true } as const;
+  const editEndDateAndSave = (value: string) => {
+    fireEvent.change(field("endDate"), { target: { value } });
+    fireEvent.click(button("저장"));
+  };
+
+  it("keeps the document question and both change lists while the dialog exits", async () => {
+    const original = window.getComputedStyle.bind(window);
+    const style = jest.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const computed = original(element);
+      if (element.getAttribute("data-component") === "mobile_clients-new_screen_root_document-change-confirmation") {
+        // Radix reads a live animation name in the browser. JSDOM returns a snapshot.
+        Object.defineProperty(computed, "animationName", {
+          get: () => element.getAttribute("data-state") === "closed" ? "test-exit" : "none",
+        });
+      }
+      return computed;
+    });
+    try {
+      await openEdit(bothCompleted);
+      editEndDateAndSave("2026-11-15");
+      const dialog = await screen.findByRole("dialog", { name: documentTitle });
+      const copy = "계약서와 제공기록지 전자문서가 완료된 상태여서 전자문서는 변경할 수 없어요. 그래도 수정할까요?";
+      expect(dialog).toHaveAccessibleDescription(copy);
+      fireEvent.click(within(dialog).getByRole("button", { name: "취소" }));
+
+      expect(dialog).toBeInTheDocument();
+      expect(dialog).toHaveAttribute("data-state", "closed");
+      expect(within(dialog).getByText(copy)).toBeInTheDocument();
+      expect(within(dialog).getByText(contractList)).toBeInTheDocument();
+      expect(within(dialog).getByText(recordList)).toBeInTheDocument();
+      expect(within(dialog).getAllByText("2026.11.15", { selector: "strong" })).toHaveLength(2);
+    } finally {
+      style.mockRestore();
+    }
+  });
+
+  it("uses the next document question and change lists after reopening", async () => {
+    await openEdit({ ...bothCompleted, phone: "010-1234-5678" });
+    editEndDateAndSave("2026-11-15");
+    const first = await screen.findByRole("dialog", { name: documentTitle });
+    expect(within(first).getByText(recordList)).toBeInTheDocument();
+    fireEvent.click(within(first).getByRole("button", { name: "취소" }));
+
+    fireEvent.change(field("endDate"), { target: { value: "2026-11-13" } });
+    act(() => useClientWizardStore.getState().setCurrentStep(0));
+    jest.mocked(api.get).mockResolvedValueOnce({ data: { exists: false } });
+    await act(async () => fireEvent.change(field("phone"), { target: { value: "010-1234-9876" } }));
+    await waitFor(() => expect(button("다음")).toBeEnabled());
+    act(() => useClientWizardStore.getState().setCurrentStep(2));
+    fireEvent.click(button("저장"));
+    const second = await screen.findByRole("dialog", { name: documentTitle });
+    expect(second).toHaveAccessibleDescription("계약서 전자문서가 완료된 상태여서 전자문서는 변경할 수 없어요. 그래도 수정할까요?");
+    expect(within(second).getByText(contractList)).toBeInTheDocument();
+    expect(within(second).getByText("010-1234-9876", { selector: "strong" })).toBeInTheDocument();
+    expect(within(second).queryByText(recordList)).not.toBeInTheDocument();
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+  });
+
   it("saves a completed contract's prefilled address without asking, then asks about an admin edit", async () => {
     mockEditingContractDocument = {};
     mockLatePrefill = { address: "계약서 주소" };

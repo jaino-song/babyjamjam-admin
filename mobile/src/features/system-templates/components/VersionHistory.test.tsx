@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 
 import { VersionHistory } from './VersionHistory';
 
@@ -8,7 +8,7 @@ jest.mock('@tanstack/react-query', () => ({
 
 jest.mock('../hooks', () => ({
   systemTemplateKeys: { versionDetail: jest.fn() },
-  useTemplateVersions: () => ({ data: [], isLoading: false }),
+  useTemplateVersions: () => ({ data: [{ versionNumber: 2, createdAt: '2026-11-18T00:00:00Z' }], isLoading: false }),
   useRollbackTemplate: () => ({ isPending: false, mutateAsync: jest.fn() }),
   useResetTemplate: () => ({ isPending: false, mutateAsync: jest.fn() }),
 }));
@@ -24,4 +24,42 @@ describe('VersionHistory title alignment', () => {
     expect(title.parentElement).toHaveClass('text-center');
     expect(screen.getByRole('dialog', { name: '버전 기록' })).toBeInTheDocument();
   });
+});
+
+it('shows the last rollback text and labels until exit, then opens reset with its own copy', () => {
+  const original = window.getComputedStyle.bind(window);
+  const style = jest.spyOn(window, 'getComputedStyle').mockImplementation((element) => {
+    const computed = original(element);
+    if (element.getAttribute('data-component') === 'mobile_system-templates_version-history_confirm-modal') {
+      // Radix reads a live animation name in the browser. JSDOM returns a snapshot.
+      Object.defineProperty(computed, 'animationName', {
+        get: () => element.getAttribute('data-state') === 'closed' ? 'test-exit' : 'none',
+      });
+    }
+    return computed;
+  });
+  try {
+    render(<VersionHistory templateKey="test-template" />);
+    fireEvent.click(screen.getByRole('button', { name: '버전 기록' }));
+    const resetButton = screen.getByRole('button', { name: '기본값으로 초기화' });
+    fireEvent.click(screen.getByTitle('이 버전으로 복원'));
+    const rollback = screen.getByRole('dialog', { name: '버전 복원' });
+    const rollbackText = '버전 2으로 복원하시겠습니까? 현재 내용은 새 버전으로 저장됩니다.';
+    expect(rollback).toHaveAccessibleDescription(rollbackText);
+    expect(within(rollback).getByText(rollbackText)).toHaveClass('text-balance');
+    fireEvent.click(within(rollback).getByRole('button', { name: '취소' }));
+    expect(rollback).toBeInTheDocument();
+    expect(rollback).toHaveAttribute('data-state', 'closed');
+    expect(within(rollback).getByText(rollbackText)).toBeInTheDocument();
+    expect(within(rollback).getByText('복원').closest('button')).toHaveAttribute('data-variant', 'default');
+
+    fireEvent.click(resetButton);
+    const reset = screen.getByRole('dialog', { name: '기본값 초기화' });
+    const resetText = '기본값으로 초기화하시겠습니까? 현재 내용은 새 버전으로 저장됩니다.';
+    expect(reset).toHaveAccessibleDescription(resetText);
+    expect(within(reset).getByText(resetText)).toHaveClass('text-balance');
+    expect(within(reset).getByRole('button', { name: '초기화' })).toHaveAttribute('data-variant', 'destructive');
+  } finally {
+    style.mockRestore();
+  }
 });

@@ -7,11 +7,11 @@ const callers: Array<[string, string[][]]> = [
   ["components/app/clients/ClientDetailModal.tsx", [["common.delete", "common.edit"]]],
   ["components/app/employees/EmployeeDetailModal.tsx", [["common.delete", "common.edit"]]],
   ["components/app/settings/PriceEditModal.tsx", [["취소", "저장"]]],
-  ["components/app/documents/DocumentsTable.tsx", [["common.cancel"], ["common.cancel", "common.delete"]]],
+  ["components/app/documents/DocumentsTable.tsx", [["common.cancel"]]],
   ["components/app/documents/add-category-modal.tsx", [["취소", "추가"]]],
   ["components/app/documents/document-edit-modal.tsx", [["취소", "저장"]]],
   ["components/app/documents/document-preview-modal.tsx", [["인쇄", "다운로드"]]],
-  ["features/system-templates/components/VersionHistory.tsx", [["닫기"], ["취소", "복원"]]],
+  ["features/system-templates/components/VersionHistory.tsx", [["닫기"]]],
   ["components/app/clients/contract-link-confirm-sheet.tsx", [["취소", "확정"]]],
 ];
 

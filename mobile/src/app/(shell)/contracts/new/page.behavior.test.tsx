@@ -940,7 +940,8 @@ describe("duplicate-phone conflict handling", () => {
     });
     try {
       mockCreateClient.mockRejectedValueOnce(conflictError({ code: "CLIENT_PHONE_ALREADY_REGISTERED" }));
-      fireEvent.click(await renderReadyPage());
+      const submit = await renderReadyPage();
+      fireEvent.click(submit);
 
       const dialog = await screen.findByRole("dialog", { name: "계약서 생성 확인" });
       expect(dialog).toHaveAccessibleDescription(CONFLICT_TEXT);
@@ -950,6 +951,7 @@ describe("duplicate-phone conflict handling", () => {
       expect(dialog).toHaveAttribute("data-state", "closed");
       expect(within(dialog).getByText(CONFLICT_TEXT, { exact: true })).toBeVisible();
       expect(within(dialog).getByText("계약서 생성 확인", { exact: true })).toHaveClass("sr-only");
+      await waitFor(() => expect(submit).toBeEnabled());
       expect(mockCreateClient).toHaveBeenCalledTimes(1);
     } finally {
       spy.mockRestore();

@@ -228,7 +228,8 @@ export function FilteredClientsDialog({
                 }}
                 data-component="mobile_notifications_filtered-clients_dialog_delete-approval"
                 title={deleteFailureMessage ? "삭제하지 못했어요" : "고객을 삭제하시겠습니까?"}
-                description={deleteFailureMessage ?? "삭제한 고객은 목록에서 사라지고 복구할 수 없어요."}
+                description={deleteFailureMessage ?? "삭제한 고객은 목록에서 사라지고 복구할 수 없어요. 고객을 삭제하시겠어요?"}
+                isDescriptionVisuallyHidden={deleteFailureMessage !== null}
                 approvalLabel={deleteFailureMessage ? "확인" : "삭제"}
                 pendingLabel="삭제 중"
                 approvalVariant="destructive"

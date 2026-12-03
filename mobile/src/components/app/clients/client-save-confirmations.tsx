@@ -1,3 +1,5 @@
+import { useCallback, useState } from "react";
+
 import {
   CONTRACT_AND_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION,
   CONTRACT_INFO_CHANGE_CONFIRM_DESCRIPTION,
@@ -19,6 +21,27 @@ interface SaveConfirmationProps {
   loading: boolean;
   onCancel: () => void;
   onConfirm: () => void;
+}
+
+export function useClientDocumentConfirmation() {
+  const [confirmation, setConfirmation] = useState<{
+    open: boolean;
+    shown: PendingDocumentConfirmation | null;
+  }>({ open: false, shown: null });
+  const setPending = useCallback((pending: PendingDocumentConfirmation | null) => {
+    // Keep the description and lists mounted while the dismissed dialog animates out.
+    if (pending) {
+      setConfirmation({ open: true, shown: pending });
+    } else {
+      setConfirmation((current) => current.open ? { ...current, open: false } : current);
+    }
+  }, []);
+
+  return {
+    pending: confirmation.open ? confirmation.shown : null,
+    shown: confirmation.shown,
+    setPending,
+  };
 }
 
 export function ClientServicePeriodConfirmation(props: SaveConfirmationProps) {

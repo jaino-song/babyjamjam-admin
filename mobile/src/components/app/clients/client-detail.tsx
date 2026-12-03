@@ -1288,7 +1288,7 @@ export function ClientDetailContent({
         }}
         data-component={`${dataComponent}_confirm-booking-approval-modal`}
         title="예약을 확정할까요?"
-        description="확정하면 서비스 일정에 따라 상태가 대기·진행·완료로 바뀌고, 제공기록지와 안내 문자가 일정대로 준비됩니다. 확정은 되돌릴 수 없습니다."
+        description="확정하면 서비스 일정에 따라 상태가 대기·진행·완료로 바뀌고, 제공기록지와 안내 문자가 일정대로 준비됩니다. 확정은 되돌릴 수 없습니다. 예약을 확정할까요?"
         isDescriptionVisuallyHidden={false}
         approvalLabel="예약 확정"
         pendingLabel="확정 중"
@@ -1305,7 +1305,7 @@ export function ClientDetailContent({
         }}
         data-component={`${dataComponent}_reset-link-approval-modal`}
                 title="제공기록지 링크를 재설정하시겠습니까?"
-                description="기존 링크는 만료되고 새 링크가 생성돼요. 메시지는 발송되지 않아요."
+                description="기존 링크는 만료되고 새 링크가 생성돼요. 메시지는 발송되지 않아요. 제공기록지 링크를 재설정하시겠습니까?"
                 isDescriptionVisuallyHidden={false}
                 approvalLabel="링크 재설정"
         pendingLabel="재설정 중"
@@ -1480,7 +1480,7 @@ export function ClientDetailContent({
         open={retryLog !== null && activeTab === "message"}
         onOpenChange={(open) => { if (!open && !isRetryingMessage) setMessageRetryTarget(null); }}
         title="메시지를 다시 보낼까요?"
-        description={`${retryLog?.recipientName?.trim() || "수신자"} 고객에게 같은 메시지로 재발송합니다.`}
+        description={`${retryLog?.recipientName?.trim() || "수신자"} 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?`}
         isDescriptionVisuallyHidden={false}
         approvalLabel="재발송"
         pendingLabel="재발송 중"

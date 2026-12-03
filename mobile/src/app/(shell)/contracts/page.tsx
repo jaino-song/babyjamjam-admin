@@ -90,6 +90,13 @@ import { HeadlessProgressModal } from "@/components/app/eformsign/HeadlessProgre
 import { ContractLinkConfirmationsNotice } from "@/components/app/contracts/contract-link-confirmations-notice";
 import { ContractPdfViewerPlaceholder } from "@/components/app/contracts/contract-pdf-viewer-placeholder";
 import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
+import {
+  TWO_BUTTON_MODAL_ACTIONS,
+  TWO_BUTTON_MODAL_BUTTON,
+  TWO_BUTTON_MODAL_HIDDEN_TITLE,
+  TWO_BUTTON_MODAL_QUESTION,
+  TWO_BUTTON_MODAL_SURFACE,
+} from "@/components/app/ui/two-button-modal-look";
 import { ApprovalTwoButtonModal } from "@/components/app/ui/ApprovalTwoButtonModal";
 import { StatusPill } from "@/components/app/ui/status-badge";
 
@@ -149,7 +156,7 @@ import { matchesKoreanSearch } from "@/lib/search/korean-search";
 import { useClientDialogStore, type ClientWizardPrefill } from "@/stores/client-dialog-store";
 import { useFormStore, type ContractCreationPrefill } from "@/stores/form-store";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Button, ButtonLoadingContent } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import {
   beginContractOperation,
@@ -2013,7 +2020,7 @@ function ContractDetailContent({
           if (!isSendingReceiptLink) setIsReceiptSendConfirmOpen(open);
         }}
         title="서비스 종료 안내 문자를 보낼까요?"
-        description={`${receiptSendCustomerName ? `${receiptSendCustomerName} 산모님께 ` : ""}본인부담금 영수증 링크가 담긴 문자를 1분 내 발송합니다. 링크는 30일간 유효하며, 산모님이 생년월일로 본인 확인 후 열람합니다.`}
+        description={`${receiptSendCustomerName ? `${receiptSendCustomerName} 산모님께 ` : ""}본인부담금 영수증 링크가 담긴 문자를 1분 내 발송합니다. 링크는 30일간 유효하며, 산모님이 생년월일로 본인 확인 후 열람합니다. 서비스 종료 안내 문자를 보낼까요?`}
         approvalLabel="발송하기"
         pendingLabel="발송 예약 중"
         onApprove={handleSendReceiptLink}
@@ -3212,9 +3219,9 @@ export default function ContractsPage() {
 
       {isFinalizeDialogOpen && finalizeDoc ? (
         <div className="fixed inset-0 z-[150] flex items-center justify-center bg-black/60 p-6" data-component="mobile_contracts_finalize-dialog">
-          <div className="w-full max-w-[360px] rounded-2xl bg-white p-5 shadow-[0_12px_40px_rgba(0,0,0,0.18)]">
-            <h2 className="mb-1 text-base font-extrabold text-v3-dark">최종 확인</h2>
-            <p className="mb-4 text-[0.72rem] text-v3-text-muted">
+          <div className={TWO_BUTTON_MODAL_SURFACE}>
+            <h2 className={TWO_BUTTON_MODAL_HIDDEN_TITLE}>최종 확인</h2>
+            <p className={TWO_BUTTON_MODAL_QUESTION}>
               계약을 완료 처리하기 전에 서비스 종료일을 확인해주세요.
             </p>
             <label className="mb-1.5 block text-[0.7rem] font-bold uppercase tracking-wide text-v3-text-muted">
@@ -3236,25 +3243,29 @@ export default function ContractsPage() {
                 {finalizeErrorHint}
               </div>
             ) : null}
-            <ActionRow className="mt-5">
-              <button
+            <ActionRow className={TWO_BUTTON_MODAL_ACTIONS}>
+              <Button
                 type="button"
-                className="flex-1 rounded-xl bg-[hsl(220_20%_97%)] py-3 text-[0.88rem] font-bold text-v3-text"
+                variant="neutral"
+                className={TWO_BUTTON_MODAL_BUTTON}
+                data-component="mobile_contracts_finalize-dialog_cancel"
                 onClick={closeFinalizeDialog}
                 disabled={isFinalizeSubmitting}
               >
                 취소
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                className={`${isFinalizeSubmitting ? "relative " : ""}flex-[2] rounded-xl bg-v3-primary py-3 text-[0.88rem] font-bold text-white shadow-[0_4px_14px_rgba(20,50,100,0.18)] disabled:opacity-45`}
+                variant="default"
+                className={TWO_BUTTON_MODAL_BUTTON}
+                data-component="mobile_contracts_finalize-dialog_confirm"
                 onClick={() => void handleFinalizeSubmit()}
                 disabled={isFinalizeSubmitting}
-                aria-busy={isFinalizeSubmitting || undefined}
-                data-loading={isFinalizeSubmitting ? "" : undefined}
+                loading={isFinalizeSubmitting}
+                loadingLabel="처리 중"
               >
-                <ButtonLoadingContent loading={isFinalizeSubmitting} loadingLabel="처리 중">완료</ButtonLoadingContent>
-              </button>
+                완료
+              </Button>
             </ActionRow>
           </div>
         </div>

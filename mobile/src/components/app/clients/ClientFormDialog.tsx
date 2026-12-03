@@ -28,8 +28,8 @@ import {
     hasServicePeriodChange,
 } from "./client-update-payload";
 import { calendarYearsForDates, getServiceDateDurationCheck } from "./duration-mismatch";
-import { ClientDocumentConfirmation, ClientServicePeriodConfirmation } from "./client-save-confirmations";
-import { getDocumentConfirmationForSave, type PendingDocumentConfirmation } from "./contract-info-changes";
+import { ClientDocumentConfirmation, ClientServicePeriodConfirmation, useClientDocumentConfirmation } from "./client-save-confirmations";
+import { getDocumentConfirmationForSave } from "./contract-info-changes";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { CALENDAR_CHANGED_FOR_SAVE_MESSAGE } from "@/hooks/calendar-save-message";
 import { CalendarLoadNotice } from "@/components/app/holidays/calendar-load-notice";
@@ -263,7 +263,11 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     const clearPrefillName = useClientDialogStore((state) => state.clearPrefillName);
 
     const [pendingDurationConfirmation, setPendingDurationConfirmation] = useState<string | null>(null);
-    const [pendingDocumentConfirmation, setPendingDocumentConfirmation] = useState<PendingDocumentConfirmation | null>(null);
+    const {
+        pending: pendingDocumentConfirmation,
+        shown: shownDocumentConfirmation,
+        setPending: setPendingDocumentConfirmation,
+    } = useClientDocumentConfirmation();
     const [isRefreshingCalendar, setIsRefreshingCalendar] = useState(false);
     const [calendarSaveFailed, setCalendarSaveFailed] = useState(false);
     const [calendarSaveMessage, setCalendarSaveMessage] = useState<string | null>(null);
@@ -579,7 +583,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             setStartDateConfirmation(null);
             setHasUnknownMutationOutcome(false);
         });
-    }, [open, client, prefillName, clearPrefillName, resetFieldMessages]);
+    }, [open, client, prefillName, clearPrefillName, resetFieldMessages, setPendingDocumentConfirmation]);
 
     useEffect(() => {
         const request = autoEndDateRef.current;
@@ -1557,7 +1561,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                 data-component={`${CLIENT_FORM_DIALOG_BASE}_document-change-confirmation`}
                 open={open && pendingDocumentConfirmation !== null}
                 locale={locale}
-                pending={pendingDocumentConfirmation}
+                pending={shownDocumentConfirmation}
                 loading={isSubmitting}
                 onCancel={() => setPendingDocumentConfirmation(null)}
                 onConfirm={() => {

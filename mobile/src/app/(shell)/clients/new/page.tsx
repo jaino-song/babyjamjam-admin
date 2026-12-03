@@ -10,7 +10,7 @@ import {
 import type { NormalizedApiError } from "@babyjamjam/shared/errors/problem-details";
 
 
-import { useState, useMemo, useEffect, useRef, type ReactNode } from "react";
+import { useState, useMemo, useEffect, useRef, useCallback, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ChevronLeft, X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
@@ -47,11 +47,11 @@ import {
 import {
   ClientDocumentConfirmation,
   ClientServicePeriodConfirmation,
+  useClientDocumentConfirmation,
 } from "@/components/app/clients/client-save-confirmations";
 import {
   getDocumentConfirmationForSave,
   type ContractInfoField,
-  type PendingDocumentConfirmation,
 } from "@/components/app/clients/contract-info-changes";
 import { EmployeeFormDialog } from "@/components/app/employees/EmployeeFormDialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -381,11 +381,19 @@ export default function NewClientPage() {
     return () => { mountedRef.current = false; };
   }, []);
   const [pendingDurationConfirmation, setPendingDurationConfirmation] = useState<string | null>(null);
-  const [pendingDocumentConfirmation, setPendingDocumentConfirmation] = useState<PendingDocumentConfirmation | null>(null);
-  const [pendingUnavailableEmployeeConfirmation, setPendingUnavailableEmployeeConfirmation] = useState<{
+  const {
+    pending: pendingDocumentConfirmation,
+    shown: shownDocumentConfirmation,
+    setPending: setPendingDocumentConfirmation,
+  } = useClientDocumentConfirmation();
+  const [unavailableEmployeeConfirmation, setUnavailableEmployeeConfirmation] = useState<{
+    open: boolean;
     employees: Array<{ id: number; name: string }>;
     confirmedPeriod?: string;
-  } | null>(null);
+  }>({ open: false, employees: [] });
+  const closeUnavailableEmployeeConfirmation = useCallback(() => {
+    setUnavailableEmployeeConfirmation((current) => current.open ? { ...current, open: false } : current);
+  }, []);
   const [errorState, setErrorState] = useState<NormalizedApiError | null>(null);
   const [hasUnknownMutationOutcome, setHasUnknownMutationOutcome] = useState(false);
   const lastInitializedFormKeyRef = useRef<string | null>(null);
@@ -474,13 +482,13 @@ export default function NewClientPage() {
     setIsRefreshingCalendar(false);
     setPendingDurationConfirmation(null);
     setPendingDocumentConfirmation(null);
-    setPendingUnavailableEmployeeConfirmation(null);
+    closeUnavailableEmployeeConfirmation();
     setStartDateConfirmation(null);
     setErrorState(null);
     setHasUnknownMutationOutcome(false);
     reset();
     resetFieldMessages();
-  }, [formSessionKey, reset, resetFieldMessages]);
+  }, [formSessionKey, reset, resetFieldMessages, setPendingDocumentConfirmation, closeUnavailableEmployeeConfirmation]);
 
   useEffect(() => {
     if (!prefillName) return;
@@ -1107,7 +1115,8 @@ export default function NewClientPage() {
           : [];
       });
       if (unavailableEmployees.length > 0) {
-        setPendingUnavailableEmployeeConfirmation({
+        setUnavailableEmployeeConfirmation({
+          open: true,
           employees: unavailableEmployees,
           ...(confirmedPeriod ? { confirmedPeriod } : {}),
         });
@@ -1238,12 +1247,12 @@ export default function NewClientPage() {
       // Close the confirmations so they do not hide the calendar notice.
       setPendingDurationConfirmation(null);
       setPendingDocumentConfirmation(null);
-      setPendingUnavailableEmployeeConfirmation(null);
+      closeUnavailableEmployeeConfirmation();
       return;
     }
     if (!validateStep(currentStep)) return;
 
-    setPendingUnavailableEmployeeConfirmation(null);
+    closeUnavailableEmployeeConfirmation();
     submissionInFlightRef.current = true;
     let endDateGuardSent = false;
     let updateDto: UpdateClientDto | undefined;
@@ -2112,7 +2121,7 @@ export default function NewClientPage() {
         data-component="mobile_clients-new_screen_root_document-change-confirmation"
         open={pendingDocumentConfirmation !== null}
         locale={locale}
-        pending={pendingDocumentConfirmation}
+        pending={shownDocumentConfirmation}
         loading={isSaving}
         onCancel={() => setPendingDocumentConfirmation(null)}
         onConfirm={() => {
@@ -2128,23 +2137,23 @@ export default function NewClientPage() {
       />
       <MobileTwoButtonModal
         data-component="mobile_clients-new_screen_root_unavailable-employee-confirmation"
-        open={pendingUnavailableEmployeeConfirmation !== null}
+        open={unavailableEmployeeConfirmation.open}
         title="제공인력 배정 확인"
-        description={`${pendingUnavailableEmployeeConfirmation?.employees.map((employee) => employee.name).join(", ") ?? "선택한"} 제공인력은 현재 배정이 불가한 상태입니다. 배정 가능 상태로 전환하고 배정을 진행할까요?`}
+        description={`${unavailableEmployeeConfirmation.employees.map((employee) => employee.name).join(", ")} 제공인력은 현재 배정이 불가한 상태입니다. 배정 가능 상태로 전환하고 배정을 진행할까요?`}
         cancelLabel="취소"
         confirmLabel="확인"
         confirmVariant="default"
         actionOrder="cancel-confirm"
         loading={isSaving}
         onOpenChange={(open) => {
-          if (!open) setPendingUnavailableEmployeeConfirmation(null);
+          if (!open) closeUnavailableEmployeeConfirmation();
         }}
-        onCancel={() => setPendingUnavailableEmployeeConfirmation(null)}
+        onCancel={closeUnavailableEmployeeConfirmation}
         onConfirm={() => {
-          if (pendingUnavailableEmployeeConfirmation !== null) {
+          if (unavailableEmployeeConfirmation.open) {
             void handleComplete(
-              pendingUnavailableEmployeeConfirmation.confirmedPeriod,
-              pendingUnavailableEmployeeConfirmation.employees.map((employee) => employee.id),
+              unavailableEmployeeConfirmation.confirmedPeriod,
+              unavailableEmployeeConfirmation.employees.map((employee) => employee.id),
             );
           }
         }}

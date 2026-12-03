@@ -909,7 +909,8 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
     await user.click(screen.getByRole("button", { name: /김문자/ }));
     expect(screen.getByRole("button", { name: "재발송" })).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "재발송" }));
-    expect(screen.getByRole("dialog", { name: "메시지를 다시 보낼까요?" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "메시지를 다시 보낼까요?" })).toHaveAccessibleDescription("김문자 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?");
+    expect(screen.getByText("김문자 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?")).toHaveClass("text-balance");
 
     const approveButton = document.querySelector('[data-component$="_retry-modal_approve"]');
     expect(approveButton).not.toBeNull();
@@ -1046,7 +1047,10 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
 
     await user.click(screen.getByRole("button", { name: MESSAGE_JOB_CANCEL_COPY.action }));
 
-    expect(screen.getByText(MESSAGE_JOB_CANCEL_COPY.confirmTitle)).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog", { name: MESSAGE_JOB_CANCEL_COPY.confirmTitle });
+    const copy = "취소하면 이 메시지는 자동으로 발송되지 않습니다. 고객 정보를 수정해도 다시 예약되지 않습니다. 예정된 발송을 취소할까요?";
+    expect(dialog).toHaveAccessibleDescription(copy);
+    expect(within(dialog).getByText(copy)).toHaveClass("text-balance");
 
     // ApprovalTwoButtonModal renders through a Radix Portal (appended to
     // document.body), so it sits outside RTL's `container` subtree — query

@@ -1164,7 +1164,7 @@ export function MessagesHistoryPage() {
           if (!open) setJobPendingCancel(null);
         }}
         title={MESSAGE_JOB_CANCEL_COPY.confirmTitle}
-        description={MESSAGE_JOB_CANCEL_COPY.confirmBody}
+        description={`${MESSAGE_JOB_CANCEL_COPY.confirmBody} ${MESSAGE_JOB_CANCEL_COPY.confirmTitle}`}
         isDescriptionVisuallyHidden={false}
         cancelLabel={MESSAGE_JOB_CANCEL_COPY.dismiss}
         approvalLabel={MESSAGE_JOB_CANCEL_COPY.confirmAction}
@@ -1179,7 +1179,7 @@ export function MessagesHistoryPage() {
           if (!open && !retryMutation.isPending && !resendMutation.isPending) setRetryTarget(null);
         }}
         title="메시지를 다시 보낼까요?"
-        description={`${retryTarget?.recipientName?.trim() || "수신자"} 고객에게 같은 메시지로 재발송합니다.`}
+        description={`${retryTarget?.recipientName?.trim() || "수신자"} 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?`}
         isDescriptionVisuallyHidden={false}
         approvalLabel="재발송"
         pendingLabel="재발송 중"
