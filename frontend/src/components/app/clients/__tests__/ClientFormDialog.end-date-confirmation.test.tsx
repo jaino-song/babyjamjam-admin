@@ -280,6 +280,19 @@ describe("ClientFormDialog end date confirmation", () => {
     expect(queryConfirmation()).not.toBeInTheDocument();
   });
 
+  it("drops a pending end date confirmation when another client is loaded into the form", async () => {
+    const { rerender, onClose } = await openForm();
+    changeEnd(newEndDate);
+    save();
+    const pendingConfirmation = await findConfirmation();
+
+    rerender(<ClientFormDialog open client={{ ...client, id: client.id + 1 }} onClose={onClose} />);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(pendingConfirmation).not.toBeInTheDocument();
+    expect(mockPatch).not.toHaveBeenCalled();
+  });
+
   it("asks again when the end date is changed after a cancel", async () => {
     await openForm({ ...client, duration: 13 });
     changeEnd("2026-09-12");
