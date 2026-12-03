@@ -2857,6 +2857,15 @@ export class ClientService {
                     } : {}),
                 })
                 : null;
+            if (resolved?.kind === "TRIM") {
+                await this.serviceRecordEndDateChangeService!.applyTrimInTransaction(transaction, {
+                    branchId: branchid,
+                    clientId: id,
+                    trim: resolved.classification.trim ?? [],
+                    actorUserId: params.actorUserId,
+                    calendar,
+                });
+            }
             if (configured && allocation) await saveStaffing(finalPeriod);
             if (configured && allocation && !allocation.unchanged && !configuredPreBooking) {
                 const finalScheduleId = handoverNeeded ? createdScheduleId : currentSchedule?.id ?? null;

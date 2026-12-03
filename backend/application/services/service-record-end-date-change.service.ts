@@ -2,6 +2,7 @@ import type { ClientEndDateChangeDecision } from "@babyjamjam/shared/types/servi
 import type { StartDateChangeMode } from "@babyjamjam/shared/types/start-date-change";
 import { ConflictException, Inject, Injectable } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
+import { randomUUID } from "node:crypto";
 
 import type { ClientEndDateChangeClassification } from "application/policies/client-end-date-change.policy";
 import { codeOnlyProblemBody } from "application/utils/problem-bodies";
@@ -13,6 +14,7 @@ import type { KrBusinessDayCalendar } from "domain/utils/business-days";
 
 import { ClientEndDateChangeService } from "./client-end-date-change.service";
 import type { StartDateChangeDecision } from "./service-record-lifecycle.service";
+import { parsePlannedVector } from "./service-record-schedule-realignment.service";
 
 interface ServiceDayFlags {
     allowSaturdayService?: boolean | null;
@@ -81,9 +83,13 @@ export class ServiceRecordEndDateChangeService {
             (caseId) => this.repository.loadSourceInTransaction(tx, branchId, { clientId, caseId }),
             { branchId, clientId, endDate: endDate.toISOString().slice(0, 10), calendar },
         );
-        const { kind, decisionKey, sessionCount, slide } = classification;
+        const { kind, decisionKey, sessionCount, slide, trim } = classification;
         if (kind !== decision.kind || decisionKey !== decision.decisionKey) throw staleDecision();
-        if (kind === "TRIM") throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+        if (kind === "TRIM") {
+            if (!trim) throw staleDecision();
+            const sessionCounts = new Map(trim.map(({ caseId, after }) => [caseId, after]));
+            return { kind, startDate: null, startDateChangeDecision: null, sessionCounts, classification };
+        }
         if (sessionCount === null) throw staleDecision();
 
         const sessionCounts = new Map(cases.map(({ source }) => [source.caseId, sessionCount]));
@@ -115,5 +121,73 @@ export class ServiceRecordEndDateChangeService {
             sessionCounts,
             classification,
         };
+    }
+
+    async applyTrimInTransaction(tx: Prisma.TransactionClient, {
+        branchId, clientId, trim, actorUserId, calendar,
+    }: {
+        branchId: string;
+        clientId: number;
+        trim: NonNullable<ClientEndDateChangeClassification["trim"]>;
+        actorUserId?: string | null;
+        calendar: KrBusinessDayCalendar;
+    }): Promise<void> {
+        for (const { caseId, before, after, removedSessionIndexes } of trim) {
+            if (removedSessionIndexes.length === 0) continue;
+            const where = { id: caseId, branchId, clientId };
+            const record = await tx.service_record_case.findFirst({
+                where,
+                select: {
+                    status: true, currentRevisionId: true, currentUsableRevisionId: true, currentUsableDocumentVersion: true,
+                    requiredSessionCount: true, startDate: true, plannedSessions: true,
+                },
+            });
+            if (!record || record.status === "MIGRATION_REVIEW_REQUIRED"
+                || record.currentRevisionId !== null || record.currentUsableRevisionId !== null
+                || record.currentUsableDocumentVersion !== null || record.requiredSessionCount !== before) {
+                throw staleDecision();
+            }
+
+            const dayWhere = { branchId, serviceRecordCaseId: caseId };
+            const days = await tx.service_record_day.findMany({ where: dayWhere });
+            const daysAboveCount = days.filter(({ caseSessionIndex, sessionIndex }) => (caseSessionIndex ?? sessionIndex) > after);
+            if (daysAboveCount.some(({ locked }) => locked)) throw staleDecision();
+            if (daysAboveCount.length > 0) {
+                const batchId = randomUUID();
+                await tx.service_record_day_archive.createMany({
+                    data: daysAboveCount.map((day) => ({
+                        ...dayWhere,
+                        clientId,
+                        batchId,
+                        reason: "END_DATE_TRIM",
+                        originalDayId: day.id,
+                        caseSessionIndex: day.caseSessionIndex,
+                        serviceDate: day.serviceDate,
+                        previousStartDate: record.startDate,
+                        newStartDate: record.startDate ?? day.serviceDate,
+                        archivedByUserId: actorUserId ?? null,
+                        payload: JSON.parse(JSON.stringify(day)) as Prisma.InputJsonValue,
+                    })),
+                });
+                await tx.service_record_day.deleteMany({
+                    where: { ...dayWhere, locked: false, id: { in: daysAboveCount.map(({ id }) => id) } },
+                });
+            }
+
+            let plannedSessions: Prisma.InputJsonValue | undefined;
+            if (record.plannedSessions !== null) {
+                const vector = parsePlannedVector(record.plannedSessions, before, calendar);
+                if (!vector) throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_PLANNED_DATE_UNAVAILABLE"));
+                plannedSessions = vector.filter(({ sessionIndex }) => sessionIndex <= after) as unknown as Prisma.InputJsonValue;
+            }
+            await tx.service_record_case.update({
+                where,
+                data: {
+                    requiredSessionCount: after,
+                    ...(plannedSessions === undefined ? {} : { plannedSessions }),
+                    version: { increment: 1 },
+                },
+            });
+        }
     }
 }

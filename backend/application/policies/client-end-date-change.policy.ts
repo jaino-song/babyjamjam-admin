@@ -23,6 +23,7 @@ export interface ClientEndDateChangeCase {
     caseId: string;
     version: number;
     requiredSessionCount: number | null;
+    trimBlocked?: boolean;
     planned: Array<{ sessionIndex: number; serviceDate: string }>;
     blockingReasons: ServiceRecordEditPreviewBlockingReason[];
     rows: Array<{ sessionIndex: number; serviceDate: string; submitted: boolean }>;
@@ -174,6 +175,10 @@ export function classifyClientEndDateChange(input: ClientEndDateChangeInput): Cl
             const trim = evaluateTrim(cases, requestedEndDate, count);
             if (trim.kind === "blocked_projection") return refuse("REQUEST_CONFLICT");
             if (trim.kind === "conflict") return refuse(trim.code);
+            if (cases.some(({ trimBlocked }) => trimBlocked === true)
+                && trim.cases.some(({ removedSessionIndexes }) => removedSessionIndexes.length > 0)) {
+                return refuse("REQUEST_CONFLICT");
+            }
             return decide("TRIM", null, trim.cases);
         }
 

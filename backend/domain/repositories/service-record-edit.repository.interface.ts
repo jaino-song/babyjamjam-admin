@@ -668,7 +668,7 @@ export interface ClientEndDateChangeFacts {
         allowHolidayService: boolean;
         fetalConfirmation: string | null;
     };
-    cases: Array<{ caseId: string; status: string; babyId: string | null; submittedDates: string[] }>;
+    cases: Array<{ caseId: string; status: string; babyId: string | null; hasRevision: boolean; submittedDates: string[] }>;
     babies: Array<{ id: string; active: boolean }>;
 }
 

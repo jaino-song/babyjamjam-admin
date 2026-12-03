@@ -2329,6 +2329,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 orderBy: [{ createdAt: "asc" }, { id: "asc" }],
                 select: {
                     id: true, status: true, babyId: true,
+                    currentRevisionId: true, currentUsableRevisionId: true, currentUsableDocumentVersion: true,
                     days: {
                         where: { branchId, locked: true },
                         orderBy: { serviceDate: "asc" },
@@ -2352,8 +2353,9 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 allowSundayService: client.allowSundayService ?? false,
                 allowHolidayService: client.allowHolidayService ?? false,
             },
-            cases: cases.map(({ id, status, babyId, days }) => ({
+            cases: cases.map(({ id, status, babyId, days, currentRevisionId, currentUsableRevisionId, currentUsableDocumentVersion }) => ({
                 caseId: id, status, babyId,
+                hasRevision: currentRevisionId !== null || currentUsableRevisionId !== null || currentUsableDocumentVersion !== null,
                 submittedDates: days.flatMap(({ serviceDate }) => dateOnly(serviceDate) ?? []),
             })),
             babies,

@@ -1,4 +1,4 @@
-import { Prisma } from "@prisma/client";
+import { Prisma, type service_record_case } from "@prisma/client";
 import { ServiceRecordEditRepository } from "infrastructure/database/repositories/service-record-edit.repository";
 
 const branchId = "11111111-1111-4111-8111-111111111111";
@@ -19,7 +19,13 @@ const rows = [
     { branchId, locked: true, serviceDate: new Date("2026-04-03T00:00:00Z") },
 ];
 
-function factsReader(storedClient: Omit<typeof client, "deletedAt"> & { deletedAt: Date | null } = client) {
+type RevisionPointers = Pick<service_record_case,
+    "currentRevisionId" | "currentUsableRevisionId" | "currentUsableDocumentVersion">;
+
+function factsReader(
+    storedClient: Omit<typeof client, "deletedAt"> & { deletedAt: Date | null } = client,
+    revisionPointers: Partial<RevisionPointers> = {},
+) {
     const findClient = jest.fn(async ({ where }: { where: { id: number; branchId: string; deletedAt: Date | null } }) =>
         storedClient.id === where.id && storedClient.branchId === where.branchId && storedClient.deletedAt === where.deletedAt
             ? storedClient : null);
@@ -27,6 +33,8 @@ function factsReader(storedClient: Omit<typeof client, "deletedAt"> & { deletedA
         select: { days: { where: { branchId: string; locked: boolean }; orderBy: { serviceDate: "asc" | "desc" } } };
     }) => [{
         id: caseId, status: "IN_PROGRESS", babyId: null,
+        currentRevisionId: null, currentUsableRevisionId: null, currentUsableDocumentVersion: null,
+        ...revisionPointers,
         days: rows.filter((row) => row.branchId === days.where.branchId && row.locked === days.where.locked)
             .sort((a, b) => (days.orderBy.serviceDate === "asc" ? 1 : -1) * (a.serviceDate.getTime() - b.serviceDate.getTime()))
             .map(({ serviceDate }) => ({ serviceDate })),
@@ -46,6 +54,7 @@ function expectFactsWhere(db: ReturnType<typeof factsReader>) {
         where: { branchId, clientId, client: { branchId, deletedAt: null } },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         select: expect.objectContaining({
+            currentRevisionId: true, currentUsableRevisionId: true, currentUsableDocumentVersion: true,
             days: { where: { branchId, locked: true }, orderBy: { serviceDate: "asc" }, select: { serviceDate: true } },
         }),
     }));
@@ -85,13 +94,24 @@ describe("ServiceRecordEditRepository.loadClientEndDateChangeFacts", () => {
                 startDate: "2026-04-03", endDate: "2026-04-30", duration: 20, fetalConfirmation: "CONFIRMED",
                 allowSaturdayService: true, allowSundayService: false, allowHolidayService: false,
             },
-            cases: [{ caseId, status: "IN_PROGRESS", babyId: null, submittedDates: ["2026-04-03", "2026-04-07"] }],
+            cases: [{ caseId, status: "IN_PROGRESS", babyId: null, hasRevision: false, submittedDates: ["2026-04-03", "2026-04-07"] }],
             babies: [{ id: "baby", active: true }],
         });
         expectFactsWhere(hasTx ? tx : db);
         expectUnused(hasTx ? db : tx);
         expect(db.$transaction).not.toHaveBeenCalled();
         expect(tx.$transaction).not.toHaveBeenCalled();
+    });
+
+    it.each<[Partial<RevisionPointers>, boolean]>([
+        [{ currentRevisionId: "draft" }, true],
+        [{ currentUsableRevisionId: "usable" }, true],
+        [{ currentUsableDocumentVersion: 1 }, true],
+        [{}, false],
+    ])("reports revision presence with pointers %j", async (revisionPointers, hasRevision) => {
+        const repository = new ServiceRecordEditRepository(factsReader(client, revisionPointers) as never);
+        const facts = await repository.loadClientEndDateChangeFacts(null, branchId, clientId);
+        expect(facts?.cases[0]?.hasRevision).toBe(hasRevision);
     });
 });
 

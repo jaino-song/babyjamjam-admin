@@ -426,7 +426,7 @@ describe("ClientService", () => {
     const createServiceWith = (options: {
         branchLock?: { runExclusive: jest.Mock };
         startDateChange?: { applyInTransaction: jest.Mock };
-    } = {}, endDateChange?: { resolveInTransaction: jest.Mock }) => new ClientService(
+    } = {}, endDateChange?: { resolveInTransaction: jest.Mock; applyTrimInTransaction?: jest.Mock }) => new ClientService(
         createClientUsecase as unknown as CreateClientUsecase,
         findClientByIdUsecase as unknown as FindClientByIdUsecase,
         listClientsUsecase as unknown as ListClientsUsecase,
@@ -4963,6 +4963,78 @@ describe("ClientService", () => {
                 expect(prismaService.client.updateMany).toHaveBeenCalledWith(expect.objectContaining({
                     data: expect.objectContaining({ endDate: new Date(longEnd) }),
                 }));
+            });
+
+            describe("trim", () => {
+                const trim = { ...slide, kind: "TRIM" } as const;
+                const trimCases = [{ caseId, before: 20, after: 18, removedSessionIndexes: [19, 20] }];
+                const trimResult = {
+                    kind: "TRIM", startDate: null, startDateChangeDecision: null,
+                    sessionCounts: new Map([[caseId, 18]]), classification: { trim: trimCases },
+                };
+                let tx: ReturnType<typeof createMockPrismaService>;
+                let applyTrimInTransaction: jest.Mock;
+                let commitTransaction: jest.Mock;
+
+                beforeEach(() => {
+                    tx = createMockPrismaService();
+                    tx.client.findUnique.mockResolvedValue({ ...client, branchId, fetalConfirmation: null });
+                    commitTransaction = jest.fn();
+                    prismaService.$transaction.mockImplementation(async (callback) => {
+                        const result = await callback(tx);
+                        commitTransaction();
+                        return result;
+                    });
+                    applyTrimInTransaction = jest.fn().mockResolvedValue(undefined);
+                    resolveInTransaction.mockResolvedValue(trimResult);
+                    withEndDateChange = createServiceWith({ startDateChange: { applyInTransaction } }, {
+                        resolveInTransaction, applyTrimInTransaction,
+                    });
+                });
+
+                it("applies a trim after the client row and before the record sync", async () => {
+                    jest.mocked(holidayCalendar.forBranch).mockResolvedValue(KR_BUILTIN_CALENDAR);
+                    serviceRecordLifecycleService.ensureAllForClient.mockResolvedValue([{ id: caseId, requiredSessionCount: 20 }]);
+
+                    await withEndDateChange.update(branchId, 1, { endDate: shortEnd, endDateChange: trim, actorUserId: "actor" });
+
+                    expect(applyTrimInTransaction).toHaveBeenCalledTimes(1);
+                    expect(applyTrimInTransaction).toHaveBeenCalledWith(tx, {
+                        branchId, clientId: 1, trim: trimCases, actorUserId: "actor", calendar: KR_BUILTIN_CALENDAR,
+                    });
+                    expect(tx.client.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+                        data: expect.objectContaining({ endDate: new Date(shortEnd), duration: undefined }),
+                    }));
+                    expect(tx.client.updateMany.mock.invocationCallOrder[0])
+                        .toBeLessThan(applyTrimInTransaction.mock.invocationCallOrder[0]!);
+                    expect(applyTrimInTransaction.mock.invocationCallOrder[0])
+                        .toBeLessThan(serviceRecordLifecycleService.ensureAllForClient.mock.invocationCallOrder[0]!);
+                    expect(tx.service_record_case.update).toHaveBeenCalledWith({
+                        where: { id: caseId, branchId }, data: { requiredSessionCount: 18 },
+                    });
+                    expect(serviceRecordLifecycleService.recompute).toHaveBeenCalledWith(caseId, tx, KR_BUILTIN_CALENDAR);
+                    expect(applyInTransaction).not.toHaveBeenCalled();
+                });
+
+                it.each([
+                    [slide, slideResult, shortEnd],
+                    [extend, extendResult, longEnd],
+                ] as const)("does not apply a trim for a slide or an extend ($kind)", async (decision, result, endDate) => {
+                    resolveInTransaction.mockResolvedValue(result);
+                    await withEndDateChange.update(branchId, 1, { endDate, endDateChange: decision });
+                    expect(applyTrimInTransaction).not.toHaveBeenCalled();
+                    expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledTimes(1);
+                });
+
+                it("writes nothing when the trim is refused", async () => {
+                    const conflict = stale();
+                    applyTrimInTransaction.mockRejectedValue(conflict);
+                    await expect(withEndDateChange.update(branchId, 1, { endDate: shortEnd, endDateChange: trim })).rejects.toBe(conflict);
+                    expect(applyTrimInTransaction).toHaveBeenCalledTimes(1);
+                    expect(serviceRecordLifecycleService.ensureAllForClient).not.toHaveBeenCalled();
+                    expect(tx.service_record_case.update).not.toHaveBeenCalled();
+                    expect(commitTransaction).not.toHaveBeenCalled();
+                });
             });
         });
     });
