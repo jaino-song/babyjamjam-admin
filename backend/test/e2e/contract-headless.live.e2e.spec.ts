@@ -42,6 +42,7 @@ const TEST_TAG = `E2E-CONTRACT-${RUN_ID}-삭제예정`;
 const TEST_AREA = process.env["LIVE_CONTRACT_AREA"]?.trim() || "Seogu";
 const TEST_CUSTOMER_PHONE = "01000000000";
 const REVIEW_END_DATE = "2026-11-30";
+const SEEDED_CLIENT_END_DATE = "2026-12-31";
 const TEST_SIGNATURE =
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const d = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
@@ -211,8 +212,8 @@ const buildContract = (
                 suppressGreetingSms: true,
                 branchId,
                 startDate: d("2026-11-24"),
-                // Deliberately different: completed-document reconciliation must replace it.
-                endDate: d("2026-12-31"),
+                // Deliberately different from the contract so the test proves completion leaves it unchanged (BJJ-642).
+                endDate: d(SEEDED_CLIENT_END_DATE),
             },
         });
         const creationClient = await makeClient("생성");
@@ -488,7 +489,7 @@ const buildContract = (
         let local = await prisma.eformsign_doc.findUnique({ where: { documentId: documentId! } });
         let client = await prisma.client.findUnique({ where: { id: reviewClientId } });
         while (
-            (local?.syncStatus !== "ready" || client?.endDate?.getTime() !== d(REVIEW_END_DATE).getTime())
+            (local?.syncStatus !== "ready" || client?.eDocId !== documentId)
             && Date.now() < mirrorDeadline
         ) {
             await new Promise<void>((resolve) => setTimeout(resolve, 1_000));
@@ -501,7 +502,7 @@ const buildContract = (
         expect(extractEformsignContractEndDate(
             local!.detailPayload as unknown as EformsignApiDocumentResponse,
         )).toEqual(d(REVIEW_END_DATE));
-        expect(client?.endDate).toEqual(d(REVIEW_END_DATE));
+        expect(client?.endDate).toEqual(d(SEEDED_CLIENT_END_DATE));
 
         const captureDirectory = process.env["LIVE_CAPTURE_PDF_DIR"]?.trim();
         if (captureDirectory) {
