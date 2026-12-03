@@ -296,6 +296,30 @@ describe("service-record page load failures", () => {
             .toEqual(Array(4).fill(["timeout", "TimeoutError"]));
     });
 
+    it.each(["/link", "/context"])("reports exactly one timeout per cut-off %s fetch without AbortSignal.reason", async (path) => {
+        serve({
+            [path]: ({ signal } = {}) => {
+                if (!signal) throw new Error(`Expected a signal on the ${path} read`);
+                Object.defineProperty(signal, "reason", { get: () => undefined });
+                return waitForAbort<Response>(signal, new DOMException("The operation was aborted.", "AbortError"));
+            },
+        });
+        render(<ServiceRecordPage />);
+
+        await advance(19_999);
+        expectLoading();
+        expect(mockCapturedEvents).toHaveLength(0);
+        await advance(1);
+        expect(mockCapturedEvents).toHaveLength(1);
+        expect(mockCapturedEvents[0]?.tags).toMatchObject({ error_kind: "timeout", error_name: "TimeoutError" });
+
+        await advance(67_000);
+        expectLoadFailed();
+        expect(paths()).toEqual(path === "/link" ? Array(4).fill(path) : ["/link", ...Array(4).fill(path)]);
+        expect(mockCapturedEvents.map(({ tags }) => [tags.error_kind, tags.error_name]))
+            .toEqual(Array(4).fill(["timeout", "TimeoutError"]));
+    });
+
     it.each(["/link", "/context"])("reports a %s retry's network error separately from the previous timeout", async (path) => {
         const read = jest.fn<ReturnType<Reply>, Parameters<Reply>>(noAnswer).mockImplementationOnce((init) =>
             waitForAbort<Response>(init?.signal, new DOMException("The operation was aborted.", "AbortError")),
