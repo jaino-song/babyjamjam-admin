@@ -296,6 +296,25 @@ describe("service-record page load failures", () => {
             .toEqual(Array(4).fill(["timeout", "TimeoutError"]));
     });
 
+    it.each(["/link", "/context"])("reports a %s retry's network error separately from the previous timeout", async (path) => {
+        const read = jest.fn<ReturnType<Reply>, Parameters<Reply>>(noAnswer).mockImplementationOnce((init) =>
+            waitForAbort<Response>(init?.signal, new DOMException("The operation was aborted.", "AbortError")),
+        );
+        serve({ [path]: read });
+        render(<ServiceRecordPage />);
+
+        await advance(19_999);
+        expect(mockCapturedEvents).toHaveLength(0);
+        await advance(1);
+        await advance(1000);
+
+        expect(paths()).toEqual(path === "/link" ? [path, path] : ["/link", path, path]);
+        expect(mockCapturedEvents.map(({ tags }) => [tags.error_kind, tags.error_name])).toEqual([
+            ["timeout", "TimeoutError"],
+            ["network", "TypeError"],
+        ]);
+    });
+
     it("accepts a /link answer just inside the deadline and never aborts the finished attempt", async () => {
         serve({ "/link": () => new Promise<Response>((resolve) => {
             setTimeout(() => resolve(validLink()), 19_900);
