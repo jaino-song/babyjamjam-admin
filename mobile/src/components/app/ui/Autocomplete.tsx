@@ -76,6 +76,7 @@ export interface AutocompleteProps<T> {
     helperText?: string;
     /** Id of a message slot rendered by the caller (when it draws its own label row and passes `label=""`). */
     ariaDescribedBy?: string;
+    "aria-busy"?: boolean;
     emptyMessage?: ReactNode;
     hideEmptyDropdown?: boolean;
     manualEntry?: AutocompleteManualEntry;
@@ -108,6 +109,7 @@ export function Autocomplete<T>({
     message,
     helperText,
     ariaDescribedBy,
+    "aria-busy": ariaBusy,
     emptyMessage,
     hideEmptyDropdown = false,
     manualEntry,
@@ -421,6 +423,7 @@ export function Autocomplete<T>({
                     onFocus={openDropdown}
                     placeholder={isEditing && !isFreeText && hasSelection ? selectedLabel : placeholder}
                     disabled={disabled}
+                    aria-busy={ariaBusy}
                     aria-describedby={hasLabelRow ? slotId : ariaDescribedBy}
                     aria-invalid={error ? true : undefined}
                     data-component={inputDc}

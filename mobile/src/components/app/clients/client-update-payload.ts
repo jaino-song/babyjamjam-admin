@@ -1,4 +1,4 @@
-import type { ServiceStatus, UpdateClientDto } from "@/lib/client/types";
+import type { ClientAllocationWrite, ServiceStatus, UpdateClientDto } from "@/lib/client/types";
 
 /**
  * What the mobile client edit forms send to `PATCH /clients/:id`.
@@ -107,18 +107,21 @@ export interface BuildClientUpdatePayloadInput {
     current: ClientUpdateFormFields;
     /** Set after the user confirmed a service period whose length differs from its business days. */
     allowBusinessDayMismatch?: boolean;
+    allocation?: ClientAllocationWrite & { expectedAllocationVersion: string };
 }
 
 export function buildClientUpdatePayload({
     baseline,
     current,
     allowBusinessDayMismatch,
+    allocation,
 }: BuildClientUpdatePayloadInput): UpdateClientDto {
     const baselineFields = serializeClientUpdateFields(baseline);
     const currentFields = serializeClientUpdateFields(current);
 
     const payload: Record<string, unknown> = {};
     for (const key of Object.keys(currentFields) as Array<keyof UpdateClientDto>) {
+        if (allocation && (key === "primaryEmployeeId" || key === "secondaryEmployeeId")) continue;
         const value = currentFields[key];
         if (value === undefined || value === baselineFields[key]) continue;
         payload[key] = value;
@@ -132,7 +135,11 @@ export function buildClientUpdatePayload({
         if (allowBusinessDayMismatch) payload.allowBusinessDayMismatch = true;
     }
 
-    return payload as UpdateClientDto;
+    if (!allocation) return payload as UpdateClientDto;
+
+    // The backend rejects either legacy key even with a null value. Copy only allocation fields.
+    const { fetalType, babyCount, providers, voucherIssuanceYear, babyAssignments, expectedAllocationVersion } = allocation;
+    return { ...payload, fetalType, babyCount, providers, voucherIssuanceYear, babyAssignments, expectedAllocationVersion };
 }
 
 /** Splits a remembered start-date-change body: the backend refuses a start change and a caregiver change in one request. */
@@ -140,6 +147,8 @@ export function splitEmployeeChangeFromStartDateChange(dto: UpdateClientDto): {
     startDateDto: UpdateClientDto;
     employeeDto: UpdateClientDto | null;
 } {
+    if (dto.providers !== undefined) return { startDateDto: dto, employeeDto: null };
+
     const startDateDto = { ...dto };
     delete startDateDto.primaryEmployeeId;
     delete startDateDto.secondaryEmployeeId;

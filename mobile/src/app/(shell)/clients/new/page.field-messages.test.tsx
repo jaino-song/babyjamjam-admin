@@ -243,7 +243,7 @@ describe("mobile client wizard field messages", () => {
   });
 
   describe("service step gate", () => {
-    const PRICES = [{ duration: 15, fullPrice: "1000000", grant: "800000", actualPrice: "200000" }];
+    const PRICES = [{ type: "A가1형", duration: 15, fullPrice: "1000000", grant: "800000", actualPrice: "200000" }];
     const setForm = (values: Record<string, unknown>) =>
       act(() => {
         Object.entries(values).forEach(([key, value]) =>
@@ -273,7 +273,7 @@ describe("mobile client wizard field messages", () => {
     it("lets a complete voucher client move on", async () => {
       mockVoucherPrices = PRICES;
       await renderPage(1);
-      setForm({ voucherClient: true, type: "A가1", duration: 15 });
+      setForm({ voucherClient: true, type: "A가1형", duration: 15 });
 
       fireEvent.click(screen.getByRole("button", { name: "다음" }));
 
