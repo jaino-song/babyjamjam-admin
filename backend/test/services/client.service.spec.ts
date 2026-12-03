@@ -4948,6 +4948,22 @@ describe("ClientService", () => {
                     data: expect.objectContaining({ endDate: new Date(longEnd), startDate: undefined }),
                 }));
             });
+
+            it("accepts a decided extend when the stored duration exceeds the stored period's service days", async () => {
+                // The stored period has 18 weekdays, but the extended period fits the saved 20.
+                client.endDate = new Date(shortEnd);
+                prismaService.client.findUnique.mockResolvedValue({ ...client, branchId, fetalConfirmation: null });
+                resolveInTransaction.mockResolvedValue(extendResult);
+
+                await withEndDateChange.update(branchId, 1, {
+                    endDate: longEnd, duration: client.duration, endDateChange: extend,
+                });
+
+                expect(resolveInTransaction).toHaveBeenCalledTimes(1);
+                expect(prismaService.client.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+                    data: expect.objectContaining({ endDate: new Date(longEnd) }),
+                }));
+            });
         });
     });
 
