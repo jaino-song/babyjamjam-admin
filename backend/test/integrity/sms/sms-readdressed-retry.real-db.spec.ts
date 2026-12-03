@@ -108,7 +108,7 @@ describeReal("SMS re-addressed retry (PostgreSQL)", () => {
         return failedSource(tag, shape);
     }
 
-    async function failedSource(tag: string, shape?: "mismatched-client" | "staff-sent" | { carrierSmsState: string }) {
+    async function failedSource(tag: string, shape?: "mismatched-client" | "staff-sent" | { carrierSmsState: string; exclusive?: true }) {
         const carrierSmsState = typeof shape === "object" ? shape.carrierSmsState : undefined;
         const oldPhone = testPhone();
         const newPhone = testPhone();
@@ -155,7 +155,10 @@ describeReal("SMS re-addressed retry (PostgreSQL)", () => {
             const logs = new SbMessageLogRepository(db.service);
             await expect(logs.saveCarrierCheckResult({
                 id: started.id, expectedMid: mid, state: "failed", checkedAt: new Date(),
-                results: [{ receiver: started.receiver, smsState: carrierSmsState, sendDate: null, verdict: "failure" }],
+                results: [{
+                    receiver: started.receiver, smsState: carrierSmsState, sendDate: null, verdict: "failure",
+                    ...(typeof shape === "object" && shape.exclusive ? { exclusive: true } : {}),
+                }],
                 failureMessage: "Fixture carrier failure",
             })).resolves.toBe("saved_status_failed");
         }
@@ -352,38 +355,60 @@ describeReal("SMS re-addressed retry (PostgreSQL)", () => {
         }
     });
 
-    it("admits exactly one manual or automatic contender waiting on the same branch lock", async () => {
+    function queueRetryContenders<First, Second>(firstCall: () => Promise<First>, secondCall: () => Promise<Second>) {
+        return queueBehindBranchLock(async () => {
+            const first = Promise.allSettled([firstCall()]);
+            await waitUntilBlockedCount(db.raw, BRANCH_LOCK_STATEMENT, 1);
+            const second = Promise.allSettled([secondCall()]);
+            const [[firstResult], [secondResult]] = await Promise.all([first, second]);
+            return [firstResult, secondResult] as const;
+        }, 2, () => Promise.resolve());
+    }
+
+    it("admits only the manual contender when manual waits on the branch lock first", async () => {
         const { scheduler, retry } = await wire(defaultMessageAutomationPolicy());
-        const { source, newReceiver } = await rejectedSource("manual-automatic-race");
+        const { source, newReceiver } = await rejectedSource("manual-first-race");
         const retryCall = jest.spyOn(retry, "retry");
-        let manualSettled = false;
-        let automaticSettled = false;
         try {
-            const [manual, automatic] = await queueBehindBranchLock(() => Promise.allSettled([
-                retry.retryById(branchId, source.id).finally(() => { manualSettled = true; }),
-                scheduler.retryFailedMessages().finally(() => { automaticSettled = true; }),
-            ]), 2, async () => {
-                expect(manualSettled).toBe(false);
-                expect(automaticSettled).toBe(false);
-            });
+            const [manual, automatic] = await queueRetryContenders(
+                () => retry.retryById(branchId, source.id),
+                () => scheduler.retryFailedMessages(),
+            );
 
             expect(automatic).toEqual({ status: "fulfilled", value: undefined });
             const automaticCall = retryCall.mock.calls.findIndex(([, invocation]) => invocation === "automatic");
             const child = await expectSent(source, newReceiver);
-            if (manual.status === "fulfilled") {
-                expect(manual.value.id).toBe(child.id);
-                expect(child.variables).toMatchObject({ retryInvocation: "manual" });
-                await expect(retryCall.mock.results[automaticCall]?.value).resolves.toBeNull();
-                expect((await reloadSource(source)).errorMessage).toBe("Fixture provider rejection");
-            } else {
-                expect(manual.reason).toMatchObject({ status: 409, response: { code: "REQUEST_CONFLICT" } });
-                expect(child.variables).toMatchObject({ retryInvocation: "automatic" });
-                await expect(retryCall.mock.results[automaticCall]?.value).resolves.toMatchObject({ id: child.id });
-            }
+            expect(manual).toMatchObject({ status: "fulfilled", value: { id: child.id } });
+            expect(child.variables).toMatchObject({ retryInvocation: "manual" });
+            await expect(retryCall.mock.results[automaticCall]?.value).resolves.toBeNull();
+            expect((await reloadSource(source)).errorMessage).toBe("Fixture provider rejection");
         } finally {
             retryCall.mockRestore();
         }
-    });
+    }, 30_000);
+
+    it("admits only the automatic contender when automatic waits on the branch lock first", async () => {
+        const { scheduler, retry } = await wire(defaultMessageAutomationPolicy());
+        const { source, newReceiver } = await rejectedSource("automatic-first-race");
+        const retryCall = jest.spyOn(retry, "retry");
+        try {
+            const [automatic, manual] = await queueRetryContenders(
+                () => scheduler.retryFailedMessages(),
+                () => retry.retryById(branchId, source.id),
+            );
+
+            expect(automatic).toEqual({ status: "fulfilled", value: undefined });
+            const automaticCall = retryCall.mock.calls.findIndex(([, invocation]) => invocation === "automatic");
+            const child = await expectSent(source, newReceiver);
+            expect(manual).toMatchObject({
+                status: "rejected", reason: { status: 409, response: { code: "REQUEST_CONFLICT" } },
+            });
+            expect(child.variables).toMatchObject({ retryInvocation: "automatic" });
+            await expect(retryCall.mock.results[automaticCall]?.value).resolves.toMatchObject({ id: child.id });
+        } finally {
+            retryCall.mockRestore();
+        }
+    }, 30_000);
 
     it.each(["mismatched-client", "staff-sent"] as const)("supersedes a changed phone on a %s log without sending", async shape => {
         const { scheduler } = await wire(defaultMessageAutomationPolicy());
@@ -400,10 +425,10 @@ describeReal("SMS re-addressed retry (PostgreSQL)", () => {
 
     it.each([
         { smsState: "발송 완료", confirmed: false },
-        { smsState: "가입자없음", confirmed: true },
-    ])("uses the raw carrier state $smsState to decide whether a manual retry can re-address", async ({ smsState, confirmed }) => {
+        { smsState: "가입자없음", confirmed: true, exclusive: true as const },
+    ])("uses the raw carrier state $smsState to decide whether a manual retry can re-address", async ({ smsState, confirmed, exclusive }) => {
         const { retry } = await wire(defaultMessageAutomationPolicy());
-        const { source, newReceiver } = await failedSource("carrier-failed", { carrierSmsState: smsState });
+        const { source, newReceiver } = await failedSource("carrier-failed", { carrierSmsState: smsState, exclusive });
 
         if (confirmed) {
             const result = await retry.retryById(branchId, source.id);

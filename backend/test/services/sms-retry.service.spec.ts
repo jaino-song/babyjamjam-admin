@@ -1898,6 +1898,29 @@ describe("SmsRetryService", () => {
             expect(aligoService.sendSms).not.toHaveBeenCalled();
         });
 
+        it.each(["automatic", "manual"] as const)("propagates the %s record-link approval precheck error without writing", async invocation => {
+            const { retryService, source, db } = harness({ quietDecision: allow });
+            source.templateKey = SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY;
+            logRepository.findByIdInBranch.mockResolvedValue(source);
+            const before = structuredClone(source);
+            const cause = new Error("record-link approval read failed");
+            const error = new SmsRetryApprovalUnavailableError(cause);
+            const precheck = jest.spyOn(retryService as unknown as { permitsRecordLinkRetry(): Promise<boolean> }, "permitsRecordLinkRetry")
+                .mockRejectedValue(error);
+
+            const result = invocation === "automatic" ? retryService.retry(source, invocation)
+                : retryService.retryById(source.branchId!, source.id);
+
+            await expect(result).rejects.toBe(error);
+            if (invocation === "manual") expect(mapRetryProblem(error)).toMatchObject({ code: "DEPENDENCY_UNAVAILABLE", status: 503 });
+            expect(precheck).toHaveBeenCalledWith(source, db, invocation);
+            expect(logRepository.startRetryAttempt).not.toHaveBeenCalled();
+            expect(logRepository.update).not.toHaveBeenCalled();
+            expect(db.message_log.updateMany).not.toHaveBeenCalled();
+            expect(aligoService.sendSms).not.toHaveBeenCalled();
+            expect(source).toMatchObject(before);
+        });
+
         it.each([
             ["no client ID", null],
             ["a different client ID", 8],
@@ -2114,14 +2137,16 @@ describe("SmsRetryService", () => {
             expect(aligoService.sendSms).not.toHaveBeenCalled();
         });
 
-        const carrierResult = (smsState: string, verdict = "failure") => ({
-            receiver: "01012345678", smsState, sendDate: null, verdict,
+        const carrierResult = (smsState: string, verdict = "failure", completeness: { exclusive?: boolean } = { exclusive: true }) => ({
+            receiver: "01012345678", smsState, sendDate: null, verdict, ...completeness,
         });
         const carrierFailed = (...carrierResults: unknown[]): Partial<MessageLogEntity> => ({
             providerAcceptanceState: "accepted", carrierResultState: "failed", carrierResults,
         });
         const unknownCarrierResult = carrierResult("발송 완료");
-        const knownCarrierResult = carrierResult("통신사 기타 오류");
+        const knownFailureState = "통신사 기타 오류";
+        const knownCarrierResult = carrierResult(knownFailureState);
+        const incompleteCarrierResult = carrierResult(knownFailureState, "failure", { exclusive: false });
         const rejected: Partial<MessageLogEntity> = { providerAcceptanceState: "rejected" };
         const historyActor = "system:aligo-history";
         const noSubscriberReason = "발송 실패: 잘못된 번호";
@@ -2139,6 +2164,9 @@ describe("SmsRetryService", () => {
         const unconfirmed: EvidenceCase[] = [
             { label: "legacy with no start timestamp", evidence: { providerAcceptanceState: "legacy", providerCallStartedAt: null } },
             { label: "prepared with a start timestamp", evidence: { providerAcceptanceState: "prepared", providerCallStartedAt: new Date(0) } },
+            { label: "a known carrier failure recorded without completeness", evidence: carrierFailed(carrierResult(knownFailureState, "failure", {})) },
+            { label: "a known carrier failure marked incomplete", evidence: carrierFailed(incompleteCarrierResult) },
+            { label: "a complete carrier failure followed by an incomplete one", evidence: carrierFailed(knownCarrierResult, incompleteCarrierResult) },
             { label: "carrier failure with an unrecognized state among known ones", evidence: carrierFailed(knownCarrierResult, unknownCarrierResult) },
             { label: "carrier failure with no failure verdict", evidence: carrierFailed(carrierResult("발송완료", "success")) },
             { label: "carrier failure with a malformed entry", evidence: carrierFailed(knownCarrierResult, { verdict: "success" }) },

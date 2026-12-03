@@ -7,6 +7,8 @@ export interface CarrierRecipientResult {
     smsState: string | null;
     sendDate: string | null;
     verdict: CarrierRecipientVerdict;
+    /** The provider accounted for this recipient without extra or unattributed rows. */
+    exclusive: boolean;
 }
 
 export interface CarrierCheckClassification {
@@ -47,7 +49,7 @@ export function classifyCarrierCheck(
         else rowsByReceiver.set(key, [row]);
     }
 
-    const recipients: CarrierRecipientResult[] = [];
+    const recipients: Omit<CarrierRecipientResult, "exclusive">[] = [];
     const failures: Array<{ receiver: string; smsState: string }> = [];
     const unrecognized = new Set<string>();
 
@@ -73,7 +75,20 @@ export function classifyCarrierCheck(
             ? "delivered"
             : "unconfirmed";
 
-    return { outcome, recipients, failures, unrecognizedStates: [...unrecognized] };
+    const expected = new Set(recipients.map(({ receiver }) => receiver));
+    const receiversWithMissingRows = new Set(recipients.filter(({ verdict }) => verdict === "missing").map(({ receiver }) => receiver));
+    const hasUnattributedRows = [...rowsByReceiver.keys()].some(receiver => receiver === "" || !expected.has(receiver));
+
+    return {
+        outcome,
+        recipients: recipients.map(recipient => ({
+            ...recipient,
+            exclusive: !hasUnattributedRows && !receiversWithMissingRows.has(recipient.receiver)
+                && rowsByReceiver.get(recipient.receiver)?.length === 0,
+        })),
+        failures,
+        unrecognizedStates: [...unrecognized],
+    };
 }
 
 export function formatCarrierFailureMessage(failures: Array<{ receiver: string; smsState: string }>): string {

@@ -298,6 +298,7 @@ export class SmsCarrierCheckService {
                 smsState: recipient.smsState,
                 sendDate: recipient.sendDate,
                 verdict: recipient.verdict,
+                exclusive: recipient.exclusive,
             })),
             failureMessage:
                 classification.outcome === "failed"

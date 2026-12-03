@@ -113,8 +113,8 @@ function hasPositiveNonDeliveryEvidence(log: MessageLogEntity): boolean {
             if (log.carrierResultState !== "failed" || !Array.isArray(log.carrierResults) || log.carrierResults.length === 0) return false;
             for (const result of log.carrierResults) {
                 if (!result || typeof result !== "object" || Array.isArray(result)) return false;
-                const { receiver, smsState, sendDate, verdict } = result as Record<string, unknown>;
-                if (typeof receiver !== "string" || (sendDate !== null && typeof sendDate !== "string")) return false;
+                const { receiver, smsState, sendDate, verdict, exclusive } = result as Record<string, unknown>;
+                if (exclusive !== true || typeof receiver !== "string" || (sendDate !== null && typeof sendDate !== "string")) return false;
                 // The classifier also assigns failure to unknown final states.
                 if (verdict !== "failure" || typeof smsState !== "string" || !isKnownFailure(smsState)) return false;
             }
@@ -633,7 +633,12 @@ export class SmsRetryService {
         if (!this.hasConfirmedRecordLinkRejection(source)) return false;
         const job = await this.jobRepository?.findByIdInBranch(source.branchId, row.id, tx);
         if (!job || job.status === "canceled" || !this.smsTriggerDeliveryService
-            || !await resolveRecordLinkGroup(tx, job, true) || !await hasApprovedRecordLinkSender(tx, source.branchId)) return false;
+            || !await resolveRecordLinkGroup(tx, job, true)) return false;
+        try {
+            if (!await hasApprovedRecordLinkSender(tx, source.branchId)) return false;
+        } catch (error) {
+            throw new SmsRetryApprovalUnavailableError(error);
+        }
         const canonical = await this.smsTriggerDeliveryService.resolveCanonicalDeliverySnapshot(job, tx);
         return source.receiver === canonical.receiver && source.messageBody === canonical.message;
     }
@@ -667,8 +672,12 @@ export class SmsRetryService {
             || getEffectiveClientServiceStatus(schedule.client.serviceStatus, schedule.client.startDate, schedule.client.endDate,
                 schedule.client.bookingConfirmedAt) === "pre_booking"
             || !await allowsLegacyServiceRecordLink(tx, schedule)
-            || (invocation === "automatic" && !schedule.primaryEmployee.smsAutomationEnabled)
-            || !await hasApprovedRecordLinkSender(tx, branchId)) return false;
+            || (invocation === "automatic" && !schedule.primaryEmployee.smsAutomationEnabled)) return false;
+        try {
+            if (!await hasApprovedRecordLinkSender(tx, branchId)) return false;
+        } catch (error) {
+            throw new SmsRetryApprovalUnavailableError(error);
+        }
 
         const employeeId = schedule.primaryEmployeeId;
         const phone = recordLinkPhone(schedule.primaryEmployee.phone);

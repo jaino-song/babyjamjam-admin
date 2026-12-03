@@ -101,7 +101,7 @@ describe("SmsCarrierCheckService", () => {
             expectedMid: "mid-1",
             state: "delivered",
             results: [
-                { receiver: "01012345678", smsState: "발송완료", sendDate: "2026-10-14 09:00:00", verdict: "success" },
+                { receiver: "01012345678", smsState: "발송완료", sendDate: "2026-10-14 09:00:00", verdict: "success", exclusive: true },
             ],
             checkedAt: expect.any(Date),
             failureMessage: null,
