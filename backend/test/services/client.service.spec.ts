@@ -224,6 +224,7 @@ describe("ClientService", () => {
     const createMockServiceRecordLifecycleService = () => ({
         validatePeriodChange: jest.fn().mockResolvedValue(undefined),
         ensureAllForClient: jest.fn().mockResolvedValue([]),
+        syncFinalizedPeriods: jest.fn().mockResolvedValue(undefined),
         recompute: jest.fn().mockResolvedValue(undefined),
         resolveCalendarBeforeTransaction: jest.fn().mockResolvedValue(undefined),
         markTerminated: jest.fn().mockResolvedValue(undefined),
@@ -778,6 +779,9 @@ describe("ClientService", () => {
                 expect(w.startChange.applyInTransaction).toHaveBeenCalledWith(prismaService, {
                     branchId, clientId: 1, decision: w.decision, newStartDate: new Date("2026-12-21T00:00:00Z"),
                     actorUserId: "actor-id", calendar: expect.anything(),
+                    previousServiceDays: {
+                        allowSaturdayService: false, allowSundayService: false, allowHolidayService: false,
+                    },
                 });
                 expect(prismaService.client.updateMany.mock.invocationCallOrder[0])
                     .toBeLessThan(w.startChange.applyInTransaction.mock.invocationCallOrder[0]!);
@@ -3064,6 +3068,39 @@ describe("ClientService", () => {
         });
 
         describe("given existing client and no employee change", () => {
+            it.each([
+                { scenario: "an unchanged re-sent duration", stored: 10, supplied: 10, validated: undefined, written: 10 },
+                { scenario: "an explicitly changed duration", stored: 10, supplied: 12, validated: 12, written: 12 },
+                { scenario: "an explicitly supplied first duration", stored: null, supplied: 12, validated: 12, written: 12 },
+                { scenario: "an omitted duration derived for the client row", stored: null, supplied: undefined, validated: undefined, written: 15 },
+            ])("validates and writes the correct durations for $scenario", async ({ stored, supplied, validated, written }) => {
+                const client = createClientEntity();
+                client.startDate = new Date("2026-12-07");
+                client.duration = stored;
+                findClientByIdUsecase.execute.mockResolvedValue(client);
+
+                await service.update(branchId, client.id, { endDate: "2026-12-28", duration: supplied });
+
+                expect(serviceRecordLifecycleService.validatePeriodChange).toHaveBeenCalledWith(expect.objectContaining({
+                    clientId: client.id, endDate: new Date("2026-12-28"), duration: validated,
+                }), prismaService);
+                expect(prismaService.client.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+                    data: expect.objectContaining({ duration: written }),
+                }));
+            });
+
+            it("returns both service-record flags in the updated client", async () => {
+                const client = createClientEntity();
+                findClientByIdUsecase.execute.mockResolvedValue(client);
+                prismaService.service_record_case.findMany.mockResolvedValue([
+                    { clientId: client.id, status: "DOCUMENTS_CREATED" },
+                ]);
+
+                await expect(service.update(branchId, client.id, { address: "Somewhere" })).resolves.toMatchObject({
+                    id: client.id, serviceRecordFinalized: true, serviceRecordCompleted: true,
+                });
+            });
+
             it("runs the internal claim before client writes on the same transaction", async () => {
                 const existingClient = createClientEntity();
                 findClientByIdUsecase.execute.mockResolvedValue(existingClient);
@@ -3075,6 +3112,25 @@ describe("ClientService", () => {
                 expect(beforeWrite.mock.invocationCallOrder[0])
                     .toBeLessThan(prismaService.client.updateMany.mock.invocationCallOrder[0] ?? 0);
                 expect(prismaService.$transaction).toHaveBeenCalledTimes(1);
+            });
+
+            it("moves the finalized cases after a date edit, and leaves them alone otherwise", async () => {
+                const existingClient = createClientEntity();
+                findClientByIdUsecase.execute.mockResolvedValue(existingClient);
+
+                await service.update(branchId, existingClient.id, { address: "Somewhere" });
+                expect(serviceRecordLifecycleService.syncFinalizedPeriods).not.toHaveBeenCalled();
+
+                await service.update(branchId, existingClient.id, { endDate: "2024-05-30" });
+
+                expect(serviceRecordLifecycleService.syncFinalizedPeriods).toHaveBeenCalledTimes(1);
+                expect(serviceRecordLifecycleService.syncFinalizedPeriods).toHaveBeenCalledWith(
+                    existingClient.id, prismaService, branchId,
+                );
+                // Lifecycle sync skips finalized cases, so the finalized pass comes after it.
+                const syncOrder = serviceRecordLifecycleService.ensureAllForClient.mock.invocationCallOrder;
+                expect(syncOrder[syncOrder.length - 1]!)
+                    .toBeLessThan(serviceRecordLifecycleService.syncFinalizedPeriods.mock.invocationCallOrder[0]!);
             });
 
             it("does not write client state when the internal claim rejects", async () => {
@@ -4834,24 +4890,39 @@ describe("ClientService", () => {
             });
         });
 
-        it("flags serviceRecordPeriodLocked from one batched finalized-case lookup", async () => {
-            const lockedClient = createClientEntity();
-            const openClient = createClientEntity();
-            Object.assign(lockedClient, { id: 1 });
-            Object.assign(openClient, { id: 2 });
-            listClientsUsecase.execute.mockResolvedValue([lockedClient, openClient]);
-            prismaService.service_record_case.findMany.mockResolvedValue([{ clientId: 1 }]);
+        it("flags each finalized stage from one batched finalized-case lookup", async () => {
+            const clients = [1, 2, 3, 4, 5].map((id) => Object.assign(createClientEntity(), { id }));
+            listClientsUsecase.execute.mockResolvedValue(clients);
+            prismaService.service_record_case.findMany.mockResolvedValue([
+                { clientId: 1, status: "FINALIZING" },
+                { clientId: 2, status: "DOCUMENTS_CREATED" },
+                { clientId: 3, status: "COMPLETED" },
+                { clientId: 4, status: "FINALIZATION_FAILED" },
+            ]);
 
             const result = await service.findAll(branchId);
 
-            expect(result.map((client) => [client.id, client.serviceRecordPeriodLocked])).toEqual([[1, true], [2, false]]);
+            // Only document generation locks the period. Every finalized stage asks to move the
+            // sessions with a new start. Created and completed documents trigger the warning.
+            expect(result.map((client) => [
+                client.id,
+                client.serviceRecordPeriodLocked,
+                client.serviceRecordFinalized,
+                client.serviceRecordCompleted,
+            ])).toEqual([
+                [1, true, true, false],
+                [2, false, true, true],
+                [3, false, true, true],
+                [4, false, true, false],
+                [5, false, false, false],
+            ]);
             expect(prismaService.service_record_case.findMany).toHaveBeenCalledTimes(1);
             expect(prismaService.service_record_case.findMany).toHaveBeenCalledWith({
                 where: {
-                    clientId: { in: [1, 2] },
+                    clientId: { in: [1, 2, 3, 4, 5] },
                     status: { in: ["FINALIZING", "FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"] },
                 },
-                select: { clientId: true },
+                select: { clientId: true, status: true },
             });
         });
 
@@ -8730,6 +8801,7 @@ describe("ClientService ordinary caregiver authority successors", () => {
             branch: { findUnique: jest.fn(async () => branch) },
             employee_schedule: { findMany: jest.fn<Promise<(typeof schedule)[]>, [query?: { take?: number }]>().mockResolvedValue([schedule]), findFirst: jest.fn(async () => schedule) },
             eformsign_doc: { findMany: jest.fn(async () => []) },
+            service_record_case: { findMany: jest.fn(async () => []) },
             $executeRaw: jest.fn(async () => 1),
             $transaction: jest.fn(async <T,>(work: (transaction: Prisma.TransactionClient) => Promise<T>): Promise<T> => {
                 expect(inTransaction).toBe(false);

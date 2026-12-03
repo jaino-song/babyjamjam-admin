@@ -436,7 +436,9 @@ describe("ClientServiceRecords", () => {
         await user.click(screen.getByRole("button", { name: "제공기록지 링크 발송" }));
 
         expect(screen.getByRole("dialog", { name: "제공기록지 메시지를 재전송하시겠습니까?" })).toBeInTheDocument();
-        expect(screen.getByText("기존 링크가 그대로 포함된 메시지를 다시 전송합니다.")).toBeInTheDocument();
+        const description = "기존 링크가 그대로 포함된 메시지를 다시 전송합니다. 제공기록지 메시지를 재전송하시겠습니까?";
+        expect(screen.getByText(description)).toHaveClass("text-balance");
+        expect(mockResendModalRenders.at(-1)).toMatchObject({ description, isDescriptionVisuallyHidden: false });
         expect(mockMutateAsync).not.toHaveBeenCalled();
 
         await user.click(screen.getByRole("button", { name: "메시지 재전송" }));
@@ -477,7 +479,10 @@ describe("ClientServiceRecords", () => {
             const dialog = screen.getByRole("dialog", { name: RESEND_DIALOG });
             const approve = within(dialog).getByRole("button", { name: "메시지 재전송" });
             expect(approve).toBeDisabled();
-            expect(within(dialog).getByText(/발송 처리 중이에요/)).toBeInTheDocument();
+            const description = "발송 처리 중이에요. 끝난 뒤에 다시 보낼 수 있어요.";
+            expect(dialog).toHaveAccessibleDescription(description);
+            expect(within(dialog).getByText(description)).toHaveClass("text-balance");
+            expect(mockResendModalRenders.at(-1)).toMatchObject({ description, isDescriptionVisuallyHidden: false });
             await user.click(approve);
             expect(mockMutateAsync).not.toHaveBeenCalled();
         });
@@ -821,7 +826,8 @@ describe("ClientServiceRecords period mismatch", () => {
         expect(screen.getAllByText("기간 밖")).toHaveLength(1);
     });
 
-    it.each(["2026-10-26", "2026-11-24"])("includes the seven-day boundary %s", (date) => {
+    // Any distance counts: an end date moved before a submitted session can leave it far out.
+    it.each(["2026-10-26", "2026-11-24", "2026-10-25", "2026-11-25", "2026-12-31"])("counts a session any distance outside the period: %s", (date) => {
         renderComponent(overview([session(1, date)]));
         expect(screen.getByText(title)).toBeInTheDocument();
         expect(screen.getByText("기간 밖")).toBeInTheDocument();
@@ -841,7 +847,20 @@ describe("ClientServiceRecords period mismatch", () => {
         expect(screen.queryByText(/3회차 서비스 제공일/)).not.toBeInTheDocument();
     });
 
-    it.each(["FINALIZING", "FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"])(
+    it.each(["FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"])(
+        "shows mismatch actions for a finalized %s case",
+        (status) => {
+            const data = overview([session(1, "2026-10-30")]);
+            data.record = { ...createRecord(status), startDate: "2026-11-02", endDate: "2026-11-17", totalSessions: 10 };
+            renderComponent(data);
+
+            expect(screen.getByText(title)).toBeInTheDocument();
+            expect(screen.getByRole("button", { name: "유지" })).toBeInTheDocument();
+            expect(screen.getByRole("button", { name: "변경" })).toBeInTheDocument();
+        },
+    );
+
+    it.each(["FINALIZING"])(
         "hides mismatch actions for %s while keeping the out-of-period mark",
         (status) => {
             const data = overview([session(1, "2026-10-30")]);
@@ -864,7 +883,7 @@ describe("ClientServiceRecords period mismatch", () => {
         expect(screen.queryByRole("button", { name: "유지" })).not.toBeInTheDocument();
     });
 
-    it.each(["2026-11-02", "2026-11-10", "2026-11-17", "2026-10-25", "2026-11-25"])("has no alert or badge for %s", (date) => {
+    it.each(["2026-11-02", "2026-11-10", "2026-11-17"])("has no alert or badge for %s", (date) => {
         renderComponent(overview([session(1, date)]));
         expect(screen.queryByText(title)).not.toBeInTheDocument();
         expect(screen.queryByText("기간 밖")).not.toBeInTheDocument();

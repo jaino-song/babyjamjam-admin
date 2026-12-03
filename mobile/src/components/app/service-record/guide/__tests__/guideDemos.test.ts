@@ -142,7 +142,8 @@ describe("guideDemos", () => {
         const stop = startDemo("sign", els);
         try {
             await until(() => Boolean(els.m.querySelector(".m-modal.on")));
-            expect(els.m.querySelector(".m-modal.on")).toHaveTextContent("제출하시겠어요?확인하면 4회차 기록이 제출됩니다.");
+            expect(els.m.querySelector(".m-modal.on .m-question")?.textContent).toBe("확인하면 4회차 기록이 제출됩니다. 제출하시겠어요?");
+            expect(els.m.querySelector(".m-modal.on h4")).toBeNull();
             expect(element(els.m, "sigok")).toHaveTextContent("서명 완료");
             expect(els.m).toHaveAttribute("data-overlay", "true");
             await until(() => els.m.querySelector(".toast")?.textContent === "4회차 기록이 제출됐어요");
@@ -170,7 +171,8 @@ describe("guideDemos", () => {
             expect(els.m).toHaveTextContent("다른 회차 날짜는 바뀌지 않아요.");
             await until(() => Boolean(els.m.querySelector(".m-done.on")));
             await until(() => Boolean(els.m.querySelector(".m-modal.on")));
-            expect(els.m.querySelector(".m-modal.on")).toHaveTextContent("1회차 기록을 삭제할까요?기록과 고객 서명이 모두 삭제됩니다.취소삭제");
+            expect(els.m.querySelector(".m-modal.on .m-question")?.textContent).toBe("기록과 고객 서명이 모두 삭제됩니다. 1회차 기록을 삭제할까요?");
+            expect(els.m.querySelector(".m-modal.on h4")).toBeNull();
             expect(element(els.m, "mok")).toHaveClass("destructive");
             await until(() => els.m.querySelector(".toast")?.textContent === "1회차 기록을 삭제했어요");
             expect(element(els.m, "c1")).toHaveTextContent("입력 가능");

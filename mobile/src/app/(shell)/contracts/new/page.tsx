@@ -322,9 +322,10 @@ export default function ContractCreationPage() {
   const submissionLockRef = useRef<ContractSubmissionAlert | null>(null);
   const iframeOutcomeConfirmedRef = useRef(false);
   const confirmationResolverRef = useRef<((approved: boolean) => void) | null>(null);
-  const [confirmationMessage, setConfirmationMessage] = useState<string | null>(null);
+  // Keep the message mounted while the dismissed dialog animates out.
+  const [confirmation, setConfirmation] = useState({ open: false, message: "" });
   const requestConfirmation = (message: string): Promise<boolean> => {
-    setConfirmationMessage(message);
+    setConfirmation({ open: true, message });
     return new Promise((resolve) => {
       confirmationResolverRef.current = resolve;
     });
@@ -332,7 +333,7 @@ export default function ContractCreationPage() {
   const resolveConfirmation = (approved: boolean) => {
     confirmationResolverRef.current?.(approved);
     confirmationResolverRef.current = null;
-    setConfirmationMessage(null);
+    setConfirmation((current) => ({ ...current, open: false }));
   };
   // 기존 고객을 골랐고 계약서 입력값이 저장된 고객 정보와 다르면, 제출 전에 고객 정보도 수정할지 물어봐요.
   const clientDiffResolverRef = useRef<((decision: ClientDiffDecision) => void) | null>(null);
@@ -2300,9 +2301,9 @@ export default function ContractCreationPage() {
 
       <MobileTwoButtonModal
         data-component="mobile_contracts-new_confirmation_submit-modal"
-        open={confirmationMessage !== null}
+        open={confirmation.open}
         title="계약서 생성 확인"
-        description={confirmationMessage ?? ""}
+        description={confirmation.message}
         cancelLabel="취소"
         confirmLabel="확인"
         confirmVariant="default"

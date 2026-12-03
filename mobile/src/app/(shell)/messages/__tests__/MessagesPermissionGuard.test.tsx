@@ -75,8 +75,8 @@ describe("MessagesPermissionGuard", () => {
 
     renderGuard();
 
-    expect(await screen.findByText("메시지 전송 권한이 필요합니다.")).toBeInTheDocument();
-    expect(screen.getByText("문자 발신번호 승인 신청을 완료해야 메시지를 발송할 수 있습니다.")).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog", { name: "메시지 전송 권한이 필요합니다." });
+    expect(dialog).toHaveAccessibleDescription("메시지 전송 권한이 필요합니다. 문자 발신번호 승인 신청을 완료해야 메시지를 발송할 수 있습니다.");
 
     const modalHeader = document.querySelector(
       '[data-component="mobile_messages_sender-approval-modal_panel_header"]',
@@ -321,8 +321,8 @@ describe("MessagesPermissionGuard", () => {
 
     renderGuard();
 
-    expect(await screen.findByText("메시지 전송 권한이 필요합니다.")).toBeInTheDocument();
-    expect(screen.getByText("문자 발신번호 승인 신청을 완료해야 메시지를 발송할 수 있습니다.")).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog", { name: "메시지 전송 권한이 필요합니다." });
+    expect(dialog).toHaveAccessibleDescription("메시지 전송 권한이 필요합니다. 문자 발신번호 승인 신청을 완료해야 메시지를 발송할 수 있습니다.");
     await waitFor(() => {
       expect(mockGetMessageSenderApproval).toHaveBeenCalled();
     });

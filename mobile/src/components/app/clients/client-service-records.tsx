@@ -127,13 +127,10 @@ export function ClientServiceRecords({
     );
 }
 
-// Mirrors IMMUTABLE_FINALIZATION_STATUSES in backend/application/services/service-record-lifecycle.service.ts
-// used by service-record-period-mismatch.service.ts.
+// Mirrors service-record-period-mismatch.service.ts: a finalized case keeps or fits its
+// out-of-period sessions too, and only the seconds of document generation wait.
 const PERIOD_MISMATCH_ACTIONS_LOCKED_STATUSES = new Set<string>([
     "FINALIZING",
-    "FINALIZATION_FAILED",
-    "DOCUMENTS_CREATED",
-    "COMPLETED",
 ]);
 
 function ClientServiceRecordsContent({
@@ -628,7 +625,7 @@ function LinkCard({
                 title="제공기록지 메시지를 재전송하시겠습니까?"
                 description={isLinkSending
                     ? "발송 처리 중이에요. 끝난 뒤에 다시 보낼 수 있어요."
-                    : "기존 링크가 그대로 포함된 메시지를 다시 전송합니다."}
+                    : "기존 링크가 그대로 포함된 메시지를 다시 전송합니다. 제공기록지 메시지를 재전송하시겠습니까?"}
                 isDescriptionVisuallyHidden={false}
                 approvalLabel="메시지 재전송"
                 pendingLabel="메시지 재전송 중"

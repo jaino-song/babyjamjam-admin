@@ -2,6 +2,7 @@
 
 import { normalizeBirthdayIsoDate } from "@babyjamjam/shared/utils/birthday";
 import { formatIsoDateInput } from "@babyjamjam/shared/utils/date-input";
+import { getStartDateChangeStep, type StartDateChangeStep } from "@babyjamjam/shared/utils/start-date-change-step";
 import { useState, useEffect, useMemo, useRef } from "react";
 import {
     findOutOfPocketPriceInfo,
@@ -24,7 +25,14 @@ import {
     splitEmployeeChangeFromStartDateChange,
     CLIENT_END_DATE_CHANGED_MESSAGE,
     END_DATE_CHANGED_PROBLEM_CODE,
+    hasServicePeriodChange,
 } from "./client-update-payload";
+import { calendarYearsForDates, getServiceDateDurationCheck } from "./duration-mismatch";
+import { ClientDocumentConfirmation, ClientServicePeriodConfirmation, useClientDocumentConfirmation } from "./client-save-confirmations";
+import { getDocumentConfirmationForSave } from "./contract-info-changes";
+import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
+import { CALENDAR_CHANGED_FOR_SAVE_MESSAGE } from "@/hooks/calendar-save-message";
+import { CalendarLoadNotice } from "@/components/app/holidays/calendar-load-notice";
 import { useClientDialogStore } from "@/stores/client-dialog-store";
 import type { Employee } from "@/hooks/useEmployees";
 import {
@@ -50,6 +58,8 @@ import {
     type SlotTone,
 } from "@/lib/validations/field-message";
 import { getErrorMessage } from "@/lib/errors/api-error-mapper";
+import { isStrictIsoDate } from "@/lib/contracts/date-input";
+import type { KrBusinessDayCalendar } from "@/lib/date/business-days";
 import voucherOptions from "../messages/templates/json/voucher.json";
 
 import {
@@ -110,7 +120,8 @@ interface StartDateConfirmation {
     id: number;
     dto: UpdateClientDto;
     lock: NonNullable<NonNullable<NormalizedApiError["problem"]>["startDateLock"]>;
-    step: "started" | "records";
+    /** A finalized household always has written sessions, so it goes straight to "records". */
+    step: StartDateChangeStep;
 }
 
 interface StructuredErrorPresentation {
@@ -234,6 +245,15 @@ const formatDateForInput = (dateString: string | null | undefined): string => {
     return date.toISOString().split("T")[0];
 };
 
+// A null result means the calculation reached a year the calendar cannot cover.
+function calculateEndDate(calendar: KrBusinessDayCalendar, startDate: string, duration: number): string | null {
+    try {
+        return calendar.calcEndDateBusinessDays(startDate, duration);
+    } catch {
+        return null;
+    }
+}
+
 export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFormDialogProps) {
     const locale = useLocale();
     const isEditMode = !!client;
@@ -242,6 +262,19 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     const prefillName = useClientDialogStore((state) => state.prefillName);
     const clearPrefillName = useClientDialogStore((state) => state.clearPrefillName);
 
+    const [pendingDurationConfirmation, setPendingDurationConfirmation] = useState<string | null>(null);
+    const {
+        pending: pendingDocumentConfirmation,
+        shown: shownDocumentConfirmation,
+        setPending: setPendingDocumentConfirmation,
+    } = useClientDocumentConfirmation();
+    const [isRefreshingCalendar, setIsRefreshingCalendar] = useState(false);
+    const [calendarSaveFailed, setCalendarSaveFailed] = useState(false);
+    const [calendarSaveMessage, setCalendarSaveMessage] = useState<string | null>(null);
+    const [endDateUnsupported, setEndDateUnsupported] = useState(false);
+    // Each request has its own identity so a save-time refresh cannot overwrite a newer edit.
+    const autoEndDateRef = useRef<{ pending: boolean } | null>(null);
+    const submissionInFlightRef = useRef(false);
     const [startDateConfirmation, setStartDateConfirmation] = useState<StartDateConfirmation | null>(null);
     const [isRetryingStartDate, setIsRetryingStartDate] = useState(false);
     const startDateRetryInFlightRef = useRef(false);
@@ -273,6 +306,21 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         allowHolidayService: false,
         serviceStatus: "pre_booking",
     });
+
+    const {
+        calendar,
+        ready: calendarReady,
+        error: calendarError,
+        retry: retryCalendar,
+        refreshForSave,
+    } = useBusinessDayCalendar({ extraYears: calendarYearsForDates(formData.startDate, formData.endDate) });
+
+    const { startDate, duration, allowSaturdayService, allowSundayService, allowHolidayService } = formData;
+    const serviceDays = useMemo(() => ({
+        saturday: allowSaturdayService ?? false,
+        sunday: allowSundayService ?? false,
+        holiday: allowHolidayService ?? false,
+    }), [allowSaturdayService, allowSundayService, allowHolidayService]);
 
     const fieldSpecs: Record<ClientFormField, FieldSpec> = {
         name: { kind: "text", label: t(locale, "clients.form.name"), required: true },
@@ -408,9 +456,15 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         }
     }, [isEditMode, selectedPriceInfo, pricesManuallyEdited]);
 
+    const requestEndDateCalculation = () => {
+        autoEndDateRef.current = { pending: true };
+        setEndDateUnsupported(false);
+    };
+
     // Reset duration when type changes
     const handleTypeChange = (newType: string) => {
         priceBaselineFrozenRef.current = true;
+        if (duration != null) requestEndDateCalculation();
         setFormData(prev => ({
             ...prev,
             type: newType,
@@ -426,6 +480,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
 
     const handleVoucherClientChange = (voucherClient: boolean) => {
         priceBaselineFrozenRef.current = true;
+        if (duration != null) requestEndDateCalculation();
         setPricesManuallyEdited(false);
         setFormData(prev => ({
             ...prev,
@@ -442,12 +497,18 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     useEffect(() => {
         if (!open) {
             formSessionRef.current.open = false;
-            queueMicrotask(() => setStartDateConfirmation(null));
+            autoEndDateRef.current = null;
+            queueMicrotask(() => {
+                setPendingDurationConfirmation(null);
+                setPendingDocumentConfirmation(null);
+                setStartDateConfirmation(null);
+            });
             return;
         }
         const sessionClientId = client?.id ?? null;
         if (formSessionRef.current.open && formSessionRef.current.clientId === sessionClientId) return;
         formSessionRef.current = { open: true, clientId: sessionClientId };
+        autoEndDateRef.current = null;
         if (!open) {
             return;
         }
@@ -514,13 +575,44 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             }
             resetFieldMessages();
             setErrorState(null);
+            setPendingDurationConfirmation(null);
+            setPendingDocumentConfirmation(null);
+            setCalendarSaveFailed(false);
+            setCalendarSaveMessage(null);
+            setEndDateUnsupported(false);
             setStartDateConfirmation(null);
             setHasUnknownMutationOutcome(false);
         });
-    }, [open, client, prefillName, clearPrefillName, resetFieldMessages]);
+    }, [open, client, prefillName, clearPrefillName, resetFieldMessages, setPendingDocumentConfirmation]);
+
+    useEffect(() => {
+        const request = autoEndDateRef.current;
+        if (!open || !request?.pending) return;
+        const canCalculate = Boolean(duration && startDate && isStrictIsoDate(startDate));
+        if (canCalculate && !calendarReady) return;
+
+        let active = true;
+        queueMicrotask(() => {
+            if (!active || autoEndDateRef.current !== request) return;
+            const endDate = duration && startDate && canCalculate
+                ? calculateEndDate(calendar.withServiceDays(serviceDays), startDate, duration)
+                : "";
+            autoEndDateRef.current = endDate ? { pending: false } : null;
+            setEndDateUnsupported(endDate === null);
+            setFormData(previous => ({ ...previous, endDate: endDate ?? "" }));
+        });
+        return () => { active = false; };
+    }, [open, startDate, duration, calendar, calendarReady, serviceDays]);
 
     const handleChange = (field: keyof CreateClientDto, value: unknown) => {
         if (PRICE_BASELINE_FREEZING_FIELDS.has(field)) priceBaselineFrozenRef.current = true;
+        if (field === "endDate") {
+            autoEndDateRef.current = null;
+            setEndDateUnsupported(false);
+        } else if (formData[field] !== value && (field === "startDate" || field === "duration"
+            || (autoEndDateRef.current && SERVICE_DAY_FIELDS.some(({ key }) => key === field)))) {
+            requestEndDateCalculation();
+        }
         setFormData(prev => ({ ...prev, [field]: value }));
     };
 
@@ -540,7 +632,12 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         }
     };
 
-    const handleMutationError = async (error: unknown, endDateGuardSent: boolean, updateDto?: UpdateClientDto): Promise<void> => {
+    const handleMutationError = async (
+        error: unknown,
+        endDateGuardSent: boolean,
+        updateDto?: UpdateClientDto,
+        confirmedDocumentChanges = false,
+    ): Promise<void> => {
         const normalized = normalizeApiError(error, {
             locale: locale === "en" ? "en-US" : "ko-KR",
             operation: "mutation",
@@ -559,16 +656,13 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             && normalized.problem?.code === "SERVICE_RECORD_START_DATE_LOCKED"
             && lock
         ) {
-            if (!lock.serviceStarted && lock.recordedSessionCount === 0) {
+            const otherConfirmationShown = updateDto.allowBusinessDayMismatch === true || confirmedDocumentChanges;
+            const step = getStartDateChangeStep(lock, client.endDate, { otherConfirmationShown });
+            if (step === null) {
                 await retryStartDateChange("CONFIRM_STARTED", { id: client.id, dto: updateDto });
                 return;
             }
-            setStartDateConfirmation({
-                id: client.id,
-                dto: updateDto,
-                lock,
-                step: lock.serviceStarted ? "started" : "records",
-            });
+            setStartDateConfirmation({ id: client.id, dto: updateDto, lock, step });
             return;
         }
         // The save carried the end date this form was opened with and the backend found it moved.
@@ -659,8 +753,18 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         if (!startDateRetryInFlightRef.current) setStartDateConfirmation(null);
     };
 
-    const handleSubmit = async () => {
-        if (hasUnknownMutationOutcome || startDateConfirmation || startDateRetryInFlightRef.current) {
+    const handleSubmit = async (
+        confirmedPeriod?: string,
+        confirmedContractKey?: string,
+        confirmedRecordKey?: string,
+    ) => {
+        const session = formSessionRef.current;
+        if (!session.open || submissionInFlightRef.current || hasUnknownMutationOutcome
+            || startDateConfirmation || startDateRetryInFlightRef.current) return;
+        const autoEndDate = autoEndDateRef.current;
+        if (!calendarReady || endDateUnsupported || autoEndDate?.pending) {
+            setPendingDurationConfirmation(null);
+            setPendingDocumentConfirmation(null);
             return;
         }
         setErrorState(null);
@@ -675,23 +779,70 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         }
         let endDateGuardSent = false;
         let updateDto: UpdateClientDto | undefined;
-        const session = formSessionRef.current;
+        let confirmedDocumentChanges = false;
+        submissionInFlightRef.current = true;
         try {
-            if (isEditMode && client) {
-                // Send only what the user changed since the form was opened. The backend moves the end
-                // date by itself (a delayed session extends it), so a full snapshot would roll that
-                // back. A save that touches the service period carries the end date this form was
-                // opened with, and the backend refuses it if the end date moved since.
-                const storedBaseline = formDataBaselineRef.current;
-                if (!storedBaseline) return;
-                // While nothing price-related was touched, the prices the form filled in from its table on
-                // open are not an edit; once touched, prices are compared against what was stored.
-                const baseline = openingTablePricesRef.current && !priceBaselineFrozenRef.current
-                    ? { ...storedBaseline, ...openingTablePricesRef.current }
-                    : storedBaseline;
-                updateDto = buildClientUpdatePayload({ baseline, current: formData });
+            setIsRefreshingCalendar(true);
+            const fresh = await refreshForSave();
+            if (!session.open || session !== formSessionRef.current) return;
+            setIsRefreshingCalendar(false);
+            setCalendarSaveFailed(!fresh.ok);
+            if (!fresh.ok) {
+                setPendingDurationConfirmation(null);
+                setPendingDocumentConfirmation(null);
+                return;
+            }
+            const serviceCalendar = fresh.calendar.withServiceDays(serviceDays);
+            if (autoEndDate && autoEndDateRef.current !== autoEndDate) return;
+            let recalculated = false;
+            let unsupported = false;
+            if (autoEndDate && startDate && duration) {
+                const endDate = calculateEndDate(serviceCalendar, startDate, duration);
+                unsupported = endDate === null;
+                recalculated = (endDate ?? "") !== formData.endDate;
+                if (recalculated) setFormData(previous => ({ ...previous, endDate: endDate ?? "" }));
+                if (unsupported) {
+                    autoEndDateRef.current = null;
+                    setEndDateUnsupported(true);
+                }
+            }
+            if (fresh.changed || recalculated || unsupported) {
+                setPendingDurationConfirmation(null);
+                setPendingDocumentConfirmation(null);
+                if (!unsupported) setCalendarSaveMessage(CALENDAR_CHANGED_FOR_SAVE_MESSAGE);
+                return;
+            }
+            setCalendarSaveMessage(null);
+
+            // Compare against the prices filled from the table on open until a price-related edit.
+            const storedBaseline = isEditMode ? formDataBaselineRef.current : null;
+            if (isEditMode && !storedBaseline) return;
+            const baseline = storedBaseline && openingTablePricesRef.current && !priceBaselineFrozenRef.current
+                ? { ...storedBaseline, ...openingTablePricesRef.current }
+                : storedBaseline;
+            const { hasMismatch: periodMismatch, periodKey } = getServiceDateDurationCheck(
+                formData.startDate, formData.endDate, formData.duration, serviceCalendar,
+            );
+            const hasMismatch = periodMismatch && (!baseline || hasServicePeriodChange(baseline, formData));
+            if (hasMismatch && confirmedPeriod !== periodKey) {
+                setPendingDocumentConfirmation(null);
+                setPendingDurationConfirmation(periodKey);
+                return;
+            }
+            setPendingDurationConfirmation(null);
+            const allowBusinessDayMismatch = hasMismatch && confirmedPeriod === periodKey;
+
+            if (client && baseline) {
+                const documentConfirmation = getDocumentConfirmationForSave(
+                    client, baseline, formData, confirmedPeriod, confirmedContractKey, confirmedRecordKey,
+                );
+                setPendingDocumentConfirmation(documentConfirmation.pending);
+                if (documentConfirmation.pending) return;
+                confirmedDocumentChanges = documentConfirmation.confirmed;
+                updateDto = buildClientUpdatePayload({ baseline, current: formData, allowBusinessDayMismatch });
                 endDateGuardSent = updateDto.expectedEndDate !== undefined;
                 const updatedClient = await updateClient.mutateAsync({ id: client.id, dto: updateDto });
+                if (!session.open || session !== formSessionRef.current) return;
                 onSuccess?.(updatedClient);
             } else {
                 const createDto: CreateClientDto = {
@@ -717,18 +868,23 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                     allowHolidayService: formData.allowHolidayService ?? false,
                     // 고객-04: creating always starts at 예약 전.
                     serviceStatus: "pre_booking",
+                    ...(allowBusinessDayMismatch && { allowBusinessDayMismatch: true }),
                 };
                 const newClient = await createClient.mutateAsync(createDto);
+                if (!session.open || session !== formSessionRef.current) return;
                 onSuccess?.(newClient);
             }
             onClose();
         } catch (error: unknown) {
             if (!session.open || session !== formSessionRef.current) return;
-            await handleMutationError(error, endDateGuardSent, updateDto);
+            await handleMutationError(error, endDateGuardSent, updateDto, confirmedDocumentChanges);
+        } finally {
+            submissionInFlightRef.current = false;
+            setIsRefreshingCalendar(false);
         }
     };
 
-    const isSubmitting = createClient.isPending || updateClient.isPending || isRetryingStartDate;
+    const isSubmitting = createClient.isPending || updateClient.isPending || isRetryingStartDate || isRefreshingCalendar;
     // 고객-04: a new client is always 예약 전, and a save can no longer move a client between 예약 전
     // and 대기·진행·완료 (only [예약 확정] does), so the select offers only what the server accepts.
     const serviceStatusOptions = getServiceStatusFormOptions({
@@ -1249,6 +1405,14 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                     </p>
                                 ) : null}
                             </div>
+                            <CalendarLoadNotice
+                                indicator="spinner"
+                                error={calendarError ?? (calendarSaveFailed ? "load-failed" : endDateUnsupported ? "unsupported-year" : null)}
+                                onRetry={() => { setCalendarSaveFailed(false); retryCalendar(); }}
+                                message={calendarSaveMessage}
+                                loading={!calendarReady && !calendarError}
+                                dataComponent={`${CLIENT_FORM_DIALOG_BASE}_content_calendar-notice`}
+                            />
                             <div className="space-y-2">
                                 <FieldLabelRow
                                     data-component={`${CLIENT_FORM_DIALOG_BASE}_content_start-date-field`}
@@ -1358,8 +1522,8 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                         {t(locale, "common.cancel")}
                     </Button>
                     <Button
-                        onClick={handleSubmit}
-                        disabled={isSubmitting || hasUnknownMutationOutcome}
+                        onClick={() => void handleSubmit()}
+                        disabled={isSubmitting || hasUnknownMutationOutcome || !calendarReady || endDateUnsupported}
                         loading={isSubmitting}
                         loadingLabel={isEditMode ? "저장 중" : "등록 중"}
                     >
@@ -1384,6 +1548,32 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                     }}
                 />
             </DialogContent>
+            <ClientServicePeriodConfirmation
+                data-component={`${CLIENT_FORM_DIALOG_BASE}_duration-confirmation`}
+                open={open && pendingDurationConfirmation !== null}
+                loading={isSubmitting}
+                onCancel={() => setPendingDurationConfirmation(null)}
+                onConfirm={() => {
+                    if (pendingDurationConfirmation !== null) void handleSubmit(pendingDurationConfirmation);
+                }}
+            />
+            <ClientDocumentConfirmation
+                data-component={`${CLIENT_FORM_DIALOG_BASE}_document-change-confirmation`}
+                open={open && pendingDocumentConfirmation !== null}
+                locale={locale}
+                pending={shownDocumentConfirmation}
+                loading={isSubmitting}
+                onCancel={() => setPendingDocumentConfirmation(null)}
+                onConfirm={() => {
+                    if (pendingDocumentConfirmation) {
+                        void handleSubmit(
+                            pendingDocumentConfirmation.confirmedPeriod,
+                            pendingDocumentConfirmation.contractKey,
+                            pendingDocumentConfirmation.recordKey,
+                        );
+                    }
+                }}
+            />
             <MobileTwoButtonModal
                 data-component={`${CLIENT_FORM_DIALOG_BASE}_start-date-started-confirmation`}
                 open={open && startDateConfirmation?.step === "started"}
@@ -1397,12 +1587,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                 onOpenChange={(isOpen) => { if (!isOpen) dismissStartDateConfirmation(); }}
                 onCancel={dismissStartDateConfirmation}
                 onConfirm={() => {
-                    if (!startDateConfirmation || startDateRetryInFlightRef.current) return;
-                    if (startDateConfirmation.lock.recordedSessionCount > 0) {
-                        setStartDateConfirmation({ ...startDateConfirmation, step: "records" });
-                    } else {
-                        void retryStartDateChange("CONFIRM_STARTED");
-                    }
+                    void retryStartDateChange("CONFIRM_STARTED");
                 }}
             />
             <MobileTwoButtonModal
@@ -1411,6 +1596,8 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                 title="제공기록지 회차 처리"
                 description="이미 제출된 제공기록지 기록이 있어요. 새로운 시작일을 기준으로 1회차부터 작성된 회차까지 모두 옮길까요?"
                 cancelLabel="처음부터 시작"
+                // Starting over would delete a finalized household's signed sessions, so it only moves them.
+                cancelDisabled={startDateConfirmation?.lock.finalized === true}
                 confirmLabel="모두 옮기기"
                 confirmVariant="default"
                 actionOrder="cancel-confirm"

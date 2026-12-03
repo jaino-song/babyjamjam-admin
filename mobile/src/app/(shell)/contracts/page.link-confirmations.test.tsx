@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import ContractsPage from "./page";
@@ -11,6 +12,7 @@ const mockUseInfiniteContracts = jest.fn();
 const mockServiceRecordTemplateId = jest.fn();
 const mockStatusCounts = jest.fn();
 const mockNotice = jest.fn();
+const mockGetDocument = jest.fn();
 
 jest.mock("@/components/app/contracts/contract-link-confirmations-notice", () => ({
   ContractLinkConfirmationsNotice: (props: { "data-component": string; branchId: string | null }) => {
@@ -72,11 +74,16 @@ jest.mock("@/services/api", () => {
   const actual = jest.requireActual("@/services/api");
   return {
     ...actual,
+    settingsApi: {
+      ...actual.settingsApi,
+      getContractAutomationPolicies: async () => ({ autoFinalize: { enabled: false, graceDays: 0, maxAttempts: 1 } }),
+    },
     eformsignApi: {
       ...actual.eformsignApi,
       getServiceRecordTemplateId: (...args: unknown[]) => mockServiceRecordTemplateId(...args),
       getStatusCounts: (...args: unknown[]) => mockStatusCounts(...args),
       getDocumentClientNames: () => Promise.resolve([]),
+      getDocument: (...args: unknown[]) => mockGetDocument(...args),
     },
   };
 });
@@ -128,6 +135,8 @@ beforeEach(() => {
   mockUseInfiniteContracts.mockReturnValue(listState());
 });
 
+afterEach(() => queryClient.clear());
+
 describe("ContractsPage link-confirmation entry point (계약-05)", () => {
   it("renders the notice between the section nav and the list card while the maternity section is active", async () => {
     mountPage();
@@ -163,4 +172,33 @@ describe("ContractsPage link-confirmation entry point (계약-05)", () => {
     await settle();
     expect(screen.queryByTestId("link-confirmations-notice")).toBeNull();
   });
+});
+
+it("opens the contract delete modal with the full warning and question in one paragraph", async () => {
+  const document = {
+    id: "doc-to-delete",
+    document_number: "DOC-1",
+    document_name: "삭제 대상 계약서",
+    template: { id: "contract-template", name: "산모 계약서" },
+    created_date: Date.UTC(2026, 10, 1),
+    updated_date: Date.UTC(2026, 10, 1),
+    fields: [{ id: "이용자 성명", value: "삭제대상 고객" }],
+    current_status: { status_type: "002", step_recipients: [{ recipient_type: "signer", name: "삭제대상 고객" }] },
+  };
+  mockUseInfiniteContracts.mockReturnValue(listState({
+    documents: [document],
+    data: { pages: [{ documents: [document], total_rows: 1 }] },
+    totalRows: 1,
+  }));
+  mockGetDocument.mockResolvedValue(document);
+  mountPage();
+  await settle();
+  const user = userEvent.setup();
+  await user.click(screen.getByText("삭제대상 고객"));
+  await user.click(await screen.findByRole("button", { name: "계약 옵션" }));
+  await user.click(await screen.findByRole("menuitem", { name: "삭제" }));
+
+  expect(await screen.findByRole("dialog", { name: "계약서 삭제" })).toHaveAccessibleDescription(
+    "전자문서가 취소되어 수신자가 더 이상 서명할 수 없어요. 복구할 수 없어요. 계약서를 삭제할까요?",
+  );
 });
