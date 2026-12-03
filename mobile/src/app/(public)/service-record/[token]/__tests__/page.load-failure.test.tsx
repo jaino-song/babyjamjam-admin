@@ -273,6 +273,48 @@ describe("service-record page load failures", () => {
         expect(paths()).toEqual(["/link", ...Array(4).fill("/context")]);
     });
 
+    it.each(["/link", "/context"])("reports exactly one timeout per cut-off %s fetch that rejects with AbortError", async (path) => {
+        serve({
+            [path]: (init) => waitForAbort<Response>(
+                init?.signal,
+                new DOMException("The operation was aborted.", "AbortError"),
+            ),
+        });
+        render(<ServiceRecordPage />);
+
+        await advance(19_999);
+        expectLoading();
+        expect(mockCapturedEvents).toHaveLength(0);
+        await advance(1);
+        expect(mockCapturedEvents).toHaveLength(1);
+        expect(mockCapturedEvents[0]?.tags).toMatchObject({ error_kind: "timeout", error_name: "TimeoutError" });
+
+        await advance(67_000);
+        expectLoadFailed();
+        expect(paths()).toEqual(path === "/link" ? Array(4).fill(path) : ["/link", ...Array(4).fill(path)]);
+        expect(mockCapturedEvents.map(({ tags }) => [tags.error_kind, tags.error_name]))
+            .toEqual(Array(4).fill(["timeout", "TimeoutError"]));
+    });
+
+    it.each(["/link", "/context"])("reports a %s retry's network error separately from the previous timeout", async (path) => {
+        const read = jest.fn<ReturnType<Reply>, Parameters<Reply>>(noAnswer).mockImplementationOnce((init) =>
+            waitForAbort<Response>(init?.signal, new DOMException("The operation was aborted.", "AbortError")),
+        );
+        serve({ [path]: read });
+        render(<ServiceRecordPage />);
+
+        await advance(19_999);
+        expect(mockCapturedEvents).toHaveLength(0);
+        await advance(1);
+        await advance(1000);
+
+        expect(paths()).toEqual(path === "/link" ? [path, path] : ["/link", path, path]);
+        expect(mockCapturedEvents.map(({ tags }) => [tags.error_kind, tags.error_name])).toEqual([
+            ["timeout", "TimeoutError"],
+            ["network", "TypeError"],
+        ]);
+    });
+
     it("accepts a /link answer just inside the deadline and never aborts the finished attempt", async () => {
         serve({ "/link": () => new Promise<Response>((resolve) => {
             setTimeout(() => resolve(validLink()), 19_900);
@@ -342,6 +384,28 @@ describe("service-record page load failures", () => {
         expect(screen.getByRole("button", { name: "기록 시작" })).toBeInTheDocument();
         expect(paths()).toEqual(["/link", "/context", "/context"]);
         expect(mockCapturedEvents).toHaveLength(1);
+    });
+
+    it("does not report a cut-off /context body that rejects after unmount", async () => {
+        // The Promise executor assigns the reject function synchronously.
+        let rejectBody!: (error: DOMException) => void;
+        const body = new Promise<unknown>((_resolve, reject) => { rejectBody = reject; });
+        const parse = jest.fn(() => body);
+        serve({ "/context": () => ({ ...json({}), json: parse }) });
+        const { unmount } = render(<ServiceRecordPage />);
+        await advance();
+        expect(parse).toHaveBeenCalledTimes(1);
+
+        const signal = fetchMock.mock.calls[1]?.[1]?.signal;
+        await advance(20_000);
+        expect(signal?.aborted).toBe(true);
+        expect(mockCapturedEvents).toHaveLength(0);
+
+        unmount();
+        rejectBody(new DOMException("The operation was aborted.", "AbortError"));
+        await advance(7000);
+        expect(mockCapturedEvents).toHaveLength(0);
+        expect(paths()).toEqual(["/link", "/context"]);
     });
 
     it("uses the unavailable copy when a definitive /link reason body times out", async () => {
@@ -670,6 +734,22 @@ describe("service-record page load failures", () => {
         expect(screen.getByRole("button", { name: "저장 중" })).toBeDisabled();
         expect(screen.queryByRole("alert")).not.toBeInTheDocument();
         expect(mockCapturedEvents).toHaveLength(0);
+    });
+
+    it("reports a PUT /header rejected with AbortError as an abort", async () => {
+        serve({
+            "/context": () => json({ ...CONTEXT, header: null }),
+            "/header": () => Promise.reject(new DOMException("The operation was aborted.", "AbortError")),
+        });
+        const user = await fillHeader();
+        await user.click(screen.getByRole("button", { name: "다음" }));
+        await advance();
+
+        expect(paths()).toEqual(["/link", "/context", "/header"]);
+        expect(mockCapturedEvents).toHaveLength(1);
+        expect(mockCapturedEvents[0]?.tags).toMatchObject({
+            operation: "save-header", error_kind: "abort", error_name: "AbortError",
+        });
     });
 
     it("keeps the entered header and clears busy when PUT /header gets no answer", async () => {

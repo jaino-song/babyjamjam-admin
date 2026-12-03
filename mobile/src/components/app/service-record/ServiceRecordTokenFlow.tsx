@@ -169,6 +169,7 @@ type HistoryMode = "none" | "push" | "replace";
 
 type ReadRun = { isCurrent: () => boolean; wait: (ms: number) => Promise<void> };
 type ReadControl = { generation: number; cancelWait?: () => void };
+type GetTimeoutReason = () => DOMException | undefined;
 type FailedLoad = { historyMode: HistoryMode; afterWrite: boolean };
 type ReadResult<T> =
     | { kind: "ok"; data: T }
@@ -203,7 +204,7 @@ function getServiceRecordRequestContext(path: string, method: string) {
 
 async function readWithRetry<T>(
     path: string,
-    request: (path: string, init: RequestInit) => Promise<Response>,
+    request: (path: string, init: RequestInit, getTimeoutReason: GetTimeoutReason) => Promise<Response>,
     run: ReadRun,
 ): Promise<ReadResult<T>> {
     for (let retry = 0; run.isCurrent(); retry++) {
@@ -217,7 +218,7 @@ async function readWithRetry<T>(
             }
         }, READ_ATTEMPT_TIMEOUT_MS);
         try {
-            const response = await request(path, { signal: controller.signal });
+            const response = await request(path, { signal: controller.signal }, () => timeoutReason);
             if (!run.isCurrent()) break;
             if (!isTransientReadStatus(response.status)) {
                 if (!response.ok) {
@@ -228,11 +229,13 @@ async function readWithRetry<T>(
                     const data: T = await response.json();
                     return run.isCurrent() ? { kind: "ok", data } : { kind: "stopped" };
                 } catch {
-                    const requestContext = getServiceRecordRequestContext(path, "GET");
-                    if (controller.signal.aborted) {
-                        captureServiceRecordError(timeoutReason, requestContext);
-                    } else if (run.isCurrent()) {
-                        captureServiceRecordUnreadableBody(response, requestContext);
+                    if (run.isCurrent()) {
+                        const requestContext = getServiceRecordRequestContext(path, "GET");
+                        if (controller.signal.aborted) {
+                            captureServiceRecordError(timeoutReason, requestContext);
+                        } else {
+                            captureServiceRecordUnreadableBody(response, requestContext);
+                        }
                     }
                 }
             }
@@ -376,6 +379,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             path: string,
             init: RequestInit = {},
             includeJsonHeaders = true,
+            getTimeoutReason?: GetTimeoutReason,
         ) => {
             const requestContext = getServiceRecordRequestContext(path, init.method ?? "GET");
 
@@ -394,7 +398,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 captureServiceRecordResponseError(response, requestContext);
                 return response;
             } catch (error) {
-                captureServiceRecordError(error, requestContext);
+                captureServiceRecordError(getTimeoutReason?.() ?? error, requestContext);
                 throw error;
             }
         },
@@ -428,7 +432,9 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     ) => {
         if (afterWrite) contextIsStale.current = true;
         const readRun = run ?? beginRead(readControl.current, () => mounted.current);
-        const result = await readWithRetry<TokenServiceRecordContext>("/context", api, readRun);
+        const result = await readWithRetry<TokenServiceRecordContext>(
+            "/context", (path, init, getTimeoutReason) => api(path, init, true, getTimeoutReason), readRun,
+        );
         if (!readRun.isCurrent() || result.kind === "stopped") return false;
         if (result.kind === "exhausted") {
             navigateTo("load-failed", { mode: "none", failedLoad: { historyMode, afterWrite } });
@@ -473,7 +479,9 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             const run = beginRead(control, () => alive && mounted.current);
             navigateTo("loading", { mode: "none" });
             type LinkBody = { valid?: unknown; reason?: unknown } | null;
-            const result = await readWithRetry<LinkBody>("/link", (path, init) => api(path, init, false), run);
+            const result = await readWithRetry<LinkBody>(
+                "/link", (path, init, getTimeoutReason) => api(path, init, false, getTimeoutReason), run,
+            );
             if (!run.isCurrent() || result.kind === "stopped") return;
             if (result.kind === "exhausted") {
                 navigateTo("load-failed", { mode: "none", failedLoad: { historyMode, afterWrite } });
