@@ -269,6 +269,7 @@ function readWizardHistory(): WizardHistoryTarget | null {
 export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; token: string }) {
     const mounted = useRef(false);
     const readControl = useRef<ReadControl>({ generation: 0 });
+    const contextIsStale = useRef(false);
     const openLink = useRef<((mode: HistoryMode, afterWrite?: boolean) => Promise<void>) | null>(null);
     const failedLoadMode = useRef<HistoryMode>("replace");
     useLayoutEffect(() => {
@@ -394,6 +395,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         historyMode: HistoryMode = "replace",
         { afterWrite = false, run }: { afterWrite?: boolean; run?: ReadRun } = {},
     ) => {
+        if (afterWrite) contextIsStale.current = true;
         const readRun = run ?? beginRead(readControl.current, () => mounted.current);
         const result = await readWithRetry<TokenServiceRecordContext>(() => api("/context"), readRun);
         if (!readRun.isCurrent() || result.kind === "stopped") return false;
@@ -472,8 +474,14 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         };
     }, [api, loadContext, navigateTo, token]);
 
+    // Keep history blocked until the fresh or cleared context commits.
+    useEffect(() => {
+        contextIsStale.current = false;
+    }, [ctx]);
+
     useEffect(() => {
         const handlePopState = () => {
+            if (contextIsStale.current) return;
             const pathToken = /^\/service-record\/([^/]+)\/?$/.exec(window.location.pathname)?.[1];
             if (!ctx || !pathToken || normalizeServiceRecordLinkToken(pathToken) !== token) return;
             const target = readWizardHistory();
@@ -570,6 +578,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             const res = await api("/verify", {
                 method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone }),
             });
+            if (!res.ok) throw new Error(`Phone verification failed with status ${res.status}`);
             const data = await res.json();
             if (data?.ok) {
                 setPhoneNotice(null);
