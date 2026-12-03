@@ -42,6 +42,7 @@ import { readServiceRecordScheduleCode } from "@/features/service-records/types/
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
 import { serviceRecordKeys } from "@/features/service-records/hooks/keys";
 import { buildClientUpdatePayload, hasServicePeriodChange, splitEmployeeChangeFromStartDateChange } from "./client-update-payload";
+import { readLastPlannedSessionDate } from "./end-date-session-mismatch";
 import { readFirstAllocationRecord } from "./first-allocation-record";
 import {
     babyField, CLIENT_PROVIDER_FIELDS, CLIENT_PROVIDER_SLOTS, MAX_CLIENT_BABY_COUNT, clientProviderLabel, clientRecordRankLabel,
@@ -82,6 +83,7 @@ import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { LoadingState } from "@/components/app/ui/LoadingState";
 import { FormDialogShell } from "@/components/app/ui/FormDialogShell";
+import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
 import { FieldMessageText } from "@/components/app/ui/field-message";
 import {
     FormField,
@@ -670,6 +672,12 @@ function ClientFormContent({
     // Fields whose server error the user already edited away; set again by each new error.
     const [editedServerErrorFields, setEditedServerErrorFields] = useState<ClientFormField[]>([]);
     const [pendingDurationConfirmation, setPendingDurationConfirmation] = useState<string | null>(null);
+    const [pendingEndDateConfirmation, setPendingEndDateConfirmation] = useState<{
+        consentKey: string;
+        confirmedPeriod: string | undefined;
+        lastPlannedDate: string;
+        newEndDate: string | null;
+    } | null>(null);
     const [pendingStartDateChange, setPendingStartDateChange] = useState<{
         id: number;
         dto: UpdateClientDto;
@@ -1217,6 +1225,7 @@ function ClientFormContent({
                 resetFieldStates();
                 pendingFieldFocusRef.current = null;
                 setPendingDurationConfirmation(null);
+                setPendingEndDateConfirmation(null);
                 setPendingStartDateChange(null);
             });
         }
@@ -2018,7 +2027,7 @@ function ClientFormContent({
         return false;
     };
 
-    const handleSubmit = async (confirmedPeriod?: string) => {
+    const handleSubmit = async (confirmedPeriod?: string, endDateConsentKey?: string) => {
         const session = formSessionRef.current;
         if (submissionInFlightRef.current || error?.outcome === "UNKNOWN" || isCalendarBlockingSubmit
             || (isEditMode && initializedEditClientId !== client?.id)
@@ -2123,6 +2132,7 @@ function ClientFormContent({
             }
             if (fresh.changed || recalculated) {
                 setPendingDurationConfirmation(null);
+                setPendingEndDateConfirmation(null);
                 setErrorAndScroll(t(locale, "common.calendar-changed-before-save"));
                 return;
             }
@@ -2154,6 +2164,7 @@ function ClientFormContent({
                 ? { allowBusinessDayMismatch: true }
                 : {};
             setPendingDurationConfirmation(null);
+            setPendingEndDateConfirmation(null);
 
             if (isEditMode && client) {
                 // Send only what the user changed since the form was opened. The backend moves the
@@ -2161,8 +2172,9 @@ function ClientFormContent({
                 // that back. A save that touches the service period carries the end date this form
                 // was opened with, and the backend refuses it if the end date moved since.
                 const allocationVersion = allocationSnapshot?.allocationVersion;
+                const baseline = getEffectiveBaseline();
                 const updateDto = buildClientUpdatePayload({
-                    baseline: getEffectiveBaseline(),
+                    baseline,
                     current: formData,
                     allowBusinessDayMismatch: hasDurationMismatch && confirmedPeriod === periodKey,
                     allocation: allocation && allocationVersion ? {
@@ -2172,7 +2184,21 @@ function ClientFormContent({
                     } : undefined,
                 });
                 endDateGuardSent = updateDto.expectedEndDate !== undefined;
-                if (updateDto.providers !== undefined && client.bookingConfirmedAt &&
+                if (endDateGuardSent && updateDto.endDate !== updateDto.expectedEndDate &&
+                    updateDto.startDate === (baseline.startDate || null)) {
+                    setIsCheckingStartDate(true);
+                    const planned = await readLastPlannedSessionDate(client.id)
+                        .finally(() => { if (session === formSessionRef.current) setIsCheckingStartDate(false); });
+                    if (!canWriteInSession(session)) return;
+                    const newEndDate = updateDto.endDate ?? null;
+                    if (planned.status === "known" && planned.date !== null && planned.date !== newEndDate) {
+                        const consentKey = JSON.stringify([newEndDate, planned.date]);
+                        if (endDateConsentKey !== consentKey) {
+                            setPendingEndDateConfirmation({ consentKey, confirmedPeriod, lastPlannedDate: planned.date, newEndDate });
+                            return;
+                        }
+                    }
+                } else if (updateDto.providers !== undefined && client.bookingConfirmedAt &&
                     updateDto.startDate !== undefined && updateDto.startDate !== normalizeDateForDisplayState(client.startDate)) {
                     // Read the existing case before the combined write so confirmation can be included
                     // in its first PATCH. The PATCH still rechecks the decision under the server lock.
@@ -2421,6 +2447,7 @@ function ClientFormContent({
         }
 
         setPendingDurationConfirmation(null);
+        setPendingEndDateConfirmation(null);
         setPendingStartDateChange(null);
         setPendingBabyRetirement(null);
         if (searchParams.get("openClientForm") === "1") {
@@ -3475,6 +3502,58 @@ function ClientFormContent({
         </Dialog>
     );
 
+    const endDateConfirmationBase = `${base}_end-date-confirmation`;
+    const endDateConfirmationDialog = (
+        <TwoButtonModal
+            open={open && !isBranchBlockingSubmit && pendingEndDateConfirmation !== null}
+            onOpenChange={(isOpen) => { if (!isOpen) setPendingEndDateConfirmation(null); }}
+            data-component={endDateConfirmationBase}
+            titleDataComponent={`${endDateConfirmationBase}_header_title`}
+            descriptionDataComponent={`${endDateConfirmationBase}_header_description`}
+            cancelButtonDataComponent={`${endDateConfirmationBase}_footer_cancel`}
+            approvalButtonDataComponent={`${endDateConfirmationBase}_footer_approve`}
+            layer="nested"
+            size="detail"
+            title="종료일 확인"
+            isDescriptionVisuallyHidden={false}
+            description={(
+                <>
+                    <span data-component={`${endDateConfirmationBase}_header_description_mismatch`} data-slot="mismatch" className="block">
+                        종료일이 제공기록지의 마지막 회차의 예정일과 달라요.
+                    </span>
+                    <span data-component={`${endDateConfirmationBase}_header_description_question`} data-slot="question" className="block">
+                        그래도 변경할까요?
+                    </span>
+                </>
+            )}
+            approvalLabel="수정"
+            approvalDisabled={isSubmitting || isUnknownOutcome}
+            onApprove={() => {
+                if (!pendingEndDateConfirmation) return;
+                const { confirmedPeriod, consentKey } = pendingEndDateConfirmation;
+                setPendingEndDateConfirmation(null);
+                void handleSubmit(confirmedPeriod, consentKey);
+            }}
+        >
+            {pendingEndDateConfirmation && (
+                <dl data-component={`${endDateConfirmationBase}_body_dates`} className="grid gap-1">
+                    {[
+                        { slot: "last-planned-date", label: "마지막 회차 예정일", date: pendingEndDateConfirmation.lastPlannedDate },
+                        { slot: "new-end-date", label: "변경할 종료일", date: pendingEndDateConfirmation.newEndDate },
+                    ].map(({ slot, label, date }) => {
+                        const rowBase = `${endDateConfirmationBase}_body_dates_${slot}`;
+                        return (
+                            <div key={slot} data-component={rowBase} data-slot={slot} className="flex justify-between gap-4">
+                                <dt data-component={`${rowBase}_label`}>{label}</dt>
+                                <dd data-component={`${rowBase}_value`}>{date?.replaceAll("-", ".") ?? "—"}</dd>
+                            </div>
+                        );
+                    })}
+                </dl>
+            )}
+        </TwoButtonModal>
+    );
+
     const retirementBase = `${base}_baby-retirement-confirmation`;
     const retirementMessage = babyCopy("retirement-message");
     const babyRetirementDialog = (
@@ -3623,6 +3702,7 @@ function ClientFormContent({
                 {panelLayout}
                 {employeeRegistrationDialog}
                 {durationConfirmationDialog}
+                {endDateConfirmationDialog}
                 {babyRetirementDialog}
                 {startDateStartedConfirmationDialog}
                 {startDateRecordsConfirmationDialog}
@@ -3649,6 +3729,7 @@ function ClientFormContent({
             </Dialog>
             {employeeRegistrationDialog}
             {durationConfirmationDialog}
+            {endDateConfirmationDialog}
             {babyRetirementDialog}
             {startDateStartedConfirmationDialog}
             {startDateRecordsConfirmationDialog}
