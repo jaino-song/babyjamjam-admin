@@ -30,6 +30,8 @@ interface ServiceRecordErrorContext {
 }
 
 const reportedErrors = new WeakSet<object>();
+const MAX_ERROR_NAME_LENGTH = 64;
+const MAX_ERROR_DETAIL_LENGTH = 120;
 const MIN_OPAQUE_ID_LENGTH = 16;
 // Literal collection operations found in document BFF routes and API callers.
 const DOCUMENT_COLLECTION_ROUTES = new Set([
@@ -82,6 +84,24 @@ export function getServiceRecordOperation(path: string, method?: string): Servic
   return "public-link";
 }
 
+function getServiceRecordErrorKind(
+  error: unknown,
+  name: unknown,
+  status: number | undefined,
+  method: string,
+  axiosError: AxiosError | null,
+): "http" | "other" | "abort" | "timeout" | "network" {
+  if (typeof status === "number") return "http";
+  // Render errors can also be TypeErrors, but are not request failures.
+  if (method === "RENDER") return "other";
+  if (name === "AbortError") return "abort";
+  if (name === "TimeoutError" || axiosError?.code === "ECONNABORTED" || axiosError?.code === "ETIMEDOUT") {
+    return "timeout";
+  }
+  if (error instanceof TypeError || (axiosError && !axiosError.response)) return "network";
+  return "other";
+}
+
 export function captureServiceRecordError(
   error: unknown,
   context?: ServiceRecordErrorContext,
@@ -109,6 +129,27 @@ export function captureServiceRecordError(
   const path = sanitizeSentryUrl(rawPath) ?? "unknown";
   const statusLabel = status ? String(status) : "network";
   const operation = context?.operation ?? getServiceRecordOperation(rawPath, method);
+  const originalError = typeof error === "object" && error !== null ? error : null;
+  const originalName = originalError && "name" in originalError ? originalError.name : undefined;
+  const errorKind = getServiceRecordErrorKind(error, originalName, status, method, axiosError);
+  const errorName = sanitizeSentryText(typeof originalName === "string" && originalName.length > 0
+    ? originalName
+    : "unknown").slice(0, MAX_ERROR_NAME_LENGTH);
+  let errorDetail: string | null = null;
+  if (
+    !axiosError
+    && (errorKind === "network" || errorKind === "abort" || errorKind === "timeout")
+    && originalError && "message" in originalError
+  ) {
+    const { message } = originalError;
+    if (typeof message === "string" && message.length > 0) {
+      errorDetail = sanitizeSentryText(message).slice(0, MAX_ERROR_DETAIL_LENGTH);
+    }
+  }
+  const browserState = typeof window === "undefined"
+    ? null
+    : { online: navigator.onLine, visibility: document.visibilityState };
+  const runtime = browserState ? "browser" : "server";
   const capturedError = Object.assign(
     new Error(`Service-record ${operation} failed: ${method} ${path} (${statusLabel})`),
     { name: "ServiceRecordError" },
@@ -124,17 +165,28 @@ export function captureServiceRecordError(
     scope.setLevel(status && status >= 500 ? "error" : "warning");
     scope.setTag(SERVICE_RECORD_SENTRY_TAG, SERVICE_RECORD_SENTRY_FEATURE);
     scope.setTag("app", "mobile");
-    scope.setTag("runtime", typeof window === "undefined" ? "server" : "browser");
+    scope.setTag("runtime", runtime);
     scope.setTag("operation", operation);
     scope.setTag("handled", "true");
     scope.setTag("status_code", statusLabel);
+    scope.setTag("error_kind", errorKind);
+    scope.setTag("error_name", errorName);
+    if (browserState) {
+      scope.setTag("client_online", String(browserState.online));
+      scope.setTag("page_visibility", browserState.visibility);
+    }
     scope.setContext("serviceRecord", {
       operation,
       method,
       path,
       status: status ?? null,
       code: context?.code ?? axiosError?.code ?? null,
-      runtime: typeof window === "undefined" ? "server" : "browser",
+      runtime,
+      errorKind,
+      errorName,
+      errorDetail,
+      online: browserState?.online ?? null,
+      visibility: browserState?.visibility ?? null,
     });
     if (method !== "RENDER") {
       scope.setFingerprint(["service-record", operation, method, path, statusLabel]);
