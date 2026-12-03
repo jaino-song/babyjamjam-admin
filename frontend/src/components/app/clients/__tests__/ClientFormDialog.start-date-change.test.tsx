@@ -298,6 +298,25 @@ describe("client start-date change confirmation", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it("shows the locked-session rejection in the end-date slot after the MOVE retry", async () => {
+    mockUpdateClient
+      .mockRejectedValueOnce(lockError({ serviceStarted: false, recordedSessionCount: 2 }))
+      .mockRejectedValueOnce({ response: { status: 409, data: createProblemDetails({
+        code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION", requestId: "req-end-date-retry",
+      }) } });
+    await submitChangedStartDate();
+    const modal = await screen.findByRole("dialog", { name: recordsTitle });
+    fireEvent.click(within(modal).getByRole("button", { name: "모두 옮기기" }));
+
+    await waitFor(() => expect(modal).not.toBeInTheDocument());
+    expectRetry("MOVE");
+    const endDateError = document.querySelector(
+      '[data-component="desktop_clients_form-panel_end-date-input"] [data-slot="field-error-message"]',
+    );
+    expect(endDateError?.textContent).toBe("제출된 제공 기록보다 이전 날짜는 선택할 수 없습니다");
+    expectNoInlineError();
+  });
+
   it("clears the remembered confirmation when the panel closes and reopens", async () => {
     mockUpdateClient.mockRejectedValueOnce(lockError({ serviceStarted: true, recordedSessionCount: 0 }));
     const { rerender, onClose, onSuccess } = await submitChangedStartDate();

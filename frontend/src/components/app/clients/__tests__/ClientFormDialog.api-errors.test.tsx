@@ -267,6 +267,27 @@ describe("ClientFormDialog API errors", () => {
       await act(async () => { fireEvent.click(button); });
     };
 
+    const renderPanelWithRejectedEndDate = async () => {
+      const onClose = jest.fn();
+      const panel = (open: boolean, currentClient: Client = client) => (
+        <ClientFormPanel
+          data-component={panelBase}
+          open={open}
+          activeStep={3}
+          onClose={onClose}
+          client={currentClient}
+        />
+      );
+      mockUpdateClientMutateAsync.mockRejectedValueOnce(conflict());
+      const { rerender } = render(panel(true));
+      await flushOpenEffect();
+      enterDates();
+      await submit();
+      expect(fieldError(panelEndDate)?.textContent).toBe(serverMessage);
+      expect(screen.getByLabelText("종료일")).toHaveAttribute("aria-invalid", "true");
+      return { panel, rerender };
+    };
+
     it("returns the panel to the contract step and focuses the rejected end date without a summary", async () => {
       let rejectSave!: (reason: unknown) => void;
       mockUpdateClientMutateAsync.mockReturnValueOnce(new Promise((_, reject) => { rejectSave = reject; }));
@@ -310,6 +331,28 @@ describe("ClientFormDialog API errors", () => {
 
       fireEvent.change(input, { target: { value: "2026-11-02" } });
       expect(fieldError(panelEndDate)?.textContent).toBe("종료일은 시작일 이후여야 해요");
+    });
+
+    it("clears the end-date server error when the open panel switches clients", async () => {
+      const { panel, rerender } = await renderPanelWithRejectedEndDate();
+
+      rerender(panel(true, { ...client, id: client.id + 1 }));
+      await flushOpenEffect();
+
+      expect(fieldError(panelEndDate)).not.toBeInTheDocument();
+      expect(screen.getByLabelText("종료일")).not.toHaveAttribute("aria-invalid");
+    });
+
+    it("clears the end-date server error when the panel reopens for the same client", async () => {
+      const { panel, rerender } = await renderPanelWithRejectedEndDate();
+
+      rerender(panel(false));
+      await flushOpenEffect();
+      rerender(panel(true));
+      await flushOpenEffect();
+
+      expect(fieldError(panelEndDate)).not.toBeInTheDocument();
+      expect(screen.getByLabelText("종료일")).not.toHaveAttribute("aria-invalid");
     });
 
     it("puts the same rejection in the dialog end-date slot without a summary", async () => {
