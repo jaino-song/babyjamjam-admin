@@ -6,8 +6,12 @@ import { dismissServiceRecordGuide } from "@/test-utils/service-record-guide";
 import ServiceRecordPage from "../page";
 
 jest.mock("next/navigation", () => ({ useParams: () => ({ token: "fake-load-test-token" }) }));
-// The recovery test opens a submitted day. jsdom does not implement its signature canvas.
-jest.mock("@/components/app/service-record/SignaturePad", () => ({ SignaturePad: () => null }));
+// jsdom does not implement the signature canvas, so let the test sign through onChange.
+jest.mock("@/components/app/service-record/SignaturePad", () => ({
+    SignaturePad: ({ onChange, locked }: { onChange: (value: string) => void; locked: boolean }) => (
+        <button type="button" disabled={locked} onClick={() => onChange("data:image/png;base64,AAAA")}>서명 그리기</button>
+    ),
+}));
 jest.mock("@/hooks/useTokenBusinessDayCalendar", () => ({
     useTokenBusinessDayCalendar: () => ({
         calendar: { isBusinessDay: () => true, diffBusinessDays: () => 5 },
@@ -28,7 +32,19 @@ const ORDINARY = "잠시 후 다시 시도해 주세요.";
 const AFTER_WRITE = "요청은 처리됐어요. 잠시 후 다시 시도해 주세요.";
 const SAVE_UNKNOWN = "저장됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 저장해 주세요.";
 const ERROR_MODAL = "요청을 완료하지 못했습니다.";
+const VERIFY_ERROR = "확인 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.";
+const PHONE_MISMATCH = "휴대폰 번호가 일치하지 않아요";
 const CONTEXT = { totalSessions: 1, startDate: "2026-12-01", sessions: [] };
+const TWO_DAY_CONTEXT = { ...CONTEXT, totalSessions: 2, header: {} };
+const SUBMITTED_DAY = /(?:^|\s)1\s*제출완료$/;
+const SERVER_NOTES = "서버에 저장된 테스트 기록";
+const submittedOverview = () => json({
+    ...TWO_DAY_CONTEXT,
+    sessions: [{
+        sessionIndex: 1, locked: true, serviceDate: "2026-12-01",
+        clientSignature: "fake-signature", notes: SERVER_NOTES,
+    }],
+});
 
 function json(data: unknown, status = 200): Response {
     return { status, ok: status >= 200 && status < 300, json: async () => data } as Response;
@@ -194,6 +210,32 @@ describe("service-record page load failures", () => {
         expect(screen.getByLabelText("휴대폰 번호")).toBeInTheDocument();
         await advance(7000);
         expect(paths()).toEqual(["/link", "/context"]);
+    });
+
+    it.each([503, 408, 429])("shows a general error without retrying if /verify answers %i", async (status) => {
+        serve({ "/context": () => json({}, 401), "/verify": () => json({}, status) });
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+        render(<ServiceRecordPage />);
+        await advance();
+        await verifyPhone(user);
+        await advance(7000);
+
+        expect(screen.getByText(VERIFY_ERROR)).toBeInTheDocument();
+        expect(screen.queryByText(PHONE_MISMATCH)).not.toBeInTheDocument();
+        expect(paths()).toEqual(["/link", "/context", "/verify"]);
+    });
+
+    it("shows the field mismatch if /verify answers 200 with ok false", async () => {
+        serve({ "/context": () => json({}, 401), "/verify": () => json({ ok: false }) });
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+        render(<ServiceRecordPage />);
+        await advance();
+        await verifyPhone(user);
+        await advance(7000);
+
+        expect(screen.getByText(PHONE_MISMATCH)).toBeInTheDocument();
+        expect(screen.queryByText(VERIFY_ERROR)).not.toBeInTheDocument();
+        expect(paths()).toEqual(["/link", "/context", "/verify"]);
     });
 
     it("restarts from /link with a loading state, then recovers without adding a history entry", async () => {
@@ -363,37 +405,162 @@ describe("service-record page load failures", () => {
         expect(paths().slice(-5)).toEqual(["/verify", ...Array(4).fill("/context")]);
     });
 
-    it("restores the overview on browser back after a successful day submit exhausts its reload", async () => {
-        let submitted = false;
+    async function verifyPhone(user: ReturnType<typeof userEvent.setup>) {
+        await user.type(screen.getByLabelText("휴대폰 번호"), "01000000000");
+        await user.click(screen.getByRole("button", { name: "확인하기" }));
+    }
+
+    async function submitFirstDay(reload: Reply) {
+        const context = jest.fn(reload).mockReturnValueOnce(json(TWO_DAY_CONTEXT));
         serve({
-            "/context": () => submitted ? noAnswer() : json({
-                ...CONTEXT, totalSessions: 2, header: {},
-                sessions: [{ sessionIndex: 1, locked: true, serviceDate: "2026-12-01", clientSignature: "fake-signature" }],
-            }),
-            "/sessions/1/submit": () => { submitted = true; return json({ ok: true }); },
+            "/context": context,
+            "/sessions/1/submit": () => json({ ok: true }),
         });
         const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
         render(<ServiceRecordPage />);
         await advance();
-        expect(window.location.search).toBe("?step=overview");
-        const historyLength = window.history.length;
+        expect(screen.queryByRole("button", { name: SUBMITTED_DAY })).not.toBeInTheDocument();
+        await user.click(screen.getByRole("button", { name: "기록 시작" }));
+        await user.click(screen.getByLabelText("서비스 제공일"));
+        const dateSheet = within(screen.getByRole("dialog", { name: "1회차 서비스 제공일" }));
+        await user.click(dateSheet.getByRole("button", { name: "2026.12.01(화)" }));
+        await user.click(dateSheet.getByRole("button", { name: "선택" }));
+        await advance();
+        await user.type(screen.getByRole("spinbutton", { name: "식사" }), "2");
+        await user.type(screen.getByRole("spinbutton", { name: "간식" }), "1");
+        await user.click(screen.getByRole("button", { name: "다음" }));
 
-        const submittedDay = /(?:^|\s)1\s*제출완료$/;
-        await user.click(screen.getByRole("button", { name: submittedDay }));
-        expect(window.history.length).toBe(historyLength + 1);
-        expect(window.location.search).toMatch(/^\?step=day&day=1&page=\d+$/);
+        for (const [name, value] of [
+            ["체온", "36.5"], ["모유수유 횟수", "1"], ["분유수유 횟수", "1"], ["분유수유 회당", "80"],
+        ]) {
+            await user.type(screen.getByRole("spinbutton", { name }), value);
+        }
+        await user.click(screen.getByRole("button", { name: "다음" }));
+        await user.click(screen.getByRole("button", { name: "결제 확인 완료" }));
+        await user.click(screen.getByRole("button", { name: "다음" }));
+        await user.click(screen.getByRole("button", { name: "서명 그리기" }));
+        expect(window.location.search).toBe("?step=day&day=1&page=3");
         await user.click(screen.getByRole("button", { name: "확인" }));
         const dialog = screen.getByRole("dialog", { name: "제출하시겠어요?" });
         await user.click(within(dialog).getByRole("button", { name: "확인" }));
-        await advance(7000);
+        await advance();
+        expect(requestCount("/sessions/1/submit")).toBe(1);
+        return user;
+    }
 
-        expectLoadFailed(AFTER_WRITE);
-        expect(paths()).toEqual(["/link", "/context", "/sessions/1/submit", ...Array(4).fill("/context")]);
-        // Let jsdom traverse the entries written by the page and fire its native popstate.
+    // Let jsdom traverse the real entries and fire its native popstate.
+    async function goBackTo(search: string) {
         window.history.back();
         await advance(10);
-        expect(window.location.search).toBe("?step=overview");
-        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-        expect(screen.getByRole("button", { name: submittedDay })).toBeInTheDocument();
+        expect(window.location.search).toBe(search);
+    }
+
+    it("ignores browser history after a first day submit until retry loads the fresh record", async () => {
+        const user = await submitFirstDay(() => json({}, 503));
+        await advance(7000);
+
+        const writeRequests = ["/link", "/context", "/sessions/1/submit", ...Array(4).fill("/context")];
+        expect(paths()).toEqual(writeRequests);
+        await goBackTo("?step=day&day=1&page=2");
+        expectLoadFailed(AFTER_WRITE);
+        expect(screen.queryByLabelText("특이사항 (필요 시 기재)")).not.toBeInTheDocument();
+        expect(paths()).toEqual(writeRequests);
+
+        serve({ "/context": noAnswer });
+        await user.click(expectLoadFailed(AFTER_WRITE));
+        window.history.forward();
+        await advance(10);
+        expect(window.location.search).toBe("?step=day&day=1&page=3");
+        expectLoading();
+        await advance(7000);
+        await goBackTo("?step=day&day=1&page=2");
+        expectLoadFailed(AFTER_WRITE);
+
+        serve({ "/context": submittedOverview });
+        await user.click(expectLoadFailed(AFTER_WRITE));
+        await advance();
+        expect(screen.getByRole("button", { name: SUBMITTED_DAY })).toBeInTheDocument();
+        await goBackTo("?step=day&day=1&page=2");
+        expect(screen.getByLabelText("특이사항 (필요 시 기재)")).toHaveValue(SERVER_NOTES);
+        expect(screen.getByRole("button", { name: "저장" })).toBeInTheDocument();
+        expect(requestCount("/sessions/1/submit")).toBe(1);
+    });
+
+    it("ignores browser back to phone after a header save exhausts its reload", async () => {
+        const context = jest.fn(() => json({}, 503))
+            .mockReturnValueOnce(json({}, 401))
+            .mockReturnValueOnce(json({ ...CONTEXT, header: null }));
+        serve({ "/context": context, "/verify": () => json({ ok: true }), "/header": () => json({ ok: true }) });
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+        render(<ServiceRecordPage />);
+        await advance();
+        expect(window.location.search).toBe("?step=phone");
+        await verifyPhone(user);
+        await dismissServiceRecordGuide(user);
+        for (const [label, value] of headerFields) await user.type(screen.getByLabelText(label), value);
+        await user.click(screen.getByRole("button", { name: "다음" }));
+        await advance(7000);
+        expectLoadFailed(AFTER_WRITE);
+
+        await goBackTo("?step=phone");
+        expectLoadFailed(AFTER_WRITE);
+        expect(screen.queryByLabelText("휴대폰 번호")).not.toBeInTheDocument();
+        expect(paths()).toEqual(["/link", "/context", "/verify", "/context", "/header", ...Array(4).fill("/context")]);
+
+        serve({ "/link": () => json({ valid: false }, 410) });
+        await user.click(expectLoadFailed(AFTER_WRITE));
+        await advance();
+        expect(screen.getByText(INVALID)).toBeInTheDocument();
+        window.history.forward();
+        await advance(10);
+        expect(window.location.search).toBe("?step=service");
+        expect(screen.getByText(INVALID)).toBeInTheDocument();
+    });
+
+    it("ignores browser back to overview after a day delete exhausts its reload", async () => {
+        const context = jest.fn(noAnswer).mockResolvedValueOnce(submittedOverview());
+        serve({ "/context": context, "/sessions/1": () => json({ ok: true }) });
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+        render(<ServiceRecordPage />);
+        await advance();
+        await user.click(screen.getByRole("button", { name: SUBMITTED_DAY }));
+        await user.click(screen.getByRole("button", { name: "기록 삭제" }));
+        const dialog = screen.getByRole("dialog", { name: "1회차 기록을 삭제할까요?" });
+        await user.click(within(dialog).getByRole("button", { name: "삭제" }));
+        await advance(7000);
+        expectLoadFailed(AFTER_WRITE);
+
+        await goBackTo("?step=overview");
+        expectLoadFailed(AFTER_WRITE);
+        expect(screen.queryByRole("button", { name: SUBMITTED_DAY })).not.toBeInTheDocument();
+        expect(paths()).toEqual(["/link", "/context", "/sessions/1", ...Array(4).fill("/context")]);
+        expect(fetchMock.mock.calls[2]?.[1]?.method).toBe("DELETE");
+    });
+
+    it("keeps the review step busy on browser back while a post-submit reload waits", async () => {
+        const reload = jest.fn(submittedOverview).mockReturnValueOnce(json({}, 503));
+        await submitFirstDay(reload);
+        const reviewStep = /기록 내용 확인 \(4\/4\)/;
+        expect(screen.getByText(reviewStep)).toHaveTextContent("1회차");
+        expect(screen.getByRole("button", { name: "확인" })).toBeDisabled();
+        const initialRequests = ["/link", "/context", "/sessions/1/submit", "/context"];
+        expect(paths()).toEqual(initialRequests);
+
+        await goBackTo("?step=day&day=1&page=2");
+        expect(screen.getByText(reviewStep)).toHaveTextContent("1회차");
+        expect(screen.getByRole("button", { name: "확인" })).toBeDisabled();
+        expect(paths()).toEqual(initialRequests);
+        await advance(990);
+        expect(paths()).toEqual([...initialRequests, "/context"]);
+        expect(screen.getByRole("button", { name: SUBMITTED_DAY })).toBeInTheDocument();
+    });
+
+    it("restores an earlier step from fresh context after the first post-submit read succeeds", async () => {
+        await submitFirstDay(submittedOverview);
+        expect(screen.getByRole("button", { name: SUBMITTED_DAY })).toBeInTheDocument();
+        await goBackTo("?step=day&day=1&page=3");
+        expect(screen.getByText("1회차 기록 수정")).toBeInTheDocument();
+        expect(screen.getByText(SERVER_NOTES)).toBeInTheDocument();
+        expect(paths()).toEqual(["/link", "/context", "/sessions/1/submit", "/context"]);
     });
 });
