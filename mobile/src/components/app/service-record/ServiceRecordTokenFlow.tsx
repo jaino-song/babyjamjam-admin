@@ -27,6 +27,7 @@ import {
     normalizeServiceRecordLinkToken,
     type ServiceRecordLinkInvalidReason,
 } from "@/lib/service-records/page-helpers";
+import { getReadRetryDelay, isTransientReadStatus, MAX_READ_RETRIES } from "@/lib/service-records/transient-read";
 import {
     captureServiceRecordError,
     captureServiceRecordResponseError,
@@ -157,8 +158,54 @@ function isRecordFinalizedStatus(recordStatus?: string | null): boolean {
  */
 type TokenServiceRecordContext = ServiceRecordContext & { serviceDays?: ServiceDayPolicy };
 
-type Screen = "loading" | "invalid" | "phone" | "service" | "overview" | "day" | "done";
+type Screen = "loading" | "invalid" | "load-failed" | "phone" | "service" | "overview" | "day" | "done";
 type HistoryMode = "none" | "push" | "replace";
+
+type ReadRun = { isCurrent: () => boolean; wait: (ms: number) => Promise<void> };
+type ReadControl = { generation: number; cancelWait?: () => void };
+type FailedLoad = { historyMode: HistoryMode; afterWrite: boolean };
+type ReadResult<T> =
+    | { kind: "ok"; data: T }
+    | { kind: "definitive"; response: Response }
+    | { kind: "exhausted" }
+    | { kind: "stopped" };
+
+function beginRead(control: ReadControl, isAlive: () => boolean): ReadRun {
+    const generation = ++control.generation;
+    control.cancelWait?.();
+    return {
+        isCurrent: () => isAlive() && generation === control.generation,
+        wait: (ms) => new Promise<void>((resolve) => {
+            const finish = () => {
+                clearTimeout(timer);
+                control.cancelWait = undefined;
+                resolve();
+            };
+            const timer = setTimeout(finish, ms);
+            control.cancelWait = finish;
+        }),
+    };
+}
+
+async function readWithRetry<T>(request: () => Promise<Response>, run: ReadRun): Promise<ReadResult<T>> {
+    for (let retry = 0; run.isCurrent(); retry++) {
+        try {
+            const response = await request();
+            if (!run.isCurrent()) break;
+            if (!isTransientReadStatus(response.status)) {
+                if (!response.ok) return { kind: "definitive", response };
+                const data: T = await response.json();
+                return run.isCurrent() ? { kind: "ok", data } : { kind: "stopped" };
+            }
+        } catch {
+            // No response or unreadable JSON on a successful response.
+        }
+        if (!run.isCurrent()) break;
+        if (retry === MAX_READ_RETRIES) return { kind: "exhausted" };
+        await run.wait(getReadRetryDelay(retry));
+    }
+    return { kind: "stopped" };
+}
 
 interface WizardHistoryTarget {
     screen: "phone" | "service" | "overview" | "day" | "done";
@@ -221,11 +268,19 @@ function readWizardHistory(): WizardHistoryTarget | null {
 
 export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; token: string }) {
     const mounted = useRef(false);
+    const readControl = useRef<ReadControl>({ generation: 0 });
+    const openLink = useRef<((mode: HistoryMode, afterWrite?: boolean) => Promise<void>) | null>(null);
+    const failedLoadMode = useRef<HistoryMode>("replace");
     useLayoutEffect(() => {
+        const control = readControl.current;
         mounted.current = true;
-        return () => { mounted.current = false; };
+        return () => {
+            mounted.current = false;
+            control.cancelWait?.();
+        };
     }, []);
     const [invalidReason, setInvalidReason] = useState<ServiceRecordLinkInvalidReason | null>(null);
+    const [loadFailedAfterWrite, setLoadFailedAfterWrite] = useState(false);
 
     // A pasted link with trailing junk resolves to the clean token: show the clean URL so a reload or share uses it.
     useEffect(() => {
@@ -254,10 +309,14 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     const [serviceDateError, setServiceDateError] = useState<string | null>(null);
     const navigateTo = useCallback((
         nextScreen: Screen,
-        options: { mode?: HistoryMode; day?: number; pageIdx?: number } = {},
+        options: { mode?: HistoryMode; day?: number; pageIdx?: number; failedLoad?: FailedLoad } = {},
     ) => {
         if (!mounted.current) return;
         setScreen(nextScreen);
+        if (options.failedLoad) {
+            failedLoadMode.current = options.failedLoad.historyMode;
+        }
+        setLoadFailedAfterWrite(options.failedLoad?.afterWrite ?? false);
         // The submit dialog describes the day that was open when it was raised; any navigation retires it.
         setSubmitModalOpen(false);
         setDateSheetOpen(false);
@@ -331,16 +390,24 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         () => (serviceDays ? calendar.withServiceDays(serviceDays) : calendar),
         [calendar, serviceDays],
     );
-    const loadContext = useCallback(async (historyMode: HistoryMode = "replace") => {
-        const res = await api("/context");
-        if (!mounted.current) return;
-        if (!res.ok) {
-            setCtx(null);
-            navigateTo(res.status === 401 || res.status === 403 ? "phone" : "invalid", { mode: historyMode });
-            return;
+    const loadContext = useCallback(async (
+        historyMode: HistoryMode = "replace",
+        { afterWrite = false, run }: { afterWrite?: boolean; run?: ReadRun } = {},
+    ) => {
+        const readRun = run ?? beginRead(readControl.current, () => mounted.current);
+        const result = await readWithRetry<TokenServiceRecordContext>(() => api("/context"), readRun);
+        if (!readRun.isCurrent() || result.kind === "stopped") return false;
+        if (result.kind === "exhausted") {
+            navigateTo("load-failed", { mode: "none", failedLoad: { historyMode, afterWrite } });
+            return false;
         }
-        const data: TokenServiceRecordContext = await res.json();
-        if (!mounted.current) return;
+        if (result.kind === "definitive") {
+            setCtx(null);
+            const { status } = result.response;
+            navigateTo(status === 401 || status === 403 ? "phone" : "invalid", { mode: historyMode });
+            return false;
+        }
+        const { data } = result;
         const stored = readStoredFormState(token);
         const serverHeader = (data.header as Record<string, string>) ?? {};
         const nextHeader = data.header
@@ -355,33 +422,54 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             setEditing(false);
             setMomSignature(null);
             navigateTo("done", { mode: historyMode });
-            return;
+            return true;
         }
 
         setEditing(false);
         setMomSignature(null);
         navigateTo(data.header ? "overview" : "service", { mode: historyMode });
+        return true;
     }, [api, navigateTo, token]);
 
     // Validate the public link first, then restore a previously verified browser session.
     useEffect(() => {
         let alive = true;
-        (async () => {
-            try {
-                const res = await api("/link", {}, false);
-                const data = await res.json();
-                if (!alive) return;
-                if (!data?.valid) {
-                    setInvalidReason(data?.reason === "not_found" ? "not_found" : "unavailable");
-                    navigateTo("invalid", { mode: "replace" });
-                    return;
-                }
-                await loadContext("replace");
-            } catch {
-                if (alive) navigateTo("invalid", { mode: "replace" });
+        const control = readControl.current;
+        async function open(historyMode: HistoryMode, afterWrite = false) {
+            if (!alive || !mounted.current) return;
+            const run = beginRead(control, () => alive && mounted.current);
+            navigateTo("loading", { mode: "none" });
+            type LinkBody = { valid?: unknown; reason?: unknown } | null;
+            const result = await readWithRetry<LinkBody>(() => api("/link", {}, false), run);
+            if (!run.isCurrent() || result.kind === "stopped") return;
+            if (result.kind === "exhausted") {
+                navigateTo("load-failed", { mode: "none", failedLoad: { historyMode, afterWrite } });
+                return;
             }
-        })();
-        return () => { alive = false; };
+            const data: LinkBody = result.kind === "ok"
+                ? result.data
+                : await result.response.json().catch(() => null);
+            if (!run.isCurrent()) return;
+            if (result.kind !== "ok" || !data?.valid) {
+                setInvalidReason(data?.reason === "not_found" ? "not_found" : "unavailable");
+                navigateTo("invalid", { mode: historyMode });
+                return;
+            }
+            try {
+                await loadContext(historyMode, { afterWrite, run });
+            } catch {
+                if (run.isCurrent()) navigateTo("invalid", { mode: historyMode });
+            }
+        }
+        // Manual retry uses the same open sequence for this effect's token and lifetime.
+        openLink.current = open;
+        void open("replace");
+        return () => {
+            alive = false;
+            openLink.current = null;
+            control.generation++;
+            control.cancelWait?.();
+        };
     }, [api, loadContext, navigateTo, token]);
 
     useEffect(() => {
@@ -518,7 +606,14 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     async function saveHeader() {
         setBusy(true);
         try {
-            const response = await api("/header", { method: "PUT", body: JSON.stringify(header) });
+            const request = { method: "PUT", body: JSON.stringify(header) };
+            let response: Response;
+            try {
+                response = await api("/header", request);
+            } catch {
+                if (mounted.current) setErrorNotificationMessage("저장됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 저장해 주세요.");
+                return;
+            }
             if (!response.ok) {
                 if (handleAuthLost(response)) return;
                 const body: unknown = await response.json().catch(() => ({}));
@@ -526,7 +621,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 return;
             }
             clearStoredFormState(token);
-            await loadContext("replace");
+            await loadContext("replace", { afterWrite: true });
         } finally { setBusy(false); }
     }
 
@@ -577,7 +672,14 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 momApproval: MOM_APPROVAL_APPROVED,
                 ...(!currentSession?.clientSignature && clientSignature ? { clientSignature } : {}),
             };
-            const res = await api(`/sessions/${day}/submit`, { method: "POST", body: JSON.stringify(body) });
+            const request = { method: "POST", body: JSON.stringify(body) };
+            let res: Response;
+            try {
+                res = await api(`/sessions/${day}/submit`, request);
+            } catch {
+                if (mounted.current) setErrorNotificationMessage("제출됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 제출해 주세요.");
+                return;
+            }
             if (!res.ok) {
                 if (handleAuthLost(res)) return;
                 const e: unknown = await res.json().catch(() => ({}));
@@ -607,8 +709,8 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             setSubmitModalOpen(false);
             setEditing(false);
             setMomSignature(null);
-            await loadContext("push");
-            if (wasEditing && mounted.current) {
+            const loaded = await loadContext("push", { afterWrite: true });
+            if (loaded && wasEditing && mounted.current) {
                 toast({
                     variant: "success",
                     title: `${submittedDay}회차 수정이 저장됐어요`,
@@ -636,8 +738,8 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             }
             clearStoredSessionDraft(token, deletedDay);
             setDeleteModalOpen(false);
-            await loadContext("push");
-            if (mounted.current) toast({ variant: "success", title: `${deletedDay}회차 기록을 삭제했어요` });
+            const loaded = await loadContext("push", { afterWrite: true });
+            if (loaded && mounted.current) toast({ variant: "success", title: `${deletedDay}회차 기록을 삭제했어요` });
         } catch {
             setErrorNotificationMessage("기록을 삭제하지 못했어요.");
         } finally {
@@ -678,6 +780,8 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             phoneFieldError={phoneFieldError}
             phoneNotice={phoneNotice}
             invalidReason={invalidReason}
+            loadFailedAfterWrite={loadFailedAfterWrite}
+            onRetryLoad={() => { void openLink.current?.(failedLoadMode.current, loadFailedAfterWrite); }}
             context={ctx}
             header={header}
             day={day}
