@@ -1119,7 +1119,7 @@ export default function NewClientPage() {
   // 종료일은 저장되는 값이라 지점 캘린더가 로드된 뒤에만 계산한다. 로드 중에 건너뛴 계산은
   // 캘린더가 준비되는 순간 한 번만 실행하고, 캘린더 객체/버전이 바뀌어도 다시 계산하지 않는다.
   useEffect(() => {
-    if (isLoadingEditForm || isWaitingForContract()) return;
+    if (isLoadingEditForm) return;
     const previousServicePeriod = previousServicePeriodRef.current;
     const servicePeriodChanged = previousServicePeriod === null
       || previousServicePeriod.startDate !== store.startDate
@@ -1130,7 +1130,7 @@ export default function NewClientPage() {
       duration: effectiveDuration,
       serviceDaysKey,
     };
-    if (!servicePeriodChanged && !endDateCalcSkippedRef.current) return;
+    if (isWaitingForContract() || (!servicePeriodChanged && !endDateCalcSkippedRef.current)) return;
     if (!store.startDate || !chosenDuration) {
       endDateCalcSkippedRef.current = false;
       setEndDateUnsupported(false);
