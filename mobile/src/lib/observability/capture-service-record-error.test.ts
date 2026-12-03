@@ -58,6 +58,17 @@ function getScopedEvent() {
   };
 }
 
+function getCapturedPayload() {
+  const { name, message } = getCapturedError();
+  return {
+    name, message,
+    levels: [...mockScope.setLevel.mock.calls],
+    tags: [...mockScope.setTag.mock.calls],
+    contexts: [...mockScope.setContext.mock.calls],
+    fingerprints: [...mockScope.setFingerprint.mock.calls],
+  };
+}
+
 function createAxiosError(options: {
   status?: number;
   code?: string;
@@ -74,6 +85,21 @@ function createAxiosError(options: {
     response: options.status ? { status: options.status } : undefined,
     toJSON: () => ({}),
   });
+}
+
+const operationOnly = { operation: "context" } as const;
+const fixtureUrl = "/api/service-record/fake-unit-token/context";
+
+function diagnosticError() {
+  return {
+    name: "AxiosError", isAxiosError: true, code: "ERR_BAD_RESPONSE",
+    config: { method: "get", url: fixtureUrl }, response: { status: 503 },
+  };
+}
+
+function withThrowingRead<T extends object, K extends keyof T>(target: T, key: K) {
+  Object.defineProperty(target, key, { get: throwingRead });
+  return target;
 }
 
 describe("service-record HTTP admission", () => {
@@ -133,6 +159,36 @@ describe("service-record status labels", () => {
     expect(getScopedEvent().tags.status_code).toBe("network");
     expect(getCapturedError().message).toMatch(/\(network\)$/);
     expect(mockScope.setFingerprint.mock.calls[0][0].at(-1)).toBe("network");
+  });
+});
+
+describe("service-record diagnostics are read once", () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it.each([
+    ["captureServiceRecordError", captureServiceRecordError],
+    ["captureApiError", captureApiError],
+  ] as const)("reuses every diagnostic through %s", (_entry, capture) => {
+    const getMethod = jest.fn(() => "get");
+    const getUrl = jest.fn(() => fixtureUrl);
+    const getStatus = jest.fn(() => 503);
+    const config = Object.defineProperties({}, { method: { get: getMethod }, url: { get: getUrl } });
+    const response = Object.defineProperty({}, "status", { get: getStatus });
+    const getConfig = jest.fn(() => config);
+    const getResponse = jest.fn(() => response);
+    const getCode = jest.fn(() => "ERR_BAD_RESPONSE");
+    const getIsAxiosError = jest.fn(() => true);
+    const getName = jest.fn(() => "AxiosError");
+    const error = Object.defineProperties({}, {
+      config: { get: getConfig }, response: { get: getResponse }, code: { get: getCode },
+      isAxiosError: { get: getIsAxiosError }, name: { get: getName },
+    });
+
+    expect(capture(error)).toBe(true);
+    expect(getCapturedError().name).toBe("ServiceRecordError");
+    for (const get of [getCode, getConfig, getMethod, getUrl, getResponse, getStatus, getIsAxiosError, getName]) {
+      expect(get).toHaveBeenCalledTimes(1);
+    }
   });
 });
 
@@ -560,29 +616,29 @@ describe("captureServiceRecordError", () => {
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
-  it("strips the full multiline V8 message and keeps the original frame lines", () => {
+  it("uses its own stack instead of the multiline V8 message and its frames", () => {
     const original = new TypeError(multilineMessage);
     const originalFrames = original.stack?.split("\n").slice(2) ?? [];
     expect(originalFrames.length).toBeGreaterThan(0);
 
     captureServiceRecordError(original, requestContext);
     const captured = getCapturedError();
-    const capturedLines = captured.stack?.split("\n") ?? [];
-    expect(capturedLines[0]).toBe(captured.toString());
-    expect(capturedLines).toContain(originalFrames[0]);
+    expectGeneratedStack(captured);
+    expect(captured.stack?.split("\n")).not.toContain(originalFrames[0]);
     expect(captured.stack).not.toContain(fakeName);
     expect(captured.stack).not.toContain(fakeCredential);
     expect(captured.stack).not.toContain(fakeFrameUrl);
   });
 
-  it("strips the full multiline V8 name from the borrowed stack", () => {
+  it("uses its own stack instead of the multiline V8 name and its frames", () => {
     const original = Object.assign(new Error("failed"), { name: `CustomError\n${fakeName} ${fakeFrameUrl}` });
     const originalFrame = original.stack?.split("\n")[2];
     expect(originalFrame).toMatch(/^ {4}at \S/);
 
     captureServiceRecordError(original, requestContext);
     const captured = getCapturedError();
-    expect(captured.stack?.split("\n")).toContain(originalFrame);
+    expectGeneratedStack(captured);
+    expect(captured.stack?.split("\n")).not.toContain(originalFrame);
     expect(captured.stack).not.toContain("CustomError");
     expect(captured.stack).not.toContain(fakeName);
     expect(captured.stack).not.toContain(fakeFrameUrl);
@@ -613,22 +669,24 @@ describe("captureServiceRecordError", () => {
     expect(captured.stack).not.toContain(fakeFrameUrl);
   });
 
-  it("borrows the original V8 frames for a single-line fetch message", () => {
+  it("uses its own stack for a single-line fetch message", () => {
     const original = new TypeError("Failed to fetch");
     const originalFrames = original.stack?.split("\n").slice(1) ?? [];
     expect(originalFrames.length).toBeGreaterThan(0);
 
     captureServiceRecordError(original, requestContext);
     const captured = getCapturedError();
-    expect(captured.stack?.split("\n")).toEqual([captured.toString(), ...originalFrames]);
+    expectGeneratedStack(captured);
+    expect(captured.stack?.split("\n")).not.toContain(originalFrames[0]);
   });
 
-  it("borrows V8 frames with a name-only header for an empty message", () => {
+  it("does not copy V8 frames with a name-only header", () => {
     const frame = "    at request (https://app.example/main.js:1:1)";
     const original = Object.assign(new TypeError(""), { stack: `TypeError\n${frame}` });
     captureServiceRecordError(original, requestContext);
     const captured = getCapturedError();
-    expect(captured.stack?.split("\n")).toEqual([captured.toString(), frame]);
+    expectGeneratedStack(captured);
+    expect(captured.stack).not.toContain(frame);
   });
 
   it.each([
@@ -636,11 +694,13 @@ describe("captureServiceRecordError", () => {
     ["Gecko chained async markers", "async*setTimeout handler*load@https://app.example/_next/chunk.js:10:5", "promise callback*async*render@https://app.example/_next/chunk.js:20:5"],
     ["WebKit", "render@https://app.example/_next/chunk.js:10:5", "global code@https://app.example/_next/main.js:1:1"],
     ["WebKit code labels", "module code@https://app.example/_next/chunk.js:10:5", "eval code@https://app.example/_next/main.js:1:1"],
-  ])("borrows both header-less %s frames", (_engine, first, second) => {
+  ])("does not copy either header-less %s frame", (_engine, first, second) => {
     const original = Object.defineProperty(new Error(), "stack", { value: `${first}\n${second}` });
     captureServiceRecordError(original, requestContext);
     const captured = getCapturedError();
-    expect(captured.stack?.split("\n")).toEqual([captured.toString(), first, second]);
+    expectGeneratedStack(captured);
+    expect(captured.stack).not.toContain(first);
+    expect(captured.stack).not.toContain(second);
   });
 
   it("rejects a header-less stack with whitespace inside a candidate frame", () => {
@@ -660,13 +720,136 @@ describe("captureServiceRecordError", () => {
     expectGeneratedStack(getCapturedError());
   });
 
-  it("still sanitizes borrowed frame lines", () => {
+  it("omits original frames even if they could be sanitized", () => {
     const frame = "    at request (https://app.example/api/service-record/efl_fake-fixture/link:1:1)";
     const original = Object.assign(new Error(), { stack: `Error\n${frame}` });
     captureServiceRecordError(original, requestContext);
     const captured = getCapturedError();
-    expect(captured.stack).toContain("    at request (https://app.example/api/service-record/[Filtered]/link:1:1)");
+    expectGeneratedStack(captured);
+    expect(captured.stack).not.toContain("    at request (https://app.example/api/service-record/[Filtered]/link:1:1)");
+    expect(captured.stack).not.toContain(frame);
     expect(captured.stack).not.toContain("efl_fake-fixture");
+  });
+
+  it("omits a frame-like line cached from the old message", () => {
+    const marker = `cachedMessageMarker_${fakeName}_${fakeCredential}`;
+    const original = new Error(`Failed to fetch\n    at ${marker} (${fakeFrameUrl}:1:1)`);
+    expect(original.stack).toContain(marker);
+    original.message = "Failed to fetch";
+
+    expect(captureServiceRecordError(original, requestContext)).toBe(true);
+    const captured = getCapturedError();
+    const serialized = JSON.stringify({ ...getCapturedPayload(), stack: captured.stack });
+    for (const value of [marker, fakeName, fakeCredential, fakeFrameUrl]) {
+      expect(serialized).not.toContain(value);
+    }
+    expectGeneratedStack(captured);
+  });
+
+  it.each([
+    "TypeError: Failed to fetch\n    at originMarker (https://x.example/origin.js:1:1)",
+    "originMarker@https://x.example/origin.js:1:1",
+  ])("does not copy a hand-assigned stack %j", (stack) => {
+    const original = Object.assign(new TypeError("Failed to fetch"), { stack });
+    expect(captureServiceRecordError(original, requestContext)).toBe(true);
+    const captured = getCapturedError();
+    expectGeneratedStack(captured);
+    expect(captured.stack).not.toContain("originMarker");
+    expect(captured.stack).not.toContain("origin.js");
+  });
+
+  it("never reads the original stack even when reporting the message detail", () => {
+    const getStack = jest.fn(throwingRead);
+    const error = Object.defineProperty(new TypeError("Failed to fetch"), "stack", { get: getStack });
+    expect(captureServiceRecordError(error, requestContext)).toBe(true);
+    expectGeneratedStack(getCapturedError());
+    expect(getStack).not.toHaveBeenCalled();
+  });
+
+  it("does not read a message that will not be reported", () => {
+    const getMessage = jest.fn(throwingRead);
+    const error = Object.defineProperty(new Error(), "message", { get: getMessage });
+    expect(captureServiceRecordError(error, requestContext)).toBe(true);
+    expect(getMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["code", (error: ReturnType<typeof diagnosticError>) => withThrowingRead(error, "code"), { code: null }],
+    ["config.method", (error: ReturnType<typeof diagnosticError>) => withThrowingRead(error.config, "method"), { method: "UNKNOWN" }],
+    ["response", (error: ReturnType<typeof diagnosticError>) => withThrowingRead(error, "response"), { status: null }],
+    ["response.status", (error: ReturnType<typeof diagnosticError>) => withThrowingRead(error.response, "status"), { status: null }],
+    ["config", (error: ReturnType<typeof diagnosticError>) => withThrowingRead(error, "config"), { path: "/unknown", method: "UNKNOWN" }],
+    ["config.url", (error: ReturnType<typeof diagnosticError>) => withThrowingRead(error.config, "url"), { path: "/unknown" }],
+  ] as const)("captures once with a context when reading %s throws", (key, makeThrow, expected) => {
+    const error = diagnosticError();
+    makeThrow(error);
+    expect(captureServiceRecordError(error, operationOnly)).toBe(true);
+    expect(getScopedEvent().contexts.serviceRecord).toMatchObject(expected);
+
+    if (key === "code") {
+      const withoutCode = getCapturedPayload();
+      jest.clearAllMocks();
+      expect(captureServiceRecordError(diagnosticError(), operationOnly)).toBe(true);
+      const withCode = getCapturedPayload();
+      expect(withCode.contexts[0][1].code).toBe("ERR_BAD_RESPONSE");
+      expect(withoutCode).toEqual({
+        ...withCode,
+        contexts: [["serviceRecord", { ...withCode.contexts[0][1], code: null }]],
+      });
+    } else if (key === "response" || key === "response.status") {
+      expect(getScopedEvent().tags.status_code).toBe("network");
+      const withoutStatus = getCapturedPayload();
+      jest.clearAllMocks();
+      expect(captureServiceRecordError({ ...diagnosticError(), response: undefined }, operationOnly)).toBe(true);
+      expect(withoutStatus).toEqual(getCapturedPayload());
+    } else {
+      getCapturedError();
+    }
+  });
+
+  it.each([
+    ["code", (error: ReturnType<typeof diagnosticError>) => withThrowingRead(error, "code"), true],
+    ["config.method", (error: ReturnType<typeof diagnosticError>) => withThrowingRead(error.config, "method"), true],
+    ["config", (error: ReturnType<typeof diagnosticError>) => withThrowingRead(error, "config"), false],
+    ["config.url", (error: ReturnType<typeof diagnosticError>) => withThrowingRead(error.config, "url"), false],
+  ] as const)("returns the expected result without a context when reading %s throws", (_key, makeThrow, sends) => {
+    const error = diagnosticError();
+    makeThrow(error);
+    expect(captureServiceRecordError(error)).toBe(sends);
+    expect(mockCaptureException).toHaveBeenCalledTimes(sends ? 1 : 0);
+  });
+
+  it("treats a non-number response status as absent", () => {
+    const error = { ...diagnosticError(), response: { status: `503 ${fakeName}` } };
+    expect(captureServiceRecordError(error, operationOnly)).toBe(true);
+    expect(getScopedEvent().tags.status_code).toBe("network");
+    expect(JSON.stringify(getCapturedPayload())).not.toContain(fakeName);
+  });
+
+  it.each([`get ${fakeName}`, 42])("uses UNKNOWN for an invalid config method %j", (method) => {
+    const error = { ...diagnosticError(), config: { method, url: fixtureUrl } };
+    expect(captureServiceRecordError(error, operationOnly)).toBe(true);
+    expect(getScopedEvent().contexts.serviceRecord?.method).toBe("UNKNOWN");
+    expect(JSON.stringify(getCapturedPayload())).not.toContain(fakeName);
+  });
+
+  it("does not coerce a non-string config URL", () => {
+    const toString = jest.fn(() => fixtureUrl);
+    const error = { ...diagnosticError(), config: { method: "get", url: { toString } } };
+    expect(captureServiceRecordError(error, operationOnly)).toBe(true);
+    expect(getScopedEvent().contexts.serviceRecord?.path).toBe("/unknown");
+    expect(toString).not.toHaveBeenCalled();
+    getCapturedError();
+  });
+
+  it.each([
+    ["a plain object", {}, "unknown"],
+    ["a TypeError", new TypeError(), "TypeError"],
+  ])("treats instanceof as false when the prototype read throws for %s", (_label, target, name) => {
+    const error = new Proxy(target, { getPrototypeOf: throwingRead });
+    expect(captureServiceRecordError(error, requestContext)).toBe(true);
+    expect(getScopedEvent().tags).toMatchObject({ error_name: name, error_kind: "other" });
+    getCapturedError();
   });
 
   it("flushes captured proxy failures before the serverless response finishes", async () => {
@@ -732,15 +915,40 @@ describe("captureApiError", () => {
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
-  it("returns quietly for a throwing config getter and retries errors not yet recorded", async () => {
+  it("captures a throwing config getter as absent and deduplicates the error", async () => {
     const getConfig = jest.fn(throwingRead);
     const error = Object.defineProperty(createAxiosError({}), "config", { get: getConfig });
+    expect(captureApiError(error)).toBe(true);
+    expect(getCapturedError()).toMatchObject({
+      name: "ApiRequestError", message: "API request failed: UNKNOWN /unknown (network)",
+    });
+    expect(getScopedEvent().contexts.api?.method).toBe("UNKNOWN");
+    expect(getScopedEvent().tags.status_code).toBe("network");
     expect(captureApiError(error)).toBe(false);
     expect(captureServiceRecordError(error)).toBe(false);
     await expect(captureAndFlushApiError(error)).resolves.toBeUndefined();
-    expect(getConfig).toHaveBeenCalledTimes(3);
-    expect(mockCaptureException).not.toHaveBeenCalled();
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
     expect(mockFlush).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["code", (error: ReturnType<typeof diagnosticError>) => withThrowingRead(error, "code")],
+    ["config.method", (error: ReturnType<typeof diagnosticError>) => withThrowingRead(error.config, "method")],
+  ] as const)("delegates a service-record 503 when reading %s throws", (_key, makeThrow) => {
+    const error = diagnosticError();
+    makeThrow(error);
+    expect(captureApiError(error)).toBe(true);
+    expect(getCapturedError().name).toBe("ServiceRecordError");
+    expect(getScopedEvent().tags.status_code).toBe("503");
+  });
+
+  it("uses UNKNOWN for an invalid config method on a non-service-record path", () => {
+    const error = {
+      ...diagnosticError(), config: { method: `get ${fakeName}`, url: "/api/clients/1" },
+    };
+    expect(captureApiError(error)).toBe(true);
+    expect(getScopedEvent().contexts.api?.method).toBe("UNKNOWN");
+    expect(JSON.stringify(getCapturedPayload())).not.toContain(fakeName);
   });
 
   it("returns false when entering a Sentry scope throws", () => {

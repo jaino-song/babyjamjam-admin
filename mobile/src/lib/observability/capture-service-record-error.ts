@@ -22,12 +22,24 @@ export type ServiceRecordOperation =
   | "finalize"
   | "render";
 
+const API_AXIOS_DIAGNOSTICS = Symbol("apiAxiosDiagnostics");
+
+interface ServiceRecordDiagnostics {
+  isAxiosError: boolean;
+  code: unknown;
+  response: AxiosError["response"];
+  status: number | undefined;
+  method: string;
+  rawPath: string;
+}
+
 interface ServiceRecordErrorContext {
   operation: ServiceRecordOperation;
   method?: string;
   path?: string;
   status?: number;
   code?: string;
+  [API_AXIOS_DIAGNOSTICS]?: ServiceRecordDiagnostics;
 }
 
 type ServiceRecordErrorKind = "http" | "other" | "abort" | "timeout" | "network" | "parse";
@@ -100,25 +112,6 @@ function getReportableErrorCode(code: unknown): string | null {
   return typeof code === "string" && /^[A-Z][A-Z0-9_]{1,39}$/.test(code) ? code : null;
 }
 
-function getBorrowableStackLines(stack: unknown, name: unknown, message: unknown): string[] {
-  if (typeof stack !== "string" || stack.length === 0) return [];
-
-  if (typeof name === "string" && typeof message === "string") {
-    const header = message === "" ? name : `${name}: ${message}`;
-    if (stack === header) return [];
-    if (stack.startsWith(`${header}\n`)) {
-      const lines = stack.slice(header.length + 1).split("\n");
-      // A cached V8 stack may still include the rest of a shortened message.
-      return lines.every((line) => /^ {4}at \S/.test(line)) ? lines : [];
-    }
-  }
-
-  // WebKit and Gecko omit the header. Ignore whitespace only in known frame prefixes.
-  const framePrefix = /^(?:[A-Za-z.]+(?: [A-Za-z.]+)?\*)*(?:(?:global|module|eval) code)?/;
-  const lines = stack.split("\n");
-  return lines.every((line) => !/\s/.test(line.trim().replace(framePrefix, ""))) ? lines : [];
-}
-
 function getRequestPath(url: string | undefined): string {
   if (!url) return "unknown";
 
@@ -127,6 +120,25 @@ function getRequestPath(url: string | undefined): string {
   } catch {
     return url.split(/[?#]/, 1)[0] || "unknown";
   }
+}
+
+function readAxiosResponse(axiosError: AxiosError | null) {
+  const response = readDiagnostic(() => axiosError?.response) as AxiosError["response"];
+  const status = readDiagnostic(() => response?.status);
+  // An unreadable or unusable status is equivalent to no response.
+  return typeof status === "number" ? { status, response } : { status: undefined, response: undefined };
+}
+
+function readAxiosRequestMethod(config: AxiosError["config"]): string {
+  const method = readDiagnostic(() => config?.method);
+  return typeof method === "string" && /^[A-Za-z]{1,10}$/.test(method)
+    ? method.toUpperCase()
+    : "UNKNOWN";
+}
+
+function readAxiosRequestPath(config: AxiosError["config"]): string {
+  const url = readDiagnostic(() => config?.url);
+  return getRequestPath(typeof url === "string" ? url : undefined);
 }
 
 export function getServiceRecordOperation(path: string, method?: string): ServiceRecordOperation {
@@ -153,10 +165,13 @@ function getServiceRecordErrorKind(
   // Render errors can also be TypeErrors, but are not request failures.
   if (method === "RENDER") return "other";
   if (name === "AbortError") return "abort";
-  if (name === "TimeoutError" || axiosError?.code === "ECONNABORTED" || axiosError?.code === "ETIMEDOUT") {
-    return "timeout";
-  }
-  if (error instanceof TypeError || (axiosError && !axiosError.response)) return "network";
+  if (name === "TimeoutError") return "timeout";
+  const code = readDiagnostic(() => axiosError?.code);
+  if (code === "ECONNABORTED" || code === "ETIMEDOUT") return "timeout";
+  if (
+    readDiagnostic(() => error instanceof TypeError) === true
+    || (axiosError && !readDiagnostic(() => axiosError.response))
+  ) return "network";
   return "other";
 }
 
@@ -209,80 +224,105 @@ export function captureServiceRecordError(
   try {
     if (typeof error === "object" && error !== null && reportedErrors.has(error)) return false;
 
-    const axiosError = isAxiosErrorLike(error) ? error : null;
-    if (axiosError?.code === "ERR_CANCELED") return false;
+    const diagnostics = context?.[API_AXIOS_DIAGNOSTICS] ?? readServiceRecordDiagnostics(error, context);
+    if (!diagnostics) return false;
 
-    const status = context?.status ?? axiosError?.response?.status;
-    if (typeof status === "number" && !isTransientReadStatus(status)) return false;
-
-    const method = (
-      context?.method
-      ?? axiosError?.config?.method
-      ?? "unknown"
-    ).toUpperCase();
-    const rawPath = context?.path ?? getRequestPath(axiosError?.config?.url);
-    if (!context && !isServiceRecordSentrySignal(rawPath)) return false;
-
-    if (typeof error === "object" && error !== null) {
-      reportedErrors.add(error);
-    }
-
-    const path = sanitizeSentryUrl(rawPath) ?? "unknown";
-    const statusLabel = status ? String(status) : "network";
-    const operation = context?.operation ?? getServiceRecordOperation(rawPath, method);
-    const originalError = typeof error === "object" && error !== null ? error : null;
-    const originalName = readDiagnostic(() => originalError && "name" in originalError ? originalError.name : undefined);
-    const errorKind = getServiceRecordErrorKind(error, originalName, status, method, axiosError);
-    const errorName = typeof originalName === "string" && originalName.length > 0
-      ? (ERROR_NAMES.has(originalName) ? originalName : "other")
-      : "unknown";
-    const shouldReportDetail = !axiosError && (errorKind === "network" || errorKind === "abort" || errorKind === "timeout");
-    const hasEngineStack = error instanceof Error;
-    const originalMessage = shouldReportDetail || hasEngineStack
-      ? readDiagnostic(() => originalError && "message" in originalError ? originalError.message : undefined)
-      : undefined;
-    const errorDetail = shouldReportDetail && typeof originalMessage === "string" && originalMessage.length > 0
-      ? (ERROR_DETAILS.has(originalMessage) ? originalMessage : "unrecognized")
-      : null;
-    const capturedError = Object.assign(
-      new Error(`Service-record ${operation} failed: ${method} ${path} (${statusLabel})`),
-      { name: "ServiceRecordError" },
-    );
-    const originalStack = hasEngineStack ? readDiagnostic(() => error.stack) : undefined;
-    const borrowedLines = getBorrowableStackLines(originalStack, originalName, originalMessage);
-    if (borrowedLines.length > 0) {
-      capturedError.stack = [
-        capturedError.toString(),
-        sanitizeSentryText(borrowedLines.join("\n")),
-      ].join("\n");
-    }
-
-    captureServiceRecordEvent(capturedError, {
-      operation, method, path, status, statusLabel, statusTag: statusLabel, errorKind, errorName, errorDetail,
-      code: getReportableErrorCode(context?.code ?? axiosError?.code),
-    });
+    // Keep only the new error's own frames. Cached exception text can look like a frame.
+    const details = getServiceRecordErrorDetails(error, context, diagnostics);
+    const capturedError = new Error(getServiceRecordErrorMessage(details));
+    capturedError.name = "ServiceRecordError";
+    captureServiceRecordEvent(capturedError, details);
     return true;
   } catch {
     return false;
   }
 }
 
+function readServiceRecordDiagnostics(
+  error: unknown,
+  context: ServiceRecordErrorContext | undefined,
+): ServiceRecordDiagnostics | null {
+  const axiosError = isAxiosErrorLike(error) ? error : null;
+  const code = readDiagnostic(() => axiosError?.code);
+  if (code === "ERR_CANCELED") return null;
+
+  const contextStatus = context?.status;
+  const { status, response } = contextStatus == null
+    ? readAxiosResponse(axiosError)
+    : { status: contextStatus, response: undefined };
+  if (typeof status === "number" && !isTransientReadStatus(status)) return null;
+
+  const contextMethod = context?.method;
+  const contextPath = context?.path;
+  const config = contextMethod == null || contextPath == null
+    ? readDiagnostic(() => axiosError?.config) as AxiosError["config"]
+    : undefined;
+  const method = contextMethod?.toUpperCase() ?? readAxiosRequestMethod(config);
+  const rawPath = contextPath ?? readAxiosRequestPath(config);
+  if (!context && !isServiceRecordSentrySignal(rawPath)) return null;
+  return { isAxiosError: axiosError !== null, code, response, status, method, rawPath };
+}
+
+function getServiceRecordErrorDetails(
+  error: unknown,
+  context: ServiceRecordErrorContext | undefined,
+  { isAxiosError, code, response, status, method, rawPath }: ServiceRecordDiagnostics,
+): ServiceRecordEventDetails {
+  const originalError = typeof error === "object" && error !== null ? error : null;
+  if (originalError) reportedErrors.add(originalError);
+
+  const path = sanitizeSentryUrl(rawPath) ?? "unknown";
+  const statusLabel = status ? String(status) : "network";
+  const operation = context?.operation ?? getServiceRecordOperation(rawPath, method);
+  const originalName = readDiagnostic(() => originalError && "name" in originalError ? originalError.name : undefined);
+  // The classifier only uses code and response on its Axios argument.
+  const axiosDiagnostics = isAxiosError ? { code, response } as AxiosError : null;
+  const errorKind = getServiceRecordErrorKind(error, originalName, status, method, axiosDiagnostics);
+  const errorName = typeof originalName === "string" && originalName.length > 0
+    ? (ERROR_NAMES.has(originalName) ? originalName : "other")
+    : "unknown";
+  const shouldReportDetail = !isAxiosError && (errorKind === "network" || errorKind === "abort" || errorKind === "timeout");
+  const originalMessage = shouldReportDetail
+    ? readDiagnostic(() => originalError && "message" in originalError ? originalError.message : undefined)
+    : undefined;
+  const errorDetail = typeof originalMessage === "string" && originalMessage.length > 0
+    ? (ERROR_DETAILS.has(originalMessage) ? originalMessage : "unrecognized")
+    : null;
+  return {
+    operation, method, path, status, statusLabel, statusTag: statusLabel, errorKind, errorName, errorDetail,
+    code: getReportableErrorCode(context?.code ?? code),
+  };
+}
+
+function getServiceRecordErrorMessage({ operation, method, path, statusLabel }: ServiceRecordEventDetails): string {
+  return `Service-record ${operation} failed: ${method} ${path} (${statusLabel})`;
+}
+
 export function captureApiError(error: unknown): boolean {
   try {
-    if (!isAxiosErrorLike(error) || error.code === "ERR_CANCELED") return false;
-    if (reportedErrors.has(error)) return false;
+    if (!isAxiosErrorLike(error) || reportedErrors.has(error)) return false;
+    const code = readDiagnostic(() => error.code);
+    if (code === "ERR_CANCELED") return false;
 
-    const status = error.response?.status;
-    if (error.response && typeof status !== "number") return false;
-
-    const rawPath = getRequestPath(error.config?.url);
+    const { status, response } = readAxiosResponse(error);
+    const config = readDiagnostic(() => error.config) as AxiosError["config"];
+    const rawPath = readAxiosRequestPath(config);
     const documentPath = templateDocumentPath(rawPath);
     // Delegate before recording: the service-record capture owns the shared dedupe entry.
-    if (isServiceRecordSentrySignal(documentPath)) return captureServiceRecordError(error);
+    if (isServiceRecordSentrySignal(documentPath)) {
+      if (status !== undefined && !isTransientReadStatus(status)) return false;
+      const method = readAxiosRequestMethod(config);
+      if (!isServiceRecordSentrySignal(rawPath)) return false;
+      return captureServiceRecordError(error, {
+        operation: getServiceRecordOperation(rawPath, method),
+        // Reuse the guarded reads while preserving the original object for dedupe.
+        [API_AXIOS_DIAGNOSTICS]: { isAxiosError: true, code, response, status, method, rawPath },
+      });
+    }
     if (typeof status === "number" && status < 500) return false;
     reportedErrors.add(error);
 
-    const method = sanitizeSentryText((error.config?.method ?? "unknown").toUpperCase());
+    const method = sanitizeSentryText(readAxiosRequestMethod(config));
     // Sanitize the document template; never attach request/response bodies or query strings.
     const path = (sanitizeSentryUrl(documentPath) ?? "unknown")
       .split("/")
@@ -306,7 +346,7 @@ export function captureApiError(error: unknown): boolean {
         method,
         path,
         status: status ?? null,
-        code: getReportableErrorCode(error.code),
+        code: getReportableErrorCode(code),
         runtime,
       });
       scope.setFingerprint(["api-error", method, path, statusLabel]);
