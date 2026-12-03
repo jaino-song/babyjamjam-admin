@@ -206,6 +206,7 @@ describe("contract waiting controls", () => {
       { name: "grid-area", value: "2 / 1" },
       { name: "place-self", value: "center end" },
     ]));
+    expect(declarationsFor(textSpinner)).toContainEqual({ name: "z-index", value: "1" });
   });
 
   it("reserves 8px on both sides of the 14px price spinner, outside the unit and input text", () => {

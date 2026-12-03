@@ -333,6 +333,7 @@
 .pageRoot [data-slot="form-row"]:has(> input[aria-busy="true"])::after {
   place-self: center end;
   margin-right: 14px;
+  z-index: 1;
 }
 
 .loadingSelect::after,
