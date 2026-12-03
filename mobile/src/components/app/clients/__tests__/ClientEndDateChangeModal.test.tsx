@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type {
     ClientEndDateChangePreview,
     ServiceRecordEditPreviewHouseholdRecord,
@@ -168,6 +169,22 @@ describe("ClientEndDateChangeModal", () => {
             refusal: kind === "REFUSED" ? { code: "SUBMITTED_SESSION", title: "변경 불가", detail: "제출된 회차가 있어요." } : null });
 
         expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it.each(["Escape", "overlay"])("dismisses via %s when not loading", async (action) => {
+        const { onDismiss, onConfirm } = show(trim);
+        const user = userEvent.setup();
+
+        if (action === "Escape") {
+            await user.keyboard("{Escape}");
+        } else {
+            const overlay = document.querySelector<HTMLElement>(`[data-component="${dc}_overlay"]`);
+            if (!overlay) throw new Error("Expected the modal overlay");
+            await user.click(overlay);
+        }
+
+        expect(onDismiss).toHaveBeenCalledTimes(1);
+        expect(onConfirm).not.toHaveBeenCalled();
     });
 
     it("disables the buttons while loading", () => {
