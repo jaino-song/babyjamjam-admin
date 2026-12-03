@@ -1272,6 +1272,106 @@ describe("contract prefill final-state publication", () => {
     expect(field("address")).toBeEnabled();
     expect(readFields()).toMatchObject({ ...dates, ...prices, type, duration: 10, address });
   });
+  it("B1 keeps the displayed and submitted saved duration when a derived end date moves to a table without it", async () => {
+    years2026And2027();
+    const savedPriceRow = mockPrices[type][0];
+    const laterTable = { data: [{ ...savedPriceRow, duration: "15" }] };
+    mockAllPricesByYear[2026] = { data: [savedPriceRow] };
+    mockTypePricesByYear[2026] = { [type]: { data: [savedPriceRow] } };
+    mockAllPricesByYear[2027] = laterTable;
+    mockTypePricesByYear[2027] = { [type]: laterTable };
+    const { metadata, finish } = deferContract({ startDate });
+    await open(legacy({
+      ...metadata, startDate: null, endDate: null, dueDate: "2026-10-30", secondaryEmployee: mockEmployees[1],
+    }));
+    next();
+    expect(field("duration")).toHaveValue("10");
+    next();
+    expectWaiting(field("startDate"));
+    await finish();
+    await waitFor(() => expect(field("endDate")).toHaveValue(endDate));
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    expect(field("voucherYear")).toHaveValue("2027");
+    expect(field("duration")).toHaveValue("10");
+    expect(store.getState().duration).toBe(10);
+    next();
+    save();
+    expect(await saved()).toEqual(savedDates);
+  });
+
+  it("B2 keeps a legacy duration of 12 when the contract fills a missing type and prices", async () => {
+    mockAllPrices = admitted;
+    mockTypePricesByYear[2026] = { [type]: admitted };
+    const { metadata, finish } = deferContract({ type, ...prices });
+    await open(legacy({
+      ...metadata, type: null, duration: 12, fullPrice: null, grant: null, actualPrice: null,
+      dueDate: "2026-10-30",
+    }));
+    next();
+    expectWaiting(field("type"));
+    await finish();
+    await waitFor(() => expect(field("type")).toHaveValue(type));
+    expect(field("duration")).toHaveValue("12");
+    expect(store.getState()).toMatchObject({ duration: 12, ...prices });
+  });
+
+  it("B3 does not fill from a typed legacy client's table while contract prices are pending", async () => {
+    const { metadata, finish } = deferContract(prices);
+    mockAllPrices = { data: mockPrices[type] };
+    await open(legacy({
+      ...metadata, fullPrice: null, grant: null, actualPrice: null, dueDate: "2026-10-30",
+    }));
+    next();
+    for (const key of Object.keys(prices)) {
+      expectWaiting(field(key));
+      expect(field(key)).toHaveValue("");
+    }
+    await finish();
+    await waitFor(() => expect(field("fullPrice")).toHaveValue(prices.fullPrice));
+    for (const [key, value] of Object.entries(prices)) expect(field(key)).toHaveValue(value);
+    expect(store.getState().pricesManuallyEdited).toBe(true);
+  });
+
+  it("B3 publishes table prices in the same commit as a contract type and duration without prices", async () => {
+    mockAllPrices = admitted;
+    mockTypePricesByYear[2026] = { [type]: admitted };
+    const { metadata, finish } = deferContract({ type, duration: 10 });
+    const { commits, onRender } = recordCommits("type");
+    await open({
+      ...emptyClient, ...metadata, address: "인천시 남동구", dueDate: "2026-10-30",
+    }, undefined, false, onRender);
+    next();
+    expectWaiting(field("type"));
+    const before = readFields();
+    commits.length = 0;
+    await finish();
+    await waitFor(() => expect(field("type")).toHaveValue(type));
+    expectOnePublish(commits, before, { ...before, type, duration: 10, ...prices });
+    for (const [key, value] of Object.entries(prices)) expect(field(key)).toHaveValue(value);
+    expect(store.getState().pricesManuallyEdited).toBe(false);
+  });
+
+  it("does not replay a consumed table row into a saved price after duration was edited during the wait", async () => {
+    years2026And2027();
+    const laterRow = { ...row, duration: "15" };
+    mockTypePricesByYear[2026] = { [type]: { data: [row, laterRow] } };
+    mockTypePricesByYear[2027] = { [type]: { data: [row, laterRow] } };
+    const { metadata, finish } = deferContract({ startDate });
+    const { refresh } = await open(legacy({
+      ...metadata, startDate: null, endDate: null, dueDate: "2026-10-30", fullPrice: "100", grant: null, actualPrice: null,
+    }));
+    next();
+    choose(field("duration"), "15");
+    expect(field("fullPrice")).toHaveValue("100");
+    await finish();
+    await waitFor(() => expect(field("grant")).toHaveValue("300"));
+    refresh();
+    expect(field("fullPrice")).toHaveValue("100");
+    expect(store.getState()).toMatchObject({ duration: 15, fullPrice: "100", grant: "300", actualPrice: "100" });
+    choose(field("duration"), "10");
+    expect(field("fullPrice")).toHaveValue("400");
+  });
+
 });
 
 describe("contract staff prefill state matrix", () => {

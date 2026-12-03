@@ -774,11 +774,11 @@
         "209:10-209:15|pageLocalComponent"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "2046:13-2052:14|rawUiElement",
-        "2058:13-2064:14|rawUiElement",
-        "2551:25-2563:26|rawUiElement",
-        "2650:15-2655:16|rawUiElement",
-        "2658:15-2665:16|rawUiElement"
+        "2068:13-2074:14|rawUiElement",
+        "2080:13-2086:14|rawUiElement",
+        "2574:25-2586:26|rawUiElement",
+        "2675:15-2680:16|rawUiElement",
+        "2683:15-2690:16|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/consultations/page.tsx": {

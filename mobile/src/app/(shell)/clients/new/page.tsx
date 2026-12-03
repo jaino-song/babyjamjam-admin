@@ -367,6 +367,12 @@ function getVoucherDuration(
   return Number.isFinite(inferred) ? inferred : null;
 }
 
+function getTableFillKey(
+  type: string, year: number, duration: number | null, amounts: ReturnType<typeof getTableAmounts>,
+) {
+  return JSON.stringify([type, year, duration, amounts.fullPrice, amounts.grant, amounts.actualPrice]);
+}
+
 function getTableAmounts(
   price: { fullPrice: string | null; grant?: string | null; actualPrice?: string | null },
   voucherClient: boolean,
@@ -598,6 +604,7 @@ export default function NewClientPage() {
   // The prices the form filled in from its price table while staff had touched nothing, so the table's own
   // fill on open is not mistaken for an edit. `editBaselineRef` keeps the STORED prices untouched.
   const openingTablePricesRef = useRef<Pick<ClientUpdateFormFields, "fullPrice" | "grant" | "actualPrice"> | null>(null);
+  const previousTableFillRef = useRef<string | null>(null);
   const previousServicePeriodRef = useRef<{
     startDate: string;
     duration: number | null | undefined;
@@ -666,6 +673,7 @@ export default function NewClientPage() {
     babyDraftBaselineRef.current = null;
     setOpenedClient(undefined);
     openingTablePricesRef.current = null;
+    previousTableFillRef.current = null;
     previousServicePeriodRef.current = null;
     submissionInFlightRef.current = false;
     setPendingDurationConfirmation(null);
@@ -1061,14 +1069,21 @@ export default function NewClientPage() {
     : !chosenDuration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
 
   useEffect(() => {
-    if (isLoadingEditForm || isWaitingForContract() || !selectedPriceInfo || pricesManuallyEdited) return;
+    if (isLoadingEditForm || isWaitingForContract()) return;
+    if (!selectedPriceInfo || pricesManuallyEdited) {
+      previousTableFillRef.current = null;
+      return;
+    }
     const amounts = getTableAmounts(selectedPriceInfo, store.voucherClient);
+    const fillKey = getTableFillKey(store.type, resolvedVoucherYear, effectiveDuration, amounts);
+    if (previousTableFillRef.current === fillKey) return;
+    previousTableFillRef.current = fillKey;
     const current = useClientWizardStore.getState();
     if (!hasUserEditedServicePeriodRef.current) openingTablePricesRef.current = amounts;
     if (current.fullPrice !== amounts.fullPrice || current.grant !== amounts.grant || current.actualPrice !== amounts.actualPrice) {
       useClientWizardStore.setState(amounts);
     }
-  }, [isLoadingEditForm, selectedPriceInfo, pricesManuallyEdited, store.voucherClient]);
+  }, [effectiveDuration, isLoadingEditForm, selectedPriceInfo, pricesManuallyEdited, resolvedVoucherYear, store.type, store.voucherClient]);
 
   useEffect(() => {
     if (isLoadingEditForm || isWaitingForContract() || hasPreservedContractDuration
@@ -1218,7 +1233,7 @@ export default function NewClientPage() {
       if (fields.has("duration") && store.duration === null && chosen) patch.duration = chosen;
       let autoEndDate: string | null = null;
       if (fields.has("endDate") && !store.endDate) {
-        if (!calendarReady && (patch.startDate || patch.duration || (mayDeriveEndDate && chosen))) return null;
+        if (!calendarReady && ((!patch.endDate && (patch.startDate || patch.duration)) || (mayDeriveEndDate && chosen))) return null;
         if (mayDeriveEndDate && chosen) {
           try {
             autoEndDate = serviceCalendar.calcEndDateBusinessDays(proposalStartDate, chosen);
@@ -1286,7 +1301,8 @@ export default function NewClientPage() {
         }
       }
 
-      return { status: "publish", patch, tableAmounts, autoEndDate, effectiveDuration: effective } as const;
+      const tableFillKey = tableAmounts && getTableFillKey(lookup.type, year, effective, tableAmounts);
+      return { status: "publish", patch, tableFillKey, autoEndDate, effectiveDuration: effective } as const;
     }
     return null;
   }, [
@@ -1308,8 +1324,8 @@ export default function NewClientPage() {
     }
     if (!contractProposal || useClientWizardStore.getState() !== store) return;
 
-    const { patch, tableAmounts, autoEndDate, effectiveDuration } = contractProposal;
-    if (!waiting.fields.has("duration") && (patch.type || patch.fullPrice || patch.grant || patch.actualPrice || (patch.endDate && !autoEndDate))) {
+    const { patch, tableFillKey, autoEndDate, effectiveDuration } = contractProposal;
+    if (!waiting.fields.has("duration")) {
       contractPreservedDuration.current = { value: store.duration };
     }
     previousServicePeriodRef.current = {
@@ -1322,7 +1338,10 @@ export default function NewClientPage() {
       autoEndDateRef.current = autoEndDate;
       setEndDateUnsupported(false);
     }
-    if (tableAmounts && !periodEdited) {
+    // Record which table row the proposal already consumed. The ordinary fill must
+    // not replay that row into saved price fields that were outside the opening set.
+    previousTableFillRef.current = tableFillKey;
+    if (tableFillKey && !periodEdited) {
       openingTablePricesRef.current = {
         fullPrice: patch.fullPrice ?? store.fullPrice,
         grant: patch.grant ?? store.grant,
@@ -1368,6 +1387,7 @@ export default function NewClientPage() {
   };
 
   const handleTypeChange = (newType: string) => {
+    previousTableFillRef.current = null;
     contractPreservedDuration.current = null;
     hasUserEditedServicePeriodRef.current = true;
     clearAllocationFields("type", "fetalType", "babyCount");
@@ -1381,6 +1401,7 @@ export default function NewClientPage() {
   };
 
   const handleVoucherYearChange = (newYear: string) => {
+    previousTableFillRef.current = null;
     contractPreservedDuration.current = null;
     hasUserEditedServicePeriodRef.current = true;
     clearAllocationFields("voucherYear", "type");
@@ -1402,6 +1423,7 @@ export default function NewClientPage() {
   };
 
   const handleVoucherClientChange = (voucherClient: boolean) => {
+    previousTableFillRef.current = null;
     contractPreservedDuration.current = null;
     hasUserEditedServicePeriodRef.current = true;
     clearAllocationFields("type");
@@ -2372,6 +2394,7 @@ export default function NewClientPage() {
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card_duration-field_select-wrap"
                         value={chosenDuration?.toString() || ""}
                         onValueChange={(value) => {
+                          previousTableFillRef.current = null;
                           contractPreservedDuration.current = null;
                           hasUserEditedServicePeriodRef.current = true;
                           setField("duration", value ? Number(value) : null);
@@ -2606,6 +2629,7 @@ export default function NewClientPage() {
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_start-date-field_start-date-input"
                         value={store.startDate}
                         onChange={(e) => {
+                          contractPreservedDuration.current = null;
                           hasUserEditedServicePeriodRef.current = true;
                           setField("startDate", formatIsoDateInput(e.target.value));
                         }}
@@ -2625,6 +2649,7 @@ export default function NewClientPage() {
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_end-date-field_end-date-input"
                         value={store.endDate}
                         onChange={(e) => {
+                          contractPreservedDuration.current = null;
                           hasUserEditedServicePeriodRef.current = true;
                           // A manual end date wins over a calculation that was waiting for the calendar.
                           autoEndDateRef.current = null;
