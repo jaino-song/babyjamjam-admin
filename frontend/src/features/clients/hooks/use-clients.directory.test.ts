@@ -281,6 +281,29 @@ describe("useClientDirectory", () => {
       queryClient.clear();
     }
   });
+
+  it("reports an unavailable summary branch context after hydration when no branch is selected", async () => {
+    mockListSummary.mockResolvedValueOnce({ data: summary(0) } as never);
+    document.cookie = "selected_branch_id=; Max-Age=0; path=/";
+    const queryClient = createQueryClient();
+    const { result, unmount } = renderHook(() => useClientListSummary(), {
+      wrapper: wrapperFor(queryClient),
+    });
+
+    try {
+      expect(result.current.isBranchContextUnavailable).toBe(true);
+      expect(result.current.isInitialLoading).toBe(false);
+      expect(mockListSummary).not.toHaveBeenCalled();
+
+      document.cookie = "selected_branch_id=branch-a; path=/";
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+
+      expect(result.current.isBranchContextUnavailable).toBe(false);
+    } finally {
+      unmount();
+      queryClient.clear();
+    }
+  });
 });
 
 // Characterisation: a first load that never started because the device is offline (react-query
