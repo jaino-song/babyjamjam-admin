@@ -1,0 +1,132 @@
+import { Prisma } from "@prisma/client";
+import { ServiceRecordEditRepository } from "infrastructure/database/repositories/service-record-edit.repository";
+
+const branchId = "11111111-1111-4111-8111-111111111111";
+const otherBranch = "22222222-2222-4222-8222-222222222222";
+const caseId = "33333333-3333-4333-8333-333333333333";
+const clientId = 19;
+const start = new Date("2026-04-03T00:00:00Z");
+const end = new Date("2026-04-30T00:00:00Z");
+const client = {
+    id: clientId, branchId, deletedAt: null, name: "Customer",
+    duration: 20, startDate: start, endDate: end, fetalConfirmation: "CONFIRMED",
+    allowSaturdayService: true, allowHolidayService: null, serviceStatus: null, eDocId: null,
+};
+const rows = [
+    { branchId, locked: true, serviceDate: new Date("2026-04-07T00:00:00Z") },
+    { branchId, locked: false, serviceDate: new Date("2026-04-06T00:00:00Z") },
+    { branchId: otherBranch, locked: true, serviceDate: new Date("2026-04-09T00:00:00Z") },
+    { branchId, locked: true, serviceDate: new Date("2026-04-03T00:00:00Z") },
+];
+
+function factsReader(storedClient: Omit<typeof client, "deletedAt"> & { deletedAt: Date | null } = client) {
+    const findClient = jest.fn(async ({ where }: { where: { id: number; branchId: string; deletedAt: Date | null } }) =>
+        storedClient.id === where.id && storedClient.branchId === where.branchId && storedClient.deletedAt === where.deletedAt
+            ? storedClient : null);
+    const findCases = jest.fn(async ({ select: { days } }: {
+        select: { days: { where: { branchId: string; locked: boolean }; orderBy: { serviceDate: "asc" | "desc" } } };
+    }) => [{
+        id: caseId, status: "IN_PROGRESS", babyId: null,
+        days: rows.filter((row) => row.branchId === days.where.branchId && row.locked === days.where.locked)
+            .sort((a, b) => (days.orderBy.serviceDate === "asc" ? 1 : -1) * (a.serviceDate.getTime() - b.serviceDate.getTime()))
+            .map(({ serviceDate }) => ({ serviceDate })),
+    }]);
+    const findBabies = jest.fn().mockResolvedValue([{ id: "baby", active: true }]);
+    return {
+        client: { findFirst: findClient },
+        service_record_case: { findMany: findCases },
+        client_baby: { findMany: findBabies },
+        $transaction: jest.fn(),
+    };
+}
+
+function expectFactsWhere(db: ReturnType<typeof factsReader>) {
+    expect(db.client.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: clientId, branchId, deletedAt: null } }));
+    expect(db.service_record_case.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { branchId, clientId, client: { branchId, deletedAt: null } },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        select: expect.objectContaining({
+            days: { where: { branchId, locked: true }, orderBy: { serviceDate: "asc" }, select: { serviceDate: true } },
+        }),
+    }));
+    expect(db.client_baby.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { branchId, clientId }, orderBy: { ordinal: "asc" },
+    }));
+}
+
+function expectUnused(db: ReturnType<typeof factsReader>) {
+    expect(db.client.findFirst).not.toHaveBeenCalled();
+    expect(db.service_record_case.findMany).not.toHaveBeenCalled();
+    expect(db.client_baby.findMany).not.toHaveBeenCalled();
+    expect(db.$transaction).not.toHaveBeenCalled();
+}
+
+describe("ServiceRecordEditRepository.loadClientEndDateChangeFacts", () => {
+    it.each([
+        ["another branch", { ...client, branchId: otherBranch }],
+        ["deleted", { ...client, deletedAt: end }],
+    ])("does not return a client that is %s", async (_label, storedClient) => {
+        const db = factsReader(storedClient);
+        const repository = new ServiceRecordEditRepository(db as never);
+        await expect(repository.loadClientEndDateChangeFacts(null, branchId, clientId)).resolves.toBeNull();
+        expect(db.client.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: clientId, branchId, deletedAt: null } }));
+        expect(db.service_record_case.findMany).not.toHaveBeenCalled();
+        expect(db.client_baby.findMany).not.toHaveBeenCalled();
+        expect(db.$transaction).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])("uses the selected reader only and never starts a transaction (has tx %s)", async (hasTx) => {
+        const db = factsReader();
+        const tx = factsReader();
+        const repository = new ServiceRecordEditRepository(db as never);
+        const facts = await repository.loadClientEndDateChangeFacts(hasTx ? tx as never : null, branchId, clientId);
+        expect(facts).toEqual({
+            client: {
+                startDate: "2026-04-03", endDate: "2026-04-30", duration: 20, fetalConfirmation: "CONFIRMED",
+                allowSaturdayService: true, allowSundayService: false, allowHolidayService: false,
+            },
+            cases: [{ caseId, status: "IN_PROGRESS", babyId: null, submittedDates: ["2026-04-03", "2026-04-07"] }],
+            babies: [{ id: "baby", active: true }],
+        });
+        expectFactsWhere(hasTx ? tx : db);
+        expectUnused(hasTx ? db : tx);
+        expect(db.$transaction).not.toHaveBeenCalled();
+        expect(tx.$transaction).not.toHaveBeenCalled();
+    });
+});
+
+describe("ServiceRecordEditRepository.loadSourceInTransaction", () => {
+    it("returns the same source as loadSource without opening a transaction", async () => {
+        const caseRow = {
+            id: caseId, clientId, babyId: null, branch: { name: "QA" }, requiredSessionCount: 20,
+            startDate: start, endDate: end, version: 3, formVersion: 1, status: "IN_PROGRESS",
+            plannedSessions: null, days: [],
+            momName: "Customer", momBirth: null, babyName: "Baby", babyBirth: null, deliveryType: null, babyWeight: null,
+        };
+        const makeReader = () => ({
+            client: { findFirst: jest.fn().mockResolvedValue(client) },
+            service_record_case: {
+                findMany: jest.fn().mockResolvedValue([{ id: caseId, babyId: null }]),
+                findFirst: jest.fn().mockResolvedValue(caseRow),
+            },
+            client_baby: { findMany: jest.fn().mockResolvedValue([]) },
+            employee_schedule: { findMany: jest.fn().mockResolvedValue([]) },
+            service_record_assignment: { findMany: jest.fn().mockResolvedValue([]) },
+            $transaction: jest.fn(),
+        });
+        const implicit = makeReader();
+        const explicit = makeReader();
+        const prisma = { $transaction: jest.fn((callback: (tx: typeof implicit) => Promise<unknown>) => callback(implicit)) };
+        const repository = new ServiceRecordEditRepository(prisma as never);
+        const target = { clientId, caseId };
+        const direct = await repository.loadSourceInTransaction(explicit as never, branchId, target);
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+        expect(explicit.$transaction).not.toHaveBeenCalled();
+        expect(direct).toMatchObject({ caseId, caseVersion: 3, plannedSessions: null, startDate: "2026-04-03" });
+        await expect(repository.loadSource(branchId, target)).resolves.toEqual(direct);
+        expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+        expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+            isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+        });
+    });
+});

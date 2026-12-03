@@ -1,0 +1,187 @@
+import { ConflictException, NotFoundException } from "@nestjs/common";
+import { PROBLEM_CATALOG } from "@babyjamjam/shared/errors/problem-details";
+import { resolveServiceRecordScheduleProjection } from "application/policies/service-record-edit-preview.policy";
+import { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
+import type { HolidayCalendarService } from "application/services/holiday-calendar.service";
+import type {
+    ClientEndDateChangeFacts, IServiceRecordEditRepository, ServiceRecordEditSource, ServiceRecordEditSourceDay,
+} from "domain/repositories/service-record-edit.repository.interface";
+import { KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
+
+const branchId = "branch";
+const clientId = 12;
+const dates = ["2026-04-03", "2026-04-06", "2026-04-07", "2026-04-08"];
+const startDate = "2026-04-03";
+const endDate = "2026-04-08";
+const trimDate = "2026-04-07";
+const primary = { caseId: "z-primary", status: "IN_PROGRESS", babyId: "first", submittedDates: [startDate] };
+const sibling = { caseId: "a-sibling", status: "IN_PROGRESS", babyId: "second", submittedDates: [] };
+const retired = { caseId: "retired", status: "IN_PROGRESS", babyId: "retired-baby", submittedDates: ["2026-04-08"] };
+const storedClient: ClientEndDateChangeFacts["client"] = {
+    startDate, endDate, duration: 4, fetalConfirmation: "CONFIRMED",
+    allowSaturdayService: false, allowSundayService: false, allowHolidayService: false,
+};
+
+function fixture(caseId: string, overrides: Partial<ServiceRecordEditSource> = {}): ServiceRecordEditSource {
+    const id = `assignment-${caseId}`;
+    const sessions: ServiceRecordEditSourceDay[] = caseId !== primary.caseId ? [] : [{
+        id: "day-1", branchId, sourceRowId: "day-1", scheduleId: 21,
+        sessionIndex: 1, rawCaseSessionIndex: 1, rawSessionIndex: 1,
+        ambiguous: false, serviceDate: startDate,
+        answers: {}, etcService: null, notes: null, paymentConfirmed: false,
+        momApproval: null, clientSignature: null, clientSignedAt: null, locked: true,
+        submittedAt: null, employeeId: 31, employeeNameSnapshot: null, formVersion: 1,
+    }];
+    return {
+        caseId, caseVersion: 3, formVersion: 1, requiredSessionCount: 4, startDate, endDate, sessions,
+        header: { momName: null, momBirth: null, babyName: caseId, babyBirth: null, deliveryType: null, babyWeight: null },
+        caseLifecycle: {
+            status: "IN_PROGRESS", completedAt: null, finalizationDueAt: null,
+            finalizationStartedAt: null, finalizedAt: null, documentsCompletedAt: null,
+        },
+        client: { ...storedClient, id: clientId, branchId, name: "Customer", serviceStatus: null },
+        assignments: [{
+            id, branchId, serviceRecordCaseId: caseId, scheduleId: 21, employeeId: 31, startDate, endDate,
+            replaced: false, employeeName: "Caregiver", scheduleStartDate: startDate, scheduleEndDate: endDate,
+            scheduleTerminatedAt: null, primaryEmployeeId: 31, secondaryEmployeeId: null, primaryEmployeeName: "Caregiver",
+        }],
+        plannedSessions: dates.map((serviceDate, index) => ({
+            sessionIndex: index + 1, serviceDate, originalDate: serviceDate, assignmentId: id,
+            scheduleId: 21, employeeId: 31, provenanceVersion: "case-3",
+        })),
+        ...overrides,
+    };
+}
+
+function harness(facts: Partial<ClientEndDateChangeFacts> | null = {}, sources = [fixture(primary.caseId), fixture(sibling.caseId)]) {
+    const repository = {
+        loadClientEndDateChangeFacts: jest.fn().mockResolvedValue(facts === null ? null : {
+            client: storedClient,
+            // Creation/id order differs from baby rank.
+            cases: [sibling, primary],
+            babies: [{ id: "first", active: true }, { id: "retired-baby", active: false }, { id: "second", active: true }],
+            ...facts,
+        }),
+        loadSource: jest.fn(async (_branch: string, { caseId }: { caseId: string }) =>
+            sources.find((source) => source.caseId === caseId) ?? null),
+        loadSourceInTransaction: jest.fn(),
+    };
+    const holidayCalendar = { forBranch: jest.fn().mockResolvedValue(KR_BUILTIN_CALENDAR) };
+    const service = new ClientEndDateChangeService(
+        holidayCalendar as unknown as HolidayCalendarService, repository as unknown as IServiceRecordEditRepository,
+    );
+    return { service, repository, holidayCalendar };
+}
+
+function errorOf(type: typeof ConflictException | typeof NotFoundException, code: string) {
+    return expect.objectContaining({
+        name: type.name,
+        response: expect.objectContaining({ code }),
+    });
+}
+
+describe("ClientEndDateChangeService", () => {
+    it("previews a twin trim in baby rank order and passes null to the facts reader", async () => {
+        const { service, repository, holidayCalendar } = harness();
+        const preview = await service.preview(branchId, clientId, { endDate: trimDate, expectedEndDate: endDate });
+        expect(preview).toMatchObject({
+            kind: "TRIM", sessionCount: 4, refusal: null,
+            preview: {
+                removedSessionIndexes: [4],
+                sessionCount: { before: 4, after: 3 },
+                household: { records: [
+                    { record: { caseId: primary.caseId }, edited: true },
+                    { record: { caseId: sibling.caseId }, edited: false, removedSessionIndexes: [4] },
+                ] },
+            },
+        });
+        expect(preview.decisionKey).toMatch(/^[0-9a-f]{64}$/);
+        expect(preview.preview?.before.sessions[0]?.assignmentId).toBe(`assignment-${primary.caseId}`);
+        expect(repository.loadClientEndDateChangeFacts).toHaveBeenCalledWith(null, branchId, clientId);
+        expect(repository.loadSource.mock.calls).toEqual([
+            [branchId, { clientId, caseId: primary.caseId }],
+            [branchId, { clientId, caseId: sibling.caseId }],
+        ]);
+        expect(holidayCalendar.forBranch).toHaveBeenCalledWith(branchId, { fresh: true });
+    });
+
+    it("does not load retired cases but refuses an end before their submitted dates", async () => {
+        const { service, repository } = harness({ cases: [retired, sibling] });
+        const preview = await service.preview(branchId, clientId, { endDate: trimDate });
+        expect(preview).toMatchObject({
+            kind: "REFUSED", refusal: { code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION" }, preview: null,
+        });
+        expect(repository.loadSource.mock.calls).toEqual([[branchId, { clientId, caseId: sibling.caseId }]]);
+    });
+
+    it.each([retired, primary])("counts immutable cases even when retired ($caseId)", async (record) => {
+        const { service, repository } = harness({ cases: [{ ...record, status: "DOCUMENTS_CREATED" }] });
+        const entry = PROBLEM_CATALOG.SERVICE_RECORD_FINALIZED;
+        expect(await service.preview(branchId, clientId, { endDate: trimDate })).toMatchObject({
+            kind: "REFUSED", decisionKey: null, preview: null,
+            refusal: { code: "SERVICE_RECORD_FINALIZED", title: entry.title["ko-KR"], detail: entry.detail["ko-KR"] },
+        });
+        expect(repository.loadSource).not.toHaveBeenCalled();
+    });
+
+    it("shows every projection blocker in rank order for a blocked trim", async () => {
+        const a = fixture(primary.caseId, { plannedSessions: [{}] });
+        const b = fixture(sibling.caseId, { plannedSessions: [{ sessionIndex: 2 }] });
+        const { service } = harness({}, [b, a]);
+        const preview = await service.preview(branchId, clientId, { endDate: trimDate });
+        const blockingReasons = [a, b].flatMap((source) => resolveServiceRecordScheduleProjection(source, KR_BUILTIN_CALENDAR).blockingReasons);
+        expect(blockingReasons).toHaveLength(2);
+        expect(preview).toMatchObject({
+            kind: "REFUSED", refusal: { code: "REQUEST_CONFLICT" },
+            preview: { blockingReasons, assignmentPeriods: [], period: { before: { startDate, endDate }, after: { startDate, endDate } } },
+        });
+        expect(preview.preview?.after).toEqual(preview.preview?.before);
+        expect(preview.preview?.signatureMetadata.treatment).toBe("manual_review");
+    });
+
+    it("wraps a supplied plain calendar with the client's Saturday policy", async () => {
+        const { service, holidayCalendar } = harness({ client: { ...storedClient, allowSaturdayService: true }, cases: [] });
+        const result = await service.classify(null, jest.fn(), {
+            branchId, clientId, endDate: "2026-04-11", calendar: KR_BUILTIN_CALENDAR,
+        });
+        expect(result.classification).toMatchObject({
+            kind: "SLIDE", slide: { startDate: "2026-04-08", cases: [] },
+        });
+        expect(holidayCalendar.forBranch).not.toHaveBeenCalled();
+    });
+
+    it("classifies a legacy source without a stored plan", async () => {
+        const { service } = harness({ cases: [primary] }, [fixture(primary.caseId, { plannedSessions: null })]);
+        const preview = await service.preview(branchId, clientId, { endDate: trimDate });
+        expect(preview).toMatchObject({ kind: "TRIM", preview: { removedSessionIndexes: [4] } });
+        expect(preview.preview?.before.sessions).toHaveLength(4);
+    });
+
+    it("rejects a missing client, a stale expected end (including explicit null), and a missing source", async () => {
+        const { service: missing, holidayCalendar } = harness(null);
+        await expect(missing.preview(branchId, clientId, { endDate: trimDate }))
+            .rejects.toEqual(errorOf(NotFoundException, "RESOURCE_NOT_FOUND"));
+        expect(holidayCalendar.forBranch).not.toHaveBeenCalled();
+
+        const { service, repository } = harness({ cases: [primary] }, []);
+        const stale = errorOf(ConflictException, "SERVICE_RECORD_WRITE_TARGET_CHANGED");
+        await expect(service.preview(branchId, clientId, { endDate: trimDate, expectedEndDate: "2026-04-09" })).rejects.toEqual(stale);
+        await expect(service.preview(branchId, clientId, { endDate: trimDate, expectedEndDate: null })).rejects.toEqual(stale);
+        expect(repository.loadSource).not.toHaveBeenCalled();
+        await expect(service.preview(branchId, clientId, { endDate: trimDate, expectedEndDate: endDate })).rejects.toEqual(stale);
+    });
+
+    it("passes the supplied transaction to facts and uses the supplied source loader only", async () => {
+        const { service, repository } = harness({ cases: [primary] });
+        const tx = { tag: "transaction" } as never;
+        const loadCase = jest.fn().mockResolvedValue(fixture(primary.caseId));
+        const { classification, facts, cases } = await service.classify(tx, loadCase, { branchId, clientId, endDate: trimDate });
+        expect(classification.kind).toBe("TRIM");
+        expect(facts.client).toBe(storedClient);
+        expect(cases[0]?.projection.source).toBe("planned");
+        expect(repository.loadClientEndDateChangeFacts).toHaveBeenCalledWith(tx, branchId, clientId);
+        expect(loadCase).toHaveBeenCalledWith(primary.caseId);
+        expect(repository.loadSource).not.toHaveBeenCalled();
+        expect(repository.loadSourceInTransaction).not.toHaveBeenCalled();
+    });
+});

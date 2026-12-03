@@ -38,6 +38,7 @@ import { getServiceRecordTokenExpiresAt } from "domain/constants/service-record-
 import { RECEIPT_LINK_KIND } from "domain/repositories/receipt-link-token.repository.interface";
 import {
     type AppendServiceRecordRevisionInput,
+    type ClientEndDateChangeFacts,
     type ServiceRecordEditConfirmInput,
     type ServiceRecordEditConfirmStage,
     type ServiceRecordEditConfirmPlan,
@@ -2296,6 +2297,67 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             (tx) => this.loadSourceWithClient(tx, branchId, target),
             { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
         );
+    }
+
+    loadSourceInTransaction(
+        tx: Prisma.TransactionClient,
+        branchId: string,
+        target: { clientId?: number; caseId?: string; writable?: boolean },
+    ): Promise<ServiceRecordEditSource | null> {
+        return this.loadSourceWithClient(tx, branchId, target);
+    }
+
+    async loadClientEndDateChangeFacts(
+        tx: Prisma.TransactionClient | null,
+        branchId: string,
+        clientId: number,
+    ): Promise<ClientEndDateChangeFacts | null> {
+        const db = tx ?? this.prisma;
+        const scope = { branchId, clientId };
+        const client = await db.client.findFirst({
+            where: { id: clientId, branchId, deletedAt: null },
+            select: {
+                startDate: true, endDate: true, duration: true, fetalConfirmation: true,
+                allowSaturdayService: true, allowSundayService: true, allowHolidayService: true,
+            },
+        });
+        if (!client) return null;
+
+        const [cases, babies] = await Promise.all([
+            db.service_record_case.findMany({
+                where: { ...scope, client: { branchId, deletedAt: null } },
+                orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+                select: {
+                    id: true, status: true, babyId: true,
+                    days: {
+                        where: { branchId, locked: true },
+                        orderBy: { serviceDate: "asc" },
+                        select: { serviceDate: true },
+                    },
+                },
+            }),
+            db.client_baby.findMany({
+                where: scope,
+                select: { id: true, active: true },
+                orderBy: { ordinal: "asc" },
+            }),
+        ]);
+        return {
+            client: {
+                startDate: dateOnly(client.startDate),
+                endDate: dateOnly(client.endDate),
+                duration: client.duration,
+                fetalConfirmation: client.fetalConfirmation,
+                allowSaturdayService: client.allowSaturdayService ?? false,
+                allowSundayService: client.allowSundayService ?? false,
+                allowHolidayService: client.allowHolidayService ?? false,
+            },
+            cases: cases.map(({ id, status, babyId, days }) => ({
+                caseId: id, status, babyId,
+                submittedDates: days.flatMap(({ serviceDate }) => dateOnly(serviceDate) ?? []),
+            })),
+            babies,
+        };
     }
 
     private async loadSourceWithClient(

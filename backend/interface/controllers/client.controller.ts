@@ -1,8 +1,11 @@
 import { hasAllocationInput } from "application/services/client-allocation.service";
-import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Header, Param, ParseIntPipe, Query, Patch, Post, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Header, HttpCode, Optional, Param, ParseIntPipe, Query, Patch, Post, UseGuards } from "@nestjs/common";
+import type { ClientEndDateChangePreview } from "@babyjamjam/shared/types/service-record";
+import { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
 import { ClientService } from "application/services/client.service";
 import {
     CLIENT_LIST_TAB_VALUES,
+    ClientEndDateChangePreviewDto,
     CreateClientDto,
     CreateClientWithEmployeeActivationDto,
     UpdateClientDto,
@@ -31,7 +34,10 @@ function parseClientListTab(value: string | undefined): ClientListTab {
 @Controller("clients")
 @UseGuards(JwtGuard, TenantGuard)
 export class ClientController {
-    constructor(private readonly clientService: ClientService) {}
+    constructor(
+        private readonly clientService: ClientService,
+        @Optional() private readonly endDateChange?: ClientEndDateChangeService,
+    ) {}
 
     @Post()
     create(@CurrentTenant() tenant: { branchId?: string }, @Body() dto: CreateClientDto) {
@@ -189,6 +195,17 @@ export class ClientController {
     @Get(":id")
     findById(@CurrentTenant() tenant: { branchId?: string }, @Param("id", ParseIntPipe) id: number) {
         return this.clientService.findById(tenant.branchId ?? "", id);
+    }
+
+    @Post(":id/end-date-change/preview")
+    @HttpCode(200)
+    previewEndDateChange(
+        @CurrentTenant() tenant: { branchId?: string },
+        @Param("id", ParseIntPipe) id: number,
+        @Body() dto: ClientEndDateChangePreviewDto,
+    ): Promise<ClientEndDateChangePreview> {
+        if (!this.endDateChange) throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+        return this.endDateChange.preview(tenant.branchId ?? "", id, dto);
     }
 
     @Patch(":id")
