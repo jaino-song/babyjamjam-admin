@@ -1,0 +1,116 @@
+import { ConflictException, Inject, Injectable, NotFoundException } from "@nestjs/common";
+import type { Prisma } from "@prisma/client";
+import { PROBLEM_CATALOG } from "@babyjamjam/shared/errors/problem-details";
+import type { ClientEndDateChangePreview } from "@babyjamjam/shared/types/service-record";
+import {
+    buildClientEndDateChangeView,
+    classifyClientEndDateChange,
+    clientEndDateChangeCase,
+    type ClientEndDateChangeCaseViewInput,
+} from "application/policies/client-end-date-change.policy";
+import { resolveServiceRecordScheduleProjection } from "application/policies/service-record-edit-preview.policy";
+import { codeOnlyProblemBody } from "application/utils/problem-bodies";
+import {
+    SERVICE_RECORD_EDIT_REPOSITORY,
+    type IServiceRecordEditRepository,
+    type ServiceRecordEditSource,
+} from "domain/repositories/service-record-edit.repository.interface";
+import type { KrBusinessDayCalendar } from "domain/utils/business-days";
+import { withClientServiceDays } from "domain/utils/client-service-days";
+import { HolidayCalendarService } from "./holiday-calendar.service";
+import { IMMUTABLE_FINALIZATION_STATUSES } from "./service-record-lifecycle.service";
+
+interface EndDateInput {
+    endDate: string;
+    expectedEndDate?: string | null;
+}
+
+function writeTargetChanged(): ConflictException {
+    return new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
+}
+
+@Injectable()
+export class ClientEndDateChangeService {
+    constructor(
+        private readonly holidayCalendar: HolidayCalendarService,
+        @Inject(SERVICE_RECORD_EDIT_REPOSITORY) private readonly repository: IServiceRecordEditRepository,
+    ) {}
+
+    async classify(
+        tx: Prisma.TransactionClient | null,
+        loadCase: (caseId: string) => Promise<ServiceRecordEditSource | null>,
+        params: EndDateInput & { branchId: string; clientId: number; calendar?: KrBusinessDayCalendar },
+    ) {
+        const { branchId, clientId, endDate, expectedEndDate } = params;
+        const facts = await this.repository.loadClientEndDateChangeFacts(tx, branchId, clientId);
+        if (!facts) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
+        const { client } = facts;
+        if (expectedEndDate !== undefined && expectedEndDate !== client.endDate) throw writeTargetChanged();
+
+        const activeBabies = facts.babies.filter(({ active }) => active);
+        const open: Array<{ caseId: string; rank: number }> = [];
+        const retiredSubmittedDates: string[] = [];
+        let finalizedCaseCount = 0;
+        for (const entry of facts.cases) {
+            const rank = activeBabies.findIndex(({ id }) => id === entry.babyId) + 1;
+            if (IMMUTABLE_FINALIZATION_STATUSES.has(entry.status)) finalizedCaseCount += 1;
+            else if (entry.babyId !== null && rank === 0) retiredSubmittedDates.push(...entry.submittedDates);
+            else open.push({ caseId: entry.caseId, rank: rank || Infinity });
+        }
+        open.sort((left, right) => left.rank - right.rank);
+
+        const calendar = withClientServiceDays(
+            params.calendar ?? await this.holidayCalendar.forBranch(branchId, { fresh: true }),
+            client,
+        );
+        const cases: ClientEndDateChangeCaseViewInput[] = [];
+        for (const { caseId } of open) {
+            const source = await loadCase(caseId);
+            if (!source) throw writeTargetChanged();
+            cases.push({ source, projection: resolveServiceRecordScheduleProjection(source, calendar) });
+        }
+
+        const classification = classifyClientEndDateChange({
+            clientId,
+            client: {
+                startDate: client.startDate,
+                endDate: client.endDate,
+                duration: client.duration,
+                serviceDays: {
+                    saturday: client.allowSaturdayService,
+                    sunday: client.allowSundayService,
+                    holiday: client.allowHolidayService,
+                },
+            },
+            requestedEndDate: endDate,
+            calendar,
+            finalizedCaseCount,
+            retiredSubmittedDates,
+            cases: cases.map(clientEndDateChangeCase),
+        });
+        return { classification, facts, cases };
+    }
+
+    async preview(
+        branchId: string,
+        clientId: number,
+        { endDate, expectedEndDate }: EndDateInput,
+    ): Promise<ClientEndDateChangePreview> {
+        const { classification, facts, cases } = await this.classify(
+            null,
+            (caseId) => this.repository.loadSource(branchId, { clientId, caseId }),
+            { branchId, clientId, endDate, expectedEndDate },
+        );
+        const { kind, decisionKey, period, sessionCount, refusalCode } = classification;
+        const refusal = kind === "REFUSED" && refusalCode ? {
+            code: refusalCode,
+            title: PROBLEM_CATALOG[refusalCode].title["ko-KR"],
+            detail: PROBLEM_CATALOG[refusalCode].detail["ko-KR"],
+        } : null;
+
+        return {
+            kind, decisionKey, period, sessionCount, refusal,
+            preview: buildClientEndDateChangeView({ classification, requestedEndDate: endDate, client: facts.client, cases }),
+        };
+    }
+}

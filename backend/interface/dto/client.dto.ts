@@ -354,6 +354,17 @@ export class UpdateClientDto extends ClientAllocationDto {
     expectedEndDate?: string | null;
 }
 
+export class ClientEndDateChangePreviewDto {
+    @IsString()
+    @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "endDate must be formatted as YYYY-MM-DD" })
+    endDate!: string;
+
+    @IsOptional()
+    @IsDateString()
+    @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "expectedEndDate must be formatted as YYYY-MM-DD" })
+    expectedEndDate?: string | null;
+}
+
 /**
  * DTO for terminating a client's service
  */

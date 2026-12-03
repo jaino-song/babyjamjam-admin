@@ -658,6 +658,20 @@ export interface ServiceRecordEditTransactionContext {
     readonly tx: Prisma.TransactionClient;
 }
 
+export interface ClientEndDateChangeFacts {
+    client: {
+        startDate: string | null;
+        endDate: string | null;
+        duration: number | null;
+        allowSaturdayService: boolean;
+        allowSundayService: boolean;
+        allowHolidayService: boolean;
+        fetalConfirmation: string | null;
+    };
+    cases: Array<{ caseId: string; status: string; babyId: string | null; submittedDates: string[] }>;
+    babies: Array<{ id: string; active: boolean }>;
+}
+
 export interface IServiceRecordEditRepository {
     /** Return the one active draft, creating it atomically when absent. */
     createOrResumeDraft(input: CreateServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft>;
@@ -700,6 +714,16 @@ export interface IServiceRecordEditRepository {
         branchId: string,
         target: { clientId?: number; caseId?: string; writable?: boolean },
     ): Promise<ServiceRecordEditSource | null>;
+    loadSourceInTransaction(
+        tx: Prisma.TransactionClient,
+        branchId: string,
+        target: { clientId?: number; caseId?: string; writable?: boolean },
+    ): Promise<ServiceRecordEditSource | null>;
+    loadClientEndDateChangeFacts(
+        tx: Prisma.TransactionClient | null,
+        branchId: string,
+        clientId: number,
+    ): Promise<ClientEndDateChangeFacts | null>;
     /** Compare-and-swap a draft's changes and increment its version. */
     updateDraft(input: UpdateServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft>;
     /** Compare-and-swap the active draft to a terminal discarded state. */
