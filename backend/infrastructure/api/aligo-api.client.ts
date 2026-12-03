@@ -180,6 +180,9 @@ export class AligoApiClient implements IAligoSmsApiPort {
                 this.logger.error(`[Aligo] SMS list API error: ${response.status} - ${errorText}`);
                 throw new Error(`Aligo SMS list API error (${response.status}): ${errorText}`);
             }
+            if (response.status !== 200) {
+                allPagesWellFormed = false;
+            }
 
             const data = await response.json() as unknown;
             const body = data && typeof data === "object" ? data as Record<string, unknown> : {};
@@ -190,7 +193,7 @@ export class AligoApiClient implements IAligoSmsApiPort {
             }
 
             const list = body["list"];
-            if (!Array.isArray(list)) {
+            if (!Array.isArray(list) || list.length === 0) {
                 allPagesWellFormed = false;
             } else {
                 for (const item of list as unknown[]) {

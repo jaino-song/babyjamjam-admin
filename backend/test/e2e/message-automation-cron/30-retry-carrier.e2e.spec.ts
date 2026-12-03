@@ -538,6 +538,7 @@ describeE2E("message-automation cron retry + carrier (real DB)", () => {
         const results = checked?.carrierResults as Array<Record<string, unknown>> | null;
         expect(results?.some((entry) => entry["verdict"] === "failure"
             && String(entry["smsState"]) === SCRIPTED_ALIGO_CARRIER_FAIL_STATE)).toBe(true);
+        expect(results).toEqual([expect.objectContaining({ exclusive: true })]);
         expect(aligoStub.deliveryDetailCalls).toContain(mid);
 
         // Restore the job as due: the carrier-failed log must fence the resend
@@ -595,6 +596,7 @@ describeE2E("message-automation cron retry + carrier (real DB)", () => {
         expect(checked?.status).toBe("sent");
         const results = checked?.carrierResults as Array<Record<string, unknown>> | null;
         expect(results?.every((entry) => entry["verdict"] === "success")).toBe(true);
+        expect(results).toEqual([expect.objectContaining({ exclusive: true })]);
         expect(aligoStub.deliveryDetailCalls).toContain(mid);
     });
 });
