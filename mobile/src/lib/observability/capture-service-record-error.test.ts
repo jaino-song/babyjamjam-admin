@@ -21,6 +21,7 @@ import {
   captureAndFlushServiceRecordError,
   captureServiceRecordError,
   captureServiceRecordResponseError,
+  captureServiceRecordUnreadableBody,
   getServiceRecordOperation,
 } from "./capture-service-record-error";
 import { sanitizeSentryEvent } from "./sentry-config";
@@ -74,6 +75,93 @@ function createAxiosError(options: {
     toJSON: () => ({}),
   });
 }
+
+describe("service-record HTTP admission", () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  const entries = [
+    ["captureServiceRecordError with a context status", (status: number) =>
+      captureServiceRecordError(new Error("Request failed"), { ...requestContext, status })],
+    ["captureServiceRecordError with an Axios response", (status: number) =>
+      captureServiceRecordError(createAxiosError({ status, url: requestContext.path }))],
+    ["captureServiceRecordResponseError", (status: number) =>
+      captureServiceRecordResponseError({ status }, requestContext)],
+    ["captureApiError on a service-record path", (status: number) =>
+      captureApiError(createAxiosError({ status, url: requestContext.path }))],
+  ] as const;
+
+  describe.each(entries)("%s", (_entry, capture) => {
+    it("reports a 408 as an HTTP warning", () => {
+      capture(408);
+
+      expect(getCapturedError().message).toBe(
+        `Service-record context failed: GET ${requestContext.path} (408)`,
+      );
+      expect(mockScope.setLevel).toHaveBeenCalledWith("warning");
+      expect(getScopedEvent().tags).toMatchObject({ status_code: "408", error_kind: "http" });
+      expect(mockScope.setFingerprint).toHaveBeenCalledWith(
+        ["service-record", "context", "GET", requestContext.path, "408"],
+      );
+    });
+
+    it.each([400, 401, 404, 409, 429])("does not report HTTP %i", (status) => {
+      capture(status);
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    });
+  });
+
+  it("does not report a 408 on an unrelated API path", () => {
+    expect(captureApiError(createAxiosError({ status: 408, url: "/api/clients/1" }))).toBe(false);
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+});
+
+describe("captureServiceRecordUnreadableBody", () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it("reports only fixed parse diagnostics without accessing the response body", () => {
+    const getJson = jest.fn(() => jest.fn());
+    const getBody = jest.fn(throwingRead);
+    const response = {
+      status: 200,
+      get json() { return getJson(); },
+      get body() { return getBody(); },
+    };
+
+    captureServiceRecordUnreadableBody(response, requestContext);
+
+    expect(getJson).not.toHaveBeenCalled();
+    expect(getBody).not.toHaveBeenCalled();
+    expect(getCapturedError()).toMatchObject({
+      name: "ServiceRecordError",
+      message: `Service-record context failed: GET ${requestContext.path} (unreadable-body)`,
+    });
+    expect(mockScope.setLevel).toHaveBeenCalledWith("warning");
+    expect(getScopedEvent()).toEqual({
+      tags: {
+        feature: "service-records", app: "mobile", runtime: "browser", operation: "context",
+        handled: "true", status_code: "200", error_kind: "parse", error_name: "unknown",
+        client_online: String(navigator.onLine), page_visibility: document.visibilityState,
+      },
+      contexts: {
+        serviceRecord: {
+          ...requestContext, status: 200, code: "BODY_UNREADABLE", runtime: "browser",
+          errorKind: "parse", errorName: "unknown", errorDetail: null,
+          online: navigator.onLine, visibility: document.visibilityState,
+        },
+      },
+    });
+    expect(mockScope.setFingerprint).toHaveBeenCalledWith(
+      ["service-record", "context", "GET", requestContext.path, "unreadable-body"],
+    );
+  });
+
+  it("does not throw when Sentry capture fails", () => {
+    mockCaptureException.mockImplementationOnce(throwingRead);
+    expect(() => captureServiceRecordUnreadableBody({ status: 200 }, requestContext)).not.toThrow();
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("captureServiceRecordError", () => {
   beforeEach(() => {
@@ -136,7 +224,7 @@ describe("captureServiceRecordError", () => {
     }));
   });
 
-  it("captures resolved 5xx responses but ignores resolved 4xx responses", () => {
+  it("captures a resolved 503 but ignores a resolved 401", () => {
     captureServiceRecordResponseError(
       { status: 503 },
       {

@@ -1,6 +1,7 @@
 import * as Sentry from "@sentry/nextjs";
 import type { AxiosError } from "axios";
 
+import { isTransientReadStatus } from "../service-records/transient-read";
 import {
   isServiceRecordSentrySignal,
   sanitizeSentryText,
@@ -27,6 +28,20 @@ interface ServiceRecordErrorContext {
   path?: string;
   status?: number;
   code?: string;
+}
+
+type ServiceRecordErrorKind = "http" | "other" | "abort" | "timeout" | "network" | "parse";
+
+interface ServiceRecordEventDetails {
+  operation: ServiceRecordOperation;
+  method: string;
+  path: string;
+  status: number | undefined;
+  statusLabel: string;
+  code: string | null;
+  errorKind: ServiceRecordErrorKind;
+  errorName: string;
+  errorDetail: string | null;
 }
 
 const reportedErrors = new WeakSet<object>();
@@ -132,7 +147,7 @@ function getServiceRecordErrorKind(
   status: number | undefined,
   method: string,
   axiosError: AxiosError | null,
-): "http" | "other" | "abort" | "timeout" | "network" {
+): ServiceRecordErrorKind {
   if (typeof status === "number") return "http";
   // Render errors can also be TypeErrors, but are not request failures.
   if (method === "RENDER") return "other";
@@ -142,6 +157,48 @@ function getServiceRecordErrorKind(
   }
   if (error instanceof TypeError || (axiosError && !axiosError.response)) return "network";
   return "other";
+}
+
+function captureServiceRecordEvent(capturedError: Error, {
+  operation, method, path, status, statusLabel, code, errorKind, errorName, errorDetail,
+}: ServiceRecordEventDetails): void {
+  const browserState = typeof window === "undefined"
+    ? null
+    : { online: navigator.onLine, visibility: document.visibilityState };
+  const runtime = browserState ? "browser" : "server";
+
+  Sentry.withScope((scope) => {
+    scope.setLevel(status && status >= 500 ? "error" : "warning");
+    scope.setTag(SERVICE_RECORD_SENTRY_TAG, SERVICE_RECORD_SENTRY_FEATURE);
+    scope.setTag("app", "mobile");
+    scope.setTag("runtime", runtime);
+    scope.setTag("operation", operation);
+    scope.setTag("handled", "true");
+    scope.setTag("status_code", status === undefined ? "network" : String(status));
+    scope.setTag("error_kind", errorKind);
+    scope.setTag("error_name", errorName);
+    if (browserState) {
+      scope.setTag("client_online", String(browserState.online));
+      scope.setTag("page_visibility", browserState.visibility);
+    }
+    scope.setContext("serviceRecord", {
+      operation,
+      method,
+      path,
+      status: status ?? null,
+      code,
+      runtime,
+      errorKind,
+      errorName,
+      errorDetail,
+      online: browserState?.online ?? null,
+      visibility: browserState?.visibility ?? null,
+    });
+    if (method !== "RENDER") {
+      scope.setFingerprint(["service-record", operation, method, path, statusLabel]);
+    }
+    Sentry.captureException(capturedError);
+  });
 }
 
 export function captureServiceRecordError(
@@ -155,7 +212,7 @@ export function captureServiceRecordError(
     if (axiosError?.code === "ERR_CANCELED") return false;
 
     const status = context?.status ?? axiosError?.response?.status;
-    if (typeof status === "number" && status < 500) return false;
+    if (typeof status === "number" && !isTransientReadStatus(status)) return false;
 
     const method = (
       context?.method
@@ -186,10 +243,6 @@ export function captureServiceRecordError(
     const errorDetail = shouldReportDetail && typeof originalMessage === "string" && originalMessage.length > 0
       ? (ERROR_DETAILS.has(originalMessage) ? originalMessage : "unrecognized")
       : null;
-    const browserState = typeof window === "undefined"
-      ? null
-      : { online: navigator.onLine, visibility: document.visibilityState };
-    const runtime = browserState ? "browser" : "server";
     const capturedError = Object.assign(
       new Error(`Service-record ${operation} failed: ${method} ${path} (${statusLabel})`),
       { name: "ServiceRecordError" },
@@ -203,37 +256,9 @@ export function captureServiceRecordError(
       ].join("\n");
     }
 
-    Sentry.withScope((scope) => {
-      scope.setLevel(status && status >= 500 ? "error" : "warning");
-      scope.setTag(SERVICE_RECORD_SENTRY_TAG, SERVICE_RECORD_SENTRY_FEATURE);
-      scope.setTag("app", "mobile");
-      scope.setTag("runtime", runtime);
-      scope.setTag("operation", operation);
-      scope.setTag("handled", "true");
-      scope.setTag("status_code", statusLabel);
-      scope.setTag("error_kind", errorKind);
-      scope.setTag("error_name", errorName);
-      if (browserState) {
-        scope.setTag("client_online", String(browserState.online));
-        scope.setTag("page_visibility", browserState.visibility);
-      }
-      scope.setContext("serviceRecord", {
-        operation,
-        method,
-        path,
-        status: status ?? null,
-        code: getReportableErrorCode(context?.code ?? axiosError?.code),
-        runtime,
-        errorKind,
-        errorName,
-        errorDetail,
-        online: browserState?.online ?? null,
-        visibility: browserState?.visibility ?? null,
-      });
-      if (method !== "RENDER") {
-        scope.setFingerprint(["service-record", operation, method, path, statusLabel]);
-      }
-      Sentry.captureException(capturedError);
+    captureServiceRecordEvent(capturedError, {
+      operation, method, path, status, statusLabel, errorKind, errorName, errorDetail,
+      code: getReportableErrorCode(context?.code ?? axiosError?.code),
     });
     return true;
   } catch {
@@ -247,12 +272,13 @@ export function captureApiError(error: unknown): boolean {
     if (reportedErrors.has(error)) return false;
 
     const status = error.response?.status;
-    if (error.response && (typeof status !== "number" || status < 500)) return false;
+    if (error.response && typeof status !== "number") return false;
 
     const rawPath = getRequestPath(error.config?.url);
     const documentPath = templateDocumentPath(rawPath);
     // Delegate before recording: the service-record capture owns the shared dedupe entry.
     if (isServiceRecordSentrySignal(documentPath)) return captureServiceRecordError(error);
+    if (typeof status === "number" && status < 500) return false;
     reportedErrors.add(error);
 
     const method = sanitizeSentryText((error.config?.method ?? "unknown").toUpperCase());
@@ -332,7 +358,7 @@ export function captureServiceRecordResponseError(
   context: Omit<ServiceRecordErrorContext, "status">,
 ): void {
   try {
-    if (response.status < 500) return;
+    if (!isTransientReadStatus(response.status)) return;
 
     captureServiceRecordError(
       new Error(`Service-record request returned ${response.status}`),
@@ -340,5 +366,31 @@ export function captureServiceRecordResponseError(
     );
   } catch {
     // Response metadata may be unavailable.
+  }
+}
+
+export function captureServiceRecordUnreadableBody(
+  response: Pick<Response, "status">,
+  context: Omit<ServiceRecordErrorContext, "status">,
+): void {
+  try {
+    const { status } = response;
+    const { operation } = context;
+    const method = (context.method ?? "unknown").toUpperCase();
+    const path = sanitizeSentryUrl(context.path ?? "unknown") ?? "unknown";
+    const statusLabel = "unreadable-body";
+    const capturedError = Object.assign(
+      new Error(`Service-record ${operation} failed: ${method} ${path} (${statusLabel})`),
+      { name: "ServiceRecordError" },
+    );
+    captureServiceRecordEvent(capturedError, {
+      operation, method, path, status, statusLabel,
+      code: "BODY_UNREADABLE",
+      errorKind: "parse",
+      errorName: "unknown",
+      errorDetail: null,
+    });
+  } catch {
+    // Observability must never interrupt the retry.
   }
 }

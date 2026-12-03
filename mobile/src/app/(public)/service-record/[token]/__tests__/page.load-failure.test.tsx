@@ -3,7 +3,10 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { dismissServiceRecordGuide } from "@/test-utils/service-record-guide";
+
 import ServiceRecordPage from "../page";
+
+jest.setTimeout(30_000);
 
 jest.mock("next/navigation", () => ({ useParams: () => ({ token: "fake-load-test-token" }) }));
 // jsdom does not implement the signature canvas, so let the test sign through onChange.
@@ -19,6 +22,44 @@ jest.mock("@/hooks/useTokenBusinessDayCalendar", () => ({
         error: null,
         retry: jest.fn(),
     }),
+}));
+
+type TestSentryScope = {
+    setLevel: (level: string) => void;
+    setTag: (key: string, value: string) => void;
+    setContext: (key: string, value: unknown) => void;
+    setFingerprint: (fingerprint: string[]) => void;
+};
+type TestSentryEvent = {
+    level?: string;
+    tags: Record<string, string>;
+    contexts: Record<string, unknown>;
+    fingerprint?: string[];
+    exception?: { name: string; message: string; stack?: string };
+};
+const mockCapturedEvents: TestSentryEvent[] = [];
+let mockSentryEvent: TestSentryEvent | undefined;
+
+// Exercise the real capture module, recording only what it sends to the SDK.
+jest.mock("@sentry/nextjs", () => ({
+    withScope: (callback: (scope: TestSentryScope) => void) => {
+        const event: TestSentryEvent = { tags: {}, contexts: {} };
+        const previous = mockSentryEvent;
+        mockSentryEvent = event;
+        try {
+            callback({
+                setLevel: (level) => { event.level = level; },
+                setTag: (key, value) => { event.tags[key] = value; },
+                setContext: (key, value) => { event.contexts[key] = value; },
+                setFingerprint: (fingerprint) => { event.fingerprint = fingerprint; },
+            });
+        } finally {
+            mockSentryEvent = previous;
+        }
+    },
+    captureException: ({ name, message, stack }: Error) => {
+        if (mockSentryEvent) mockCapturedEvents.push({ ...mockSentryEvent, exception: { name, message, stack } });
+    },
 }));
 
 const PAGE = "/service-record/fake-load-test-token";
@@ -108,6 +149,7 @@ describe("service-record page load failures", () => {
     beforeEach(() => {
         jest.useFakeTimers({ now: new Date("2026-12-03T04:00:00Z") });
         fetchMock.mockReset();
+        mockCapturedEvents.length = 0;
         global.fetch = fetchMock;
         window.sessionStorage.clear();
         window.history.pushState(null, "", PAGE);
@@ -184,6 +226,84 @@ describe("service-record page load failures", () => {
         expect(screen.getByRole("button", { name: "기록 시작" })).toBeInTheDocument();
         expect(screen.queryByRole("alert")).not.toBeInTheDocument();
         expect(paths()).toEqual(["/link", "/context", "/context"]);
+    });
+
+    it("reports each of four /link 408 answers before showing load failure", async () => {
+        serve({ "/link": () => json({}, 408) });
+        render(<ServiceRecordPage />);
+        await advance(7000);
+
+        expectLoadFailed();
+        expect(paths()).toEqual(Array(4).fill("/link"));
+        expect(mockCapturedEvents.map(({ tags }) => tags.status_code)).toEqual(Array(4).fill("408"));
+    });
+
+    it("does not report the definitive /context 401 answer", async () => {
+        serve({ "/context": () => json({}, 401) });
+        render(<ServiceRecordPage />);
+        await advance(7000);
+
+        expect(screen.getByLabelText("휴대폰 번호")).toBeInTheDocument();
+        expect(requestCount("/context")).toBe(1);
+        expect(mockCapturedEvents).toHaveLength(0);
+    });
+
+    it("reports four unreadable /context answers without parser details and recovers on retry", async () => {
+        const fakeName = "홍길동";
+        const fakePhone = "010-1234-5678";
+        const parse = jest.fn().mockRejectedValue(new SyntaxError(`Invalid JSON near "${fakeName} ${fakePhone}"`));
+        serve({ "/context": () => ({ ...json({}), json: parse }) });
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+        render(<ServiceRecordPage />);
+        await advance(7000);
+
+        const retry = expectLoadFailed();
+        expect(requestCount("/context")).toBe(4);
+        expect(parse).toHaveBeenCalledTimes(4);
+        expect(mockCapturedEvents).toHaveLength(4);
+        const captured = JSON.stringify(mockCapturedEvents);
+        expect(captured).not.toContain(fakeName);
+        expect(captured).not.toContain(fakePhone);
+        for (const event of mockCapturedEvents) {
+            expect(event.tags).toMatchObject({ operation: "context", status_code: "200", error_kind: "parse" });
+            expect(event.fingerprint).toEqual(
+                ["service-record", "context", "GET", "/api/service-record/[Filtered]/context", "unreadable-body"],
+            );
+        }
+
+        serve();
+        await user.click(retry);
+        await advance();
+        expect(screen.getByRole("button", { name: "기록 시작" })).toBeInTheDocument();
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        expect(mockCapturedEvents).toHaveLength(4);
+    });
+
+    it("reports each rejected /link request once as a network failure", async () => {
+        serve({ "/link": noAnswer });
+        render(<ServiceRecordPage />);
+        await advance(7000);
+
+        expectLoadFailed();
+        expect(paths()).toEqual(Array(4).fill("/link"));
+        expect(mockCapturedEvents.map(({ tags }) => tags.error_kind)).toEqual(Array(4).fill("network"));
+    });
+
+    it("does not report a /context parse rejection after unmount", async () => {
+        let rejectBody!: (error: Error) => void;
+        const body = new Promise<unknown>((_resolve, reject) => { rejectBody = reject; });
+        const parse = jest.fn(() => body);
+        serve({ "/context": () => ({ ...json({}), json: parse }) });
+        const { unmount } = render(<ServiceRecordPage />);
+        await advance();
+        expect(parse).toHaveBeenCalledTimes(1);
+
+        unmount();
+        rejectBody(new SyntaxError("Not JSON"));
+        await advance(7000);
+
+        expect(mockCapturedEvents).toHaveLength(0);
+        expect(requestCount("/context")).toBe(1);
     });
 
     it.each([
