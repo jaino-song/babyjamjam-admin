@@ -943,6 +943,23 @@ describe("ClientsPage unknown data is never shown as a definite value (paused / 
     cleanup();
   });
 
+  it("shows the loading placeholder, not the unavailable alert, while the branch context is hydrating", () => {
+    mockDirectory.mockReturnValue({
+      ...successfulDirectory([]),
+      data: undefined,
+      isBranchContextReady: false,
+      isBranchContextUnavailable: false,
+      isEndOfList: false,
+      isInitialLoading: true,
+      isSuccessfulEmpty: false,
+    });
+
+    render(<ClientsPage />);
+
+    expect(screen.queryByText("고객 목록을 확인할 수 없어요")).not.toBeInTheDocument();
+    expect(screen.getByTestId("clients-slot-list")).toHaveAttribute("data-loading", "true");
+  });
+
   // Characterisation: the hooks already report a paused first load (no data, device offline) as
   // isInitialLoading (pinned in use-clients.directory.test.ts); these assert what the page does with it.
   it("renders skeleton rows, no empty-list text and em-dash stats while the first load is paused", () => {

@@ -730,7 +730,7 @@ export default function ClientsPage() {
         }
     };
 
-    const isDirectoryUnavailable = !directory.isBranchContextReady;
+    const isDirectoryUnavailable = directory.isBranchContextUnavailable;
     const isDirectoryInitialError = isSearchSettled && directory.isInitialError;
     const isDirectoryRefreshError = isSearchSettled && directory.hasStaleData;
     // The matched count only: "89명" for the whole branch, "검색 결과 8명" while a search is applied.
