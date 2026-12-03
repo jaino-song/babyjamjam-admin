@@ -220,6 +220,29 @@ describe("service-record page load failures", () => {
         expect(window.history.length).toBe(historyLength);
     });
 
+    it("pushes the recovered step when retrying a context load after phone verification", async () => {
+        const context = jest.fn(noAnswer).mockResolvedValueOnce(json({}, 401));
+        serve({ "/context": context, "/verify": () => json({ ok: true }) });
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+        render(<ServiceRecordPage />);
+        await advance();
+        await user.type(screen.getByLabelText("휴대폰 번호"), "01000000000");
+        await user.click(screen.getByRole("button", { name: "확인하기" }));
+        await advance(7000);
+
+        const retry = expectLoadFailed();
+        expect(paths()).toEqual(["/link", "/context", "/verify", ...Array(4).fill("/context")]);
+        expect(window.location.search).toBe("?step=phone");
+        const historyLength = window.history.length;
+
+        serve();
+        await user.click(retry);
+        await advance();
+        expect(screen.getByRole("button", { name: "기록 시작" })).toBeInTheDocument();
+        expect(window.location.search).toBe("?step=overview");
+        expect(window.history.length).toBe(historyLength + 1);
+    });
+
     it("offers retry again after another four failures", async () => {
         serve({ "/link": noAnswer });
         const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
@@ -338,5 +361,39 @@ describe("service-record page load failures", () => {
         await advance(7000);
         expectLoadFailed();
         expect(paths().slice(-5)).toEqual(["/verify", ...Array(4).fill("/context")]);
+    });
+
+    it("restores the overview on browser back after a successful day submit exhausts its reload", async () => {
+        let submitted = false;
+        serve({
+            "/context": () => submitted ? noAnswer() : json({
+                ...CONTEXT, totalSessions: 2, header: {},
+                sessions: [{ sessionIndex: 1, locked: true, serviceDate: "2026-12-01", clientSignature: "fake-signature" }],
+            }),
+            "/sessions/1/submit": () => { submitted = true; return json({ ok: true }); },
+        });
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+        render(<ServiceRecordPage />);
+        await advance();
+        expect(window.location.search).toBe("?step=overview");
+        const historyLength = window.history.length;
+
+        const submittedDay = /(?:^|\s)1\s*제출완료$/;
+        await user.click(screen.getByRole("button", { name: submittedDay }));
+        expect(window.history.length).toBe(historyLength + 1);
+        expect(window.location.search).toMatch(/^\?step=day&day=1&page=\d+$/);
+        await user.click(screen.getByRole("button", { name: "확인" }));
+        const dialog = screen.getByRole("dialog", { name: "제출하시겠어요?" });
+        await user.click(within(dialog).getByRole("button", { name: "확인" }));
+        await advance(7000);
+
+        expectLoadFailed(AFTER_WRITE);
+        expect(paths()).toEqual(["/link", "/context", "/sessions/1/submit", ...Array(4).fill("/context")]);
+        // Let jsdom traverse the entries written by the page and fire its native popstate.
+        window.history.back();
+        await advance(10);
+        expect(window.location.search).toBe("?step=overview");
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: submittedDay })).toBeInTheDocument();
     });
 });
