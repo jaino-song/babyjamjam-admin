@@ -95,6 +95,10 @@ describe("SmsRetryService record-link sender approval prechecks", () => {
     });
 
     describe.each(["grouped", "legacy"] as const)("%s record-link retry", kind => {
+        const prerequisite = kind === "grouped"
+            ? jest.mocked(resolveRecordLinkGroup)
+            : jest.mocked(allowsLegacyServiceRecordLink);
+
         it("preserves the original error as the cause of sender approval unavailability", async () => {
             const { transaction, readAfterApproval, check } = setup(kind);
             const cause = new Error("approval query failed");
@@ -105,6 +109,8 @@ describe("SmsRetryService record-link sender approval prechecks", () => {
             expect(error).toBeInstanceOf(SmsRetryApprovalUnavailableError);
             expect((error as SmsRetryApprovalUnavailableError).cause).toBe(cause);
             expect(senderApproved).toHaveBeenCalledWith(transaction, branchId);
+            expect(prerequisite).toHaveBeenCalled();
+            expect(prerequisite.mock.invocationCallOrder[0]).toBeLessThan(senderApproved.mock.invocationCallOrder[0]!);
             expect(readAfterApproval).not.toHaveBeenCalled();
         });
 
@@ -114,7 +120,23 @@ describe("SmsRetryService record-link sender approval prechecks", () => {
 
             await expect(check()).resolves.toBe(false);
             expect(senderApproved).toHaveBeenCalledWith(transaction, branchId);
+            expect(prerequisite).toHaveBeenCalled();
+            expect(prerequisite.mock.invocationCallOrder[0]).toBeLessThan(senderApproved.mock.invocationCallOrder[0]!);
             expect(readAfterApproval).not.toHaveBeenCalled();
+        });
+
+        it("skips the sender approval read when its prerequisite fails", async () => {
+            const { check } = setup(kind);
+            senderApproved.mockResolvedValueOnce(true);
+            if (kind === "grouped") {
+                jest.mocked(resolveRecordLinkGroup).mockResolvedValueOnce(null);
+            } else {
+                jest.mocked(allowsLegacyServiceRecordLink).mockResolvedValueOnce(false);
+            }
+
+            await expect(check()).resolves.toBe(false);
+            expect(prerequisite).toHaveBeenCalled();
+            expect(senderApproved).not.toHaveBeenCalled();
         });
 
         it("continues with the existing checks when the sender is approved", async () => {
@@ -125,5 +147,14 @@ describe("SmsRetryService record-link sender approval prechecks", () => {
             expect(senderApproved).toHaveBeenCalledWith(transaction, branchId);
             expect(readAfterApproval).toHaveBeenCalledTimes(1);
         });
+    });
+
+    it("propagates the original grouped canonical delivery snapshot error after sender approval", async () => {
+        const { check, readAfterApproval } = setup("grouped");
+        const error = new Error("canonical delivery snapshot failed");
+        senderApproved.mockResolvedValueOnce(true);
+        readAfterApproval.mockRejectedValueOnce(error);
+
+        await expect(check()).rejects.toBe(error);
     });
 });
