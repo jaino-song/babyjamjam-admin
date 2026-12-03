@@ -3534,6 +3534,11 @@ function ClientFormContent({
                 size="compact"
                 title="서비스 시작 후 변경"
                 description="서비스가 이미 시작되었어요. 그래도 변경할까요?"
+                onCloseAutoFocus={(event) => {
+                    if (!hasEndDateServerError) return;
+                    event.preventDefault();
+                    endDateInputRef.current?.focus();
+                }}
                 footer={(
                     <>
                         <Button
@@ -3580,6 +3585,11 @@ function ClientFormContent({
                 size="compact"
                 title="제공기록지 회차 처리"
                 description="이미 제출된 제공기록지 기록이 있어요. 새로운 시작일을 기준으로 1회차부터 작성된 회차까지 모두 옮길까요?"
+                onCloseAutoFocus={(event) => {
+                    if (!hasEndDateServerError) return;
+                    event.preventDefault();
+                    endDateInputRef.current?.focus();
+                }}
                 footer={(
                     <>
                         <Button
