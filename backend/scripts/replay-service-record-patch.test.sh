@@ -35,19 +35,6 @@ apply "$stage_check"
 
 for migration in prisma/migrations/*/migration.sql; do
   case "$migration" in
-    */20260706100001_*/migration.sql)
-      # PG18 creates catalog entries for NOT NULL; PG16 returns no rows here.
-      # Align only those generated names before the historical rename checks.
-      sql <<'SQL'
-SELECT format('ALTER TABLE %s RENAME CONSTRAINT %I TO %I', conrelid::regclass, conname,
-              replace(conname, 'alimtalk', 'message'))
-FROM pg_constraint
-WHERE contype = 'n' AND conrelid IN ('message_log'::regclass,
-    'alimtalk_trigger_rule'::regclass, 'alimtalk_trigger_job'::regclass)
-  AND conname LIKE 'alimtalk%'
-\gexec
-SQL
-      ;;
     */20260713000000_*/migration.sql) replay cases ;;
     */20261126010000_*/migration.sql)
       "$pg_bin/createdb" --template="$PGDATABASE" fresh
