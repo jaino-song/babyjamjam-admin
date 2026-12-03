@@ -38,6 +38,7 @@ interface ServiceRecordEventDetails {
   path: string;
   status: number | undefined;
   statusLabel: string;
+  statusTag: string;
   code: string | null;
   errorKind: ServiceRecordErrorKind;
   errorName: string;
@@ -160,7 +161,7 @@ function getServiceRecordErrorKind(
 }
 
 function captureServiceRecordEvent(capturedError: Error, {
-  operation, method, path, status, statusLabel, code, errorKind, errorName, errorDetail,
+  operation, method, path, status, statusLabel, statusTag, code, errorKind, errorName, errorDetail,
 }: ServiceRecordEventDetails): void {
   const browserState = typeof window === "undefined"
     ? null
@@ -174,7 +175,7 @@ function captureServiceRecordEvent(capturedError: Error, {
     scope.setTag("runtime", runtime);
     scope.setTag("operation", operation);
     scope.setTag("handled", "true");
-    scope.setTag("status_code", status === undefined ? "network" : String(status));
+    scope.setTag("status_code", statusTag);
     scope.setTag("error_kind", errorKind);
     scope.setTag("error_name", errorName);
     if (browserState) {
@@ -257,7 +258,7 @@ export function captureServiceRecordError(
     }
 
     captureServiceRecordEvent(capturedError, {
-      operation, method, path, status, statusLabel, errorKind, errorName, errorDetail,
+      operation, method, path, status, statusLabel, statusTag: statusLabel, errorKind, errorName, errorDetail,
       code: getReportableErrorCode(context?.code ?? axiosError?.code),
     });
     return true;
@@ -384,7 +385,7 @@ export function captureServiceRecordUnreadableBody(
       { name: "ServiceRecordError" },
     );
     captureServiceRecordEvent(capturedError, {
-      operation, method, path, status, statusLabel,
+      operation, method, path, status, statusLabel, statusTag: String(status),
       code: "BODY_UNREADABLE",
       errorKind: "parse",
       errorName: "unknown",

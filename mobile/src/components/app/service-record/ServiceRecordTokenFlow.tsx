@@ -27,7 +27,12 @@ import {
     normalizeServiceRecordLinkToken,
     type ServiceRecordLinkInvalidReason,
 } from "@/lib/service-records/page-helpers";
-import { getReadRetryDelay, isTransientReadStatus, MAX_READ_RETRIES } from "@/lib/service-records/transient-read";
+import {
+    getReadRetryDelay,
+    isTransientReadStatus,
+    MAX_READ_RETRIES,
+    READ_ATTEMPT_TIMEOUT_MS,
+} from "@/lib/service-records/transient-read";
 import {
     captureServiceRecordError,
     captureServiceRecordResponseError,
@@ -167,7 +172,7 @@ type ReadControl = { generation: number; cancelWait?: () => void };
 type FailedLoad = { historyMode: HistoryMode; afterWrite: boolean };
 type ReadResult<T> =
     | { kind: "ok"; data: T }
-    | { kind: "definitive"; response: Response }
+    | { kind: "definitive"; status: number; data: T | null }
     | { kind: "exhausted" }
     | { kind: "stopped" };
 
@@ -198,26 +203,40 @@ function getServiceRecordRequestContext(path: string, method: string) {
 
 async function readWithRetry<T>(
     path: string,
-    request: (path: string) => Promise<Response>,
+    request: (path: string, init: RequestInit) => Promise<Response>,
     run: ReadRun,
 ): Promise<ReadResult<T>> {
     for (let retry = 0; run.isCurrent(); retry++) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => {
+            if (run.isCurrent()) {
+                controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
+            }
+        }, READ_ATTEMPT_TIMEOUT_MS);
         try {
-            const response = await request(path);
+            const response = await request(path, { signal: controller.signal });
             if (!run.isCurrent()) break;
             if (!isTransientReadStatus(response.status)) {
-                if (!response.ok) return { kind: "definitive", response };
+                if (!response.ok) {
+                    const data: T | null = path === "/link" ? await response.json().catch(() => null) : null;
+                    return { kind: "definitive", status: response.status, data };
+                }
                 try {
                     const data: T = await response.json();
                     return run.isCurrent() ? { kind: "ok", data } : { kind: "stopped" };
                 } catch {
-                    if (run.isCurrent()) {
-                        captureServiceRecordUnreadableBody(response, getServiceRecordRequestContext(path, "GET"));
+                    const requestContext = getServiceRecordRequestContext(path, "GET");
+                    if (controller.signal.aborted) {
+                        captureServiceRecordError(controller.signal.reason, requestContext);
+                    } else if (run.isCurrent()) {
+                        captureServiceRecordUnreadableBody(response, requestContext);
                     }
                 }
             }
         } catch {
             // The request wrapper already reports rejected fetches.
+        } finally {
+            clearTimeout(timer);
         }
         if (!run.isCurrent()) break;
         if (retry === MAX_READ_RETRIES) return { kind: "exhausted" };
@@ -367,7 +386,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                             ...(init.headers ?? {}),
                         },
                     })
-                    : await fetch(url);
+                    : await (init.signal ? fetch(url, { signal: init.signal }) : fetch(url));
 
                 captureServiceRecordResponseError(response, requestContext);
                 return response;
@@ -414,7 +433,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         }
         if (result.kind === "definitive") {
             setCtx(null);
-            const { status } = result.response;
+            const { status } = result;
             navigateTo(status === 401 || status === 403 ? "phone" : "invalid", { mode: historyMode });
             return false;
         }
@@ -451,16 +470,13 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             const run = beginRead(control, () => alive && mounted.current);
             navigateTo("loading", { mode: "none" });
             type LinkBody = { valid?: unknown; reason?: unknown } | null;
-            const result = await readWithRetry<LinkBody>("/link", (path) => api(path, {}, false), run);
+            const result = await readWithRetry<LinkBody>("/link", (path, init) => api(path, init, false), run);
             if (!run.isCurrent() || result.kind === "stopped") return;
             if (result.kind === "exhausted") {
                 navigateTo("load-failed", { mode: "none", failedLoad: { historyMode, afterWrite } });
                 return;
             }
-            const data: LinkBody = result.kind === "ok"
-                ? result.data
-                : await result.response.json().catch(() => null);
-            if (!run.isCurrent()) return;
+            const { data } = result;
             if (result.kind !== "ok" || !data?.valid) {
                 setInvalidReason(data?.reason === "not_found" ? "not_found" : "unavailable");
                 navigateTo("invalid", { mode: historyMode });
@@ -747,7 +763,13 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         if (busy || !ctx?.sessions.some((row) => row.sessionIndex === deletedDay)) return;
         setBusy(true);
         try {
-            const res = await api(`/sessions/${deletedDay}`, { method: "DELETE" });
+            let res: Response;
+            try {
+                res = await api(`/sessions/${deletedDay}`, { method: "DELETE" });
+            } catch {
+                setErrorNotificationMessage("삭제됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.");
+                return;
+            }
             if (handleAuthLost(res)) return;
             if (!res.ok) {
                 const body: unknown = await res.json().catch(() => ({}));

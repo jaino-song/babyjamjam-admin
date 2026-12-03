@@ -192,6 +192,41 @@ it("captures a failed DELETE as a delete-session response error", async () => {
     ));
 });
 
+it("shows that deletion is unconfirmed when DELETE gets no answer", async () => {
+    const storageKey = "daily-service-record-draft:test-token";
+    const storedDraft = JSON.stringify({ drafts: { 1: { pageIdx: 0, draft: { notes: "keep draft" } } } });
+    window.sessionStorage.setItem(storageKey, storedDraft);
+    await openEdit();
+    mockFetch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const requestsBeforeDelete = mockFetch.mock.calls.length;
+    const historyBeforeDelete = window.location.search;
+    fireEvent.click(screen.getByText("delete"));
+    fireEvent.click(screen.getByRole("button", { name: "삭제" }));
+
+    const notification = await screen.findByRole("dialog", { name: "요청을 완료하지 못했습니다." });
+    expect(within(notification).getByText("삭제됐는지 확인하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.")).toBeVisible();
+    expect(document.querySelector('[data-component="mobile_service-record_wizard_delete-modal"]'))
+        .toHaveAttribute("data-state", "open");
+    expect(mockFetch.mock.calls.slice(requestsBeforeDelete)).toEqual([
+        ["/api/service-record/test-token/sessions/1", { method: "DELETE", headers: { "Content-Type": "application/json" } }],
+    ]);
+    expect(toast).not.toHaveBeenCalled();
+    expect(window.sessionStorage.getItem(storageKey)).toBe(storedDraft);
+    expect(window.location.search).toBe(historyBeforeDelete);
+    fireEvent.click(within(notification).getByRole("button", { name: "확인" }));
+    expect(screen.getByRole("button", { name: "삭제" })).toBeEnabled();
+});
+
+it("keeps the existing fallback for a DELETE answered 500 with an empty body", async () => {
+    deleteResponse = { ...json({}, 500), json: async () => { throw new SyntaxError("Empty body"); } };
+    await openEdit();
+    fireEvent.click(screen.getByText("delete"));
+    fireEvent.click(screen.getByRole("button", { name: "삭제" }));
+
+    const notification = await screen.findByRole("dialog", { name: "요청을 완료하지 못했습니다." });
+    expect(within(notification).getByText("기록을 삭제하지 못했어요.")).toBeVisible();
+});
+
 it.each([1, 3])("deleting day %s clears only that day's stored draft", async (deletedDay) => {
     const storageKey = "daily-service-record-draft:test-token";
     const storedDraft = JSON.stringify({ day: 3, draft: { notes: "typed but unsaved" } });

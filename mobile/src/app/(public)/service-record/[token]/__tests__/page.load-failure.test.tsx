@@ -95,6 +95,16 @@ function noAnswer(): Promise<Response> {
     return Promise.reject(new TypeError("Failed to fetch"));
 }
 
+function waitForAbort<T>(signal?: AbortSignal | null, bodyError?: DOMException): Promise<T> {
+    return new Promise<T>((_resolve, reject) => {
+        const onAbort = () => reject(bodyError ?? signal?.reason);
+        if (signal?.aborted) onAbort();
+        else signal?.addEventListener("abort", onAbort, { once: true });
+    });
+}
+
+const hungRequest = (init?: RequestInit) => waitForAbort<Response>(init?.signal);
+
 function unreadable(status: number): Response {
     return {
         status,
@@ -103,17 +113,17 @@ function unreadable(status: number): Response {
     } as Response;
 }
 
-type Reply = () => Response | Promise<Response>;
+type Reply = (init?: RequestInit) => Response | Promise<Response>;
 const validLink = () => json({ valid: true });
 const overview = () => json({ ...CONTEXT, header: {} });
 const fetchMock = jest.fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>();
 
 function serve(routes: Record<string, Reply> = {}) {
-    fetchMock.mockImplementation(async (input) => {
+    fetchMock.mockImplementation(async (input, init) => {
         const path = String(input).slice(`/api${PAGE}`.length);
         const reply = routes[path] ?? ({ "/link": validLink, "/context": overview } as Record<string, Reply>)[path];
         if (!reply) throw new Error(`Unexpected test request: ${path}`);
-        return reply();
+        return reply(init);
     });
 }
 
@@ -200,6 +210,134 @@ describe("service-record page load failures", () => {
         expect(screen.getByRole("button", { name: "기록 시작" })).toBeInTheDocument();
         expect(screen.queryByRole("alert")).not.toBeInTheDocument();
         expect(paths()).toEqual(["/link", "/link", "/context"]);
+    });
+
+    it("times out four hung /link reads on schedule, then recovers on manual retry", async () => {
+        serve({ "/link": hungRequest });
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+        render(<ServiceRecordPage />);
+
+        for (const [attempt, wait] of [1000, 2000, 4000, 0].entries()) {
+            await advance(19_999);
+            expectLoading();
+            expect(requestCount("/link")).toBe(attempt + 1);
+            expect(mockCapturedEvents).toHaveLength(attempt);
+            await advance(1);
+            expect(mockCapturedEvents).toHaveLength(attempt + 1);
+            expect(requestCount("/link")).toBe(attempt + 1);
+            if (wait) {
+                await advance(wait - 1);
+                expectLoading();
+                expect(requestCount("/link")).toBe(attempt + 1);
+                await advance(1);
+                expect(requestCount("/link")).toBe(attempt + 2);
+            }
+        }
+
+        const retry = expectLoadFailed();
+        expect(paths()).toEqual(Array(4).fill("/link"));
+        expect(mockCapturedEvents.map(({ tags }) => [tags.error_kind, tags.error_name]))
+            .toEqual(Array(4).fill(["timeout", "TimeoutError"]));
+
+        serve();
+        await user.click(retry);
+        await advance();
+        expect(screen.getByRole("button", { name: "기록 시작" })).toBeInTheDocument();
+        expect(paths()).toEqual([...Array(5).fill("/link"), "/context"]);
+        expect(mockCapturedEvents).toHaveLength(4);
+    });
+
+    it("gives up after four hung /context reads", async () => {
+        serve({ "/context": hungRequest });
+        render(<ServiceRecordPage />);
+        await advance(86_999);
+        expectLoading();
+        await advance(1);
+        expectLoadFailed();
+        expect(paths()).toEqual(["/link", ...Array(4).fill("/context")]);
+    });
+
+    it("accepts a /link answer just inside the deadline and never aborts the finished attempt", async () => {
+        serve({ "/link": () => new Promise<Response>((resolve) => {
+            setTimeout(() => resolve(validLink()), 19_900);
+        }) });
+        render(<ServiceRecordPage />);
+        await advance(19_899);
+        expectLoading();
+        await advance(1);
+        expect(screen.getByRole("button", { name: "기록 시작" })).toBeInTheDocument();
+        const signal = fetchMock.mock.calls[0]?.[1]?.signal;
+        expect(signal).toBeInstanceOf(AbortSignal);
+        await advance(60_000);
+        expect(signal?.aborted).toBe(false);
+        expect(mockCapturedEvents).toHaveLength(0);
+        expect(paths()).toEqual(["/link", "/context"]);
+    });
+
+    it.each([
+        ["the signal's reason", undefined],
+        ["a generic AbortError", new DOMException("The operation was aborted.", "AbortError")],
+    ] as const)("reports a cut-off /context body as a timeout even when JSON rejects with %s", async (_reason, bodyError) => {
+        serve({ "/context": jest.fn<ReturnType<Reply>, Parameters<Reply>>(overview).mockImplementationOnce((init) => ({
+            ...json({}),
+            json: () => waitForAbort(init?.signal, bodyError),
+        })) });
+        render(<ServiceRecordPage />);
+        await advance(19_999);
+        expectLoading();
+        expect(mockCapturedEvents).toHaveLength(0);
+        await advance(1);
+        expect(mockCapturedEvents).toHaveLength(1);
+        expect(mockCapturedEvents[0]).toMatchObject({
+            tags: { operation: "context", error_kind: "timeout", error_name: "TimeoutError" },
+            contexts: { serviceRecord: { method: "GET", path: "/api/service-record/[Filtered]/context" } },
+            fingerprint: ["service-record", "context", "GET", "/api/service-record/[Filtered]/context", "network"],
+        });
+        expect(paths()).toEqual(["/link", "/context"]);
+        await advance(1000);
+        expect(screen.getByRole("button", { name: "기록 시작" })).toBeInTheDocument();
+        expect(paths()).toEqual(["/link", "/context", "/context"]);
+        expect(mockCapturedEvents).toHaveLength(1);
+    });
+
+    it("uses the unavailable copy when a definitive /link reason body times out", async () => {
+        serve({ "/link": (init) => ({
+            ...json({}, 410),
+            json: () => waitForAbort(init?.signal),
+        }) });
+        render(<ServiceRecordPage />);
+        await advance(19_999);
+        expectLoading();
+        await advance(1);
+        expect(screen.getByText(INVALID)).toBeInTheDocument();
+        expect(screen.getByText(EXPIRED)).toBeInTheDocument();
+        await advance(7000);
+        expect(paths()).toEqual(["/link"]);
+        expect(mockCapturedEvents).toHaveLength(0);
+    });
+
+    it("does not abort or report a hung read after unmount", async () => {
+        serve({ "/link": hungRequest });
+        const { unmount } = render(<ServiceRecordPage />);
+        const signal = fetchMock.mock.calls[0]?.[1]?.signal;
+        expect(signal).toBeInstanceOf(AbortSignal);
+        unmount();
+        await advance(20_001);
+        expect(signal?.aborted).toBe(false);
+        expect(mockCapturedEvents).toHaveLength(0);
+        expect(paths()).toEqual(["/link"]);
+    });
+
+    it("times out only the four current attempts in StrictMode", async () => {
+        serve({ "/link": hungRequest });
+        render(<StrictMode><ServiceRecordPage /></StrictMode>);
+        const firstSignal = fetchMock.mock.calls[0]?.[1]?.signal;
+        expect(firstSignal).toBeInstanceOf(AbortSignal);
+        await advance(87_000);
+        expectLoadFailed();
+        expect(paths()).toEqual(Array(5).fill("/link"));
+        expect(firstSignal?.aborted).toBe(false);
+        expect(mockCapturedEvents.map(({ tags }) => tags.error_kind)).toEqual(Array(4).fill("timeout"));
     });
 
     it.each([
@@ -442,6 +580,43 @@ describe("service-record page load failures", () => {
         for (const [label, value] of headerFields) await user.type(screen.getByLabelText(label), value);
         return user;
     }
+
+    it("keeps the after-write message when a successful header save is followed by four hung reloads", async () => {
+        serve({
+            "/context": jest.fn(hungRequest).mockResolvedValueOnce(json({ ...CONTEXT, header: null })),
+            "/header": () => json({ ok: true }),
+        });
+        const user = await fillHeader();
+        await user.click(screen.getByRole("button", { name: "다음" }));
+        await advance(87_000);
+        expectLoadFailed(AFTER_WRITE);
+        expect(paths()).toEqual(["/link", "/context", "/header", ...Array(4).fill("/context")]);
+    });
+
+    it("passes signals only to the reads and leaves a hung header save alone", async () => {
+        serve({
+            "/context": () => json({ ...CONTEXT, header: null }),
+            "/header": hungRequest,
+        });
+        const user = await fillHeader();
+        expect(fetchMock).toHaveBeenNthCalledWith(1, `/api${PAGE}/link`, { signal: expect.any(AbortSignal) });
+        expect(fetchMock).toHaveBeenNthCalledWith(2, `/api${PAGE}/context`, {
+            signal: expect.any(AbortSignal),
+            headers: { "Content-Type": "application/json" },
+        });
+        expect(fetchMock.mock.calls[0]?.[1]?.signal).not.toBe(fetchMock.mock.calls[1]?.[1]?.signal);
+        await user.click(screen.getByRole("button", { name: "다음" }));
+        expect(fetchMock).toHaveBeenNthCalledWith(3, `/api${PAGE}/header`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: expect.any(String),
+        });
+        await advance(60_000);
+        expect(paths()).toEqual(["/link", "/context", "/header"]);
+        expect(screen.getByRole("button", { name: "저장 중" })).toBeDisabled();
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        expect(mockCapturedEvents).toHaveLength(0);
+    });
 
     it("keeps the entered header and clears busy when PUT /header gets no answer", async () => {
         serve({ "/context": () => json({ ...CONTEXT, header: null }), "/header": noAnswer });

@@ -116,6 +116,26 @@ describe("service-record HTTP admission", () => {
   });
 });
 
+describe("service-record status labels", () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it.each([
+    ["an empty context status", () => captureServiceRecordError(new Error("Request failed"), {
+      ...requestContext, status: "" as unknown as number,
+    })],
+    ["a null Axios response status", () => captureServiceRecordError({
+      isAxiosError: true,
+      response: { status: null },
+      config: { method: "get", url: "/api/service-record/fake/context" },
+    })],
+  ] as const)("uses network in the tag, message and fingerprint for %s", (_label, capture) => {
+    expect(capture()).toBe(true);
+    expect(getScopedEvent().tags.status_code).toBe("network");
+    expect(getCapturedError().message).toMatch(/\(network\)$/);
+    expect(mockScope.setFingerprint.mock.calls[0][0].at(-1)).toBe("network");
+  });
+});
+
 describe("captureServiceRecordUnreadableBody", () => {
   beforeEach(() => jest.clearAllMocks());
 
