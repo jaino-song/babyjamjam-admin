@@ -25,6 +25,9 @@ import {
     CLIENT_END_DATE_CHANGED_MESSAGE,
     END_DATE_CHANGED_PROBLEM_CODE,
 } from "./client-update-payload";
+import { isEndDateOnlyChange } from "./end-date-change";
+import { useClientEndDateChange } from "./use-client-end-date-change";
+import { ClientEndDateChangeModal } from "./ClientEndDateChangeModal";
 import { useClientDialogStore } from "@/stores/client-dialog-store";
 import type { Employee } from "@/hooks/useEmployees";
 import {
@@ -86,6 +89,8 @@ interface ClientFormDialogProps {
     client?: Client | null; // null/undefined for create mode, Client for edit mode
     onSuccess?: (client: Client) => void; // Optional callback when client is created/updated
 }
+
+type EndDateDecision = NonNullable<UpdateClientDto["endDateChange"]> & { endDate: string };
 
 // Fields that are the price fields or that the price table is looked up by.
 const PRICE_BASELINE_FREEZING_FIELDS: ReadonlySet<keyof CreateClientDto> = new Set<keyof CreateClientDto>([
@@ -248,6 +253,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
 
     const createClient = useCreateClient();
     const updateClient = useUpdateClient();
+    const { pending, isChecking, request, takeDecision, dismiss, markStale } = useClientEndDateChange();
 
     // Form state - use extended type to allow null for primaryEmployeeId during form editing
     const [formData, setFormData] = useState<ClientFormState>({
@@ -442,6 +448,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     useEffect(() => {
         if (!open) {
             formSessionRef.current.open = false;
+            dismiss();
             queueMicrotask(() => setStartDateConfirmation(null));
             return;
         }
@@ -516,8 +523,9 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             setErrorState(null);
             setStartDateConfirmation(null);
             setHasUnknownMutationOutcome(false);
+            dismiss();
         });
-    }, [open, client, prefillName, clearPrefillName, resetFieldMessages]);
+    }, [open, client, prefillName, clearPrefillName, resetFieldMessages, dismiss]);
 
     const handleChange = (field: keyof CreateClientDto, value: unknown) => {
         if (PRICE_BASELINE_FREEZING_FIELDS.has(field)) priceBaselineFrozenRef.current = true;
@@ -659,7 +667,32 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         if (!startDateRetryInFlightRef.current) setStartDateConfirmation(null);
     };
 
-    const handleSubmit = async () => {
+    const handleEndDatePreviewResult = async (result: Awaited<ReturnType<typeof request>>): Promise<boolean> => {
+        switch (result.status) {
+            case "none":
+                return true;
+            case "pending":
+            case "superseded":
+                break;
+            case "refused":
+                setErrorAndScroll(result.message);
+                break;
+            case "failed":
+                if (result.reason === "stale" || normalizeApiError(result.error).problem?.code === END_DATE_CHANGED_PROBLEM_CODE) {
+                    await handleMutationError(result.error, true);
+                } else {
+                    // Previewing does not write, even if its problem response says the outcome is unknown.
+                    setErrorAndScroll(normalizeApiError(result.error, {
+                        locale: locale === "en" ? "en-US" : "ko-KR",
+                        operation: "read",
+                    }).message);
+                }
+                break;
+        }
+        return false;
+    };
+
+    const handleSubmit = async (decision?: EndDateDecision) => {
         if (hasUnknownMutationOutcome || startDateConfirmation || startDateRetryInFlightRef.current) {
             return;
         }
@@ -675,6 +708,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         }
         let endDateGuardSent = false;
         let updateDto: UpdateClientDto | undefined;
+        let appliedDecision: EndDateDecision | undefined;
         const session = formSessionRef.current;
         try {
             if (isEditMode && client) {
@@ -689,7 +723,25 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                 const baseline = openingTablePricesRef.current && !priceBaselineFrozenRef.current
                     ? { ...storedBaseline, ...openingTablePricesRef.current }
                     : storedBaseline;
+                const endDate = formData.endDate;
+                if (endDate && isEndDateOnlyChange(baseline, formData)) {
+                    if (decision?.endDate === endDate) {
+                        appliedDecision = decision;
+                    } else {
+                        const result = await request({
+                            clientId: client.id,
+                            endDate,
+                            expectedEndDate: baseline.endDate || null,
+                            locale,
+                        });
+                        if (!await handleEndDatePreviewResult(result)) return;
+                    }
+                }
                 updateDto = buildClientUpdatePayload({ baseline, current: formData });
+                if (appliedDecision) {
+                    const { kind, decisionKey } = appliedDecision;
+                    updateDto.endDateChange = { kind, decisionKey };
+                }
                 endDateGuardSent = updateDto.expectedEndDate !== undefined;
                 const updatedClient = await updateClient.mutateAsync({ id: client.id, dto: updateDto });
                 onSuccess?.(updatedClient);
@@ -724,11 +776,22 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             onClose();
         } catch (error: unknown) {
             if (!session.open || session !== formSessionRef.current) return;
+            if (client && appliedDecision && normalizeApiError(error).problem?.code === "CLIENT_END_DATE_CHANGE_STALE") {
+                markStale(appliedDecision.decisionKey, error);
+                const result = await request({
+                    clientId: client.id,
+                    endDate: appliedDecision.endDate,
+                    expectedEndDate: updateDto?.expectedEndDate ?? null,
+                    locale,
+                });
+                await handleEndDatePreviewResult(result);
+                return;
+            }
             await handleMutationError(error, endDateGuardSent, updateDto);
         }
     };
 
-    const isSubmitting = createClient.isPending || updateClient.isPending || isRetryingStartDate;
+    const isSubmitting = createClient.isPending || updateClient.isPending || isRetryingStartDate || isChecking;
     // 고객-04: a new client is always 예약 전, and a save can no longer move a client between 예약 전
     // and 대기·진행·완료 (only [예약 확정] does), so the select offers only what the server accepts.
     const serviceStatusOptions = getServiceStatusFormOptions({
@@ -1364,7 +1427,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                         {t(locale, "common.cancel")}
                     </Button>
                     <Button
-                        onClick={handleSubmit}
+                        onClick={() => void handleSubmit()}
                         disabled={isSubmitting || hasUnknownMutationOutcome}
                         loading={isSubmitting}
                         loadingLabel={isEditMode ? "저장 중" : "등록 중"}
@@ -1424,6 +1487,16 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                 onOpenChange={(isOpen) => { if (!isOpen) dismissStartDateConfirmation(); }}
                 onCancel={() => { void retryStartDateChange("RESTART"); }}
                 onConfirm={() => retryStartDateChange("MOVE")}
+            />
+            <ClientEndDateChangeModal
+                data-component={`${CLIENT_FORM_DIALOG_BASE}_end-date-change`}
+                pending={open ? pending : null}
+                loading={isSubmitting}
+                onConfirm={() => {
+                    const decision = takeDecision();
+                    if (decision) void handleSubmit(decision);
+                }}
+                onDismiss={dismiss}
             />
         </Dialog>
     );
