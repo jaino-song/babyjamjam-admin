@@ -617,6 +617,10 @@ export function ServiceRecordAdminWizard({
     const [sourceIdentity, setSourceIdentity] = useState(initialDraftState);
     // Nothing is saved until 수정 확정: confirmed edits wait here, in this tab only.
     const [pending, setPending] = useState<PendingEdits>(EMPTY_PENDING);
+    const [confirmedOverlay, setConfirmedOverlay] = useState<{
+        overview: AdminServiceRecordEditorOverview;
+        changes: AdminServiceRecordEditChanges;
+    } | null>(null);
     const hasPending = pending.sessions.length > 0 || Object.keys(pending.header).length > 0 || pending.moves.length > 0;
     const baseVector = baseView.plannedSessions.map((entry) => ({
         ...entry,
@@ -624,7 +628,9 @@ export function ServiceRecordAdminWizard({
     }));
     const vector: PlannedVector = pending.vector ?? baseVector;
     const pendingChanges = hasPending ? pendingToOverlay(pending, baseVector) : null;
-    const displayContext = overlayChanges(baseView, pendingChanges);
+    // Saved values bridge the reload, but a replacement overview is authoritative.
+    const confirmedContext = overlayChanges(baseView, confirmedOverlay?.overview === overview ? confirmedOverlay.changes : null);
+    const displayContext = pendingChanges ? overlayChanges(baseView, pendingChanges) : confirmedContext;
     const changedSessionIndexes = new Set((pendingChanges?.sessions ?? []).map((session) => session.sessionIndex));
     const [pageConfirmedSessionIndexes, setPageConfirmedSessionIndexes] = useState<ReadonlySet<number>>(() => new Set());
     const adminEditedSessionIndexes = new Set([
@@ -641,7 +647,7 @@ export function ServiceRecordAdminWizard({
     const [pageIdx, setPageIdx] = useState(DAY_PAGES.length - 1);
     const [draft, setDraft] = useState<Record<string, unknown>>({});
     const [supplementalKey, setSupplementalKey] = useState<string | null>(null);
-    const baseSession = baseView.context.sessions.find((session) => session.sessionIndex === day);
+    const baseSession = confirmedContext.sessions.find((session) => session.sessionIndex === day);
     const baseSessionDraft = supplementalKey ? undefined : baseSession
         ? draftForSession(baseSession)
         : { _date: baseVector.find((entry) => entry.sessionIndex === day)?.serviceDate ?? "" };
@@ -727,6 +733,7 @@ export function ServiceRecordAdminWizard({
         const state = await adminServiceRecordEditApi.getDraft(clientId, ...(selectedCaseId === undefined ? [] : [selectedCaseId]));
         if (!sameSource(before, state)) throw new Error("기록이 조회 중 변경되었습니다. 다시 불러와 주세요.");
         setOverview(fresh);
+        setConfirmedOverlay(null);
         setPageConfirmedSessionIndexes(new Set());
         setSourceIdentity(state);
         knownVersion.current = Math.max(knownVersion.current, state.sourceCaseVersion);
@@ -1044,6 +1051,7 @@ export function ServiceRecordAdminWizard({
                 request.draftId, request.draftVersion, request.previewId, request.idempotencyKey, { householdDisplay: true },
             );
             if (result.status === "confirmed") {
+                setConfirmedOverlay({ overview, changes: pendingToOverlay(pending, baseVector) });
                 setPageConfirmedSessionIndexes((current) => new Set([...current, ...confirmedSessionIndexes]));
             }
             confirmedVersion = result.caseVersion;

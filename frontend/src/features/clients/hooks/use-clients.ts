@@ -9,6 +9,7 @@ import {
   getActiveBranchId,
   isBranchContextAligned,
   useActiveBranchId,
+  useIsBranchContextHydrated,
 } from '@/features/system-templates/branch-context';
 import {
   removeById,
@@ -168,6 +169,7 @@ export function useClients(
  */
 export function useClientDirectory(options: UseClientDirectoryOptions = {}) {
   const activeBranchId = useActiveBranchId();
+  const hydrated = useIsBranchContextHydrated();
   const branchId = options.branchId === undefined ? activeBranchId : options.branchId;
   const search = options.search;
   const tab = options.tab ?? 'all';
@@ -211,7 +213,7 @@ export function useClientDirectory(options: UseClientDirectoryOptions = {}) {
     loadedCount: clients.length,
     matchedTotal,
     matchedCount: matchedTotal,
-    isInitialLoading: branchContextReady && query.isPending && !hasCachedPages,
+    isInitialLoading: !hydrated || (branchContextReady && query.isPending && !hasCachedPages),
     isSuccessfulEmpty: branchContextReady && query.isSuccess && clients.length === 0,
     isPopulated: branchContextReady && query.isSuccess && clients.length > 0,
     isInitialError: branchContextReady && query.isLoadingError,
@@ -222,6 +224,7 @@ export function useClientDirectory(options: UseClientDirectoryOptions = {}) {
     isNextPageFetchError: branchContextReady && query.isFetchNextPageError,
     isEndOfList: hasCachedPages && !query.hasNextPage && !query.isFetchNextPageError,
     isBranchContextReady: branchContextReady,
+    isBranchContextUnavailable: hydrated && !branchContextReady,
   };
 }
 
@@ -232,6 +235,7 @@ export function useClientDirectory(options: UseClientDirectoryOptions = {}) {
  */
 export function useClientListSummary(options: UseClientListSummaryOptions = {}) {
   const activeBranchId = useActiveBranchId();
+  const hydrated = useIsBranchContextHydrated();
   const branchId = options.branchId === undefined ? activeBranchId : options.branchId;
   const branchContextReady = isBranchContextAligned(branchId);
 
@@ -254,7 +258,7 @@ export function useClientListSummary(options: UseClientListSummaryOptions = {}) 
   return {
     ...query,
     data: visibleData,
-    isInitialLoading: branchContextReady && query.isPending && visibleData === undefined,
+    isInitialLoading: !hydrated || (branchContextReady && query.isPending && visibleData === undefined),
     isSuccessfulEmpty: branchContextReady && query.isSuccess && visibleData?.total === 0,
     isPopulated: branchContextReady && query.isSuccess && visibleData !== undefined && visibleData.total > 0,
     isInitialError: branchContextReady && query.isLoadingError,
@@ -262,6 +266,7 @@ export function useClientListSummary(options: UseClientListSummaryOptions = {}) 
     isSameScopeRefreshError: branchContextReady && query.isRefetchError,
     hasStaleData: branchContextReady && query.isRefetchError && visibleData !== undefined,
     isBranchContextReady: branchContextReady,
+    isBranchContextUnavailable: hydrated && !branchContextReady,
   };
 }
 

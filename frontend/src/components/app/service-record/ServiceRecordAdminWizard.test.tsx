@@ -1130,18 +1130,64 @@ describe("per-session administrator editing", () => {
     });
 
     describe("the reload after this tab's own 수정 확정", () => {
-        async function confirmWithHeldRefresh(refreshOutcome: "resolve" | "reject") {
+        function stageNote() {
+            const result = open();
+            editNote(result.container);
+            return result;
+        }
+
+        const movedDate = "2026-09-10";
+        const serverDate = "2026-09-11";
+        const originalDate = "2026.09.09";
+        const lastSessionCard = (container: HTMLElement) => container.querySelectorAll('[data-slot="day"]')[2];
+
+        function overviewWithMovedSession(serviceDate: string): AdminServiceRecordEditorOverview {
+            const { record, scheduleProjection } = sessionOverview;
+            if (!record || !scheduleProjection) throw new Error("Missing session fixture");
+            return {
+                ...sessionOverview,
+                record: {
+                    ...record,
+                    endDate: serviceDate,
+                    sessions: record.sessions.map((session) => session.sessionIndex === 3 ? { ...session, serviceDate } : session),
+                },
+                scheduleProjection: {
+                    ...scheduleProjection,
+                    entries: scheduleProjection.entries.map((entry) => entry.sessionIndex === 3 ? { ...entry, serviceDate } : entry),
+                },
+                adminEditConfirmedAtBySession: [{ sessionIndex: 3, confirmedAt: confirmResult.confirmedAt }],
+            };
+        }
+
+        function stageDateMove() {
+            movedDates = { 3: movedDate };
+            jest.mocked(adminServiceRecordEditApi.previewDraft).mockResolvedValue({
+                ...confirmPreviewResponse,
+                draftVersion: 2,
+                contentChanges: { headerChanged: false, changedSessionIndexes: [3] },
+            } as Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>);
+            const result = render(<ServiceRecordAdminWizard clientId="42" overview={sessionOverview} initialDraftState={{ ...makeDraftState(), draft: null }} />);
+            fireEvent.click(lastSessionCard(result.container));
+            pickDate(result.container, "3회차", "10일");
+            return result;
+        }
+
+        async function confirmWithHeldRefresh(
+            refreshOutcome: "resolve" | "reject",
+            stageEdit = stageNote,
+            refreshedOverview: AdminServiceRecordEditorOverview = {
+                ...sessionOverview,
+                adminEditConfirmedAtBySession: [{ sessionIndex: 1, confirmedAt: "2026-11-11T00:00:00Z" }],
+            },
+        ) {
             let settleEditor!: () => void;
             const editorLoaded = new Promise<void>((resolve) => { settleEditor = resolve; });
             global.fetch = jest.fn().mockImplementation(async () => {
                 await editorLoaded;
                 if (refreshOutcome === "reject") throw new Error("network");
-                return { ok: true, json: async () => ({ ...sessionOverview,
-                    adminEditConfirmedAtBySession: [{ sessionIndex: 1, confirmedAt: "2026-11-11T00:00:00Z" }],
-                }) };
+                return { ok: true, json: async () => ({ ...refreshedOverview }) };
             });
-            const result = open();
-            editNote(result.container);
+            const result = stageEdit();
             acceptEdit();
             await screen.findByRole("button", { name: "수정 확정" });
             await startCommit();
@@ -1179,6 +1225,86 @@ describe("per-session administrator editing", () => {
 
             expect(await screen.findByText("수정은 저장되었습니다. 최신 기록을 다시 불러와 주세요.")).toBeInTheDocument();
             expect(screen.getByRole("button", { name: "최신 기록 불러오기" })).toBeEnabled();
+        });
+
+        it("keeps the confirmed date on the card while the refresh is still loading", async () => {
+            const { container, settleEditor } = await confirmWithHeldRefresh("resolve", stageDateMove, overviewWithMovedSession(movedDate));
+
+            expect(lastSessionCard(container)).toHaveTextContent("2026.09.10");
+            expect(lastSessionCard(container)).toHaveTextContent("수정 완료");
+            expect(lastSessionCard(container)).not.toHaveTextContent(originalDate);
+
+            await act(async () => { settleEditor(); });
+
+            expect(screen.getByRole("button", { name: "기본정보 수정" })).toBeEnabled();
+            expect(lastSessionCard(container)).toHaveTextContent("2026.09.10");
+            expect(lastSessionCard(container)).toHaveTextContent("수정 완료");
+        });
+
+        it("shows the server's values once the refreshed overview lands", async () => {
+            const { container, settleEditor } = await confirmWithHeldRefresh("resolve", stageDateMove, overviewWithMovedSession(serverDate));
+
+            await act(async () => { settleEditor(); });
+
+            expect(lastSessionCard(container)).toHaveTextContent("2026.09.11");
+            expect(lastSessionCard(container)).not.toHaveTextContent("2026.09.10");
+            expect(lastSessionCard(container)).toHaveTextContent("수정 완료");
+        });
+
+        it("keeps the confirmed date when the refresh fails, until the manual reload lands", async () => {
+            const { container, settleEditor } = await confirmWithHeldRefresh("reject", stageDateMove);
+            jest.mocked(global.fetch).mockResolvedValueOnce({ ok: true, json: async () => overviewWithMovedSession(serverDate) } as Response);
+
+            await act(async () => { settleEditor(); });
+
+            expect(screen.getByText("수정은 저장되었습니다. 최신 기록을 다시 불러와 주세요.")).toBeInTheDocument();
+            expect(lastSessionCard(container)).toHaveTextContent("2026.09.10");
+            expect(lastSessionCard(container)).toHaveTextContent("수정 완료");
+            expect(lastSessionCard(container)).not.toHaveTextContent(originalDate);
+
+            fireEvent.click(screen.getByRole("button", { name: "최신 기록 불러오기" }));
+            await waitFor(() => expect(screen.queryByRole("button", { name: "최신 기록 불러오기" })).not.toBeInTheDocument());
+
+            expect(lastSessionCard(container)).toHaveTextContent("2026.09.11");
+            expect(lastSessionCard(container)).not.toHaveTextContent("2026.09.10");
+            expect(lastSessionCard(container)).toHaveTextContent("수정 완료");
+        });
+
+        it("shows the confirmed session's day page as saved after a failed refresh", async () => {
+            const { container, settleEditor } = await confirmWithHeldRefresh("reject");
+
+            await act(async () => { settleEditor(); });
+            fireEvent.click(container.querySelectorAll('[data-slot="day"]')[0]);
+
+            expect(screen.getByRole("group", { name: /기타 서비스/ })).toHaveTextContent("수정된 서비스");
+            expect(container.querySelector('[data-component$="_body_submitted-badge"]')).toHaveTextContent("수정 완료");
+            expect(container.querySelector('[data-slot="old-value"]')).toBeNull();
+            expect(container.querySelector('[data-slot="new-value"]')).toBeNull();
+        });
+
+        it("shows no confirmed overlay for a no_changes result", async () => {
+            jest.mocked(adminServiceRecordEditApi.confirmDraft).mockResolvedValue({
+                ...confirmResult, status: "no_changes",
+            } as Awaited<ReturnType<typeof adminServiceRecordEditApi.confirmDraft>>);
+            const { container, settleEditor } = await confirmWithHeldRefresh("resolve", stageDateMove, sessionOverview);
+
+            expect(lastSessionCard(container)).toHaveTextContent(originalDate);
+            expect(lastSessionCard(container)).not.toHaveTextContent("2026.09.10");
+
+            await act(async () => { settleEditor(); });
+        });
+
+        it("does not treat the confirmed overlay as a pending edit", async () => {
+            const { container, settleEditor } = await confirmWithHeldRefresh("resolve", stageDateMove, overviewWithMovedSession(movedDate));
+
+            expect(container.querySelectorAll('[data-slot="day"]')).toHaveLength(3);
+            for (const card of container.querySelectorAll('[data-slot="day"]')) {
+                expect(card).not.toHaveTextContent("수정중");
+            }
+            expect(screen.queryByRole("button", { name: "수정 확정" })).not.toBeInTheDocument();
+            expect(screen.queryByRole("button", { name: "수정 취소" })).not.toBeInTheDocument();
+
+            await act(async () => { settleEditor(); });
         });
     });
 
