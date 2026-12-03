@@ -1,13 +1,11 @@
-import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 
 import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
-import { sanitizeEformsignErrorMessage } from "application/utils/eformsign-error-message";
 import {
     EFORMSIGN_DOCUMENT_MIRROR_REPOSITORY,
     IEformsignDocumentMirrorRepository,
 } from "domain/repositories/eformsign-document-mirror.repository.interface";
 import { EformsignApiDocumentResponse } from "domain/repositories/eformsign.client.interface";
-import { isFinalContractCompletionStatus } from "domain/constants/eformsign-doc-status.constants";
 
 import {
     LinkMirroredEformsignDocByPhoneUsecase,
@@ -15,10 +13,6 @@ import {
     LinkMirroredEformsignDocResult,
     ExpectedEformsignMirrorGeneration,
 } from "./link-mirrored-eformsign-doc-by-phone.usecase";
-import {
-    SyncClientEndDateUsecase,
-    SyncedClientEndDate,
-} from "./sync-client-end-date.usecase";
 
 /**
  * Applies only durable completion effects recovered from a fully mirrored
@@ -26,13 +20,8 @@ import {
  */
 @Injectable()
 export class ReconcileCompletedMirroredEformsignDocUsecase {
-    private readonly logger = new Logger(
-        ReconcileCompletedMirroredEformsignDocUsecase.name,
-    );
-
     constructor(
         private readonly linkMirroredDocumentByPhoneUsecase: LinkMirroredEformsignDocByPhoneUsecase,
-        private readonly syncClientEndDateUsecase: SyncClientEndDateUsecase,
         @Inject(EFORMSIGN_DOCUMENT_MIRROR_REPOSITORY)
         private readonly mirrorRepository: IEformsignDocumentMirrorRepository,
         @Optional()
@@ -44,7 +33,6 @@ export class ReconcileCompletedMirroredEformsignDocUsecase {
         /** @deprecated The reconciler fences and consumes the current stored detail. */
         detail: EformsignApiDocumentResponse;
         options?: LinkMirroredEformsignDocOptions;
-        throwOnCompletionReconciliationError?: boolean;
         deferServiceRecordLifecycle?: boolean;
     }): Promise<LinkMirroredEformsignDocResult> {
         const expectedMirrorGeneration = await this.currentReadyMirrorGeneration(
@@ -58,7 +46,7 @@ export class ReconcileCompletedMirroredEformsignDocUsecase {
             params.options,
             expectedMirrorGeneration,
         );
-        if (linkResult === "mirror_not_ready") {
+        if (linkResult !== "skipped") {
             return linkResult;
         }
         const state = await this.mirrorRepository.findState(params.documentId);
@@ -66,35 +54,16 @@ export class ReconcileCompletedMirroredEformsignDocUsecase {
             return linkResult;
         }
 
-        // Service-record snapshots deliberately never mutate contract end dates.
-        // Their 062 state is nevertheless part of the existing completed set.
-        if (linkResult === "skipped") {
-            if (!params.deferServiceRecordLifecycle) {
-                await this.completeServiceRecordSnapshotFromReadyMirror({
-                    branchId: state.branchId,
-                    documentId: params.documentId,
-                    mirrorVersion: {
-                        detailSourceUpdatedDate: state.detailSourceUpdatedDate,
-                        detailSyncedAt: state.detailSyncedAt,
-                    },
-                });
-            }
-            return linkResult;
+        if (!params.deferServiceRecordLifecycle) {
+            await this.completeServiceRecordSnapshotFromReadyMirror({
+                branchId: state.branchId,
+                documentId: params.documentId,
+                mirrorVersion: {
+                    detailSourceUpdatedDate: state.detailSourceUpdatedDate,
+                    detailSyncedAt: state.detailSyncedAt,
+                },
+            });
         }
-        if (!isFinalContractCompletion(state.detailPayload)) {
-            return linkResult;
-        }
-
-        await this.syncLinkedContract({
-            branchId: state.branchId,
-            documentId: params.documentId,
-            detail: state.detailPayload,
-            mirrorVersion: {
-                detailSourceUpdatedDate: state.detailSourceUpdatedDate,
-                detailSyncedAt: state.detailSyncedAt,
-            },
-            throwOnError: params.throwOnCompletionReconciliationError,
-        });
         return linkResult;
     }
 
@@ -144,82 +113,6 @@ export class ReconcileCompletedMirroredEformsignDocUsecase {
         return (await this.serviceRecordLifecycle
             ?.completeServiceRecordSnapshotIfReady(params)) ?? false;
     }
-
-    async syncLinkedContract(params: {
-        branchId: string;
-        documentId: string;
-        detail: EformsignApiDocumentResponse;
-        mirrorVersion?: {
-            detailSourceUpdatedDate: Date;
-            detailSyncedAt: Date;
-        };
-        throwOnError?: boolean;
-    }): Promise<void> {
-        try {
-            const lifecycle = this.serviceRecordLifecycle;
-            const persist = lifecycle
-                ? {
-                    persist: async (target: SyncedClientEndDate) => {
-                        if (params.mirrorVersion) {
-                            const applied = await lifecycle
-                                .syncEndDateFromMirroredContract({
-                                    branchId: params.branchId,
-                                    clientId: target.clientId,
-                                    endDate: target.endDate,
-                                    documentId: params.documentId,
-                                    detailSourceUpdatedDate:
-                                        params.mirrorVersion.detailSourceUpdatedDate,
-                                    detailSyncedAt:
-                                        params.mirrorVersion.detailSyncedAt,
-                                });
-                            if (!applied && params.throwOnError) {
-                                throw new Error(
-                                    `Eformsign mirror generation changed before contract reconciliation for ${params.documentId}`,
-                                );
-                            }
-                            return;
-                        }
-                        const fencedSync = lifecycle.syncEndDateFromCurrentContract;
-                        if (typeof fencedSync === "function") {
-                            const applied = await fencedSync.call(lifecycle, {
-                                branchId: params.branchId,
-                                clientId: target.clientId,
-                                endDate: target.endDate,
-                                documentId: params.documentId,
-                            });
-                            if (!applied && params.throwOnError) {
-                                throw new Error(
-                                    `Current contract changed before reconciliation for ${params.documentId}`,
-                                );
-                            }
-                            return;
-                        }
-                        await lifecycle.syncEndDateFromContract({
-                            branchId: params.branchId,
-                            clientId: target.clientId,
-                            endDate: target.endDate,
-                        });
-                    },
-                }
-                : {};
-            await this.syncClientEndDateUsecase.executeFromDocument(
-                params.branchId,
-                params.documentId,
-                params.detail,
-                {
-                    ...persist,
-                    throwOnError: params.throwOnError,
-                },
-            );
-        } catch (error) {
-            this.logger.error(
-                `Failed to sync end date for mirrored completion ${params.documentId}: ${sanitizeEformsignErrorMessage(error)}`,
-            );
-            if (params.throwOnError) {
-                throw error;
-            }
-        }
-    }
 }
 
 function isCurrentVersionReady(state: Awaited<ReturnType<IEformsignDocumentMirrorRepository["findState"]>>): state is NonNullable<Awaited<ReturnType<IEformsignDocumentMirrorRepository["findState"]>>> & {
@@ -243,8 +136,4 @@ function isCurrentVersionReady(state: Awaited<ReturnType<IEformsignDocumentMirro
                 === state.detailSourceUpdatedDate!.getTime(),
         ),
     );
-}
-
-function isFinalContractCompletion(detail: EformsignApiDocumentResponse): boolean {
-    return isFinalContractCompletionStatus(detail.current_status?.status_type);
 }
