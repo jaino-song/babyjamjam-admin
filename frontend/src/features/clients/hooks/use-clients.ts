@@ -3,6 +3,8 @@
 import { useInfiniteQuery, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { messageTriggerKeys } from '@/features/message-triggers/hooks/keys';
 import { serviceRecordKeys } from '@/features/service-records/hooks/keys';
+import { clientMutationKeys } from '@/hooks/dashboard-due-keys';
+import { acknowledgeDashboardDueEdit, confirmClientDeleted, invalidateDashboardAfterClientWrite } from '@/hooks/dashboard-due-mutations';
 import {
   getActiveBranchId,
   isBranchContextAligned,
@@ -355,11 +357,15 @@ export function useCreateClient() {
 export function useUpdateClient() {
   const queryClient = useQueryClient();
 
-  return useMutation({
+  const mutation = useMutation({
+    mutationKey: clientMutationKeys.update(),
     mutationFn: ({ id, dto }: { id: number; dto: UpdateClientDto }) =>
       clientsApi.update(id, dto).then(r => r.data),
     onMutate: () => ({ branchId: getActiveBranchId() }),
-    onSuccess: async (updatedClient, { id }, mutationContext) => {
+    onSuccess: async (updatedClient, variables, mutationContext) => {
+      const sources = acknowledgeDashboardDueEdit(queryClient, variables);
+      invalidateDashboardAfterClientWrite(queryClient, sources);
+      const { id } = variables;
       const capturedBranchId = mutationContext?.branchId ?? null;
       if (capturedBranchId && isBranchContextAligned(capturedBranchId)) {
         queryClient.setQueriesData(
@@ -382,6 +388,14 @@ export function useUpdateClient() {
       });
     },
   });
+
+  function mutate(...[variables, options]: Parameters<typeof mutation.mutate>) {
+    mutation.mutate({ ...variables }, options);
+  }
+  function mutateAsync(...[variables, options]: Parameters<typeof mutation.mutateAsync>) {
+    return mutation.mutateAsync({ ...variables }, options);
+  }
+  return { ...mutation, mutate, mutateAsync };
 }
 
 /**
@@ -435,6 +449,7 @@ export function useDeleteClient() {
   const queryClient = useQueryClient();
 
   return useMutation<unknown, Error, number, { previous: QuerySnapshot }>({
+    mutationKey: clientMutationKeys.delete(),
     mutationFn: (id: number) => clientsApi.delete(id),
     onMutate: async (id) => {
       const activeBranchId = getActiveBranchId();
@@ -452,7 +467,11 @@ export function useDeleteClient() {
     onError: (_error, _id, context) => {
       if (context?.previous) restoreQueries(queryClient, context.previous);
     },
+    onSuccess: (_data, id) => {
+      confirmClientDeleted(queryClient, id);
+    },
     onSettled: async () => {
+      invalidateDashboardAfterClientWrite(queryClient);
       await queryClient.invalidateQueries({ queryKey: clientKeys.all });
       await queryClient.invalidateQueries({ queryKey: messageTriggerKeys.upcoming() });
     },
