@@ -667,6 +667,7 @@ function ClientFormContent({
     const fields = useFieldInputStates<ClientInputField>();
     const resetFieldStates = fields.reset;
     const [error, setError] = useState<ClientFormErrorState | null>(null);
+    const [hasEndDateServerError, setHasEndDateServerError] = useState(false);
     // Fields whose server error the user already edited away; set again by each new error.
     const [editedServerErrorFields, setEditedServerErrorFields] = useState<ClientFormField[]>([]);
     const [pendingDurationConfirmation, setPendingDurationConfirmation] = useState<string | null>(null);
@@ -769,7 +770,9 @@ function ClientFormContent({
 
     const focusField = useCallback((field: ClientFocusField) => {
         const fieldStep = clientFieldStep(field);
-        if (surface === "panel" && activeStep !== fieldStep) {
+        // The panel may have left the contract step while the date save was in flight.
+        const needsStepChange = field === "endDate" ? endDateInputRef.current === null : activeStep !== fieldStep;
+        if (surface === "panel" && needsStepChange) {
             pendingFieldFocusRef.current = field;
             setActiveStep(fieldStep);
             return;
@@ -1214,6 +1217,7 @@ function ClientFormContent({
                 setLegacyRecordChoice(null);
                 setEditedServerErrorFields([]);
                 setError(null);
+                setHasEndDateServerError(false);
                 resetFieldStates();
                 pendingFieldFocusRef.current = null;
                 setPendingDurationConfirmation(null);
@@ -1525,6 +1529,7 @@ function ClientFormContent({
             autoEndDateOwnedRef.current = false;
             pendingAutoEndDateRef.current = false;
             setIsEndDateUnsupported(false);
+            setHasEndDateServerError(false);
         }
         fields.onChange(field, inputValueOf(field), value);
         handleChange(field, value);
@@ -1602,7 +1607,9 @@ function ClientFormContent({
     const inputFieldMessages = Object.fromEntries(
         CLIENT_INPUT_FIELDS.map((field) => [
             field,
-            (isClientFormField(field) ? serverFieldMessages[field] : undefined) ?? resolveInputFieldMessage(field),
+            field === "endDate" && hasEndDateServerError
+                ? { tone: "error", text: t(locale, "clients.form.error-end-date-before-submitted-record") }
+                : (isClientFormField(field) ? serverFieldMessages[field] : undefined) ?? resolveInputFieldMessage(field),
         ]),
     ) as Record<ClientInputField, FieldMessageView | null>;
 
@@ -1888,6 +1895,12 @@ function ClientFormContent({
             operation: "mutation",
         });
 
+        if (normalized.status === 409 && normalized.problem?.code === "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION") {
+            setHasEndDateServerError(true);
+            focusField("endDate");
+            return;
+        }
+
         // The save carried the end date this form was opened with and the backend found it moved.
         if (
             options.endDateGuardSent
@@ -2025,6 +2038,7 @@ function ClientFormContent({
             || (wantsAllocation && !canEditAllocation)
             || !canWriteInSession(session)) return;
         clearFormError();
+        setHasEndDateServerError(false);
 
         if (isLegacyNoopEdit && client) {
             submissionInFlightRef.current = true;
