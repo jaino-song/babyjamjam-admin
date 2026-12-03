@@ -2,6 +2,7 @@ import {
     addBusinessDaysKr,
     assertSupportedKoreanHolidayYear,
     calcEndDateBusinessDays,
+    calcStartDateBusinessDays,
     countBusinessDaysKr,
     diffBusinessDaysKr,
     createKrBusinessDayCalendar,
@@ -395,5 +396,40 @@ describe("withServiceDays", () => {
         expect(() => all.assertSupportedYear(2028)).toThrow(UnsupportedKoreanHolidayYearError);
         expect(all.isBusinessDay("")).toBe(false);
         expect(all.isBusinessDay("2026-02-30")).toBe(false);
+    });
+});
+
+describe("calcStartDateBusinessDays", () => {
+    const weekdays = KR_BUILTIN_CALENDAR;
+    const saturdayService = weekdays.withServiceDays({ ...DEFAULT_SERVICE_DAY_POLICY, saturday: true });
+    const holidayService = weekdays.withServiceDays({ ...DEFAULT_SERVICE_DAY_POLICY, holiday: true });
+
+    it.each([
+        { calendar: weekdays, end: "2026-04-28", count: 20, start: "2026-04-01" },
+        { calendar: saturdayService, end: "2026-04-28", count: 20, start: "2026-04-06" },
+        { calendar: weekdays, end: "2026-05-12", count: 6, start: "2026-05-04" },
+        { calendar: holidayService, end: "2026-05-12", count: 6, start: "2026-05-05" },
+        { calendar: weekdays, end: "2026-04-28", count: 1, start: "2026-04-28" },
+        { calendar: saturdayService, end: "2026-04-25", count: 1, start: "2026-04-25" },
+    ])("finds $start for $count service days ending on $end", ({ calendar, end, count, start }) => {
+        const result = calcStartDateBusinessDays(calendar, end, count);
+        expect(result).toBe(start);
+        expect(calendar.calcEndDateBusinessDays(result, count)).toBe(end);
+    });
+
+    it.each([
+        ["2026-04-25", 1],
+        ["2026-04-28", 0],
+        ["2026-04-28", 1.5],
+        ["2026-02-30", 1],
+        ["", 1],
+        ["2027-12-30", 250],
+    ])("returns an empty result for end %j and count %d under the weekday policy", (end, count) => {
+        expect(calcStartDateBusinessDays(weekdays, end, count)).toBe("");
+    });
+
+    it("propagates missing holiday data for a valid end date", () => {
+        expect(() => calcStartDateBusinessDays(weekdays, "2028-01-03", 1))
+            .toThrow(UnsupportedKoreanHolidayYearError);
     });
 });

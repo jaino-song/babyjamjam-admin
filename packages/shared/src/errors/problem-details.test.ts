@@ -309,6 +309,10 @@ describe("catalog coverage", () => {
         "SERVICE_RECORD_FINALIZED",
         "SERVICE_RECORD_START_DATE_LOCKED",
         "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION",
+        "CLIENT_END_DATE_CHANGE_STALE",
+        "CLIENT_END_DATE_CHANGE_DECISION_REQUIRED",
+        "CLIENT_END_DATE_NOT_SERVICE_DAY",
+        "CLIENT_END_DATE_SESSION_COUNT_MISMATCH",
         "SERVICE_RECORD_END_DATE_REQUIRED",
         "SERVICE_RECORD_DURATION_REQUIRED",
         "SERVICE_RECORD_DURATION_CANNOT_DECREASE",
@@ -353,6 +357,13 @@ describe("catalog coverage", () => {
         expect(entry.title["en-US"]).toEqual(expect.any(String));
         expect(entry.detail["ko-KR"]).toMatch(/요\.$/);
         expect(entry.detail["en-US"]).toEqual(expect.any(String));
+    });
+
+    it("names the submitted-session limit and retires the old Korean title", () => {
+        expect(PROBLEM_CATALOG.SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION.title["ko-KR"])
+            .toBe("제출된 회차의 날짜보다 이전으로 수정할 수 없어요");
+        expect(Object.values(PROBLEM_CATALOG).map(({ title }) => title["ko-KR"]))
+            .not.toContain("종료일을 앞당길 수 없어요");
     });
 
     const CLIENT_STATUS_400_CODES: Array<[ProblemCode, string]> = [
@@ -475,6 +486,10 @@ describe("catalog coverage", () => {
         ["SERVICE_RECORD_FINALIZED", "service-record-finalized"],
         ["SERVICE_RECORD_START_DATE_LOCKED", "service-record-start-date-locked"],
         ["SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION", "service-record-end-date-before-locked-session"],
+        ["CLIENT_END_DATE_CHANGE_STALE", "client-end-date-change-stale"],
+        ["CLIENT_END_DATE_CHANGE_DECISION_REQUIRED", "client-end-date-change-decision-required"],
+        ["CLIENT_END_DATE_NOT_SERVICE_DAY", "client-end-date-not-service-day"],
+        ["CLIENT_END_DATE_SESSION_COUNT_MISMATCH", "client-end-date-session-count-mismatch"],
         ["SERVICE_RECORD_END_DATE_REQUIRED", "service-record-end-date-required"],
         ["SERVICE_RECORD_DURATION_REQUIRED", "service-record-duration-required"],
         ["SERVICE_RECORD_DURATION_CANNOT_DECREASE", "service-record-duration-cannot-decrease"],
