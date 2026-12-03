@@ -728,6 +728,7 @@ export class E2eAligoApiStub implements IAligoSmsApiPort {
         return Promise.resolve({
             resultCode: 1,
             message: "stubbed",
+            complete: true,
             rows: receivers.map((receiver) => ({
                 mdid: mid,
                 receiver,
