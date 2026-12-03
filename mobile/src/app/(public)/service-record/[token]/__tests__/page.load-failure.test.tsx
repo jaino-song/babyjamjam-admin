@@ -94,7 +94,7 @@ describe("service-record page load failures", () => {
         fetchMock.mockReset();
         global.fetch = fetchMock;
         window.sessionStorage.clear();
-        window.history.replaceState(null, "", PAGE);
+        window.history.pushState(null, "", PAGE);
     });
 
     afterEach(() => {
