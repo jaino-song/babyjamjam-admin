@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createProblemDetails } from "@babyjamjam/shared";
 import type { ReactNode } from "react";
@@ -28,8 +28,10 @@ jest.mock("@/components/app/mobile-redesign/mobile-detail-slideup", () => ({
 }));
 
 const detail = "이전에 삭제된 제공인력이 이 전화번호를 사용했어요. 복원하거나 새 관리사로 등록할 수 있어요.";
-const conflict = (deletedEmployee: unknown = { id: 42, name: "이전관리" }) => ({
-  response: { status: 409, data: { code: "EMPLOYEE_PHONE_HELD_BY_DELETED", detail, deletedEmployee } },
+const title = "예전에 삭제된 기록을 복원할까요?";
+const question = `${detail} ${title}`;
+const conflict = (deletedEmployee: unknown = { id: 42, name: "이전관리" }, detailText = detail) => ({
+  response: { status: 409, data: { code: "EMPLOYEE_PHONE_HELD_BY_DELETED", detail: detailText, deletedEmployee } },
 });
 
 describe.each(["wizard", "dialog"] as const)("mobile %s deleted phone choice (real mutation)", (surface) => {
@@ -72,7 +74,7 @@ describe.each(["wizard", "dialog"] as const)("mobile %s deleted phone choice (re
   it("opens a choice using the deleted name in the HTTP body, not a plain error", async () => {
     await submit(conflict());
     expect(await screen.findByRole("button", { name: "이전관리님 복원" })).toBeVisible();
-    expect(screen.getByRole("dialog", { name: "예전에 삭제된 기록을 복원할까요?" })).toHaveTextContent(detail);
+    expect(screen.getByRole("dialog", { name: title })).toHaveAccessibleDescription(question);
     expect(screen.getByRole("button", { name: "새 관리사로 등록" })).toBeVisible();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(mockPush).not.toHaveBeenCalled();
@@ -109,8 +111,41 @@ describe.each(["wizard", "dialog"] as const)("mobile %s deleted phone choice (re
 
   it("falls back to the catalog detail without the extension", async () => {
     await submit(conflict(null));
-    expect(await screen.findByText(detail)).toBeVisible();
+    expect(await screen.findByRole("dialog", { name: title })).toHaveAccessibleDescription(question);
     expect(screen.getByRole("button", { name: "삭제된 관리사 복원" })).toBeVisible();
+  });
+
+  it("shows just the title question if the detail is empty", async () => {
+    await submit(conflict(undefined, ""));
+    const dialog = await screen.findByRole("dialog", { name: title });
+    expect(dialog).not.toHaveAttribute("aria-describedby");
+    const heading = within(dialog).getByRole("heading", { name: title });
+    expect(heading).toBeVisible();
+    expect(heading).not.toHaveClass("sr-only");
+  });
+
+  it("keeps the full question mounted during the exit animation after cancel", async () => {
+    const getComputedStyle = window.getComputedStyle.bind(window);
+    jest.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = getComputedStyle(element);
+      if (element.getAttribute("data-source-component") === "MobileTwoButtonModal") {
+        // Radix reads a live CSS style in the browser. JSDOM returns a snapshot.
+        Object.defineProperty(style, "animationName", {
+          get: () => element.getAttribute("data-state") === "closed" ? "test-exit" : "none",
+        });
+      }
+      return style;
+    });
+
+    await submit(conflict());
+    const dialog = await screen.findByRole("dialog", { name: title });
+    expect(dialog).toHaveAccessibleDescription(question);
+    fireEvent.click(within(dialog).getByRole("button", { name: "취소" }));
+
+    expect(dialog).toBeInTheDocument();
+    expect(dialog).toHaveAttribute("data-state", "closed");
+    expect(within(dialog).getByText(question, { exact: true })).toBeVisible();
+    expect(within(dialog).getByText(title, { exact: true })).toHaveClass("sr-only");
   });
 
   it("renders the deleted name as plain text", async () => {

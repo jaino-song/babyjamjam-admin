@@ -126,6 +126,8 @@ export default function NewEmployeePage() {
 
   const [error, setError] = useState<string | null>(null);
   const [deletedPhoneMatch, setDeletedPhoneMatch] = useState<(DeletedPhoneMatch & { dto: CreateEmployeeDto }) | null>(null);
+  // Keep only the displayed detail after clearing the pending match for the exit animation.
+  const [deletedPhoneDetail, setDeletedPhoneDetail] = useState<string>();
   const [isCheckingPhoneDuplicate, setIsCheckingPhoneDuplicate] = useState(false);
   const [isPhoneDuplicate, setIsPhoneDuplicate] = useState(false);
   const [hasPhoneDuplicateCheckFailed, setHasPhoneDuplicateCheckFailed] = useState(false);
@@ -347,6 +349,7 @@ export default function NewEmployeePage() {
     } catch (err: unknown) {
       const match = getDeletedPhoneMatch(err);
       if (match) {
+        setDeletedPhoneDetail(match.detail || undefined);
         setDeletedPhoneMatch({ ...match, dto });
         return;
       }
@@ -683,7 +686,7 @@ export default function NewEmployeePage() {
       data-component="mobile_employees-new_screen_root_deleted-phone-choice"
       open={deletedPhoneMatch !== null}
       title={employeeMessages[locale].deletedPhoneChoice}
-      description={deletedPhoneMatch?.detail}
+      description={deletedPhoneDetail ? `${deletedPhoneDetail} ${employeeMessages[locale].deletedPhoneChoice}` : undefined}
       cancelLabel={employeeMessages[locale].cancel}
       confirmLabel={deletedPhoneMatch?.name !== undefined
         ? locale === "en" ? `Restore ${deletedPhoneMatch.name}` : `${deletedPhoneMatch.name}님 복원`

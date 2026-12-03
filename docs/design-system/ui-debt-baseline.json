@@ -787,27 +787,27 @@
     },
     "mobile/src/app/(shell)/contracts/new/page.tsx": {
       "ui-architecture/no-raw-ui-in-pages": [
-        "1638:13-1644:14|rawUiElement",
-        "1648:13-1654:14|rawUiElement",
-        "1777:23-1794:25|rawUiElement",
-        "1801:23-1817:25|rawUiElement",
-        "1824:23-1839:25|rawUiElement",
-        "1846:23-1853:25|rawUiElement",
-        "1865:25-1874:26|rawUiElement",
-        "1910:23-1919:25|rawUiElement",
-        "1966:27-1975:29|rawUiElement",
-        "1992:27-1997:28|rawUiElement",
-        "2012:27-2018:28|rawUiElement",
-        "2040:25-2047:26|rawUiElement",
-        "2071:25-2079:27|rawUiElement",
-        "2090:25-2098:27|rawUiElement",
-        "2109:25-2117:27|rawUiElement",
-        "2146:23-2162:25|rawUiElement",
-        "2171:23-2191:25|rawUiElement",
-        "2206:23-2222:25|rawUiElement",
-        "2265:15-2271:16|rawUiElement",
-        "2274:15-2282:16|rawUiElement",
-        "2385:13-2391:14|rawUiElement"
+        "1639:13-1645:14|rawUiElement",
+        "1649:13-1655:14|rawUiElement",
+        "1778:23-1795:25|rawUiElement",
+        "1802:23-1818:25|rawUiElement",
+        "1825:23-1840:25|rawUiElement",
+        "1847:23-1854:25|rawUiElement",
+        "1866:25-1875:26|rawUiElement",
+        "1911:23-1920:25|rawUiElement",
+        "1967:27-1976:29|rawUiElement",
+        "1993:27-1998:28|rawUiElement",
+        "2013:27-2019:28|rawUiElement",
+        "2041:25-2048:26|rawUiElement",
+        "2072:25-2080:27|rawUiElement",
+        "2091:25-2099:27|rawUiElement",
+        "2110:25-2118:27|rawUiElement",
+        "2147:23-2163:25|rawUiElement",
+        "2172:23-2192:25|rawUiElement",
+        "2207:23-2223:25|rawUiElement",
+        "2266:15-2272:16|rawUiElement",
+        "2275:15-2283:16|rawUiElement",
+        "2386:13-2392:14|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/contracts/page.tsx": {
@@ -853,15 +853,15 @@
     },
     "mobile/src/app/(shell)/employees/new/page.tsx": {
       "ui-architecture/no-raw-ui-in-pages": [
-        "386:9-392:10|rawUiElement",
-        "398:9-404:10|rawUiElement",
-        "458:15-472:17|rawUiElement",
-        "490:15-507:17|rawUiElement",
-        "528:19-537:20|rawUiElement",
-        "581:19-595:20|rawUiElement",
-        "623:19-636:20|rawUiElement",
-        "659:11-664:12|rawUiElement",
-        "667:11-674:12|rawUiElement"
+        "389:9-395:10|rawUiElement",
+        "401:9-407:10|rawUiElement",
+        "461:15-475:17|rawUiElement",
+        "493:15-510:17|rawUiElement",
+        "531:19-540:20|rawUiElement",
+        "584:19-598:20|rawUiElement",
+        "626:19-639:20|rawUiElement",
+        "662:11-667:12|rawUiElement",
+        "670:11-677:12|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/logout/page.tsx": {

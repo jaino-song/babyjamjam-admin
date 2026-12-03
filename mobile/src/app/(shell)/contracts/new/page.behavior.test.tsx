@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createProblemDetails } from "@babyjamjam/shared";
 import type { ChangeEvent, ReactNode } from "react";
 
@@ -123,6 +123,10 @@ jest.mock("@/components/app/eformsign/HeadlessProgressModal", () => ({
 jest.mock("@/components/app/ui/MobileTwoButtonModal", () => ({
   MobileTwoButtonModal: (props: Record<string, unknown>) => {
     const React = jest.requireActual("react") as typeof import("react");
+    if (props["data-component"] === "mobile_contracts-new_confirmation_submit-modal") {
+      const { MobileTwoButtonModal } = jest.requireActual("@/components/app/ui/MobileTwoButtonModal");
+      return React.createElement(MobileTwoButtonModal, props);
+    }
     if (!props.open) return null;
     return React.createElement(
       "div",
@@ -155,9 +159,13 @@ jest.mock("@/components/ui/alert", () => {
 
 jest.mock("@/components/ui/button", () => {
   const React = jest.requireActual("react") as typeof import("react");
+  const actual = jest.requireActual<typeof import("@/components/ui/button")>("@/components/ui/button");
   return {
-    ...jest.requireActual<typeof import("@/components/ui/button")>("@/components/ui/button"),
-    Button: (props: Record<string, unknown>) => React.createElement("button", props, props.children as ReactNode),
+    ...actual,
+    Button: (props: Record<string, unknown>) => typeof props["data-component"] === "string"
+      && props["data-component"].startsWith("mobile_contracts-new_confirmation_submit-modal_")
+      ? React.createElement(actual.Button, props)
+      : React.createElement("button", props, props.children as ReactNode),
   };
 });
 
@@ -916,6 +924,36 @@ describe("duplicate-phone conflict handling", () => {
     expect(mockCreateClient).toHaveBeenLastCalledWith(
       expect.objectContaining({ reuseExistingClient: true }),
     );
+  });
+
+  it("keeps the customer reuse question mounted during the exit animation after cancel", async () => {
+    const getComputedStyle = window.getComputedStyle.bind(window);
+    const spy = jest.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = getComputedStyle(element);
+      if (element.getAttribute("data-component") === "mobile_contracts-new_confirmation_submit-modal") {
+        // Radix reads a live CSS style in the browser. JSDOM returns a snapshot.
+        Object.defineProperty(style, "animationName", {
+          get: () => element.getAttribute("data-state") === "closed" ? "test-exit" : "none",
+        });
+      }
+      return style;
+    });
+    try {
+      mockCreateClient.mockRejectedValueOnce(conflictError({ code: "CLIENT_PHONE_ALREADY_REGISTERED" }));
+      fireEvent.click(await renderReadyPage());
+
+      const dialog = await screen.findByRole("dialog", { name: "계약서 생성 확인" });
+      expect(dialog).toHaveAccessibleDescription(CONFLICT_TEXT);
+      fireEvent.click(within(dialog).getByRole("button", { name: "취소" }));
+
+      expect(dialog).toBeInTheDocument();
+      expect(dialog).toHaveAttribute("data-state", "closed");
+      expect(within(dialog).getByText(CONFLICT_TEXT, { exact: true })).toBeVisible();
+      expect(within(dialog).getByText("계약서 생성 확인", { exact: true })).toHaveClass("sr-only");
+      expect(mockCreateClient).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("still offers the reuse retry for the legacy clientId conflict payload", async () => {

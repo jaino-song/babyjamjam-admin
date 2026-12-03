@@ -1465,7 +1465,7 @@ export function ClientDetailContent({
         data-component={`${dataComponent}_tab-panel_contracts_contract-card_void-modal`}
         open={voidModalDocumentId !== null && voidModalDocumentId === contractDocument?.id && activeTab === "contracts"}
         title={CONTRACT_VOID_COPY.confirmTitle}
-        description={CONTRACT_VOID_COPY.confirmDescription}
+        description={`${CONTRACT_VOID_COPY.confirmDescription} ${CONTRACT_VOID_COPY.confirmTitle}`}
         cancelLabel={CONTRACT_VOID_COPY.cancel}
         actionOrder="cancel-confirm"
         confirmLabel={isVoidingContract ? CONTRACT_VOID_COPY.pending : CONTRACT_VOID_COPY.confirm}

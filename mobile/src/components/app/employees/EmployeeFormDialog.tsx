@@ -178,6 +178,8 @@ export function EmployeeFormDialog({
     const [lastCheckedPhoneDigits, setLastCheckedPhoneDigits] = useState<string | null>(null);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [deletedPhoneMatch, setDeletedPhoneMatch] = useState<(DeletedPhoneMatch & { dto: CreateEmployeeDto }) | null>(null);
+    // Keep only the displayed detail after clearing the pending match for the exit animation.
+    const [deletedPhoneDetail, setDeletedPhoneDetail] = useState<string>();
 
     const createMutation = useCreateEmployee();
     const updateMutation = useUpdateEmployee();
@@ -465,6 +467,7 @@ export function EmployeeFormDialog({
         } catch (error: unknown) {
             const match = submittedCreateDto ? getDeletedPhoneMatch(error) : null;
             if (match && submittedCreateDto) {
+                setDeletedPhoneDetail(match.detail || undefined);
                 setDeletedPhoneMatch({ ...match, dto: submittedCreateDto });
                 return;
             }
@@ -608,7 +611,7 @@ export function EmployeeFormDialog({
             data-component={`${EMPLOYEE_FORM_DIALOG_BASE}_deleted-phone-choice`}
             open={open && deletedPhoneMatch !== null}
             title={employeeMessages[locale].deletedPhoneChoice}
-            description={deletedPhoneMatch?.detail}
+            description={deletedPhoneDetail ? `${deletedPhoneDetail} ${employeeMessages[locale].deletedPhoneChoice}` : undefined}
             cancelLabel={employeeMessages[locale].cancel}
             confirmLabel={deletedPhoneMatch?.name !== undefined
                 ? locale === "en" ? `Restore ${deletedPhoneMatch.name}` : `${deletedPhoneMatch.name}님 복원`
