@@ -31,6 +31,7 @@ import { getReadRetryDelay, isTransientReadStatus, MAX_READ_RETRIES } from "@/li
 import {
     captureServiceRecordError,
     captureServiceRecordResponseError,
+    captureServiceRecordUnreadableBody,
     getServiceRecordOperation,
 } from "@/lib/observability/capture-service-record-error";
 
@@ -187,18 +188,36 @@ function beginRead(control: ReadControl, isAlive: () => boolean): ReadRun {
     };
 }
 
-async function readWithRetry<T>(request: () => Promise<Response>, run: ReadRun): Promise<ReadResult<T>> {
+function getServiceRecordRequestContext(path: string, method: string) {
+    return {
+        operation: getServiceRecordOperation(path, method),
+        method,
+        path: `/api/service-record/[Filtered]${path}`,
+    };
+}
+
+async function readWithRetry<T>(
+    path: string,
+    request: (path: string) => Promise<Response>,
+    run: ReadRun,
+): Promise<ReadResult<T>> {
     for (let retry = 0; run.isCurrent(); retry++) {
         try {
-            const response = await request();
+            const response = await request(path);
             if (!run.isCurrent()) break;
             if (!isTransientReadStatus(response.status)) {
                 if (!response.ok) return { kind: "definitive", response };
-                const data: T = await response.json();
-                return run.isCurrent() ? { kind: "ok", data } : { kind: "stopped" };
+                try {
+                    const data: T = await response.json();
+                    return run.isCurrent() ? { kind: "ok", data } : { kind: "stopped" };
+                } catch {
+                    if (run.isCurrent()) {
+                        captureServiceRecordUnreadableBody(response, getServiceRecordRequestContext(path, "GET"));
+                    }
+                }
             }
         } catch {
-            // No response or unreadable JSON on a successful response.
+            // The request wrapper already reports rejected fetches.
         }
         if (!run.isCurrent()) break;
         if (retry === MAX_READ_RETRIES) return { kind: "exhausted" };
@@ -336,9 +355,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             init: RequestInit = {},
             includeJsonHeaders = true,
         ) => {
-            const method = init.method ?? "GET";
-            const monitoredPath = `/api/service-record/[Filtered]${path}`;
-            const operation = getServiceRecordOperation(path, method);
+            const requestContext = getServiceRecordRequestContext(path, init.method ?? "GET");
 
             try {
                 const url = `/api/service-record/${token}${path}`;
@@ -352,18 +369,10 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                     })
                     : await fetch(url);
 
-                captureServiceRecordResponseError(response, {
-                    operation,
-                    method,
-                    path: monitoredPath,
-                });
+                captureServiceRecordResponseError(response, requestContext);
                 return response;
             } catch (error) {
-                captureServiceRecordError(error, {
-                    operation,
-                    method,
-                    path: monitoredPath,
-                });
+                captureServiceRecordError(error, requestContext);
                 throw error;
             }
         },
@@ -397,7 +406,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     ) => {
         if (afterWrite) contextIsStale.current = true;
         const readRun = run ?? beginRead(readControl.current, () => mounted.current);
-        const result = await readWithRetry<TokenServiceRecordContext>(() => api("/context"), readRun);
+        const result = await readWithRetry<TokenServiceRecordContext>("/context", api, readRun);
         if (!readRun.isCurrent() || result.kind === "stopped") return false;
         if (result.kind === "exhausted") {
             navigateTo("load-failed", { mode: "none", failedLoad: { historyMode, afterWrite } });
@@ -442,7 +451,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             const run = beginRead(control, () => alive && mounted.current);
             navigateTo("loading", { mode: "none" });
             type LinkBody = { valid?: unknown; reason?: unknown } | null;
-            const result = await readWithRetry<LinkBody>(() => api("/link", {}, false), run);
+            const result = await readWithRetry<LinkBody>("/link", (path) => api(path, {}, false), run);
             if (!run.isCurrent() || result.kind === "stopped") return;
             if (result.kind === "exhausted") {
                 navigateTo("load-failed", { mode: "none", failedLoad: { historyMode, afterWrite } });
