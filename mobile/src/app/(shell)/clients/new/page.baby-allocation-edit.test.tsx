@@ -1,4 +1,4 @@
-import { StrictMode, useLayoutEffect, useReducer } from "react";
+import { StrictMode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createProblemDetails } from "@babyjamjam/shared";
@@ -959,17 +959,35 @@ it("shows basic, voucher-price and period inputs waiting before filling them fro
   }
 });
 
-describe("contract secondary prefill state matrix", () => {
-  const rows = (["none", "unconfirmed", "confirmed"] as const).flatMap((projection) =>
-    (["B가1형", "B가2형"] as const).flatMap((type) =>
-      (["pending", "empty", "admitting"] as const).flatMap((price) =>
-        (["pending", "resolved"] as const).map((years) => ({ projection, type, price, years })),
-      ),
-    ),
-  );
+describe("contract staff prefill state matrix", () => {
+  // Last two columns are the expected displayed and submitted employee IDs
+  // with pending and resolved years, respectively (slot order).
+  const table = [
+    ["none",        "B가1형", "pending",  [], []],
+    ["none",        "B가1형", "empty",    [], [15, 13]],
+    ["none",        "B가1형", "admitting", [], [15, 13]],
+    ["none",        "B가2형", "pending",  [], []],
+    ["none",        "B가2형", "empty",    [], [15, 13]],
+    ["none",        "B가2형", "admitting", [], [15, 13]],
+    ["unconfirmed", "B가1형", "pending",  [], []],
+    ["unconfirmed", "B가1형", "empty",    [], [15, 13]],
+    ["unconfirmed", "B가1형", "admitting", [], [15]],
+    ["unconfirmed", "B가2형", "pending",  [], []],
+    ["unconfirmed", "B가2형", "empty",    [], [15, 13]],
+    ["unconfirmed", "B가2형", "admitting", [], [15, 13]],
+    ["confirmed",   "B가1형", "pending",  [], []],
+    ["confirmed",   "B가1형", "empty",    [], []],
+    ["confirmed",   "B가1형", "admitting", [], [15]],
+    ["confirmed",   "B가2형", "pending",  [], []],
+    ["confirmed",   "B가2형", "empty",    [], []],
+    ["confirmed",   "B가2형", "admitting", [], [15, 13]],
+  ] as const;
+  const rows = table.flatMap(([projection, type, price, pending, resolved]) => [
+    { projection, type, price, years: "pending", expected: pending },
+    { projection, type, price, years: "resolved", expected: resolved },
+  ] as const);
 
   function refusalMessages() {
-    // A refusal can be a field message on the provider step or a save-summary alert.
     const describedErrors = [...document.querySelectorAll('[aria-invalid="true"][aria-describedby]')]
       .flatMap((control) => (control.getAttribute("aria-describedby") ?? "").split(/\s+/))
       .map((id) => document.getElementById(id)?.textContent?.trim());
@@ -977,81 +995,97 @@ describe("contract secondary prefill state matrix", () => {
     return [...new Set([...describedErrors, ...alerts].filter(Boolean))];
   }
 
-  async function addressEdit(
-    { projection, type, price, years }: (typeof rows)[number],
-    contractPrefill: Record<string, unknown>,
-  ) {
-    store.getState().reset();
+  async function addressEdit({ projection, type, price, years }: (typeof rows)[number], withStaff: boolean) {
     mockUpdateClient.mockClear();
-    mockBuildClientEditPrefill.mockClear();
     mockUseVoucherPriceQuery = true;
     mockUseRealProviderPicker = true;
-    const contract = signedContract(contractPrefill);
-    const common = { ...contract, type, secondaryEmployee: null, providers: [providers[0]] };
-    const client = projection === "none" ? legacy({ ...common, providers: undefined })
-      : projection === "unconfirmed" ? unconfirmed(common)
-      : confirmed({ ...common, babyAssignments: twins.map((baby) => ({ ...baby, providerSlot: 0 })) });
-
-    // Seed settled query results before opening the form. The pending queries
-    // stay in flight through save, so neither response changes the row mid-test.
+    const common = {
+      ...noProviders, ...signedContract(withStaff ? namedPeople : {}),
+      type, dueDate: "2026-10-30",
+    };
+    const client = projection === "none" ? legacy({ ...common, providers: undefined, babyAssignments: undefined })
+      : projection === "unconfirmed" ? unconfirmed(common) : confirmed(common);
     const queryClient = newWizardQueryClient();
-    const effectiveYear = years === "pending" ? 2026 : 2025;
-    const priceKey = voucherQueryKeys.voucherPriceInfos(type, effectiveYear);
-    if (years === "pending") getYears.mockImplementation(() => new Promise(() => {}));
-    else queryClient.setQueryData(voucherQueryKeys.voucherYears, [effectiveYear]);
-    if (price === "pending") getPrice.mockImplementation(() => new Promise(() => {}));
-    else queryClient.setQueryData(priceKey, price === "empty" ? [] : mockPrices[type]);
+    const priceKey = voucherQueryKeys.voucherPriceInfos(type, 2026);
+    const finishYears = years === "pending" ? deferVoucherYears() : undefined;
+    if (!finishYears) queryClient.setQueryData(voucherQueryKeys.voucherYears, mockYears);
 
-    const { unmount } = await open(client, queryClient);
+    // A pending catalog has visible provisional admission. Its eventual
+    // settled response is empty, which must not be replaced by the first data.
+    const initialPrices = price === "empty" ? [] : mockPrices[type];
+    mockAllPrices = { data: initialPrices, isFetching: price === "pending" };
+    queryClient.setQueryData(priceKey, initialPrices);
+    const pendingPrices = price === "pending" ? deferred<VoucherPriceInfo[]>() : undefined;
+    const priceFetch = pendingPrices
+      ? queryClient.fetchQuery({ queryKey: priceKey, queryFn: () => pendingPrices.promise, staleTime: 0 })
+      : undefined;
+
+    const { unmount, refresh } = await open(client, queryClient);
     try {
-      await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalled());
-      expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status)
-        .toBe(years === "pending" ? "pending" : "success");
-      expect(queryClient.getQueryState(priceKey)?.status).toBe(price === "pending" ? "pending" : "success");
+      const pending = Boolean(finishYears || pendingPrices);
+      // An address-only control with no staff candidates can leave immediately.
       choose(field("address"), editedAddress);
       next();
-      expect(provider(0)).toHaveDisplayValue("박주");
-      // The picker unmounts on the save step. Observe it just before leaving this step.
-      const picker = screen.getByLabelText<HTMLInputElement>("보조 제공인력 1");
-      const secondaryPicker = { value: picker.value, enabled: picker.matches(":enabled") };
-      next();
-      await act(async () => {
-        const button = screen.queryByRole("button", { name: "저장" });
-        if (button) fireEvent.click(button);
+      expect(field("type")).toBeVisible();
+      if (withStaff && pending) {
+        expectWaiting(waitingAction());
+        fireEvent.click(waitingAction());
+        expect(mockUpdateClient).not.toHaveBeenCalled();
+        expect(screen.queryByRole("button", { name: "저장" })).not.toBeInTheDocument();
+        await tick(9500);
+        expectWaiting(waitingAction());
+        await tick(500);
+        await waitFor(() => expect(primaryButton()).toBeEnabled(), { timeout: 300 });
+        await tick(2000);
+        await act(async () => {
+          finishYears?.([2026]);
+          pendingPrices?.resolve([]);
+        });
+        if (pendingPrices) mockAllPrices = { data: [], isFetching: false };
+        refresh();
+        await tick(20);
+      } else {
+        await waitFor(() => expect(primaryButton()).toBeEnabled());
+      }
+      const shown = ["주 제공인력", "보조 제공인력 1"].flatMap((label, slot) => {
+        const input = screen.getByLabelText<HTMLInputElement>(label);
+        const employee = mockEmployees.find(({ name }) => name === input.value);
+        if (!input.matches(":enabled")) expect(input).toHaveValue("");
+        return employee && input.matches(":enabled") ? [{ slot, employeeId: employee.id }] : [];
       });
+      next();
+      await act(async () => { save(); });
       const body: UpdateClientDto | undefined = dto();
-      if (body) expect(body.address).toBe(editedAddress);
-      return { body, patched: mockUpdateClient.mock.calls.length > 0, refusals: refusalMessages(), secondaryPicker };
+      const submitted = body?.providers ?? [body?.primaryEmployeeId, body?.secondaryEmployeeId].flatMap((employeeId, slot) =>
+        employeeId == null ? [] : [{ slot, employeeId }],
+      );
+      return { body, patches: mockUpdateClient.mock.calls.length, refusals: refusalMessages(), shown, submitted };
     } finally {
       unmount();
+      pendingPrices?.resolve([]);
+      await priceFetch;
       queryClient.clear();
     }
   }
 
   it.each(rows)("$projection / $type / price $price / years $years", async (row) => {
-    const control = await addressEdit(row, {});
-    const prefilled = await addressEdit(row, { secondaryEmployeeName: "이보조" });
+    jest.useFakeTimers();
+    const control = await addressEdit(row, false);
+    const prefilled = await addressEdit(row, true);
 
-    // I1: prefill cannot turn an address-only save into a refusal.
-    expect(prefilled.patched).toBe(control.patched);
-    expect(control.refusals).toEqual(expect.arrayContaining(prefilled.refusals));
+    // I1: a staff-bearing contract does not introduce a refusal.
+    expect(control.body).toEqual(addressOnlySave);
+    expect(control.patches).toBe(1);
+    expect(prefilled.patches).toBe(control.patches);
+    expect(prefilled.refusals).toEqual(control.refusals);
+    expect(prefilled.body?.address).toBe(editedAddress);
 
-    // I2: a legacy row must visibly prefill and send the secondary, even with pending lookups.
-    const secondarySlot = prefilled.body?.providers?.find(({ slot }) => slot === 1);
-    expect(secondarySlot).toBeUndefined();
-    if (row.projection === "none") {
-      expect({
-        picker: prefilled.secondaryPicker,
-        body: prefilled.body,
-      }).toEqual({
-        picker: { value: "이보조", enabled: true },
-        body: { address: editedAddress, secondaryEmployeeId: 13 },
-      });
-    } else {
-      const capacityLocksSecondary = row.type === "B가1형" && row.price === "admitting";
-      expect(prefilled.secondaryPicker).toEqual({ value: "", enabled: !capacityLocksSecondary });
-      expect(prefilled.body ?? {}).not.toHaveProperty("secondaryEmployeeId");
-    }
+    // I2: both slots are compared, whether the PATCH uses allocation or legacy fields.
+    expect(prefilled.submitted).toEqual(prefilled.shown);
+
+    // I3: the displayed team matches the settled expectation, or remains
+    // empty after a pending row's deadline (even after its late lookups settle).
+    expect(prefilled.shown.map(({ employeeId }) => employeeId)).toEqual(row.expected);
   });
 });
 
@@ -1133,34 +1167,6 @@ it("keeps a projected one-provider secondary empty and locked after the contract
   save();
   expect(await saved()).toEqual({ type: "B가1형" });
 });
-
-async function openLegacyBeforeContractSecondary(onTypeCommit: (refresh: () => void) => void) {
-  const contract = signedContract({ type: "B가2형", secondaryEmployeeName: "이보조" });
-  type ContractDocument = Awaited<ReturnType<typeof eformsignApi.getDocument>>;
-  let finishContract: (doc: ContractDocument) => void = () => {
-    throw new Error("Contract was not requested");
-  };
-  getContract.mockImplementationOnce(() => new Promise((resolve) => { finishContract = resolve; }));
-  const client = legacy({ ...contract, type: null });
-  get.mockResolvedValue({ data: client });
-
-  function WizardWithTypeObserver() {
-    const type = store((state) => state.type);
-    const [, refresh] = useReducer((n: number) => n + 1, 0);
-    // Commit the contract type before the page's passive secondary effect runs.
-    useLayoutEffect(() => {
-      if (type === "B가2형") onTypeCommit(refresh);
-    }, [type, refresh]);
-    return <NewClientPage />;
-  }
-
-  render(<QueryClientProvider client={newWizardQueryClient()}><WizardWithTypeObserver /></QueryClientProvider>);
-  await waitFor(() => expect(field("name")).toHaveValue(client.name));
-  await waitFor(() => expect(getContract).toHaveBeenCalledWith(client.eDocId));
-  go(1);
-  expect(provider(1)).toHaveDisplayValue("미배정");
-  await act(async () => finishContract({} as ContractDocument));
-}
 
 it("discards a late contract and gives a switched client its own full deadline", async () => {
   jest.useFakeTimers();
