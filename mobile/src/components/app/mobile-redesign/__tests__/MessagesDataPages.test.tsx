@@ -923,6 +923,70 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
     }));
   });
 
+  it("keeps the history resend recipient and labels while closing", async () => {
+    const original = window.getComputedStyle.bind(window);
+    const style = jest.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const computed = original(element);
+      if (element.getAttribute("data-component")?.endsWith("_retry-modal")) {
+        // Radix reads a live animation name in the browser. JSDOM returns a snapshot.
+        Object.defineProperty(computed, "animationName", {
+          get: () => element.getAttribute("data-state") === "closed" ? "test-exit" : "none",
+        });
+      }
+      return computed;
+    });
+    try {
+      mockUseMessageHistory.mockReturnValue({
+        isLoading: false, isError: false,
+        data: [{ ...sentRecord, status: "failed", errorMessage: "실패" }],
+      });
+      const user = userEvent.setup();
+      render(<MessagesHistoryPage />);
+      await user.click(screen.getByRole("button", { name: /김문자/ }));
+      await user.click(screen.getByRole("button", { name: "재발송" }));
+      const dialog = screen.getByRole("dialog", { name: "메시지를 다시 보낼까요?" });
+      const copy = "김문자 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?";
+      expect(dialog).toHaveAccessibleDescription(copy);
+      fireEvent.click(within(dialog).getByRole("button", { name: "취소" }));
+
+      expect(dialog).toBeInTheDocument();
+      expect(dialog).toHaveAttribute("data-state", "closed");
+      const content = within(dialog);
+      expect(content.getByText(copy)).toHaveClass("text-balance");
+      expect(content.getByText("메시지를 다시 보낼까요?")).toHaveClass("sr-only");
+      expect(content.getByText("취소")).toBeInTheDocument();
+      expect(content.getByText("재발송")).toBeInTheDocument();
+    } finally {
+      style.mockRestore();
+    }
+  });
+
+  it("shows the next history resend recipient and retries the next log after reopening", async () => {
+    const failedRecord = { ...sentRecord, id: 77, status: "failed" as const, errorMessage: "실패" };
+    const next = { ...failedRecord, id: 78, recipientName: "다음 수신자" };
+    const mutateAsync = jest.fn().mockResolvedValue({ ...next, status: "pending" });
+    mockUseRetryMessageHistory.mockReturnValue({ mutateAsync, isPending: false });
+    mockUseMessageHistory.mockReturnValue({
+      isLoading: false, isError: false, data: [failedRecord, next],
+    });
+    const user = userEvent.setup();
+    render(<MessagesHistoryPage />);
+    await user.click(screen.getByRole("button", { name: /김문자/ }));
+    await user.click(screen.getByRole("button", { name: "재발송" }));
+    const first = screen.getByRole("dialog", { name: "메시지를 다시 보낼까요?" });
+    expect(first).toHaveAccessibleDescription("김문자 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?");
+    await user.click(within(first).getByRole("button", { name: "취소" }));
+
+    await user.click(screen.getByRole("button", { name: "발송 기록 목록으로 돌아가기" }));
+    await user.click(await screen.findByRole("button", { name: /다음 수신자/ }));
+    await user.click(screen.getByRole("button", { name: "재발송" }));
+    const second = screen.getByRole("dialog", { name: "메시지를 다시 보낼까요?" });
+    expect(second).toHaveAccessibleDescription("다음 수신자 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?");
+    await user.click(within(second).getByRole("button", { name: "재발송" }));
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledWith(78));
+    expect(mutateAsync).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["checking", "exhausted"])("shows a resent success badge in list and SlidingCard header despite %s lookup and never retries", async historyLookup => {
     const user = userEvent.setup();
     const mutateAsync = jest.fn();

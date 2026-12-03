@@ -156,6 +156,62 @@ describe("ClientFormDialog start-date confirmation", () => {
         update: updateMutateAsync,
     });
 
+    const documentTitle = "확인이 필요해요";
+    const contractList = "계약서와 달라지는 수정 사항";
+    const recordList = "제공기록지와 달라지는 수정 사항";
+    const completedDocuments = { documentStatus: "completed", serviceRecordCompleted: true } as const;
+
+    const openDocumentConfirmation = async (endDate: string) => {
+        fireEvent.change(input("endDate"), { target: { value: endDate } });
+        fireEvent.click(button("저장"));
+        return screen.findByRole("dialog", { name: documentTitle });
+    };
+
+    it("keeps the document question and both change lists while the edit dialog exits", async () => {
+        const original = window.getComputedStyle.bind(window);
+        const style = jest.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+            const computed = original(element);
+            if (element.getAttribute("data-component") === `${base}_document-change-confirmation`) {
+                // Radix expects a live computed style, unlike the snapshot in JSDOM.
+                Object.defineProperty(computed, "animationName", {
+                    get: () => element.getAttribute("data-state") === "closed" ? "test-exit" : "none",
+                });
+            }
+            return computed;
+        });
+        try {
+            await renderDialog(completedDocuments);
+            const dialog = await openDocumentConfirmation("2026-11-15");
+            const copy = "계약서와 제공기록지 전자문서가 완료된 상태여서 전자문서는 변경할 수 없어요. 그래도 수정할까요?";
+            expect(dialog).toHaveAccessibleDescription(copy);
+            fireEvent.click(within(dialog).getByRole("button", { name: "취소" }));
+
+            expect(dialog).toBeInTheDocument();
+            expect(dialog).toHaveAttribute("data-state", "closed");
+            expect(within(dialog).getByText(copy)).toBeInTheDocument();
+            expect(within(dialog).getByText(contractList)).toBeInTheDocument();
+            expect(within(dialog).getByText(recordList)).toBeInTheDocument();
+            expect(within(dialog).getAllByText("2026.11.15", { selector: "strong" })).toHaveLength(2);
+        } finally {
+            style.mockRestore();
+        }
+    });
+
+    it("uses the next document question and change lists after reopening the edit confirmation", async () => {
+        await renderDialog(completedDocuments);
+        const first = await openDocumentConfirmation("2026-11-15");
+        expect(within(first).getByText(recordList)).toBeInTheDocument();
+        fireEvent.click(within(first).getByRole("button", { name: "취소" }));
+
+        fireEvent.change(input("phone"), { target: { value: "010-1234-9876" } });
+        const second = await openDocumentConfirmation("2026-11-13");
+        expect(second).toHaveAccessibleDescription("계약서 전자문서가 완료된 상태여서 전자문서는 변경할 수 없어요. 그래도 수정할까요?");
+        expect(within(second).getByText(contractList)).toBeInTheDocument();
+        expect(within(second).getByText("010-1234-9876", { selector: "strong" })).toBeInTheDocument();
+        expect(within(second).queryByText(recordList)).not.toBeInTheDocument();
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+    });
+
     it("disables saving a changed service period while the calendar is loading", async () => {
         const calendar = defaultCalendarHook();
         const refreshForSave = jest.fn(calendar.refreshForSave);

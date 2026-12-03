@@ -1,6 +1,10 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+
+import { useState } from 'react';
 
 import { VersionHistory } from './VersionHistory';
+
+const mockRollback = jest.fn();
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: () => ({ data: undefined, isLoading: false }),
@@ -9,7 +13,20 @@ jest.mock('@tanstack/react-query', () => ({
 jest.mock('../hooks', () => ({
   systemTemplateKeys: { versionDetail: jest.fn() },
   useTemplateVersions: () => ({ data: [{ versionNumber: 2, createdAt: '2026-11-18T00:00:00Z' }], isLoading: false }),
-  useRollbackTemplate: () => ({ isPending: false, mutateAsync: jest.fn() }),
+  useRollbackTemplate: () => {
+    const [isPending, setIsPending] = useState(false);
+    return {
+      isPending,
+      async mutateAsync(input: unknown) {
+        setIsPending(true);
+        try {
+          await mockRollback(input);
+        } finally {
+          setIsPending(false);
+        }
+      },
+    };
+  },
   useResetTemplate: () => ({ isPending: false, mutateAsync: jest.fn() }),
 }));
 
@@ -62,4 +79,28 @@ it('shows the last rollback text and labels until exit, then opens reset with it
   } finally {
     style.mockRestore();
   }
+});
+
+it('keeps confirmation open on Escape and Cancel while applying a rollback', async () => {
+  let finishRollback!: () => void;
+  mockRollback.mockImplementationOnce(() => new Promise<void>((resolve) => { finishRollback = resolve; }));
+  render(<VersionHistory templateKey="test-template" />);
+  fireEvent.click(screen.getByRole('button', { name: '버전 기록' }));
+  fireEvent.click(screen.getByTitle('이 버전으로 복원'));
+
+  const dialog = screen.getByRole('dialog', { name: '버전 복원' });
+  const cancel = within(dialog).getByRole('button', { name: '취소' });
+  fireEvent.click(within(dialog).getByRole('button', { name: '복원' }));
+  expect(mockRollback).toHaveBeenCalledWith({ key: 'test-template', versionNumber: 2 });
+  expect(dialog).toHaveAttribute('aria-busy', 'true');
+  expect(cancel).toBeDisabled();
+
+  fireEvent.click(cancel);
+  expect(dialog).toHaveAttribute('data-state', 'open');
+  fireEvent.keyDown(dialog, { key: 'Escape' });
+  expect(dialog).toBeInTheDocument();
+  expect(dialog).toHaveAttribute('data-state', 'open');
+
+  await act(async () => finishRollback());
+  expect(dialog).not.toBeInTheDocument();
 });

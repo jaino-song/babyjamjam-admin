@@ -759,6 +759,7 @@ export function ClientDetailContent({
   const resendMessageMutation = useResendMessageTriggerJob(client.id);
   const isRetryingMessage = retryMessageMutation.isPending || resendMessageMutation.isPending;
   const [messageRetryTarget, setMessageRetryTarget] = useState<{ key: string; log: ClientNotificationLogRecord } | null>(null);
+  const [shownRetryRecipient, setShownRetryRecipient] = useState("수신자");
   const retryLog = messageRetryTarget?.key === detailKey ? messageRetryTarget.log : null;
   const canRetryMessage = canManageBranchFeatures && (
     canRetryFailedHistory(selectedLog, true) || getResendableJobId(selectedLog) !== null
@@ -1480,7 +1481,7 @@ export function ClientDetailContent({
         open={retryLog !== null && activeTab === "message"}
         onOpenChange={(open) => { if (!open && !isRetryingMessage) setMessageRetryTarget(null); }}
         title="메시지를 다시 보낼까요?"
-        description={`${retryLog?.recipientName?.trim() || "수신자"} 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?`}
+        description={`${shownRetryRecipient} 고객에게 같은 메시지로 재발송합니다. 메시지를 다시 보낼까요?`}
         isDescriptionVisuallyHidden={false}
         approvalLabel="재발송"
         pendingLabel="재발송 중"
@@ -1531,7 +1532,12 @@ export function ClientDetailContent({
             isRetrying={isRetryingMessage}
             retryBlock={retryBlock}
             canOpenOwnerAdmin={canOpenOwnerAdmin}
-            onRetry={() => { if (selectedLog && !isRetryBlockedNotification(selectedLog) && canRetryMessage && !retryBlock) setMessageRetryTarget({ key: detailKey, log: selectedLog }); }}
+            onRetry={() => {
+              if (selectedLog && !isRetryBlockedNotification(selectedLog) && canRetryMessage && !retryBlock) {
+                setShownRetryRecipient(selectedLog.recipientName?.trim() || "수신자");
+                setMessageRetryTarget({ key: detailKey, log: selectedLog });
+              }
+            }}
           />
           </>
         ) : (

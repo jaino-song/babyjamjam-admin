@@ -232,6 +232,79 @@ describe('FilteredClientsDialog', () => {
         }
     });
 
+    it("keeps the delete failure title, hidden description and labels while closing", async () => {
+        mockFilteredClients = [mockClient];
+        mockDeleteMutateAsync.mockRejectedValueOnce(new Error("Delete failed"));
+        const error = jest.spyOn(console, "error").mockImplementation(() => {});
+        const original = window.getComputedStyle.bind(window);
+        const style = jest.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+          const computed = original(element);
+          if (element.getAttribute("data-component") === "mobile_notifications_filtered-clients_dialog_delete-approval") {
+            // Radix reads a live animation name in the browser. JSDOM returns a snapshot.
+            Object.defineProperty(computed, "animationName", {
+              get: () => element.getAttribute("data-state") === "closed" ? "test-exit" : "none",
+            });
+          }
+          return computed;
+        });
+        try {
+            render(<FilteredClientsDialog open onClose={jest.fn()} filterType="starting-soon" />);
+            fireEvent.click(screen.getByText(mockClient.name));
+            fireEvent.click(within(screen.getByTestId("client-detail-modal")).getByText("고객 삭제"));
+            const approval = screen.getByRole("dialog", { name: "고객을 삭제하시겠습니까?" });
+            fireEvent.click(within(approval).getByRole("button", { name: "삭제" }));
+            const failure = await screen.findByRole("dialog", { name: "삭제하지 못했어요" });
+            const description = document.getElementById(failure.getAttribute("aria-describedby")!)!;
+            const copy = description.textContent;
+            expect(copy).toBeTruthy();
+            fireEvent.click(within(failure).getByRole("button", { name: "확인" }));
+
+            expect(failure).toBeInTheDocument();
+            expect(failure).toHaveAttribute("data-state", "closed");
+            const content = within(failure);
+            expect(content.getByText("삭제하지 못했어요")).toHaveClass("text-balance");
+            expect(content.getByText("삭제하지 못했어요")).not.toHaveClass("sr-only");
+            expect(description.textContent).toBe(copy);
+            expect(description).toHaveClass("sr-only");
+            expect(content.getByText("취소")).toBeInTheDocument();
+            expect(content.getByText("확인")).toBeInTheDocument();
+            expect(mockDeleteMutateAsync).toHaveBeenCalledTimes(1);
+        } finally {
+            style.mockRestore();
+            error.mockRestore();
+        }
+    });
+
+    it("opens a normal delete question for the next client after dismissing a failure", async () => {
+        const next = { ...mockClient, id: 2, name: "Next Client" };
+        mockFilteredClients = [mockClient, next];
+        mockDeleteMutateAsync.mockRejectedValueOnce(new Error("Delete failed")).mockResolvedValueOnce(undefined);
+        const error = jest.spyOn(console, "error").mockImplementation(() => {});
+        try {
+            render(<FilteredClientsDialog open onClose={jest.fn()} filterType="starting-soon" />);
+            const requestDelete = (name: string) => {
+                fireEvent.click(screen.getByText(name));
+                fireEvent.click(within(screen.getByTestId("client-detail-modal")).getByText("고객 삭제"));
+                return screen.getByRole("dialog", { name: "고객을 삭제하시겠습니까?" });
+            };
+            const first = requestDelete(mockClient.name);
+            fireEvent.click(within(first).getByRole("button", { name: "삭제" }));
+            const failure = await screen.findByRole("dialog", { name: "삭제하지 못했어요" });
+            fireEvent.click(within(failure).getByRole("button", { name: "취소" }));
+
+            const second = requestDelete(next.name);
+            const copy = "삭제한 고객은 목록에서 사라지고 복구할 수 없어요. 고객을 삭제하시겠어요?";
+            expect(second).toHaveAccessibleDescription(copy);
+            expect(within(second).getByText(copy)).toHaveClass("text-balance");
+            expect(within(second).getByRole("heading")).toHaveClass("sr-only");
+            fireEvent.click(within(second).getByRole("button", { name: "삭제" }));
+            await waitFor(() => expect(second).not.toBeInTheDocument());
+            expect(mockDeleteMutateAsync.mock.calls).toEqual([[mockClient.id], [next.id]]);
+        } finally {
+            error.mockRestore();
+        }
+    });
+
     describe('given user clicks close button', () => {
         it('should call onClose callback', () => {
             const mockOnClose = jest.fn();

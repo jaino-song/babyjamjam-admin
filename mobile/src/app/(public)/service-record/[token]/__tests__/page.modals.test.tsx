@@ -84,6 +84,19 @@ it.each([
     }
 });
 
+it("shows the exact submit question for a new service record", async () => {
+    render(<ServiceRecordPage />);
+    await waitFor(() => expect(screen.getByTestId("screen")).toHaveTextContent("overview"));
+    fireEvent.click(screen.getByText("new 2"));
+    expect(screen.getByTestId("screen")).toHaveTextContent("day");
+    fireEvent.click(screen.getByText("submit"));
+
+    const dialog = screen.getByRole("dialog", { name: "제출하시겠어요?" });
+    const copy = "확인하면 2회차 기록이 제출됩니다. 제출하시겠어요?";
+    expect(dialog).toHaveAccessibleDescription(copy);
+    expect(within(dialog).getByText(copy)).toHaveClass("text-balance");
+});
+
 it("keeps the date sheet's button sizes and close-button shape", async () => {
     await openEdit();
     fireEvent.click(screen.getByText("date"));
