@@ -144,6 +144,23 @@ describe("ClientEndDateChangeService", () => {
         });
     });
 
+    it("previews the handover refusal without a view when a projection is blocked", async () => {
+        const assignment = fixture(primary.caseId).assignments[0]!;
+        const source = fixture(primary.caseId, {
+            assignments: [
+                { ...assignment, endDate: trimDate, scheduleEndDate: trimDate, replaced: true },
+                { ...assignment, id: "successor", scheduleId: 22, startDate: endDate, scheduleStartDate: endDate },
+            ],
+            plannedSessions: [{}],
+        });
+        const { service } = harness({ cases: [primary] }, [source]);
+
+        expect(resolveServiceRecordScheduleProjection(source, KR_BUILTIN_CALENDAR).blockingReasons).not.toHaveLength(0);
+        expect(await service.preview(branchId, clientId, { endDate: trimDate })).toMatchObject({
+            kind: "REFUSED", decisionKey: null, refusal: { code: "REQUEST_CONFLICT" }, preview: null,
+        });
+    });
+
     it("does not load retired cases but refuses an end before their submitted dates", async () => {
         const { service, repository } = harness({ cases: [retired, sibling] });
         const preview = await service.preview(branchId, clientId, { endDate: trimDate });

@@ -68,6 +68,10 @@ function indexesAscending(left: number, right: number): number {
     return left - right;
 }
 
+function endsBeforeLiveScheduleStart(cases: ClientEndDateChangeCase[], requestedEndDate: string): boolean {
+    return cases.some(({ liveScheduleStartDate }) => liveScheduleStartDate !== null && liveScheduleStartDate > requestedEndDate);
+}
+
 function evaluateTrim(cases: ClientEndDateChangeCase[], endDate: string, count: number):
     | { kind: "trim"; cases: TrimCase[] }
     | { kind: "blocked_projection" }
@@ -172,7 +176,7 @@ export function classifyClientEndDateChange(input: ClientEndDateChangeInput): Cl
         if (submittedDates.some((date) => date > requestedEndDate)) {
             return refuse("SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION");
         }
-        if (cases.some(({ liveScheduleStartDate }) => liveScheduleStartDate !== null && liveScheduleStartDate > requestedEndDate)) {
+        if (endsBeforeLiveScheduleStart(cases, requestedEndDate)) {
             return refuse("REQUEST_CONFLICT");
         }
 
@@ -250,10 +254,13 @@ export function buildClientEndDateChangeView({
     if (!primary || startDate === null || endDate === null) return null;
 
     const count = primary.source.requiredSessionCount;
-    // Rules 8a and 8c both use REQUEST_CONFLICT, but only the first failing
-    // check in rank order can decide whether a projection refusal has a view.
-    const blockedProjection = classification.kind === "REFUSED" && classification.refusalCode === "REQUEST_CONFLICT"
-        && count !== null && evaluateTrim(cases.map(clientEndDateChangeCase), requestedEndDate, count).kind === "blocked_projection";
+    const conflictCases = classification.kind === "REFUSED" && classification.refusalCode === "REQUEST_CONFLICT"
+        ? cases.map(clientEndDateChangeCase) : null;
+    // A live-schedule conflict wins before any trim check. Otherwise, only a
+    // projection blocker as the first failing trim check in rank order gives a view.
+    const blockedProjection = conflictCases !== null && count !== null
+        && !endsBeforeLiveScheduleStart(conflictCases, requestedEndDate)
+        && evaluateTrim(conflictCases, requestedEndDate, count).kind === "blocked_projection";
     if (!blockedProjection && classification.kind !== "TRIM" && classification.kind !== "EXTEND") return null;
 
     const trimByCase = new Map(classification.trim?.map((trim) => [trim.caseId, trim]));
