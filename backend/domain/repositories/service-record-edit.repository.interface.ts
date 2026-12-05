@@ -670,6 +670,7 @@ export interface ClientEndDateChangeFacts {
     };
     cases: Array<{ caseId: string; status: string; babyId: string | null; documentsBlockTrim: boolean; submittedDates: string[] }>;
     babies: Array<{ id: string; active: boolean }>;
+    hasArchivedSubmission: boolean;
 }
 
 export interface IServiceRecordEditRepository {

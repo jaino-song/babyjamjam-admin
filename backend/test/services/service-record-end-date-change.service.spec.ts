@@ -70,6 +70,7 @@ describe("ServiceRecordEndDateChangeService", () => {
                 },
                 babies: [],
                 cases: sources.map(({ caseId }) => ({ caseId, status: "IN_PROGRESS", babyId: null, documentsBlockTrim: false, submittedDates: [] })),
+                hasArchivedSubmission: false,
             },
             cases: sources.map((source) => ({ source, projection: { entries: [], blockingReasons: [], source: "legacy" } })),
         });

@@ -2345,6 +2345,14 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 orderBy: { ordinal: "asc" },
             }),
         ]);
+        const hasArchivedSubmission = cases.length > 0 && (await db.service_record_day_archive.findFirst({
+            where: {
+                ...scope,
+                serviceRecordCaseId: { in: cases.map(({ id }) => id) },
+                payload: { path: ["locked"], equals: true },
+            },
+            select: { id: true },
+        })) !== null;
         return {
             client: {
                 startDate: dateOnly(client.startDate),
@@ -2364,6 +2372,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 submittedDates: days.flatMap(({ serviceDate }) => dateOnly(serviceDate) ?? []),
             }))),
             babies,
+            hasArchivedSubmission,
         };
     }
 

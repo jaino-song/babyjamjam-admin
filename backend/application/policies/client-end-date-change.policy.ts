@@ -39,6 +39,7 @@ export interface ClientEndDateChangeInput {
     calendar: Pick<KrBusinessDayCalendar, "isBusinessDay" | "shiftBusinessDays" | "calcEndDateBusinessDays">;
     finalizedCaseCount: number;
     retiredSubmittedDates: string[];
+    archivedSubmission: boolean;
     cases: ClientEndDateChangeCase[];
 }
 
@@ -156,7 +157,7 @@ export function classifyClientEndDateChange(input: ClientEndDateChangeInput): Cl
         const submittedDates = cases.flatMap(({ rows }) =>
             rows.filter(({ submitted }) => submitted).map(({ serviceDate }) => serviceDate));
         submittedDates.push(...retiredSubmittedDates);
-        if (submittedDates.length === 0) {
+        if (submittedDates.length === 0 && !input.archivedSubmission) {
             const nextStart = calcStartDateBusinessDays(calendar, requestedEndDate, count);
             if (!nextStart) return refuse("CLIENT_SERVICE_PERIOD_UNCOMPUTABLE");
             if (nextStart === startDate
@@ -209,7 +210,7 @@ function assignmentPeriods(
     requestedEndDate: string,
 ): ServiceRecordEditPreviewAssignmentPeriod[] {
     const live = source.assignments
-        .filter(({ replaced, scheduleTerminatedAt, id }) => !replaced && scheduleTerminatedAt === null && id !== null)
+        .filter(({ replaced, scheduleTerminatedAt }) => !replaced && scheduleTerminatedAt === null)
         .sort((a, b) => (b.scheduleId ?? -Infinity) - (a.scheduleId ?? -Infinity))[0];
     if (!live || live.id === null || live.endDate === requestedEndDate) return [];
     return [{
