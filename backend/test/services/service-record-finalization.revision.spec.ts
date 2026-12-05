@@ -1065,7 +1065,10 @@ describe("ServiceRecordFinalizationService after an end-date trim", () => {
             signatureMetadata: { sessions: sessions.map(({ sessionIndex, locked }) => ({ sessionIndex, locked })) },
             documentScope: {}, completeness: "partial",
         };
-        const result = trimServiceRecordRevision({ payload, plannedSessions, requiredSessionCount });
+        const result = trimServiceRecordRevision({
+            payload, plannedSessions, requiredSessionCount,
+            endDate: plannedSessions[17]!.serviceDate, previousEndDate: payload.endDate,
+        });
         if (!result) throw new Error("Expected trimmed revision");
 
         const toDate = (serviceDate: string) => new Date(serviceDate + "T00:00:00.000Z");

@@ -22,18 +22,21 @@ function fixture() {
         signatureMetadata: { scope: "stored", sessions: sessions.map(({ sessionIndex, locked }) => ({ sessionIndex, locked })) },
         documentScope: { evidence: "unverified" }, completeness: "partial",
     };
-    return { payload, plannedSessions: structuredClone(plannedSessions), requiredSessionCount: 18 };
+    return {
+        payload, plannedSessions: structuredClone(plannedSessions), requiredSessionCount: 18,
+        endDate: "2026-04-18", previousEndDate: "2026-04-22",
+    };
 }
 
 describe("trimServiceRecordRevision", () => {
-    it("trims only the session arrays and count, preserving kept entries and inputs", () => {
+    it("updates the end date, session arrays and count, preserving kept entries and inputs", () => {
         const input = fixture();
         const original = structuredClone(input);
         const { payload, plannedSessions } = input;
         const result = trimServiceRecordRevision(input);
 
         expect(result?.payload).toEqual({
-            ...payload, requiredSessionCount: 18, plannedSessions: payload.plannedSessions.slice(0, 18),
+            ...payload, requiredSessionCount: 18, endDate: input.endDate, plannedSessions: payload.plannedSessions.slice(0, 18),
             sessions: payload.sessions.slice(0, 3), newSessions: [],
             signatureMetadata: { ...payload.signatureMetadata, sessions: payload.signatureMetadata.sessions.slice(0, 3) },
         });
@@ -61,12 +64,37 @@ describe("trimServiceRecordRevision", () => {
         }
     });
 
+    it("writes the new end date into the successor and keeps the start date", () => {
+        const input = fixture();
+        expect(trimServiceRecordRevision(input)?.payload).toMatchObject({
+            endDate: input.endDate, startDate: input.payload.startDate,
+        });
+    });
+
+    it("uses the client's previous end date in the before-snapshot, not the old payload's", () => {
+        const plannedSessions = ["2026-04-03", "2026-04-06", "2026-04-07", "2026-04-08"]
+            .map((serviceDate, index) => ({ sessionIndex: index + 1, serviceDate }));
+        const result = trimServiceRecordRevision({
+            payload: { plannedSessions, startDate: "2026-04-03", endDate: "2026-04-08" }, plannedSessions,
+            requiredSessionCount: 3, previousEndDate: "2026-04-10", endDate: "2026-04-07",
+        });
+
+        expect(result?.beforeSnapshot).toHaveProperty("endDate", "2026-04-10");
+        expect(result?.payload).toHaveProperty("endDate", "2026-04-07");
+    });
+
+    it("falls back to the payload's end date when the previous one is null", () => {
+        const input = fixture();
+        expect(trimServiceRecordRevision({ ...input, previousEndDate: null })?.beforeSnapshot)
+            .toHaveProperty("endDate", input.payload.endDate);
+    });
+
     it("projects only the history fields and fingerprints from the previous revision", () => {
         const input = fixture();
         const { payload, plannedSessions } = input;
         const result = trimServiceRecordRevision(input);
         expect(result?.beforeSnapshot).toEqual({
-            snapshotVersion: 1, startDate: payload.startDate, endDate: payload.endDate, header: payload.header, plannedSessions,
+            snapshotVersion: 1, startDate: payload.startDate, endDate: input.previousEndDate, header: payload.header, plannedSessions,
             sessions: payload.sessions.map(({ sessionIndex, serviceDate, answers, etcService, notes, paymentConfirmed,
                 employeeId, employeeNameSnapshot, clientSignature }) => ({
                 sessionIndex, serviceDate, answers, etcService, notes, paymentConfirmed, employeeId, employeeNameSnapshot,
@@ -95,7 +123,7 @@ describe("trimServiceRecordRevision", () => {
         const input = fixture();
         const sessions = input.payload.plannedSessions;
         expect(trimServiceRecordRevision({ ...input, payload: { sessions } })?.payload).toEqual({
-            requiredSessionCount: 18, sessions: sessions.slice(0, 18),
+            requiredSessionCount: 18, endDate: input.endDate, sessions: sessions.slice(0, 18),
         });
         expect(trimServiceRecordRevision({ ...input, payload: { sessions, plannedSessions: null } })).toBeNull();
     });
@@ -104,7 +132,9 @@ describe("trimServiceRecordRevision", () => {
         const input = fixture();
         const payload = { plannedSessions: input.plannedSessions, newSessions: null, signatureMetadata: { sessions: {} } };
         const result = trimServiceRecordRevision({ ...input, payload });
-        expect(result?.payload).toEqual({ ...payload, requiredSessionCount: 18, plannedSessions: input.plannedSessions.slice(0, 18) });
+        expect(result?.payload).toEqual({
+            ...payload, requiredSessionCount: 18, endDate: input.endDate, plannedSessions: input.plannedSessions.slice(0, 18),
+        });
         expect(result?.beforeSnapshot).toHaveProperty("sessions", []);
     });
 
@@ -135,14 +165,15 @@ describe("trimServiceRecordRevision", () => {
     });
 
     it("shows only sessions 19 and 20 in history with no signature change", () => {
-        const result = trimServiceRecordRevision(fixture());
+        const input = fixture();
+        const result = trimServiceRecordRevision(input);
         if (!result) throw new Error("Expected trimmed revision");
         const changes = buildServiceRecordRevisionChanges({
             ...result, id: "new-revision", revisionNumber: 2, confirmedAt: new Date("2026-04-06T00:00:00Z"), formVersionAtConfirm: 1,
         });
-        expect(changes.basicInfo).toEqual([]);
+        expect(changes.basicInfo).toEqual([{ path: "period.endDate", before: input.previousEndDate, after: input.endDate }]);
         expect(changes.sessions.map(({ sessionIndex }) => sessionIndex)).toEqual([19, 20]);
-        expect(changes.sessions).toMatchObject([{ kind: "removed" }, { serviceDateAfter: null }]);
+        expect(changes.sessions).toMatchObject([{ kind: "removed" }, { kind: "removed", serviceDateAfter: null }]);
         expect(changes.sessions.flatMap(({ changes }) => changes.map(({ path }) => path))).not.toContain("session.clientSignature");
     });
 });

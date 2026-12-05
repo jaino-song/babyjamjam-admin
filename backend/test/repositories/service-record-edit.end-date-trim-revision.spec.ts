@@ -9,7 +9,9 @@ const newRevisionId = "44444444-4444-4444-8444-444444444444";
 const actorUserId = "55555555-5555-4555-8555-555555555555";
 const clientId = 19;
 const requiredSessionCount = 18;
-const input = { branchId, clientId, serviceRecordCaseId, expectedRevisionId, actorUserId, requiredSessionCount };
+const endDate = "2026-04-18";
+const previousEndDate = "2026-04-22";
+const input = { branchId, clientId, serviceRecordCaseId, expectedRevisionId, actorUserId, requiredSessionCount, endDate, previousEndDate };
 
 const plannedSessions = Array.from({ length: 20 }, (_, index) => {
     const serviceDate = `2026-04-${String(index + 1).padStart(2, "0")}`;
@@ -77,10 +79,10 @@ describe("ServiceRecordEditRepository.appendEndDateTrimRevisionInTransaction", (
         expect(tx.service_record_revision.create).toHaveBeenCalledWith({ data: {
             branchId, serviceRecordCaseId, revisionNumber: 6, confirmedByUserId: actorUserId,
             provenance: oldRevision.provenance, formVersionAtConfirm: 3, snapshotReference: null,
-            payload: { ...oldRevision.payload, requiredSessionCount: 18, plannedSessions: trimmedPlan, sessions: oldRevision.payload.sessions.slice(0, 3) },
+            payload: { ...oldRevision.payload, requiredSessionCount: 18, endDate, plannedSessions: trimmedPlan, sessions: oldRevision.payload.sessions.slice(0, 3) },
             plannedSessions: trimmedPlan,
             beforeSnapshot: {
-                snapshotVersion: 1, startDate: oldRevision.payload.startDate, endDate: oldRevision.payload.endDate,
+                snapshotVersion: 1, startDate: oldRevision.payload.startDate, endDate: previousEndDate,
                 header: oldRevision.payload.header, plannedSessions,
                 sessions: oldRevision.payload.sessions.map(({ sessionIndex, serviceDate }) => ({
                     sessionIndex, serviceDate, answers: null, etcService: null, notes: null, paymentConfirmed: null,

@@ -2,7 +2,7 @@ import { ConflictException } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
 
 import type { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
-import { ServiceRecordEndDateChangeService } from "application/services/service-record-end-date-change.service";
+import { isEndDateOnlyChange, ServiceRecordEndDateChangeService } from "application/services/service-record-end-date-change.service";
 import type { IServiceRecordEditRepository, ServiceRecordEditSource } from "domain/repositories/service-record-edit.repository.interface";
 import { KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
 
@@ -178,6 +178,13 @@ describe("ServiceRecordEndDateChangeService", () => {
         expect(classify).not.toHaveBeenCalled();
     });
 
+    it("refuses a decided save that carries a mode with STALE, before classifying", async () => {
+        await expectConflict(service.resolveInTransaction(tx, {
+            ...input, requested: { ...input.requested, startDate: storedStart, startDateChangeMode: "MOVE" },
+        }), "CLIENT_END_DATE_CHANGE_STALE");
+        expect(classify).not.toHaveBeenCalled();
+    });
+
     it("accepts unchanged start, duration and service-day flags", async () => {
         await expect(service.resolveInTransaction(tx, {
             ...input, requested: {
@@ -210,8 +217,9 @@ describe("ServiceRecordEndDateChangeService", () => {
     describe("requiresDecisionInTransaction", () => {
         const { branchId, clientId, currentClient, requested, calendar } = input;
         const undecided = { branchId, clientId, currentClient, requested, calendar };
+        const startDateMetadata = { startDate: storedStart, startDateChangeMode: "MOVE" } as const;
 
-        it.each<Partial<ResolveInput["requested"]>>([
+        const nonEndDateOnlyOverrides: Partial<ResolveInput["requested"]>[] = [
             { endDate: undefined },
             { endDate: null },
             { endDate: new Date(storedEnd) },
@@ -220,13 +228,36 @@ describe("ServiceRecordEndDateChangeService", () => {
             { allowSaturdayService: true },
             { allowSundayService: true },
             { allowHolidayService: true },
-            { startDateChangeMode: "MOVE" },
             { hasAllocationInput: true },
-        ])("does not classify a non-end-date-only request %j", async (override) => {
+        ];
+        it.each(nonEndDateOnlyOverrides)("does not classify a non-end-date-only request %j", async (override) => {
             await expect(service.requiresDecisionInTransaction(tx, {
                 ...undecided, requested: { ...requested, ...override },
             })).resolves.toBe(false);
             expect(classify).not.toHaveBeenCalled();
+        });
+
+        it("requires a decision when only start-date metadata accompanies the end", async () => {
+            classifyAs("SLIDE");
+            await expect(service.requiresDecisionInTransaction(tx, {
+                ...undecided, requested: { ...requested, ...startDateMetadata },
+            })).resolves.toBe(true);
+            expect(classify).toHaveBeenCalledTimes(1);
+        });
+
+        it("a changed start with a mode is still not end-date-only", async () => {
+            await expect(service.requiresDecisionInTransaction(tx, {
+                ...undecided, requested: { ...requested, ...startDateMetadata, startDate: new Date("2026-04-06") },
+            })).resolves.toBe(false);
+            expect(classify).not.toHaveBeenCalled();
+        });
+
+        it("isEndDateOnlyChange follows the same rule", () => {
+            expect(isEndDateOnlyChange({ currentClient, requested })).toBe(true);
+            expect(isEndDateOnlyChange({ currentClient, requested: { ...requested, ...startDateMetadata } })).toBe(true);
+            for (const override of nonEndDateOnlyOverrides) {
+                expect(isEndDateOnlyChange({ currentClient, requested: { ...requested, ...override } })).toBe(false);
+            }
         });
 
         it.each([
@@ -255,7 +286,9 @@ describe("ServiceRecordEndDateChangeService", () => {
     describe("applyTrimInTransaction", () => {
         const entry = { caseId: "c1", before: 20, after: 18, removedSessionIndexes: [19, 20] };
         const actorUserId = "actor";
-        const trimParams = { branchId, clientId, trim: [entry], actorUserId, calendar: KR_BUILTIN_CALENDAR };
+        const endDate = "2026-04-28";
+        const previousEndDate = "2026-04-30";
+        const trimParams = { branchId, clientId, trim: [entry], actorUserId, calendar: KR_BUILTIN_CALENDAR, endDate, previousEndDate };
         const caseWhere = { id: "c1", branchId, clientId };
         const dayWhere = { branchId, serviceRecordCaseId: "c1" };
 
@@ -432,7 +465,10 @@ describe("ServiceRecordEndDateChangeService", () => {
             expect(tx.service_record_case.update).toHaveBeenNthCalledWith(2, { where: { ...caseWhere, id: "c2" }, data });
         });
 
-        const expectedAppend = { branchId, clientId, serviceRecordCaseId: "c1", expectedRevisionId: "r1", requiredSessionCount: 18, actorUserId };
+        const expectedAppend = {
+            branchId, clientId, serviceRecordCaseId: "c1", expectedRevisionId: "r1", requiredSessionCount: 18, actorUserId,
+            endDate, previousEndDate,
+        };
         const revisedCase = { ...storedCase, currentRevisionId: "r1" };
         const createRevisedTx = () => {
             const tx = createTx();

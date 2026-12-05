@@ -737,6 +737,8 @@ export interface IServiceRecordEditRepository {
         expectedRevisionId: string;
         requiredSessionCount: number;
         actorUserId: string;
+        endDate: string;
+        previousEndDate: string | null;
     }): Promise<{ status: "appended"; revisionId: string; revisionNumber: number } | { status: "blocked" } | { status: "unreadable" }>;
     /** Read branch/client-scoped revision history and safe operation summaries. */
     /** Includes the advisory regeneration blocker for the current INITIAL generation. */

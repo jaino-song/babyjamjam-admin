@@ -41,11 +41,13 @@ function snapshotSession(value: Json): JsonObject {
 }
 
 export function trimServiceRecordRevision({
-    payload, plannedSessions, requiredSessionCount,
+    payload, plannedSessions, requiredSessionCount, endDate, previousEndDate,
 }: {
     payload: Json;
     plannedSessions: Json;
     requiredSessionCount: number;
+    endDate: string;
+    previousEndDate: string | null;
 }): { payload: Json; plannedSessions: Json; beforeSnapshot: Json } | null {
     if (!isPlainObject(payload) || !Array.isArray(plannedSessions)) return null;
     const vector = Object.prototype.hasOwnProperty.call(payload, "plannedSessions")
@@ -66,7 +68,7 @@ export function trimServiceRecordRevision({
         const index = sessionIndex(row);
         return index !== null && index <= requiredSessionCount;
     };
-    const trimmed: JsonObject = { ...payload, requiredSessionCount };
+    const trimmed: JsonObject = { ...payload, requiredSessionCount, endDate };
     for (const key of ["plannedSessions", "sessions", "newSessions"]) {
         const rows = payload[key];
         if (Array.isArray(rows)) trimmed[key] = rows.filter(keep);
@@ -82,7 +84,7 @@ export function trimServiceRecordRevision({
         beforeSnapshot: {
             snapshotVersion: 1,
             startDate: payload["startDate"] ?? null,
-            endDate: payload["endDate"] ?? null,
+            endDate: previousEndDate ?? payload["endDate"] ?? null,
             header: payload["header"] ?? null,
             plannedSessions,
             sessions: Array.isArray(oldSessions) ? oldSessions.map(snapshotSession) : [],
