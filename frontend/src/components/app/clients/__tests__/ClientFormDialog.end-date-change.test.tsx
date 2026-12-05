@@ -379,6 +379,23 @@ describe("ClientFormDialog end-date change", () => {
     expect(mockPatch.mock.calls[0][1]).toHaveProperty("allowBusinessDayMismatch", true);
   });
 
+  it("leaves focus alone when the service-period confirmation is cancelled without a server error", async () => {
+    mockPost.mockResolvedValueOnce({ data: none });
+    await openForm();
+    changeEnd();
+    save();
+    clickIn(await findDuration(), "취소");
+
+    expect(screen.queryByRole("dialog", { name: durationTitle })).not.toBeInTheDocument();
+    // Radix defers close autofocus until after the dialog unmounts.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    expect(screen.getByLabelText("종료일")).not.toHaveFocus();
+    expect(screen.queryByText(refusal.title)).not.toBeInTheDocument();
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(mockPatch).not.toHaveBeenCalled();
+  });
+
   it("keeps focus on the end date when the refusal follows the service-period confirmation", async () => {
     mockPost.mockResolvedValueOnce({ data: none }).mockResolvedValueOnce({ data: refused });
     await openForm();
