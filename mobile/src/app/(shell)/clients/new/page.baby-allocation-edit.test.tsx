@@ -40,6 +40,7 @@ let mockEmployeesError: boolean;
 type PriceLookup = { data: VoucherPriceInfo[]; isLoading?: boolean; isFetching?: boolean; isError?: boolean };
 let mockAllPrices: PriceLookup;
 let mockAllPricesByYear: Record<number, PriceLookup>;
+const mockObserveCatalog = jest.fn<void, [number | undefined]>();
 let mockTypePricesByYear: Record<number, Record<string, PriceLookup>>;
 let mockTypeDisabledPending: boolean;
 let mockMissingCatalogYear: number | undefined;
@@ -70,9 +71,12 @@ jest.mock("@/hooks/useVoucherData", () => {
   const actual = jest.requireActual<typeof import("@/hooks/useVoucherData")>("@/hooks/useVoucherData");
   return {
     ...actual,
-    useAllVoucherPrices: (year?: number) => year === undefined
-      ? { data: mockEmpty, isLoading: false, isFetching: false }
-      : mockAllPricesByYear[year] ?? mockAllPrices,
+    useAllVoucherPrices: (year?: number) => {
+      mockObserveCatalog(year);
+      return year === undefined
+        ? { data: mockEmpty, isDataComplete: false }
+        : { isDataComplete: true, ...(mockAllPricesByYear[year] ?? mockAllPrices) };
+    },
     useOutOfPocketPriceInfos: () => ({ data: mockSelfPayPrices }),
     useVoucherPriceInfos(type: string, year: number) {
       const query = actual.useVoucherPriceInfos(mockUseVoucherPriceQuery ? type : "", year);
@@ -285,6 +289,7 @@ beforeEach(() => {
   mockEmployeesError = false;
   mockAllPrices = { data: mockEmpty };
   mockAllPricesByYear = {};
+  mockObserveCatalog.mockClear();
   mockTypePricesByYear = {};
   mockTypeDisabledPending = false;
   mockMissingCatalogYear = undefined;
@@ -1510,6 +1515,91 @@ describe("contract prefill final-state publication", () => {
       await waitFor(() => expect(field("address")).toBeEnabled());
       expect(field("address")).toHaveValue("");
       expect(await saveAddressOnly()).toEqual(addressOnlySave);
+    });
+  });
+
+  describe("three observed proposal years", () => {
+    it("K1 publishes the settled third year reached through the fallback", async () => {
+      jest.useFakeTimers();
+      getYears.mockResolvedValue({ data: [2024, 2025, 2026] });
+      const finalRow = { ...row, type: "A가1형" };
+      mockAllPricesByYear = { 2024: { data: [] }, 2025: { data: [finalRow] }, 2026: admitted };
+      mockTypePricesByYear = { 2025: { [finalRow.type]: { data: [finalRow] } }, 2026: { [type]: admitted } };
+      const contractStart = "2024-12-26";
+      const { metadata, finish } = deferContract({ address, startDate: contractStart, ...prices });
+      await open({ ...emptyClient, ...metadata });
+      expectWaiting(field("address"));
+      await finish();
+      await tick(20);
+      expect(field("address")).toBeEnabled();
+      expect(readFields()).toMatchObject({
+        address, startDate: contractStart, endDate: "2025-01-09", type: finalRow.type, duration: 10, ...prices,
+      });
+    });
+
+    it("K2 observes one catalog when all three years resolve to the same key", async () => {
+      mockAllPrices = { ...admitted, isFetching: true };
+      const { metadata, finish } = deferContract({ address, startDate, ...prices });
+      const { refresh } = await open({ ...emptyClient, ...metadata });
+      await finish();
+      await waitFor(() => expect(mockObserveCatalog).toHaveBeenCalledWith(2026));
+      expect(mockObserveCatalog.mock.calls.slice(-3).flat().filter((year) => year !== undefined)).toEqual([2026]);
+      expectWaiting(field("address"));
+      mockAllPrices = admitted;
+      refresh();
+      await waitFor(() => expect(field("address")).toHaveValue(address));
+      expect(readFields()).toMatchObject({ address, ...dates, ...prices, duration: 10, type });
+    });
+
+    it("K3 observes the contract end year even with no start date", async () => {
+      jest.useFakeTimers();
+      years2026And2027();
+      const contractEnd = "2027-01-08";
+      const { metadata, finish } = deferContract({ address, endDate: contractEnd });
+      await open({ ...emptyClient, ...metadata });
+      await finish();
+      await tick(20);
+      expect(field("address")).toBeEnabled();
+      expect(readFields()).toMatchObject({ address, startDate: "", endDate: contractEnd });
+    });
+
+    it.each([
+      ["K4", { isFetching: true }],
+      ["K5", { isError: true }],
+    ])("%s ignores an unvisited catalog with status %j", async (_id, status) => {
+      jest.useFakeTimers();
+      years2026And2027();
+      mockAllPricesByYear[2027] = { data: [], ...status };
+      const sameYear = { startDate: "2026-11-02", endDate: "2026-11-13" };
+      const { metadata, finish } = deferContract({ address, ...sameYear, ...prices });
+      await open({ ...emptyClient, ...metadata });
+      await finish();
+      await tick(20);
+      expect(mockObserveCatalog).toHaveBeenCalledWith(2027);
+      expect(field("address")).toBeEnabled();
+      expect(readFields()).toMatchObject({ address, ...sameYear, ...prices, duration: 10, type });
+    });
+
+    it("K6 aborts immediately when the derived year falls outside the observed keys", async () => {
+      jest.useFakeTimers();
+      years2026And2027();
+      getYears.mockResolvedValue({ data: [2026, 2027, 2028] });
+      const hook = jest.mocked(useBusinessDayCalendar);
+      const result = hook();
+      const calendar = { ...result.calendar, calcEndDateBusinessDays: () => "2028-01-03" };
+      hook.mockReturnValue({ ...result, calendar: { ...calendar, withServiceDays: () => calendar } });
+      try {
+        const { metadata, finish } = deferContract({ address, startDate, ...prices });
+        await open({ ...emptyClient, ...metadata });
+        expectWaiting(field("address"));
+        await finish();
+        await tick(20);
+        expect(field("address")).toBeEnabled();
+        expect(readFields()).toEqual(emptyFields);
+        expect(mockObserveCatalog).not.toHaveBeenCalledWith(2028);
+      } finally {
+        hook.mockReturnValue(result);
+      }
     });
   });
 

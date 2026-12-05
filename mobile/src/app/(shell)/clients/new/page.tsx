@@ -143,6 +143,7 @@ type ContractPrefillWait = {
   sessionKey: string;
   deadline: number;
   fields: ReadonlySet<ContractPrefillField>;
+  proposalYears?: readonly [number, number?, number?];
 };
 
 function getAllocationSaveGate({
@@ -344,6 +345,21 @@ const findVoucherPriceByAmounts = (
 
 function isLookupBusy(lookup: { isLoading?: boolean; isFetching?: boolean }) {
   return lookup.isLoading || lookup.isFetching;
+}
+
+function useContractYearPrices(
+  year: number | undefined,
+  storedType: string,
+  canProposeType: boolean | undefined,
+  directType: string | undefined,
+  contractAmounts: Parameters<typeof findVoucherPriceByAmounts>[1] | undefined,
+) {
+  const catalog = useAllVoucherPrices(year);
+  const match = contractAmounts ? findVoucherPriceByAmounts(catalog.data ?? [], contractAmounts) : undefined;
+  const type = year === undefined ? "" : storedType ||
+    (canProposeType ? directType ?? resolveVoucherTypeValue(match?.type) ?? "" : "");
+  const typed = useVoucherPriceInfos(type, year);
+  return { year, catalog, match, type, typed };
 }
 
 function getContractDuration(
@@ -548,12 +564,22 @@ export default function NewClientPage() {
     (contractPrefill?.duration || hasContractPrices || store.fullPrice || store.grant || store.actualPrice)));
   const deriveEndDate = mayDeriveEndDate && mayChooseDuration;
   const startCalendarYear = Number(proposalStartDate.slice(0, 4));
-  const initialProposalYear = deriveEndDate ? resolveProposalYear(`${startCalendarYear}-01-01`) : undatedProposalYear;
-  const nextProposalYear = deriveEndDate ? resolveProposalYear(`${startCalendarYear + 1}-01-01`) : initialProposalYear;
+  const hasProposalStart = isStrictIsoDate(proposalStartDate);
+  const startProposalYear = hasProposalStart ? resolveProposalYear(`${startCalendarYear}-01-01`) : undefined;
+  const nextProposalYear = hasProposalStart ? resolveProposalYear(`${startCalendarYear + 1}-01-01`) : undefined;
+  const initialProposalYear = deriveEndDate ? startProposalYear ?? undatedProposalYear : undatedProposalYear;
   const voucherYearsBusy = isVoucherYearsLoading || isVoucherYearsFetching;
-  const proposalYearsKnown = contractDirect !== null && !voucherYearsBusy && !isVoucherYearsError;
-  const firstProposalYear = proposalYearsKnown ? initialProposalYear : undefined;
-  const firstProposalCatalog = useAllVoucherPrices(firstProposalYear);
+  const proposalYearsKnown = waiting !== null && contractDirect !== null && !voucherYearsBusy && !isVoucherYearsError;
+  useEffect(() => {
+    if (!waiting || waiting.proposalYears || !proposalYearsKnown) return;
+    const proposalYears = [
+      undatedProposalYear,
+      startProposalYear === undatedProposalYear ? undefined : startProposalYear,
+      nextProposalYear === undatedProposalYear || nextProposalYear === startProposalYear ? undefined : nextProposalYear,
+    ] as const;
+    // Once known, keep each observer on its year until this wait ends.
+    setContractWait((current) => current === waiting ? { ...current, proposalYears } : current);
+  }, [waiting, proposalYearsKnown, undatedProposalYear, startProposalYear, nextProposalYear]);
 
   // The calendar needs the actual dates, not the voucher lookup year's fallback.
   const calendarYears = useMemo(
@@ -1216,25 +1242,10 @@ export default function NewClientPage() {
   const preserveProposalDuration = !contractFields?.has("duration");
   const directType = resolveVoucherTypeValue(contractPrefill?.type);
   const canProposeType = contractFields?.has("type") && !store.type;
-  const firstMatch = hasContractPrices ? findVoucherPriceByAmounts(firstProposalCatalog.data ?? [], contractPrefill ?? {}) : undefined;
-  const firstProposalType = firstProposalYear === undefined ? "" : store.type ||
-    (canProposeType ? directType ?? resolveVoucherTypeValue(firstMatch?.type) ?? "" : "");
-  const firstTypePrices = useVoucherPriceInfos(firstProposalType, firstProposalYear);
-
-  const firstDuration = getContractDuration(store.duration, contractPrefill?.duration, firstMatch, preserveProposalDuration);
-  const firstHasDuration = firstDuration || (store.voucherClient && getVoucherDuration(
-    firstTypePrices.data, firstDuration, { ...store, ...contractDirect?.prices }, preserveProposalDuration,
-  ));
-  // If the first catalog yields no duration, there is no derived date to look up.
-  // Use the undated (or explicit end-date) year in that case, even if it falls outside the date pair.
-  const otherProposalYear = !firstHasDuration && !isLookupBusy(firstProposalCatalog) && !isLookupBusy(firstTypePrices)
-    && undatedProposalYear !== initialProposalYear ? undatedProposalYear : nextProposalYear;
-  const secondProposalYear = proposalYearsKnown && otherProposalYear !== firstProposalYear ? otherProposalYear : undefined;
-  const secondProposalCatalog = useAllVoucherPrices(secondProposalYear);
-  const secondMatch = hasContractPrices ? findVoucherPriceByAmounts(secondProposalCatalog.data ?? [], contractPrefill ?? {}) : undefined;
-  const secondProposalType = secondProposalYear === undefined ? "" : store.type ||
-    (canProposeType ? directType ?? resolveVoucherTypeValue(secondMatch?.type) ?? "" : "");
-  const secondTypePrices = useVoucherPriceInfos(secondProposalType, secondProposalYear);
+  const contractAmounts = hasContractPrices ? contractPrefill ?? undefined : undefined;
+  const firstYear = useContractYearPrices(waiting?.proposalYears?.[0], store.type, canProposeType, directType, contractAmounts);
+  const secondYear = useContractYearPrices(waiting?.proposalYears?.[1], store.type, canProposeType, directType, contractAmounts);
+  const thirdYear = useContractYearPrices(waiting?.proposalYears?.[2], store.type, canProposeType, directType, contractAmounts);
 
   const retirementConfirmation = confirmedBabyRetirementRef.current;
   const contractProposal = useMemo(() => {
@@ -1251,7 +1262,7 @@ export default function NewClientPage() {
     if (!hasCandidate) return { status: "abort" } as const;
     if (voucherYearsBusy) return null;
     if (isVoucherYearsError) return { status: "abort" } as const;
-    if (isEmployeesLoading || isEmployeesFetching || firstProposalYear === undefined || (!calendarReady && !calendarError)) return null;
+    if (isEmployeesLoading || isEmployeesFetching || !waiting.proposalYears || (!calendarReady && !calendarError)) return null;
 
     const buildPeriod = (
       patch: ContractPrefillPatch,
@@ -1283,19 +1294,18 @@ export default function NewClientPage() {
     };
 
     const visited = new Set<number>();
-    let year = firstProposalYear;
-    // There are at most two observed year keys. The third visit can only repeat a key.
-    for (let hop = 0; hop < 3; hop++) {
+    let year = initialProposalYear;
+    const observed = [firstYear, secondYear, thirdYear];
+    // Each hop must visit a fresh observed key, or the chain cannot settle.
+    for (;;) {
       if (visited.has(year)) return { status: "abort" } as const;
       visited.add(year);
-      const lookup = year === firstProposalYear
-        ? { catalog: firstProposalCatalog, typed: firstTypePrices, match: firstMatch, type: firstProposalType }
-        : year === secondProposalYear
-          ? { catalog: secondProposalCatalog, typed: secondTypePrices, match: secondMatch, type: secondProposalType }
-          : null;
-      if (!lookup || isLookupBusy(lookup.catalog) || isLookupBusy(lookup.typed)) return null;
+      const lookup = observed.find((entry) => entry.year === year);
+      if (!lookup) return { status: "abort" } as const;
+      if (isLookupBusy(lookup.catalog) || isLookupBusy(lookup.typed)) return null;
       // Only a year the resolution visits is a dependency of this proposal.
       if (lookup.catalog.isError || lookup.typed.isError) return { status: "abort" } as const;
+      if (lookup.catalog.isDataComplete === false) return null;
 
       const patch = { ...contractDirect.basic, ...contractDirect.prices };
       if (lookup.type && !store.type) patch.type = lookup.type;
@@ -1383,13 +1393,10 @@ export default function NewClientPage() {
         effectiveDuration: effective, pricesManuallyEdited: shouldUseContractPrices,
       } as const;
     }
-    return null;
   }, [
     waiting, contractPrefill, contractDirect, hasContractPrices, shouldUseContractPrices, store, preserveProposalDuration,
     isEmployeesLoading, isEmployeesFetching, voucherYearsBusy, isVoucherYearsError,
-    firstProposalYear, secondProposalYear, calendarReady, calendarError,
-    firstProposalCatalog, firstTypePrices, firstMatch, firstProposalType,
-    secondProposalCatalog, secondTypePrices, secondMatch, secondProposalType,
+    initialProposalYear, calendarReady, calendarError, firstYear, secondYear, thirdYear,
     outOfPocketPriceInfos, isOutOfPocketPriceLoading, isOutOfPocketPriceFetching,
     mayDeriveEndDate, serviceCalendar, proposalStartDate, voucherYear, voucherYears,
     providerIds, allocationSnapshot, employees, showsVoucherAllocation, historicalStaff, hasSavedAllocation,
