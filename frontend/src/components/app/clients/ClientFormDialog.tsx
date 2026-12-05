@@ -2208,7 +2208,10 @@ function ClientFormContent({
                 if (answer.kind === "NONE") return true;
                 setPendingDurationConfirmation(null);
                 if (answer.kind === "REFUSED" && !answer.preview) {
-                    if (answer.refusal) setErrorAndScroll(`${answer.refusal.title}. ${answer.refusal.detail}`);
+                    if (answer.refusal?.code === "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION") {
+                        setHasEndDateServerError(true);
+                        focusField("endDate");
+                    } else if (answer.refusal) setErrorAndScroll(`${answer.refusal.title}. ${answer.refusal.detail}`);
                     else setErrorAndScroll(normalizeApiError(null, { operation: "read" }).message);
                 } else {
                     setPendingEndDateChange({ endDate: normalizedEndDate, answer });

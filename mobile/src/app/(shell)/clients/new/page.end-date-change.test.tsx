@@ -348,6 +348,22 @@ describe("mobile client end-date change", () => {
     expect(dto).not.toHaveProperty("endDateChange");
   });
 
+  it("replaces the service-period dialog with a slide after duration confirmation", async () => {
+    preview.mockResolvedValueOnce(answer(none)).mockResolvedValueOnce(answer(slide));
+    await openEdit();
+    await save();
+
+    const durationModal = await dialog(durationTitle);
+    expect(preview).toHaveBeenCalledTimes(1);
+    await click(within(durationModal).getByRole("button", { name: "확인" }));
+
+    expect(await dialog(slideTitle)).toBeInTheDocument();
+    expect(durationModal).not.toBeInTheDocument();
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(preview).toHaveBeenNthCalledWith(2, 7, previewBody);
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+  });
+
   it("does not ask when the start changes too", async () => {
     await openEdit("2026-04-01");
     await save();

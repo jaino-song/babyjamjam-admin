@@ -288,17 +288,51 @@ describe("ClientFormDialog end-date change", () => {
     }));
   });
 
-  it("shows a refusal and saves nothing", async () => {
+  it("shows the submitted-session refusal on the end-date field and saves nothing", async () => {
     mockPost.mockResolvedValue({ data: refused });
     await openForm();
     changeEnd();
     save();
 
-    expect(await screen.findByText(refusal.title + ". " + refusal.detail)).toBeVisible();
+    const fieldError = await screen.findByText(refusal.title);
+    const endDateInput = screen.getByLabelText("종료일");
+    expect(fieldError).toBeVisible();
+    expect(endDateInput).toHaveAccessibleDescription(refusal.title);
+    expect(endDateInput).toHaveAttribute("aria-invalid", "true");
+    expect(endDateInput).toHaveFocus();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: slideTitle })).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: previewTitle })).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: durationTitle })).not.toBeInTheDocument();
     expect(mockPatch).not.toHaveBeenCalled();
+  });
+
+  it("shows other refusals in the summary", async () => {
+    const otherRefusal = createProblemDetails({
+      code: "CLIENT_END_DATE_NOT_SERVICE_DAY", status: 409, requestId: "req-end-date-other-refusal",
+    });
+    mockPost.mockResolvedValue({ data: { ...refused, refusal: otherRefusal } });
+    await openForm();
+    changeEnd();
+    save();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(`${otherRefusal.title}. ${otherRefusal.detail}`);
+    expect(screen.getByLabelText("종료일")).not.toHaveAttribute("aria-invalid", "true");
+    expect(screen.queryByText(refusal.title)).not.toBeInTheDocument();
+    expect(mockPatch).not.toHaveBeenCalled();
+  });
+
+  it("clears the field error on edit the same way as a save refusal", async () => {
+    mockPost.mockResolvedValue({ data: refused });
+    await openForm();
+    changeEnd();
+    save();
+
+    expect(await screen.findByText(refusal.title)).toBeVisible();
+    changeEnd(extendedEnd);
+
+    expect(screen.queryByText(refusal.title)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("종료일")).not.toHaveAttribute("aria-invalid");
   });
 
   it("shows blocking reasons without a confirm button", async () => {
