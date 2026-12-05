@@ -616,7 +616,11 @@ function deferContract(prefill: Record<string, unknown>) {
   const metadata = signedContract(prefill);
   const request = deferred<Awaited<ReturnType<typeof eformsignApi.getDocument>>>();
   getContract.mockImplementationOnce(() => request.promise);
-  return { metadata, finish: async () => { await act(async () => request.resolve({} as Awaited<typeof request.promise>)); } };
+  return {
+    metadata,
+    finish: async () => { await act(async () => request.resolve({} as Awaited<typeof request.promise>)); },
+    fail: async () => { await act(async () => request.reject(new Error("document failed"))); },
+  };
 }
 
 function expectWaiting(element: HTMLElement) {
@@ -1683,9 +1687,9 @@ describe("contract prefill final-state publication", () => {
     expect(store.getState().pricesManuallyEdited).toBe(false);
   });
 
-  it("does not replay a consumed table row into a saved price after duration was edited during the wait", async () => {
+  it("fills the saved price at the duration edit and does not replay it after the wait", async () => {
     years2026And2027();
-    const laterRow = { ...row, duration: "15" };
+    const laterRow = { ...row, duration: "15", fullPrice: "500" };
     mockTypePricesByYear[2026] = { [type]: { data: [row, laterRow] } };
     mockTypePricesByYear[2027] = { [type]: { data: [row, laterRow] } };
     const { metadata, finish } = deferContract({ startDate });
@@ -1694,16 +1698,269 @@ describe("contract prefill final-state publication", () => {
     }));
     next();
     choose(field("duration"), "15");
-    expect(field("fullPrice")).toHaveValue("100");
+    expect(field("fullPrice")).toHaveValue("500");
     await finish();
     await waitFor(() => expect(field("grant")).toHaveValue("300"));
     refresh();
-    expect(field("fullPrice")).toHaveValue("100");
-    expect(store.getState()).toMatchObject({ duration: 15, fullPrice: "100", grant: "300", actualPrice: "100" });
+    expect(field("fullPrice")).toHaveValue("500");
+    expect(store.getState()).toMatchObject({ duration: 15, fullPrice: "500", grant: "300", actualPrice: "100" });
     choose(field("duration"), "10");
     expect(field("fullPrice")).toHaveValue("400");
   });
 
+});
+
+describe("contract wait follows the no-contract control", () => {
+  type LegacyPatch = Extract<UpdateClientDto, { providers?: never }>;
+  const type = "B가2형";
+  const price10 = { fullPrice: "100", grant: "75", actualPrice: "25" };
+  const price15 = { fullPrice: "150", grant: "110", actualPrice: "40" };
+  const emptyPrices = { fullPrice: null, grant: null, actualPrice: null };
+  const row10 = mockPrices[type][0];
+  const row15 = { ...row10, id: 82, duration: "15", ...price15 };
+  const staff = { primaryEmployeeName: "새담당" };
+  const signedStaff = { primaryEmployeeId: 15 };
+  const addStaff = (patch: LegacyPatch): LegacyPatch => ({ ...patch, ...signedStaff });
+  const client = legacy({ dueDate: "2026-10-30", secondaryEmployee: mockEmployees[1] });
+  const missingPrimary = { ...client, primaryEmployee: null };
+  const period = (endDate: string, duration = 10, expectedEndDate: string | null = client.endDate) => ({
+    startDate: client.startDate, duration, endDate, expectedEndDate,
+  });
+  const durationEdit = { duration: 15, ...price15, endDate: "2026-11-20", pricesManuallyEdited: false };
+  const periodDialog = () => screen.queryByRole("dialog", { name: "서비스 기간 확인" });
+  const readForm = () => store.getState();
+  const select15 = () => choose(field("duration"), "15");
+  const saturday = () => fireEvent.click(screen.getByRole("button", { name: "토요일 서비스" }));
+  const waitingStaff = () => provider(0);
+
+  function advanceTo(step: number) {
+    while (store.getState().currentStep < step) {
+      const previous = store.getState().currentStep;
+      next();
+      expect(store.getState().currentStep).toBe(previous + 1);
+    }
+  }
+
+  async function compareWithControl(opening: Client, {
+    prefill = {},
+    outcome,
+    step = 1,
+    waitingControl,
+    interact,
+    during,
+    controlValues,
+    controlPatch,
+    signedValues,
+    signedPatch,
+    confirmPeriod = () => false,
+  }: {
+    prefill?: Record<string, unknown>;
+    outcome: "publish" | "failure" | "no candidate" | "limit";
+    step?: number;
+    waitingControl: () => HTMLElement;
+    interact?: () => void;
+    during?: (control: ReturnType<typeof readForm>) => void;
+    controlValues?: Partial<ReturnType<typeof readForm>>;
+    controlPatch: LegacyPatch;
+    signedValues?: Partial<ReturnType<typeof readForm>>;
+    signedPatch?: (control: LegacyPatch) => LegacyPatch;
+    confirmPeriod?: (withContract: boolean) => boolean;
+  }) {
+    const contract = deferContract(prefill);
+    const run = async (control: ReturnType<typeof readForm> | null) => {
+      getContract.mockClear();
+      mockUpdateClient.mockClear();
+      store.getState().reset();
+      const view = await open(control ? { ...opening, ...contract.metadata } : { ...opening, eDocId: null });
+      try {
+        advanceTo(step);
+        interact?.();
+        if (control) {
+          expect(getContract).toHaveBeenCalledTimes(1);
+          expectWaiting(waitingControl());
+          during?.(control);
+          if (outcome === "limit") {
+            await tick(9800);
+            expectWaiting(waitingControl());
+            await tick(200);
+          } else if (outcome === "failure") await contract.fail();
+          else await contract.finish();
+          await waitFor(() => expect(waitingControl()).not.toHaveAttribute("aria-busy", "true"));
+        } else {
+          expect(getContract).not.toHaveBeenCalled();
+        }
+        const values = readForm();
+        advanceTo(2);
+        save();
+        if (confirmPeriod(control !== null)) {
+          const dialog = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
+          expect(mockUpdateClient).not.toHaveBeenCalled();
+          fireEvent.click(within(dialog).getByRole("button", { name: "확인" }));
+        }
+        const patch = await saved();
+        expect(periodDialog()).not.toBeInTheDocument();
+        return { values, patch };
+      } finally {
+        view.unmount();
+        view.queryClient.clear();
+      }
+    };
+    const control = await run(null);
+    if (controlValues) expect(control.values).toMatchObject(controlValues);
+    expect(control.patch).toStrictEqual(controlPatch);
+    const signed = await run(control.values);
+    expect(signed.values).toEqual({ ...control.values, ...signedValues });
+    expect(signed.patch).toStrictEqual(signedPatch?.(control.patch) ?? control.patch);
+  }
+
+  beforeEach(() => {
+    mockAllPrices = { data: [row10, row15] };
+    mockTypePricesByYear = { 2026: { [type]: mockAllPrices } };
+  });
+
+  it.each([
+    ["E1", "publish"],
+    ["E2", "failure"],
+  ] as const)("%s keeps a duration edit's prices and end date during the staff wait and after %s", async (_id, outcome) => {
+    await compareWithControl(missingPrimary, {
+      outcome, prefill: staff, waitingControl: waitingStaff, interact: select15,
+      during: (control) => {
+        expect(readForm()).toEqual(control);
+        expect(field("fullPrice")).toHaveValue("150");
+        expect(field("grant")).toHaveValue("110");
+        expect(field("actualPrice")).toHaveValue("40");
+      },
+      controlValues: durationEdit, controlPatch: { ...period(durationEdit.endDate, 15), ...price15 },
+      ...(outcome === "publish" && { signedValues: signedStaff, signedPatch: addStaff }),
+    });
+  });
+
+  it("E3 keeps an edit made on the previous step during the staff wait", async () => {
+    await compareWithControl(missingPrimary, {
+      outcome: "publish", prefill: staff, waitingControl: waitingStaff,
+      interact: () => {
+        fireEvent.click(screen.getByRole("button", { name: "이전" }));
+        choose(field("address"), editedAddress);
+        advanceTo(1);
+      },
+      during: (control) => expect(readForm()).toEqual(control),
+      controlValues: addressOnlySave, controlPatch: addressOnlySave,
+      signedValues: signedStaff, signedPatch: addStaff,
+    });
+  });
+
+  it.each(["saved", "waiting"] as const)("E4 publishes the user's chosen duration prices with a %s end date", async (endDateState) => {
+    const endDate = endDateState === "saved" ? client.endDate : null;
+    await compareWithControl({ ...client, ...emptyPrices, endDate }, {
+      outcome: "publish", prefill: { ...price10, endDate: client.endDate },
+      waitingControl: () => field("fullPrice"), interact: select15,
+      during: (control) => expect(readForm()).toEqual({
+        ...control, fullPrice: "", grant: "", actualPrice: "", endDate: endDate ? control.endDate : "",
+      }),
+      controlValues: durationEdit, controlPatch: { ...period(durationEdit.endDate, 15, endDate), ...price15 },
+    });
+  });
+
+  it("E5 a manual price edit does not drop the other contract prices", async () => {
+    await compareWithControl({ ...client, grant: null, actualPrice: null }, {
+      outcome: "publish", prefill: price10, waitingControl: () => field("grant"),
+      interact: () => choose(field("fullPrice"), "125"),
+      during: (control) => expect(readForm()).toEqual(control),
+      controlValues: { fullPrice: "125", pricesManuallyEdited: true }, controlPatch: { fullPrice: "125" },
+      signedValues: { grant: "75", actualPrice: "25" },
+      signedPatch: (patch) => ({ ...patch, grant: "75", actualPrice: "25" }),
+    });
+  });
+
+  it("F1 recalculates Saturday service's end date before the staff publish", async () => {
+    await compareWithControl(missingPrimary, {
+      outcome: "publish", prefill: staff, waitingControl: waitingStaff, interact: saturday,
+      during: (control) => expect(readForm()).toEqual(control),
+      controlValues: { endDate: "2026-11-12", allowSaturdayService: true },
+      controlPatch: { ...period("2026-11-12"), allowSaturdayService: true },
+      signedValues: signedStaff, signedPatch: addStaff,
+    });
+  });
+
+  it.each(["publish", "failure"] as const)("F2 holds the waiting end date until %s, then writes the Saturday calculation", async (outcome) => {
+    await compareWithControl({ ...client, endDate: null }, {
+      outcome, prefill: { endDate: "2026-11-13" }, waitingControl: () => field("endDate"),
+      interact: () => { saturday(); advanceTo(2); },
+      during: (control) => {
+        expect(field("endDate")).toHaveValue("");
+        expect(readForm()).toEqual({ ...control, endDate: "" });
+      },
+      controlValues: { endDate: "2026-11-12", allowSaturdayService: true },
+      controlPatch: { ...period("2026-11-12", 10, null), allowSaturdayService: true },
+    });
+  });
+
+  describe.each(["failure", "no candidate"] as const)("contract abort by %s", (outcome) => {
+    it("G1 releases the opening table prices", async () => {
+      await compareWithControl({ ...client, ...emptyPrices }, {
+        outcome, waitingControl: () => field("fullPrice"),
+        during: (control) => expect(readForm()).toEqual({ ...control, fullPrice: "", grant: "", actualPrice: "" }),
+        controlValues: price10, controlPatch: {},
+      });
+    });
+
+    it("G2 releases the opening end date calculation", async () => {
+      await compareWithControl({ ...client, endDate: null }, {
+        outcome, step: 2, waitingControl: () => field("endDate"),
+        during: (control) => expect(readForm()).toEqual({ ...control, endDate: "" }),
+        controlValues: { endDate: "2026-11-13" }, controlPatch: period("2026-11-13", 10, null),
+      });
+    });
+
+    it("G3 releases the opening duration inference", async () => {
+      await compareWithControl({ ...client, duration: null }, {
+        outcome, waitingControl: () => field("duration"),
+        during: (control) => expect(readForm()).toEqual({ ...control, duration: null }),
+        controlValues: { duration: 10 }, controlPatch: period("2026-11-13"),
+      });
+    });
+  });
+
+  it("G4 releases the opening table prices at the 10 second limit", async () => {
+    jest.useFakeTimers();
+    await compareWithControl({ ...client, ...emptyPrices }, {
+      outcome: "limit", prefill: price15, waitingControl: () => field("fullPrice"),
+      during: (control) => expect(readForm()).toEqual({ ...control, fullPrice: "", grant: "", actualPrice: "" }),
+      controlValues: price10, controlPatch: {},
+    });
+  });
+
+  it("G5 after the year move an abort infers 15 and asks for confirmation, but a publish keeps 10 (B1)", async () => {
+    getYears.mockResolvedValue({ data: [2026, 2027] });
+    mockTypePricesByYear[2027] = { [type]: { data: [{ ...row10, duration: "15" }] } };
+    const yearMove = { ...client, startDate: "2026-12-28", endDate: null };
+    const dates = { startDate: yearMove.startDate, endDate: "2027-01-11" };
+    const patch = { ...dates, duration: 15, expectedEndDate: null };
+    for (const outcome of ["failure", "publish"] as const) {
+      await compareWithControl(yearMove, {
+        outcome, prefill: { endDate: dates.endDate }, step: 2, waitingControl: () => field("endDate"),
+        during: () => expect(readForm()).toMatchObject({ endDate: "", duration: 10 }),
+        controlValues: { ...dates, duration: 15 }, controlPatch: { ...patch, allowBusinessDayMismatch: true },
+        confirmPeriod: (signed) => !signed || outcome === "failure",
+        ...(outcome === "publish" && {
+          signedValues: { duration: 10 },
+          signedPatch: () => ({ ...patch, duration: 10 }),
+        }),
+      });
+    }
+  });
+
+  it("G6 infers a duration outside the waiting set from the saved prices during the wait", async () => {
+    mockTypePricesByYear[2026][type] = { data: [{ ...row10, duration: "15" }] };
+    await compareWithControl({ ...missingPrimary, endDate: "2026-11-20" }, {
+      outcome: "failure", prefill: staff, waitingControl: waitingStaff,
+      during: (control) => {
+        expect(readForm()).toEqual(control);
+        expect(field("duration")).toHaveValue("15");
+      },
+      controlValues: { duration: 15 }, controlPatch: period("2026-11-20", 15, "2026-11-20"),
+    });
+  });
 });
 
 describe("contract staff prefill state matrix", () => {
