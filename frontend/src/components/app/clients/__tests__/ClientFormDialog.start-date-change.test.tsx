@@ -316,7 +316,7 @@ describe("client start-date change confirmation", () => {
     const endDateError = document.querySelector(
       '[data-component="desktop_clients_form-panel_end-date-input"] [data-slot="field-error-message"]',
     );
-    expect(endDateError?.textContent).toBe("제출된 제공 기록보다 이전 날짜는 선택할 수 없습니다");
+    expect(endDateError?.textContent).toBe("제출된 회차의 날짜보다 이전으로 수정할 수 없어요");
     expectNoInlineError();
     await waitFor(() => expect(screen.getByLabelText("종료일")).toHaveFocus());
   });

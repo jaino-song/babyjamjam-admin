@@ -830,6 +830,19 @@ describe("ServiceRecordEditPreviewDialog for a shortened record", () => {
         expect(screen.getByRole("button", { name: "수정 확정" })).toBeEnabled();
     });
 
+    it("says nothing changed when the period is present but unchanged", () => {
+        const onOpenChange = jest.fn();
+        const { rerender } = render(<ServiceRecordEditPreviewDialog open onOpenChange={onOpenChange}
+            preview={{ ...unchangedPreview, period: unchangedPeriod }} />);
+
+        expect(screen.getByText("변경된 내용이 없어요.")).toBeVisible();
+
+        rerender(<ServiceRecordEditPreviewDialog open onOpenChange={onOpenChange}
+            preview={{ ...unchangedPreview, period: householdPeriod }} />);
+
+        expect(screen.queryByText("변경된 내용이 없어요.")).not.toBeInTheDocument();
+    });
+
     it("shows a sibling record's removed sessions and session count", () => {
         const rows = renderSiblingSessionRows({
             ...siblingMoveRecord,

@@ -328,7 +328,7 @@ export function ServiceRecordEditPreviewDialog({
         && (sessionIndexes.has(session.sessionIndex) || contentChanges.changedSessionIndexes.includes(session.sessionIndex))) ?? [];
     const signatureReviewRequired = preview?.signatureMetadata.treatment === "manual_review" && affectedSignatureSessions.length > 0;
     const hasPreviewChanges = groups.length > 0 || Boolean(sessionCountChange) || contentChanges.headerChanged
-        || Boolean(servicePeriod) || assignmentRows.length > 0
+        || Boolean(servicePeriod && hasPeriodChange(servicePeriod)) || assignmentRows.length > 0
         || signatureReviewRequired || documentsAffected || householdRows.length > 0;
 
     return (
