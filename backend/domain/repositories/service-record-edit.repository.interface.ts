@@ -668,6 +668,7 @@ export interface ClientEndDateChangeFacts {
         allowHolidayService: boolean;
         fetalConfirmation: string | null;
     };
+    liveSchedule: { scheduleId: number; startDate: string; endDate: string } | null;
     cases: Array<{ caseId: string; status: string; babyId: string | null; documentsBlockTrim: boolean; submittedDates: string[] }>;
     babies: Array<{ id: string; active: boolean }>;
     hasArchivedSubmission: boolean;

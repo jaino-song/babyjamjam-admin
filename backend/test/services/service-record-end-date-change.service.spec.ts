@@ -68,6 +68,7 @@ describe("ServiceRecordEndDateChangeService", () => {
                     ...before, duration: 20, allowSaturdayService: false, allowSundayService: false,
                     allowHolidayService: false, fetalConfirmation: null,
                 },
+                liveSchedule: null,
                 babies: [],
                 cases: sources.map(({ caseId }) => ({ caseId, status: "IN_PROGRESS", babyId: null, documentsBlockTrim: false, submittedDates: [] })),
                 hasArchivedSubmission: false,

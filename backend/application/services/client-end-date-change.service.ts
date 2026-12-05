@@ -45,7 +45,7 @@ export class ClientEndDateChangeService {
         const { branchId, clientId, endDate, expectedEndDate } = params;
         const facts = await this.repository.loadClientEndDateChangeFacts(tx, branchId, clientId);
         if (!facts) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
-        const { client } = facts;
+        const { client, liveSchedule } = facts;
         if (expectedEndDate !== undefined && expectedEndDate !== client.endDate) throw writeTargetChanged();
 
         const activeBabies = facts.babies.filter(({ active }) => active);
@@ -90,6 +90,7 @@ export class ClientEndDateChangeService {
                     holiday: client.allowHolidayService,
                 },
             },
+            liveSchedule,
             requestedEndDate: endDate,
             calendar,
             finalizedCaseCount,
@@ -119,7 +120,9 @@ export class ClientEndDateChangeService {
 
         return {
             kind, decisionKey, period, sessionCount, refusal,
-            preview: buildClientEndDateChangeView({ classification, requestedEndDate: endDate, client: facts.client, cases }),
+            preview: buildClientEndDateChangeView({
+                classification, requestedEndDate: endDate, client: facts.client, liveSchedule: facts.liveSchedule, cases,
+            }),
         };
     }
 }
