@@ -668,7 +668,7 @@ export interface ClientEndDateChangeFacts {
         allowHolidayService: boolean;
         fetalConfirmation: string | null;
     };
-    cases: Array<{ caseId: string; status: string; babyId: string | null; hasRevision: boolean; submittedDates: string[] }>;
+    cases: Array<{ caseId: string; status: string; babyId: string | null; documentsBlockTrim: boolean; submittedDates: string[] }>;
     babies: Array<{ id: string; active: boolean }>;
 }
 
@@ -730,6 +730,14 @@ export interface IServiceRecordEditRepository {
     discardDraft(input: DiscardServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft>;
     /** Append an immutable revision, allocating the next case-local number under a row lock. */
     appendRevision(input: AppendServiceRecordRevisionInput): Promise<ServiceRecordRevision>;
+    appendEndDateTrimRevisionInTransaction(tx: Prisma.TransactionClient, input: {
+        branchId: string;
+        clientId: number;
+        serviceRecordCaseId: string;
+        expectedRevisionId: string;
+        requiredSessionCount: number;
+        actorUserId: string;
+    }): Promise<{ status: "appended"; revisionId: string; revisionNumber: number } | { status: "blocked" } | { status: "unreadable" }>;
     /** Read branch/client-scoped revision history and safe operation summaries. */
     /** Includes the advisory regeneration blocker for the current INITIAL generation. */
     listRevisionHistory(branchId: string, clientId: number, caseId?: string): Promise<ServiceRecordRevisionHistoryResponse | null>;

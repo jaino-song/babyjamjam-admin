@@ -143,9 +143,14 @@ export class ServiceRecordEndDateChangeService {
                 },
             });
             if (!record || record.status === "MIGRATION_REVIEW_REQUIRED"
-                || record.currentRevisionId !== null || record.currentUsableRevisionId !== null
+                || record.currentUsableRevisionId !== null
                 || record.currentUsableDocumentVersion !== null || record.requiredSessionCount !== before) {
                 throw staleDecision();
+            }
+            let revisionActor: { expectedRevisionId: string; actorUserId: string } | undefined;
+            if (record.currentRevisionId !== null) {
+                if (!actorUserId) throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+                revisionActor = { expectedRevisionId: record.currentRevisionId, actorUserId };
             }
 
             const dayWhere = { branchId, serviceRecordCaseId: caseId };
@@ -180,11 +185,21 @@ export class ServiceRecordEndDateChangeService {
                 if (!vector) throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_PLANNED_DATE_UNAVAILABLE"));
                 plannedSessions = vector.filter(({ sessionIndex }) => sessionIndex <= after) as unknown as Prisma.InputJsonValue;
             }
+            let currentRevisionId: string | undefined;
+            if (revisionActor) {
+                const result = await this.repository.appendEndDateTrimRevisionInTransaction(tx, {
+                    branchId, clientId, serviceRecordCaseId: caseId, requiredSessionCount: after, ...revisionActor,
+                });
+                if (result.status === "blocked") throw staleDecision();
+                if (result.status === "unreadable") throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+                currentRevisionId = result.revisionId;
+            }
             await tx.service_record_case.update({
                 where,
                 data: {
                     requiredSessionCount: after,
                     ...(plannedSessions === undefined ? {} : { plannedSessions }),
+                    ...(currentRevisionId === undefined ? {} : { currentRevisionId }),
                     version: { increment: 1 },
                 },
             });

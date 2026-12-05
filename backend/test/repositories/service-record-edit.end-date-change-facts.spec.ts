@@ -44,6 +44,7 @@ function factsReader(
         client: { findFirst: findClient },
         service_record_case: { findMany: findCases },
         client_baby: { findMany: findBabies },
+        $queryRaw: jest.fn<Promise<unknown[]>, [Prisma.Sql]>().mockResolvedValue([]),
         $transaction: jest.fn(),
     };
 }
@@ -94,7 +95,7 @@ describe("ServiceRecordEditRepository.loadClientEndDateChangeFacts", () => {
                 startDate: "2026-04-03", endDate: "2026-04-30", duration: 20, fetalConfirmation: "CONFIRMED",
                 allowSaturdayService: true, allowSundayService: false, allowHolidayService: false,
             },
-            cases: [{ caseId, status: "IN_PROGRESS", babyId: null, hasRevision: false, submittedDates: ["2026-04-03", "2026-04-07"] }],
+            cases: [{ caseId, status: "IN_PROGRESS", babyId: null, documentsBlockTrim: false, submittedDates: ["2026-04-03", "2026-04-07"] }],
             babies: [{ id: "baby", active: true }],
         });
         expectFactsWhere(hasTx ? tx : db);
@@ -104,14 +105,34 @@ describe("ServiceRecordEditRepository.loadClientEndDateChangeFacts", () => {
     });
 
     it.each<[Partial<RevisionPointers>, boolean]>([
-        [{ currentRevisionId: "draft" }, true],
+        [{ currentRevisionId: "draft" }, false],
         [{ currentUsableRevisionId: "usable" }, true],
         [{ currentUsableDocumentVersion: 1 }, true],
         [{}, false],
-    ])("reports revision presence with pointers %j", async (revisionPointers, hasRevision) => {
-        const repository = new ServiceRecordEditRepository(factsReader(client, revisionPointers) as never);
+    ])("reports document blockers with pointers %j", async (revisionPointers, documentsBlockTrim) => {
+        const db = factsReader(client, revisionPointers);
+        const repository = new ServiceRecordEditRepository(db as never);
         const facts = await repository.loadClientEndDateChangeFacts(null, branchId, clientId);
-        expect(facts?.cases[0]?.hasRevision).toBe(hasRevision);
+        expect(facts?.cases[0]?.documentsBlockTrim).toBe(documentsBlockTrim);
+        expect(db.$queryRaw).toHaveBeenCalledTimes(revisionPointers.currentRevisionId ? 1 : 0);
+    });
+
+    it.each([false, true])("reads blocking states without a row lock on the selected reader (has tx %s)", async (hasTx) => {
+        const db = factsReader(client, { currentRevisionId: "revision" });
+        const tx = factsReader(client, { currentRevisionId: "revision" });
+        const reader = hasTx ? tx : db;
+        reader.$queryRaw.mockResolvedValue([{ id: "state", status: "pending" }]);
+        const repository = new ServiceRecordEditRepository(db as never);
+
+        const facts = await repository.loadClientEndDateChangeFacts(hasTx ? tx as never : null, branchId, clientId);
+
+        expect(facts?.cases[0]?.documentsBlockTrim).toBe(true);
+        expect(reader.$queryRaw).toHaveBeenCalledTimes(1);
+        expect((hasTx ? db : tx).$queryRaw).not.toHaveBeenCalled();
+        const [query] = reader.$queryRaw.mock.calls[0]!;
+        expect(query.strings.join("")).toContain('FROM "service_record_revision_document_state" AS state');
+        expect(query.strings.join("")).not.toContain("FOR UPDATE");
+        expect(query.values.slice(0, 3)).toEqual([branchId, clientId, caseId]);
     });
 });
 

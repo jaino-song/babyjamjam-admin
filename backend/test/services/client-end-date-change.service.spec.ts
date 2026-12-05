@@ -14,9 +14,9 @@ const dates = ["2026-04-03", "2026-04-06", "2026-04-07", "2026-04-08"];
 const startDate = "2026-04-03";
 const endDate = "2026-04-08";
 const trimDate = "2026-04-07";
-const primary = { caseId: "z-primary", status: "IN_PROGRESS", babyId: "first", hasRevision: false, submittedDates: [startDate] };
-const sibling = { caseId: "a-sibling", status: "IN_PROGRESS", babyId: "second", hasRevision: false, submittedDates: [] };
-const retired = { caseId: "retired", status: "IN_PROGRESS", babyId: "retired-baby", hasRevision: false, submittedDates: ["2026-04-08"] };
+const primary = { caseId: "z-primary", status: "IN_PROGRESS", babyId: "first", documentsBlockTrim: false, submittedDates: [startDate] };
+const sibling = { caseId: "a-sibling", status: "IN_PROGRESS", babyId: "second", documentsBlockTrim: false, submittedDates: [] };
+const retired = { caseId: "retired", status: "IN_PROGRESS", babyId: "retired-baby", documentsBlockTrim: false, submittedDates: ["2026-04-08"] };
 const storedClient: ClientEndDateChangeFacts["client"] = {
     startDate, endDate, duration: 4, fetalConfirmation: "CONFIRMED",
     allowSaturdayService: false, allowSundayService: false, allowHolidayService: false,
@@ -185,11 +185,11 @@ describe("ClientEndDateChangeService", () => {
         expect(repository.loadSourceInTransaction).not.toHaveBeenCalled();
     });
 
-    it("blocks a trim of a case with a revision or under migration review", async () => {
+    it("blocks a trim of a case with a document blocker or under migration review", async () => {
         for (const cases of [
-            [{ ...primary, hasRevision: true }],
+            [{ ...primary, documentsBlockTrim: true }],
             [{ ...primary, status: "MIGRATION_REVIEW_REQUIRED" }],
-            [primary, { ...sibling, hasRevision: true }],
+            [primary, { ...sibling, documentsBlockTrim: true }],
         ]) {
             const { service } = harness({ cases });
             expect(await service.preview(branchId, clientId, { endDate: trimDate })).toMatchObject({
@@ -202,5 +202,14 @@ describe("ClientEndDateChangeService", () => {
                 kind: "TRIM", refusal: null,
             });
         }
+    });
+
+    it.each([false, true])("previews a confirmed revision using its document blocker (%s)", async (documentsBlockTrim) => {
+        const revisedSource = { ...fixture(primary.caseId), currentRevisionId: "r1" };
+        const { service } = harness({ cases: [{ ...primary, documentsBlockTrim }] }, [revisedSource]);
+        const preview = await service.preview(branchId, clientId, { endDate: trimDate });
+        expect(preview).toMatchObject(documentsBlockTrim
+            ? { kind: "REFUSED", refusal: { code: "REQUEST_CONFLICT" } }
+            : { kind: "TRIM", refusal: null });
     });
 });
