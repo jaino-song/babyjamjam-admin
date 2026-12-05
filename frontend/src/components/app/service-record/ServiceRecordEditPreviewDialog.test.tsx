@@ -836,6 +836,7 @@ describe("ServiceRecordEditPreviewDialog for a shortened record", () => {
             preview={{ ...unchangedPreview, period: unchangedPeriod }} />);
 
         expect(screen.getByText("변경된 내용이 없어요.")).toBeVisible();
+        expect(screen.queryByRole("heading", { name: "서비스 기간" })).not.toBeInTheDocument();
 
         rerender(<ServiceRecordEditPreviewDialog open onOpenChange={onOpenChange}
             preview={{ ...unchangedPreview, period: householdPeriod }} />);

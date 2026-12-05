@@ -244,7 +244,7 @@ export function ServiceRecordEditPreviewDialog({
     const editedRecord = household?.records.find((record) => record.edited);
     const servicePeriod = editedRecord
         ? (hasPeriodChange(editedRecord.period) ? editedRecord.period : undefined)
-        : preview?.period;
+        : (preview?.period && hasPeriodChange(preview.period) ? preview.period : undefined);
     const blockingReasons = preview?.blockingReasons ?? [];
     const hasBlockingReasons = blockingReasons.length > 0;
     const contentChanges = preview?.contentChanges ?? {
@@ -328,7 +328,7 @@ export function ServiceRecordEditPreviewDialog({
         && (sessionIndexes.has(session.sessionIndex) || contentChanges.changedSessionIndexes.includes(session.sessionIndex))) ?? [];
     const signatureReviewRequired = preview?.signatureMetadata.treatment === "manual_review" && affectedSignatureSessions.length > 0;
     const hasPreviewChanges = groups.length > 0 || Boolean(sessionCountChange) || contentChanges.headerChanged
-        || Boolean(servicePeriod && hasPeriodChange(servicePeriod)) || assignmentRows.length > 0
+        || Boolean(servicePeriod) || assignmentRows.length > 0
         || signatureReviewRequired || documentsAffected || householdRows.length > 0;
 
     return (
