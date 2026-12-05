@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
     buildClientEndDateChangeView,
     classifyClientEndDateChange,
+    clientEndDateChangeCase,
     type ClientEndDateChangeCase,
     type ClientEndDateChangeCaseViewInput,
     type ClientEndDateChangeInput,
@@ -28,7 +29,10 @@ function planned(start = "2026-04-03", count = 20, days: KrBusinessDayCalendar =
 }
 
 function record(overrides: Partial<ClientEndDateChangeCase> = {}): ClientEndDateChangeCase {
-    return { caseId: "a", version: 7, requiredSessionCount: 20, planned: planned(), rows: [], blockingReasons: [], ...overrides };
+    return {
+        caseId: "a", version: 7, requiredSessionCount: 20, liveScheduleStartDate: null,
+        planned: planned(), rows: [], blockingReasons: [], ...overrides,
+    };
 }
 
 const submitted = planned().slice(0, 3).map((entry) => ({ ...entry, submitted: true }));
@@ -102,6 +106,43 @@ describe("classifyClientEndDateChange", () => {
             kind: "TRIM", trim: [{ caseId: "a", before: 20, after: 18, removedSessionIndexes: [19, 20] }],
             sessionCount: 20, period: { after: { startDate: "2026-04-03", endDate: shortEnd } },
         });
+    });
+
+    it("refuses a trim that would end before the live schedule starts", () => {
+        expect(classify({
+            requestedEndDate: "2026-04-07",
+            cases: [record({ rows: submitted.slice(0, 1), liveScheduleStartDate: "2026-04-08" })],
+        })).toMatchObject({ kind: "REFUSED", refusalCode: "REQUEST_CONFLICT", decisionKey: null });
+    });
+
+    it("allows a trim that ends on the live schedule's start day", () => {
+        const requestedEndDate = "2026-04-08";
+        const cases = [record({ rows: submitted.slice(0, 1) })];
+        const original = classify({ requestedEndDate, cases });
+        expect(classify({
+            requestedEndDate,
+            cases: cases.map((entry) => ({ ...entry, liveScheduleStartDate: requestedEndDate })),
+        })).toMatchObject({ kind: "TRIM", decisionKey: original.decisionKey });
+    });
+
+    it("refuses an extend that would still end before the live schedule starts", () => {
+        expect(classify({
+            requestedEndDate: longEnd,
+            cases: [record({ rows: submitted }), record({ caseId: "b", liveScheduleStartDate: "2026-05-07" })],
+        })).toMatchObject({ kind: "REFUSED", refusalCode: "REQUEST_CONFLICT", decisionKey: null });
+    });
+
+    it("a slide is not judged by the live schedule's start", () => {
+        expect(classify({ cases: [record({ liveScheduleStartDate: baseClient.endDate })] })).toMatchObject({
+            kind: "SLIDE", period: { after: { startDate: "2026-04-01", endDate: shortEnd } },
+        });
+    });
+
+    it("keeps the submitted-date refusal ahead of the live schedule guard", () => {
+        expect(classify({
+            requestedEndDate: "2026-04-06",
+            cases: [record({ rows: submitted, liveScheduleStartDate: "2026-04-08" })],
+        })).toMatchObject({ kind: "REFUSED", refusalCode: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION", decisionKey: null });
     });
 
     it("still classifies an empty removal as TRIM", () => {
@@ -287,6 +328,26 @@ function build(
 }
 
 describe("classifyClientEndDateChange trim eligibility", () => {
+    it("takes the start from the newest live schedule, ignoring replaced and terminated ones", () => {
+        const inactive = [
+            { ...assignment, id: "replaced", scheduleId: 9, replaced: true, scheduleStartDate: "2026-04-29" },
+            { ...assignment, id: "terminated", scheduleId: 8, scheduleTerminatedAt: baseClient.endDate, scheduleStartDate: "2026-04-30" },
+        ];
+        const caseFromAssignments = (assignments: ServiceRecordEditSourceAssignment[]) => ({
+            ...clientEndDateChangeCase(caseView("a", assignments)), rows: submitted,
+        });
+        const current = caseFromAssignments([...inactive, assignment]);
+        expect(current.liveScheduleStartDate).toBe(baseClient.startDate);
+        expect(classify({ cases: [current] }).kind).toBe("TRIM");
+        expect(caseFromAssignments(inactive).liveScheduleStartDate).toBeNull();
+
+        const newer = caseFromAssignments([
+            ...inactive, assignment, { ...assignment, id: null, scheduleId: 6, scheduleStartDate: "2026-04-29" },
+        ]);
+        expect(newer.liveScheduleStartDate).toBe("2026-04-29");
+        expect(classify({ cases: [newer] })).toMatchObject({ kind: "REFUSED", refusalCode: "REQUEST_CONFLICT" });
+    });
+
     it("refuses a trim when a case cannot be trimmed", () => {
         expect(classify({ cases: [record({ rows: submitted, trimBlocked: true })] })).toMatchObject({
             kind: "REFUSED", refusalCode: "REQUEST_CONFLICT", decisionKey: null,

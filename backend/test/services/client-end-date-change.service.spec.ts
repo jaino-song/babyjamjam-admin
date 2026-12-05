@@ -106,6 +106,44 @@ describe("ClientEndDateChangeService", () => {
         expect(holidayCalendar.forBranch).toHaveBeenCalledWith(branchId, { fresh: true });
     });
 
+    it("previews a refusal after a handover when the end precedes the successor's start", async () => {
+        const handoverDate = "2026-04-08";
+        const originalEndDate = "2026-04-09";
+        const client = { ...storedClient, endDate: originalEndDate, duration: 5 };
+        const source = fixture(primary.caseId);
+        const outgoing = { ...source.assignments[0]!, endDate: trimDate, scheduleEndDate: trimDate, replaced: true };
+        const successor = {
+            ...outgoing, id: "successor", scheduleId: 22, employeeId: 32, primaryEmployeeId: 32,
+            startDate: handoverDate, scheduleStartDate: handoverDate,
+            endDate: originalEndDate, scheduleEndDate: originalEndDate, replaced: false,
+        };
+        const { service } = harness({ client, cases: [primary] }, [{
+            ...source,
+            endDate: originalEndDate,
+            client: { ...source.client, ...client },
+            requiredSessionCount: client.duration,
+            assignments: [outgoing, successor],
+            plannedSessions: [...dates, originalEndDate].map((serviceDate, index) => {
+                const owner = serviceDate < handoverDate ? outgoing : successor;
+                return {
+                    sessionIndex: index + 1, serviceDate, originalDate: serviceDate, assignmentId: owner.id,
+                    scheduleId: owner.scheduleId, employeeId: owner.employeeId, provenanceVersion: "case-3",
+                };
+            }),
+        }]);
+
+        expect(await service.preview(branchId, clientId, { endDate: trimDate })).toMatchObject({
+            kind: "REFUSED", decisionKey: null, refusal: { code: "REQUEST_CONFLICT" }, preview: null,
+        });
+        expect(await service.preview(branchId, clientId, { endDate: handoverDate })).toMatchObject({
+            kind: "TRIM", refusal: null,
+            preview: {
+                removedSessionIndexes: [5],
+                assignmentPeriods: [{ assignmentId: successor.id, after: { startDate: handoverDate, endDate: handoverDate } }],
+            },
+        });
+    });
+
     it("does not load retired cases but refuses an end before their submitted dates", async () => {
         const { service, repository } = harness({ cases: [retired, sibling] });
         const preview = await service.preview(branchId, clientId, { endDate: trimDate });

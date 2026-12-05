@@ -23,6 +23,7 @@ export interface ClientEndDateChangeCase {
     caseId: string;
     version: number;
     requiredSessionCount: number | null;
+    liveScheduleStartDate: string | null;
     trimBlocked?: boolean;
     planned: Array<{ sessionIndex: number; serviceDate: string }>;
     blockingReasons: ServiceRecordEditPreviewBlockingReason[];
@@ -171,6 +172,9 @@ export function classifyClientEndDateChange(input: ClientEndDateChangeInput): Cl
         if (submittedDates.some((date) => date > requestedEndDate)) {
             return refuse("SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION");
         }
+        if (cases.some(({ liveScheduleStartDate }) => liveScheduleStartDate !== null && liveScheduleStartDate > requestedEndDate)) {
+            return refuse("REQUEST_CONFLICT");
+        }
 
         if (requestedEndDate < endDate) {
             const trim = evaluateTrim(cases, requestedEndDate, count);
@@ -194,11 +198,18 @@ export interface ClientEndDateChangeCaseViewInput {
     projection: ReturnType<typeof resolveServiceRecordScheduleProjection>;
 }
 
+function newestLiveScheduleAssignment(source: ServiceRecordEditSource) {
+    return source.assignments
+        .filter(({ replaced, scheduleTerminatedAt }) => !replaced && scheduleTerminatedAt === null)
+        .sort((a, b) => (b.scheduleId ?? -Infinity) - (a.scheduleId ?? -Infinity))[0];
+}
+
 export function clientEndDateChangeCase({ source, projection }: ClientEndDateChangeCaseViewInput): ClientEndDateChangeCase {
     return {
         caseId: source.caseId,
         version: source.caseVersion,
         requiredSessionCount: source.requiredSessionCount,
+        liveScheduleStartDate: newestLiveScheduleAssignment(source)?.scheduleStartDate ?? null,
         planned: projection.entries,
         blockingReasons: projection.blockingReasons,
         rows: source.sessions.map(({ sessionIndex, serviceDate, locked }) => ({ sessionIndex, serviceDate, submitted: locked })),
@@ -209,9 +220,7 @@ function assignmentPeriods(
     source: ServiceRecordEditSource,
     requestedEndDate: string,
 ): ServiceRecordEditPreviewAssignmentPeriod[] {
-    const live = source.assignments
-        .filter(({ replaced, scheduleTerminatedAt }) => !replaced && scheduleTerminatedAt === null)
-        .sort((a, b) => (b.scheduleId ?? -Infinity) - (a.scheduleId ?? -Infinity))[0];
+    const live = newestLiveScheduleAssignment(source);
     if (!live || live.id === null || live.endDate === requestedEndDate) return [];
     return [{
         assignmentId: live.id,
