@@ -94,6 +94,7 @@ export class ClientEndDateChangeService {
             calendar,
             finalizedCaseCount,
             retiredSubmittedDates,
+            archivedSubmission: facts.hasArchivedSubmission,
             cases: classificationCases,
         });
         return { classification, facts, cases };

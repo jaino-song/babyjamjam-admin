@@ -37,6 +37,7 @@ function input(overrides: Partial<ClientEndDateChangeInput> = {}): ClientEndDate
     return {
         clientId: 10, client: baseClient, requestedEndDate: shortEnd,
         calendar, cases: [record()], finalizedCaseCount: 0, retiredSubmittedDates: [],
+        archivedSubmission: false,
         ...overrides,
     };
 }
@@ -159,6 +160,29 @@ describe("classifyClientEndDateChange", () => {
     it("extends only the period, even with a blocking projection", () => {
         expect(classify({ requestedEndDate: longEnd, cases: [record({ rows: submitted, blockingReasons: [blocker] })] }))
             .toMatchObject({ kind: "EXTEND", trim: null, sessionCount: 20, period: { after: { endDate: longEnd } } });
+    });
+
+    it("extends instead of sliding after an archived submission", () => {
+        const overrides = { archivedSubmission: true, requestedEndDate: longEnd };
+        expect(classify(overrides)).toMatchObject({
+            kind: "EXTEND", sessionCount: 20, slide: null, period: { after: { startDate: baseClient.startDate, endDate: longEnd } },
+        });
+    });
+
+    it("trims after an archived submission when at least one session remains", () => {
+        const overrides = { archivedSubmission: true, requestedEndDate: shortEnd };
+        expect(classify(overrides)).toMatchObject({
+            kind: "TRIM", refusalCode: null, trim: [{ caseId: "a", before: 20, after: 18, removedSessionIndexes: [19, 20] }],
+        });
+    });
+
+    it("the decision key does not depend on the archived fact for the same kind", () => {
+        const base = { requestedEndDate: longEnd, cases: [record({ rows: [submitted[0]!] })], archivedSubmission: false };
+        const withoutArchive = classify(base);
+        const withArchive = { ...base, archivedSubmission: true };
+        expect(withoutArchive.kind).toBe("EXTEND");
+        expect(withoutArchive.decisionKey).toMatch(/^[0-9a-f]{64}$/);
+        expect(classify(withArchive)).toMatchObject({ kind: "EXTEND", decisionKey: withoutArchive.decisionKey });
     });
 
     it("refuses unequal stored session counts and finalized cases", () => {
@@ -323,7 +347,6 @@ describe("buildClientEndDateChangeView", () => {
             { ...assignment, id: "lower", scheduleId: 4 }, assignment,
             { ...assignment, id: "replaced", scheduleId: 6, replaced: true },
             { ...assignment, id: "ended", scheduleId: 7, endDate: "2026-05-08", scheduleTerminatedAt: "2026-04-30" },
-            { ...assignment, id: null, scheduleId: 8 },
         ]);
         expect(build(extend, [fixture], longEnd)?.assignmentPeriods).toEqual([{
             assignmentId: "live", employeeName: "Caregiver",
@@ -333,6 +356,11 @@ describe("buildClientEndDateChangeView", () => {
         expect(build(extend, [fixture], longEnd, null)?.assignmentPeriods).toEqual([]);
         expect(build(extend, [caseView("a", [{ ...assignment, id: null }])], longEnd)?.assignmentPeriods).toEqual([]);
         expect(build(extend, [caseView("a", [{ ...assignment, endDate: longEnd }])], longEnd)?.assignmentPeriods).toEqual([]);
+    });
+
+    it("shows no assignment when the newest live schedule has none for the case", () => {
+        const fixture = caseView("a", [assignment, { ...assignment, id: null, scheduleId: 8 }]);
+        expect(build(extend, [fixture], longEnd)?.assignmentPeriods).toEqual([]);
     });
 
     it("describes primary and sibling trims and fingerprints in rank order", () => {

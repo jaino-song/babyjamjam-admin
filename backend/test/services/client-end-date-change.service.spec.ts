@@ -60,6 +60,7 @@ function harness(facts: Partial<ClientEndDateChangeFacts> | null = {}, sources =
             // Creation/id order differs from baby rank.
             cases: [sibling, primary],
             babies: [{ id: "first", active: true }, { id: "retired-baby", active: false }, { id: "second", active: true }],
+            hasArchivedSubmission: false,
             ...facts,
         }),
         loadSource: jest.fn(async (_branch: string, { caseId }: { caseId: string }) =>
@@ -112,6 +113,15 @@ describe("ClientEndDateChangeService", () => {
             kind: "REFUSED", refusal: { code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION" }, preview: null,
         });
         expect(repository.loadSource.mock.calls).toEqual([[branchId, { clientId, caseId: sibling.caseId }]]);
+    });
+
+    it("passes the archived fact to the classifier", async () => {
+        const facts = { cases: [sibling], hasArchivedSubmission: true };
+        const { service } = harness(facts);
+
+        const preview = await service.preview(branchId, clientId, { endDate: "2026-04-09" });
+
+        expect(preview).toMatchObject({ kind: "EXTEND", period: { after: { startDate, endDate: "2026-04-09" } } });
     });
 
     it.each([retired, primary])("counts immutable cases even when retired ($caseId)", async (record) => {

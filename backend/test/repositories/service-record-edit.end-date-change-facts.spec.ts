@@ -44,6 +44,7 @@ function factsReader(
         client: { findFirst: findClient },
         service_record_case: { findMany: findCases },
         client_baby: { findMany: findBabies },
+        service_record_day_archive: { findFirst: jest.fn().mockResolvedValue(null) },
         $queryRaw: jest.fn<Promise<unknown[]>, [Prisma.Sql]>().mockResolvedValue([]),
         $transaction: jest.fn(),
     };
@@ -68,6 +69,7 @@ function expectUnused(db: ReturnType<typeof factsReader>) {
     expect(db.client.findFirst).not.toHaveBeenCalled();
     expect(db.service_record_case.findMany).not.toHaveBeenCalled();
     expect(db.client_baby.findMany).not.toHaveBeenCalled();
+    expect(db.service_record_day_archive.findFirst).not.toHaveBeenCalled();
     expect(db.$transaction).not.toHaveBeenCalled();
 }
 
@@ -97,11 +99,49 @@ describe("ServiceRecordEditRepository.loadClientEndDateChangeFacts", () => {
             },
             cases: [{ caseId, status: "IN_PROGRESS", babyId: null, documentsBlockTrim: false, submittedDates: ["2026-04-03", "2026-04-07"] }],
             babies: [{ id: "baby", active: true }],
+            hasArchivedSubmission: false,
         });
         expectFactsWhere(hasTx ? tx : db);
+        expect((hasTx ? tx : db).service_record_day_archive.findFirst).toHaveBeenCalledTimes(1);
         expectUnused(hasTx ? db : tx);
         expect(db.$transaction).not.toHaveBeenCalled();
         expect(tx.$transaction).not.toHaveBeenCalled();
+    });
+
+    it("reports an archived submitted row", async () => {
+        const db = factsReader();
+        const findArchive = db.service_record_day_archive.findFirst.mockResolvedValueOnce({ id: "archive" });
+        const repository = new ServiceRecordEditRepository(db as never);
+
+        const facts = await repository.loadClientEndDateChangeFacts(null, branchId, clientId);
+
+        expect(facts?.hasArchivedSubmission).toBe(true);
+        expect(findArchive).toHaveBeenCalledTimes(1);
+        expect(findArchive).toHaveBeenCalledWith({
+            where: { branchId, clientId, serviceRecordCaseId: { in: [caseId] }, payload: { path: ["locked"], equals: true } },
+            select: { id: true },
+        });
+    });
+
+    it("answers false and skips the archive read without cases", async () => {
+        const db = factsReader();
+        db.service_record_case.findMany.mockResolvedValueOnce([]);
+        const repository = new ServiceRecordEditRepository(db as never);
+
+        const facts = await repository.loadClientEndDateChangeFacts(null, branchId, clientId);
+
+        expect(facts?.hasArchivedSubmission).toBe(false);
+        expect(db.service_record_day_archive.findFirst).not.toHaveBeenCalled();
+    });
+
+    it("answers false when no archive row matches", async () => {
+        const db = factsReader();
+        const repository = new ServiceRecordEditRepository(db as never);
+
+        const facts = await repository.loadClientEndDateChangeFacts(null, branchId, clientId);
+
+        expect(facts?.hasArchivedSubmission).toBe(false);
+        expect(db.service_record_day_archive.findFirst).toHaveBeenCalledTimes(1);
     });
 
     it.each<[Partial<RevisionPointers>, boolean]>([
