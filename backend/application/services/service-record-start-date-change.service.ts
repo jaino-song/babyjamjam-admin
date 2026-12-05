@@ -24,6 +24,7 @@ interface StartDateChangeParams {
     newStartDate: Date | null;
     actorUserId?: string | null;
     calendar: KrBusinessDayCalendar;
+    validateCorrectedPeriods?: (periods: readonly CorrectedSchedulePeriod[]) => Promise<void>;
     /** The allocation save validates the corrected schedule and publishes its final membership. */
     allocationSave?: {
         clientPeriod: {
@@ -97,6 +98,7 @@ export class ServiceRecordStartDateChangeService {
             }
         }
         const periods = [...sharedPeriods.values()];
+        await params.validateCorrectedPeriods?.(periods);
         await params.allocationSave?.beforePeriodWrite(periods);
         if (householdEnd) {
             await tx.client.updateMany({ where: { id: clientId, branchId }, data: { endDate: householdEnd } });
