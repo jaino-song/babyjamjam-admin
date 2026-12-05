@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
 import {
     assertEmployeeScheduleDateRange,
+    employeeScheduleDatesOverlap,
     type EmployeeScheduleEntity,
 } from "domain/entities/employee-schedule.entity";
 
@@ -163,6 +164,38 @@ export async function assertNoActiveEmployeeScheduleOverlap(
     // honor the `id: { not: ... }` predicate itself.
     if (conflict && conflict.id !== params.excludeScheduleId) {
         throw new ConflictException(codeOnlyProblemBody(EMPLOYEE_SCHEDULE_OVERLAP_CODE));
+    }
+}
+
+/** 호출자가 쓰기 잠금을 보유한 상태에서 보정 후의 활성 일정끼리 비교한다. */
+export async function assertCorrectedSchedulePeriodsDoNotOverlap(
+    transaction: EmployeeScheduleWriteTransaction,
+    { branchId, clientId, periods }: {
+        branchId: string;
+        clientId: number;
+        periods: ReadonlyArray<{ scheduleId: number; startDate: Date; endDate: Date }>;
+    },
+): Promise<void> {
+    const liveSchedules = await transaction.employee_schedule.findMany({
+        where: { branchId, clientId, replaced: false, terminatedAt: null },
+        select: { id: true, startDate: true, endDate: true },
+    });
+    const correctedById = new Map(periods.map((period) => [period.scheduleId, period]));
+
+    for (const { id } of liveSchedules) {
+        const corrected = correctedById.get(id);
+        if (!corrected) continue;
+
+        const overlaps = liveSchedules.some((other) => {
+            if (other.id === id) return false;
+            const otherPeriod = correctedById.get(other.id) ?? other;
+            return employeeScheduleDatesOverlap(
+                corrected.startDate, corrected.endDate, otherPeriod.startDate, otherPeriod.endDate,
+            );
+        });
+        if (overlaps) {
+            throw new ConflictException(codeOnlyProblemBody(EMPLOYEE_SCHEDULE_OVERLAP_CODE));
+        }
     }
 }
 
