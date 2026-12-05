@@ -13,6 +13,7 @@ import {
     newestInitialFinalizationStateSql,
     releaseTerminalInitialFinalizationKey,
 } from "application/policies/service-record-initial-finalization.policy";
+import { trimServiceRecordRevision } from "application/policies/service-record-revision-trim.policy";
 import {
     IMMUTABLE_FINALIZATION_STATUSES,
     SERVICE_RECORD_CASE_STATUS,
@@ -1766,6 +1767,7 @@ export async function assertNoBlockingRevisionDocumentStates(
 async function lockBlockingRevisionDocumentStates(
     tx: Prisma.TransactionClient,
     input: { branchId: string; clientId: number; serviceRecordCaseId: string },
+    { lock = true }: { lock?: boolean } = {},
 ): Promise<BlockingRevisionDocumentStateRow[]> {
     const transaction = tx as OptionalQueryTransaction;
     if (typeof transaction.$queryRaw !== "function") return [];
@@ -1801,7 +1803,7 @@ async function lockBlockingRevisionDocumentStates(
                 ))
           )
         ORDER BY state.created_at ASC, state.id ASC
-        FOR UPDATE OF state
+        ${lock ? Prisma.sql`FOR UPDATE OF state` : Prisma.empty}
     `);
 }
 
@@ -2353,11 +2355,14 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 allowSundayService: client.allowSundayService ?? false,
                 allowHolidayService: client.allowHolidayService ?? false,
             },
-            cases: cases.map(({ id, status, babyId, days, currentRevisionId, currentUsableRevisionId, currentUsableDocumentVersion }) => ({
+            cases: await Promise.all(cases.map(async ({ id, status, babyId, days, currentRevisionId, currentUsableRevisionId, currentUsableDocumentVersion }) => ({
                 caseId: id, status, babyId,
-                hasRevision: currentRevisionId !== null || currentUsableRevisionId !== null || currentUsableDocumentVersion !== null,
+                documentsBlockTrim: currentUsableRevisionId !== null || currentUsableDocumentVersion !== null
+                    || (currentRevisionId !== null && (await lockBlockingRevisionDocumentStates(
+                        db, { ...scope, serviceRecordCaseId: id }, { lock: false },
+                    )).length > 0),
                 submittedDates: days.flatMap(({ serviceDate }) => dateOnly(serviceDate) ?? []),
-            })),
+            }))),
             babies,
         };
     }
@@ -2673,6 +2678,37 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         input: AppendServiceRecordRevisionInput,
     ): Promise<ServiceRecordRevision> {
         return this.prisma.$transaction((tx) => this.appendRevisionWithClient(tx, input));
+    }
+
+    async appendEndDateTrimRevisionInTransaction(
+        tx: Prisma.TransactionClient,
+        { branchId, clientId, serviceRecordCaseId, expectedRevisionId, requiredSessionCount, actorUserId }:
+            Parameters<IServiceRecordEditRepository["appendEndDateTrimRevisionInTransaction"]>[1],
+    ): ReturnType<IServiceRecordEditRepository["appendEndDateTrimRevisionInTransaction"]> {
+        await lockCaseChildren(tx, branchId, serviceRecordCaseId, "service_record_revision", "service_record_revision", "service_record_case_id");
+        const blockingStates = await lockBlockingRevisionDocumentStates(tx, { branchId, clientId, serviceRecordCaseId });
+        if (blockingStates.length > 0) return { status: "blocked" };
+
+        const current = await tx.service_record_revision.findFirst({
+            where: { id: expectedRevisionId, branchId, serviceRecordCaseId },
+            select: { payload: true, plannedSessions: true, provenance: true, formVersionAtConfirm: true },
+        });
+        if (!current) return { status: "blocked" };
+
+        const trimmed = trimServiceRecordRevision({
+            payload: toDomainJson(current.payload),
+            plannedSessions: toDomainJson(current.plannedSessions),
+            requiredSessionCount,
+        });
+        if (!trimmed) return { status: "unreadable" };
+
+        const revision = await this.appendRevisionWithClient(tx, {
+            branchId, serviceRecordCaseId, actorUserId, ...trimmed,
+            provenance: toDomainJson(current.provenance),
+            formVersionAtConfirm: current.formVersionAtConfirm,
+            snapshotReference: null,
+        });
+        return { status: "appended", revisionId: revision.id, revisionNumber: revision.revisionNumber };
     }
 
     private async appendRevisionWithClient(

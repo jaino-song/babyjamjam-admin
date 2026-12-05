@@ -32,9 +32,11 @@ describe("ServiceRecordEndDateChangeService", () => {
     const tx = {} as Prisma.TransactionClient;
     const classify = jest.fn<ReturnType<ClientEndDateChangeService["classify"]>, Parameters<ClientEndDateChangeService["classify"]>>();
     const loadSourceInTransaction = jest.fn();
+    type AppendTrim = IServiceRecordEditRepository["appendEndDateTrimRevisionInTransaction"];
+    const appendEndDateTrimRevisionInTransaction = jest.fn<ReturnType<AppendTrim>, Parameters<AppendTrim>>();
     const service = new ServiceRecordEndDateChangeService(
         { classify } as unknown as ClientEndDateChangeService,
-        { loadSourceInTransaction } as unknown as IServiceRecordEditRepository,
+        { loadSourceInTransaction, appendEndDateTrimRevisionInTransaction } as unknown as IServiceRecordEditRepository,
     );
     const input: ResolveInput = {
         branchId, clientId, calendar: KR_BUILTIN_CALENDAR,
@@ -67,7 +69,7 @@ describe("ServiceRecordEndDateChangeService", () => {
                     allowHolidayService: false, fetalConfirmation: null,
                 },
                 babies: [],
-                cases: sources.map(({ caseId }) => ({ caseId, status: "IN_PROGRESS", babyId: null, hasRevision: false, submittedDates: [] })),
+                cases: sources.map(({ caseId }) => ({ caseId, status: "IN_PROGRESS", babyId: null, documentsBlockTrim: false, submittedDates: [] })),
             },
             cases: sources.map((source) => ({ source, projection: { entries: [], blockingReasons: [], source: "legacy" } })),
         });
@@ -83,6 +85,7 @@ describe("ServiceRecordEndDateChangeService", () => {
         classify.mockReset();
         classifyAs("SLIDE");
         loadSourceInTransaction.mockReset();
+        appendEndDateTrimRevisionInTransaction.mockReset();
     });
 
     it("confirms a started case without day rows and preserves its count", async () => {
@@ -348,7 +351,6 @@ describe("ServiceRecordEndDateChangeService", () => {
         it.each([
             ["missing case", null, []],
             ["migration review", { ...storedCase, status: "MIGRATION_REVIEW_REQUIRED" }, []],
-            ["current revision", { ...storedCase, currentRevisionId: "rev" }, []],
             ["current usable revision", { ...storedCase, currentUsableRevisionId: "rev" }, []],
             ["current usable document version", { ...storedCase, currentUsableDocumentVersion: 1 }, []],
             ["changed stored count", { ...storedCase, requiredSessionCount: 19 }, []],
@@ -383,6 +385,98 @@ describe("ServiceRecordEndDateChangeService", () => {
             const data = { requiredSessionCount: 18, version: { increment: 1 } };
             expect(tx.service_record_case.update).toHaveBeenNthCalledWith(1, { where: caseWhere, data });
             expect(tx.service_record_case.update).toHaveBeenNthCalledWith(2, { where: { ...caseWhere, id: "c2" }, data });
+        });
+
+        const expectedAppend = { branchId, clientId, serviceRecordCaseId: "c1", expectedRevisionId: "r1", requiredSessionCount: 18, actorUserId };
+        const revisedCase = { ...storedCase, currentRevisionId: "r1" };
+        const createRevisedTx = () => {
+            const tx = createTx();
+            tx.service_record_case.findFirst.mockResolvedValue(revisedCase);
+            tx.service_record_day.findMany.mockResolvedValue([day(1, true), day(2, true), day(3, true), day(19)]);
+            return tx;
+        };
+
+        it("appends a trimmed revision for a record with a revision", async () => {
+            const tx = createRevisedTx();
+            const plannedSessions = Array.from({ length: 20 }, (_, index) => {
+                const sessionIndex = index + 1;
+                const serviceDate = day(sessionIndex).serviceDate.toISOString().slice(0, 10);
+                return { sessionIndex, serviceDate, originalDate: serviceDate, assignmentId: "assignment",
+                    scheduleId: 1, employeeId: 2, provenanceVersion: "scheduled-1" };
+            });
+            tx.service_record_case.findFirst.mockResolvedValue({ ...revisedCase, plannedSessions });
+            appendEndDateTrimRevisionInTransaction.mockResolvedValue({ status: "appended", revisionId: "r2", revisionNumber: 2 });
+
+            await service.applyTrimInTransaction(tx as unknown as Prisma.TransactionClient, trimParams);
+
+            expect(tx.service_record_day.deleteMany).toHaveBeenCalledWith({ where: { ...dayWhere, locked: false, id: { in: ["day-19"] } } });
+            expect(appendEndDateTrimRevisionInTransaction).toHaveBeenCalledTimes(1);
+            expect(appendEndDateTrimRevisionInTransaction).toHaveBeenCalledWith(tx, expectedAppend);
+            expect(tx.service_record_day.deleteMany.mock.invocationCallOrder[0])
+                .toBeLessThan(appendEndDateTrimRevisionInTransaction.mock.invocationCallOrder[0]!);
+            expect(tx.service_record_case.update).toHaveBeenCalledTimes(1);
+            expect(tx.service_record_case.update).toHaveBeenCalledWith({ where: caseWhere, data: {
+                requiredSessionCount: 18, plannedSessions: plannedSessions.slice(0, 18), currentRevisionId: "r2", version: { increment: 1 },
+            } });
+        });
+
+        it("refuses when a document operation is unresolved", async () => {
+            const tx = createRevisedTx();
+            appendEndDateTrimRevisionInTransaction.mockResolvedValue({ status: "blocked" });
+            await expectConflict(service.applyTrimInTransaction(tx as unknown as Prisma.TransactionClient, trimParams),
+                "CLIENT_END_DATE_CHANGE_STALE");
+            expect(tx.service_record_case.update).not.toHaveBeenCalled();
+        });
+
+        it("refuses an unreadable revision", async () => {
+            const tx = createRevisedTx();
+            appendEndDateTrimRevisionInTransaction.mockResolvedValue({ status: "unreadable" });
+            await expectConflict(service.applyTrimInTransaction(tx as unknown as Prisma.TransactionClient, trimParams), "REQUEST_CONFLICT");
+            expect(tx.service_record_case.update).not.toHaveBeenCalled();
+        });
+
+        it("needs the acting user for a record with a revision", async () => {
+            const tx = createRevisedTx();
+            await expectConflict(service.applyTrimInTransaction(tx as unknown as Prisma.TransactionClient, {
+                ...trimParams, actorUserId: undefined,
+            }), "REQUEST_CONFLICT");
+            expect(tx.service_record_day_archive.createMany).not.toHaveBeenCalled();
+            expect(tx.service_record_day.deleteMany).not.toHaveBeenCalled();
+            expect(appendEndDateTrimRevisionInTransaction).not.toHaveBeenCalled();
+            expect(tx.service_record_case.update).not.toHaveBeenCalled();
+        });
+
+        it("does not append for a record without a revision", async () => {
+            const tx = createTx();
+            await service.applyTrimInTransaction(tx as unknown as Prisma.TransactionClient, trimParams);
+            expect(appendEndDateTrimRevisionInTransaction).not.toHaveBeenCalled();
+            expect(tx.service_record_case.update).toHaveBeenCalledTimes(1);
+            expect(tx.service_record_case.update).toHaveBeenCalledWith({ where: caseWhere, data: {
+                requiredSessionCount: 18, version: { increment: 1 },
+            } });
+        });
+
+        it("appends for each twin", async () => {
+            const tx = createRevisedTx();
+            tx.service_record_case.findFirst.mockResolvedValueOnce(revisedCase).mockResolvedValueOnce({ ...revisedCase, currentRevisionId: "other-r1" });
+            tx.service_record_day.findMany.mockResolvedValueOnce([day(19)]).mockResolvedValueOnce([{ ...day(19), serviceRecordCaseId: "c2" }]);
+            appendEndDateTrimRevisionInTransaction
+                .mockResolvedValueOnce({ status: "appended", revisionId: "r2", revisionNumber: 2 })
+                .mockResolvedValueOnce({ status: "appended", revisionId: "other-r2", revisionNumber: 2 });
+
+            await service.applyTrimInTransaction(tx as unknown as Prisma.TransactionClient, { ...trimParams, trim: [entry, { ...entry, caseId: "c2" }] });
+
+            expect(appendEndDateTrimRevisionInTransaction).toHaveBeenCalledTimes(2);
+            expect(appendEndDateTrimRevisionInTransaction).toHaveBeenNthCalledWith(1, tx, expectedAppend);
+            expect(appendEndDateTrimRevisionInTransaction).toHaveBeenNthCalledWith(2, tx, {
+                ...expectedAppend, serviceRecordCaseId: "c2", expectedRevisionId: "other-r1",
+            });
+            expect(tx.service_record_case.update).toHaveBeenCalledTimes(2);
+            const data = { requiredSessionCount: 18, version: { increment: 1 } };
+            expect(tx.service_record_case.update).toHaveBeenNthCalledWith(1, { where: caseWhere, data: { ...data, currentRevisionId: "r2" } });
+            expect(tx.service_record_case.update).toHaveBeenNthCalledWith(2, {
+                where: { ...caseWhere, id: "c2" }, data: { ...data, currentRevisionId: "other-r2" },
+            });
         });
     });
 });

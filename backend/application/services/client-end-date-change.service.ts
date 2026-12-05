@@ -59,7 +59,7 @@ export class ClientEndDateChangeService {
             else open.push({
                 caseId: entry.caseId,
                 rank: rank || Infinity,
-                trimBlocked: entry.status === "MIGRATION_REVIEW_REQUIRED" || entry.hasRevision,
+                trimBlocked: entry.status === "MIGRATION_REVIEW_REQUIRED" || entry.documentsBlockTrim,
             });
         }
         open.sort((left, right) => left.rank - right.rank);
