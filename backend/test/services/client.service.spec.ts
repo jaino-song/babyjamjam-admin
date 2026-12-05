@@ -5252,6 +5252,36 @@ describe("ClientService", () => {
                     expect(prismaService.client.updateMany).not.toHaveBeenCalled();
                 });
 
+                it("hands over as an ordinary save when a decided trim changes the caregiver of a client that is not confirmed", async () => {
+                    jest.useFakeTimers().setSystemTime(new Date("2026-04-08T01:00:00Z"));
+                    try {
+                        Object.assign(client, { bookingConfirmedAt: new Date("2026-04-02"), endDate: liveSchedule.endDate, duration: 5, voucherClient: true });
+                        prismaService.client.findUnique.mockResolvedValue({ ...client, branchId, fetalConfirmation: "UNCONFIRMED" });
+                        prismaService.employee_schedule.findFirst.mockResolvedValueOnce(liveSchedule);
+                        prismaService.employee_schedule.create.mockResolvedValue({ id: 8 });
+                        resolveInTransaction.mockResolvedValue(trimResult);
+
+                        await withEndDateChange.update(branchId, 1, {
+                            endDate: trimEnd, endDateChange: trim, primaryEmployeeId: 31,
+                        });
+
+                        expect(prismaService.employee_schedule.update).toHaveBeenCalledWith({
+                            where: { id: liveSchedule.id }, data: { replaced: true, endDate: liveSchedule.startDate },
+                        });
+                        expect(prismaService.employee_schedule.create).toHaveBeenCalledWith({
+                            data: expect.objectContaining({
+                                branchId, clientId: 1, primaryEmployeeId: 31, replaced: false,
+                                startDate: liveSchedule.startDate, endDate: new Date(trimEnd),
+                            }),
+                        });
+                        expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+                            where: { id: 1, branchId }, data: expect.objectContaining({ endDate: new Date(trimEnd) }),
+                        });
+                    } finally {
+                        jest.useRealTimers();
+                    }
+                });
+
                 it("points at the secondary caregiver when a decided trim changes only the secondary", async () => {
                     arrangeConfirmedClient();
                     resolveInTransaction.mockResolvedValue(trimResult);
