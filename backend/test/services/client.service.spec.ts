@@ -4778,13 +4778,31 @@ describe("ClientService", () => {
             const endDate = "2026-05-06";
             const flagged = { endDate, requireEndDateDecision: true };
             const required = { status: 409, response: { code: "CLIENT_END_DATE_CHANGE_DECISION_REQUIRED" } };
+            const beforeStoredStart = { ...flagged, endDate: "2026-04-02" };
+            const invalidPeriod = {
+                status: 400,
+                response: {
+                    code: "CLIENT_SERVICE_PERIOD_INVALID",
+                    params: {},
+                    outcome: "NOT_APPLIED",
+                    recovery: { action: "NONE", retry: { mode: "NEVER" } },
+                    errors: [{
+                        pointer: "/endDate",
+                        code: "INVALID_VALUE",
+                        detail: "서비스 시작일은 종료일보다 늦을 수 없습니다.",
+                        location: "body",
+                    }],
+                    message: "서비스 시작일은 종료일보다 늦을 수 없습니다.",
+                },
+            };
+            let client: ClientEntity;
             let lockedClient: Pick<ClientEntity, "startDate" | "endDate" | "duration"> & { branchId: string };
             let requiresDecisionInTransaction: jest.Mock;
             let resolveInTransaction: jest.Mock;
             let withEndDateChange: ClientService;
 
             beforeEach(() => {
-                const client = createClientEntity();
+                client = createClientEntity();
                 client.startDate = new Date("2026-04-03");
                 client.endDate = new Date("2026-04-30");
                 client.duration = 20;
@@ -4812,6 +4830,77 @@ describe("ClientService", () => {
                 expect(prismaService.client.updateMany).not.toHaveBeenCalled();
                 expect(prismaService.client.update).not.toHaveBeenCalled();
                 expect(resolveInTransaction).not.toHaveBeenCalled();
+            });
+
+            it("answers 409 before the period check when the end precedes the stored start", async () => {
+                await expect(withEndDateChange.update(branchId, 1, beforeStoredStart)).rejects.toMatchObject(required);
+
+                expect(prismaService.$transaction).toHaveBeenCalledTimes(1);
+                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                expect(prismaService.client.update).not.toHaveBeenCalled();
+                expectNoDateWrites();
+            });
+
+            it("answers 409 before the duration check when the repeated duration no longer fits", async () => {
+                // Even rechecking against the stored period would fail for this contracted duration.
+                client.endDate = lockedClient.endDate = new Date("2026-04-08");
+                await expect(withEndDateChange.update(branchId, 1, {
+                    ...flagged, endDate: "2026-04-07", duration: 20,
+                })).rejects.toMatchObject(required);
+
+                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+            });
+
+            it("throws the kept 400 when no decision is required", async () => {
+                requiresDecisionInTransaction.mockResolvedValue(false);
+                const beforeWrite = jest.fn();
+
+                await expect(withEndDateChange.update(branchId, 1, beforeStoredStart, beforeWrite))
+                    .rejects.toMatchObject(invalidPeriod);
+
+                expect(requiresDecisionInTransaction).toHaveBeenCalledTimes(1);
+                expect(beforeWrite).not.toHaveBeenCalled();
+                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+            });
+
+            it("throws the kept 400 even when the locked row would make the period valid", async () => {
+                lockedClient.startDate = new Date("2026-03-30");
+                requiresDecisionInTransaction.mockResolvedValue(false);
+
+                await expect(withEndDateChange.update(branchId, 1, beforeStoredStart)).rejects.toMatchObject(invalidPeriod);
+
+                expect(requiresDecisionInTransaction).toHaveBeenCalledWith(prismaService, expect.objectContaining({
+                    currentClient: lockedClient,
+                }));
+                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+            });
+
+            it("keeps the pre-lock 400 without the flag", async () => {
+                await expect(withEndDateChange.update(branchId, 1, { endDate: beforeStoredStart.endDate }))
+                    .rejects.toMatchObject(invalidPeriod);
+
+                expect(prismaService.$transaction).not.toHaveBeenCalled();
+            });
+
+            it("keeps the pre-lock 400 with a changed duration", async () => {
+                await expect(withEndDateChange.update(branchId, 1, { ...beforeStoredStart, duration: 19 }))
+                    .rejects.toMatchObject(invalidPeriod);
+
+                expect(prismaService.$transaction).not.toHaveBeenCalled();
+            });
+
+            it("a candidate whose checks pass stores what it stores today", async () => {
+                client.duration = lockedClient.duration = null;
+                requiresDecisionInTransaction.mockResolvedValue(false);
+
+                await withEndDateChange.update(branchId, 1, { endDate });
+                await withEndDateChange.update(branchId, 1, flagged);
+
+                expect(requiresDecisionInTransaction).toHaveBeenCalledTimes(1);
+                expect(prismaService.client.updateMany).toHaveBeenCalledTimes(2);
+                const [unflaggedWrite, flaggedWrite] = prismaService.client.updateMany.mock.calls;
+                expect(unflaggedWrite?.[0].data.duration).toEqual(expect.any(Number));
+                expect(flaggedWrite).toStrictEqual(unflaggedWrite);
             });
 
             it("saves as before when the change needs no decision", async () => {
@@ -4944,6 +5033,43 @@ describe("ClientService", () => {
                     .toBeLessThan(prismaService.client.updateMany.mock.invocationCallOrder[0]!);
                 expect(prismaService.client.updateMany.mock.invocationCallOrder[0])
                     .toBeLessThan(applyInTransaction.mock.invocationCallOrder[0]!);
+            });
+
+            it("a SLIDE hands the overlap validator to the start-date writer", async () => {
+                const scheduleId = 7;
+                const liveSchedules = [
+                    { id: scheduleId, startDate: storedStart, endDate: storedEnd },
+                    { id: 8, startDate: new Date("2026-03-01"), endDate: new Date("2026-04-01") },
+                ];
+                prismaService.employee_schedule.findMany.mockResolvedValue(liveSchedules);
+                await withEndDateChange.update(branchId, 1, { endDate: shortEnd, endDateChange: slide });
+
+                const [, writerParams] = applyInTransaction.mock.calls[0]! as Parameters<
+                    ServiceRecordStartDateChangeService["applyInTransaction"]
+                >;
+                const validate = writerParams.validateCorrectedPeriods!;
+                expect(validate).toEqual(expect.any(Function));
+                await expect(validate([{ scheduleId, startDate: slideStart, endDate: new Date(shortEnd) }]))
+                    .rejects.toMatchObject({ status: 409, response: { code: "EMPLOYEE_SCHEDULE_OVERLAP" } });
+                await expect(validate([{ scheduleId, startDate: storedStart, endDate: new Date(shortEnd) }]))
+                    .resolves.toBeUndefined();
+                expect(prismaService.employee_schedule.findMany).toHaveBeenCalledWith(expect.objectContaining({
+                    where: expect.objectContaining({ branchId, clientId: 1, replaced: false, terminatedAt: null }),
+                }));
+            });
+
+            it("an ordinary start-date move passes no validator", async () => {
+                serviceRecordLifecycleService.validatePeriodChange.mockResolvedValue({
+                    ...startDateChangeDecision, mode: "MOVE",
+                });
+
+                await withEndDateChange.update(branchId, 1, {
+                    startDate: "2026-04-01", startDateChangeMode: "MOVE",
+                });
+
+                expect(applyInTransaction).toHaveBeenCalledTimes(1);
+                expect(applyInTransaction.mock.calls[0]![1]).not.toHaveProperty("validateCorrectedPeriods");
+                expect(resolveInTransaction).not.toHaveBeenCalled();
             });
 
             it("accepts a slid end before the stored start", async () => {
