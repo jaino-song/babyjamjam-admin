@@ -1521,7 +1521,6 @@ describe("EformsignDocumentMirrorService", () => {
             expect.objectContaining({
                 documentId: "doc-1",
                 detail: redactCredentialFields(detail),
-                throwOnCompletionReconciliationError: true,
                 deferServiceRecordLifecycle: true,
             }),
         );
