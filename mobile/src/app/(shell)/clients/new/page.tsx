@@ -109,7 +109,7 @@ import {
   type SlotTone,
 } from "@/lib/validations/field-message";
 import { resolveVoucherLookupYear } from "./voucher-year";
-import { getServiceDateDurationCheck } from "./duration-mismatch";
+import { getServiceDateDurationCheck, getServiceDateDurationPeriodKey } from "./duration-mismatch";
 import {
   CLIENT_WIZARD_ERROR_SUMMARY_ID,
   getClientWizardFieldId,
@@ -295,6 +295,30 @@ const isoOrNull = (value: string | null | undefined): string | null => {
   const normalized = normalizeIsoDate(value);
   return normalized || null;
 };
+
+function getEditBaselineForSave(
+  stored: ClientUpdateFormFields | null,
+  openingPrices: Partial<ReturnType<typeof getTableAmounts>> | null,
+  periodEdited: boolean,
+) {
+  // Until the service period is edited, a price filled on open is not a user edit.
+  return stored && openingPrices && !periodEdited ? { ...stored, ...openingPrices } : stored;
+}
+
+function needsPeriodConfirmation({
+  startDate, endDate, duration, calendar, baseline, form,
+}: {
+  startDate: string | null;
+  endDate: string | null;
+  duration: number | null;
+  calendar: Parameters<typeof getServiceDateDurationCheck>[3];
+  baseline: ClientUpdateFormFields | null;
+  form: ClientUpdateFormFields;
+}) {
+  // An address edit does not need confirmation for an unchanged, already mismatched period.
+  return getServiceDateDurationCheck(startDate, endDate, duration, calendar).hasMismatch
+    && (!baseline || hasServicePeriodChange(baseline, form));
+}
 
 
 const normalizeOptionToken = (value: string): string => value.replace(/[\s_-]+/g, "").toLowerCase();
@@ -1293,51 +1317,81 @@ export default function NewClientPage() {
       return { chosen, effective, autoEndDate };
     };
 
-    const visited = new Set<number>();
-    let year = initialProposalYear;
     const observed = [firstYear, secondYear, thirdYear];
-    // Each hop must visit a fresh observed key, or the chain cannot settle.
-    for (;;) {
-      if (visited.has(year)) return { status: "abort" } as const;
-      visited.add(year);
-      const lookup = observed.find((entry) => entry.year === year);
-      if (!lookup) return { status: "abort" } as const;
-      if (isLookupBusy(lookup.catalog) || isLookupBusy(lookup.typed)) return null;
-      // Only a year the resolution visits is a dependency of this proposal.
-      if (lookup.catalog.isError || lookup.typed.isError) return { status: "abort" } as const;
-      if (lookup.catalog.isDataComplete === false) return null;
+    const abort = { status: "abort" } as const;
+    const resolve = (reduced: boolean) => {
+      const visited = new Set<number>();
+      let year = initialProposalYear;
+      // Each hop must visit a fresh observed key, or the chain cannot settle.
+      for (;;) {
+        if (visited.has(year)) return abort;
+        visited.add(year);
+        const lookup = observed.find((entry) => entry.year === year);
+        if (!lookup) return abort;
+        const type = reduced ? store.type : lookup.type;
+        const typed = type ? lookup.typed : undefined;
+        if (isLookupBusy(lookup.catalog) || (typed && isLookupBusy(typed))) return null;
+        // Only a year the resolution visits is a dependency of this proposal.
+        if (lookup.catalog.isError || typed?.isError) return abort;
+        if (lookup.catalog.isDataComplete === false) return null;
 
-      const patch = { ...contractDirect.basic, ...contractDirect.prices };
-      if (lookup.type && !store.type) patch.type = lookup.type;
-      const period = buildPeriod(patch, lookup.typed.data, lookup.match, contractPrefill.duration);
-      if (!period) return null;
-      const { chosen, effective, autoEndDate } = period;
+        const patch = reduced ? { ...contractDirect.basic } : { ...contractDirect.basic, ...contractDirect.prices };
+        if (type && !store.type) patch.type = type;
+        const period = buildPeriod(
+          patch, typed?.data, reduced ? undefined : lookup.match, reduced ? undefined : contractPrefill.duration,
+        );
+        if (!period) return null;
 
-      const finalYear = voucherYear ?? resolveVoucherLookupYear(patch.endDate ?? store.endDate, voucherYears);
-      if (finalYear !== year) {
-        year = finalYear;
-        continue;
-      }
-      if (hasContractPrices && !lookup.catalog.data?.length) return { status: "abort" } as const;
-
-      // The ordinary fill is part of this decision, not a subsequent effect.
-      if (!store.voucherClient && !shouldUseContractPrices && !store.pricesManuallyEdited && fields.has("fullPrice")
-        && chosen && (isOutOfPocketPriceLoading || isOutOfPocketPriceFetching)) return null;
-      const selected = store.voucherClient
-        ? lookup.typed.data?.find((row) => Number(row.duration) === effective)
-        : findOutOfPocketPriceInfo(outOfPocketPriceInfos, effective);
-      const tableAmounts = !shouldUseContractPrices && !store.pricesManuallyEdited && selected
-        ? getTableAmounts(selected, store.voucherClient) : null;
-      if (tableAmounts) {
-        for (const field of PRICE_FIELDS) {
-          if (fields.has(field)) patch[field] = tableAmounts[field];
+        const finalYear = voucherYear ?? resolveVoucherLookupYear(patch.endDate ?? store.endDate, voucherYears);
+        if (finalYear !== year) {
+          year = finalYear;
+          continue;
         }
-      }
+        if (!reduced && hasContractPrices && !lookup.catalog.data?.length) return abort;
 
+        // The ordinary fill is part of this decision, not a subsequent effect.
+        const useContractPrices = !reduced && shouldUseContractPrices;
+        if (!store.voucherClient && !useContractPrices && !store.pricesManuallyEdited && fields.has("fullPrice")
+          && period.chosen && (isOutOfPocketPriceLoading || isOutOfPocketPriceFetching)) return null;
+        const selected = store.voucherClient
+          ? typed?.data?.find((row) => Number(row.duration) === period.effective)
+          : findOutOfPocketPriceInfo(outOfPocketPriceInfos, period.effective);
+        const tableAmounts = !useContractPrices && !store.pricesManuallyEdited && selected
+          ? getTableAmounts(selected, store.voucherClient) : null;
+        if (tableAmounts) {
+          for (const field of PRICE_FIELDS) {
+            if (fields.has(field)) patch[field] = tableAmounts[field];
+          }
+        }
+
+        return {
+          status: "resolved", patch, type, year, typedPrices: typed?.data, ...period,
+          filledFromTable: Boolean(tableAmounts), pricesManuallyEdited: useContractPrices,
+        } as const;
+      }
+    };
+
+    const checksSavedAllocation = hasSavedAllocation && showsVoucherAllocation;
+    const primary = fields.has("primaryEmployeeId") && store.primaryEmployeeId === null
+      ? findEmployeeByContractPrefill(employees, contractPrefill.primaryEmployeeName, contractPrefill.primaryEmployeePhone)
+      : undefined;
+    const secondary = fields.has("secondaryEmployeeId") && store.secondaryEmployeeId === null
+      ? findEmployeeByContractPrefill(employees, contractPrefill.secondaryEmployeeName, contractPrefill.secondaryEmployeePhone)
+      : undefined;
+    const extraIds = Object.values(store.babyDraft.extraProviders);
+    const nextPrimary = primary && ![store.secondaryEmployeeId, ...extraIds].includes(primary.id)
+      ? primary.id : store.primaryEmployeeId;
+
+    const decideStaff = ({ patch, type, year, typedPrices }: {
+      patch: ContractPrefillPatch;
+      type: string;
+      year: number;
+      typedPrices: readonly VoucherPriceInfo[] | undefined;
+    }) => {
       const allocationFor = (ids: typeof providerIds) => resolveClientBabyDraft({
-        type: lookup.type,
+        type,
         year,
-        catalogCodes: lookup.typed.data?.flatMap(({ type }) => type ? [type] : []) ?? [],
+        catalogCodes: typedPrices?.flatMap(({ type }) => type ? [type] : []) ?? [],
         draft: store.babyDraft,
         ids,
         babies: allocationSnapshot?.babies ?? [],
@@ -1345,54 +1399,55 @@ export default function NewClientPage() {
       });
       const allocationIsBlocked = (ids: typeof providerIds) => {
         const gate = getAllocationSaveGate({
-          shouldWriteAllocation: true, resolvedDraft: allocationFor(ids), isEditMode, allocationVersion, type: lookup.type,
+          shouldWriteAllocation: true, resolvedDraft: allocationFor(ids), isEditMode, allocationVersion, type,
         });
         return gate.problem || gate.missingPayload || gate.requiresRetirement(retirementConfirmation);
       };
-      const primary = fields.has("primaryEmployeeId") && store.primaryEmployeeId === null
-        ? findEmployeeByContractPrefill(employees, contractPrefill.primaryEmployeeName, contractPrefill.primaryEmployeePhone)
-        : undefined;
-      const secondary = fields.has("secondaryEmployeeId") && store.secondaryEmployeeId === null
-        ? findEmployeeByContractPrefill(employees, contractPrefill.secondaryEmployeeName, contractPrefill.secondaryEmployeePhone)
-        : undefined;
-      const extraIds = Object.values(store.babyDraft.extraProviders);
-      const nextPrimary = primary && ![store.secondaryEmployeeId, ...extraIds].includes(primary.id)
-        ? primary.id : store.primaryEmployeeId;
       const capacity = showsVoucherAllocation && secondary ? allocationFor(providerIds).rules?.providerCapacity ?? null : null;
       const nextSecondary = secondary && nextPrimary !== null && ![nextPrimary, ...extraIds].includes(secondary.id)
         && getProviderSlotView({
           slot: 1, capacity, hasHistoricalEmployee: Boolean(historicalStaff?.[1]),
         }) === "autocomplete" ? secondary.id : store.secondaryEmployeeId;
-      const checksSavedAllocation = hasSavedAllocation && showsVoucherAllocation;
       if (nextPrimary !== store.primaryEmployeeId || nextSecondary !== store.secondaryEmployeeId) {
         if (!checksSavedAllocation || !allocationIsBlocked({ ...providerIds, 0: nextPrimary, 1: nextSecondary })) {
           if (nextPrimary !== store.primaryEmployeeId) patch.primaryEmployeeId = nextPrimary;
           if (nextSecondary !== store.secondaryEmployeeId) patch.secondaryEmployeeId = nextSecondary;
         }
       }
+      return allocationIsBlocked;
+    };
 
-      if (checksSavedAllocation && patch.type && allocationIsBlocked({
-        ...providerIds, 0: patch.primaryEmployeeId ?? store.primaryEmployeeId, 1: patch.secondaryEmployeeId ?? store.secondaryEmployeeId,
-      })) {
-        // 저장된 배정을 막는 유형이면 계약의 서비스 항목 전체를 빼고 기본 정보와 날짜만 다시 계산한다.
-        if (!CONTRACT_BASIC_FIELDS.some((field) => fields.has(field) && contractPrefill[field])) {
-          return { status: "abort" } as const;
-        }
-        const reduced = { ...contractDirect.basic };
-        // Without a type or contract prices, only the saved duration can derive the end date.
-        const reducedPeriod = buildPeriod(reduced);
-        if (!reducedPeriod) return null;
-        return {
-          status: "publish", patch: reduced, filledFromTable: false, autoEndDate: reducedPeriod.autoEndDate,
-          effectiveDuration: reducedPeriod.effective, pricesManuallyEdited: false,
-        } as const;
-      }
+    const full = resolve(false);
+    if (!full || full.status === "abort") return full;
+    const allocationIsBlocked = decideStaff(full);
+    const typeBlocksSave = Boolean(checksSavedAllocation && full.patch.type && allocationIsBlocked({
+      ...providerIds, 0: full.patch.primaryEmployeeId ?? store.primaryEmployeeId, 1: full.patch.secondaryEmployeeId ?? store.secondaryEmployeeId,
+    }));
+    const asksForConfirmation = ({ patch, chosen }: typeof full) => {
+      const form = { ...store, ...patch, duration: chosen, serviceStatus: store.serviceStatus || null };
+      const startDate = isoOrNull(form.startDate);
+      const endDate = isoOrNull(form.endDate);
+      return needsPeriodConfirmation({
+        startDate, endDate, duration: chosen, calendar: serviceCalendar,
+        baseline: getEditBaselineForSave(editBaselineRef.current, openingTablePricesRef.current, periodEdited),
+        form: { ...form, startDate, endDate },
+      });
+    };
+    const publish = ({ patch, filledFromTable, autoEndDate, effective, pricesManuallyEdited }: typeof full) => ({
+      status: "publish", patch, filledFromTable, autoEndDate, effectiveDuration: effective, pricesManuallyEdited,
+    } as const);
+    if (!typeBlocksSave && !asksForConfirmation(full)) return publish(full);
 
-      return {
-        status: "publish", patch, filledFromTable: Boolean(tableAmounts), autoEndDate,
-        effectiveDuration: effective, pricesManuallyEdited: shouldUseContractPrices,
-      } as const;
+    // Both gates use the same reduction. Staff are re-evaluated with the stored type and reduced year.
+    const reduced = resolve(true);
+    if (!reduced || reduced.status === "abort") return reduced;
+    decideStaff(reduced);
+    if (!typeBlocksSave && asksForConfirmation(reduced)) return publish(full);
+    const hasBasicCandidate = CONTRACT_BASIC_FIELDS.some((field) => fields.has(field) && contractPrefill[field]);
+    if (!hasBasicCandidate && reduced.patch.primaryEmployeeId === undefined && reduced.patch.secondaryEmployeeId === undefined) {
+      return abort;
     }
+    return publish(reduced);
   }, [
     waiting, contractPrefill, contractDirect, hasContractPrices, shouldUseContractPrices, store, preserveProposalDuration,
     isEmployeesLoading, isEmployeesFetching, voucherYearsBusy, isVoucherYearsError,
@@ -1400,7 +1455,7 @@ export default function NewClientPage() {
     outOfPocketPriceInfos, isOutOfPocketPriceLoading, isOutOfPocketPriceFetching,
     mayDeriveEndDate, serviceCalendar, proposalStartDate, voucherYear, voucherYears,
     providerIds, allocationSnapshot, employees, showsVoucherAllocation, historicalStaff, hasSavedAllocation,
-    isEditMode, allocationVersion, retirementConfirmation,
+    isEditMode, allocationVersion, retirementConfirmation, periodEdited,
   ]);
 
   useEffect(() => {
@@ -1888,26 +1943,18 @@ export default function NewClientPage() {
         areaId: store.areaId,
       };
       const storedBaseline = editingClientId !== null ? editBaselineRef.current : null;
-      // Until staff touch a price or anything the price table is looked up by, the prices the form filled in
-      // from its table are the form catching up on open, not an edit: the saved client is not being
-      // re-priced, so they are not sent back over a price someone else changed since. Once staff touch
-      // one, prices are compared against what was STORED, so a filled-in price that differs from it
-      // (stored null) is sent.
-      const editBaseline = storedBaseline && openingTablePricesRef.current && !hasUserEditedServicePeriodRef.current
-        ? { ...storedBaseline, ...openingTablePricesRef.current }
-        : storedBaseline;
+      const editBaseline = getEditBaselineForSave(storedBaseline, openingTablePricesRef.current, hasUserEditedServicePeriodRef.current);
       if (editingClientId !== null && !editBaseline) {
         // The client has not been loaded into the form yet; there is nothing to compare against.
         setPendingDurationConfirmation(null);
         return;
       }
-      const { hasMismatch: periodMismatch, periodKey } = getServiceDateDurationCheck(
-        isoOrNull(store.startDate), isoOrNull(store.endDate), chosenDuration, freshServiceCalendar,
-      );
-      // An edit that leaves the service period alone sends no period field, so a period whose length
-      // differs from its business days (a delayed client) needs no confirmation to save an address.
-      const hasMismatch = periodMismatch
-        && (!editBaseline || hasServicePeriodChange(editBaseline, currentForm));
+      const startDate = isoOrNull(store.startDate);
+      const endDate = isoOrNull(store.endDate);
+      const periodKey = getServiceDateDurationPeriodKey(startDate, endDate, chosenDuration);
+      const hasMismatch = needsPeriodConfirmation({
+        startDate, endDate, duration: chosenDuration, calendar: freshServiceCalendar, baseline: editBaseline, form: currentForm,
+      });
       if (hasMismatch && confirmedPeriod !== periodKey) {
         setPendingDurationConfirmation(periodKey);
         return;

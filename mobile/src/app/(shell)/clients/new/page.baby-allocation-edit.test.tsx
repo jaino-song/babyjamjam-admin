@@ -1518,6 +1518,110 @@ describe("contract prefill final-state publication", () => {
     });
   });
 
+  describe("contract-induced period confirmation", () => {
+    const fiveDays = { startDate: "2026-11-02", endDate: "2026-11-06" };
+    const tenDays = { ...fiveDays, endDate: "2026-11-13" };
+    const missingPeriod = { ...noProviders, type: null, duration: null, address: null, startDate: null, endDate: null };
+    const periodDialog = () => screen.queryByRole("dialog", { name: "서비스 기간 확인" });
+
+    it.each([
+      ["L1", confirmed(missingPeriod)],
+      ["L2", unconfirmed(missingPeriod)],
+    ])("%s saves the address and five-day period without the conflicting type inference", async (_id, client) => {
+      await open({ ...client, ...signedContract({ address, ...fiveDays, type }) });
+      await waitFor(() => expect(field("address")).toHaveValue(address));
+      next();
+      expect(field("type")).toBeEnabled();
+      expect(field("type")).toHaveValue("");
+      next();
+      save();
+      await waitFor(() => expect(Boolean(periodDialog()) || mockUpdateClient.mock.calls.length > 0).toBe(true));
+      expect(periodDialog()).not.toBeInTheDocument();
+      expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+      expect(dto()).toEqual({ address, ...fiveDays, duration: null, expectedEndDate: null });
+    });
+
+    it("L3 keeps the full proposal when the saved duration requires confirmation even without it", async () => {
+      const client = confirmed({ ...missingPeriod, duration: 10, fullPrice: null, grant: null, actualPrice: null });
+      const control = await open(client);
+      go(2);
+      choose(field("startDate"), fiveDays.startDate);
+      choose(field("endDate"), fiveDays.endDate);
+      save();
+      const manualConfirmation = (await screen.findByRole("dialog", { name: "서비스 기간 확인" })).textContent;
+      expect(mockUpdateClient).not.toHaveBeenCalled();
+      control.unmount();
+
+      mockAllPrices = admitted;
+      await open({ ...client, ...signedContract({ address, ...fiveDays, type, ...prices }) });
+      await waitFor(() => expect(field("address")).toHaveValue(address));
+      expect(store.getState()).toMatchObject({ address, ...fiveDays, type, ...prices, duration: 10 });
+      go(2);
+      save();
+      expect((await screen.findByRole("dialog", { name: "서비스 기간 확인" })).textContent).toBe(manualConfirmation);
+      expect(mockUpdateClient).not.toHaveBeenCalled();
+    });
+
+    it("L4 saves the admitted type, duration and prices for a matching period", async () => {
+      mockAllPrices = admitted;
+      await open({
+        ...confirmed({ ...missingPeriod, fullPrice: null, grant: null, actualPrice: null }),
+        ...signedContract({ address, ...tenDays, type, ...prices }),
+      });
+      await waitFor(() => expect(field("address")).toHaveValue(address));
+      expect(store.getState()).toMatchObject({ address, ...tenDays, type, ...prices, duration: 10 });
+      go(2);
+      save();
+      expect(await saved()).toMatchObject({ address, ...tenDays, type, ...prices, duration: 10, expectedEndDate: null });
+      expect(periodDialog()).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ["L5(i) unconfirmed", unconfirmed(missingPeriod), { type }, true],
+      ["L5(ii) confirmed with saved type", confirmed({ ...missingPeriod, type, fullPrice: null, grant: null, actualPrice: null }), prices, true],
+      ["L5(iii) confirmed without saved type", confirmed(missingPeriod), { type }, false],
+    ] as const)("%s reruns the staff gate on the reduced proposal", async (_id, client, service, keepsStaff) => {
+      mockAllPrices = admitted;
+      const people = client.type ? namedPeople : { primaryEmployeeName: namedPeople.primaryEmployeeName };
+      await open({ ...client, ...signedContract({ address, ...fiveDays, ...service, ...people }) });
+      await waitFor(() => expect(field("address")).toHaveValue(address));
+      expect(store.getState()).toMatchObject({
+        duration: null, type: client.type ?? "",
+        primaryEmployeeId: keepsStaff ? 15 : null,
+        secondaryEmployeeId: client.type ? 13 : null,
+      });
+      go(2);
+      save();
+      const payload = await saved();
+      expect(payload).toMatchObject({ address, ...fiveDays, duration: null, expectedEndDate: null });
+      if (client.type) {
+        expect(payload).toMatchObject({
+          expectedAllocationVersion: "opening-version", providers: [{ slot: 0, employeeId: 15 }, { slot: 1, employeeId: 13 }],
+        });
+        expect(payload).not.toHaveProperty("fullPrice");
+      } else if (keepsStaff) {
+        expect(payload).toHaveProperty("primaryEmployeeId", 15);
+      } else {
+        expect(payload).not.toHaveProperty("primaryEmployeeId");
+        expect(payload).not.toHaveProperty("providers");
+      }
+      expect(periodDialog()).not.toBeInTheDocument();
+    });
+
+    it("L5(iv) publishes when only an admissible person remains after reduction", async () => {
+      await open({
+        ...unconfirmed({ ...missingPeriod, ...fiveDays, address: "기존 주소" }),
+        ...signedContract({ type, primaryEmployeeName: namedPeople.primaryEmployeeName }),
+      });
+      await waitFor(() => expect(store.getState().primaryEmployeeId).toBe(15));
+      expect(store.getState()).toMatchObject({ type: "", duration: null });
+      go(2);
+      save();
+      expect(await saved()).toEqual({ primaryEmployeeId: 15 });
+      expect(periodDialog()).not.toBeInTheDocument();
+    });
+  });
+
   describe("three observed proposal years", () => {
     it("K1 publishes the settled third year reached through the fallback", async () => {
       jest.useFakeTimers();
