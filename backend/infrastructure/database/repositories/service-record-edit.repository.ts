@@ -2682,7 +2682,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
 
     async appendEndDateTrimRevisionInTransaction(
         tx: Prisma.TransactionClient,
-        { branchId, clientId, serviceRecordCaseId, expectedRevisionId, requiredSessionCount, actorUserId }:
+        { branchId, clientId, serviceRecordCaseId, expectedRevisionId, requiredSessionCount, actorUserId, endDate, previousEndDate }:
             Parameters<IServiceRecordEditRepository["appendEndDateTrimRevisionInTransaction"]>[1],
     ): ReturnType<IServiceRecordEditRepository["appendEndDateTrimRevisionInTransaction"]> {
         await lockCaseChildren(tx, branchId, serviceRecordCaseId, "service_record_revision", "service_record_revision", "service_record_case_id");
@@ -2699,6 +2699,8 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             payload: toDomainJson(current.payload),
             plannedSessions: toDomainJson(current.plannedSessions),
             requiredSessionCount,
+            endDate,
+            previousEndDate,
         });
         if (!trimmed) return { status: "unreadable" };
 

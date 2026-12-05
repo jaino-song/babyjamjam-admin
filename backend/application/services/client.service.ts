@@ -2876,6 +2876,9 @@ export class ClientService {
                     trim: resolved.classification.trim ?? [],
                     actorUserId: params.actorUserId,
                     calendar,
+                    // A resolved TRIM requires a non-null requested end date.
+                    endDate: endDateUpdate!.toISOString().slice(0, 10),
+                    previousEndDate: currentClient.endDate?.toISOString().slice(0, 10) ?? null,
                 });
             }
             if (configured && allocation) await saveStaffing(finalPeriod);

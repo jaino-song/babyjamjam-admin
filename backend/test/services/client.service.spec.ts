@@ -5106,6 +5106,8 @@ describe("ClientService", () => {
                 });
 
                 it("applies a trim after the client row and before the record sync", async () => {
+                    const lockedEndDate = "2026-05-01";
+                    tx.client.findUnique.mockResolvedValue({ ...client, endDate: new Date(lockedEndDate), branchId, fetalConfirmation: null });
                     jest.mocked(holidayCalendar.forBranch).mockResolvedValue(KR_BUILTIN_CALENDAR);
                     serviceRecordLifecycleService.ensureAllForClient.mockResolvedValue([{ id: caseId, requiredSessionCount: 20 }]);
 
@@ -5114,6 +5116,7 @@ describe("ClientService", () => {
                     expect(applyTrimInTransaction).toHaveBeenCalledTimes(1);
                     expect(applyTrimInTransaction).toHaveBeenCalledWith(tx, {
                         branchId, clientId: 1, trim: trimCases, actorUserId: "actor", calendar: KR_BUILTIN_CALENDAR,
+                        endDate: shortEnd, previousEndDate: lockedEndDate,
                     });
                     expect(tx.client.updateMany).toHaveBeenCalledWith(expect.objectContaining({
                         data: expect.objectContaining({ endDate: new Date(shortEnd), duration: undefined }),

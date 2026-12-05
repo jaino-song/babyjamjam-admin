@@ -22,7 +22,7 @@ interface ServiceDayFlags {
     allowHolidayService?: boolean | null;
 }
 
-interface EndDateChangeInput {
+export interface EndDateChangeInput {
     branchId: string;
     clientId: number;
     currentClient: ServiceDayFlags & { startDate: Date | null; endDate: Date | null; duration: number | null };
@@ -58,17 +58,20 @@ function staleDecision(): ConflictException {
     return new ConflictException(codeOnlyProblemBody("CLIENT_END_DATE_CHANGE_STALE"));
 }
 
-function endDateOnlyTarget({ currentClient, requested }: EndDateChangeInput): Date | null {
-    const { startDate, endDate, duration, startDateChangeMode, hasAllocationInput } = requested;
+function endDateOnlyTarget({ currentClient, requested }: Pick<EndDateChangeInput, "currentClient" | "requested">): Date | null {
+    const { startDate, endDate, duration, hasAllocationInput } = requested;
     if (
         !endDate || endDate.getTime() === currentClient.endDate?.getTime()
         || (startDate !== undefined && startDate?.getTime() !== currentClient.startDate?.getTime())
         || (duration !== undefined && duration !== currentClient.duration)
         || serviceDayFlags.some((flag) => requested[flag] !== undefined && requested[flag] !== (currentClient[flag] ?? false))
-        || startDateChangeMode !== undefined
         || hasAllocationInput
     ) return null;
     return endDate;
+}
+
+export function isEndDateOnlyChange(input: Pick<EndDateChangeInput, "currentClient" | "requested">): boolean {
+    return endDateOnlyTarget(input) !== null;
 }
 
 @Injectable()
@@ -102,6 +105,8 @@ export class ServiceRecordEndDateChangeService {
         tx: Prisma.TransactionClient,
         input: ResolveEndDateChangeInput,
     ): Promise<ResolvedEndDateChange> {
+        // A confirmed end-date save must not also apply a requested start-date move or restart.
+        if (input.requested.startDateChangeMode !== undefined) throw staleDecision();
         const endDate = endDateOnlyTarget(input);
         if (!endDate) throw staleDecision();
 
@@ -148,13 +153,15 @@ export class ServiceRecordEndDateChangeService {
     }
 
     async applyTrimInTransaction(tx: Prisma.TransactionClient, {
-        branchId, clientId, trim, actorUserId, calendar,
+        branchId, clientId, trim, actorUserId, calendar, endDate, previousEndDate,
     }: {
         branchId: string;
         clientId: number;
         trim: NonNullable<ClientEndDateChangeClassification["trim"]>;
         actorUserId?: string | null;
         calendar: KrBusinessDayCalendar;
+        endDate: string;
+        previousEndDate: string | null;
     }): Promise<void> {
         for (const { caseId, before, after, removedSessionIndexes } of trim) {
             if (removedSessionIndexes.length === 0) continue;
@@ -213,6 +220,7 @@ export class ServiceRecordEndDateChangeService {
             if (revisionActor) {
                 const result = await this.repository.appendEndDateTrimRevisionInTransaction(tx, {
                     branchId, clientId, serviceRecordCaseId: caseId, requiredSessionCount: after, ...revisionActor,
+                    endDate, previousEndDate,
                 });
                 if (result.status === "blocked") throw staleDecision();
                 if (result.status === "unreadable") throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
