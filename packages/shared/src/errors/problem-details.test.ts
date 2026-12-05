@@ -252,6 +252,7 @@ describe("problem details public contract", () => {
             "MESSAGE_SEND_REJECTED",
             "MESSAGE_SEND_ALREADY_REQUESTED",
             "MESSAGE_REQUEST_KEY_CONFLICT",
+            "MESSAGE_RESEND_DELIVERY_UNCONFIRMED",
         ];
         for (const code of smsCodes) {
             const problem = createProblemDetails({ code, requestId: REQUEST_ID });
@@ -287,6 +288,7 @@ describe("catalog coverage", () => {
         "MESSAGE_SEND_REJECTED",
         "MESSAGE_SEND_ALREADY_REQUESTED",
         "MESSAGE_REQUEST_KEY_CONFLICT",
+        "MESSAGE_RESEND_DELIVERY_UNCONFIRMED",
         "CLIENT_SERVICE_PERIOD_INVALID",
         "CLIENT_SERVICE_PERIOD_UNCOMPUTABLE",
         "CLIENT_DURATION_OUT_OF_RANGE",
@@ -371,6 +373,13 @@ describe("catalog coverage", () => {
             "ko-KR": "종료일은 마지막으로 제출된 회차 날짜이거나 그 이후여야 해요.",
             "en-US": "The end date must be on or after the date of the last submitted session.",
         });
+    });
+
+    it("round-trips the re-addressing conflict at status 409", () => {
+        const code = "MESSAGE_RESEND_DELIVERY_UNCONFIRMED";
+        const problem = createProblemDetails({ code, requestId: REQUEST_ID });
+        expect(problem).toMatchObject({ code, status: 409 });
+        expect(parseProblemDetails(problem, 409)).toEqual(problem);
     });
 
     const CLIENT_STATUS_400_CODES: Array<[ProblemCode, string]> = [

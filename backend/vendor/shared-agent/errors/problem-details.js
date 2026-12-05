@@ -46,6 +46,7 @@ const PROBLEM_CODES = [
     "MESSAGE_SEND_REJECTED",
     "MESSAGE_SEND_ALREADY_REQUESTED",
     "MESSAGE_REQUEST_KEY_CONFLICT",
+    "MESSAGE_RESEND_DELIVERY_UNCONFIRMED",
     "MESSAGE_DEFAULT_RULE_DELETE_BLOCKED",
     // Registered client/employee codes (EM-CAT-01 satisfied; spec examples are illustrative). BJJ-319 reconciliation 2026-09-14.
     "CLIENT_SERVICE_PERIOD_INVALID",
@@ -429,6 +430,17 @@ const PROBLEM_DEFINITIONS = {
         detail: {
             "ko-KR": "같은 요청 식별자가 다른 발송 내용에 사용됐어요.",
             "en-US": "The request key was already used with different message content.",
+        },
+    },
+    MESSAGE_RESEND_DELIVERY_UNCONFIRMED: {
+        status: 409,
+        title: {
+            "ko-KR": "이전 문자 전달 여부를 확인할 수 없어요",
+            "en-US": "Previous message delivery is unconfirmed",
+        },
+        detail: {
+            "ko-KR": "이전 번호로 전달됐는지 확인되지 않아 새 번호로 재발송하지 않았어요. 필요하면 새 문자를 보내 주세요.",
+            "en-US": "We couldn’t confirm delivery to the previous number, so we didn’t resend to the new number. Send a new message if needed.",
         },
     },
     // Registered client/employee codes (EM-CAT-01 satisfied; spec examples are illustrative). BJJ-319 reconciliation 2026-09-14.
