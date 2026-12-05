@@ -57,6 +57,7 @@ function harness(facts: Partial<ClientEndDateChangeFacts> | null = {}, sources =
     const repository = {
         loadClientEndDateChangeFacts: jest.fn().mockResolvedValue(facts === null ? null : {
             client: storedClient,
+            liveSchedule: null,
             // Creation/id order differs from baby rank.
             cases: [sibling, primary],
             babies: [{ id: "first", active: true }, { id: "retired-baby", active: false }, { id: "second", active: true }],
@@ -117,7 +118,8 @@ describe("ClientEndDateChangeService", () => {
             startDate: handoverDate, scheduleStartDate: handoverDate,
             endDate: originalEndDate, scheduleEndDate: originalEndDate, replaced: false,
         };
-        const { service } = harness({ client, cases: [primary] }, [{
+        const liveSchedule = { scheduleId: successor.scheduleId, startDate: handoverDate, endDate: originalEndDate };
+        const { service } = harness({ client, cases: [primary], liveSchedule }, [{
             ...source,
             endDate: originalEndDate,
             client: { ...source.client, ...client },
@@ -153,12 +155,43 @@ describe("ClientEndDateChangeService", () => {
             ],
             plannedSessions: [{}],
         });
-        const { service } = harness({ cases: [primary] }, [source]);
+        const liveSchedule = { scheduleId: 22, startDate: endDate, endDate };
+        const { service } = harness({ cases: [primary], liveSchedule }, [source]);
 
         expect(resolveServiceRecordScheduleProjection(source, KR_BUILTIN_CALENDAR).blockingReasons).not.toHaveLength(0);
         expect(await service.preview(branchId, clientId, { endDate: trimDate })).toMatchObject({
             kind: "REFUSED", decisionKey: null, refusal: { code: "REQUEST_CONFLICT" }, preview: null,
         });
+    });
+
+    it("judges a live schedule that the record source does not list", async () => {
+        const liveSchedule = { scheduleId: 22, startDate: "2026-04-08", endDate: "2026-04-09" };
+        for (const [originalEndDate, allowedKind, serviceDates] of [
+            ["2026-04-09", "TRIM", [...dates, "2026-04-09"]],
+            ["2026-04-06", "EXTEND", dates.slice(0, 2)],
+        ] as const) {
+            const source = fixture(primary.caseId);
+            const assignment = { ...source.assignments[0]!, endDate: originalEndDate, scheduleEndDate: originalEndDate };
+            const client = { ...storedClient, endDate: originalEndDate, duration: serviceDates.length };
+            const { service } = harness({ client, cases: [primary], liveSchedule }, [{
+                ...source,
+                endDate: originalEndDate,
+                client: { ...source.client, ...client },
+                requiredSessionCount: client.duration,
+                assignments: [assignment],
+                plannedSessions: serviceDates.map((serviceDate, index) => ({
+                    sessionIndex: index + 1, serviceDate, originalDate: serviceDate, assignmentId: assignment.id,
+                    scheduleId: assignment.scheduleId, employeeId: assignment.employeeId, provenanceVersion: "case-3",
+                })),
+            }]);
+
+            expect(await service.preview(branchId, clientId, { endDate: trimDate })).toMatchObject({
+                kind: "REFUSED", decisionKey: null, refusal: { code: "REQUEST_CONFLICT" }, preview: null,
+            });
+            expect(await service.preview(branchId, clientId, { endDate: liveSchedule.startDate })).toMatchObject({
+                kind: allowedKind, refusal: null, preview: { assignmentPeriods: [] },
+            });
+        }
     });
 
     it("does not load retired cases but refuses an end before their submitted dates", async () => {

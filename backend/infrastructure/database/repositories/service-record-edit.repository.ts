@@ -3,7 +3,11 @@ import { ConflictException, Injectable } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { createHash, randomUUID } from "node:crypto";
 
-import { assertNoActiveEmployeeScheduleOverlap } from "application/policies/employee-schedule-invariants.policy";
+import {
+    assertNoActiveEmployeeScheduleOverlap,
+    CLIENT_LIVE_SCHEDULE_ORDER,
+    clientLiveScheduleWhere,
+} from "application/policies/employee-schedule-invariants.policy";
 import {
     INITIAL_FINALIZATION_REQUEST_PREFIX,
     initialFinalizationStateSql,
@@ -2325,7 +2329,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         });
         if (!client) return null;
 
-        const [cases, babies] = await Promise.all([
+        const [cases, babies, liveSchedule] = await Promise.all([
             db.service_record_case.findMany({
                 where: { ...scope, client: { branchId, deletedAt: null } },
                 orderBy: [{ createdAt: "asc" }, { id: "asc" }],
@@ -2343,6 +2347,11 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 where: scope,
                 select: { id: true, active: true },
                 orderBy: { ordinal: "asc" },
+            }),
+            db.employee_schedule.findFirst({
+                where: clientLiveScheduleWhere(scope),
+                orderBy: CLIENT_LIVE_SCHEDULE_ORDER,
+                select: { id: true, startDate: true, endDate: true },
             }),
         ]);
         const hasArchivedSubmission = cases.length > 0 && (await db.service_record_day_archive.findFirst({
@@ -2363,6 +2372,11 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 allowSundayService: client.allowSundayService ?? false,
                 allowHolidayService: client.allowHolidayService ?? false,
             },
+            liveSchedule: liveSchedule ? {
+                scheduleId: liveSchedule.id,
+                startDate: liveSchedule.startDate.toISOString().slice(0, 10),
+                endDate: liveSchedule.endDate.toISOString().slice(0, 10),
+            } : null,
             cases: await Promise.all(cases.map(async ({ id, status, babyId, days, currentRevisionId, currentUsableRevisionId, currentUsableDocumentVersion }) => ({
                 caseId: id, status, babyId,
                 documentsBlockTrim: currentUsableRevisionId !== null || currentUsableDocumentVersion !== null

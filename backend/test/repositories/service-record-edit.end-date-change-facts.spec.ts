@@ -1,4 +1,5 @@
 import { Prisma, type service_record_case } from "@prisma/client";
+import { CLIENT_LIVE_SCHEDULE_ORDER, clientLiveScheduleWhere } from "application/policies/employee-schedule-invariants.policy";
 import { ServiceRecordEditRepository } from "infrastructure/database/repositories/service-record-edit.repository";
 
 const branchId = "11111111-1111-4111-8111-111111111111";
@@ -44,6 +45,7 @@ function factsReader(
         client: { findFirst: findClient },
         service_record_case: { findMany: findCases },
         client_baby: { findMany: findBabies },
+        employee_schedule: { findFirst: jest.fn().mockResolvedValue(null) },
         service_record_day_archive: { findFirst: jest.fn().mockResolvedValue(null) },
         $queryRaw: jest.fn<Promise<unknown[]>, [Prisma.Sql]>().mockResolvedValue([]),
         $transaction: jest.fn(),
@@ -69,6 +71,7 @@ function expectUnused(db: ReturnType<typeof factsReader>) {
     expect(db.client.findFirst).not.toHaveBeenCalled();
     expect(db.service_record_case.findMany).not.toHaveBeenCalled();
     expect(db.client_baby.findMany).not.toHaveBeenCalled();
+    expect(db.employee_schedule.findFirst).not.toHaveBeenCalled();
     expect(db.service_record_day_archive.findFirst).not.toHaveBeenCalled();
     expect(db.$transaction).not.toHaveBeenCalled();
 }
@@ -97,15 +100,36 @@ describe("ServiceRecordEditRepository.loadClientEndDateChangeFacts", () => {
                 startDate: "2026-04-03", endDate: "2026-04-30", duration: 20, fetalConfirmation: "CONFIRMED",
                 allowSaturdayService: true, allowSundayService: false, allowHolidayService: false,
             },
+            liveSchedule: null,
             cases: [{ caseId, status: "IN_PROGRESS", babyId: null, documentsBlockTrim: false, submittedDates: ["2026-04-03", "2026-04-07"] }],
             babies: [{ id: "baby", active: true }],
             hasArchivedSubmission: false,
         });
         expectFactsWhere(hasTx ? tx : db);
+        expect((hasTx ? tx : db).employee_schedule.findFirst).toHaveBeenCalledTimes(1);
         expect((hasTx ? tx : db).service_record_day_archive.findFirst).toHaveBeenCalledTimes(1);
         expectUnused(hasTx ? db : tx);
         expect(db.$transaction).not.toHaveBeenCalled();
         expect(tx.$transaction).not.toHaveBeenCalled();
+    });
+
+    it("returns the live schedule the save aligns", async () => {
+        const db = factsReader();
+        const scheduleStart = new Date("2026-04-08T00:00:00Z");
+        db.service_record_case.findMany.mockResolvedValue([]);
+        const findSchedule = db.employee_schedule.findFirst.mockResolvedValueOnce({ id: 31, startDate: scheduleStart, endDate: end });
+        const repository = new ServiceRecordEditRepository(db as never);
+
+        const facts = await repository.loadClientEndDateChangeFacts(null, branchId, clientId);
+
+        expect(facts).toMatchObject({ cases: [], liveSchedule: { scheduleId: 31, startDate: "2026-04-08", endDate: "2026-04-30" } });
+        expect(findSchedule.mock.calls).toStrictEqual([[{
+            where: clientLiveScheduleWhere({ branchId, clientId }),
+            orderBy: CLIENT_LIVE_SCHEDULE_ORDER,
+            select: { id: true, startDate: true, endDate: true },
+        }]]);
+        expect(findSchedule.mock.calls[0]?.[0].where).toStrictEqual({ branchId, clientId, replaced: false, terminatedAt: null });
+        await expect(repository.loadClientEndDateChangeFacts(null, branchId, clientId)).resolves.toMatchObject({ liveSchedule: null });
     });
 
     it("reports an archived submitted row", async () => {

@@ -19,6 +19,7 @@ const baseClient = { startDate: "2026-04-03", endDate: "2026-04-30", duration: 2
 const shortEnd = "2026-04-28";
 const longEnd = "2026-05-06";
 const blocker = { code: "INCOMPLETE_VECTOR", message: "Incomplete plan" };
+const alignedSchedule = { scheduleId: 5, startDate: baseClient.startDate, endDate: baseClient.endDate };
 
 function planned(start = "2026-04-03", count = 20, days: KrBusinessDayCalendar = calendar) {
     let date = start;
@@ -30,7 +31,7 @@ function planned(start = "2026-04-03", count = 20, days: KrBusinessDayCalendar =
 
 function record(overrides: Partial<ClientEndDateChangeCase> = {}): ClientEndDateChangeCase {
     return {
-        caseId: "a", version: 7, requiredSessionCount: 20, liveScheduleStartDate: null,
+        caseId: "a", version: 7, requiredSessionCount: 20,
         planned: planned(), rows: [], blockingReasons: [], ...overrides,
     };
 }
@@ -41,7 +42,7 @@ function input(overrides: Partial<ClientEndDateChangeInput> = {}): ClientEndDate
     return {
         clientId: 10, client: baseClient, requestedEndDate: shortEnd,
         calendar, cases: [record()], finalizedCaseCount: 0, retiredSubmittedDates: [],
-        archivedSubmission: false,
+        archivedSubmission: false, liveSchedule: null,
         ...overrides,
     };
 }
@@ -111,37 +112,51 @@ describe("classifyClientEndDateChange", () => {
     it("refuses a trim that would end before the live schedule starts", () => {
         expect(classify({
             requestedEndDate: "2026-04-07",
-            cases: [record({ rows: submitted.slice(0, 1), liveScheduleStartDate: "2026-04-08" })],
+            cases: [record({ rows: submitted.slice(0, 1) })],
+            liveSchedule: { ...alignedSchedule, startDate: "2026-04-08" },
         })).toMatchObject({ kind: "REFUSED", refusalCode: "REQUEST_CONFLICT", decisionKey: null });
     });
 
-    it("allows a trim that ends on the live schedule's start day", () => {
+    it("allows an end on the live schedule's start day", () => {
         const requestedEndDate = "2026-04-08";
         const cases = [record({ rows: submitted.slice(0, 1) })];
-        const original = classify({ requestedEndDate, cases });
         expect(classify({
-            requestedEndDate,
-            cases: cases.map((entry) => ({ ...entry, liveScheduleStartDate: requestedEndDate })),
-        })).toMatchObject({ kind: "TRIM", decisionKey: original.decisionKey });
+            requestedEndDate, cases, liveSchedule: { ...alignedSchedule, startDate: requestedEndDate },
+        })).toMatchObject({ kind: "TRIM", decisionKey: expect.stringMatching(/^[0-9a-f]{64}$/) });
     });
 
-    it("refuses an extend that would still end before the live schedule starts", () => {
+    it("refuses an extend that would end before the live schedule starts", () => {
         expect(classify({
             requestedEndDate: longEnd,
-            cases: [record({ rows: submitted }), record({ caseId: "b", liveScheduleStartDate: "2026-05-07" })],
+            cases: [record({ rows: submitted }), record({ caseId: "b" })],
+            liveSchedule: { ...alignedSchedule, startDate: "2026-05-07", endDate: "2026-05-08" },
         })).toMatchObject({ kind: "REFUSED", refusalCode: "REQUEST_CONFLICT", decisionKey: null });
     });
 
-    it("a slide is not judged by the live schedule's start", () => {
-        expect(classify({ cases: [record({ liveScheduleStartDate: baseClient.endDate })] })).toMatchObject({
+    it("a slide is not judged by the live schedule", () => {
+        expect(classify({ liveSchedule: { ...alignedSchedule, startDate: baseClient.endDate } })).toMatchObject({
             kind: "SLIDE", period: { after: { startDate: "2026-04-01", endDate: shortEnd } },
         });
+    });
+
+    it("refuses with no open record when the live schedule starts later", () => {
+        expect(classify({
+            requestedEndDate: "2026-04-07", cases: [], retiredSubmittedDates: [baseClient.startDate],
+            liveSchedule: { ...alignedSchedule, startDate: "2026-04-08" },
+        })).toMatchObject({ kind: "REFUSED", refusalCode: "REQUEST_CONFLICT", decisionKey: null });
+    });
+
+    it("refuses a trim before the client's own start", () => {
+        expect(classify({
+            requestedEndDate: "2026-04-02", cases: [], retiredSubmittedDates: ["2026-04-01"],
+        })).toMatchObject({ kind: "REFUSED", refusalCode: "REQUEST_CONFLICT", decisionKey: null });
     });
 
     it("keeps the submitted-date refusal ahead of the live schedule guard", () => {
         expect(classify({
             requestedEndDate: "2026-04-06",
-            cases: [record({ rows: submitted, liveScheduleStartDate: "2026-04-08" })],
+            cases: [record({ rows: submitted })],
+            liveSchedule: { ...alignedSchedule, startDate: "2026-04-08" },
         })).toMatchObject({ kind: "REFUSED", refusalCode: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION", decisionKey: null });
     });
 
@@ -285,10 +300,20 @@ describe("classifyClientEndDateChange", () => {
         expect(classify({ requestedEndDate: longEnd, cases: [a] }).decisionKey).toMatch(/^[0-9a-f]{64}$/);
         expect(classify({ finalizedCaseCount: 1 }).decisionKey).toBeNull();
     });
+
+    it("the decision key does not depend on the live schedule", () => {
+        const cases = [record({ rows: submitted })];
+        const original = classify({ cases, liveSchedule: alignedSchedule });
+        const changed = classify({
+            cases, liveSchedule: { scheduleId: 6, startDate: "2026-04-08", endDate: "2026-05-07" },
+        });
+        expect(original).toMatchObject({ kind: "TRIM", decisionKey: expect.stringMatching(/^[0-9a-f]{64}$/) });
+        expect(changed).toMatchObject({ kind: "TRIM", decisionKey: original.decisionKey });
+    });
 });
 
 const assignment: ServiceRecordEditSourceAssignment = {
-    id: "live", scheduleId: 5, employeeId: 20, employeeName: "Caregiver",
+    id: "live", scheduleId: alignedSchedule.scheduleId, employeeId: 20, employeeName: "Caregiver",
     branchId: "branch", serviceRecordCaseId: "a",
     startDate: baseClient.startDate, endDate: baseClient.endDate,
     scheduleStartDate: baseClient.startDate, scheduleEndDate: baseClient.endDate,
@@ -320,34 +345,18 @@ function build(
     classification: ReturnType<typeof classify>,
     cases = [caseView("a")],
     requestedEndDate = shortEnd,
-    fetalConfirmation: string | null = "CONFIRMED",
+    { fetalConfirmation = "CONFIRMED", liveSchedule = null, startDate = baseClient.startDate }: {
+        fetalConfirmation?: string | null;
+        liveSchedule?: ClientEndDateChangeInput["liveSchedule"];
+        startDate?: string;
+    } = {},
 ) {
     return buildClientEndDateChangeView({
-        classification, requestedEndDate, client: { ...baseClient, fetalConfirmation }, cases,
+        classification, requestedEndDate, client: { ...baseClient, startDate, fetalConfirmation }, liveSchedule, cases,
     });
 }
 
 describe("classifyClientEndDateChange trim eligibility", () => {
-    it("takes the start from the newest live schedule, ignoring replaced and terminated ones", () => {
-        const inactive = [
-            { ...assignment, id: "replaced", scheduleId: 9, replaced: true, scheduleStartDate: "2026-04-29" },
-            { ...assignment, id: "terminated", scheduleId: 8, scheduleTerminatedAt: baseClient.endDate, scheduleStartDate: "2026-04-30" },
-        ];
-        const caseFromAssignments = (assignments: ServiceRecordEditSourceAssignment[]) => ({
-            ...clientEndDateChangeCase(caseView("a", assignments)), rows: submitted,
-        });
-        const current = caseFromAssignments([...inactive, assignment]);
-        expect(current.liveScheduleStartDate).toBe(baseClient.startDate);
-        expect(classify({ cases: [current] }).kind).toBe("TRIM");
-        expect(caseFromAssignments(inactive).liveScheduleStartDate).toBeNull();
-
-        const newer = caseFromAssignments([
-            ...inactive, assignment, { ...assignment, id: null, scheduleId: 6, scheduleStartDate: "2026-04-29" },
-        ]);
-        expect(newer.liveScheduleStartDate).toBe("2026-04-29");
-        expect(classify({ cases: [newer] })).toMatchObject({ kind: "REFUSED", refusalCode: "REQUEST_CONFLICT" });
-    });
-
     it("refuses a trim when a case cannot be trimmed", () => {
         expect(classify({ cases: [record({ rows: submitted, trimBlocked: true })] })).toMatchObject({
             kind: "REFUSED", refusalCode: "REQUEST_CONFLICT", decisionKey: null,
@@ -383,21 +392,36 @@ describe("buildClientEndDateChangeView", () => {
     const extend = classify({ cases: [record({ rows: submitted })], requestedEndDate: longEnd });
 
     it("gives no view when the end precedes the live schedule start, even with a blocked projection", () => {
-        const fixture = caseView("a", [{ ...assignment, scheduleStartDate: "2026-04-29" }]);
+        const fixture = caseView("a");
         fixture.projection.blockingReasons = [blocker];
-        const classification = classify({ archivedSubmission: true, cases: [clientEndDateChangeCase(fixture)] });
+        const liveSchedule = { ...alignedSchedule, startDate: "2026-04-29" };
+        const classification = classify({ liveSchedule, archivedSubmission: true, cases: [clientEndDateChangeCase(fixture)] });
 
         expect(classification).toMatchObject({ kind: "REFUSED", refusalCode: "REQUEST_CONFLICT" });
-        expect(build(classification, [fixture])).toBeNull();
+        expect(build(classification, [fixture], shortEnd, { liveSchedule })).toBeNull();
+    });
+
+    it("gives that refusal no view even with an open record whose projection is blocked", () => {
+        const fixture = caseView("a");
+        fixture.projection.blockingReasons = [blocker];
+        const startDate = "2026-04-29";
+        const classification = classify({
+            client: { ...baseClient, startDate }, retiredSubmittedDates: ["2026-04-01"],
+            cases: [clientEndDateChangeCase(fixture)],
+        });
+
+        expect(classification).toMatchObject({ kind: "REFUSED", refusalCode: "REQUEST_CONFLICT" });
+        expect(build(classification, [fixture], shortEnd, { startDate })).toBeNull();
     });
 
     it("keeps the blocked-projection view when the live schedule starts on or before the requested end", () => {
-        const fixture = caseView("a", [{ ...assignment, scheduleStartDate: shortEnd }]);
+        const fixture = caseView("a");
         fixture.projection.blockingReasons = [blocker];
-        const classification = classify({ archivedSubmission: true, cases: [clientEndDateChangeCase(fixture)] });
+        const liveSchedule = { ...alignedSchedule, startDate: shortEnd };
+        const classification = classify({ liveSchedule, archivedSubmission: true, cases: [clientEndDateChangeCase(fixture)] });
 
         expect(classification).toMatchObject({ kind: "REFUSED", refusalCode: "REQUEST_CONFLICT" });
-        expect(build(classification, [fixture])).toMatchObject({ blockingReasons: [blocker] });
+        expect(build(classification, [fixture], shortEnd, { liveSchedule })).toMatchObject({ blockingReasons: [blocker] });
     });
 
     it("renders removed sessions and the trimmed vector", () => {
@@ -421,25 +445,29 @@ describe("buildClientEndDateChangeView", () => {
         expect(view).not.toHaveProperty("sessionCount");
     });
 
-    it("includes only the highest eligible schedule assignment of a confirmed client", () => {
+    it("shows the row of the aligned schedule, not the newest row of the source", () => {
         const fixture = caseView("a", [
-            { ...assignment, id: "lower", scheduleId: 4 }, assignment,
-            { ...assignment, id: "replaced", scheduleId: 6, replaced: true },
-            { ...assignment, id: "ended", scheduleId: 7, endDate: "2026-05-08", scheduleTerminatedAt: "2026-04-30" },
+            { ...assignment, id: "newer", scheduleId: 6 }, assignment,
         ]);
-        expect(build(extend, [fixture], longEnd)?.assignmentPeriods).toEqual([{
+        const options = { liveSchedule: alignedSchedule };
+        expect(build(extend, [fixture], longEnd, options)?.assignmentPeriods).toEqual([{
             assignmentId: "live", employeeName: "Caregiver",
             before: { startDate: baseClient.startDate, endDate: baseClient.endDate },
             after: { startDate: baseClient.startDate, endDate: longEnd },
         }]);
-        expect(build(extend, [fixture], longEnd, null)?.assignmentPeriods).toEqual([]);
-        expect(build(extend, [caseView("a", [{ ...assignment, id: null }])], longEnd)?.assignmentPeriods).toEqual([]);
-        expect(build(extend, [caseView("a", [{ ...assignment, endDate: longEnd }])], longEnd)?.assignmentPeriods).toEqual([]);
+        expect(build(extend, [fixture], longEnd, { ...options, fetalConfirmation: null })?.assignmentPeriods).toEqual([]);
+        expect(build(extend, [caseView("a", [{ ...assignment, endDate: longEnd }])], longEnd, options)?.assignmentPeriods).toEqual([]);
     });
 
-    it("shows no assignment when the newest live schedule has none for the case", () => {
+    it("shows no assignment when the aligned schedule has none for the case", () => {
         const fixture = caseView("a", [assignment, { ...assignment, id: null, scheduleId: 8 }]);
-        expect(build(extend, [fixture], longEnd)?.assignmentPeriods).toEqual([]);
+        const liveSchedule = { ...alignedSchedule, scheduleId: 8 };
+        expect(build(extend, [fixture], longEnd, { liveSchedule })?.assignmentPeriods).toEqual([]);
+    });
+
+    it("shows no assignment row when the aligned schedule is not in the source", () => {
+        const liveSchedule = { ...alignedSchedule, scheduleId: 8 };
+        expect(build(extend, [caseView("a")], longEnd, { liveSchedule })?.assignmentPeriods).toEqual([]);
     });
 
     it("describes primary and sibling trims and fingerprints in rank order", () => {
@@ -469,7 +497,7 @@ describe("buildClientEndDateChangeView", () => {
         sibling.source.startDate = siblingStart;
         const classification = classify({ cases: [record({ rows: submitted }), record({ caseId: "b" })] });
         expect(classification.kind).toBe("TRIM");
-        const records = build(classification, [primary, sibling])?.household?.records;
+        const records = build(classification, [primary, sibling], shortEnd, { liveSchedule: alignedSchedule })?.household?.records;
 
         expect(records?.[1]?.period.before).toEqual({ startDate: siblingStart, endDate: baseClient.endDate });
         expect(records?.[1]?.assignmentPeriods?.map(({ assignmentId }) => assignmentId)).toEqual([siblingAssignment.id]);

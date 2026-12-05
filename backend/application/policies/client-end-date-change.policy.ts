@@ -9,7 +9,7 @@ import type {
     ServiceRecordEditPreviewPeriod,
     ServiceRecordEditPreviewView,
 } from "@babyjamjam/shared/types/service-record";
-import type { ServiceRecordEditSource } from "domain/repositories/service-record-edit.repository.interface";
+import type { ClientEndDateChangeFacts, ServiceRecordEditSource } from "domain/repositories/service-record-edit.repository.interface";
 import { calcStartDateBusinessDays, type KrBusinessDayCalendar } from "domain/utils/business-days";
 import {
     documentScopeForPreview,
@@ -23,7 +23,6 @@ export interface ClientEndDateChangeCase {
     caseId: string;
     version: number;
     requiredSessionCount: number | null;
-    liveScheduleStartDate: string | null;
     trimBlocked?: boolean;
     planned: Array<{ sessionIndex: number; serviceDate: string }>;
     blockingReasons: ServiceRecordEditPreviewBlockingReason[];
@@ -36,6 +35,7 @@ export interface ClientEndDateChangeInput {
         duration: number | null;
         serviceDays: { saturday: boolean; sunday: boolean; holiday: boolean };
     };
+    liveSchedule: ClientEndDateChangeFacts["liveSchedule"];
     requestedEndDate: string;
     calendar: Pick<KrBusinessDayCalendar, "isBusinessDay" | "shiftBusinessDays" | "calcEndDateBusinessDays">;
     finalizedCaseCount: number;
@@ -68,8 +68,8 @@ function indexesAscending(left: number, right: number): number {
     return left - right;
 }
 
-function endsBeforeLiveScheduleStart(cases: ClientEndDateChangeCase[], requestedEndDate: string): boolean {
-    return cases.some(({ liveScheduleStartDate }) => liveScheduleStartDate !== null && liveScheduleStartDate > requestedEndDate);
+function endsBeforeLiveScheduleStart(liveSchedule: ClientEndDateChangeInput["liveSchedule"], requestedEndDate: string): boolean {
+    return liveSchedule !== null && liveSchedule.startDate > requestedEndDate;
 }
 
 function evaluateTrim(cases: ClientEndDateChangeCase[], endDate: string, count: number):
@@ -126,7 +126,7 @@ function decisionKey(
 }
 
 export function classifyClientEndDateChange(input: ClientEndDateChangeInput): ClientEndDateChangeClassification {
-    const { client, cases, calendar, finalizedCaseCount, retiredSubmittedDates, requestedEndDate } = input;
+    const { client, liveSchedule, cases, calendar, finalizedCaseCount, retiredSubmittedDates, requestedEndDate } = input;
     const { startDate, endDate } = client;
     const count = cases[0] ? cases[0].requiredSessionCount : client.duration;
     const before = { startDate, endDate };
@@ -176,9 +176,10 @@ export function classifyClientEndDateChange(input: ClientEndDateChangeInput): Cl
         if (submittedDates.some((date) => date > requestedEndDate)) {
             return refuse("SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION");
         }
-        if (endsBeforeLiveScheduleStart(cases, requestedEndDate)) {
+        if (endsBeforeLiveScheduleStart(liveSchedule, requestedEndDate)) {
             return refuse("REQUEST_CONFLICT");
         }
+        if (requestedEndDate < startDate) return refuse("REQUEST_CONFLICT");
 
         if (requestedEndDate < endDate) {
             const trim = evaluateTrim(cases, requestedEndDate, count);
@@ -202,18 +203,11 @@ export interface ClientEndDateChangeCaseViewInput {
     projection: ReturnType<typeof resolveServiceRecordScheduleProjection>;
 }
 
-function newestLiveScheduleAssignment(source: ServiceRecordEditSource) {
-    return source.assignments
-        .filter(({ replaced, scheduleTerminatedAt }) => !replaced && scheduleTerminatedAt === null)
-        .sort((a, b) => (b.scheduleId ?? -Infinity) - (a.scheduleId ?? -Infinity))[0];
-}
-
 export function clientEndDateChangeCase({ source, projection }: ClientEndDateChangeCaseViewInput): ClientEndDateChangeCase {
     return {
         caseId: source.caseId,
         version: source.caseVersion,
         requiredSessionCount: source.requiredSessionCount,
-        liveScheduleStartDate: newestLiveScheduleAssignment(source)?.scheduleStartDate ?? null,
         planned: projection.entries,
         blockingReasons: projection.blockingReasons,
         rows: source.sessions.map(({ sessionIndex, serviceDate, locked }) => ({ sessionIndex, serviceDate, submitted: locked })),
@@ -222,9 +216,11 @@ export function clientEndDateChangeCase({ source, projection }: ClientEndDateCha
 
 function assignmentPeriods(
     source: ServiceRecordEditSource,
+    liveSchedule: ClientEndDateChangeInput["liveSchedule"],
     requestedEndDate: string,
 ): ServiceRecordEditPreviewAssignmentPeriod[] {
-    const live = newestLiveScheduleAssignment(source);
+    if (!liveSchedule) return [];
+    const live = source.assignments.find(({ scheduleId }) => scheduleId === liveSchedule.scheduleId);
     if (!live || live.id === null || live.endDate === requestedEndDate) return [];
     return [{
         assignmentId: live.id,
@@ -242,11 +238,12 @@ function trimFields(trim: TrimCase | undefined): Pick<ServiceRecordEditPreviewVi
 }
 
 export function buildClientEndDateChangeView({
-    classification, requestedEndDate, client, cases,
+    classification, requestedEndDate, client, liveSchedule, cases,
 }: {
     classification: ClientEndDateChangeClassification;
     requestedEndDate: string;
     client: ClientEndDateChangePeriod["before"] & { fetalConfirmation: string | null };
+    liveSchedule: ClientEndDateChangeInput["liveSchedule"];
     cases: ClientEndDateChangeCaseViewInput[];
 }): ServiceRecordEditPreviewView | null {
     const primary = cases[0];
@@ -256,10 +253,11 @@ export function buildClientEndDateChangeView({
     const count = primary.source.requiredSessionCount;
     const conflictCases = classification.kind === "REFUSED" && classification.refusalCode === "REQUEST_CONFLICT"
         ? cases.map(clientEndDateChangeCase) : null;
-    // A live-schedule conflict wins before any trim check. Otherwise, only a
+    // A start-date conflict wins before any trim check. Otherwise, only a
     // projection blocker as the first failing trim check in rank order gives a view.
     const blockedProjection = conflictCases !== null && count !== null
-        && !endsBeforeLiveScheduleStart(conflictCases, requestedEndDate)
+        && !endsBeforeLiveScheduleStart(liveSchedule, requestedEndDate)
+        && requestedEndDate >= startDate
         && evaluateTrim(conflictCases, requestedEndDate, count).kind === "blocked_projection";
     if (!blockedProjection && classification.kind !== "TRIM" && classification.kind !== "EXTEND") return null;
 
@@ -271,7 +269,7 @@ export function buildClientEndDateChangeView({
             : { startDate: source.startDate ?? startDate, endDate: requestedEndDate },
     });
     const recordAssignments = (source: ServiceRecordEditSource): ServiceRecordEditPreviewAssignmentPeriod[] =>
-        !blockedProjection && client.fetalConfirmation === "CONFIRMED" ? assignmentPeriods(source, requestedEndDate) : [];
+        !blockedProjection && client.fetalConfirmation === "CONFIRMED" ? assignmentPeriods(source, liveSchedule, requestedEndDate) : [];
     const primaryTrim = trimByCase.get(primary.source.caseId);
     const before = vectorDates(primary.projection.entries);
     const blockingReasons = blockedProjection ? cases.flatMap(({ projection }) => projection.blockingReasons) : [];
