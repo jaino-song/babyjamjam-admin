@@ -382,6 +382,24 @@ describe("buildClientEndDateChangeView", () => {
     const trim = classify({ cases: [record({ rows: submitted })] });
     const extend = classify({ cases: [record({ rows: submitted })], requestedEndDate: longEnd });
 
+    it("gives no view when the end precedes the live schedule start, even with a blocked projection", () => {
+        const fixture = caseView("a", [{ ...assignment, scheduleStartDate: "2026-04-29" }]);
+        fixture.projection.blockingReasons = [blocker];
+        const classification = classify({ archivedSubmission: true, cases: [clientEndDateChangeCase(fixture)] });
+
+        expect(classification).toMatchObject({ kind: "REFUSED", refusalCode: "REQUEST_CONFLICT" });
+        expect(build(classification, [fixture])).toBeNull();
+    });
+
+    it("keeps the blocked-projection view when the live schedule starts on or before the requested end", () => {
+        const fixture = caseView("a", [{ ...assignment, scheduleStartDate: shortEnd }]);
+        fixture.projection.blockingReasons = [blocker];
+        const classification = classify({ archivedSubmission: true, cases: [clientEndDateChangeCase(fixture)] });
+
+        expect(classification).toMatchObject({ kind: "REFUSED", refusalCode: "REQUEST_CONFLICT" });
+        expect(build(classification, [fixture])).toMatchObject({ blockingReasons: [blocker] });
+    });
+
     it("renders removed sessions and the trimmed vector", () => {
         const view = build(trim);
         expect(view?.before.sessions).toHaveLength(20);
