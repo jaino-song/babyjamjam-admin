@@ -59,6 +59,7 @@ import {
 } from "application/policies/employee-assignment-eligibility.policy";
 import { codeOnlyProblemBody, codeOnlyProblemException, problemBody, uncertainProblemBody } from "application/utils/problem-bodies";
 import {
+    assertCorrectedSchedulePeriodsDoNotOverlap,
     assertNoActiveEmployeeScheduleOverlap,
     employeeScheduleHandoverPeriod,
     employeeScheduleReplacementEndDate,
@@ -123,7 +124,7 @@ import {
     servicePeriodSessionCount,
 } from "./service-record-period-mismatch.service";
 import { ServiceRecordStartDateChangeService } from "./service-record-start-date-change.service";
-import { ServiceRecordEndDateChangeService } from "./service-record-end-date-change.service";
+import { isEndDateOnlyChange, ServiceRecordEndDateChangeService } from "./service-record-end-date-change.service";
 import { SystemSettingService } from "./system-setting.service";
 import { permitsRecordLinkRecovery, recordLinkClientStatus, type RecordLinkStatusInputs } from "infrastructure/database/repositories/record-link-recovery.repository";
 import { MessageAutomationBranchLockService } from "./message-automation-branch-lock.service";
@@ -2329,7 +2330,7 @@ export class ClientService {
             hasAllocationInput: configured,
         };
         const decisionCandidate = params.requireEndDateDecision === true && !decided
-            && (await import("./service-record-end-date-change.service")).isEndDateOnlyChange({
+            && isEndDateOnlyChange({
                 currentClient: existingClient, requested,
             });
         let preflightPeriodError: BadRequestException | undefined;
@@ -2868,11 +2869,8 @@ export class ClientService {
                     actorUserId: params.actorUserId,
                     calendar,
                     ...(resolved?.kind === "SLIDE" ? {
-                        validateCorrectedPeriods: async (periods) => {
-                            const { assertCorrectedSchedulePeriodsDoNotOverlap } =
-                                await import("../policies/employee-schedule-invariants.policy");
-                            await assertCorrectedSchedulePeriodsDoNotOverlap(transaction, { ...scope, periods });
-                        },
+                        validateCorrectedPeriods: (periods) =>
+                            assertCorrectedSchedulePeriodsDoNotOverlap(transaction, { ...scope, periods }),
                     } : {}),
                     ...(deferDateIntents ? {
                         allocationSave: {
