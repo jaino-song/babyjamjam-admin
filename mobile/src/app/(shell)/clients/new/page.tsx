@@ -1090,12 +1090,15 @@ export default function NewClientPage() {
     return options;
   }, [availableDurations, outOfPocketPriceInfos, storedDuration, store.voucherClient]);
 
-  const arePriceInputsLocked = store.voucherClient
-    ? !store.type || !chosenDuration || isPriceLoading
-    : !chosenDuration || isOutOfPocketPriceLoading || isOutOfPocketPriceError;
+  const hasPriceSelection = Boolean(chosenDuration && (!store.voucherClient || store.type));
+  const arePriceInputsLocked = !hasPriceSelection || (store.voucherClient
+    ? isPriceLoading
+    : isOutOfPocketPriceLoading || isOutOfPocketPriceError);
+  // Lookup readiness can disable editing without hiding a decided amount.
+  const showsFullPrice = holdsDecidedService ? hasPriceSelection : !arePriceInputsLocked;
 
   useEffect(() => {
-    if (isLoadingEditForm) return;
+    if (isLoadingEditForm || holdsDecidedService) return;
     if (!selectedPriceInfo || pricesManuallyEdited) {
       previousTableFillRef.current = null;
       return;
@@ -1120,7 +1123,7 @@ export default function NewClientPage() {
     if (PRICE_FIELDS.some((field) => availableAmounts[field] !== undefined && current[field] !== availableAmounts[field])) {
       useClientWizardStore.setState(availableAmounts);
     }
-  }, [contractFields, effectiveDuration, isLoadingEditForm, selectedPriceInfo, pricesManuallyEdited, resolvedVoucherYear, store.type, store.voucherClient]);
+  }, [contractFields, effectiveDuration, holdsDecidedService, isLoadingEditForm, selectedPriceInfo, pricesManuallyEdited, resolvedVoucherYear, store.type, store.voucherClient]);
 
   useEffect(() => {
     if (isLoadingEditForm || contractFields?.has("duration") || holdsDecidedService
@@ -1370,13 +1373,15 @@ export default function NewClientPage() {
         const reducedPeriod = buildPeriod(reduced);
         if (!reducedPeriod) return null;
         return {
-          status: "publish", patch: reduced, tableFillKey: null, autoEndDate: reducedPeriod.autoEndDate,
+          status: "publish", patch: reduced, filledFromTable: false, autoEndDate: reducedPeriod.autoEndDate,
           effectiveDuration: reducedPeriod.effective, pricesManuallyEdited: false,
         } as const;
       }
 
-      const tableFillKey = tableAmounts && getTableFillKey(lookup.type, year, effective, tableAmounts);
-      return { status: "publish", patch, tableFillKey, autoEndDate, effectiveDuration: effective, pricesManuallyEdited: shouldUseContractPrices } as const;
+      return {
+        status: "publish", patch, filledFromTable: Boolean(tableAmounts), autoEndDate,
+        effectiveDuration: effective, pricesManuallyEdited: shouldUseContractPrices,
+      } as const;
     }
     return null;
   }, [
@@ -1399,7 +1404,7 @@ export default function NewClientPage() {
     }
     if (!contractProposal || useClientWizardStore.getState() !== store) return;
 
-    const { patch, tableFillKey, autoEndDate, effectiveDuration, pricesManuallyEdited } = contractProposal;
+    const { patch, filledFromTable, autoEndDate, effectiveDuration, pricesManuallyEdited } = contractProposal;
     if (CONTRACT_SERVICE_FIELDS.some((field) => waiting.fields.has(field))) {
       setContractServiceDecision("service-and-period");
       previousServicePeriodRef.current = {
@@ -1412,10 +1417,7 @@ export default function NewClientPage() {
         autoEndDateRef.current = autoEndDate;
         setEndDateUnsupported(false);
       }
-      // Consume the final row only for a service proposal. A staff-only publish
-      // must leave the ordinary effects and their progress alone.
-      previousTableFillRef.current = tableFillKey;
-      if (tableFillKey && !periodEdited) {
+      if (filledFromTable && !periodEdited) {
         const openingPrices = { ...openingTablePricesRef.current };
         for (const field of PRICE_FIELDS) {
           if (patch[field] !== undefined) openingPrices[field] = patch[field];
@@ -2596,7 +2598,7 @@ export default function NewClientPage() {
                           id="fullPrice"
                           {...waitingInputProps("fullPrice")}
                           data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_full-price-field_input-wrap_input"
-                          value={arePriceInputsLocked ? "" : formatPrice(store.fullPrice)}
+                          value={showsFullPrice ? formatPrice(store.fullPrice) : ""}
                           onChange={(e) => handlePriceChange("fullPrice", e.target.value.replace(/,/g, ""))}
                           inputMode="numeric"
                           placeholder="0"

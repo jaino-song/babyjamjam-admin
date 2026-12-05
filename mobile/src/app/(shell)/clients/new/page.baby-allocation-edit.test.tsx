@@ -1,7 +1,7 @@
 import { Profiler, StrictMode, type ProfilerOnRenderCallback } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createProblemDetails } from "@babyjamjam/shared";
+import { createProblemDetails, type OutOfPocketPriceInfo } from "@babyjamjam/shared";
 
 import { isClientAllocationBodyTooLarge } from "@/components/app/clients/client-baby-allocation";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
@@ -11,11 +11,13 @@ import { api } from "@/lib/api/client";
 import type { Client, UpdateClientDto } from "@/lib/client/types";
 import { getQueryRetryDelay, shouldRetryQuery } from "@/lib/queryClient";
 import { eformsignApi } from "@/services/api";
+import { useClientDialogStore } from "@/stores/client-dialog-store";
 import { useClientWizardStore as store } from "@/stores/client-wizard-store";
 
 import NewClientPage from "./page";
 
 const mockUpdateClient = jest.fn();
+const mockCreateClient = jest.fn();
 const mockPush = jest.fn();
 const mockSearchParams = new URLSearchParams("clientId=7");
 const mockEmployees = [
@@ -43,6 +45,7 @@ let mockTypeDisabledPending: boolean;
 let mockMissingCatalogYear: number | undefined;
 let mockUseVoucherPriceQuery: boolean;
 let mockUseRealProviderPicker: boolean;
+let mockSelfPayPrices: OutOfPocketPriceInfo[];
 const mockBuildClientEditPrefill = jest.fn(() => mockContractPrefill);
 
 jest.mock("next/navigation", () => ({
@@ -51,7 +54,7 @@ jest.mock("next/navigation", () => ({
 }));
 jest.mock("@/hooks/useClients", () => ({
   ...jest.requireActual("@/hooks/useClients"),
-  useCreateClient: () => ({ isPending: false }),
+  useCreateClient: () => ({ isPending: false, mutateAsync: mockCreateClient }),
   useUpdateClient: () => ({ isPending: false, mutateAsync: mockUpdateClient }),
 }));
 jest.mock("@/hooks/useEmployees", () => ({
@@ -70,7 +73,7 @@ jest.mock("@/hooks/useVoucherData", () => {
     useAllVoucherPrices: (year?: number) => year === undefined
       ? { data: mockEmpty, isLoading: false, isFetching: false }
       : mockAllPricesByYear[year] ?? mockAllPrices,
-    useOutOfPocketPriceInfos: () => ({ data: mockEmpty }),
+    useOutOfPocketPriceInfos: () => ({ data: mockSelfPayPrices }),
     useVoucherPriceInfos(type: string, year: number) {
       const query = actual.useVoucherPriceInfos(mockUseVoucherPriceQuery ? type : "", year);
       if (mockUseVoucherPriceQuery) return query;
@@ -287,9 +290,11 @@ beforeEach(() => {
   mockMissingCatalogYear = undefined;
   mockUseVoucherPriceQuery = false;
   mockUseRealProviderPicker = false;
+  mockSelfPayPrices = mockEmpty;
   mockBuildClientEditPrefill.mockClear();
   allocationBodySizeCheck.mockReset().mockImplementation(realAllocationBodySizeCheck);
   mockUpdateClient.mockReset().mockResolvedValue({ id: 7 });
+  mockCreateClient.mockReset().mockResolvedValue({ id: 8 });
   mockPush.mockClear();
 });
 
@@ -1872,6 +1877,342 @@ describe("contract proposal lookup failures and late duration inference", () => 
     next();
     save();
     expect(await saved()).toEqual({ address: contractAddress });
+  });
+});
+
+describe("service values after a contract decision", () => {
+  const type = "B가2형";
+  const row = mockPrices[type][0];
+  const amounts10 = { fullPrice: "100", grant: "75", actualPrice: "25" };
+  const amounts15 = { fullPrice: "600", grant: "450", actualPrice: "150" };
+  const revised15 = { fullPrice: "920", grant: "690", actualPrice: "230" };
+  const row15 = { ...row, id: 82, duration: "15", ...amounts15 };
+  const changedRow15 = { ...row15, ...revised15 };
+  const startDate = "2026-11-02";
+  const endDate15 = "2026-11-20";
+  const address = "계약 주소";
+  const client = legacy({ dueDate: "2026-10-30", secondaryEmployee: mockEmployees[1] });
+  const emptyPrices = { fullPrice: null, grant: null, actualPrice: null };
+  const setTable = (...data: VoucherPriceInfo[]) => {
+    mockTypePricesByYear[2026] = { [type]: { data } };
+  };
+  const expectPriceForm = (duration: number, prices: typeof amounts10) => {
+    expect(store.getState()).toMatchObject({ type, duration, ...prices });
+    expect(field("type")).toHaveValue(type);
+    expect(field("duration")).toHaveValue(String(duration));
+    for (const [name, value] of Object.entries(prices)) expect(field(name)).toHaveValue(value);
+  };
+  const newPeriod = { startDate, endDate: endDate15, duration: 15, expectedEndDate: client.endDate };
+
+  beforeEach(() => {
+    mockAllPrices = { data: [row, row15] };
+    setTable(row, row15);
+  });
+
+  it.each(["contract", "table"] as const)("J1 keeps prices published from the %s when the typed lookup refetches", async (source) => {
+    const fromContract = { fullPrice: "400", grant: "300", actualPrice: "100" };
+    const prices = source === "contract" ? fromContract : amounts15;
+    const contract = deferContract(source === "contract" ? prices : { endDate: "2026-11-13" });
+    const view = await open({ ...client, ...(source === "contract" ? { duration: 15, endDate: endDate15 } : { endDate: null }),
+      ...emptyPrices, ...contract.metadata });
+    if (source === "table") {
+      // A duration edit makes the table amounts part of the save, not the opening baseline.
+      next();
+      choose(field("duration"), "15");
+      expect(store.getState().pricesManuallyEdited).toBe(false);
+    } else next();
+    expectWaiting(field("fullPrice"));
+    await contract.finish();
+    await waitFor(() => expectPriceForm(15, prices));
+
+    mockTypePricesByYear[2026][type] = { data: [], isLoading: true };
+    view.refresh();
+    expectPriceForm(15, prices);
+    setTable(row, changedRow15);
+    view.refresh();
+    expectPriceForm(15, prices);
+    expect(store.getState().pricesManuallyEdited).toBe(source === "contract");
+    next();
+    expect(field("endDate")).toHaveValue(endDate15);
+    save();
+    expect(await saved()).toEqual(source === "contract" ? prices : { ...newPeriod, expectedEndDate: null, ...prices });
+  });
+
+  it("J2 keeps edited table prices outside F when the publish decides the missing end date", async () => {
+    const contract = deferContract({ endDate: "2026-11-13" });
+    const view = await open({ ...client, endDate: null, ...contract.metadata });
+    next();
+    choose(field("duration"), "15");
+    expectPriceForm(15, amounts15);
+    expect(store.getState().pricesManuallyEdited).toBe(false);
+    next();
+    expectWaiting(field("endDate"));
+    await contract.finish();
+    await waitFor(() => expect(field("endDate")).toHaveValue(endDate15));
+
+    setTable(row, changedRow15);
+    view.refresh();
+    go(1);
+    expectPriceForm(15, amounts15);
+    expect(store.getState().pricesManuallyEdited).toBe(false);
+    next();
+    expect(field("endDate")).toHaveValue(endDate15);
+    save();
+    expect(await saved()).toEqual({ ...newPeriod, expectedEndDate: null, ...amounts15 });
+  });
+
+  it("J3 a duration edit restores table fill, including subsequent refetches", async () => {
+    const opening = { ...client, ...emptyPrices };
+    async function editAndSave(view: Awaited<ReturnType<typeof open>>) {
+      choose(field("duration"), "15");
+      expectPriceForm(15, amounts15);
+      setTable(row, changedRow15);
+      view.refresh();
+      expectPriceForm(15, revised15);
+      next();
+      expect(field("endDate")).toHaveValue(endDate15);
+      save();
+      return saved();
+    }
+    const control = await open(opening);
+    next();
+    expectPriceForm(10, amounts10);
+    const expected = await editAndSave(control);
+    expect(expected).toEqual({ ...newPeriod, ...revised15 });
+    control.unmount();
+    control.queryClient.clear();
+    mockUpdateClient.mockClear();
+
+    setTable(row, row15);
+    const published = { fullPrice: "400", grant: "300", actualPrice: "100" };
+    const view = await open({ ...opening, ...signedContract(published) });
+    next();
+    await waitFor(() => expectPriceForm(10, published));
+    expect(await editAndSave(view)).toEqual(expected);
+  });
+
+  it.each([false, true])("J4 calendar readiness alone does not change the published form's end date (saved end: %s)", async (hasSavedEnd) => {
+    getYears.mockResolvedValue({ data: [2026, 2027] });
+    const calendarHook = jest.mocked(useBusinessDayCalendar);
+    const calendar = useBusinessDayCalendar();
+    calendarHook.mockReturnValue({ ...calendar, ready: false, error: "load-failed" });
+    const expectedEnd = hasSavedEnd ? "2026-12-30" : "";
+    const contract = deferContract(hasSavedEnd ? { secondaryEmployeeName: "이보조" } : { address, type });
+    try {
+      const view = await open({
+        ...client, ...contract.metadata, startDate: "2026-12-28", endDate: expectedEnd || null,
+        ...(hasSavedEnd ? { grant: null, secondaryEmployee: null } : { address: null, type: null, duration: null, ...emptyPrices }),
+      });
+      if (hasSavedEnd) {
+        next();
+        choose(field("duration"), "15");
+      }
+      await contract.finish();
+      await waitFor(() => expect(field(hasSavedEnd ? "grant" : "address")).toBeEnabled());
+      if (hasSavedEnd) {
+        // Grant in F makes this a service decision; the saved period remains outside it.
+        expectPriceForm(15, amounts15);
+      }
+      calendarHook.mockReturnValue(calendar);
+      if (hasSavedEnd) setTable(row); // The saved duration is no longer on the live table.
+      view.refresh();
+      expect(store.getState()).toMatchObject({ address: hasSavedEnd ? client.address : address, type, endDate: expectedEnd, duration: hasSavedEnd ? 15 : null });
+      go(1);
+      expect(field("voucherYear")).toHaveValue("2026");
+      expect(field("duration")).toHaveValue(hasSavedEnd ? "15" : "");
+      go(2);
+      expect(field("endDate")).toHaveValue(expectedEnd);
+      save();
+      if (hasSavedEnd) {
+        const confirmation = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
+        expect(mockUpdateClient).not.toHaveBeenCalled();
+        fireEvent.click(within(confirmation).getByRole("button", { name: "확인" }));
+      }
+      expect(await saved()).toEqual(hasSavedEnd ? {
+        secondaryEmployeeId: 13, ...amounts15, startDate: "2026-12-28", endDate: expectedEnd, expectedEndDate: expectedEnd,
+        duration: 15, allowBusinessDayMismatch: true,
+      } : { address, type });
+    } finally {
+      calendarHook.mockReturnValue(calendar);
+    }
+  });
+
+  it("J5 a start-date edit releases the period, not duration inference or prices", async () => {
+    const savedEnd = "2026-11-17";
+    const contract = { address, type };
+    const view = await open({
+      ...client, address: null, ...signedContract(contract), type: null, duration: 12, endDate: savedEnd,
+      ...amounts15,
+    });
+    await waitFor(() => expect(field("address")).toHaveValue(address));
+    setTable({ ...row, ...amounts15 });
+    view.refresh();
+    next();
+    expectPriceForm(12, amounts15);
+    next();
+    choose(field("startDate"), "2026-11-03");
+    expect(field("startDate")).toHaveValue("2026-11-03");
+    expect(field("endDate")).toHaveValue("2026-11-18");
+    expect(store.getState()).toMatchObject({ startDate: "2026-11-03", endDate: "2026-11-18" });
+    go(1);
+    expectPriceForm(12, amounts15);
+    next();
+    save();
+    expect(await saved()).toEqual({
+      address, type, startDate: "2026-11-03", endDate: "2026-11-18", duration: 12, expectedEndDate: savedEnd,
+    });
+  });
+
+  it.each(["abort", "staff only"] as const)("J6 %s leaves prices responsive like the no-contract control", async (outcome) => {
+    async function run(withContract: boolean) {
+      setTable(row, row15);
+      mockUpdateClient.mockClear();
+      const contract = withContract ? deferContract(namedPeople) : undefined;
+      const view = await open({ ...client, primaryEmployee: null, ...contract?.metadata });
+      next();
+      choose(field("duration"), "15");
+      expectPriceForm(15, amounts15);
+      if (contract) {
+        expectWaiting(provider(0));
+        if (outcome === "abort") await contract.fail();
+        else await contract.finish();
+        await waitFor(() => expect(provider(0)).toBeEnabled());
+        expect(provider(0)).toHaveValue(outcome === "abort" ? "" : "15");
+      }
+      setTable(row, changedRow15);
+      view.refresh();
+      expectPriceForm(15, revised15);
+      next();
+      expect(field("endDate")).toHaveValue(endDate15);
+      save();
+      const patch = await saved();
+      view.unmount();
+      view.queryClient.clear();
+      return patch;
+    }
+    const control = await run(false);
+    expect(control).toEqual({ ...newPeriod, ...revised15 });
+    expect(await run(true)).toEqual(outcome === "abort" ? control : { ...control, primaryEmployeeId: 15 });
+  });
+
+  it("J6 an address-only publish leaves duration inference identical to the control", async () => {
+    const opening = { ...client, address: null, duration: 12, endDate: "2026-11-17" };
+    async function run(withContract: boolean) {
+      mockUpdateClient.mockClear();
+      setTable({ ...row, duration: "12" }, row15);
+      const view = await open({ ...opening, ...(withContract && signedContract({ address })) });
+      if (withContract) await waitFor(() => expect(field("address")).toHaveValue(address));
+      else choose(field("address"), address);
+      next();
+      expectPriceForm(12, amounts10);
+      setTable(row, row15);
+      view.refresh();
+      expectPriceForm(10, amounts10);
+      next();
+      expect(field("endDate")).toHaveValue(opening.endDate);
+      save();
+      const confirmation = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
+      expect(mockUpdateClient).not.toHaveBeenCalled();
+      fireEvent.click(within(confirmation).getByRole("button", { name: "확인" }));
+      const patch = await saved();
+      view.unmount();
+      view.queryClient.clear();
+      return patch;
+    }
+    const expected = await run(false);
+    expect(expected).toEqual({
+      address, startDate, endDate: opening.endDate, expectedEndDate: opening.endDate, duration: 10,
+      allowBusinessDayMismatch: true,
+    });
+    expect(await run(true)).toEqual(expected);
+  });
+
+  it("J6 a different client follows refetches after the first client's service publish", async () => {
+    const second = { ...client, id: 8, name: "다음 고객", ...emptyPrices, duration: 15, endDate: endDate15 };
+    async function readAndSaveRefetchedPrices(view: Awaited<ReturnType<typeof open>>) {
+      next();
+      expectPriceForm(15, amounts15);
+      setTable(row, changedRow15);
+      view.refresh();
+      expectPriceForm(15, revised15);
+      next();
+      expect(field("endDate")).toHaveValue(endDate15);
+      save();
+      return saved();
+    }
+    mockSearchParams.set("clientId", "8");
+    try {
+      const control = await open(second);
+      const expected = await readAndSaveRefetchedPrices(control);
+      expect(expected).toEqual({});
+      control.unmount();
+      control.queryClient.clear();
+      mockUpdateClient.mockClear();
+
+      setTable(row, row15);
+      mockSearchParams.set("clientId", "7");
+      const first = await open({ ...client, ...emptyPrices, ...signedContract({ ...amounts10 }) });
+      next();
+      await waitFor(() => expectPriceForm(10, amounts10));
+      expect(store.getState().pricesManuallyEdited).toBe(true);
+      get.mockResolvedValue({ data: second });
+      mockSearchParams.set("clientId", "8");
+      first.refresh();
+      await waitFor(() => expect(field("name")).toHaveValue(second.name));
+      expect(await readAndSaveRefetchedPrices(first)).toEqual(expected);
+    } finally {
+      mockSearchParams.set("clientId", "7");
+    }
+  });
+
+  it("J6 create with prefillClient follows self-pay table refetches and posts the displayed price", async () => {
+    const initial = { duration: 10, fullPrice: "310" };
+    const refreshed = { ...initial, fullPrice: "390" };
+    const prefill = { name: client.name, phone: client.phone ?? "", birthday: client.birthday ?? "",
+      voucherClient: false, duration: 10 };
+    mockSearchParams.delete("clientId");
+    get.mockResolvedValue({ data: { exists: false } });
+    try {
+      async function run(withPrefill: boolean) {
+        mockCreateClient.mockClear();
+        jest.mocked(api.get).mockClear();
+        store.getState().reset();
+        mockSelfPayPrices = [initial];
+        if (withPrefill) useClientDialogStore.getState().setPrefillClient(prefill);
+        const view = renderWizard();
+        if (!withPrefill) {
+          choose(field("name"), prefill.name);
+          choose(field("phone"), prefill.phone);
+          choose(field("birthday"), prefill.birthday);
+        }
+        await act(async () => {
+          await waitFor(() => expect(api.get).toHaveBeenCalledWith("/clients/check-phone", expect.anything()));
+        });
+        next();
+        if (!withPrefill) choose(field("duration"), "10");
+        expect(field("duration")).toHaveValue("10");
+        expect(field("fullPrice")).toHaveValue("310");
+        mockSelfPayPrices = [refreshed];
+        view.refresh();
+        expect(field("duration")).toHaveValue("10");
+        expect(field("fullPrice")).toHaveValue("390");
+        expect(store.getState()).toMatchObject({ ...refreshed, grant: "0", actualPrice: "390" });
+        next();
+        fireEvent.click(screen.getByRole("button", { name: "등록" }));
+        await waitFor(() => expect(mockCreateClient).toHaveBeenCalledTimes(1));
+        expect(mockUpdateClient).not.toHaveBeenCalled();
+        const post = mockCreateClient.mock.calls[0][0];
+        view.unmount();
+        view.queryClient.clear();
+        return post;
+      }
+      const control = await run(false);
+      expect(control).toMatchObject({ ...refreshed, grant: "0", actualPrice: "390" });
+      expect(await run(true)).toEqual(control);
+    } finally {
+      mockSearchParams.set("clientId", "7");
+      useClientDialogStore.getState().reset();
+    }
   });
 });
 
