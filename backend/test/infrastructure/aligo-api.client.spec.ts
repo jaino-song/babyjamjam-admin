@@ -184,7 +184,12 @@ describe("AligoApiClient SMS", () => {
 
     describe("getSmsDeliveryDetails", () => {
         const credentials = { ALIGO_API_KEY: "api-key", ALIGO_USER_ID: "user-id" };
-        const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+        const jsonResponse = (body: unknown, status = 200, headers?: HeadersInit) =>
+            new Response(JSON.stringify(body), { status, headers });
+        const failureItem = { receiver: "01011112222", sms_state: "가입자없음" };
+        const successItem = { receiver: "01033334444", sms_state: "발송완료" };
+        const failureRow = { mdid: null, receiver: "01011112222", smsState: "가입자없음", sendDate: null };
+        const successRow = { mdid: null, receiver: "01033334444", smsState: "발송완료", sendDate: null };
 
         it("posts mid/page/page_size to /sms_list/ and normalizes rows", async () => {
             const { client } = createClient(credentials);
@@ -211,10 +216,31 @@ describe("AligoApiClient SMS", () => {
             expect(result).toEqual({
                 resultCode: 1,
                 message: "success",
+                complete: false,
                 rows: [
                     { mdid: "987", receiver: "01011112222", smsState: "발송완료", sendDate: "2026-10-14 10:00:00" },
                     { mdid: null, receiver: "1033334444", smsState: "", sendDate: null },
                 ],
+            });
+        });
+
+        it("reports a well-formed terminal page as complete", async () => {
+            const { client } = createClient(credentials);
+            const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(jsonResponse({
+                result_code: 1,
+                message: "ok",
+                next_yn: "N",
+                list: [{ receiver: "01011112222", sms_state: "가입자없음" }],
+            }));
+
+            const result = await client.getSmsDeliveryDetails("1");
+
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            expect(result).toEqual({
+                resultCode: 1,
+                message: "ok",
+                complete: true,
+                rows: [{ mdid: null, receiver: "01011112222", smsState: "가입자없음", sendDate: null }],
             });
         });
 
@@ -229,6 +255,245 @@ describe("AligoApiClient SMS", () => {
             expect(fetchMock).toHaveBeenCalledTimes(2);
             expect((fetchMock.mock.calls[1]?.[1]?.body as FormData).get("page")).toBe("2");
             expect(result.rows.map((r) => r.receiver)).toEqual(["01011112222", "01033334444"]);
+            expect(result).toMatchObject({ complete: true });
+        });
+
+        it.each([
+            { label: "the last page", lists: [[failureItem], []], rows: [failureRow] },
+            { label: "the first page", lists: [[], [failureItem]], rows: [failureRow] },
+            { label: "a middle page", lists: [[failureItem], [], [successItem]], rows: [failureRow, successRow] },
+            { label: "the only page", lists: [[]], rows: [] },
+        ])("keeps rows and pagination but reports incomplete when $label is empty", async ({ lists, rows }) => {
+            const { client } = createClient(credentials);
+            const fetchMock = jest.spyOn(global, "fetch").mockRejectedValue(new Error("Unexpected Aligo request"));
+            for (const [index, list] of lists.entries()) {
+                const last = index === lists.length - 1;
+                fetchMock.mockResolvedValueOnce(jsonResponse({
+                    result_code: 1, message: last ? "last" : "more", next_yn: last ? "N" : "Y", list,
+                }));
+            }
+
+            const result = await client.getSmsDeliveryDetails("1");
+
+            expect(fetchMock).toHaveBeenCalledTimes(lists.length);
+            expect(result).toEqual({ resultCode: 1, message: "last", complete: false, rows });
+        });
+
+        it.each([206, 201])("keeps rows but reports incomplete for a terminal HTTP %i", async (status) => {
+            const { client } = createClient(credentials);
+            const fetchMock = jest.spyOn(global, "fetch").mockRejectedValue(new Error("Unexpected Aligo request"))
+                .mockResolvedValueOnce(jsonResponse({
+                    result_code: 1, message: "ok", next_yn: "N", list: [failureItem],
+                }, status));
+
+            const result = await client.getSmsDeliveryDetails("1");
+
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            expect(result).toEqual({ resultCode: 1, message: "ok", complete: false, rows: [failureRow] });
+        });
+
+        it("keeps both pages' rows but reports incomplete when only the second response is HTTP 206", async () => {
+            const { client } = createClient(credentials);
+            const fetchMock = jest.spyOn(global, "fetch").mockRejectedValue(new Error("Unexpected Aligo request"))
+                .mockResolvedValueOnce(jsonResponse({ result_code: 1, message: "first", next_yn: "Y", list: [failureItem] }))
+                .mockResolvedValueOnce(jsonResponse({ result_code: 1, message: "last", next_yn: "N", list: [successItem] }, 206));
+
+            const result = await client.getSmsDeliveryDetails("1");
+
+            expect(fetchMock).toHaveBeenCalledTimes(2);
+            expect(result).toEqual({
+                resultCode: 1, message: "last", complete: false, rows: [failureRow, successRow],
+            });
+        });
+
+        it("keeps both pages' rows but reports incomplete when only the first response is HTTP 206", async () => {
+            const { client } = createClient(credentials);
+            const fetchMock = jest.spyOn(global, "fetch").mockRejectedValue(new Error("Unexpected Aligo request"))
+                .mockResolvedValueOnce(jsonResponse({ result_code: 1, message: "first", next_yn: "Y", list: [failureItem] }, 206))
+                .mockResolvedValueOnce(jsonResponse({ result_code: 1, message: "last", next_yn: "N", list: [successItem] }));
+
+            const result = await client.getSmsDeliveryDetails("1");
+
+            expect(fetchMock).toHaveBeenCalledTimes(2);
+            expect(result).toEqual({
+                resultCode: 1, message: "last", complete: false, rows: [failureRow, successRow],
+            });
+        });
+
+        it.each([
+            { label: "missing", pagination: {} },
+            { label: "invalid", pagination: { next_yn: "n" } },
+        ])("stops on $label next_yn but does not report completeness", async ({ pagination }) => {
+            const { client } = createClient(credentials);
+            const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(jsonResponse({
+                result_code: 1,
+                message: "ok",
+                list: [{ receiver: "01011112222", sms_state: "가입자없음" }],
+                ...pagination,
+            }));
+
+            const result = await client.getSmsDeliveryDetails("1");
+
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            expect(result).toEqual({
+                resultCode: 1,
+                message: "ok",
+                complete: false,
+                rows: [{ mdid: null, receiver: "01011112222", smsState: "가입자없음", sendDate: null }],
+            });
+        });
+
+        it("keeps prior rows when the terminal page has a non-array list", async () => {
+            const { client } = createClient(credentials);
+            const fetchMock = jest.spyOn(global, "fetch")
+                .mockResolvedValueOnce(jsonResponse({ result_code: 1, message: "first", next_yn: "Y", list: [{ receiver: "01011112222", sms_state: "가입자없음" }] }))
+                .mockResolvedValueOnce(jsonResponse({ result_code: 1, message: "last", next_yn: "N", list: {} }));
+
+            const result = await client.getSmsDeliveryDetails("1");
+
+            expect(fetchMock).toHaveBeenCalledTimes(2);
+            expect(result).toEqual({
+                resultCode: 1,
+                message: "last",
+                complete: false,
+                rows: [{ mdid: null, receiver: "01011112222", smsState: "가입자없음", sendDate: null }],
+            });
+        });
+
+        it.each([
+            { label: "a non-array list", list: {}, firstRows: [] },
+            {
+                label: "a malformed item",
+                list: [{ sms_state: "결번" }],
+                firstRows: [{ mdid: null, receiver: "", smsState: "결번", sendDate: null }],
+            },
+        ])("reports incomplete after $label on the first page even when the last page is valid", async ({ list, firstRows }) => {
+            const { client } = createClient(credentials);
+            const fetchMock = jest.spyOn(global, "fetch").mockRejectedValue(new Error("Unexpected Aligo request"))
+                .mockResolvedValueOnce(jsonResponse({ result_code: 1, message: "first", next_yn: "Y", list }))
+                .mockResolvedValueOnce(jsonResponse({ result_code: 1, message: "last", next_yn: "N", list: [successItem] }));
+
+            const result = await client.getSmsDeliveryDetails("1");
+
+            expect(fetchMock).toHaveBeenCalledTimes(2);
+            expect(result).toEqual({
+                resultCode: 1, message: "last", complete: false, rows: [...firstRows, successRow],
+            });
+        });
+
+        it.each([
+            { label: "a primitive item", item: "not an object", receiver: "", smsState: "" },
+            { label: "a null item", item: null, receiver: "", smsState: "" },
+            { label: "an array item", item: [], receiver: "", smsState: "" },
+            { label: "a missing receiver", item: { sms_state: "결번" }, receiver: "", smsState: "결번" },
+            { label: "a numeric receiver", item: { receiver: 1033334444, sms_state: "결번" }, receiver: "1033334444", smsState: "결번" },
+            { label: "a missing sms_state", item: { receiver: "01033334444" }, receiver: "01033334444", smsState: "" },
+            { label: "a numeric sms_state", item: { receiver: "01033334444", sms_state: 1 }, receiver: "01033334444", smsState: "" },
+        ])("keeps the normalized row but reports incomplete for $label", async ({ item, receiver, smsState }) => {
+            const { client } = createClient(credentials);
+            const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(jsonResponse({
+                result_code: 1,
+                message: "ok",
+                next_yn: "N",
+                list: [{ receiver: "01011112222", sms_state: "가입자없음" }, item],
+            }));
+
+            const result = await client.getSmsDeliveryDetails("1");
+
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            expect(result).toEqual({
+                resultCode: 1,
+                message: "ok",
+                complete: false,
+                rows: [
+                    { mdid: null, receiver: "01011112222", smsState: "가입자없음", sendDate: null },
+                    { mdid: null, receiver, smsState, sendDate: null },
+                ],
+            });
+        });
+
+        const uncertifiedPages: {
+            label: string;
+            headers?: HeadersInit;
+            redirected?: boolean;
+            resultCode?: string;
+            item?: typeof failureItem & { mid?: unknown };
+            row?: typeof failureRow;
+        }[] = [
+            { label: "T2: a redirect", redirected: true },
+            { label: "T3: Content-Range", headers: { "Content-Range": "bytes 0-99/200" } },
+            { label: "T3: multipart/byteranges", headers: { "Content-Type": "multipart/byteranges; boundary=x" } },
+            { label: "T3: mixed-case multipart", headers: { "Content-Type": "  MuLtIpArT/mixed; boundary=x" } },
+            { label: "B2: a rounded result code", resultCode: "1.00000000000000001" },
+            { label: "B2: a hex result code", resultCode: "0x1" },
+            { label: "B2: a padded result code", resultCode: " 1" },
+            ...[
+                { label: "a comma in the receiver", receiver: "0100001,0001", normalized: "01000010001" },
+                { label: "spaces inside the receiver", receiver: "010 0001 0001", normalized: "01000010001" },
+                { label: "a plus sign in the receiver", receiver: "+821000010001", normalized: "821000010001" },
+                { label: "an empty receiver", receiver: "", normalized: "" },
+            ].map(({ label, receiver, normalized }) => ({
+                label: `I2: ${label}`,
+                item: { ...failureItem, receiver },
+                row: { ...failureRow, receiver: normalized },
+            })),
+            { label: "I4: a different mid", item: { ...failureItem, mid: "2" } },
+            { label: "I4: an object mid", item: { ...failureItem, mid: { id: 1 } } },
+        ];
+
+        describe.each([
+            { position: "the only page", hasNext: false },
+            { position: "the first page before a clean terminal page", hasNext: true },
+        ])("uncertified response on $position", ({ hasNext }) => {
+            it.each(uncertifiedPages)("keeps rows but reports incomplete for $label", async ({
+                headers, redirected, resultCode = 1, item = failureItem, row = failureRow,
+            }) => {
+                const { client } = createClient(credentials);
+                const firstResponse = jsonResponse({
+                    result_code: resultCode, message: "first", next_yn: hasNext ? "Y" : "N", list: [item],
+                }, 200, headers);
+                if (redirected) {
+                    Object.defineProperty(firstResponse, "redirected", { value: true });
+                }
+                const fetchMock = jest.spyOn(global, "fetch").mockRejectedValue(new Error("Unexpected Aligo request"))
+                    .mockResolvedValueOnce(firstResponse);
+                if (hasNext) {
+                    fetchMock.mockResolvedValueOnce(jsonResponse({
+                        result_code: 1, message: "last", next_yn: "N", list: [successItem],
+                    }));
+                }
+
+                const result = await client.getSmsDeliveryDetails("1");
+
+                expect(fetchMock).toHaveBeenCalledTimes(hasNext ? 2 : 1);
+                expect(result).toEqual({
+                    resultCode: 1, message: hasNext ? "last" : "first", complete: false,
+                    rows: hasNext ? [row, successRow] : [row],
+                });
+            });
+        });
+
+        it.each([
+            { label: "numeric code, plain receiver, omitted mid, and HTML content type",
+                resultCode: 1, item: { receiver: "01000010001" }, mid: "1", contentType: "text/html; charset=UTF-8" },
+            { label: "string code, hyphenated receiver, matching string mid, and JSON content type",
+                resultCode: "1", item: { receiver: "010-0001-0001", mid: " 1 " }, mid: "1", contentType: "application/json" },
+            { label: "padded receiver and matching numeric mid",
+                resultCode: 1, item: { receiver: " 01000010001 ", mid: 987 }, mid: " 987 ", contentType: "application/json" },
+        ])("reports complete with $label", async ({ resultCode, item, mid, contentType }) => {
+            const { client } = createClient(credentials);
+            const fetchMock = jest.spyOn(global, "fetch").mockRejectedValue(new Error("Unexpected Aligo request"))
+                .mockResolvedValueOnce(jsonResponse({
+                    result_code: resultCode, message: "ok", next_yn: "N", list: [{ ...failureItem, ...item }],
+                }, 200, { "Content-Type": contentType }));
+
+            const result = await client.getSmsDeliveryDetails(mid);
+
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            expect((fetchMock.mock.calls[0]?.[1]?.body as FormData).get("mid")).toBe(mid);
+            expect(result).toEqual({
+                resultCode: 1, message: "ok", complete: true, rows: [{ ...failureRow, receiver: "01000010001" }],
+            });
         });
 
         it("caps paging at 20 pages", async () => {
@@ -241,6 +506,7 @@ describe("AligoApiClient SMS", () => {
 
             expect(fetchMock).toHaveBeenCalledTimes(20);
             expect(result.rows).toHaveLength(20);
+            expect(result).toMatchObject({ complete: false });
         });
 
         it("returns a non-1 result_code without throwing and stops paging", async () => {
@@ -252,7 +518,7 @@ describe("AligoApiClient SMS", () => {
             const result = await client.getSmsDeliveryDetails("1");
 
             expect(fetchMock).toHaveBeenCalledTimes(2);
-            expect(result).toEqual({ resultCode: -101, message: "인증오류", rows: [] });
+            expect(result).toEqual({ resultCode: -101, message: "인증오류", complete: false, rows: [] });
         });
 
         it("throws on HTTP non-OK responses", async () => {

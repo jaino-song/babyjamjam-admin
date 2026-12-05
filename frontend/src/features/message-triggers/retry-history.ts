@@ -51,8 +51,9 @@ export async function retryMessageHistory(
     const normalized = normalizeApiError(error, { locale: "ko-KR", operation: "mutation" });
     return {
       variant: "destructive",
-      description: normalized.status === 409
-        ? MESSAGE_JOB_RESEND_COPY.conflict
+      description: normalized.problem?.code === "MESSAGE_RESEND_DELIVERY_UNCONFIRMED"
+        ? normalized.message
+        : normalized.status === 409 ? MESSAGE_JOB_RESEND_COPY.conflict
         : normalized.verified ? normalized.message : "재발송을 요청하지 못했어요",
     };
   }
