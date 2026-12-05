@@ -366,6 +366,13 @@ describe("catalog coverage", () => {
             .not.toContain("종료일을 앞당길 수 없어요");
     });
 
+    it("allows the last submitted session's date in both refusal details", () => {
+        expect(PROBLEM_CATALOG.SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION.detail).toEqual({
+            "ko-KR": "종료일은 마지막으로 제출된 회차 날짜이거나 그 이후여야 해요.",
+            "en-US": "The end date must be on or after the date of the last submitted session.",
+        });
+    });
+
     const CLIENT_STATUS_400_CODES: Array<[ProblemCode, string]> = [
         ["CLIENT_SERVICE_PERIOD_INVALID", "client-service-period-invalid"],
         ["CLIENT_SERVICE_PERIOD_UNCOMPUTABLE", "client-service-period-uncomputable"],
