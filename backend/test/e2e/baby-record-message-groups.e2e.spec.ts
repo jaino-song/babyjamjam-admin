@@ -7,6 +7,7 @@ import { Test } from "@nestjs/testing";
 import request from "supertest";
 
 import { AdminAuditEventWriter } from "application/services/admin-audit-event.service";
+import { ClientService } from "application/services/client.service";
 import { MessageTriggerService } from "application/services/message-trigger.service";
 import { ServiceRecordLinkGroupService } from "application/services/service-record-link-group.service";
 import { RECORD_LINK_GROUP_CHANGED } from "application/services/service-record-link-group-source";
@@ -159,6 +160,9 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
     });
 
     const http = () => request(app.getHttpServer());
+    // This legacy family has different counts per case and cannot get a decision key.
+    const extendClientInternally = (clientId: number, endDate: string) =>
+        app.get(ClientService).update(branchId, clientId, { endDate });
     const postLink = (scheduleId: number, operation: string, body: object) =>
         http().post(`/admin/service-records/schedules/${scheduleId}/${operation}-link`).send(body);
     const getJobs = (clientId: number) => db.message_trigger_job.findMany({
@@ -333,7 +337,15 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         expect(isDeepStrictEqual(await db.service_record_token.findUniqueOrThrow({ where }), verified)).toBe(true);
 
         const endDate = dateAt(21);
-        await http().patch(path).send({ endDate }).expect(200);
+        const clientEnd = () => db.client.findUniqueOrThrow({
+            where: { id: f.scope.clientId, branchId }, select: { endDate: true },
+        });
+        const beforeExtension = await clientEnd();
+        const { body: conflict } = await http().patch(path).send({ endDate }).expect(409);
+        expect(conflict).toMatchObject({ code: "CLIENT_END_DATE_CHANGE_DECISION_REQUIRED" });
+        expect(await clientEnd()).toEqual(beforeExtension);
+
+        await extendClientInternally(f.scope.clientId, endDate);
         const record = await db.service_record_case.findUniqueOrThrow({ where: { branchId, id: f.record.id } });
         expect(record.endDate).toEqual(new Date(endDate));
         const { expiresAt, ...renewed } = await db.service_record_token.findUniqueOrThrow({ where });
@@ -358,7 +370,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
 
         const laterExpiry = getServiceRecordTokenExpiresAt(new Date(dateAt(28)));
         await db.service_record_token.update({ where, data: { expiresAt: laterExpiry } });
-        await http().patch(path).send({ endDate: dateAt(22) }).expect(200);
+        await extendClientInternally(f.scope.clientId, dateAt(22));
         expect((await db.service_record_token.findUniqueOrThrow({ where })).expiresAt).toEqual(laterExpiry);
     });
 
@@ -374,7 +386,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
             await http().patch(path).send(f.save).expect(200);
             const where = { branchId, id: f.token.id };
             const invalid = await db.service_record_token.update({ where, data });
-            await http().patch(path).send({ endDate: dateAt(21) }).expect(200);
+            await extendClientInternally(f.scope.clientId, dateAt(21));
             expect(isDeepStrictEqual(await db.service_record_token.findUniqueOrThrow({ where }), invalid)).toBe(true);
             await legacyStatus(f.linkToken).expect(200, { valid: false, reason: "unavailable" });
         },
@@ -388,7 +400,7 @@ describe("baby record message groups over real Nest and PostgreSQL", () => {
         const unrelated = await db.service_record_token.update({
             where, data: { employeeId: staff[2], expectedPhoneHash: digest(phone(2)) },
         });
-        await http().patch(path).send({ endDate: dateAt(21) }).expect(200);
+        await extendClientInternally(f.scope.clientId, dateAt(21));
         expect(isDeepStrictEqual(await db.service_record_token.findUniqueOrThrow({ where }), unrelated)).toBe(true);
         await legacyStatus(f.linkToken).expect(200, { valid: false, reason: "unavailable" });
     });

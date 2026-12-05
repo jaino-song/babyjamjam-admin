@@ -72,3 +72,34 @@ describe("ClientController end-date decision on update", () => {
         })]);
     });
 });
+
+describe("ClientController end-date decision requirement on update", () => {
+    const tenant = { branchId, userId: "user", globalRole: "owner", branchRole: "admin" } as const;
+    const endDate = dto.endDate;
+
+    it("requires a decision on the plain PATCH path", () => {
+        const update = jest.fn();
+        const controller = new ClientController({ update } as unknown as ClientService);
+
+        controller.update(tenant, 19, { endDate });
+
+        expect(update).toHaveBeenCalledWith(branchId, 19, expect.objectContaining({
+            endDate, requireEndDateDecision: true,
+        }));
+    });
+
+    it("requires a decision on the legacy-binding PATCH path", () => {
+        const update = jest.fn();
+        const controller = new ClientController({ update } as unknown as ClientService);
+        const legacyRecordBinding = { caseId: "legacy-case", babyOrdinal: 1 };
+
+        controller.update(tenant, 19, { endDate, legacyRecordBinding });
+
+        expect(update).toHaveBeenCalledWith(branchId, 19, expect.objectContaining({
+            endDate, requireEndDateDecision: true,
+        }), undefined, {
+            selection: legacyRecordBinding,
+            actor: { userId: tenant.userId, globalRole: tenant.globalRole, branchRole: tenant.branchRole },
+        });
+    });
+});
