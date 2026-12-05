@@ -460,6 +460,11 @@ export default function NewClientPage() {
   const { reset: resetFieldMessages } = fieldMessages;
   const formSessionKey = isEditMode ? `edit:${editingClientId}` : "create";
   const [contractWait, setContractWait] = useState<ContractPrefillWait | null>(null);
+  // A publish decides even the service fields in F that remain empty. User
+  // edits release the period independently of the duration and prices.
+  const [contractServiceDecision, setContractServiceDecision] = useState<"service-and-period" | "service" | null>(null);
+  const holdsDecidedService = contractServiceDecision !== null;
+  const holdsDecidedPeriod = contractServiceDecision === "service-and-period";
   const waiting = contractWait?.sessionKey === formSessionKey ? contractWait : null;
   const hasUserEditedServicePeriodRef = useRef(false);
   const durationEditedDuringWaitRef = useRef(false);
@@ -492,7 +497,12 @@ export default function NewClientPage() {
     : null, [isContractWaiting, editingContractState, editingContractDocument]);
   const hasContractPrices = Boolean(contractPrefill?.fullPrice || contractPrefill?.grant || contractPrefill?.actualPrice);
   const shouldUseContractPrices = hasContractPrices && !durationEditedDuringWaitRef.current;
-  const { data: voucherYears = [], isLoading: isVoucherYearsLoading, isFetching: isVoucherYearsFetching } = useVoucherYears();
+  const {
+    data: voucherYears = [],
+    isLoading: isVoucherYearsLoading,
+    isFetching: isVoucherYearsFetching,
+    isError: isVoucherYearsError,
+  } = useVoucherYears();
   const resolvedVoucherYear = useMemo(
     () => voucherYear ?? resolveVoucherLookupYear(store.endDate, voucherYears),
     [store.endDate, voucherYear, voucherYears],
@@ -540,7 +550,8 @@ export default function NewClientPage() {
   const startCalendarYear = Number(proposalStartDate.slice(0, 4));
   const initialProposalYear = deriveEndDate ? resolveProposalYear(`${startCalendarYear}-01-01`) : undatedProposalYear;
   const nextProposalYear = deriveEndDate ? resolveProposalYear(`${startCalendarYear + 1}-01-01`) : initialProposalYear;
-  const proposalYearsKnown = contractDirect !== null && !isVoucherYearsLoading && !isVoucherYearsFetching;
+  const voucherYearsBusy = isVoucherYearsLoading || isVoucherYearsFetching;
+  const proposalYearsKnown = contractDirect !== null && !voucherYearsBusy && !isVoucherYearsError;
   const firstProposalYear = proposalYearsKnown ? initialProposalYear : undefined;
   const firstProposalCatalog = useAllVoucherPrices(firstProposalYear);
 
@@ -613,7 +624,6 @@ export default function NewClientPage() {
   const [hasUnknownMutationOutcome, setHasUnknownMutationOutcome] = useState(false);
   const lastInitializedFormKeyRef = useRef<string | null>(null);
   const lastHydratedIdRef = useRef<number | null>(null);
-  const contractPreservedDuration = useRef<{ value: number | null } | null>(null);
   // The client as the edit form was opened on it. An edit sends only what differs from it, so a field the
   // backend changed meanwhile (the end date, on a session delay) is not written back. Cleared with the form.
   const editBaselineRef = useRef<ClientUpdateFormFields | null>(null);
@@ -683,7 +693,7 @@ export default function NewClientPage() {
     lastInitializedFormKeyRef.current = formSessionKey;
     lastHydratedIdRef.current = null;
     setContractWait(null);
-    contractPreservedDuration.current = null;
+    setContractServiceDecision(null);
     hasUserEditedServicePeriodRef.current = false;
     durationEditedDuringWaitRef.current = false;
     serviceDaysEditedRef.current = false;
@@ -1018,10 +1028,8 @@ export default function NewClientPage() {
       : outOfPocketDurations.includes(store.duration)
   );
 
-  const hasPreservedContractDuration = contractPreservedDuration.current !== null
-    && store.duration === contractPreservedDuration.current.value;
   const inferredDurationFromPrices = useMemo(() => {
-    if (hasPreservedContractDuration || !store.voucherClient || !voucherPriceInfos || hasValidStoreDuration) return null;
+    if (holdsDecidedService || !store.voucherClient || !voucherPriceInfos || hasValidStoreDuration) return null;
 
     const matchedVoucherPrice = findVoucherPriceByAmounts(voucherPriceInfos, {
       fullPrice: store.fullPrice,
@@ -1030,7 +1038,7 @@ export default function NewClientPage() {
     });
     const matchedDuration = matchedVoucherPrice?.duration ? Number(matchedVoucherPrice.duration) : undefined;
     return matchedDuration !== undefined && Number.isFinite(matchedDuration) ? matchedDuration : null;
-  }, [hasPreservedContractDuration, hasValidStoreDuration, store.actualPrice, store.fullPrice, store.grant, store.voucherClient, voucherPriceInfos]);
+  }, [holdsDecidedService, hasValidStoreDuration, store.actualPrice, store.fullPrice, store.grant, store.voucherClient, voucherPriceInfos]);
   const effectiveDuration = hasValidStoreDuration ? store.duration : inferredDurationFromPrices;
   // A duration the client already carries (an edit, or a prefill) counts as chosen
   // even when it is no longer on the current price list: it stays in the select
@@ -1115,7 +1123,7 @@ export default function NewClientPage() {
   }, [contractFields, effectiveDuration, isLoadingEditForm, selectedPriceInfo, pricesManuallyEdited, resolvedVoucherYear, store.type, store.voucherClient]);
 
   useEffect(() => {
-    if (isLoadingEditForm || contractFields?.has("duration") || hasPreservedContractDuration
+    if (isLoadingEditForm || contractFields?.has("duration") || holdsDecidedService
       || !store.voucherClient || !store.type || hasValidStoreDuration || !voucherPriceInfos) return;
 
     const matchedVoucherPrice = findVoucherPriceByAmounts(voucherPriceInfos, {
@@ -1130,7 +1138,7 @@ export default function NewClientPage() {
   }, [
     contractFields,
     isLoadingEditForm,
-    hasPreservedContractDuration,
+    holdsDecidedService,
     hasValidStoreDuration,
     setField,
     store.actualPrice,
@@ -1161,7 +1169,7 @@ export default function NewClientPage() {
       duration: effectiveDuration,
       serviceDaysKey,
     };
-    if (!servicePeriodChanged && !endDateCalcSkippedRef.current) return;
+    if (holdsDecidedPeriod || (!servicePeriodChanged && !endDateCalcSkippedRef.current)) return;
     if (!store.startDate || !chosenDuration) {
       endDateCalcSkippedRef.current = false;
       setEndDateUnsupported(false);
@@ -1200,7 +1208,7 @@ export default function NewClientPage() {
     autoEndDateRef.current = endIso;
     if (store.endDate === endIso) return;
     setField("endDate", endIso);
-  }, [calendarReady, chosenDuration, contractFields, effectiveDuration, isLoadingEditForm, serviceDaysKey, setField, store.endDate, store.startDate]);
+  }, [calendarReady, chosenDuration, contractFields, effectiveDuration, holdsDecidedPeriod, isLoadingEditForm, serviceDaysKey, setField, store.endDate, store.startDate]);
 
   const preserveProposalDuration = !contractFields?.has("duration");
   const directType = resolveVoucherTypeValue(contractPrefill?.type);
@@ -1238,6 +1246,8 @@ export default function NewClientPage() {
       Boolean(directValues[field]) || ((field === "type" || field === "duration") && hasContractPrices),
     );
     if (!hasCandidate) return { status: "abort" } as const;
+    if (voucherYearsBusy) return null;
+    if (isVoucherYearsError) return { status: "abort" } as const;
     if (isEmployeesLoading || isEmployeesFetching || firstProposalYear === undefined || (!calendarReady && !calendarError)) return null;
 
     const buildPeriod = (
@@ -1281,6 +1291,8 @@ export default function NewClientPage() {
           ? { catalog: secondProposalCatalog, typed: secondTypePrices, match: secondMatch, type: secondProposalType }
           : null;
       if (!lookup || isLookupBusy(lookup.catalog) || isLookupBusy(lookup.typed)) return null;
+      // Only a year the resolution visits is a dependency of this proposal.
+      if (lookup.catalog.isError || lookup.typed.isError) return { status: "abort" } as const;
 
       const patch = { ...contractDirect.basic, ...contractDirect.prices };
       if (lookup.type && !store.type) patch.type = lookup.type;
@@ -1293,7 +1305,7 @@ export default function NewClientPage() {
         year = finalYear;
         continue;
       }
-      if (hasContractPrices && (lookup.catalog.isError || !lookup.catalog.data?.length)) return { status: "abort" } as const;
+      if (hasContractPrices && !lookup.catalog.data?.length) return { status: "abort" } as const;
 
       // The ordinary fill is part of this decision, not a subsequent effect.
       if (!store.voucherClient && !shouldUseContractPrices && !store.pricesManuallyEdited && fields.has("fullPrice")
@@ -1369,7 +1381,8 @@ export default function NewClientPage() {
     return null;
   }, [
     waiting, contractPrefill, contractDirect, hasContractPrices, shouldUseContractPrices, store, preserveProposalDuration,
-    isEmployeesLoading, isEmployeesFetching, firstProposalYear, secondProposalYear, calendarReady, calendarError,
+    isEmployeesLoading, isEmployeesFetching, voucherYearsBusy, isVoucherYearsError,
+    firstProposalYear, secondProposalYear, calendarReady, calendarError,
     firstProposalCatalog, firstTypePrices, firstMatch, firstProposalType,
     secondProposalCatalog, secondTypePrices, secondMatch, secondProposalType,
     outOfPocketPriceInfos, isOutOfPocketPriceLoading, isOutOfPocketPriceFetching,
@@ -1387,10 +1400,8 @@ export default function NewClientPage() {
     if (!contractProposal || useClientWizardStore.getState() !== store) return;
 
     const { patch, tableFillKey, autoEndDate, effectiveDuration, pricesManuallyEdited } = contractProposal;
-    if (CONTRACT_SERVICE_FIELDS.some((field) => patch[field] !== undefined)) {
-      if (!waiting.fields.has("duration")) {
-        contractPreservedDuration.current = { value: store.duration };
-      }
+    if (CONTRACT_SERVICE_FIELDS.some((field) => waiting.fields.has(field))) {
+      setContractServiceDecision("service-and-period");
       previousServicePeriodRef.current = {
         startDate: patch.startDate ?? store.startDate,
         duration: effectiveDuration,
@@ -1450,9 +1461,13 @@ export default function NewClientPage() {
     else setBabyDraft(next.draft);
   };
 
+  const releaseDecidedPeriod = () => {
+    setContractServiceDecision((decision) => decision === "service-and-period" ? "service" : decision);
+  };
+
   const handleTypeChange = (newType: string) => {
     previousTableFillRef.current = null;
-    contractPreservedDuration.current = null;
+    setContractServiceDecision(null);
     hasUserEditedServicePeriodRef.current = true;
     clearAllocationFields("type", "fetalType", "babyCount");
     setField("type", newType);
@@ -1466,7 +1481,7 @@ export default function NewClientPage() {
 
   const handleVoucherYearChange = (newYear: string) => {
     previousTableFillRef.current = null;
-    contractPreservedDuration.current = null;
+    setContractServiceDecision(null);
     hasUserEditedServicePeriodRef.current = true;
     clearAllocationFields("voucherYear", "type");
     const parsedYear = Number(newYear);
@@ -1480,7 +1495,7 @@ export default function NewClientPage() {
   };
 
   const handlePriceChange = (field: "fullPrice" | "grant" | "actualPrice", value: string) => {
-    contractPreservedDuration.current = null;
+    setContractServiceDecision(null);
     hasUserEditedServicePeriodRef.current = true;
     setPricesManuallyEdited(true);
     setField(field, value);
@@ -1488,7 +1503,7 @@ export default function NewClientPage() {
 
   const handleVoucherClientChange = (voucherClient: boolean) => {
     previousTableFillRef.current = null;
-    contractPreservedDuration.current = null;
+    setContractServiceDecision(null);
     hasUserEditedServicePeriodRef.current = true;
     clearAllocationFields("type");
     setPricesManuallyEdited(false);
@@ -1812,6 +1827,8 @@ export default function NewClientPage() {
         setPendingDurationConfirmation(null);
         return;
       }
+      // An explicit save still refreshes and, if needed, recalculates the
+      // period. Save gates likewise use the current lookups, not the decision.
       let recalculatedEnd = store.endDate;
       const freshServiceCalendar = fresh.calendar.withServiceDays(serviceDays);
       if (autoEndDateRef.current === store.endDate
@@ -2460,7 +2477,7 @@ export default function NewClientPage() {
                         onValueChange={(value) => {
                           const duration = value ? Number(value) : null;
                           previousTableFillRef.current = null;
-                          contractPreservedDuration.current = null;
+                          setContractServiceDecision(null);
                           hasUserEditedServicePeriodRef.current = true;
                           if (waiting && duration !== chosenDuration) durationEditedDuringWaitRef.current = true;
                           setField("duration", duration);
@@ -2644,7 +2661,10 @@ export default function NewClientPage() {
                           onClick={() => {
                             // A service-day switch changes which days count, so the auto end date
                             // is recalculated, same as when the duration changes.
-                            if (isServiceDayField(key)) serviceDaysEditedRef.current = true;
+                            if (isServiceDayField(key)) {
+                              releaseDecidedPeriod();
+                              serviceDaysEditedRef.current = true;
+                            }
                             setField(key, !store[key]);
                           }}
                           className={cn(styles.toggleChip, store[key] && styles.selected)}
@@ -2695,7 +2715,7 @@ export default function NewClientPage() {
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_start-date-field_start-date-input"
                         value={store.startDate}
                         onChange={(e) => {
-                          contractPreservedDuration.current = null;
+                          releaseDecidedPeriod();
                           hasUserEditedServicePeriodRef.current = true;
                           setField("startDate", formatIsoDateInput(e.target.value));
                         }}
@@ -2715,7 +2735,7 @@ export default function NewClientPage() {
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_service-period-card_end-date-field_end-date-input"
                         value={store.endDate}
                         onChange={(e) => {
-                          contractPreservedDuration.current = null;
+                          releaseDecidedPeriod();
                           hasUserEditedServicePeriodRef.current = true;
                           // A manual end date wins over a calculation that was waiting for the calendar.
                           autoEndDateRef.current = null;

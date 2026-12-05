@@ -34,6 +34,7 @@ let mockContractPrefill: Record<string, unknown>;
 let mockEmployeeList: typeof mockEmployees;
 let mockEmployeesLoading: boolean;
 let mockEmployeesFetching: boolean;
+let mockEmployeesError: boolean;
 type PriceLookup = { data: VoucherPriceInfo[]; isLoading?: boolean; isFetching?: boolean; isError?: boolean };
 let mockAllPrices: PriceLookup;
 let mockAllPricesByYear: Record<number, PriceLookup>;
@@ -58,6 +59,7 @@ jest.mock("@/hooks/useEmployees", () => ({
     data: mockEmployeesLoading ? undefined : mockEmployeeList,
     isLoading: mockEmployeesLoading,
     isFetching: mockEmployeesFetching,
+    isError: mockEmployeesError,
     refetch: jest.fn(),
   }),
 }));
@@ -277,6 +279,7 @@ beforeEach(() => {
   mockEmployeeList = mockEmployees;
   mockEmployeesLoading = false;
   mockEmployeesFetching = false;
+  mockEmployeesError = false;
   mockAllPrices = { data: mockEmpty };
   mockAllPricesByYear = {};
   mockTypePricesByYear = {};
@@ -1710,6 +1713,168 @@ describe("contract prefill final-state publication", () => {
 
 });
 
+describe("contract proposal lookup failures and late duration inference", () => {
+  const type = "B가2형";
+  const tableRow = mockPrices[type][0];
+  const contractAddress = "계약 주소";
+  const startDate = "2026-11-02";
+  const opening = legacy({
+    address: null, type: null, duration: null, startDate: null, endDate: null,
+    fullPrice: null, grant: null, actualPrice: null,
+  });
+  const emptyService = { address: "", type: "", duration: null, startDate: "", endDate: "" };
+
+  async function readAndSaveAddress(address: string) {
+    expect(field("address")).toHaveValue("");
+    choose(field("address"), address);
+    go(1);
+    expect(field("type")).toHaveValue("");
+    expect(field("duration")).toHaveValue("");
+    go(2);
+    expect(field("startDate")).toHaveValue("");
+    expect(field("endDate")).toHaveValue("");
+    save();
+    return saved();
+  }
+
+  it("H1 aborts on a settled typed error and a later success matches the no-contract PATCH", async () => {
+    mockUseVoucherPriceQuery = true;
+    const typeKey = voucherQueryKeys.voucherPriceInfos(type, 2026);
+    const fetchLaterTable = (queryClient: QueryClient) => act(async () => {
+      await queryClient.fetchQuery({ queryKey: typeKey, queryFn: async () => [tableRow] });
+    });
+    const control = await open(opening);
+    await fetchLaterTable(control.queryClient);
+    expect(store.getState()).toMatchObject(emptyService);
+    const expected = await readAndSaveAddress(editedAddress);
+    expect(expected).toEqual(addressOnlySave);
+    control.unmount();
+    control.queryClient.clear();
+    mockUpdateClient.mockClear();
+
+    getPrice.mockRejectedValueOnce(new Error("typed lookup failed"));
+    const view = await open({
+      ...opening, ...signedContract({ address: contractAddress, type, startDate }),
+    });
+    await waitFor(() => expect(view.queryClient.getQueryState(typeKey)?.status).toBe("error"));
+    expect(field("address")).toBeEnabled();
+    expect(store.getState()).toMatchObject(emptyService);
+    await fetchLaterTable(view.queryClient);
+    expect(store.getState()).toMatchObject(emptyService);
+    expect(await readAndSaveAddress(editedAddress)).toEqual(expected);
+  });
+
+  it("H2 keeps an errored typed lookup waiting while it is fetching and aborts at 10 s", async () => {
+    jest.useFakeTimers();
+    const contract = deferContract({ address: contractAddress, type, startDate });
+    mockTypePricesByYear[2026] = { [type]: { data: [], isError: true, isFetching: true } };
+    const view = await open({ ...opening, ...contract.metadata });
+    await contract.finish();
+    await tick(20);
+    expectWaiting(field("address"));
+    await tick(9_800);
+    expectWaiting(field("address"));
+    expect(store.getState()).toMatchObject(emptyService);
+    await tick(200);
+    expect(field("address")).toBeEnabled();
+    mockTypePricesByYear[2026][type] = { data: [tableRow] };
+    view.refresh();
+    expect(store.getState()).toMatchObject(emptyService);
+    expect(await readAndSaveAddress(editedAddress)).toEqual(addressOnlySave);
+  });
+
+  it("H3 keeps an empty published duration out of the store, select and PATCH until the user picks", async () => {
+    const prices = { fullPrice: "400", grant: "300", actualPrice: "100" };
+    const matchingRow = { ...tableRow, duration: "15", ...prices };
+    const client = { ...opening, ...prices, startDate };
+    const chosen = { duration: 10, endDate: "2026-11-13", pricesManuallyEdited: false };
+    const tableAmounts = { fullPrice: "100", grant: "75", actualPrice: "25" };
+    const period = { startDate, endDate: chosen.endDate, duration: 10, expectedEndDate: null };
+    const table = { data: [tableRow] };
+    mockTypePricesByYear[2026] = { [type]: table };
+    const view = await open({
+      ...client, ...signedContract({ address: contractAddress, type }),
+    });
+    await waitFor(() => expect(field("address")).toHaveValue(contractAddress));
+    mockTypePricesByYear[2026][type] = { data: [tableRow, matchingRow] };
+    view.refresh();
+    expect(store.getState()).toMatchObject({ address: contractAddress, type, duration: null, endDate: "", ...prices });
+    next();
+    expect(field("duration")).toHaveValue("");
+    // Total is hidden by the ordinary price control while no duration is chosen.
+    expect(field("fullPrice")).toHaveValue("");
+    expect(field("grant")).toHaveValue(prices.grant);
+    expect(field("actualPrice")).toHaveValue(prices.actualPrice);
+    next();
+    expect(field("endDate")).toHaveValue("");
+    save();
+    expect(await saved()).toEqual({ address: contractAddress, type });
+    mockUpdateClient.mockClear();
+
+    async function chooseAndSave() {
+      go(1);
+      choose(field("duration"), "10");
+      expect(field("duration")).toHaveValue("10");
+      for (const [name, value] of Object.entries(tableAmounts)) expect(field(name)).toHaveValue(value);
+      expect(store.getState()).toMatchObject({ ...chosen, ...tableAmounts });
+      next();
+      expect(field("endDate")).toHaveValue(chosen.endDate);
+      save();
+      return saved();
+    }
+    expect(await chooseAndSave()).toEqual({ address: contractAddress, type, ...period, ...tableAmounts });
+    view.unmount();
+    view.queryClient.clear();
+    mockUpdateClient.mockClear();
+
+    await open({ ...client, address: contractAddress, type });
+    expect(await chooseAndSave()).toEqual({ ...period, ...tableAmounts });
+  });
+
+  it.each(["years", "visited catalog"] as const)("H4 aborts on a settled %s error", async (failed) => {
+    if (failed === "years") getYears.mockRejectedValueOnce(new Error("years failed"));
+    else mockAllPricesByYear[2026] = { data: [], isError: true };
+    await open({ ...opening, ...signedContract({ address: contractAddress }) });
+    await waitFor(() => expect(getContract).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(field("address")).toBeEnabled());
+    expect(store.getState()).toMatchObject(emptyService);
+    expect(await readAndSaveAddress(editedAddress)).toEqual(addressOnlySave);
+  });
+
+  it("H4 publishes an address despite an error in the unvisited next year's catalog", async () => {
+    getYears.mockResolvedValue({ data: [2026, 2027] });
+    mockAllPricesByYear[2027] = { data: [], isError: true };
+    await open(legacy({
+      address: null, startDate, endDate: null, ...signedContract({ address: contractAddress }),
+    }));
+    await waitFor(() => expect(field("address")).toHaveValue(contractAddress));
+    expect(store.getState()).toMatchObject({ address: contractAddress, endDate: "2026-11-13", duration: 10 });
+    next();
+    expect(field("duration")).toHaveValue("10");
+    next();
+    expect(field("endDate")).toHaveValue("2026-11-13");
+    save();
+    expect(await saved()).toEqual({
+      address: contractAddress, startDate, endDate: "2026-11-13", duration: 10, expectedEndDate: null,
+    });
+  });
+
+  it("H4 treats a failed employee list as settled empty and publishes the address", async () => {
+    mockEmployeeList = [];
+    mockEmployeesError = true;
+    await open(legacy({
+      address: null, primaryEmployee: null, ...signedContract({ address: contractAddress, ...namedPeople }),
+    }));
+    await waitFor(() => expect(field("address")).toHaveValue(contractAddress));
+    expect(store.getState()).toMatchObject({ address: contractAddress, primaryEmployeeId: null });
+    next();
+    expect(provider(0)).toHaveValue("");
+    next();
+    save();
+    expect(await saved()).toEqual({ address: contractAddress });
+  });
+});
+
 describe("contract wait follows the no-contract control", () => {
   type LegacyPatch = Extract<UpdateClientDto, { providers?: never }>;
   const type = "B가2형";
@@ -2142,17 +2307,18 @@ it("does not revive a refused contract secondary after switching to a two-provid
   expect(provider(1)).toHaveDisplayValue("미배정");
 });
 
-it.each(["B가2형", "B가1형"])("fills an active secondary for projected %s after voucher years fail", async (type) => {
+it.each(["B가2형", "B가1형"])("leaves the active secondary empty for projected %s when voucher years fail", async (type) => {
   mockMissingCatalogYear = 2026;
   getYears.mockRejectedValueOnce(new Error("Voucher years request failed"));
   const { queryClient } = await openWithContractSecondary(type);
   await waitFor(() => expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status).toBe("error"));
   go(1);
   await waitFor(() => expect(provider(1)).toBeEnabled());
-  expect(provider(1)).toHaveDisplayValue("이보조");
+  expect(provider(1)).toHaveDisplayValue("미배정");
+  expect(store.getState().secondaryEmployeeId).toBeNull();
   go(2);
   save();
-  expect(await saved()).toEqual({ secondaryEmployeeId: 13 });
+  expect(await saved()).toEqual({});
 });
 
 it("keeps a projected one-provider secondary empty and locked after the contract's type is applied", async () => {
