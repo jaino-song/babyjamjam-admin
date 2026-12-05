@@ -2870,7 +2870,7 @@ export class ClientService {
                     ...(resolved?.kind === "SLIDE" ? {
                         validateCorrectedPeriods: async (periods) => {
                             const { assertCorrectedSchedulePeriodsDoNotOverlap } =
-                                await import("application/policies/employee-schedule-invariants.policy");
+                                await import("../policies/employee-schedule-invariants.policy");
                             await assertCorrectedSchedulePeriodsDoNotOverlap(transaction, { ...scope, periods });
                         },
                     } : {}),
