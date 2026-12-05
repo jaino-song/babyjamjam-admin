@@ -2210,6 +2210,7 @@ export class ClientService {
          */
         expectedEndDate?: string | null;
         endDateChange?: ClientEndDateChangeDecision;
+        requireEndDateDecision?: boolean;
         /**
          * Companion of `expectedEndDate` for a date computed on the client's own
          * service days: the locked client row's Saturday / Sunday / holiday flags
@@ -2258,7 +2259,8 @@ export class ClientService {
         const decided = params.endDateChange !== undefined;
         const hasRequestedUpdate = Object.entries(params).some(
             ([field, value]) => field !== "expectedEndDate" && field !== "expectedServiceDays"
-                && field !== "endDateChange" && !(decided && field === "actorUserId") && value !== undefined,
+                && field !== "endDateChange" && field !== "requireEndDateDecision"
+                && !(decided && field === "actorUserId") && value !== undefined,
         );
         if (!hasRequestedUpdate) {
             const existingPhone = normalizePhone(existingClient.phone);
@@ -2466,24 +2468,34 @@ export class ClientService {
             ) {
                 throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
             }
+            const endDateChangeInput = {
+                branchId: branchid,
+                clientId: id,
+                currentClient,
+                requested: {
+                    startDate: requestedStartDate,
+                    endDate: requestedEndDate,
+                    duration: params.duration,
+                    allowSaturdayService: params.allowSaturdayService,
+                    allowSundayService: params.allowSundayService,
+                    allowHolidayService: params.allowHolidayService,
+                    startDateChangeMode: params.startDateChangeMode,
+                    hasAllocationInput: configured,
+                },
+                calendar,
+            };
+            if (params.requireEndDateDecision === true && params.endDateChange === undefined) {
+                if (!this.serviceRecordEndDateChangeService) {
+                    throw new InternalServerErrorException(uncertainProblemBody("INTERNAL_ERROR"));
+                }
+                if (await this.serviceRecordEndDateChangeService.requiresDecisionInTransaction(transaction, endDateChangeInput)) {
+                    throw new ConflictException(codeOnlyProblemBody("CLIENT_END_DATE_CHANGE_DECISION_REQUIRED"));
+                }
+            }
             // A decided save has already checked the optional provider before opening the transaction.
             const resolved = params.endDateChange === undefined ? null
                 : await this.serviceRecordEndDateChangeService!.resolveInTransaction(transaction, {
-                    branchId: branchid,
-                    clientId: id,
-                    currentClient,
-                    requested: {
-                        startDate: requestedStartDate,
-                        endDate: requestedEndDate,
-                        duration: params.duration,
-                        allowSaturdayService: params.allowSaturdayService,
-                        allowSundayService: params.allowSundayService,
-                        allowHolidayService: params.allowHolidayService,
-                        startDateChangeMode: params.startDateChangeMode,
-                        hasAllocationInput: configured,
-                    },
-                    decision: params.endDateChange,
-                    calendar,
+                    ...endDateChangeInput, decision: params.endDateChange,
                 });
             const startDateUpdate = resolved?.startDate ?? requestedStartDate;
             const endDateUpdate = requestedEndDate;

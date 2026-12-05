@@ -244,6 +244,7 @@ export class ClientController {
             areaId: dto.areaId,
             expectedEndDate: dto.expectedEndDate,
             endDateChange: dto.endDateChange,
+            requireEndDateDecision: true,
             ...(hasAllocationInput(dto) ? {
                 fetalType: dto.fetalType,
                 babyCount: dto.babyCount,

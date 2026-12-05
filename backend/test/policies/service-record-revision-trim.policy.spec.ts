@@ -76,6 +76,21 @@ describe("trimServiceRecordRevision", () => {
         expect(JSON.stringify(result?.beforeSnapshot)).not.toContain('"clientSignature"');
     });
 
+    it("takes the stored plan from the column, not from the payload vector", () => {
+        const input = fixture();
+        const { payload, requiredSessionCount } = input;
+        const plannedSessions = input.plannedSessions.map((row) => {
+            if (row.sessionIndex === 2) return { ...row, serviceDate: "2026-04-03" };
+            if (row.sessionIndex === 19) return { ...row, serviceDate: "2026-04-21" };
+            return row;
+        });
+
+        const result = trimServiceRecordRevision({ ...input, plannedSessions });
+        expect(result?.plannedSessions).toEqual(plannedSessions.filter(({ sessionIndex }) => sessionIndex <= requiredSessionCount));
+        expect(result?.beforeSnapshot).toHaveProperty("plannedSessions", plannedSessions);
+        expect(result?.payload).toHaveProperty("plannedSessions", payload.plannedSessions.slice(0, requiredSessionCount));
+    });
+
     it("falls back to the sessions vector only when plannedSessions is absent", () => {
         const input = fixture();
         const sessions = input.payload.plannedSessions;

@@ -207,6 +207,51 @@ describe("ServiceRecordEndDateChangeService", () => {
         }), "CLIENT_END_DATE_CHANGE_STALE");
     });
 
+    describe("requiresDecisionInTransaction", () => {
+        const { branchId, clientId, currentClient, requested, calendar } = input;
+        const undecided = { branchId, clientId, currentClient, requested, calendar };
+
+        it.each<Partial<ResolveInput["requested"]>>([
+            { endDate: undefined },
+            { endDate: null },
+            { endDate: new Date(storedEnd) },
+            { startDate: new Date("2026-04-06") },
+            { duration: 19 },
+            { allowSaturdayService: true },
+            { allowSundayService: true },
+            { allowHolidayService: true },
+            { startDateChangeMode: "MOVE" },
+            { hasAllocationInput: true },
+        ])("does not classify a non-end-date-only request %j", async (override) => {
+            await expect(service.requiresDecisionInTransaction(tx, {
+                ...undecided, requested: { ...requested, ...override },
+            })).resolves.toBe(false);
+            expect(classify).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["SLIDE", true], ["TRIM", true], ["EXTEND", true], ["REFUSED", true], ["NONE", false],
+        ] as const)("answers %s with %s", async (kind, expected) => {
+            classifyAs(kind);
+            await expect(service.requiresDecisionInTransaction(tx, undecided)).resolves.toBe(expected);
+            expect(classify).toHaveBeenCalledTimes(1);
+        });
+
+        it("classifies and loads the scoped cases on the given transaction", async () => {
+            const source = sourceFor("a");
+            loadSourceInTransaction.mockResolvedValue(source);
+
+            await service.requiresDecisionInTransaction(tx, undecided);
+
+            const [classifyTx, loadCase, params] = classify.mock.calls[0]!;
+            expect(classifyTx).toBe(tx);
+            expect(params).toEqual({ branchId, clientId, endDate: "2026-04-28", calendar });
+            expect(params.calendar).toBe(calendar);
+            await expect(loadCase("a")).resolves.toBe(source);
+            expect(loadSourceInTransaction).toHaveBeenCalledWith(tx, branchId, { clientId, caseId: "a" });
+        });
+    });
+
     describe("applyTrimInTransaction", () => {
         const entry = { caseId: "c1", before: 20, after: 18, removedSessionIndexes: [19, 20] };
         const actorUserId = "actor";

@@ -4774,6 +4774,119 @@ describe("ClientService", () => {
             });
         });
 
+        describe("required end-date decisions", () => {
+            const endDate = "2026-05-06";
+            const flagged = { endDate, requireEndDateDecision: true };
+            const required = { status: 409, response: { code: "CLIENT_END_DATE_CHANGE_DECISION_REQUIRED" } };
+            let lockedClient: Pick<ClientEntity, "startDate" | "endDate" | "duration"> & { branchId: string };
+            let requiresDecisionInTransaction: jest.Mock;
+            let resolveInTransaction: jest.Mock;
+            let withEndDateChange: ClientService;
+
+            beforeEach(() => {
+                const client = createClientEntity();
+                client.startDate = new Date("2026-04-03");
+                client.endDate = new Date("2026-04-30");
+                client.duration = 20;
+                client.phone = null;
+                lockedClient = { ...client, branchId };
+                findClientByIdUsecase.execute.mockResolvedValue(client);
+                prismaService.client.findUnique.mockResolvedValue(lockedClient);
+                requiresDecisionInTransaction = jest.fn().mockResolvedValue(true);
+                resolveInTransaction = jest.fn().mockResolvedValue({
+                    kind: "EXTEND", startDate: null, startDateChangeDecision: null, sessionCounts: new Map(),
+                });
+                const endDateChange = { requiresDecisionInTransaction, resolveInTransaction };
+                withEndDateChange = createServiceWith({}, endDateChange);
+            });
+
+            const expectEndDateWrite = () => {
+                expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+                    where: { id: 1, branchId }, data: expect.objectContaining({ endDate: new Date(endDate) }),
+                });
+            };
+
+            it("refuses an end-date-only save without a decision when one is required", async () => {
+                await expect(withEndDateChange.update(branchId, 1, flagged)).rejects.toMatchObject(required);
+
+                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                expect(prismaService.client.update).not.toHaveBeenCalled();
+                expect(resolveInTransaction).not.toHaveBeenCalled();
+            });
+
+            it("saves as before when the change needs no decision", async () => {
+                requiresDecisionInTransaction.mockResolvedValue(false);
+
+                await withEndDateChange.update(branchId, 1, flagged);
+
+                expect(requiresDecisionInTransaction).toHaveBeenCalledTimes(1);
+                expect(resolveInTransaction).not.toHaveBeenCalled();
+                expectEndDateWrite();
+            });
+
+            it("does not ask when the flag is absent", async () => {
+                await withEndDateChange.update(branchId, 1, { endDate });
+
+                expect(requiresDecisionInTransaction).not.toHaveBeenCalled();
+                expectEndDateWrite();
+            });
+
+            it("does not ask when a decision is sent", async () => {
+                const decision = { kind: "EXTEND", decisionKey: "a".repeat(64) } as const;
+                await withEndDateChange.update(branchId, 1, { ...flagged, endDateChange: decision });
+
+                expect(requiresDecisionInTransaction).not.toHaveBeenCalled();
+                expect(resolveInTransaction).toHaveBeenCalledWith(prismaService, expect.objectContaining({ decision }));
+                expectEndDateWrite();
+            });
+
+            it("passes the locked client and the requested fields", async () => {
+                const startDate = "2026-04-06";
+                const fields = {
+                    duration: 20, allowSaturdayService: true, allowSundayService: false,
+                    allowHolidayService: true, startDateChangeMode: "MOVE",
+                } as const;
+                await expect(withEndDateChange.update(branchId, 1, {
+                    ...flagged, ...fields, startDate, providers: [], allowBusinessDayMismatch: true,
+                })).rejects.toMatchObject(required);
+
+                expect(requiresDecisionInTransaction).toHaveBeenCalledTimes(1);
+                const [tx, request] = requiresDecisionInTransaction.mock.calls[0]!;
+                expect(tx).toBe(prismaService);
+                expect(request.currentClient).toBe(lockedClient);
+                expect(request.calendar).toBe(KR_BUILTIN_CALENDAR);
+                expect(request).toEqual({
+                    branchId, clientId: 1, currentClient: lockedClient, calendar: KR_BUILTIN_CALENDAR,
+                    requested: { ...fields, startDate: new Date(startDate), endDate: new Date(endDate), hasAllocationInput: true },
+                });
+            });
+
+            it("fails closed when the end-date service is not wired", async () => {
+                await expect(service.update(branchId, 1, flagged))
+                    .rejects.toMatchObject({ status: 500, response: { code: "INTERNAL_ERROR" } });
+                expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+            });
+
+            it("returns early for a request that carries only the flag", async () => {
+                await withEndDateChange.update(branchId, 1, { requireEndDateDecision: true });
+
+                expect(prismaService.$transaction).not.toHaveBeenCalled();
+                expect(prismaService.$queryRaw).not.toHaveBeenCalled();
+                expect(requiresDecisionInTransaction).not.toHaveBeenCalled();
+            });
+
+            it("asks under the write lock", async () => {
+                await expect(withEndDateChange.update(branchId, 1, flagged)).rejects.toMatchObject(required);
+
+                const lockCalls = prismaService.$queryRaw.mock.invocationCallOrder;
+                const lockedRead = prismaService.client.findUnique.mock.invocationCallOrder[0]!;
+                const classify = requiresDecisionInTransaction.mock.invocationCallOrder[0]!;
+                expect(lockCalls.length).toBeGreaterThan(0);
+                expect(lockCalls[lockCalls.length - 1]).toBeLessThan(lockedRead);
+                expect(lockedRead).toBeLessThan(classify);
+            });
+        });
+
         describe("confirmed end-date decisions", () => {
             const storedStart = new Date("2026-04-03");
             const storedEnd = new Date("2026-04-30");

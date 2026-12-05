@@ -22,7 +22,7 @@ interface ServiceDayFlags {
     allowHolidayService?: boolean | null;
 }
 
-interface ResolveEndDateChangeInput {
+interface EndDateChangeInput {
     branchId: string;
     clientId: number;
     currentClient: ServiceDayFlags & { startDate: Date | null; endDate: Date | null; duration: number | null };
@@ -36,8 +36,11 @@ interface ResolveEndDateChangeInput {
         startDateChangeMode?: StartDateChangeMode;
         hasAllocationInput: boolean;
     };
-    decision: ClientEndDateChangeDecision;
     calendar: KrBusinessDayCalendar;
+}
+
+interface ResolveEndDateChangeInput extends EndDateChangeInput {
+    decision: ClientEndDateChangeDecision;
 }
 
 interface ResolvedEndDateChange {
@@ -55,6 +58,19 @@ function staleDecision(): ConflictException {
     return new ConflictException(codeOnlyProblemBody("CLIENT_END_DATE_CHANGE_STALE"));
 }
 
+function endDateOnlyTarget({ currentClient, requested }: EndDateChangeInput): Date | null {
+    const { startDate, endDate, duration, startDateChangeMode, hasAllocationInput } = requested;
+    if (
+        !endDate || endDate.getTime() === currentClient.endDate?.getTime()
+        || (startDate !== undefined && startDate?.getTime() !== currentClient.startDate?.getTime())
+        || (duration !== undefined && duration !== currentClient.duration)
+        || serviceDayFlags.some((flag) => requested[flag] !== undefined && requested[flag] !== (currentClient[flag] ?? false))
+        || startDateChangeMode !== undefined
+        || hasAllocationInput
+    ) return null;
+    return endDate;
+}
+
 @Injectable()
 export class ServiceRecordEndDateChangeService {
     constructor(
@@ -62,27 +78,35 @@ export class ServiceRecordEndDateChangeService {
         @Inject(SERVICE_RECORD_EDIT_REPOSITORY) private readonly repository: IServiceRecordEditRepository,
     ) {}
 
-    async resolveInTransaction(
+    private classifyInTransaction(
         tx: Prisma.TransactionClient,
-        { branchId, clientId, currentClient, requested, decision, calendar }: ResolveEndDateChangeInput,
-    ): Promise<ResolvedEndDateChange> {
-        const { startDate, endDate, duration, startDateChangeMode, hasAllocationInput } = requested;
-        if (
-            !endDate || endDate.getTime() === currentClient.endDate?.getTime()
-            || (startDate !== undefined && startDate?.getTime() !== currentClient.startDate?.getTime())
-            || (duration !== undefined && duration !== currentClient.duration)
-            || serviceDayFlags.some((flag) => requested[flag] !== undefined && requested[flag] !== (currentClient[flag] ?? false))
-            || startDateChangeMode !== undefined
-            || hasAllocationInput
-        ) {
-            throw staleDecision();
-        }
-
-        const { classification, cases } = await this.endDateChange.classify(
+        { branchId, clientId, calendar }: EndDateChangeInput,
+        endDate: Date,
+    ) {
+        return this.endDateChange.classify(
             tx,
             (caseId) => this.repository.loadSourceInTransaction(tx, branchId, { clientId, caseId }),
             { branchId, clientId, endDate: endDate.toISOString().slice(0, 10), calendar },
         );
+    }
+
+    async requiresDecisionInTransaction(tx: Prisma.TransactionClient, input: EndDateChangeInput): Promise<boolean> {
+        const endDate = endDateOnlyTarget(input);
+        if (!endDate) return false;
+
+        const { classification } = await this.classifyInTransaction(tx, input, endDate);
+        return classification.kind !== "NONE";
+    }
+
+    async resolveInTransaction(
+        tx: Prisma.TransactionClient,
+        input: ResolveEndDateChangeInput,
+    ): Promise<ResolvedEndDateChange> {
+        const endDate = endDateOnlyTarget(input);
+        if (!endDate) throw staleDecision();
+
+        const { currentClient, decision } = input;
+        const { classification, cases } = await this.classifyInTransaction(tx, input, endDate);
         const { kind, decisionKey, sessionCount, slide, trim } = classification;
         if (kind !== decision.kind || decisionKey !== decision.decisionKey) throw staleDecision();
         if (kind === "TRIM") {
