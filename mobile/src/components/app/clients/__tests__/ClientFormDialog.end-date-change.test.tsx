@@ -227,7 +227,7 @@ describe("ClientFormDialog end-date changes", () => {
                 refusal: {
                     code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION",
                     title,
-                    detail: "마지막 제출 회차 이후 날짜로 정해 주세요.",
+                    detail: "종료일은 마지막으로 제출된 회차 날짜이거나 그 이후여야 해요.",
                 },
             },
         });

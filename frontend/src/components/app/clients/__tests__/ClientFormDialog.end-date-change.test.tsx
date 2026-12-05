@@ -85,7 +85,7 @@ const none: ClientEndDateChangePreview = { ...slide, kind: "NONE", decisionKey: 
 const refusal = {
   code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION",
   title: "제출된 회차의 날짜보다 이전으로 수정할 수 없어요",
-  detail: "이미 제출된 회차보다 종료일을 앞으로 당길 수 없어요. 마지막 제출 회차 이후 날짜로 정해 주세요.",
+  detail: "종료일은 마지막으로 제출된 회차 날짜이거나 그 이후여야 해요.",
 };
 const refused: ClientEndDateChangePreview = { ...none, kind: "REFUSED", refusal };
 

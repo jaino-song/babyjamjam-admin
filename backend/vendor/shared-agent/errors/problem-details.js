@@ -694,8 +694,8 @@ const PROBLEM_DEFINITIONS = {
             "en-US": "The end date cannot be before a submitted session",
         },
         detail: {
-            "ko-KR": "이미 제출된 회차보다 종료일을 앞으로 당길 수 없어요. 마지막 제출 회차 이후 날짜로 정해 주세요.",
-            "en-US": "The end date cannot be earlier than a session that was already submitted. Choose a date after the last submitted session.",
+            "ko-KR": "종료일은 마지막으로 제출된 회차 날짜이거나 그 이후여야 해요.",
+            "en-US": "The end date must be on or after the date of the last submitted session.",
         },
     },
     CLIENT_END_DATE_CHANGE_STALE: {
