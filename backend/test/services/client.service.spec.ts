@@ -5252,6 +5252,25 @@ describe("ClientService", () => {
                     expect(prismaService.client.updateMany).not.toHaveBeenCalled();
                 });
 
+                it("points at the secondary caregiver when a decided trim changes only the secondary", async () => {
+                    arrangeConfirmedClient();
+                    resolveInTransaction.mockResolvedValue(trimResult);
+                    prismaService.employee_schedule.create.mockResolvedValue({ id: 8 });
+
+                    await expect(withEndDateChange.update(branchId, 1, {
+                        endDate: trimEnd, endDateChange: trim, secondaryEmployeeId: 31,
+                    })).rejects.toMatchObject({
+                        status: 409,
+                        response: clientProblemResponse("REQUEST_CONFLICT", "/secondaryEmployeeId", "INVALID_VALUE",
+                            "종료일 변경과 제공인력 변경은 따로 저장해 주세요."),
+                    });
+
+                    expect(prismaService.employee_schedule.create).not.toHaveBeenCalled();
+                    expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
+                    expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
+                    expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                });
+
                 it("reads the live schedule with the shared rule", async () => {
                     arrangeConfirmedClient();
                     resolveInTransaction.mockResolvedValue(extendResult);
