@@ -61,6 +61,8 @@ import { codeOnlyProblemBody, codeOnlyProblemException, problemBody, uncertainPr
 import {
     assertCorrectedSchedulePeriodsDoNotOverlap,
     assertNoActiveEmployeeScheduleOverlap,
+    CLIENT_LIVE_SCHEDULE_ORDER,
+    clientLiveScheduleWhere,
     employeeScheduleHandoverPeriod,
     employeeScheduleReplacementEndDate,
     lockEmployeesForScheduleWrite,
@@ -2515,7 +2517,8 @@ export class ClientService {
                 : await this.serviceRecordEndDateChangeService!.resolveInTransaction(transaction, {
                     ...endDateChangeInput, decision: params.endDateChange,
                 });
-            const startDateUpdate = resolved?.startDate ?? requestedStartDate;
+            const endDateOnly = resolved != null && resolved.kind !== "SLIDE";
+            const startDateUpdate = endDateOnly ? undefined : resolved?.startDate ?? requestedStartDate;
             const endDateUpdate = requestedEndDate;
             const lockedMergedServicePeriod = mergeAndValidateClientServicePeriod(currentClient, {
                 startDate: startDateUpdate,
@@ -2641,8 +2644,8 @@ export class ClientService {
                     ? await planLegacyClientAllocation(transaction, snapshot, params, true) : null;
             const currentSchedule = employeeChanged || allocation || (snapshot && lockedHasDateUpdate)
                 ? await transaction.employee_schedule.findFirst({
-                    where: { clientId: id, branchId: branchid, replaced: false, ...(snapshot ? { terminatedAt: null } : {}) },
-                    orderBy: { id: "desc" },
+                    where: snapshot ? clientLiveScheduleWhere(scope) : { clientId: id, branchId: branchid, replaced: false },
+                    orderBy: CLIENT_LIVE_SCHEDULE_ORDER,
                 })
                 : null;
             let lockedBinding: AuditedLegacyRecordBinding | undefined;
@@ -2728,6 +2731,15 @@ export class ClientService {
             const employeeIds = allocation?.providers.map(({ employeeId }) => employeeId);
             if (handoverNeeded || teamChanged || (configured && allocation && !allocation.unchanged && primary !== null)) {
                 if (startDateChangeDecision && handoverNeeded && !configured) throw manualScheduleConflict();
+                if (endDateOnly && snapshot && handoverNeeded) {
+                    throw new ConflictException(problemBody("REQUEST_CONFLICT", {
+                        pointer: params.primaryEmployeeId === undefined && params.secondaryEmployeeId !== undefined
+                            ? "/secondaryEmployeeId" : "/primaryEmployeeId",
+                        code: "INVALID_VALUE",
+                        detail: "종료일 변경과 제공인력 변경은 따로 저장해 주세요.",
+                        location: "body",
+                    }));
+                }
                 if (primary === null && (!configured || !configuredPreBooking)) {
                     throw new BadRequestException(problemBody("VALIDATION_FAILED", {
                         pointer: configured ? "/providers" : "/primaryEmployeeId",
@@ -2760,7 +2772,7 @@ export class ClientService {
             const alignConfiguredPeriod = snapshot && currentSchedule && !handoverNeeded && !startDateChangeDecision
                 && lockedHasDateUpdate && lockedMergedServicePeriod.startDate && lockedMergedServicePeriod.endDate;
             const alignment = alignConfiguredPeriod ? {
-                startDate: configuredPreBooking || startDateUpdate !== undefined ? startDate : currentSchedule.startDate,
+                startDate: !endDateOnly && (configuredPreBooking || startDateUpdate !== undefined) ? startDate : currentSchedule.startDate,
                 endDate: configuredPreBooking || endDateUpdate !== undefined ? endDate : currentSchedule.endDate,
             } : null;
             const alignSchedule = alignment && currentSchedule && (

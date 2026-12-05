@@ -11,6 +11,12 @@ type EmployeeScheduleWriteTransaction = Prisma.TransactionClient;
 
 export const EMPLOYEE_SCHEDULE_OVERLAP_CODE = "EMPLOYEE_SCHEDULE_OVERLAP" as const;
 
+export function clientLiveScheduleWhere(scope: { branchId: string; clientId: number }) {
+    return { branchId: scope.branchId, clientId: scope.clientId, replaced: false, terminatedAt: null };
+}
+
+export const CLIENT_LIVE_SCHEDULE_ORDER = { id: "desc" } as const;
+
 export function employeeScheduleReplacementEndDate(
     replacementAt: Date,
     existingStartDate?: Date | null,

@@ -5,6 +5,10 @@ import { ClientController } from "interface/controllers/client.controller";
 import { CreateClientDto, UpdateClientDto } from "interface/dto/client.dto";
 import { ServiceRecordStartDateChangeService } from "application/services/service-record-start-date-change.service";
 import type { ServiceRecordEndDateChangeService } from "application/services/service-record-end-date-change.service";
+import {
+    CLIENT_LIVE_SCHEDULE_ORDER,
+    clientLiveScheduleWhere,
+} from "application/policies/employee-schedule-invariants.policy";
 import { codeOnlyProblemBody } from "application/utils/problem-bodies";
 // These business regressions model the explicit legacy/no-authority dependency.
 // Real authority SQL and paired writer denials run in eformsign-contract-authority-writers.spec.ts.
@@ -5137,6 +5141,127 @@ describe("ClientService", () => {
                     expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
                     expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
                 }
+            });
+
+            describe("live schedule alignment", () => {
+                const trim = { ...slide, kind: "TRIM" } as const;
+                const trimResult = { ...extendResult, kind: "TRIM", classification: { trim: [] } };
+                const repeatedStart = "2026-04-03";
+                const trimEnd = "2026-04-08";
+                const extendEnd = "2026-04-10";
+                const liveSchedule = {
+                    id: 7, primaryEmployeeId: 30, secondaryEmployeeId: null,
+                    startDate: new Date("2026-04-08"), endDate: new Date("2026-04-09"),
+                    recordTeamSlots: [], recordBabyAssignments: [],
+                };
+
+                const arrangeConfirmedClient = (bookingConfirmedAt: Date | null = new Date("2026-04-02")) => {
+                    Object.assign(client, { bookingConfirmedAt, endDate: liveSchedule.endDate, duration: 5, voucherClient: true });
+                    const snapshot = { ...client, branchId, fetalConfirmation: "CONFIRMED", fetalType: null };
+                    Object.assign(prismaService, { client_baby: {} });
+                    prismaService.client.findUnique.mockResolvedValue(snapshot);
+                    prismaService.client.findMany.mockResolvedValue([{
+                        ...snapshot, babies: [], employeeSchedules: [liveSchedule],
+                    }]);
+                    prismaService.employee_schedule.findFirst.mockResolvedValueOnce(liveSchedule);
+                };
+
+                const expectScheduleAlignment = (startDate: Date, endDate: Date) => {
+                    expect(prismaService.employee_schedule.updateMany).toHaveBeenCalledWith({
+                        where: { branchId, clientId: 1, id: liveSchedule.id }, data: { startDate, endDate },
+                    });
+                };
+
+                const expectEndDateOnlyWrite = (endDate: string) => {
+                    expectScheduleAlignment(liveSchedule.startDate, new Date(endDate));
+                    expect(serviceRecordLifecycleService.validatePeriodChange).toHaveBeenCalledWith({
+                        branchId, clientId: 1, startDate: undefined, endDate: new Date(endDate),
+                        duration: undefined, startDateChangeMode: undefined,
+                    }, prismaService);
+                    expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+                        where: { id: 1, branchId },
+                        data: expect.objectContaining({ startDate: undefined, endDate: new Date(endDate) }),
+                    });
+                };
+
+                beforeEach(() => {
+                    withEndDateChange = createServiceWith({ startDateChange: { applyInTransaction } }, {
+                        resolveInTransaction, applyTrimInTransaction: jest.fn().mockResolvedValue(undefined),
+                    });
+                });
+
+                it.each([
+                    ["trim", trim, trimResult, trimEnd],
+                    ["extend", extend, extendResult, extendEnd],
+                ] as const)("keeps the live schedule's start when a decided %s repeats the unchanged client start", async (_label, decision, result, endDate) => {
+                    arrangeConfirmedClient();
+                    resolveInTransaction.mockResolvedValue(result);
+
+                    await withEndDateChange.update(branchId, 1, { startDate: repeatedStart, endDate, endDateChange: decision });
+
+                    expectEndDateOnlyWrite(endDate);
+                });
+
+                it("keeps the live schedule's start for a client whose booking is not confirmed yet", async () => {
+                    arrangeConfirmedClient(null);
+                    resolveInTransaction.mockResolvedValue(trimResult);
+
+                    await withEndDateChange.update(branchId, 1, { endDate: trimEnd, endDateChange: trim });
+
+                    expectEndDateOnlyWrite(trimEnd);
+                });
+
+                it("still moves the schedule start for an ordinary save that changes the start", async () => {
+                    arrangeConfirmedClient();
+                    const startDate = "2026-04-06";
+
+                    await withEndDateChange.update(branchId, 1, { startDate });
+
+                    expectScheduleAlignment(new Date(startDate), liveSchedule.endDate);
+                    expect(resolveInTransaction).not.toHaveBeenCalled();
+                });
+
+                it("passes a decided slide to the start-date writer without aligning the live schedule directly", async () => {
+                    arrangeConfirmedClient();
+
+                    await withEndDateChange.update(branchId, 1, { endDate: trimEnd, endDateChange: slide });
+
+                    expect(applyInTransaction).toHaveBeenCalledWith(prismaService, expect.objectContaining({
+                        branchId, clientId: 1, newStartDate: slideStart, decision: startDateChangeDecision,
+                    }));
+                    expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
+                    expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
+                });
+
+                it("refuses a decided trim that would also replace the caregiver schedule of a confirmed client", async () => {
+                    arrangeConfirmedClient();
+                    resolveInTransaction.mockResolvedValue(trimResult);
+                    prismaService.employee_schedule.create.mockResolvedValue({ id: 8 });
+
+                    await expect(withEndDateChange.update(branchId, 1, {
+                        endDate: trimEnd, endDateChange: trim, primaryEmployeeId: 31,
+                    })).rejects.toMatchObject({
+                        status: 409,
+                        response: clientProblemResponse("REQUEST_CONFLICT", "/primaryEmployeeId", "INVALID_VALUE",
+                            "종료일 변경과 제공인력 변경은 따로 저장해 주세요."),
+                    });
+
+                    expect(prismaService.employee_schedule.create).not.toHaveBeenCalled();
+                    expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
+                    expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
+                    expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                });
+
+                it("reads the live schedule with the shared rule", async () => {
+                    arrangeConfirmedClient();
+                    resolveInTransaction.mockResolvedValue(extendResult);
+
+                    await withEndDateChange.update(branchId, 1, { endDate: extendEnd, endDateChange: extend });
+
+                    expect(prismaService.employee_schedule.findFirst).toHaveBeenNthCalledWith(1, {
+                        where: clientLiveScheduleWhere({ branchId, clientId: 1 }), orderBy: CLIENT_LIVE_SCHEDULE_ORDER,
+                    });
+                });
             });
 
             it("passes the allocation flag to the resolver", async () => {
