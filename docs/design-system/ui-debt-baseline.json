@@ -771,14 +771,14 @@
     },
     "mobile/src/app/(shell)/clients/new/page.tsx": {
       "ui-architecture/no-page-local-components": [
-        "213:10-213:15|pageLocalComponent"
+        "219:10-219:15|pageLocalComponent"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "2205:13-2211:14|rawUiElement",
-        "2217:13-2223:14|rawUiElement",
-        "2713:25-2728:26|rawUiElement",
-        "2817:15-2822:16|rawUiElement",
-        "2825:15-2832:16|rawUiElement"
+        "2286:13-2292:14|rawUiElement",
+        "2298:13-2304:14|rawUiElement",
+        "2794:25-2809:26|rawUiElement",
+        "2899:15-2904:16|rawUiElement",
+        "2907:15-2914:16|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/consultations/page.tsx": {
