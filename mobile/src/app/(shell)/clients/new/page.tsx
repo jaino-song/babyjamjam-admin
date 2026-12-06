@@ -471,7 +471,13 @@ export default function NewClientPage() {
   const isLoadingEditForm = isEditMode && !editingClient;
   const allocationSnapshot = editingClient && hasClientAllocationProjection(editingClient) ? editingClient : undefined;
   const allocationVersion = allocationSnapshot?.allocationVersion;
-  const { data: employees = [], isLoading: isEmployeesLoading, isFetching: isEmployeesFetching } = useEmployees({
+  const {
+    data: employees = [],
+    isLoading: isEmployeesLoading,
+    isFetching: isEmployeesFetching,
+    isPaused: isEmployeesPaused,
+    isError: isEmployeesError,
+  } = useEmployees({
     refetchOnMount: "always",
   });
   const store = useClientWizardStore();
@@ -1335,7 +1341,7 @@ export default function NewClientPage() {
     if (!hasCandidate) return { status: "abort" } as const;
     if (voucherYearsBusy) return null;
     if (isVoucherYearsError) return { status: "abort" } as const;
-    if (isEmployeesLoading || isEmployeesFetching || !waiting.proposalYears || (!calendarReady && !calendarError)) return null;
+    if (isEmployeesLoading || isEmployeesFetching || isEmployeesPaused || !waiting.proposalYears || (!calendarReady && !calendarError)) return null;
 
     const buildPeriod = (
       patch: ContractPrefillPatch,
@@ -1351,6 +1357,7 @@ export default function NewClientPage() {
       const chosen = effective ?? duration;
       if (fields.has("duration") && store.duration === null && chosen) patch.duration = chosen;
       let autoEndDate: string | null = null;
+      let usedKeptEndDate = false;
       if (fields.has("endDate") && !store.endDate) {
         const keptEndDate = keptDerivationsRef.current.endDate;
         const drivingEdit = durationEditedDuringWaitRef.current || startEditedDuringWaitRef.current || serviceDaysEditedRef.current;
@@ -1358,6 +1365,7 @@ export default function NewClientPage() {
           && keptEndDate.duration === chosen && keptEndDate.serviceDaysKey === serviceDaysKey) {
           patch.endDate = keptEndDate.value;
           autoEndDate = keptEndDate.value || null;
+          usedKeptEndDate = true;
         } else if (!calendarReady && ((!patch.endDate && (patch.startDate || patch.duration)) || (mayDeriveEndDate && chosen))) {
           return null;
         } else if (mayDeriveEndDate && chosen) {
@@ -1370,7 +1378,7 @@ export default function NewClientPage() {
           patch.endDate = autoEndDate;
         }
       }
-      return { chosen, effective, autoEndDate };
+      return { chosen, effective, autoEndDate, usedKeptEndDate };
     };
 
     const observed = [firstYear, secondYear, thirdYear];
@@ -1434,11 +1442,13 @@ export default function NewClientPage() {
     };
 
     const checksSavedAllocation = hasSavedAllocation && showsVoucherAllocation;
+    // An opening refetch can fail while the cache still serves the form's pickers.
+    const contractEmployees = isEmployeesError ? [] : employees;
     const primary = fields.has("primaryEmployeeId") && store.primaryEmployeeId === null
-      ? findEmployeeByContractPrefill(employees, contractPrefill.primaryEmployeeName, contractPrefill.primaryEmployeePhone)
+      ? findEmployeeByContractPrefill(contractEmployees, contractPrefill.primaryEmployeeName, contractPrefill.primaryEmployeePhone)
       : undefined;
     const secondary = fields.has("secondaryEmployeeId") && store.secondaryEmployeeId === null
-      ? findEmployeeByContractPrefill(employees, contractPrefill.secondaryEmployeeName, contractPrefill.secondaryEmployeePhone)
+      ? findEmployeeByContractPrefill(contractEmployees, contractPrefill.secondaryEmployeeName, contractPrefill.secondaryEmployeePhone)
       : undefined;
     const extraIds = Object.values(store.babyDraft.extraProviders);
     const nextPrimary = primary && ![store.secondaryEmployeeId, ...extraIds].includes(primary.id)
@@ -1481,11 +1491,16 @@ export default function NewClientPage() {
 
     const full = resolve(false);
     if (!full || full.status === "abort") return full;
+    // A failed calendar may have display data, but cannot settle a contract-driven period.
+    const fullHasContractPeriod = full.patch.startDate !== undefined || full.patch.duration !== undefined
+      || (full.patch.endDate !== undefined && !full.usedKeptEndDate);
+    if (!calendarReady && fullHasContractPeriod) return null;
     const allocationIsBlocked = decideStaff(full);
     const typeBlocksSave = Boolean(checksSavedAllocation && full.patch.type && allocationIsBlocked({
       ...providerIds, 0: full.patch.primaryEmployeeId ?? store.primaryEmployeeId, 1: full.patch.secondaryEmployeeId ?? store.secondaryEmployeeId,
     }));
     const asksForConfirmation = ({ patch, chosen }: typeof full) => {
+      if (!calendarReady) return false;
       const form = { ...store, ...patch, duration: chosen, serviceStatus: store.serviceStatus || null };
       const startDate = isoOrNull(form.startDate);
       const endDate = isoOrNull(form.endDate);

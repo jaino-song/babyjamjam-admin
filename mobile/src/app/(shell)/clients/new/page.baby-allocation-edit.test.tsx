@@ -37,6 +37,7 @@ let mockEmployeeList: typeof mockEmployees;
 let mockEmployeesLoading: boolean;
 let mockEmployeesFetching: boolean;
 let mockEmployeesError: boolean;
+let mockEmployeesPaused: boolean;
 type PriceLookup = { data: VoucherPriceInfo[]; isLoading?: boolean; isFetching?: boolean; isError?: boolean };
 let mockAllPrices: PriceLookup;
 let mockAllPricesByYear: Record<number, PriceLookup>;
@@ -64,6 +65,7 @@ jest.mock("@/hooks/useEmployees", () => ({
     isLoading: mockEmployeesLoading,
     isFetching: mockEmployeesFetching,
     isError: mockEmployeesError,
+    isPaused: mockEmployeesPaused,
     refetch: jest.fn(),
   }),
 }));
@@ -287,6 +289,7 @@ beforeEach(() => {
   mockEmployeesLoading = false;
   mockEmployeesFetching = false;
   mockEmployeesError = false;
+  mockEmployeesPaused = false;
   mockAllPrices = { data: mockEmpty };
   mockAllPricesByYear = {};
   mockObserveCatalog.mockClear();
@@ -643,6 +646,144 @@ function expectWaiting(element: HTMLElement) {
 
 const primaryButton = () => screen.getByText(/^(다음|저장)$/).closest("button") as HTMLButtonElement;
 const tick = async (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
+
+describe("contract settlement on provider and calendar failures", () => {
+  const address = "계약 주소";
+  const staff = { primaryEmployeeName: "새담당" };
+  const opening = legacy({ ...noProviders, address: null, dueDate: "2026-10-30" });
+
+  async function editAddressAndSave() {
+    choose(field("address"), editedAddress);
+    next();
+    next();
+    save();
+    return saved();
+  }
+
+  it("N1 a settled employee error cannot prefill a retained employee, but still publishes the address", async () => {
+    mockEmployeesError = true;
+    const control = await open(opening);
+    const expected = await editAddressAndSave();
+    expect(expected).toEqual(addressOnlySave);
+    control.unmount();
+    control.queryClient.clear();
+    mockUpdateClient.mockClear();
+
+    await open({ ...opening, ...signedContract({ address, ...staff }) });
+    await waitFor(() => expect(field("address")).toHaveValue(address));
+    expect(store.getState().primaryEmployeeId).toBeNull();
+    expect(await editAddressAndSave()).toEqual(expected);
+  });
+
+  it("N2 an errored employee lookup remains busy while refetching, then supplies the successful match", async () => {
+    jest.useFakeTimers();
+    mockEmployeesError = true;
+    mockEmployeesFetching = true;
+    const request = deferContract({ address, ...staff });
+    const view = await open({ ...opening, ...request.metadata });
+    await request.finish();
+    await tick(20);
+    expectWaiting(field("address"));
+    expect(store.getState()).toMatchObject({ address: "", primaryEmployeeId: null });
+
+    mockEmployeesFetching = false;
+    mockEmployeesError = false;
+    view.refresh();
+    await waitFor(() => expect(field("address")).toHaveValue(address));
+    next();
+    expect(provider(0)).toHaveValue("15");
+    expect(store.getState().primaryEmployeeId).toBe(15);
+  });
+
+  it("N2b a paused employee refetch remains busy until the deadline and its late result is ignored", async () => {
+    jest.useFakeTimers();
+    mockEmployeesPaused = true;
+    const request = deferContract({ address, ...staff });
+    const view = await open({ ...opening, ...request.metadata });
+    await request.finish();
+    await tick(20);
+    expectWaiting(field("address"));
+    await tick(9800);
+    expectWaiting(field("address"));
+    await tick(200);
+    expect(field("address")).toBeEnabled();
+    expect(store.getState()).toMatchObject({ address: "", primaryEmployeeId: null });
+
+    mockEmployeesPaused = false;
+    view.refresh();
+    expect(store.getState()).toMatchObject({ address: "", primaryEmployeeId: null });
+  });
+
+  it("N3 the real picker and record-owner label still use the retained people after an employee error", async () => {
+    mockEmployeesError = true;
+    mockUseRealProviderPicker = true;
+    await open(confirmed({
+      address: null, primaryEmployee: null, secondaryEmployee: null, providers: [providers[0]],
+      ...signedContract({ address, secondaryEmployeeName: staff.primaryEmployeeName }),
+    }));
+    await waitFor(() => expect(field("address")).toHaveValue(address));
+    next();
+    expect(screen.getByLabelText("첫째 기록지 담당자")).toHaveDisplayValue("주 제공인력 · 박주");
+    expect(provider(0)).toHaveValue("박주");
+    expect(provider(1)).toHaveValue("");
+    fireEvent.focus(provider(1));
+    expect(await screen.findByRole("option", { name: /새담당/ })).toBeVisible();
+  });
+
+  it.each(["recovers", "times out"] as const)("N4 waits on a failed calendar with retained period data until it %s", async (outcome) => {
+    jest.useFakeTimers({ now: new Date("2026-12-06T12:00:00Z") });
+    const calendarHook = jest.mocked(useBusinessDayCalendar);
+    const ready = calendarHook();
+    const cached = { ...ready.calendar, countBusinessDays: () => 10 };
+    calendarHook.mockReturnValue({
+      ...ready, ready: false, error: "load-failed", calendar: { ...cached, withServiceDays: () => cached },
+    });
+    const dates = { startDate: "2026-11-02", endDate: "2026-11-06" };
+    try {
+      const request = deferContract({ address, ...dates, type: "B가2형" });
+      const view = await open(confirmed({
+        ...noProviders, address: null, type: null, duration: null, startDate: null, endDate: null,
+        ...request.metadata,
+      }));
+      await request.finish();
+      await tick(20);
+      expectWaiting(field("address"));
+      const unfilled = { address: "", startDate: "", endDate: "", type: "", duration: null };
+      expect(store.getState()).toMatchObject(unfilled);
+
+      if (outcome === "times out") {
+        await tick(9800);
+        expectWaiting(field("address"));
+        await tick(200);
+        expect(field("address")).toBeEnabled();
+        expect(store.getState()).toMatchObject(unfilled);
+      }
+      calendarHook.mockReturnValue(ready);
+      view.refresh();
+      expect(field("address")).toBeEnabled();
+      expect(store.getState()).toMatchObject(outcome === "times out" ? unfilled : { address, ...dates, type: "", duration: null });
+    } finally {
+      calendarHook.mockReturnValue(ready);
+    }
+  });
+
+  it("N4b a failed calendar does not hold an address-and-staff proposal with no contract period", async () => {
+    jest.useFakeTimers();
+    const calendarHook = jest.mocked(useBusinessDayCalendar);
+    const ready = calendarHook();
+    calendarHook.mockReturnValue({ ...ready, ready: false, error: "load-failed" });
+    try {
+      const request = deferContract({ address, ...staff });
+      await open({ ...opening, ...request.metadata });
+      await request.finish();
+      await tick(20);
+      expect(field("address")).toBeEnabled();
+      expect(store.getState()).toMatchObject({ address, primaryEmployeeId: 15 });
+    } finally {
+      calendarHook.mockReturnValue(ready);
+    }
+  });
+});
 
 describe("opening contract query settlement", () => {
   type ContractDocument = Awaited<ReturnType<typeof eformsignApi.getDocument>>;
