@@ -221,6 +221,8 @@ const provider = (slot: number) => screen.getByRole("combobox", {
   name: slot === 0 ? "주 제공인력" : `보조 제공인력 ${slot}`,
 });
 const field = (id: string) => document.getElementById(id) as HTMLInputElement;
+const formatPrice = (amount: string) => amount === "" ? "" : Number(amount).toLocaleString("ko-KR");
+const expectDisplayedFullPrice = () => expect(field("fullPrice")).toHaveValue(formatPrice(store.getState().fullPrice));
 const go = (step: number) => act(() => store.getState().setCurrentStep(step));
 const choose = (element: HTMLElement, value: string) => fireEvent.change(element, { target: { value } });
 const fetalType = () => screen.getByRole("combobox", { name: "태아 유형" });
@@ -1454,6 +1456,7 @@ describe("contract prefill final-state publication", () => {
     expect(field("address")).toHaveValue(address);
     next();
     expect(field("type")).toHaveValue(type);
+    expectDisplayedFullPrice();
     expect(provider(0)).toHaveValue("15");
     expect(provider(1)).toHaveValue("13");
     next();
@@ -1483,6 +1486,8 @@ describe("contract prefill final-state publication", () => {
     expect(field("phone")).toHaveValue(basics.phone);
     expect(field("birthday")).toHaveValue(basics.birthday);
     expect(store.getState().pricesManuallyEdited).toBe(true);
+    next();
+    expectDisplayedFullPrice();
   });
 
   it("A5 refuses confirmed staff using the final year but saves the rest exactly like the staff-free contract", async () => {
@@ -1576,6 +1581,7 @@ describe("contract prefill final-state publication", () => {
       await waitFor(() => expect(field("address")).toHaveValue(address));
       expect(store.getState()).toMatchObject({ type, ...prices, primaryEmployeeId: 15, secondaryEmployeeId: 13 });
       next();
+      expectDisplayedFullPrice();
       next();
       save();
       expect(await saved()).toMatchObject({
@@ -1711,6 +1717,8 @@ describe("contract prefill final-state publication", () => {
       });
       await waitFor(() => expect(field("address")).toHaveValue(address));
       expect(store.getState()).toMatchObject({ address, ...tenDays, type, ...prices, duration: 10 });
+      go(1);
+      expectDisplayedFullPrice();
       go(2);
       save();
       expect(await saved()).toMatchObject({ address, ...tenDays, type, ...prices, duration: 10, expectedEndDate: null });
@@ -1992,6 +2000,7 @@ describe("contract prefill final-state publication", () => {
     await waitFor(() => expect(field("type")).toHaveValue(type));
     expect(field("duration")).toHaveValue("12");
     expect(store.getState()).toMatchObject({ duration: 12, ...prices });
+    expectDisplayedFullPrice();
   });
 
   it("B3 does not fill from a typed legacy client's table while contract prices are pending", async () => {
@@ -2008,6 +2017,7 @@ describe("contract prefill final-state publication", () => {
     await finish();
     await waitFor(() => expect(field("fullPrice")).toHaveValue(prices.fullPrice));
     for (const [key, value] of Object.entries(prices)) expect(field(key)).toHaveValue(value);
+    expectDisplayedFullPrice();
     expect(store.getState().pricesManuallyEdited).toBe(true);
   });
 
@@ -2027,6 +2037,7 @@ describe("contract prefill final-state publication", () => {
     await waitFor(() => expect(field("type")).toHaveValue(type));
     expectOnePublish(commits, before, { ...before, type, duration: 10, ...prices });
     for (const [key, value] of Object.entries(prices)) expect(field(key)).toHaveValue(value);
+    expectDisplayedFullPrice();
     expect(store.getState().pricesManuallyEdited).toBe(false);
   });
 
@@ -2259,10 +2270,12 @@ describe("service values after a contract decision", () => {
     expectWaiting(field("fullPrice"));
     await contract.finish();
     await waitFor(() => expectPriceForm(15, prices));
+    expectDisplayedFullPrice();
 
     mockTypePricesByYear[2026][type] = { data: [], isLoading: true };
     view.refresh();
     expectPriceForm(15, prices);
+    expectDisplayedFullPrice();
     setTable(row, changedRow15);
     view.refresh();
     expectPriceForm(15, prices);
@@ -2564,7 +2577,7 @@ describe("contract wait follows the no-contract control", () => {
   const addStaff = (patch: LegacyPatch): LegacyPatch => ({ ...patch, ...signedStaff });
   const client = legacy({ dueDate: "2026-10-30", secondaryEmployee: mockEmployees[1] });
   const missingPrimary = { ...client, primaryEmployee: null };
-  const period = (endDate: string, duration = 10, expectedEndDate: string | null = client.endDate) => ({
+  const period = (endDate: string, duration: number | null = 10, expectedEndDate: string | null = client.endDate) => ({
     startDate: client.startDate, duration, endDate, expectedEndDate,
   });
   const durationEdit = { duration: 15, ...price15, endDate: "2026-11-20", pricesManuallyEdited: false };
@@ -2608,7 +2621,7 @@ describe("contract wait follows the no-contract control", () => {
     signedValues?: Partial<ReturnType<typeof readForm>>;
     signedPatch?: (control: LegacyPatch) => LegacyPatch;
     confirmPeriod?: (withContract: boolean) => boolean;
-    afterSettlement?: () => void;
+    afterSettlement?: (withContract: boolean) => void;
     openBeforeSigned?: () => Promise<ReturnType<typeof renderWizard>>;
   }) {
     const run = async (control: ReturnType<typeof readForm> | null) => {
@@ -2644,8 +2657,9 @@ describe("contract wait follows the no-contract control", () => {
         } else {
           expect(getContract).not.toHaveBeenCalled();
         }
-        afterSettlement?.();
+        afterSettlement?.(contract !== null);
         const values = readForm();
+        if (values.currentStep === 1) expectDisplayedFullPrice();
         advanceTo(2);
         save();
         if (confirmPeriod(control !== null)) {
@@ -2673,6 +2687,63 @@ describe("contract wait follows the no-contract control", () => {
   beforeEach(() => {
     mockAllPrices = { data: [row10, row15] };
     mockTypePricesByYear = { 2026: { [type]: mockAllPrices } };
+  });
+
+  describe("published total visibility", () => {
+    const contractPrices = { fullPrice: "400", grant: "300", actualPrice: "100" };
+    const savedTotalWithoutDuration = { ...client, ...contractPrices, duration: null };
+
+    it("P1 shows and saves unmatched contract amounts without making the total editable", async () => {
+      await compareWithControl({ ...client, ...emptyPrices, duration: null }, {
+        outcome: "publish", prefill: contractPrices, waitingControl: () => field("fullPrice"),
+        afterSettlement: (withContract) => {
+          const amounts = withContract ? contractPrices : { fullPrice: "", grant: "", actualPrice: "" };
+          expect(field("fullPrice")).toBeDisabled();
+          for (const [id, amount] of Object.entries(amounts)) expect(field(id)).toHaveValue(formatPrice(amount));
+        },
+        controlValues: { duration: null, fullPrice: "", grant: "", actualPrice: "" },
+        controlPatch: {},
+        signedValues: { ...contractPrices, pricesManuallyEdited: true },
+        signedPatch: () => contractPrices,
+      });
+    });
+
+    it("P2 keeps a no-contract total hidden without a duration or while the lookup locks editing", async () => {
+      const view = await open(savedTotalWithoutDuration);
+      next();
+      expect(getContract).not.toHaveBeenCalled();
+      expect(field("duration")).toHaveValue("");
+      expect(readForm().fullPrice).toBe(contractPrices.fullPrice);
+      expect(field("fullPrice")).toHaveValue("");
+      expect(field("fullPrice")).toBeDisabled();
+
+      choose(field("duration"), "10");
+      expectDisplayedFullPrice();
+      mockTypePricesByYear[2026][type] = { data: [row10], isLoading: true };
+      view.refresh();
+      expect(field("duration")).toHaveValue("10");
+      expect(readForm().fullPrice).toBe(price10.fullPrice);
+      expect(field("fullPrice")).toBeDisabled();
+      expect(field("fullPrice")).toHaveValue("");
+    });
+
+    it("P4 keeps the unchanged saved total hidden after a dates-only publish", async () => {
+      const publishedEnd = "2026-11-13";
+      const contract = deferContract({ endDate: publishedEnd });
+      await open({ ...savedTotalWithoutDuration, endDate: null, ...contract.metadata });
+      next();
+      expectWaiting(field("duration"));
+      await contract.finish();
+      await waitFor(() => expect(field("duration")).not.toHaveAttribute("aria-busy", "true"));
+      expect(field("duration")).toHaveValue("");
+      expect(readForm().fullPrice).toBe(contractPrices.fullPrice);
+      expect(field("fullPrice")).toHaveValue("");
+      expect(field("fullPrice")).toBeDisabled();
+      advanceTo(2);
+      expect(field("endDate")).toHaveValue(publishedEnd);
+      save();
+      expect(await saved()).toEqual(period(publishedEnd, null, null));
+    });
   });
 
   it.each([

@@ -1188,7 +1188,7 @@ export default function NewClientPage() {
     ? isPriceLoading
     : isOutOfPocketPriceLoading || isOutOfPocketPriceError);
   // Lookup readiness can disable editing without hiding a decided amount.
-  const showsFullPrice = holdsDecidedService ? hasPriceSelection : !arePriceInputsLocked;
+  const showsFullPrice = holdsDecidedService ? hasPriceSelection || store.fullPrice !== (editBaselineRef.current?.fullPrice ?? "") : !arePriceInputsLocked;
 
   useEffect(() => {
     if (isLoadingEditForm || holdsDecidedService) return;
