@@ -43,6 +43,7 @@ import {
   buildClientUpdatePayload,
   splitEmployeeChangeFromStartDateChange,
   CLIENT_END_DATE_CHANGED_MESSAGE,
+  CLIENT_END_DATE_WITH_CAREGIVER_MESSAGE,
   END_DATE_CHANGED_PROBLEM_CODE,
   hasServicePeriodChange,
   type ClientUpdateFormFields,
@@ -1144,6 +1145,19 @@ export default function NewClientPage() {
       && normalized.problem?.code === END_DATE_CHANGED_PROBLEM_CODE
     ) {
       setErrorState({ ...normalized, message: CLIENT_END_DATE_CHANGED_MESSAGE });
+      setHasUnknownMutationOutcome(false);
+      return;
+    }
+    if (
+      normalized.status === 409
+      && normalized.problem?.code === "REQUEST_CONFLICT"
+      && normalized.problem.errors?.some(({ pointer }) => pointer === "/endDateChange")
+    ) {
+      setErrorState({
+        ...normalized,
+        message: CLIENT_END_DATE_WITH_CAREGIVER_MESSAGE,
+        problem: { ...normalized.problem, errors: [] },
+      });
       setHasUnknownMutationOutcome(false);
       return;
     }

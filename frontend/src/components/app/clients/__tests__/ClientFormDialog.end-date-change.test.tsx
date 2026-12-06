@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { createProblemDetails, type ProblemOutcome } from "@babyjamjam/shared";
+import { createProblemDetails, type ProblemError, type ProblemOutcome } from "@babyjamjam/shared";
 import type {
   ClientEndDateChangePreview,
   ServiceRecordEditPreviewView,
@@ -128,9 +128,10 @@ function problem(
   code: "CLIENT_END_DATE_CHANGE_STALE" | "SERVICE_RECORD_WRITE_TARGET_CHANGED" | "INTERNAL_ERROR" | "REQUEST_CONFLICT",
   status = 409,
   outcome?: ProblemOutcome,
+  errors?: ProblemError[],
 ) {
   return {
-    response: { status, data: createProblemDetails({ code, status, outcome, requestId: "req-end-date-1" }) },
+    response: { status, data: createProblemDetails({ code, status, outcome, errors, requestId: "req-end-date-1" }) },
   };
 }
 
@@ -157,6 +158,19 @@ function clickIn(modal: HTMLElement, name: string) {
 const findSlide = () => screen.findByRole("dialog", { name: slideTitle });
 const findPreview = () => screen.findByRole("dialog", { name: previewTitle });
 const findDuration = () => screen.findByRole("dialog", { name: durationTitle });
+const separateSaveMessage = "종료일 변경과 제공인력 변경은 따로 저장해 주세요.";
+const genericConflictMessage = "현재 데이터 상태와 요청이 충돌해 처리할 수 없어요.";
+
+async function rejectTrimSave(pointer: string) {
+  mockPost.mockResolvedValue({ data: trim });
+  mockPatch.mockRejectedValueOnce(problem("REQUEST_CONFLICT", 409, "NOT_APPLIED", [
+    { pointer, code: "INVALID_VALUE", location: "body", detail: "Rejected field" },
+  ]));
+  await openForm();
+  changeEnd();
+  save();
+  clickIn(await findPreview(), "수정 확정");
+}
 
 describe("ClientFormDialog end-date change", () => {
   beforeEach(() => {
@@ -546,6 +560,28 @@ describe("ClientFormDialog end-date change", () => {
     expect(mockPatch).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("dialog", { name: slideTitle })).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: previewTitle })).not.toBeInTheDocument();
+  });
+
+  it("tells the user to save the end date and the caregiver separately", async () => {
+    await rejectTrimSave("/endDateChange");
+
+    expect(await screen.findByText(separateSaveMessage)).toBeVisible();
+    expect(screen.queryByText(/허용되지 않는 값이에요\./)).not.toBeInTheDocument();
+    expect(screen.queryByText(genericConflictMessage)).not.toBeInTheDocument();
+    expect(within(screen.getByRole("alert")).queryByRole("listitem")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+
+    save();
+    expect(await findPreview()).toBeInTheDocument();
+    expect(mockPost).toHaveBeenCalledTimes(2);
+    expect(mockPatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the generic conflict for a caregiver-pointer refusal", async () => {
+    await rejectTrimSave("/primaryEmployeeId");
+
+    expect(await screen.findByText(genericConflictMessage)).toBeVisible();
+    expect(screen.queryByText(separateSaveMessage)).not.toBeInTheDocument();
   });
 
   it("shows the end-date-changed message when the preview is refused as stale", async () => {

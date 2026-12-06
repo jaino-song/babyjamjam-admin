@@ -1,6 +1,6 @@
 import type { ComponentProps } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createProblemDetails, type ProblemCode } from "@babyjamjam/shared";
+import { createProblemDetails, type ProblemCode, type ProblemError, type ProblemOutcome } from "@babyjamjam/shared";
 import { normalizeApiError } from "@babyjamjam/shared/errors/problem-details";
 import type { ClientEndDateChangePreview, ServiceRecordPlannedSession } from "@babyjamjam/shared/types/service-record";
 
@@ -129,6 +129,8 @@ const input = (id: string) => document.getElementById(id) as HTMLInputElement;
 const save = () => fireEvent.click(screen.getByRole("button", { name: "저장" }));
 const slideDialog = () => screen.findByRole("dialog", { name: "서비스 기간 변경" });
 const calledDto = () => updateMutateAsync.mock.calls[0]?.[0]?.dto;
+const separateSaveMessage = "종료일 변경과 제공인력 변경은 따로 저장해 주세요.";
+const genericConflictMessage = "현재 데이터 상태와 요청이 충돌해 처리할 수 없어요.";
 
 async function confirmSlide() {
     const confirm = within(await slideDialog()).getByRole("button", { name: "수정" });
@@ -143,13 +145,24 @@ async function renderEdit() {
     return { ...view, props };
 }
 
-function problem(code: ProblemCode, status: number, outcome?: "UNKNOWN") {
+function problem(code: ProblemCode, status: number, outcome?: ProblemOutcome, errors?: ProblemError[]) {
     return {
         response: {
             status,
-            data: createProblemDetails({ code, status, requestId: "req-end-date", outcome }),
+            data: createProblemDetails({ code, status, requestId: "req-end-date", outcome, errors }),
         },
     };
+}
+
+async function rejectTrimSave(pointer: string) {
+    preview.mockResolvedValue({ data: trim });
+    updateMutateAsync.mockRejectedValueOnce(problem("REQUEST_CONFLICT", 409, "NOT_APPLIED", [
+        { pointer, code: "INVALID_VALUE", location: "body", detail: "Rejected field" },
+    ]));
+    await renderEdit();
+    save();
+    const modal = await screen.findByRole("dialog", { name: "수정 내용 확인" });
+    await act(async () => { fireEvent.click(within(modal).getByRole("button", { name: "수정 확정" })); });
 }
 
 describe("ClientFormDialog end-date changes", () => {
@@ -285,6 +298,28 @@ describe("ClientFormDialog end-date changes", () => {
         expect(screen.getAllByRole("dialog")).toHaveLength(1);
         expect(preview).toHaveBeenCalledTimes(2);
         expect(updateMutateAsync).toHaveBeenCalledTimes(1);
+    });
+
+    it("tells the user to save the end date and the caregiver separately", async () => {
+        await rejectTrimSave("/endDateChange");
+
+        expect(await screen.findByText(separateSaveMessage)).toBeVisible();
+        expect(screen.queryByText(/허용되지 않는 값이에요\./)).not.toBeInTheDocument();
+        expect(screen.queryByText(genericConflictMessage)).not.toBeInTheDocument();
+        expect(within(screen.getByRole("alert")).queryByRole("listitem")).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+
+        save();
+        expect(await screen.findByRole("dialog", { name: "수정 내용 확인" })).toBeInTheDocument();
+        expect(preview).toHaveBeenCalledTimes(2);
+        expect(updateMutateAsync).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the generic conflict for a caregiver-pointer refusal", async () => {
+        await rejectTrimSave("/primaryEmployeeId");
+
+        expect(await screen.findByText(genericConflictMessage)).toBeVisible();
+        expect(screen.queryByText(separateSaveMessage)).not.toBeInTheDocument();
     });
 
     it("shows the end-date-moved message when the preview is refused as stale", async () => {
