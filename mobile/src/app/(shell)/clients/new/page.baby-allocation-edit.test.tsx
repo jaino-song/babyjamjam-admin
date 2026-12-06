@@ -2963,7 +2963,7 @@ describe("contract wait follows the no-contract control", () => {
     });
 
     it("M9 derives the end date when the user's duration wins but the start comes from the contract", async () => {
-      const dates = { startDate: client.startDate, endDate: durationEdit.endDate };
+      const dates = { startDate: "2026-11-02", endDate: durationEdit.endDate };
       await compareWithControl({ ...client, startDate: null, endDate: null }, {
         outcome: "publish", prefill: { ...dates, endDate: client.endDate }, waitingControl: () => field("startDate"),
         interact: () => { select15(); advanceTo(2); },
