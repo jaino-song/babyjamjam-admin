@@ -11,6 +11,7 @@ const rule = (selector: string) => {
 
 type CssRule = {
   selector: string;
+  selectors: string[];
   depth: number;
   declarations: { name: string; value: string }[];
 };
@@ -21,6 +22,7 @@ function scanRules(stylesheet: string): CssRule[] {
   const groupEnds: string[] = [];
   let text = "";
   let selector = "";
+  let selectorCommas: number[] = [];
   let gap = "";
   let colon = -1;
   let quote = "";
@@ -71,7 +73,9 @@ function scanRules(stylesheet: string): CssRule[] {
 
     if (groupEnds.length === 0 && (character === "{" || character === "}" || character === ";")) {
       if (character === "{") {
-        const block = selector.startsWith("@") ? undefined : { selector, depth: blocks.length, declarations: [] };
+        const selectors = [...selectorCommas, selector.length].map((end, index) =>
+          selector.slice(index === 0 ? 0 : selectorCommas[index - 1] + 1, end).trim());
+        const block = selector.startsWith("@") ? undefined : { selector, selectors, depth: blocks.length, declarations: [] };
         if (block) rules.push(block);
         blocks.push(block);
       } else {
@@ -82,11 +86,13 @@ function scanRules(stylesheet: string): CssRule[] {
         }
       }
       text = selector = gap = "";
+      selectorCommas = [];
       colon = -1;
       continue;
     }
 
     append(character);
+    if (character === "," && groupEnds.length === 0) selectorCommas.push(selector.length - 1);
     if (character === '"' || character === "'") quote = character;
     if (character === "(" || character === "[") groupEnds.push(character === "(" ? ")" : "]");
     if ((character === ")" || character === "]") && groupEnds.pop() !== character) throw new Error("Unexpected CSS group end");
@@ -167,4 +173,90 @@ it("uses exact grid tracks for padded wizard actions", () => {
   expect(rule(".wizardActions")).toContain("display: grid;");
   expect(rule(".wizardActions")).toContain("grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);");
   expect(rule(".wizardActions > :only-child")).toContain("grid-column: 1 / -1;");
+});
+
+describe("contract waiting controls", () => {
+  const rules = scanRules(css);
+  const declarationsFor = (selector: string) => rules
+    .filter((entry) => entry.selectors.includes(selector))
+    .flatMap((entry) => entry.declarations);
+  const busyInput = 'input[aria-busy="true"]';
+  const formRow = '.pageRoot [data-slot="form-row"]';
+  const textSpinner = `${formRow}:has(> ${busyInput})::after`;
+  const priceSpinner = `.pageRoot .priceInput:has(> ${busyInput})::after`;
+  const pickerSpinner = `.pageRoot [data-slot="autocomplete"] > div:has(> ${busyInput})::after`;
+
+  it.each([textSpinner, priceSpinner, pickerSpinner, ".loadingSelect::after"])(
+    "draws a non-interactive spinner on %s",
+    (selector) => {
+      expect(declarationsFor(selector)).toEqual(expect.arrayContaining([
+        { name: "animation", value: "selectSpin 0.7s linear infinite" },
+        { name: "pointer-events", value: "none" },
+      ]));
+    },
+  );
+
+  it("centers the text spinner in the input's own grid cell without a row bottom offset", () => {
+    const rowSpinnerRules = rules.filter(({ selector }) => selector.includes('[data-slot="form-row"]')
+      && selector.includes('aria-busy="true"') && selector.includes("::after"));
+    expect(rowSpinnerRules.flatMap(({ declarations }) => declarations).map(({ name }) => name)).not.toContain("bottom");
+    expect(declarationsFor(`${formRow}:has(> ${busyInput})`)).toContainEqual({ name: "display", value: "grid" });
+    expect(declarationsFor(`${formRow} > ${busyInput}`)).toContainEqual({ name: "grid-area", value: "2 / 1" });
+    expect(declarationsFor(textSpinner)).toEqual(expect.arrayContaining([
+      { name: "grid-area", value: "2 / 1" },
+      { name: "place-self", value: "center end" },
+    ]));
+    expect(declarationsFor(textSpinner)).toContainEqual({ name: "z-index", value: "1" });
+  });
+
+  it("reserves 8px on both sides of the 14px price spinner, outside the unit and input text", () => {
+    expect(declarationsFor(".pageRoot")).toContainEqual({ name: "--wait-spinner-size", value: "14px" });
+    expect(declarationsFor(".priceInput")).toEqual(expect.arrayContaining([
+      { name: "position", value: "relative" },
+      { name: "--price-unit-right", value: "14px" },
+      { name: "--price-unit-width", value: "1rem" },
+      { name: "--price-spinner-right", value: "calc(var(--price-unit-right) + var(--price-unit-width) + 8px)" },
+    ]));
+    expect(declarationsFor(".priceInput span")).toEqual(expect.arrayContaining([
+      { name: "right", value: "var(--price-unit-right)" },
+      { name: "width", value: "var(--price-unit-width)" },
+    ]));
+    // At a 16px root font size, the unit ends 30px from the right, the spinner starts
+    // 38px from the right and its 14px box ends at 52px. The text padding starts at 60px.
+    expect(declarationsFor(priceSpinner).filter(({ name }) => name === "right")).toEqual([
+      { name: "right", value: "14px" },
+      { name: "right", value: "var(--price-spinner-right)" },
+    ]);
+    expect(declarationsFor(priceSpinner)).toEqual(expect.arrayContaining([
+      { name: "box-sizing", value: "border-box" },
+      { name: "width", value: "var(--wait-spinner-size)" },
+      { name: "top", value: "50%" },
+      { name: "margin-top", value: "calc(var(--wait-spinner-size) / -2)" },
+    ]));
+    expect(declarationsFor(`.pageRoot .priceInput > ${busyInput}`)).toContainEqual({
+      name: "padding-right", value: "calc(var(--price-spinner-right) + var(--wait-spinner-size) + 8px)",
+    });
+  });
+
+  it("keeps the contract select disabled-looking without changing the price lookup look", () => {
+    expect(declarationsFor('.pageRoot .loadingSelect > select[aria-busy="true"]:disabled')).toEqual(expect.arrayContaining([
+      { name: "display", value: "block" },
+      { name: "background-color", value: "hsl(220 20% 97%)" },
+      { name: "opacity", value: "0.55" },
+    ]));
+    expect(declarationsFor(".loadingSelect select:disabled")).toEqual([
+      { name: "cursor", value: "progress" },
+      { name: "background", value: "transparent" },
+      { name: "opacity", value: "1" },
+    ]);
+    expect(source).toContain('wrapClassName={isFieldWaiting("type") ? styles.loadingSelect : undefined}');
+  });
+
+  it("does not style by component identity or override the wizard font size", () => {
+    const busyControls = rules.filter(({ selector }) => selector.includes('aria-busy="true"'));
+    expect(busyControls.length).toBeGreaterThan(0);
+    expect(busyControls.every(({ selector, declarations }) => !selector.includes("data-component")
+      && declarations.every(({ name }) => !["font", "font-size"].includes(name)))).toBe(true);
+    expect(source).toContain("<ButtonLoadingContent loading={isPrimaryLoading}");
+  });
 });

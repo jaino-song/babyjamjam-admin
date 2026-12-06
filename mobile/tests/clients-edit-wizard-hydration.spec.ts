@@ -34,6 +34,14 @@ const MOCK_CLIENT = {
   phone: "010-0000-9641",
   primaryEmployee: { id: 1, name: "최가나" },
   secondaryEmployee: { id: 2, name: "박지영" },
+  fetalType: "SINGLETON",
+  fetalConfirmation: "CONFIRMED",
+  babyCount: 1,
+  babies: [{ babyId: "saved-1", ordinal: 1 }],
+  historicalMaxOrdinal: 1,
+  providers: [{ slot: 0, employeeId: 1 }, { slot: 1, employeeId: 2 }],
+  babyAssignments: [{ babyId: "saved-1", ordinal: 1, providerSlot: 0 }],
+  allocationVersion: "opening-version",
   type: VOUCHER_TYPE,
   duration: 20,
   fullPrice: "2848000",
@@ -137,6 +145,9 @@ test.describe("clients edit wizard hydration", () => {
 
     // ── Step 2 (서비스 설정 — 바우처/제공인력/요금/옵션) ──
     await expect(page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_voucher-card"]')).toBeVisible();
+    const secondaryInput = page.getByRole("textbox", { name: "보조 제공인력 1", exact: true });
+    await expect(secondaryInput).toBeDisabled();
+    await expect(secondaryInput).toHaveValue("");
     // 가격 hydrate (1000s 단위 콤마 포매팅)
     const fullPriceInput = page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_pricing-card_full-price-field_input-wrap"] input');
     await expect(fullPriceInput).toHaveValue("2,848,000");
