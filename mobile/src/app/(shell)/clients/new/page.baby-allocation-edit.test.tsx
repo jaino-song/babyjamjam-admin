@@ -2621,7 +2621,7 @@ describe("contract wait follows the no-contract control", () => {
     signedValues?: Partial<ReturnType<typeof readForm>>;
     signedPatch?: (control: LegacyPatch) => LegacyPatch;
     confirmPeriod?: (withContract: boolean) => boolean;
-    afterSettlement?: (withContract: boolean) => void;
+    afterSettlement?: (withContract: boolean, view: ReturnType<typeof renderWizard>) => void;
     openBeforeSigned?: () => Promise<ReturnType<typeof renderWizard>>;
   }) {
     const run = async (control: ReturnType<typeof readForm> | null) => {
@@ -2657,7 +2657,7 @@ describe("contract wait follows the no-contract control", () => {
         } else {
           expect(getContract).not.toHaveBeenCalled();
         }
-        afterSettlement?.(contract !== null);
+        afterSettlement?.(contract !== null, view);
         const values = readForm();
         if (values.currentStep === 1) expectDisplayedFullPrice();
         advanceTo(2);
@@ -2743,6 +2743,147 @@ describe("contract wait follows the no-contract control", () => {
       expect(field("endDate")).toHaveValue(publishedEnd);
       save();
       expect(await saved()).toEqual(period(publishedEnd, null, null));
+    });
+  });
+
+  describe("edits after a service decision", () => {
+    const weekdayEnd = "2026-11-13";
+    const noSavedEnd = { ...client, endDate: null };
+    const dateContract = { endDate: weekdayEnd };
+    const backToService = () => {
+      expect(field("endDate")).toHaveValue(weekdayEnd);
+      fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    };
+    const expectDuration = (expected: number | null) => {
+      expect(readForm().duration).toBe(expected);
+      expect(field("duration")).toHaveValue(expected === null ? "" : String(expected));
+    };
+
+    it("Q1 recalculates a published end date when Saturday service is turned on", async () => {
+      const saturdayEnd = "2026-11-12";
+      await compareWithControl(noSavedEnd, {
+        outcome: "publish", prefill: dateContract, step: 2, waitingControl: () => field("endDate"),
+        afterSettlement: () => {
+          backToService();
+          saturday();
+          advanceTo(2);
+          expect(field("endDate")).toHaveValue(saturdayEnd);
+        },
+        controlValues: { endDate: saturdayEnd, allowSaturdayService: true },
+        controlPatch: { ...period(saturdayEnd, 10, null), allowSaturdayService: true },
+      });
+    });
+
+    it("Q2 infers and saves 10 days when the user edits the published total", async () => {
+      await compareWithControl({ ...client, type: null, duration: 12, ...emptyPrices }, {
+        outcome: "publish", prefill: { type, ...price10 }, waitingControl: () => field("type"),
+        afterSettlement: (withContract) => {
+          expectDuration(12);
+          if (withContract) {
+            expect(field("type")).toHaveValue(type);
+            expect(field("fullPrice")).toBeEnabled();
+            expectDisplayedFullPrice();
+            choose(field("fullPrice"), "1000");
+            expect(field("fullPrice")).toHaveValue(formatPrice("1000"));
+            choose(field("fullPrice"), price10.fullPrice);
+          } else {
+            // Without the published type the same total input cannot be edited.
+            expect(field("type")).toHaveValue("");
+            expect(field("fullPrice")).toBeDisabled();
+          }
+          expectDuration(withContract ? 10 : 12);
+        },
+        controlValues: { type: "", duration: 12, fullPrice: "", grant: "", actualPrice: "" },
+        controlPatch: {},
+        signedValues: { type, duration: 10, ...price10, pricesManuallyEdited: true },
+        signedPatch: () => ({ ...period(weekdayEnd), type, ...price10 }),
+      });
+    });
+
+    it.each([
+      { id: "Q3", fieldId: "type", value: "B가1형", lookupYear: 2026, lookupType: "B가1형" },
+      { id: "Q4", fieldId: "voucherYear", value: "2027", lookupYear: 2027, lookupType: type },
+    ])("$id re-enables duration inference after a $fieldId edit", async ({ fieldId, value, lookupYear, lookupType }) => {
+      getYears.mockResolvedValue({ data: [2026, 2027] });
+      await compareWithControl(noSavedEnd, {
+        outcome: "publish", prefill: dateContract, step: 2, waitingControl: () => field("endDate"),
+        afterSettlement: (_withContract, view) => {
+          backToService();
+          expectDuration(10);
+          const lookups = mockTypePricesByYear[lookupYear] ??= {};
+          lookups[lookupType] = { data: [], isFetching: true };
+          choose(field(fieldId), value);
+          expect(field(fieldId)).toHaveValue(value);
+          expectDuration(null);
+          lookups[lookupType] = { data: [{ ...row10, type: lookupType }] };
+          view.refresh();
+          expectDuration(10);
+        },
+        controlValues: { duration: 10, ...price10 },
+        controlPatch: { ...period(weekdayEnd, 10, null), ...(fieldId === "type" && { type: lookupType }) },
+      });
+    });
+
+    it("Q5 changes customer type and infers a duration once voucher type and amounts are picked again", async () => {
+      await compareWithControl(noSavedEnd, {
+        outcome: "publish", prefill: dateContract, step: 2, waitingControl: () => field("endDate"),
+        afterSettlement: (_withContract, view) => {
+          backToService();
+          expectDuration(10);
+          fireEvent.click(screen.getByRole("tab", { name: "자부담 고객" }));
+          expect(readForm()).toMatchObject({
+            voucherClient: false, type: "", fullPrice: "", grant: "", actualPrice: "", pricesManuallyEdited: false,
+          });
+          mockSelfPayPrices = [{ duration: 10, fullPrice: price10.fullPrice }];
+          view.refresh();
+          expectDuration(null);
+          expect(field("fullPrice")).toHaveValue("");
+
+          fireEvent.click(screen.getByRole("tab", { name: "바우처 고객" }));
+          expect(field("type")).toHaveValue("");
+          mockTypePricesByYear[2026][type] = { data: [], isFetching: true };
+          choose(field("type"), type);
+          choose(field("grant"), price10.grant);
+          choose(field("actualPrice"), price10.actualPrice);
+          expectDuration(null);
+          mockTypePricesByYear[2026][type] = { data: [row10] };
+          view.refresh();
+          expectDuration(10);
+          expect(field("grant")).toHaveValue(formatPrice(price10.grant));
+          expect(field("actualPrice")).toHaveValue(formatPrice(price10.actualPrice));
+        },
+        controlValues: { voucherClient: true, type, duration: 10, fullPrice: "", grant: price10.grant, actualPrice: price10.actualPrice },
+        controlPatch: { ...period(weekdayEnd, 10, null), fullPrice: null },
+      });
+    });
+
+    it("Q6 applies the next client's contract prices after a duration edit in the first client's wait", async () => {
+      const nextClientPrices = { fullPrice: "400", grant: "300", actualPrice: "100" };
+      await compareWithControl({ ...client, ...emptyPrices }, {
+        outcome: "publish", prefill: nextClientPrices, waitingControl: () => field("fullPrice"),
+        openBeforeSigned: async () => {
+          mockSearchParams.set("clientId", "8");
+          getContract.mockImplementationOnce(() => new Promise(() => {}));
+          const view = await open({
+            ...client, ...emptyPrices, id: 8, name: "다른 고객", eDocId: "other-contract",
+          });
+          advanceTo(1);
+          expectWaiting(field("fullPrice"));
+          select15();
+          expectDuration(15);
+          expect(readForm()).toMatchObject({ fullPrice: "", grant: "", actualPrice: "" });
+          return view;
+        },
+        afterSettlement: (withContract) => {
+          expectDuration(10);
+          const amounts = withContract ? nextClientPrices : price10;
+          for (const [id, amount] of Object.entries(amounts)) expect(field(id)).toHaveValue(formatPrice(amount));
+        },
+        controlValues: { ...price10, duration: 10, pricesManuallyEdited: false },
+        controlPatch: {},
+        signedValues: { ...nextClientPrices, pricesManuallyEdited: true },
+        signedPatch: () => nextClientPrices,
+      });
     });
   });
 
