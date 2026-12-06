@@ -456,7 +456,37 @@ describe("buildClientEndDateChangeView", () => {
             after: { startDate: baseClient.startDate, endDate: longEnd },
         }]);
         expect(build(extend, [fixture], longEnd, { ...options, fetalConfirmation: null })?.assignmentPeriods).toEqual([]);
-        expect(build(extend, [caseView("a", [{ ...assignment, endDate: longEnd }])], longEnd, options)?.assignmentPeriods).toEqual([]);
+        const liveSchedule = { ...alignedSchedule, endDate: longEnd };
+        expect(build(extend, [fixture], longEnd, { liveSchedule })?.assignmentPeriods).toEqual([]);
+    });
+
+    it("takes the displayed period from the aligned schedule, not from the record's assignment row", () => {
+        const liveSchedule = { ...alignedSchedule, startDate: "2026-04-08", endDate: "2026-05-01" };
+        const fixture = caseView("a", [{
+            ...assignment, scheduleStartDate: "2026-04-06", scheduleEndDate: "2026-05-04",
+        }]);
+
+        expect(build(extend, [fixture], longEnd, { liveSchedule })?.assignmentPeriods).toEqual([{
+            assignmentId: assignment.id, employeeName: assignment.employeeName,
+            before: { startDate: "2026-04-08", endDate: "2026-05-01" },
+            after: { startDate: "2026-04-08", endDate: longEnd },
+        }]);
+    });
+
+    it("shows the row when only the record's assignment row already ends on the requested day", () => {
+        const fixture = caseView("a", [{ ...assignment, endDate: longEnd }]);
+
+        expect(build(extend, [fixture], longEnd, { liveSchedule: alignedSchedule })?.assignmentPeriods).toEqual([{
+            assignmentId: assignment.id, employeeName: assignment.employeeName,
+            before: { startDate: alignedSchedule.startDate, endDate: alignedSchedule.endDate },
+            after: { startDate: alignedSchedule.startDate, endDate: longEnd },
+        }]);
+    });
+
+    it("shows no row when the aligned schedule already ends on the requested day, whatever the row says", () => {
+        const liveSchedule = { ...alignedSchedule, endDate: longEnd };
+
+        expect(build(extend, [caseView("a")], longEnd, { liveSchedule })?.assignmentPeriods).toEqual([]);
     });
 
     it("shows no assignment when the aligned schedule has none for the case", () => {

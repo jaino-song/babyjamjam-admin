@@ -221,12 +221,12 @@ function assignmentPeriods(
 ): ServiceRecordEditPreviewAssignmentPeriod[] {
     if (!liveSchedule) return [];
     const live = source.assignments.find(({ scheduleId }) => scheduleId === liveSchedule.scheduleId);
-    if (!live || live.id === null || live.endDate === requestedEndDate) return [];
+    if (!live || live.id === null || liveSchedule.endDate === requestedEndDate) return [];
     return [{
         assignmentId: live.id,
         employeeName: live.employeeName,
-        before: { startDate: live.startDate, endDate: live.endDate },
-        after: { startDate: live.startDate, endDate: requestedEndDate },
+        before: { startDate: liveSchedule.startDate, endDate: liveSchedule.endDate },
+        after: { startDate: liveSchedule.startDate, endDate: requestedEndDate },
     }];
 }
 
