@@ -952,3 +952,35 @@ describe("duplicate-phone conflict handling", () => {
     expect(mockCreateClient).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("ContractCreationPage — service end-date decision", () => {
+  it("directs staff to 고객 수정 and keeps submit available when the client update requires a decision", async () => {
+    const newEndDate = "2026-09-17";
+    installFormState({ endDate: newEndDate });
+    mockUpdateClient.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: createProblemDetails({ code: "CLIENT_END_DATE_CHANGE_DECISION_REQUIRED", requestId: "req-c2" }),
+      },
+    });
+
+    const submit = await renderReadyPage();
+    fireEvent.click(submit);
+    fireEvent.click(await screen.findByRole("button", { name: "고객 정보도 수정" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toContainElement(screen.getByText("종료일 변경을 확인해 주세요"));
+    expect(alert).toContainElement(screen.getByText(
+      "종료일을 바꾸면 서비스 기간이나 회차가 함께 바뀌어요. 고객 수정에서 변경 내용을 확인한 뒤 저장해 주세요.",
+    ));
+    expect(screen.queryByText("이미 같은 전화번호의 고객이 있습니다. 기존 고객으로 계약을 진행할까요?")).not.toBeInTheDocument();
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    expect(mockUpdateClient).toHaveBeenCalledWith({
+      id: 7,
+      dto: expect.objectContaining({ endDate: newEndDate }),
+    });
+    expect(mockDispatchHeadless).not.toHaveBeenCalled();
+    expect(mockCreateClient).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "계약서 생성" })).not.toBeDisabled();
+  });
+});
