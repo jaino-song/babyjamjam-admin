@@ -164,6 +164,47 @@ describe("ClientEndDateChangeService", () => {
         });
     });
 
+    it.each(["2026-04-08", "2026-04-07"])(
+        "previews the schedule's own dates after an extend that the record's assignment row did not follow (row starts %s)",
+        async (assignmentStart) => {
+            const requestedEndDate = "2026-04-09";
+            const liveSchedule = { scheduleId: 22, startDate: "2026-04-08", endDate: "2026-04-10" };
+            const client = { ...storedClient, endDate: liveSchedule.endDate, duration: 5 };
+            const source = fixture(primary.caseId);
+            const outgoing = { ...source.assignments[0]!, endDate: trimDate, scheduleEndDate: trimDate, replaced: true };
+            const successor = {
+                ...outgoing, id: "successor", scheduleId: liveSchedule.scheduleId, employeeId: 32, primaryEmployeeId: 32,
+                startDate: assignmentStart, endDate: requestedEndDate,
+                scheduleStartDate: liveSchedule.startDate, scheduleEndDate: liveSchedule.endDate, replaced: false,
+            };
+            const migrationReview = { ...primary, status: "MIGRATION_REVIEW_REQUIRED" } as const;
+            const { service } = harness({ client, cases: [migrationReview], liveSchedule }, [{
+                ...source,
+                endDate: requestedEndDate,
+                client: { ...source.client, ...client },
+                caseLifecycle: { ...source.caseLifecycle, status: migrationReview.status },
+                requiredSessionCount: client.duration,
+                assignments: [outgoing, successor],
+                plannedSessions: [...dates, requestedEndDate].map((serviceDate, index) => {
+                    const owner = serviceDate < liveSchedule.startDate ? outgoing : successor;
+                    return {
+                        sessionIndex: index + 1, serviceDate, originalDate: serviceDate, assignmentId: owner.id,
+                        scheduleId: owner.scheduleId, employeeId: owner.employeeId, provenanceVersion: "case-3",
+                    };
+                }),
+            }]);
+
+            const result = await service.preview(branchId, clientId, { endDate: requestedEndDate });
+
+            expect(result.kind).toBe("TRIM");
+            expect(result.preview?.assignmentPeriods).toEqual([{
+                assignmentId: successor.id, employeeName: successor.employeeName,
+                before: { startDate: "2026-04-08", endDate: "2026-04-10" },
+                after: { startDate: "2026-04-08", endDate: "2026-04-09" },
+            }]);
+        },
+    );
+
     it("judges a live schedule that the record source does not list", async () => {
         const liveSchedule = { scheduleId: 22, startDate: "2026-04-08", endDate: "2026-04-09" };
         for (const [originalEndDate, allowedKind, serviceDates] of [

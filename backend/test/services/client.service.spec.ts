@@ -5155,8 +5155,8 @@ describe("ClientService", () => {
                     recordTeamSlots: [], recordBabyAssignments: [],
                 };
 
-                const arrangeConfirmedClient = (bookingConfirmedAt: Date | null = new Date("2026-04-02")) => {
-                    Object.assign(client, { bookingConfirmedAt, endDate: liveSchedule.endDate, duration: 5, voucherClient: true });
+                const arrangeConfirmedClient = (bookingConfirmedAt: Date | null = new Date("2026-04-02"), voucherClient = true) => {
+                    Object.assign(client, { bookingConfirmedAt, endDate: liveSchedule.endDate, duration: 5, voucherClient });
                     const snapshot = { ...client, branchId, fetalConfirmation: "CONFIRMED", fetalType: null };
                     Object.assign(prismaService, { client_baby: {} });
                     prismaService.client.findUnique.mockResolvedValue(snapshot);
@@ -5242,7 +5242,7 @@ describe("ClientService", () => {
                         endDate: trimEnd, endDateChange: trim, primaryEmployeeId: 31,
                     })).rejects.toMatchObject({
                         status: 409,
-                        response: clientProblemResponse("REQUEST_CONFLICT", "/primaryEmployeeId", "INVALID_VALUE",
+                        response: clientProblemResponse("REQUEST_CONFLICT", "/endDateChange", "INVALID_VALUE",
                             "종료일 변경과 제공인력 변경은 따로 저장해 주세요."),
                     });
 
@@ -5282,7 +5282,7 @@ describe("ClientService", () => {
                     }
                 });
 
-                it("points at the secondary caregiver when a decided trim changes only the secondary", async () => {
+                it("points at the end-date decision when a decided trim changes only the secondary caregiver", async () => {
                     arrangeConfirmedClient();
                     resolveInTransaction.mockResolvedValue(trimResult);
                     prismaService.employee_schedule.create.mockResolvedValue({ id: 8 });
@@ -5291,13 +5291,32 @@ describe("ClientService", () => {
                         endDate: trimEnd, endDateChange: trim, secondaryEmployeeId: 31,
                     })).rejects.toMatchObject({
                         status: 409,
-                        response: clientProblemResponse("REQUEST_CONFLICT", "/secondaryEmployeeId", "INVALID_VALUE",
+                        response: clientProblemResponse("REQUEST_CONFLICT", "/endDateChange", "INVALID_VALUE",
                             "종료일 변경과 제공인력 변경은 따로 저장해 주세요."),
                     });
 
                     expect(prismaService.employee_schedule.create).not.toHaveBeenCalled();
                     expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
                     expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
+                    expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                });
+
+                it("keeps the self-pay caregiver refusal on its caregiver pointer for a decided end-date change", async () => {
+                    arrangeConfirmedClient(undefined, false);
+                    resolveInTransaction.mockResolvedValue(trimResult);
+
+                    await expect(withEndDateChange.update(branchId, 1, {
+                        endDate: trimEnd, endDateChange: trim, primaryEmployeeId: 31,
+                    })).rejects.toMatchObject({
+                        status: 409,
+                        response: clientProblemResponse("REQUEST_CONFLICT", "/primaryEmployeeId", "INVALID_VALUE",
+                            "현재 아기 및 담당자 배정을 확인해 주세요."),
+                    });
+
+                    expect(resolveInTransaction).toHaveBeenCalled();
+                    expectNoDateWrites();
+                    expect(prismaService.employee_schedule.create).not.toHaveBeenCalled();
+                    expect(prismaService.client.update).not.toHaveBeenCalled();
                     expect(prismaService.client.updateMany).not.toHaveBeenCalled();
                 });
 

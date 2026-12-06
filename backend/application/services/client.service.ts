@@ -2733,8 +2733,7 @@ export class ClientService {
                 if (startDateChangeDecision && handoverNeeded && !configured) throw manualScheduleConflict();
                 if (endDateOnly && snapshot && handoverNeeded) {
                     throw new ConflictException(problemBody("REQUEST_CONFLICT", {
-                        pointer: params.primaryEmployeeId === undefined && params.secondaryEmployeeId !== undefined
-                            ? "/secondaryEmployeeId" : "/primaryEmployeeId",
+                        pointer: "/endDateChange",
                         code: "INVALID_VALUE",
                         detail: "종료일 변경과 제공인력 변경은 따로 저장해 주세요.",
                         location: "body",
