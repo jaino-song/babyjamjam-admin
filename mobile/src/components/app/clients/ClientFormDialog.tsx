@@ -23,6 +23,7 @@ import {
     buildClientUpdatePayload,
     splitEmployeeChangeFromStartDateChange,
     CLIENT_END_DATE_CHANGED_MESSAGE,
+    CLIENT_END_DATE_WITH_CAREGIVER_MESSAGE,
     END_DATE_CHANGED_PROBLEM_CODE,
 } from "./client-update-payload";
 import { isEndDateOnlyChange } from "./end-date-change";
@@ -586,6 +587,14 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             && normalized.problem?.code === END_DATE_CHANGED_PROBLEM_CODE
         ) {
             setErrorAndScroll(CLIENT_END_DATE_CHANGED_MESSAGE);
+            return;
+        }
+        if (
+            normalized.status === 409
+            && normalized.problem?.code === "REQUEST_CONFLICT"
+            && normalized.problem.errors?.some(({ pointer }) => pointer === "/endDateChange")
+        ) {
+            setErrorAndScroll(CLIENT_END_DATE_WITH_CAREGIVER_MESSAGE);
             return;
         }
         // A handover the server cannot re-lay on its own: send the admin to the schedule editor.

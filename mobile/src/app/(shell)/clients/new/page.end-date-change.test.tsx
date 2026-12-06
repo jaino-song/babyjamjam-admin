@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createProblemDetails, normalizeApiError, type ProblemCode } from "@babyjamjam/shared";
+import { createProblemDetails, normalizeApiError, type ProblemCode, type ProblemError, type ProblemOutcome } from "@babyjamjam/shared";
 import type { ClientEndDateChangePreview, ServiceRecordPlannedSession } from "@babyjamjam/shared/types/service-record";
 import type { AxiosResponse } from "axios";
 
@@ -209,10 +209,12 @@ const trim: ClientEndDateChangePreview = {
 const slideTitle = "서비스 기간 변경";
 const durationTitle = "서비스 기간 확인";
 const staleMessage = "그동안 제공기록지가 바뀌었어요. 변경 내용을 다시 확인해 주세요.";
+const separateSaveMessage = "종료일 변경과 제공인력 변경은 따로 저장해 주세요.";
+const genericConflictMessage = "현재 데이터 상태와 요청이 충돌해 처리할 수 없어요.";
 
 const answer = (data: ClientEndDateChangePreview) => ({ data } as AxiosResponse<ClientEndDateChangePreview>);
-const problem = (code: ProblemCode, status = 409, outcome?: "UNKNOWN") => ({
-  response: { status, data: createProblemDetails({ code, status, requestId: "req-preview-test", outcome }) },
+const problem = (code: ProblemCode, status = 409, outcome?: ProblemOutcome, errors?: ProblemError[]) => ({
+  response: { status, data: createProblemDetails({ code, status, requestId: "req-preview-test", outcome, errors }) },
 });
 const field = (id: string) => document.getElementById(id) as HTMLInputElement;
 const click = async (button: HTMLElement) => {
@@ -236,6 +238,16 @@ async function openEdit(startDate = before.startDate) {
 
 async function confirmSlide() {
   await click(within(await dialog(slideTitle)).getByRole("button", { name: "수정" }));
+}
+
+async function rejectTrimSave(pointer: string) {
+  preview.mockResolvedValue(answer(trim));
+  mockUpdateClient.mockRejectedValueOnce(problem("REQUEST_CONFLICT", 409, "NOT_APPLIED", [
+    { pointer, code: "INVALID_VALUE", location: "body", detail: "Rejected field" },
+  ]));
+  await openEdit();
+  await save();
+  await click(within(await dialog("수정 내용 확인")).getByRole("button", { name: "수정 확정" }));
 }
 
 describe("mobile client end-date change", () => {
@@ -403,6 +415,28 @@ describe("mobile client end-date change", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(preview).toHaveBeenCalledTimes(2);
     expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the user to save the end date and the caregiver separately", async () => {
+    await rejectTrimSave("/endDateChange");
+
+    expect(await screen.findByText(separateSaveMessage)).toBeVisible();
+    expect(screen.queryByText(/허용되지 않는 값이에요\./)).not.toBeInTheDocument();
+    expect(screen.queryByText(genericConflictMessage)).not.toBeInTheDocument();
+    expect(within(screen.getByRole("alert")).queryByRole("listitem")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+
+    await save();
+    expect(await dialog("수정 내용 확인")).toBeInTheDocument();
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the generic conflict for a caregiver-pointer refusal", async () => {
+    await rejectTrimSave("/primaryEmployeeId");
+
+    expect(await screen.findByText(genericConflictMessage)).toBeVisible();
+    expect(screen.queryByText(separateSaveMessage)).not.toBeInTheDocument();
   });
 
   it("shows the end-date-moved message when the preview is refused as stale", async () => {
