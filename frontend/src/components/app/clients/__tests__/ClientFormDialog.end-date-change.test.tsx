@@ -4,6 +4,7 @@ import type {
   ClientEndDateChangePreview,
   ServiceRecordEditPreviewView,
 } from "@babyjamjam/shared/types/service-record";
+import { useState } from "react";
 
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
 import { api } from "@/lib/api/client";
@@ -88,7 +89,7 @@ const refusal = {
   code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION",
   title: "제출된 회차의 날짜보다 이전으로 수정할 수 없어요",
   detail: "종료일은 마지막으로 제출된 회차 날짜이거나 그 이후여야 해요.",
-};
+} as const;
 const refused: ClientEndDateChangePreview = { ...none, kind: "REFUSED", refusal };
 
 function recordPreview(endDate: string): ServiceRecordEditPreviewView {
@@ -127,7 +128,8 @@ const trim: ClientEndDateChangePreview = {
 };
 
 function problem(
-  code: "CLIENT_END_DATE_CHANGE_STALE" | "SERVICE_RECORD_WRITE_TARGET_CHANGED" | "INTERNAL_ERROR" | "REQUEST_CONFLICT",
+  code: "CLIENT_END_DATE_CHANGE_STALE" | "SERVICE_RECORD_WRITE_TARGET_CHANGED" | "INTERNAL_ERROR" | "REQUEST_CONFLICT"
+    | typeof refusal.code,
   status = 409,
   outcome?: ProblemOutcome,
   errors?: ProblemError[],
@@ -143,6 +145,16 @@ async function openForm(record = client) {
   await act(async () => { await Promise.resolve(); });
   await waitFor(() => expect(screen.getByRole("button", { name: "저장" })).toBeEnabled());
   return { ...view, onClose };
+}
+
+async function openFormOn(surface: "dialog" | "panel") {
+  if (surface === "dialog") {
+    await openForm();
+  } else {
+    render(<ClientFormPanel data-component={panelBase} open client={client} activeStep={3} onClose={jest.fn()} />);
+    await act(async () => { await Promise.resolve(); });
+    await waitFor(() => expect(screen.getByRole("button", { name: "저장" })).toBeEnabled());
+  }
 }
 
 function changeEnd(date = newEndDate) {
@@ -175,6 +187,24 @@ async function rejectTrimSave(pointer: string) {
 }
 
 describe("ClientFormDialog end-date change", () => {
+  let restoreScrollIntoView: (() => void) | undefined;
+
+  function mockScrollIntoView() {
+    const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    const scroll = jest.fn();
+    HTMLElement.prototype.scrollIntoView = scroll;
+    restoreScrollIntoView = () => {
+      if (previous) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", previous);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    };
+    return scroll;
+  }
+
+  afterEach(() => {
+    restoreScrollIntoView?.();
+    restoreScrollIntoView = undefined;
+  });
+
   beforeEach(() => {
     HTMLElement.prototype.scrollTo = jest.fn();
     mockApiGet.mockReset().mockResolvedValue({ data: { exists: false } });
@@ -326,13 +356,7 @@ describe("ClientFormDialog end-date change", () => {
   describe.each(["dialog", "panel"] as const)("%s surface", (surface) => {
     it("shows the refusal in full below the end-date input", async () => {
       mockPost.mockResolvedValue({ data: refused });
-      if (surface === "dialog") {
-        await openForm();
-      } else {
-        render(<ClientFormPanel data-component={panelBase} open client={client} activeStep={3} onClose={jest.fn()} />);
-        await act(async () => { await Promise.resolve(); });
-        await waitFor(() => expect(screen.getByRole("button", { name: "저장" })).toBeEnabled());
-      }
+      await openFormOn(surface);
       changeEnd();
       save();
 
@@ -349,6 +373,131 @@ describe("ClientFormDialog end-date change", () => {
       expect(endDateInput).toHaveAccessibleDescription(refusal.title);
       expect(() => expectNoFieldMessageBelowControl(document.body)).not.toThrow();
     });
+
+    it("scrolls the refusal into view", async () => {
+      const scroll = mockScrollIntoView();
+      mockPost.mockResolvedValue({ data: refused });
+      await openFormOn(surface);
+      changeEnd();
+      save();
+
+      const message = await screen.findByText(refusal.title);
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(scroll.mock.contexts[0]).toBe(message);
+      expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+    });
+  });
+
+  it("scrolls the refusal into view after a refused save", async () => {
+    const scroll = mockScrollIntoView();
+    mockPatch.mockRejectedValueOnce(problem(refusal.code));
+    await openForm();
+    changeEnd();
+    save();
+    clickIn(await findSlide(), "수정");
+
+    const message = await screen.findByText(refusal.title);
+    expect(message).toHaveAttribute("data-placement", "underneath");
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(scroll.mock.contexts[0]).toBe(message);
+    expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+  });
+
+  it("scrolls again for a second refusal", async () => {
+    const scroll = mockScrollIntoView();
+    mockPost.mockResolvedValue({ data: refused });
+    await openForm();
+    changeEnd();
+    save();
+
+    const firstMessage = await screen.findByText(refusal.title);
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(scroll.mock.contexts[0]).toBe(firstMessage);
+
+    save();
+
+    const secondMessage = await screen.findByText(refusal.title);
+    expect(scroll).toHaveBeenCalledTimes(2);
+    expect(scroll.mock.contexts[1]).toBe(secondMessage);
+    expect(mockPost).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not scroll for other end-date messages", async () => {
+    const scroll = mockScrollIntoView();
+    await openForm();
+    const endDateInput = screen.getByLabelText("종료일");
+    fireEvent.focus(endDateInput);
+    changeEnd(before.endDate.slice(0, -1));
+    fireEvent.blur(endDateInput);
+
+    expect(screen.getByText("YYYY-MM-DD로 입력해 주세요")).not.toHaveAttribute("data-placement");
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
+  it("scrolls the refusal into view when the panel has to return to the contract step", async () => {
+    function PanelHarness() {
+      const [activeStep, setActiveStep] = useState(3);
+      return (
+        <>
+          <button type="button" onClick={() => setActiveStep(0)}>Go to first step</button>
+          <ClientFormPanel
+            data-component={panelBase}
+            open
+            client={client}
+            activeStep={activeStep}
+            onActiveStepChange={setActiveStep}
+            onClose={onClose}
+          />
+        </>
+      );
+    }
+
+    const scroll = mockScrollIntoView();
+    const onClose = jest.fn();
+    const failure = problem(refusal.code);
+    let rejectSave: (cause: typeof failure) => void = () => { throw new Error("Save has not started"); };
+    mockPatch.mockImplementationOnce(() => new Promise((_, reject) => { rejectSave = reject; }));
+    render(<PanelHarness />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "저장" })).toBeEnabled());
+    changeEnd();
+    save();
+    clickIn(await findSlide(), "수정");
+    await waitFor(() => expect(mockPatch).toHaveBeenCalledTimes(1));
+
+    const goToFirstStep = screen.getByRole("button", { name: "Go to first step" });
+    fireEvent.click(goToFirstStep);
+    expect(screen.queryByLabelText("종료일")).not.toBeInTheDocument();
+
+    await act(async () => { rejectSave(failure); });
+
+    const message = await screen.findByText(refusal.title);
+    expect(screen.getByLabelText("종료일")).toHaveFocus();
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(scroll.mock.contexts[0]).toBe(message);
+    expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+  });
+
+  it("keeps another field's label-row message while the refusal is shown", async () => {
+    const scroll = mockScrollIntoView();
+    mockPost.mockResolvedValue({ data: refused });
+    await openForm();
+    changeEnd();
+    save();
+    const endDateMessage = await screen.findByText(refusal.title);
+
+    const startDateInput = screen.getByLabelText("시작일");
+    fireEvent.focus(startDateInput);
+    fireEvent.change(startDateInput, { target: { value: before.startDate.slice(0, -1) } });
+    fireEvent.blur(startDateInput);
+
+    const startDateMessage = screen.getByText("YYYY-MM-DD로 입력해 주세요");
+    expect(startDateMessage).toHaveAttribute("data-slot", "field-error-message");
+    expect(startDateMessage).not.toHaveAttribute("data-placement");
+    expect(startDateMessage.closest('[data-component$="_label-accessory"]')).not.toBeNull();
+    expect(startDateMessage.compareDocumentPosition(startDateInput) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(endDateMessage).toBeInTheDocument();
+    expect(endDateMessage).toHaveAttribute("data-placement", "underneath");
+    expect(scroll).toHaveBeenCalledTimes(1);
   });
 
   it("keeps other end-date messages in the label row", async () => {
