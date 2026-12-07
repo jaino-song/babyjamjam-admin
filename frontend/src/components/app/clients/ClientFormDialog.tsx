@@ -1655,6 +1655,7 @@ function ClientFormContent({
                 data-component={dataComponent}
                 tone={message.tone}
                 placement={placement}
+                className={placement === "underneath" ? "scroll-mb-3" : undefined}
             >
                 {message.text}
             </FieldMessageText>

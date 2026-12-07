@@ -386,6 +386,15 @@ describe("ClientFormDialog end-date change", () => {
       expect(scroll.mock.contexts[0]).toBe(message);
       expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
     });
+
+    it("leaves room below the refusal when it is scrolled into view", async () => {
+      mockPost.mockResolvedValue({ data: refused });
+      await openFormOn(surface);
+      changeEnd();
+      save();
+
+      expect(await screen.findByText(refusal.title)).toHaveClass("scroll-mb-3");
+    });
   });
 
   it("scrolls the refusal into view after a refused save", async () => {
@@ -540,6 +549,16 @@ describe("ClientFormDialog end-date change", () => {
     expect(message.compareDocumentPosition(endDateInput) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(message.closest('[data-component$="_label-accessory"]')).not.toBeNull();
     expect(mockPost).not.toHaveBeenCalled();
+  });
+
+  it("gives label-row messages no scroll margin", async () => {
+    await openForm();
+    const endDateInput = screen.getByLabelText("종료일");
+    fireEvent.focus(endDateInput);
+    changeEnd("2026-04-02");
+    fireEvent.blur(endDateInput);
+
+    expect(screen.getByText("종료일은 시작일 이후여야 해요")).not.toHaveClass("scroll-mb-3");
   });
 
   it("shows other refusals in the summary", async () => {
