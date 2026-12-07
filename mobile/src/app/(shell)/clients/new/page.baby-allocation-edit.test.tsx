@@ -6,7 +6,7 @@ import { isClientAllocationBodyTooLarge } from "@/components/app/clients/client-
 import { clientQueryKeys } from "@/hooks/useClients";
 import { voucherQueryKeys } from "@/hooks/useVoucherData";
 import { api } from "@/lib/api/client";
-import type { Client, UpdateClientDto } from "@/lib/client/types";
+import type { Client } from "@/lib/client/types";
 import type { EformsignDocument } from "@/lib/eformsign/types";
 import { eformsignApi } from "@/services/api";
 import { useClientWizardStore as store } from "@/stores/client-wizard-store";
