@@ -173,6 +173,16 @@ const slide: ClientEndDateChangePreview = {
   decisionKey: "slide-key",
   sessionCount: 20,
 };
+const refusalTitle = "제출된 회차의 날짜보다 이전으로 수정할 수 없어요";
+const refused: ClientEndDateChangePreview = {
+  ...none,
+  kind: "REFUSED",
+  refusal: {
+    code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION",
+    title: refusalTitle,
+    detail: "종료일은 마지막으로 제출된 회차 날짜이거나 그 이후여야 해요.",
+  },
+};
 
 function removedSession(sessionIndex: number, serviceDate: string): ServiceRecordPlannedSession {
   return {
@@ -324,22 +334,52 @@ describe("mobile client end-date change", () => {
   });
 
   it("shows a refusal and saves nothing", async () => {
-    const title = "제출된 회차의 날짜보다 이전으로 수정할 수 없어요";
-    preview.mockResolvedValue(answer({
-      ...none,
-      kind: "REFUSED",
-      refusal: {
-        code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION",
-        title,
-        detail: "종료일은 마지막으로 제출된 회차 날짜이거나 그 이후여야 해요.",
-      },
-    }));
+    preview.mockResolvedValue(answer(refused));
     await openEdit();
     await save();
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(title);
+    expect(await screen.findByRole("alert")).toHaveTextContent(refusalTitle);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(mockUpdateClient).not.toHaveBeenCalled();
+  });
+
+  it("clears the refusal when the next preview opens the confirmation", async () => {
+    preview.mockResolvedValueOnce(answer(refused)).mockResolvedValueOnce(answer(slide));
+    await openEdit();
+    await save();
+    expect(await screen.findByRole("alert")).toHaveTextContent(refusalTitle);
+
+    await save();
+    expect(await dialog(slideTitle)).toBeInTheDocument();
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert", { hidden: true })).not.toBeInTheDocument();
+  });
+
+  it("clears the refusal when the next preview needs no decision", async () => {
+    preview
+      .mockResolvedValueOnce(answer(refused))
+      .mockResolvedValueOnce(answer(none))
+      .mockResolvedValueOnce(answer(none));
+    let finishUpdate: (client: { id: number }) => void = () => {
+      throw new Error("Update was not started");
+    };
+    mockUpdateClient.mockImplementationOnce(() => new Promise((resolve) => { finishUpdate = resolve; }));
+    await openEdit();
+    await save();
+    expect(await screen.findByRole("alert")).toHaveTextContent(refusalTitle);
+
+    await save();
+    const modal = await dialog(durationTitle);
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    await click(within(modal).getByRole("button", { name: "확인" }));
+
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(1));
+    expect(preview).toHaveBeenCalledTimes(3);
+    try {
+      expect(screen.queryByRole("alert", { hidden: true })).not.toBeInTheDocument();
+    } finally {
+      await act(async () => finishUpdate({ id: 7 }));
+    }
   });
 
   it("saves as before when nothing needs deciding", async () => {

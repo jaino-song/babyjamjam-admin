@@ -1241,6 +1241,9 @@ export default function NewClientPage() {
     result: Awaited<ReturnType<typeof request>>,
     capturedKey: string,
   ): Promise<boolean> => {
+    if (result.status === "none" || result.status === "pending") {
+      setErrorState(null);
+    }
     if (result.status === "none") return true;
     if (result.status === "superseded") return false;
 
