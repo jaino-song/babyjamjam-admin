@@ -641,6 +641,7 @@ function ClientFormContent({
     const [legacyRecordChoice, setLegacyRecordChoice] = useState<{ key: string; ordinal: number } | null>(null);
     const [legacyRecordOptOut, setLegacyRecordOptOut] = useState<{ draft: object; selected: boolean } | null>(null);
     const formId = `clients-form-${surface}`;
+    const fieldMessageId = useCallback((field: ClientInputField) => `${formId}-${field}-helper`, [formId]);
 
     const {
         phoneDigits,
@@ -803,6 +804,13 @@ function ClientFormContent({
         pendingFieldFocusRef.current = null;
         fieldFocusTargetRef(field).current?.focus();
     }, [activeStep, fieldFocusTargetRef, surface]);
+
+    useEffect(() => {
+        if (!hasEndDateServerError) return;
+
+        // Scroll after the message renders and any pending panel focus is applied.
+        document.getElementById(fieldMessageId("endDate"))?.scrollIntoView?.({ block: "nearest" });
+    }, [hasEndDateServerError, fieldMessageId]);
 
     // Track if prices were manually edited
     const [pricesManuallyEdited, setPricesManuallyEdited] = useState(false);
@@ -1631,8 +1639,6 @@ function ClientFormContent({
 
     const getFirstProblemField = (candidates: readonly ClientInputField[]): ClientInputField | undefined =>
         candidates.find((field) => resolveInputFieldMessage(field, true)?.tone === "error");
-
-    const fieldMessageId = (field: ClientInputField) => `clients-form-${surface}-${field}-helper`;
 
     /** The field message for this placement, or null when it belongs elsewhere or is absent. */
     const renderFieldMessage = (
