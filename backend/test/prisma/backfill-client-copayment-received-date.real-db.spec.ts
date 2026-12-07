@@ -54,7 +54,15 @@ const SCENARIOS: readonly Scenario[] = [
     { label: "voided", pointed: { voidedAt: LATER }, expected: null },
     { label: "purge requested", pointed: { permanentPurgeRequestedAt: LATER }, expected: null },
     { label: "February 30", pointed: { detailPayload: { fields: fields("26", "2", "30") } }, expected: null },
+    { label: "April 31", pointed: { detailPayload: { fields: fields("26", "4", "31") } }, expected: null },
+    { label: "June 31", pointed: { detailPayload: { fields: fields("26", "6", "31") } }, expected: null },
+    { label: "September 31", pointed: { detailPayload: { fields: fields("26", "9", "31") } }, expected: null },
+    { label: "November 31", pointed: { detailPayload: { fields: fields("26", "11", "31") } }, expected: null },
+    { label: "April 30", pointed: { detailPayload: { fields: fields("26", "4", "30") } }, expected: "2026-04-30" },
+    { label: "December 31", pointed: { detailPayload: { fields: fields("26", "12", "31") } }, expected: "2026-12-31" },
+    { label: "month zero", pointed: { detailPayload: { fields: fields("26", "0", "5") } }, expected: null },
     { label: "month 13", pointed: { detailPayload: { fields: fields("26", "13", "1") } }, expected: null },
+    { label: "day zero", pointed: { detailPayload: { fields: fields("26", "3", "0") } }, expected: null },
     { label: "leap day", pointed: { detailPayload: { fields: fields("24", "2", "29") } }, expected: "2024-02-29" },
     { label: "non-leap February 29", pointed: { detailPayload: { fields: fields("25", "2", "29") } }, expected: null },
     { label: "year below range", pointed: { detailPayload: { fields: fields("19", "5", "5") } }, expected: null },
@@ -66,6 +74,12 @@ const SCENARIOS: readonly Scenario[] = [
     { label: "fields object", pointed: { detailPayload: { fields: { [FIELD_IDS[0]]: "26" } } }, expected: null },
     { label: "null payload", pointed: { detailPayload: Prisma.DbNull }, expected: null },
     { label: "nonnumeric", pointed: { detailPayload: { fields: fields("이십육", "3", "5") } }, expected: null },
+    { label: "month with trailing non-digit", pointed: { detailPayload: { fields: fields("26", "3월", "5") } }, expected: null },
+    { label: "day with trailing non-digit", pointed: { detailPayload: { fields: fields("26", "3", "5일") } }, expected: null },
+    { label: "year with trailing non-digit", pointed: { detailPayload: { fields: fields("26년", "3", "5") } }, expected: null },
+    { label: "month with leading non-digit", pointed: { detailPayload: { fields: fields("26", "x3", "5") } }, expected: null },
+    { label: "day with leading non-digit", pointed: { detailPayload: { fields: fields("26", "3", "x5") } }, expected: null },
+    { label: "year with leading non-digit", pointed: { detailPayload: { fields: fields("x26", "3", "5") } }, expected: null },
     { label: "duplicate field", pointed: { detailPayload: { fields: [...fields("26", "3", "5"), { id: FIELD_IDS[0], value: "26" }] } }, expected: null },
     { label: "other client owns document", owner: "different", expected: null },
     { label: "document has no client", owner: "missing", expected: null },
@@ -91,7 +105,7 @@ function runPsql(args: string[], input?: string) {
     const result = spawnSync("psql", [url, ...args], { input, encoding: "utf8", timeout: 25_000 });
     expect(result.error).toBeUndefined();
     expect({ exit: result.status, errors: result.status ? result.stderr : "" }).toEqual({ exit: 0, errors: "" });
-    return result.stdout.trim();
+    return { stdout: result.stdout.trim(), stderr: result.stderr };
 }
 
 function parseSummaries(output: string) {
@@ -108,7 +122,7 @@ interface Snapshot {
 }
 
 function executeSql(sql: string) {
-    return runPsql(["-X", "-qAt", "-v", "ON_ERROR_STOP=1"], sql);
+    return runPsql(["-X", "-qAt", "-v", "ON_ERROR_STOP=1"], sql).stdout;
 }
 
 describeReal("client copayment received date backfill (executed on PostgreSQL)", () => {
@@ -267,25 +281,29 @@ describeReal("client copayment received date backfill (executed on PostgreSQL)",
     it("reports fixture candidate and write counts with exactly the updated fixture IDs in order", () => {
         expect(baselines).toHaveLength(2);
         expect(reports).toHaveLength(2);
-        expect(fixtureSummary(reports[0], baselines[0])).toEqual({ candidates: 38, updated: 11, ids: expectedIds() });
+        expect(fixtureSummary(reports[0], baselines[0])).toEqual({ candidates: 52, updated: 13, ids: expectedIds() });
     });
 
     it("reruns in the same transaction without updating a fixture", () => {
-        expect(fixtureSummary(reports[1], baselines[1])).toEqual({ candidates: 27, updated: 0, ids: [] });
+        expect(fixtureSummary(reports[1], baselines[1])).toEqual({ candidates: 39, updated: 0, ids: [] });
         expect(repeated).toEqual(after);
     });
 
-    it("the exact operator dry run reports the same results without leaking fixture names or phones, then rolls back", () => {
+    it("the exact operator dry run reports the same results without leaking fixture data, then rolls back", () => {
         ok(fixture);
         const beforeDryRun: Snapshot = JSON.parse(executeSql(snapshot));
         // Match the header exactly, including a separate -c for BEGIN and ROLLBACK.
-        const dryRun = runPsql(["-X", "-v", "ON_ERROR_STOP=1", "-c", "BEGIN", "-f", SCRIPT, "-c", "ROLLBACK"]);
-        const dryReport = parseSummaries(dryRun);
+        const { stdout, stderr } = runPsql(["-X", "-v", "ON_ERROR_STOP=1", "-c", "BEGIN", "-f", SCRIPT, "-c", "ROLLBACK"]);
+        const dryReport = parseSummaries(stdout);
         expect(dryReport).toHaveLength(1);
-        expect(fixtureSummary(dryReport[0], baselines[0])).toEqual({ candidates: 38, updated: 11, ids: expectedIds() });
+        expect(fixtureSummary(dryReport[0], baselines[0])).toEqual({ candidates: 52, updated: 13, ids: expectedIds() });
+        const dryRun = `${stdout}\n${stderr}`;
         for (const { name, phone } of [...fixture.clients.map(({ client }) => client), fixture.owner]) {
             expect(dryRun).not.toContain(name);
             if (phone) expect(dryRun).not.toContain(phone);
+        }
+        for (const value of ["3월", "5일", "26년", "x3", "x5", "x26"]) {
+            expect(dryRun).not.toContain(value);
         }
         expect(beforeDryRun).toEqual(before);
         expect(JSON.parse(executeSql(snapshot))).toEqual(beforeDryRun);
