@@ -80,6 +80,11 @@ const SCENARIOS: readonly Scenario[] = [
     { label: "month with leading non-digit", pointed: { detailPayload: { fields: fields("26", "x3", "5") } }, expected: null },
     { label: "day with leading non-digit", pointed: { detailPayload: { fields: fields("26", "3", "x5") } }, expected: null },
     { label: "year with leading non-digit", pointed: { detailPayload: { fields: fields("x26", "3", "5") } }, expected: null },
+    { label: "four-digit year with trailing non-digit", pointed: { detailPayload: { fields: fields("2026년", "3", "5") } }, expected: null },
+    { label: "four-digit year with leading non-digit", pointed: { detailPayload: { fields: fields("x2026", "3", "5") } }, expected: null },
+    { label: "year exceeds integer range", pointed: { detailPayload: { fields: fields("99999999999", "3", "5") } }, expected: null },
+    { label: "month exceeds integer range", pointed: { detailPayload: { fields: fields("26", "99999999999", "5") } }, expected: null },
+    { label: "day exceeds integer range", pointed: { detailPayload: { fields: fields("26", "3", "99999999999") } }, expected: null },
     { label: "duplicate field", pointed: { detailPayload: { fields: [...fields("26", "3", "5"), { id: FIELD_IDS[0], value: "26" }] } }, expected: null },
     { label: "other client owns document", owner: "different", expected: null },
     { label: "document has no client", owner: "missing", expected: null },
@@ -281,11 +286,11 @@ describeReal("client copayment received date backfill (executed on PostgreSQL)",
     it("reports fixture candidate and write counts with exactly the updated fixture IDs in order", () => {
         expect(baselines).toHaveLength(2);
         expect(reports).toHaveLength(2);
-        expect(fixtureSummary(reports[0], baselines[0])).toEqual({ candidates: 52, updated: 13, ids: expectedIds() });
+        expect(fixtureSummary(reports[0], baselines[0])).toEqual({ candidates: 57, updated: 13, ids: expectedIds() });
     });
 
     it("reruns in the same transaction without updating a fixture", () => {
-        expect(fixtureSummary(reports[1], baselines[1])).toEqual({ candidates: 39, updated: 0, ids: [] });
+        expect(fixtureSummary(reports[1], baselines[1])).toEqual({ candidates: 44, updated: 0, ids: [] });
         expect(repeated).toEqual(after);
     });
 
@@ -296,13 +301,13 @@ describeReal("client copayment received date backfill (executed on PostgreSQL)",
         const { stdout, stderr } = runPsql(["-X", "-v", "ON_ERROR_STOP=1", "-c", "BEGIN", "-f", SCRIPT, "-c", "ROLLBACK"]);
         const dryReport = parseSummaries(stdout);
         expect(dryReport).toHaveLength(1);
-        expect(fixtureSummary(dryReport[0], baselines[0])).toEqual({ candidates: 52, updated: 13, ids: expectedIds() });
+        expect(fixtureSummary(dryReport[0], baselines[0])).toEqual({ candidates: 57, updated: 13, ids: expectedIds() });
         const dryRun = `${stdout}\n${stderr}`;
         for (const { name, phone } of [...fixture.clients.map(({ client }) => client), fixture.owner]) {
             expect(dryRun).not.toContain(name);
             if (phone) expect(dryRun).not.toContain(phone);
         }
-        for (const value of ["3월", "5일", "26년", "x3", "x5", "x26"]) {
+        for (const value of ["3월", "5일", "26년", "x3", "x5", "x26", "2026년", "x2026", "99999999999"]) {
             expect(dryRun).not.toContain(value);
         }
         expect(beforeDryRun).toEqual(before);
