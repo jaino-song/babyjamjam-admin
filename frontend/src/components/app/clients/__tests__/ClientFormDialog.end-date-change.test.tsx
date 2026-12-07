@@ -8,9 +8,10 @@ import type {
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
 import { api } from "@/lib/api/client";
 import type { Client } from "@/lib/client/types";
+import { expectNoFieldMessageBelowControl } from "@/test-utils/field-message-slot";
 import { render } from "@/test-utils/render-client-form";
 
-import { ClientFormDialog } from "../ClientFormDialog";
+import { ClientFormDialog, ClientFormPanel } from "../ClientFormDialog";
 
 jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("next/navigation", () => ({
@@ -69,6 +70,7 @@ const client: Client = {
 const newEndDate = "2026-04-28";
 const extendedEnd = "2026-05-06";
 const base = "desktop_clients_test-form";
+const panelBase = "desktop_clients_page_sections_section-content_list-section_split-layout_detail-panel_form-panel";
 const slideTitle = "서비스 기간 변경";
 const durationTitle = "서비스 기간 확인";
 const previewTitle = "수정 내용 확인";
@@ -319,6 +321,49 @@ describe("ClientFormDialog end-date change", () => {
     expect(screen.queryByRole("dialog", { name: previewTitle })).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: durationTitle })).not.toBeInTheDocument();
     expect(mockPatch).not.toHaveBeenCalled();
+  });
+
+  describe.each(["dialog", "panel"] as const)("%s surface", (surface) => {
+    it("shows the refusal in full below the end-date input", async () => {
+      mockPost.mockResolvedValue({ data: refused });
+      if (surface === "dialog") {
+        await openForm();
+      } else {
+        render(<ClientFormPanel data-component={panelBase} open client={client} activeStep={3} onClose={jest.fn()} />);
+        await act(async () => { await Promise.resolve(); });
+        await waitFor(() => expect(screen.getByRole("button", { name: "저장" })).toBeEnabled());
+      }
+      changeEnd();
+      save();
+
+      const message = await screen.findByText(refusal.title);
+      const endDateInput = screen.getByLabelText("종료일");
+      const fieldComponent = surface === "dialog" ? `${base}_contract-grid_field-end-date` : `${panelBase}_end-date-input`;
+      expect(message).toHaveAttribute("data-component", `${fieldComponent}_helper`);
+      expect(message).toHaveAttribute("data-placement", "underneath");
+      expect(message).not.toHaveClass("truncate");
+      expect(message.closest('[data-source-component="FormField"]')).toContainElement(endDateInput);
+      expect(endDateInput.compareDocumentPosition(message) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(message.closest('[data-component$="_label-accessory"]')).toBeNull();
+      expect(screen.getAllByText(refusal.title)).toHaveLength(1);
+      expect(endDateInput).toHaveAccessibleDescription(refusal.title);
+      expect(() => expectNoFieldMessageBelowControl(document.body)).not.toThrow();
+    });
+  });
+
+  it("keeps other end-date messages in the label row", async () => {
+    await openForm();
+    const endDateInput = screen.getByLabelText("종료일");
+    fireEvent.focus(endDateInput);
+    changeEnd("2026-04-02");
+    fireEvent.blur(endDateInput);
+
+    const message = screen.getByText("종료일은 시작일 이후여야 해요");
+    expect(message).not.toHaveAttribute("data-placement");
+    expect(message).toHaveClass("truncate");
+    expect(message.compareDocumentPosition(endDateInput) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(message.closest('[data-component$="_label-accessory"]')).not.toBeNull();
+    expect(mockPost).not.toHaveBeenCalled();
   });
 
   it("shows other refusals in the summary", async () => {
