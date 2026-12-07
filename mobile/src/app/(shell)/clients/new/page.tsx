@@ -1656,7 +1656,7 @@ export default function NewClientPage() {
                 >
                   <AlertDescription
                     data-component={`${CLIENT_WIZARD_ERROR_SUMMARY_ID}_description`}
-                    className="break-keep [overflow-wrap:anywhere]"
+                    wordBreak="keep"
                   >
                     <p data-component={`${CLIENT_WIZARD_ERROR_SUMMARY_ID}_message`}>{errorState.message}</p>
                     {structuredErrors.length > 0 ? (
