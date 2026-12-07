@@ -34,7 +34,6 @@
 }
 
 .pageRoot {
-  --wait-spinner-size: 14px;
   position: relative;
   top: auto;
   left: auto;
@@ -311,39 +310,14 @@
   opacity: 1;
 }
 
-/* Contract waits match the disabled v3 Input without changing price lookup loading. */
-.pageRoot .loadingSelect > select[aria-busy="true"]:disabled {
-  display: block;
-  background-color: hsl(220 20% 97%);
-  opacity: 0.55;
-}
-
-/* Field renders its header first. The spinner shares only the input's grid
-   cell, so label, guidance, and message height cannot affect its center. */
-.pageRoot [data-slot="form-row"]:has(> input[aria-busy="true"]) {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.pageRoot [data-slot="form-row"] > input[aria-busy="true"],
-.pageRoot [data-slot="form-row"]:has(> input[aria-busy="true"])::after {
-  grid-area: 2 / 1;
-}
-
-.pageRoot [data-slot="form-row"]:has(> input[aria-busy="true"])::after {
-  place-self: center end;
-  margin-right: 14px;
-  z-index: 1;
-}
-
-.loadingSelect::after,
-.pageRoot [data-slot="form-row"]:has(> input[aria-busy="true"])::after,
-.pageRoot [data-slot="autocomplete"] > div:has(> input[aria-busy="true"])::after,
-.pageRoot .priceInput:has(> input[aria-busy="true"])::after {
+.loadingSelect::after {
   content: "";
-  box-sizing: border-box;
-  width: var(--wait-spinner-size);
-  height: var(--wait-spinner-size);
+  position: absolute;
+  top: 50%;
+  right: 14px;
+  width: 14px;
+  height: 14px;
+  margin-top: -7px;
   border: 2px solid hsl(var(--v3-border, 220 13% 91%));
   border-top-color: hsl(var(--v3-primary));
   border-radius: 50%;
@@ -351,35 +325,11 @@
   pointer-events: none;
 }
 
-.loadingSelect::after,
-.pageRoot [data-slot="autocomplete"] > div:has(> input[aria-busy="true"])::after,
-.pageRoot .priceInput:has(> input[aria-busy="true"])::after {
-  position: absolute;
-  top: 50%;
-  right: 14px;
-  margin-top: calc(var(--wait-spinner-size) / -2);
-}
-
-.pageRoot .priceInput:has(> input[aria-busy="true"])::after {
-  right: var(--price-spinner-right);
-}
-
-.pageRoot .priceInput > input[aria-busy="true"] {
-  padding-right: calc(var(--price-spinner-right) + var(--wait-spinner-size) + 8px);
-}
-
-.pageRoot input[aria-busy="true"] {
-  cursor: progress;
-}
-
 @keyframes selectSpin {
   to { transform: rotate(360deg); }
 }
 
 .priceInput {
-  --price-unit-right: 14px;
-  --price-unit-width: 1rem;
-  --price-spinner-right: calc(var(--price-unit-right) + var(--price-unit-width) + 8px);
   position: relative;
 }
 
@@ -392,11 +342,9 @@
 .priceInput span {
   position: absolute;
   top: 50%;
-  right: var(--price-unit-right);
-  width: var(--price-unit-width);
+  right: 14px;
   color: hsl(var(--v3-text-muted));
   font-size: 0.8rem;
-  text-align: right;
   pointer-events: none;
   transform: translateY(-50%);
 }

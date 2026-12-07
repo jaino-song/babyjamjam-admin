@@ -26,8 +26,6 @@ interface EmployeeAutocompleteProps {
     onInputValueChange?: (value: string) => void;
     inputId?: string;
     ariaDescribedBy?: string;
-    "aria-busy"?: boolean;
-    disabled?: boolean;
     label: string;
     required?: boolean;
     error?: boolean;
@@ -54,8 +52,6 @@ export function EmployeeAutocomplete({
     onInputValueChange,
     inputId,
     ariaDescribedBy,
-    "aria-busy": ariaBusy,
-    disabled,
     label,
     required = false,
     error = false,
@@ -105,15 +101,13 @@ export function EmployeeAutocomplete({
                 name="employee"
                 inputId={inputId}
                 ariaDescribedBy={ariaDescribedBy}
-                aria-busy={ariaBusy}
-                disabled={disabled}
                 value={selectedEmployee}
                 fallbackValueLabel={value != null && employees !== undefined && !selectedEmployee ? fallbackLabel : undefined}
                 onChange={(emp) => onChange(emp?.id ?? null, emp)}
                 inputValue={inputValue}
                 onInputValueChange={onInputValueChange}
                 items={availableEmployees}
-                isLoading={isLoading && !ariaBusy}
+                isLoading={isLoading}
                 loadError={isError && employees === undefined ? {
                     message: "제공인력 목록을 불러오지 못했어요.",
                     onRetry: () => { void refetch(); },
