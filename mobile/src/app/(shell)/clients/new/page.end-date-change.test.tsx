@@ -355,6 +355,25 @@ describe("mobile client end-date change", () => {
     expect(screen.queryByRole("alert", { hidden: true })).not.toBeInTheDocument();
   });
 
+  it("clears the refusal when the next preview answers outside act", async () => {
+    let finish: (response: AxiosResponse<ClientEndDateChangePreview>) => void = () => {
+      throw new Error("Preview was not started");
+    };
+    preview
+      .mockResolvedValueOnce(answer(refused))
+      .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    await openEdit();
+    await save();
+    expect(await screen.findByRole("alert")).toHaveTextContent(refusalTitle);
+
+    await save();
+    expect(preview).toHaveBeenCalledTimes(2);
+    finish(answer(slide));
+
+    expect(await dialog(slideTitle)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("alert", { hidden: true })).not.toBeInTheDocument());
+  });
+
   it("clears the refusal when the next preview needs no decision", async () => {
     preview
       .mockResolvedValueOnce(answer(refused))
@@ -479,6 +498,31 @@ describe("mobile client end-date change", () => {
     expect(screen.queryByText(separateSaveMessage)).not.toBeInTheDocument();
   });
 
+  it("keeps a save error when the next preview opens the confirmation", async () => {
+    const { response } = problem("REQUEST_CONFLICT", 409, "NOT_APPLIED");
+    mockUpdateClient.mockRejectedValueOnce({
+      response: {
+        ...response,
+        data: { ...response.data, scheduleCode: "REALIGNMENT_REQUIRES_MANUAL_SCHEDULE" },
+      },
+    });
+    const instruction = "clients.form.error-manual-schedule";
+    await openEdit();
+    await save();
+    await confirmSlide();
+    expect(await screen.findByRole("alert")).toHaveTextContent(instruction);
+
+    await save();
+    const modal = await dialog(slideTitle);
+    expect(screen.getByRole("alert", { hidden: true })).toHaveTextContent(instruction);
+
+    await click(within(modal).getByRole("button", { name: "취소" }));
+    expect(screen.queryByRole("dialog", { name: slideTitle })).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(instruction);
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+  });
+
   it("shows the end-date-moved message when the preview is refused as stale", async () => {
     preview.mockRejectedValueOnce(problem("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
     await openEdit();
@@ -505,6 +549,21 @@ describe("mobile client end-date change", () => {
 
     await save();
     await dialog(slideTitle);
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+  });
+
+  it("clears the preview's own read error when the next preview answers", async () => {
+    const error = new Error("Network Error");
+    preview.mockRejectedValueOnce(error).mockResolvedValueOnce(answer(slide));
+    await openEdit();
+    await save();
+    const { message } = normalizeApiError(error, { locale: "ko-KR", operation: "read" });
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+
+    await save();
+    expect(await dialog(slideTitle)).toBeInTheDocument();
+    expect(screen.queryByRole("alert", { hidden: true })).not.toBeInTheDocument();
     expect(preview).toHaveBeenCalledTimes(2);
     expect(mockUpdateClient).not.toHaveBeenCalled();
   });

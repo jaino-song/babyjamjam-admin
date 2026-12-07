@@ -396,6 +396,7 @@ export default function NewClientPage() {
     confirmedPeriod?: string;
   } | null>(null);
   const [errorState, setErrorState] = useState<NormalizedApiError | null>(null);
+  const endDatePreviewErrorRef = useRef<NormalizedApiError | null>(null);
   const [hasUnknownMutationOutcome, setHasUnknownMutationOutcome] = useState(false);
   const lastInitializedFormKeyRef = useRef<string | null>(null);
   const lastHydratedIdRef = useRef<number | null>(null);
@@ -1242,7 +1243,11 @@ export default function NewClientPage() {
     capturedKey: string,
   ): Promise<boolean> => {
     if (result.status === "none" || result.status === "pending") {
-      setErrorState(null);
+      const previewError = endDatePreviewErrorRef.current;
+      endDatePreviewErrorRef.current = null;
+      if (previewError) {
+        setErrorState((current) => (current === previewError ? null : current));
+      }
     }
     if (result.status === "none") return true;
     if (result.status === "superseded") return false;
@@ -1250,7 +1255,11 @@ export default function NewClientPage() {
     // A fresh decision or preview error replaces any duration confirmation.
     setPendingDurationConfirmation(null);
     if (result.status === "refused") {
-      setErrorState({ origin: "client", verified: false, canceled: false, suppress: false, message: result.message });
+      const previewError: NormalizedApiError = {
+        origin: "client", verified: false, canceled: false, suppress: false, message: result.message,
+      };
+      endDatePreviewErrorRef.current = previewError;
+      setErrorState(previewError);
     } else if (result.status === "failed") {
       const normalized = normalizeApiError(result.error, {
         locale: locale === "en" ? "en-US" : "ko-KR",
@@ -1260,6 +1269,7 @@ export default function NewClientPage() {
         await handleMutationError(result.error, true, false, capturedKey);
       } else {
         // A preview never writes, so an unknown outcome must not lock the save button.
+        endDatePreviewErrorRef.current = normalized;
         setErrorState(normalized);
       }
     }
