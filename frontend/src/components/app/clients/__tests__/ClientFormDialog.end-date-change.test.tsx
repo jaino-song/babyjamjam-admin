@@ -434,6 +434,33 @@ describe("ClientFormDialog end-date change", () => {
     expect(scroll).not.toHaveBeenCalled();
   });
 
+  it("does not scroll when the refusal is replaced by another end-date message", async () => {
+    const scroll = mockScrollIntoView();
+    mockPost.mockResolvedValue({ data: refused });
+    await openForm();
+    changeEnd();
+    save();
+
+    const refusalMessage = await screen.findByText(refusal.title);
+    const refusalMessageId = refusalMessage.id;
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(scroll.mock.contexts[0]).toBe(refusalMessage);
+
+    const endDateInput = screen.getByLabelText("종료일");
+    fireEvent.focus(endDateInput);
+    changeEnd(newEndDate.slice(0, -1));
+    fireEvent.blur(endDateInput);
+
+    expect(screen.queryByText(refusal.title)).not.toBeInTheDocument();
+    const replacementMessage = screen.getByText("YYYY-MM-DD로 입력해 주세요");
+    expect(replacementMessage).toHaveAttribute("id", refusalMessageId);
+    expect(replacementMessage.closest('[data-component$="_label-accessory"]')).toContainElement(replacementMessage);
+    expect(replacementMessage).not.toHaveAttribute("data-placement");
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(mockPatch).not.toHaveBeenCalled();
+  });
+
   it("scrolls the refusal into view when the panel has to return to the contract step", async () => {
     function PanelHarness() {
       const [activeStep, setActiveStep] = useState(3);
