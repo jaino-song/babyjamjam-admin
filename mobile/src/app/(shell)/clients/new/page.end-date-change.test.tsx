@@ -3,6 +3,7 @@ import { createProblemDetails, normalizeApiError, type ProblemCode, type Problem
 import type { ClientEndDateChangePreview, ServiceRecordPlannedSession } from "@babyjamjam/shared/types/service-record";
 import type { AxiosResponse } from "axios";
 
+import { CLIENT_END_DATE_CHANGED_MESSAGE } from "@/components/app/clients/client-update-payload";
 import { clientsApi } from "@/features/clients/api/clients.api";
 
 import type { Client } from "@/lib/client/types";
@@ -476,6 +477,21 @@ describe("mobile client end-date change", () => {
     expect(mockUpdateClient).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the stale-decision message when the next preview answers", async () => {
+    preview.mockResolvedValueOnce(answer(slide)).mockResolvedValueOnce(answer(slide));
+    mockUpdateClient.mockRejectedValueOnce(problem("CLIENT_END_DATE_CHANGE_STALE"));
+    await openEdit();
+    await save();
+    await confirmSlide();
+    expect(await screen.findByRole("alert")).toHaveTextContent(staleMessage);
+
+    await save();
+    expect(await dialog(slideTitle)).toBeInTheDocument();
+    expect(screen.getByRole("alert", { hidden: true })).toHaveTextContent(staleMessage);
+    expect(preview).toHaveBeenCalledTimes(3);
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+  });
+
   it("tells the user to save the end date and the caregiver separately", async () => {
     await rejectTrimSave("/endDateChange");
 
@@ -532,6 +548,51 @@ describe("mobile client end-date change", () => {
       "그동안 서비스 종료일이 바뀌어 저장하지 않았어요. 창을 닫고 다시 열어 최신 정보로 수정해 주세요.",
     )).toBeInTheDocument();
     expect(mockUpdateClient).not.toHaveBeenCalled();
+  });
+
+  it("clears the preview's end-date-moved message when the next preview answers", async () => {
+    preview
+      .mockRejectedValueOnce(problem("SERVICE_RECORD_WRITE_TARGET_CHANGED"))
+      .mockResolvedValueOnce(answer(slide));
+    await openEdit();
+    await save();
+    expect(await screen.findByRole("alert")).toHaveTextContent(CLIENT_END_DATE_CHANGED_MESSAGE);
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+
+    await save();
+    const modal = await dialog(slideTitle);
+    expect(screen.queryByRole("alert", { hidden: true })).not.toBeInTheDocument();
+    expect(preview).toHaveBeenCalledTimes(2);
+
+    await click(within(modal).getByRole("button", { name: "취소" }));
+    expect(modal).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert", { hidden: true })).not.toBeInTheDocument();
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+  });
+
+  it("keeps the end-date-moved message of a rejected save when the next preview answers", async () => {
+    mockUpdateClient.mockRejectedValueOnce(problem("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
+    await openEdit();
+    await save();
+    await confirmSlide();
+    expect(await screen.findByRole("alert")).toHaveTextContent(CLIENT_END_DATE_CHANGED_MESSAGE);
+
+    await save();
+    expect(await dialog(slideTitle)).toBeInTheDocument();
+    expect(screen.getByRole("alert", { hidden: true })).toHaveTextContent(CLIENT_END_DATE_CHANGED_MESSAGE);
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives the error box its spacing and Korean word-break", async () => {
+    preview.mockResolvedValueOnce(answer(refused));
+    await openEdit();
+    await save();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveClass("mb-2.5");
+    expect(alert.querySelector('[data-component$="error-summary_description"]'))
+      .toHaveClass("break-keep", "[overflow-wrap:anywhere]");
   });
 
   it.each([

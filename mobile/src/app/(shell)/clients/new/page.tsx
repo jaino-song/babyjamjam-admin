@@ -1084,7 +1084,7 @@ export default function NewClientPage() {
     capturedKey: string,
     updateDto?: UpdateClientDto,
     confirmedPeriod?: string,
-  ): Promise<void> => {
+  ): Promise<NormalizedApiError | null> => {
     const responseData = (err as { response?: { data?: unknown } } | null)?.response?.data;
     if (
       editingClientId === null
@@ -1110,7 +1110,7 @@ export default function NewClientPage() {
         });
         setErrorState(null);
         setHasUnknownMutationOutcome(false);
-        return;
+        return null;
       }
     }
     const normalized = normalizeApiError(err, {
@@ -1125,7 +1125,7 @@ export default function NewClientPage() {
       && normalized.problem?.code === "SERVICE_RECORD_START_DATE_LOCKED"
       && lock
     ) {
-      if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
+      if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return null;
       setErrorState(null);
       if (!lock.serviceStarted && lock.recordedSessionCount === 0) {
         await retryStartDateChange("CONFIRM_STARTED", { id: editingClientId, dto: updateDto });
@@ -1137,7 +1137,7 @@ export default function NewClientPage() {
           step: lock.serviceStarted ? "started" : "records",
         });
       }
-      return;
+      return null;
     }
     // The save carried the end date this form was opened with and the backend found it moved.
     if (
@@ -1145,9 +1145,10 @@ export default function NewClientPage() {
       && normalized.status === 409
       && normalized.problem?.code === END_DATE_CHANGED_PROBLEM_CODE
     ) {
-      setErrorState({ ...normalized, message: CLIENT_END_DATE_CHANGED_MESSAGE });
+      const displayedError = { ...normalized, message: CLIENT_END_DATE_CHANGED_MESSAGE };
+      setErrorState(displayedError);
       setHasUnknownMutationOutcome(false);
-      return;
+      return displayedError;
     }
     if (
       normalized.status === 409
@@ -1160,7 +1161,7 @@ export default function NewClientPage() {
         problem: { ...normalized.problem, errors: [] },
       });
       setHasUnknownMutationOutcome(false);
-      return;
+      return null;
     }
     // A handover the server cannot re-lay on its own: send the admin to the schedule editor.
     if (
@@ -1171,12 +1172,13 @@ export default function NewClientPage() {
     ) {
       setErrorState({ ...normalized, message: t(locale, "clients.form.error-manual-schedule") });
       setHasUnknownMutationOutcome(false);
-      return;
+      return null;
     }
     setErrorState(normalized);
     if (normalized.outcome === "UNKNOWN" || normalized.outcome === "PARTIALLY_APPLIED") {
       setHasUnknownMutationOutcome(true);
     }
+    return null;
   };
 
   const retryStartDateChange = async (
@@ -1266,7 +1268,8 @@ export default function NewClientPage() {
         operation: "read",
       });
       if (result.reason === "stale" || normalized.problem?.code === END_DATE_CHANGED_PROBLEM_CODE) {
-        await handleMutationError(result.error, true, false, capturedKey);
+        const previewError = await handleMutationError(result.error, true, false, capturedKey);
+        if (previewError) endDatePreviewErrorRef.current = previewError;
       } else {
         // A preview never writes, so an unknown outcome must not lock the save button.
         endDatePreviewErrorRef.current = normalized;
@@ -1648,9 +1651,13 @@ export default function NewClientPage() {
                     content: `${CLIENT_WIZARD_ERROR_SUMMARY_ID}_content`,
                   }}
                   variant="destructive"
+                  className="mb-2.5"
                   tabIndex={-1}
                 >
-                  <AlertDescription data-component={`${CLIENT_WIZARD_ERROR_SUMMARY_ID}_description`}>
+                  <AlertDescription
+                    data-component={`${CLIENT_WIZARD_ERROR_SUMMARY_ID}_description`}
+                    className="break-keep [overflow-wrap:anywhere]"
+                  >
                     <p data-component={`${CLIENT_WIZARD_ERROR_SUMMARY_ID}_message`}>{errorState.message}</p>
                     {structuredErrors.length > 0 ? (
                       <ul data-component={`${CLIENT_WIZARD_ERROR_SUMMARY_ID}_items`}>
