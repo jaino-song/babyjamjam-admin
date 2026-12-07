@@ -270,6 +270,8 @@ describe("catalog coverage", () => {
         "VALIDATION_FAILED",
         "AUTH_REQUIRED",
         "ACCESS_DENIED",
+        "RECEIPT_TEMPLATE_UNAVAILABLE",
+        "MESSAGE_SENDER_NOT_APPROVED",
         "RESOURCE_NOT_FOUND",
         "REQUEST_CONFLICT",
         "METHOD_NOT_ALLOWED",

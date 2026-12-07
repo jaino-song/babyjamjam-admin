@@ -112,6 +112,14 @@ EM-CAT 코드 정렬 검토(2026-09-14): EM-CAT-01은 코드가 카탈로그에 
 
 `ACCESS_DENIED`
 
+### receipt-template-unavailable
+
+`RECEIPT_TEMPLATE_UNAVAILABLE`
+
+### message-sender-not-approved
+
+`MESSAGE_SENDER_NOT_APPROVED`
+
 ### resource-not-found
 
 `RESOURCE_NOT_FOUND`
@@ -407,6 +415,10 @@ EM-CAT 코드 정렬 검토(2026-09-14): EM-CAT-01은 코드가 카탈로그에 
 ### holiday-override-exists
 
 `HOLIDAY_OVERRIDE_EXISTS`
+
+## 2026-12-07 계약 없는 본인부담금 영수증 거절 코드 등록
+
+`POST /receipt-links/standalone`에서 재사용할 발송 요청이 없고 지점 양식을 사용할 수 없으면 `RECEIPT_TEMPLATE_UNAVAILABLE`을 반환한다. 사전 발신번호 승인 확인에서 거절되면 `MESSAGE_SENDER_NOT_APPROVED`를 반환한다. 두 코드 모두 HTTP 403을 유지한다. 지점이 없거나 비활성인 경우와 트랜잭션에서 발행 지점을 재확인하지 못한 경우에는 `ACCESS_DENIED`를 유지한다. 발신번호 승인 서비스의 다른 호출에는 영향이 없다. 양식 등록 절차는 [운영 가이드](standalone-receipt-template-provisioning.md)를 참고한다.
 
 ## 2026-09-17 auth 계정 상태·재설정 링크 코드 등록 (BJJ-319 phase 6d2)
 

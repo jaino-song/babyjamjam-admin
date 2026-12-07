@@ -1,8 +1,9 @@
-import { ForbiddenException } from "@nestjs/common";
+import { ForbiddenException, NotFoundException } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { StandaloneReceiptIssueService } from "application/services/standalone-receipt-issue.service";
+import { codeOnlyProblemBody } from "application/utils/problem-bodies";
 import { StandaloneReceiptTemplateLoader } from "infrastructure/pdf/standalone-receipt-template.loader";
 import { FileStorageObjectNotFoundError } from "domain/ports/file-storage.port";
 
@@ -37,7 +38,7 @@ function arrange() {
         approval as never, loader, { hashBirthday } as never,
         { ensureSystemRule: jest.fn() } as never,
     );
-    return { service, stored, storage, transaction, approval, client, jobs, provider, render, hashBirthday, loader };
+    return { service, stored, storage, transaction, approval, branch, client, jobs, provider, render, hashBirthday, loader };
 }
 
 function arrangeLockedClient(birthday: string) {
@@ -72,7 +73,7 @@ describe("StandaloneReceiptIssueService fresh-key admission", () => {
         if (provisionedPath) f.stored.objects.set(provisionedPath, fixture);
         const before = [...f.stored.objects];
         await expect(f.service.issue(input)).rejects.toMatchObject({
-            status: 403, response: { code: "ACCESS_DENIED" },
+            status: 403, response: { code: "RECEIPT_TEMPLATE_UNAVAILABLE" },
         });
         expect(f.storage.download.mock.calls).toEqual([[key(branchId)]]);
         expect(f.transaction).not.toHaveBeenCalled();
@@ -94,13 +95,51 @@ describe("StandaloneReceiptIssueService fresh-key admission", () => {
 
     it("checks sender authority and client visibility before reading the request binding", async () => {
         const f = arrange();
-        f.approval.ensureApproved.mockRejectedValueOnce(new ForbiddenException());
-        await expect(f.service.issue(input)).rejects.toMatchObject({ status: 403 });
+        f.approval.ensureApproved.mockRejectedValueOnce(new ForbiddenException(codeOnlyProblemBody("ACCESS_DENIED")));
+        await expect(f.service.issue(input)).rejects.toMatchObject({
+            status: 403, response: { code: "MESSAGE_SENDER_NOT_APPROVED" },
+        });
         f.client.findFirst.mockResolvedValueOnce(null);
         await expect(f.service.issue(input)).rejects.toMatchObject({ status: 404 });
         expect(f.jobs.findFirst).not.toHaveBeenCalled();
         expect(f.storage.download).not.toHaveBeenCalled();
         expect(f.transaction).not.toHaveBeenCalled();
+    });
+
+    it("propagates a non-forbidden sender approval error unchanged", async () => {
+        const f = arrange();
+        const error = new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
+        f.approval.ensureApproved.mockRejectedValueOnce(error);
+
+        await expect(f.service.issue(input)).rejects.toBe(error);
+        expect(f.client.findFirst).not.toHaveBeenCalled();
+        expect(f.transaction).not.toHaveBeenCalled();
+    });
+
+    it("keeps the inactive branch refusal as ACCESS_DENIED", async () => {
+        const f = arrange();
+        f.branch.findFirst.mockResolvedValueOnce(null);
+
+        await expect(f.service.issue(input)).rejects.toMatchObject({
+            status: 403, response: { code: "ACCESS_DENIED" },
+        });
+        expect(f.branch.findFirst).toHaveBeenCalledWith({ where: { id: branchId, isActive: true }, select: { id: true } });
+        expect(f.approval.ensureApproved).not.toHaveBeenCalled();
+        expect(f.transaction).not.toHaveBeenCalled();
+    });
+
+    it("keeps the in-transaction issuer recheck refusal as ACCESS_DENIED", async () => {
+        const f = arrange();
+        jest.spyOn(f.loader, "load").mockResolvedValue(fixture);
+        const tx = { $queryRaw: jest.fn().mockResolvedValueOnce([]), $executeRaw: jest.fn() };
+        f.transaction.mockImplementation((callback: (transaction: typeof tx) => Promise<unknown>) => callback(tx));
+
+        await expect(f.service.issue(input)).rejects.toMatchObject({
+            status: 403, response: { code: "ACCESS_DENIED" },
+        });
+        expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+        expect(tx.$executeRaw).not.toHaveBeenCalled();
+        expect(f.client.update).not.toHaveBeenCalled();
     });
 
     it.each([
