@@ -11,10 +11,23 @@
 -- Then run to commit:
 -- psql -X -v ON_ERROR_STOP=1 --single-transaction -f backfill-client-copayment-received-date.sql
 --
--- Record the printed IDs together with the dates written at run time. To roll
--- back, set copayment_received_date to NULL only for a printed ID whose current
--- value still equals the date this run wrote. Never roll back by ID alone:
+-- Record the printed IDs, the date written for each ID, and when the committing run finished.
+--
+-- Lock the client row FOR UPDATE. Check and clear it in that same READ COMMITTED transaction.
+-- Set copayment_received_date to NULL only if the run printed that client ID, the current
+-- value still equals the date it wrote, and neither app writer wrote it after the run finished.
+-- An equal date is not proof. Both writers can save the same date again.
+-- Never roll back by ID alone:
 -- contract creation and receipt issuance also write this column.
+--
+-- Check the writer records for that client, regardless of job status.
+-- For standalone receipts, use message_trigger_job.created_at with standalone_request_id set.
+-- For contract creation, use eformsign_document_job.created_at on contract creation jobs
+-- and eformsign_dispatch_intent.created_at on legacy contract creation intents.
+-- These are not commit times. Account for writes in flight at the backfill commit and for
+-- any gap before the recorded finish time. Missing records or unclear timing cannot rule out a
+-- later write. If you cannot show neither writer saved it, leave the row as is.
+-- A kept date matches the client's own contract, while a cleared date loses what staff confirmed.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL search_path = pg_catalog, public, pg_temp;
 
