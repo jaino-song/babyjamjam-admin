@@ -59,6 +59,8 @@ const SCENARIOS: readonly Scenario[] = [
     { label: "non-leap February 29", pointed: { detailPayload: { fields: fields("25", "2", "29") } }, expected: null },
     { label: "year below range", pointed: { detailPayload: { fields: fields("19", "5", "5") } }, expected: null },
     { label: "year above range", pointed: { detailPayload: { fields: fields("2100", "5", "5") } }, expected: null },
+    { label: "year 2020 is inclusive", pointed: { detailPayload: { fields: fields("20", "1", "1") } }, expected: "2020-01-01" },
+    { label: "year 2099 is inclusive", pointed: { detailPayload: { fields: fields("2099", "12", "31") } }, expected: "2099-12-31" },
     { label: "missing field", pointed: { detailPayload: { fields: fields("26", "3") } }, expected: null },
     { label: "missing fields array", pointed: { detailPayload: {} }, expected: null },
     { label: "fields object", pointed: { detailPayload: { fields: { [FIELD_IDS[0]]: "26" } } }, expected: null },
@@ -71,10 +73,15 @@ const SCENARIOS: readonly Scenario[] = [
     { label: "later contract blocks", other: { createdDate: LATER }, expected: null },
     { label: "later legacy kind with template blocks", other: { createdDate: LATER, documentKind: null, templateId: "qa-service-record" }, expected: null },
     { label: "later legacy kind without template blocks", other: { createdDate: LATER, documentKind: null, templateId: null }, expected: null },
+    { label: "later voided contract blocks", other: { createdDate: LATER, voidedAt: LATER }, expected: null },
+    { label: "later purge-requested contract blocks", other: { createdDate: LATER, permanentPurgeRequestedAt: LATER }, expected: null },
     { label: "same timestamp larger id blocks", other: { createdDate: CONTRACT_DATE }, expected: null },
     { label: "later service case does not block", other: { createdDate: LATER, recordCase: true }, expected: "2026-03-05" },
     { label: "later snapshot kind does not block", other: { createdDate: LATER, documentKind: "service_record_snapshot" }, expected: "2026-03-05" },
     { label: "older contract does not block", other: { createdDate: EARLIER }, expected: "2026-03-05" },
+    { label: "pointed service-record template with receipt fields qualifies", pointed: { templateId: "qa-service-record" }, expected: "2026-03-05" },
+    { label: "pointed service-record template without receipt fields does not fall back to an older contract",
+        pointed: { templateId: "qa-service-record", detailPayload: { fields: [] } }, other: { createdDate: EARLIER }, expected: null },
     { label: "full-width digits", pointed: { detailPayload: { fields: fields("２６", "３", "５") } }, expected: null },
 ];
 
@@ -106,13 +113,13 @@ function executeSql(sql: string) {
 
 describeReal("client copayment received date backfill (executed on PostgreSQL)", () => {
     let db: PrismaClient;
-
-    beforeAll(() => {
-        assertThrowawayTarget();
-        db = new PrismaClient({ datasourceUrl: process.env["DATABASE_URL"] });
-    });
-
-    afterAll(async () => db?.$disconnect());
+    let fixture: Awaited<ReturnType<typeof seedFixtures>> | undefined;
+    let snapshot: string;
+    let before: Snapshot;
+    let after: Snapshot;
+    let repeated: Snapshot;
+    let baselines: ReturnType<typeof parseSummaries>;
+    let reports: ReturnType<typeof parseSummaries>;
 
     async function seedFixtures(tx: Prisma.TransactionClient) {
         const createBranch = (label: string) => tx.branch.create({
@@ -174,88 +181,113 @@ describeReal("client copayment received date backfill (executed on PostgreSQL)",
         return { clients, owner, documentIds, recordIds, branchIds: [branch.id, otherBranch.id] };
     }
 
-    it(`checks ${SCENARIOS.length} client scenarios, write isolation, idempotence and the exact dry run`, async () => {
+    function clientIds() {
+        ok(fixture);
+        return [...fixture.clients.map(({ client }) => client.id), fixture.owner.id];
+    }
+
+    beforeAll(async () => {
+        assertThrowawayTarget();
         const script = readFileSync(SCRIPT, "utf8");
-        // CI may contain committed rows from other suites. Measure their contribution without writing it.
-        const baselines = parseSummaries(executeSql(`BEGIN;\n${script}\n${script}\nROLLBACK;`));
-        expect(baselines).toHaveLength(2);
-        const [baseline, repeatBaseline] = baselines;
-        ok(baseline && repeatBaseline);
-        const { clients: fixtures, owner, documentIds, recordIds, branchIds } = await db.$transaction(seedFixtures);
-        const clients = fixtures.map(({ client }) => client);
-        const clientIds = [...clients.map(({ id }) => id), owner.id];
+        db = new PrismaClient({ datasourceUrl: process.env["DATABASE_URL"] });
+        // CI runs these suites serially but other suites may have committed rows.
+        baselines = parseSummaries(executeSql(`BEGIN;\n${script}\n${script}\nROLLBACK;`));
+        fixture = await db.$transaction(seedFixtures);
+
+        // The interpolated ids are integers returned by PostgreSQL, not fixture payloads or user input.
+        snapshot = `
+            SELECT jsonb_build_object(
+                'clients', (SELECT jsonb_agg(jsonb_build_object(
+                    'id', c.id, 'received_date', c.copayment_received_date,
+                    'remaining_columns', to_jsonb(c) - 'copayment_received_date'
+                ) ORDER BY c.id) FROM client c WHERE c.id IN (${clientIds().join(",")})),
+                'documents', (SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM eformsign_doc d
+                    WHERE d.id IN (${fixture.documentIds.join(",")}))
+            );
+        `;
+        const output = executeSql(`BEGIN;\n${snapshot}\n${script}\n${snapshot}\n${script}\n${snapshot}\nROLLBACK;`);
+        const snapshots: Snapshot[] = output.split("\n").filter((line) => line.startsWith("{"))
+            .map((line) => JSON.parse(line));
+        expect(snapshots).toHaveLength(3);
+        const [startingState, first, second] = snapshots;
+        ok(startingState && first && second);
+        before = startingState;
+        after = first;
+        repeated = second;
+        reports = parseSummaries(output);
+    });
+
+    afterAll(async () => {
         try {
-            // The interpolated ids are integers returned by PostgreSQL, not fixture payloads or user input.
-            const snapshot = `
-                SELECT jsonb_build_object(
-                    'clients', (SELECT jsonb_agg(jsonb_build_object(
-                        'id', c.id, 'received_date', c.copayment_received_date,
-                        'remaining_columns', to_jsonb(c) - 'copayment_received_date'
-                    ) ORDER BY c.id) FROM client c
-                        WHERE c.id IN (${clientIds.join(",")})),
-                    'documents', (SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM eformsign_doc d
-                        WHERE d.id IN (${documentIds.join(",")}))
-                );
-            `;
-            const output = executeSql(`BEGIN;\n${snapshot}\n${script}\n${snapshot}\n${script}\n${snapshot}\nROLLBACK;`);
-            const snapshots: Snapshot[] = output.split("\n").filter((line) => line.startsWith("{"))
-                .map((line) => JSON.parse(line));
-            expect(snapshots).toHaveLength(3);
-            const [before, after, repeated] = snapshots;
-            ok(before && after && repeated);
-            const beforeById = new Map(before.clients.map((row) => [row.id, row.received_date]));
-            const afterById = new Map(after.clients.map((row) => [row.id, row.received_date]));
-            const datesByScenario = (rows: Map<number, string | null>) =>
-                Object.fromEntries(fixtures.map(({ client, scenario }) => [scenario.label, rows.get(client.id)]));
-            expect(datesByScenario(beforeById)).toEqual(
-                Object.fromEntries(SCENARIOS.map(({ label, initial }) => [label, initial ?? null])),
-            );
-            expect(datesByScenario(afterById)).toEqual(
-                Object.fromEntries(SCENARIOS.map(({ label, expected }) => [label, expected])),
-            );
-            expect(afterById.get(owner.id)).toBeNull();
-            const withoutDate = (state: Snapshot) => state.clients.map(({ remaining_columns }) => remaining_columns);
-            expect(withoutDate(after)).toEqual(withoutDate(before));
-            expect(after.documents).toEqual(before.documents);
-            expect(repeated).toEqual(after);
-
-            const expectedIds = fixtures.filter(({ scenario }) =>
-                scenario.expected !== null && scenario.initial === undefined,
-            ).map(({ client }) => client.id).sort((a, b) => a - b);
-            const fixtureIdSet = new Set(clientIds);
-            const fixtureSummary = (summary: ReturnType<typeof parseSummaries>[number], base: typeof baseline) => ({
-                candidates: summary.candidates - base.candidates,
-                updated: summary.updated - base.updated,
-                ids: summary.ids.filter((id) => fixtureIdSet.has(id)),
-            });
-            const expectedSummary = { candidates: 32, updated: 8, ids: expectedIds };
-            const report = parseSummaries(output);
-            expect(report).toHaveLength(2);
-            const [firstRun, secondRun] = report;
-            ok(firstRun && secondRun);
-            expect(fixtureSummary(firstRun, baseline)).toEqual(expectedSummary);
-            expect(fixtureSummary(secondRun, repeatBaseline)).toEqual({ candidates: 24, updated: 0, ids: [] });
-
-            // Match the operator command exactly, including a separate -c for BEGIN and ROLLBACK.
-            const dryRun = runPsql(["-X", "-v", "ON_ERROR_STOP=1", "-c", "BEGIN", "-f", SCRIPT, "-c", "ROLLBACK"]);
-            const dryReport = parseSummaries(dryRun);
-            expect(dryReport).toHaveLength(1);
-            const [drySummary] = dryReport;
-            ok(drySummary);
-            expect(fixtureSummary(drySummary, baseline)).toEqual(expectedSummary);
-            // The snapshots contain fixture data by design, so check only the actual operator stdout.
-            for (const { name, phone } of [...clients, owner]) {
-                expect(dryRun).not.toContain(name);
-                if (phone) expect(dryRun).not.toContain(phone);
+            if (fixture) {
+                await db.$transaction([
+                    db.eformsign_doc.deleteMany({ where: { id: { in: fixture.documentIds } } }),
+                    db.service_record_case.deleteMany({ where: { id: { in: fixture.recordIds } } }),
+                    db.client.deleteMany({ where: { id: { in: clientIds() } } }),
+                    db.branch.deleteMany({ where: { id: { in: fixture.branchIds } } }),
+                ]);
             }
-            expect(JSON.parse(executeSql(snapshot))).toEqual(before);
         } finally {
-            await db.$transaction([
-                db.eformsign_doc.deleteMany({ where: { id: { in: documentIds } } }),
-                db.service_record_case.deleteMany({ where: { id: { in: recordIds } } }),
-                db.client.deleteMany({ where: { id: { in: clientIds } } }),
-                db.branch.deleteMany({ where: { id: { in: branchIds } } }),
-            ]);
+            await db?.$disconnect();
         }
+    });
+
+    function expectedIds() {
+        ok(fixture);
+        return fixture.clients.filter(({ scenario }) => scenario.expected !== null && scenario.initial === undefined)
+            .map(({ client }) => client.id).sort((a, b) => a - b);
+    }
+
+    type Summary = ReturnType<typeof parseSummaries>[number];
+    function fixtureSummary(summary: Summary | undefined, baseline: Summary | undefined) {
+        ok(summary && baseline);
+        const fixtureIdSet = new Set(clientIds());
+        return {
+            candidates: summary.candidates - baseline.candidates,
+            updated: summary.updated - baseline.updated,
+            ids: summary.ids.filter((id) => fixtureIdSet.has(id)),
+        };
+    }
+
+    it.each(SCENARIOS)("$label", ({ label, initial, expected }) => {
+        const client = fixture?.clients.find(({ scenario }) => scenario.label === label)?.client;
+        ok(client);
+        expect(before.clients.find(({ id }) => id === client.id)?.received_date).toBe(initial ?? null);
+        expect(after.clients.find(({ id }) => id === client.id)?.received_date).toBe(expected);
+    });
+
+    it("leaves every other client column and all fixture documents unchanged", () => {
+        ok(fixture);
+        const withoutDate = (state: Snapshot) => state.clients.map(({ remaining_columns }) => remaining_columns);
+        expect(withoutDate(after)).toEqual(withoutDate(before));
+        expect(after.clients.find(({ id }) => id === fixture?.owner.id)?.received_date).toBeNull();
+        expect(after.documents).toEqual(before.documents);
+    });
+
+    it("reports fixture candidate and write counts with exactly the updated fixture IDs in order", () => {
+        expect(baselines).toHaveLength(2);
+        expect(reports).toHaveLength(2);
+        expect(fixtureSummary(reports[0], baselines[0])).toEqual({ candidates: 38, updated: 11, ids: expectedIds() });
+    });
+
+    it("reruns in the same transaction without updating a fixture", () => {
+        expect(fixtureSummary(reports[1], baselines[1])).toEqual({ candidates: 27, updated: 0, ids: [] });
+        expect(repeated).toEqual(after);
+    });
+
+    it("the exact operator dry run reports the same results without leaking fixture names or phones, then rolls back", () => {
+        ok(fixture);
+        const beforeDryRun: Snapshot = JSON.parse(executeSql(snapshot));
+        // Match the header exactly, including a separate -c for BEGIN and ROLLBACK.
+        const dryRun = runPsql(["-X", "-v", "ON_ERROR_STOP=1", "-c", "BEGIN", "-f", SCRIPT, "-c", "ROLLBACK"]);
+        const dryReport = parseSummaries(dryRun);
+        expect(dryReport).toHaveLength(1);
+        expect(fixtureSummary(dryReport[0], baselines[0])).toEqual({ candidates: 38, updated: 11, ids: expectedIds() });
+        for (const { name, phone } of [...fixture.clients.map(({ client }) => client), fixture.owner]) {
+            expect(dryRun).not.toContain(name);
+            if (phone) expect(dryRun).not.toContain(phone);
+        }
+        expect(beforeDryRun).toEqual(before);
+        expect(JSON.parse(executeSql(snapshot))).toEqual(beforeDryRun);
     });
 });

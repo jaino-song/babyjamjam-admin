@@ -1,9 +1,15 @@
 -- Operator only. Fill missing client copayment dates from the usable fields of
 -- the pointed-at contract. Report client candidates, writes, and updated IDs.
 --
--- Unlike the app, a newer untyped service-record template blocks the backfill.
--- A pointed-at contract tagged with a service-record template can qualify only
--- if it carries the three valid receipt fields unique to the contract form.
+-- Unlike the app, a newer row with NULL document_kind blocks the backfill
+-- even if it uses a service-record template. A pointed-at row marked contract
+-- can qualify despite its service-record template only if it carries all three
+-- valid copayment fields unique to the contract form.
+--
+-- From this file's directory, dry-run first to see counts and IDs without saving:
+-- psql -X -v ON_ERROR_STOP=1 -c 'BEGIN' -f backfill-client-copayment-received-date.sql -c 'ROLLBACK'
+-- Then run to commit:
+-- psql -X -v ON_ERROR_STOP=1 --single-transaction -f backfill-client-copayment-received-date.sql
 --
 -- Record the printed IDs together with the dates written at run time. To roll
 -- back, set copayment_received_date to NULL only for a printed ID whose current
