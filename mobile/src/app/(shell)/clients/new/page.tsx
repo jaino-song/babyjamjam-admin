@@ -13,7 +13,6 @@ import type { NormalizedApiError } from "@babyjamjam/shared/errors/problem-detai
 import { useState, useMemo, useEffect, useRef, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ChevronLeft, X } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
 import {
   findOutOfPocketPriceInfo,
   formatOutOfPocketDurationLabel,
@@ -22,7 +21,6 @@ import { useClient, useCreateClient, useUpdateClient } from "@/hooks/useClients"
 import { useNavigationPending } from "@/hooks/use-navigation-pending";
 import { toast } from "@/hooks/use-toast";
 import {
-  useAllVoucherPrices,
   useOutOfPocketPriceInfos,
   useVoucherPriceInfos,
   useVoucherYears,
@@ -84,7 +82,7 @@ import { useClientDialogStore } from "@/stores/client-dialog-store";
 import { useClientWizardStore } from "@/stores/client-wizard-store";
 import { useLocale } from "@/providers/LocaleProvider";
 import { t } from "@/lib/i18n/translations";
-import { formatKoreanPhoneNumber, normalizeKoreanPhoneDigits } from "@/lib/phone";
+import { formatKoreanPhoneNumber } from "@/lib/phone";
 import voucherOptions from "@/components/app/messages/templates/json/voucher.json";
 import {
   isStrictIsoDate,
@@ -92,8 +90,6 @@ import {
   toIsoDate,
 } from "@/lib/contracts/date-input";
 import { parsePositiveIntQueryParam } from "@/lib/query-params";
-import { buildClientEditPrefillFromEformsignDocument } from "@/lib/eformsign/client-prefill";
-import { eformsignApi } from "@/services/api";
 import { cn } from "@/lib/utils";
 import { useFieldMessages } from "@/hooks/use-field-messages";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
@@ -141,7 +137,6 @@ const VOUCHER_TYPE_SELECT_OPTIONS = Object.entries(voucherOptions.voucherOptions
     })),
   }),
 );
-const VOUCHER_TYPE_OPTIONS = VOUCHER_TYPE_SELECT_OPTIONS.flatMap((group) => group.options);
 // As on desktop, selectable D codes are appended to voucher.json. Admission still uses the price catalog.
 const D_VOUCHER_TYPE_OPTIONS = [1, 2].map((subcode) => ({
   label: `사태아 이상 또는 중증 삼태아 이상 (인력${subcode === 1 ? 2 : 4})`,
@@ -255,34 +250,6 @@ const isoOrNull = (value: string | null | undefined): string | null => {
   return normalized || null;
 };
 
-
-const normalizeOptionToken = (value: string): string => value.replace(/[\s_-]+/g, "").toLowerCase();
-
-const resolveVoucherTypeValue = (value: string | null | undefined): string | undefined => {
-  const normalized = normalizeOptionToken(value ?? "");
-  if (!normalized) return undefined;
-
-  return VOUCHER_TYPE_OPTIONS.find((option) => (
-    normalizeOptionToken(option.value) === normalized ||
-    normalizeOptionToken(option.label) === normalized
-  ))?.value;
-};
-
-const findEmployeeByContractPrefill = (
-  employees: readonly Employee[],
-  name: string | undefined,
-  phone: string | undefined,
-): Employee | undefined => {
-  if (!name) return undefined;
-  const trimmedName = name.trim();
-  const phoneDigits = normalizeKoreanPhoneDigits(phone);
-
-  return employees.find((employee) => {
-    if (employee.name.trim() !== trimmedName) return false;
-    return !phoneDigits || normalizeKoreanPhoneDigits(employee.phone) === phoneDigits;
-  }) ?? employees.find((employee) => employee.name.trim() === trimmedName);
-};
-
 const normalizePriceDigits = (value: string | null | undefined): string => (value ?? "").replace(/\D/g, "");
 
 const findVoucherPriceByAmounts = (
@@ -324,7 +291,7 @@ export default function NewClientPage() {
   const isLoadingEditForm = isEditMode && !editingClient;
   const allocationSnapshot = editingClient && hasClientAllocationProjection(editingClient) ? editingClient : undefined;
   const allocationVersion = allocationSnapshot?.allocationVersion;
-  const { data: employees = [], isLoading: isEmployeesLoading } = useEmployees({
+  const { data: employees = [] } = useEmployees({
     refetchOnMount: "always",
   });
   const store = useClientWizardStore();
@@ -415,12 +382,6 @@ export default function NewClientPage() {
     () => voucherYears.map((year) => ({ value: String(year), label: `${year}년` })),
     [voucherYears],
   );
-  const voucherLookupYear = isEditMode ? resolvedVoucherYear : undefined;
-  const {
-    data: allVoucherPrices = [],
-    isLoading: isAllVoucherPricesLoading,
-    isFetching: isAllVoucherPricesFetching,
-  } = useAllVoucherPrices(voucherLookupYear);
   const prefillName = useClientDialogStore((s) => s.prefillName);
   const prefillClient = useClientDialogStore((s) => s.prefillClient);
   const clearPrefillName = useClientDialogStore((s) => s.clearPrefillName);
@@ -457,8 +418,6 @@ export default function NewClientPage() {
   const [hasUnknownMutationOutcome, setHasUnknownMutationOutcome] = useState(false);
   const lastInitializedFormKeyRef = useRef<string | null>(null);
   const lastHydratedIdRef = useRef<number | null>(null);
-  const lastHydratedContractDocIdRef = useRef<string | null>(null);
-  const pendingContractSecondaryIdRef = useRef<number | null>(null);
   const hasUserEditedServicePeriodRef = useRef(false);
   // A service-day switch was flipped. It re-runs the auto end date like a duration change does, but it is
   // not a price edit, so it must not flip `hasUserEditedServicePeriodRef` (which re-baselines the prices).
@@ -477,19 +436,6 @@ export default function NewClientPage() {
   } | null>(null);
   const submissionInFlightRef = useRef(false);
   const errorSummaryRef = useRef<HTMLDivElement>(null);
-
-  const { data: editingContractDocument } = useQuery({
-    queryKey: ["eformsign-docs", "document", editingClient?.eDocId],
-    queryFn: async () => {
-      const documentId = editingClient?.eDocId;
-      if (!documentId) {
-        throw new Error("documentId is required");
-      }
-      return eformsignApi.getDocument(documentId);
-    },
-    enabled: Boolean(isEditMode && editingClient?.eDocId),
-    staleTime: 1000 * 60,
-  });
 
   const phoneDigits = useMemo(() => store.phone.replace(/\D/g, ""), [store.phone]);
   const originalPhoneDigits = useMemo(
@@ -530,8 +476,6 @@ export default function NewClientPage() {
     if (lastInitializedFormKeyRef.current === formSessionKey) return;
     lastInitializedFormKeyRef.current = formSessionKey;
     lastHydratedIdRef.current = null;
-    lastHydratedContractDocIdRef.current = null;
-    pendingContractSecondaryIdRef.current = null;
     hasUserEditedServicePeriodRef.current = false;
     serviceDaysEditedRef.current = false;
     editBaselineRef.current = null;
@@ -718,108 +662,6 @@ export default function NewClientPage() {
   useEffect(() => {
     latestProviderCapacity.current = providerCapacity;
   }, [providerCapacity]);
-  useEffect(() => {
-    if (!editingClient?.eDocId || !editingContractDocument) return;
-    if (lastHydratedContractDocIdRef.current !== editingClient.eDocId) {
-      const prefill = buildClientEditPrefillFromEformsignDocument(editingContractDocument);
-      const hasPricePrefill = Boolean(prefill.fullPrice || prefill.grant || prefill.actualPrice);
-      const initialVoucherType = resolveVoucherTypeValue(prefill.type);
-      const canPrefillStaff = editingClient.serviceStatus !== "terminated";
-      const hydratedStore = useClientWizardStore.getState();
-      const canPrefillPrimary = canPrefillStaff && hydratedStore.primaryEmployeeId == null && prefill.primaryEmployeeName;
-      const canPrefillSecondary = canPrefillStaff && hydratedStore.secondaryEmployeeId == null && prefill.secondaryEmployeeName;
-
-      if ((canPrefillPrimary || canPrefillSecondary) && isEmployeesLoading) {
-        return;
-      }
-
-      if (
-        hasPricePrefill &&
-        (isAllVoucherPricesLoading || isAllVoucherPricesFetching || allVoucherPrices.length === 0)
-      ) {
-        return;
-      }
-
-      lastHydratedContractDocIdRef.current = editingClient.eDocId;
-
-      const matchedVoucherPrice = hasPricePrefill
-        ? findVoucherPriceByAmounts(allVoucherPrices, prefill)
-        : undefined;
-      const matchedDuration = matchedVoucherPrice?.duration ? Number(matchedVoucherPrice.duration) : undefined;
-      const voucherType = initialVoucherType ?? resolveVoucherTypeValue(matchedVoucherPrice?.type);
-      const voucherDuration = Number.isFinite(matchedDuration) ? matchedDuration : prefill.duration;
-
-      if (!hydratedStore.birthday && prefill.birthday) setField("birthday", normalizeBirthdayIsoDate(prefill.birthday) ?? prefill.birthday);
-      if (!hydratedStore.dueDate && prefill.dueDate) setField("dueDate", toIsoDate(prefill.dueDate));
-      if (!hydratedStore.address && prefill.address) setField("address", prefill.address);
-      if (!hydratedStore.phone && prefill.phone) setField("phone", prefill.phone);
-      if (!hydratedStore.type && voucherType) setField("type", voucherType);
-      if (hydratedStore.duration == null && voucherDuration != null) setField("duration", voucherDuration);
-      if (!hydratedStore.fullPrice && prefill.fullPrice) setField("fullPrice", prefill.fullPrice);
-      if (!hydratedStore.grant && prefill.grant) setField("grant", prefill.grant);
-      if (!hydratedStore.actualPrice && prefill.actualPrice) setField("actualPrice", prefill.actualPrice);
-      if (!hydratedStore.startDate && prefill.startDate) setField("startDate", toIsoDate(prefill.startDate));
-      if (!hydratedStore.endDate && prefill.endDate && !hasUserEditedServicePeriodRef.current) {
-        setField("endDate", toIsoDate(prefill.endDate));
-      }
-      if (canPrefillPrimary) {
-        const primary = findEmployeeByContractPrefill(employees, prefill.primaryEmployeeName, prefill.primaryEmployeePhone);
-        const assignedIds = [hydratedStore.secondaryEmployeeId, ...Object.values(hydratedStore.babyDraft.extraProviders)];
-        if (primary && !assignedIds.includes(primary.id)) setField("primaryEmployeeId", primary.id);
-      }
-      if (canPrefillSecondary) {
-        const secondary = findEmployeeByContractPrefill(employees, prefill.secondaryEmployeeName, prefill.secondaryEmployeePhone);
-        pendingContractSecondaryIdRef.current = secondary?.id ?? null;
-      }
-      if (hasPricePrefill) {
-        setPricesManuallyEdited(true);
-      }
-    }
-
-    const secondaryId = pendingContractSecondaryIdRef.current;
-    if (secondaryId === null) return;
-    const hydratedStore = useClientWizardStore.getState();
-    // Settle the contract's type and end date before applying any pending staff.
-    if (hydratedStore.type !== store.type || hydratedStore.endDate !== store.endDate) return;
-
-    pendingContractSecondaryIdRef.current = null;
-    // Allocation-aware edits require the user to pick the secondary explicitly.
-    if (showsVoucherAllocation) return;
-
-    const assignedIds = [hydratedStore.primaryEmployeeId, ...Object.values(hydratedStore.babyDraft.extraProviders)];
-    if (
-      hydratedStore.primaryEmployeeId != null &&
-      hydratedStore.secondaryEmployeeId == null &&
-      !assignedIds.includes(secondaryId)
-    ) {
-      setField("secondaryEmployeeId", secondaryId);
-    }
-  }, [
-    editingClient,
-    editingContractDocument,
-    allVoucherPrices,
-    employees,
-    isAllVoucherPricesFetching,
-    isAllVoucherPricesLoading,
-    isEmployeesLoading,
-    setField,
-    setPricesManuallyEdited,
-    showsVoucherAllocation,
-    store.actualPrice,
-    store.address,
-    store.birthday,
-    store.dueDate,
-    store.duration,
-    store.endDate,
-    store.fullPrice,
-    store.grant,
-    store.phone,
-    store.primaryEmployeeId,
-    store.secondaryEmployeeId,
-    store.startDate,
-    store.type,
-  ]);
-
   useEffect(() => {
     if (phoneDigits.length !== 11) {
       return;
@@ -1134,7 +976,6 @@ export default function NewClientPage() {
   };
 
   const changeProvider = (slot: ProviderSlot, employeeId: number | null) => {
-    if (slot === 1) pendingContractSecondaryIdRef.current = null;
     if (isEditMode && !allocationSnapshot) {
       if (slot === 0 || slot === 1) setField(CLIENT_PROVIDER_FIELDS[slot], employeeId);
       return;
@@ -1614,7 +1455,15 @@ export default function NewClientPage() {
         // Send only what the user changed since the form was opened; see `editBaselineRef`.
         updateDto = buildClientUpdatePayload({
           baseline: editBaseline,
-          current: currentForm,
+          current: {
+            ...currentForm,
+            primaryEmployeeId: getProviderSlotView({
+              slot: 0, capacity: providerCapacity, hasHistoricalEmployee: Boolean(historicalStaff?.[0]),
+            }) === "autocomplete" ? currentForm.primaryEmployeeId : editBaseline.primaryEmployeeId,
+            secondaryEmployeeId: getProviderSlotView({
+              slot: 1, capacity: providerCapacity, hasHistoricalEmployee: Boolean(historicalStaff?.[1]),
+            }) === "autocomplete" ? currentForm.secondaryEmployeeId : editBaseline.secondaryEmployeeId,
+          },
           allowBusinessDayMismatch: hasMismatch && confirmedPeriod === periodKey,
           allocation: submittedAllocation && allocationVersion
             ? { ...submittedAllocation, expectedAllocationVersion: allocationVersion }

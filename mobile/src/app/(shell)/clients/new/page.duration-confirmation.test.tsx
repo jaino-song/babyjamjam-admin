@@ -14,8 +14,6 @@ const mockUpdateClient = jest.fn();
 const mockPush = jest.fn();
 let mockSearchParams = new URLSearchParams();
 let mockEditingClient: Client | undefined;
-let mockEditingContractDocument: object | undefined;
-let mockLatePrefill: Record<string, unknown> = {};
 let mockEmployees: Array<{
   id: number;
   name: string;
@@ -34,10 +32,6 @@ jest.mock("next/navigation", () => ({
   useSearchParams: () => mockSearchParams,
 }));
 
-jest.mock("@tanstack/react-query", () => ({
-  useQuery: () => ({ data: mockEditingContractDocument }),
-}));
-
 jest.mock("@/hooks/useClients", () => ({
   useClient: () => ({ data: mockEditingClient }),
   useCreateClient: () => ({ isPending: false, mutateAsync: mockCreateClient }),
@@ -49,7 +43,6 @@ jest.mock("@/hooks/useEmployees", () => ({
 }));
 
 jest.mock("@/hooks/useVoucherData", () => ({
-  useAllVoucherPrices: () => ({ data: mockEmptyPrices, isLoading: false, isFetching: false }),
   useOutOfPocketPriceInfos: () => ({
     data: mockOutOfPocketPrices,
     isLoading: false,
@@ -89,14 +82,6 @@ jest.mock("@/hooks/use-navigation-pending", () => ({
 
 jest.mock("@/lib/api/client", () => ({
   api: { get: jest.fn() },
-}));
-
-jest.mock("@/services/api", () => ({
-  eformsignApi: { getDocument: jest.fn() },
-}));
-
-jest.mock("@/lib/eformsign/client-prefill", () => ({
-  buildClientEditPrefillFromEformsignDocument: () => mockLatePrefill,
 }));
 
 const initialForm = {
@@ -177,8 +162,6 @@ describe("mobile client service date confirmation", () => {
     mockPush.mockReset();
     mockSearchParams = new URLSearchParams();
     mockEditingClient = undefined;
-    mockEditingContractDocument = undefined;
-    mockLatePrefill = {};
     mockEmployees = [];
     act(() => useClientDialogStore.getState().reset());
     useClientWizardStore.getState().reset();
@@ -536,60 +519,19 @@ describe("mobile client service date confirmation", () => {
     await waitFor(() => expect(endDateInput).toHaveValue(calcEndDateBusinessDays("2026-09-04", 15)));
   });
 
-  it("keeps a manual end-date clear after late contract-document hydration", async () => {
-    mockSearchParams = new URLSearchParams("clientId=7");
-    mockEditingClient = { ...editingClient(), eDocId: "late-contract-document" };
-    const view = render(<NewClientPage />);
-
-    await waitFor(() => expect(useClientWizardStore.getState().endDate).toBe("2026-09-08"));
-    act(() => useClientWizardStore.getState().setCurrentStep(2));
-    mockEditingContractDocument = {};
-    view.rerender(<NewClientPage />);
-
-    const endDateInput = screen.getByDisplayValue("2026-09-08");
-    fireEvent.change(endDateInput, { target: { value: "" } });
-    expect(endDateInput).toHaveValue("");
-  });
-
-  it("keeps a manual end-date clear when the pending contract document resolves afterward", async () => {
-    mockSearchParams = new URLSearchParams("clientId=7");
-    mockEditingClient = { ...editingClient(), eDocId: "pending-contract-document" };
-    const view = render(<NewClientPage />);
-
-    await waitFor(() => expect(useClientWizardStore.getState().endDate).toBe("2026-09-08"));
-    act(() => useClientWizardStore.getState().setCurrentStep(2));
-    const endDateInput = screen.getByDisplayValue("2026-09-08");
-    fireEvent.change(endDateInput, { target: { value: "" } });
-    expect(endDateInput).toHaveValue("");
-
-    mockLatePrefill = { endDate: "2026-09-10" };
-    mockEditingContractDocument = {};
-    view.rerender(<NewClientPage />);
-
-    await waitFor(() => expect(endDateInput).toHaveValue(""));
-  });
-
-  it("keeps cached client dates when the client and contract queries are ready on first render", async () => {
+  it("keeps cached client dates when the client query is ready on first render", async () => {
     mockSearchParams = new URLSearchParams("clientId=7");
     mockEditingClient = {
       ...editingClient(),
-      eDocId: "cached-contract-document",
       dueDate: "",
       startDate: "2026-09-01",
       endDate: "2026-09-22",
-    };
-    mockEditingContractDocument = { id: "cached-contract-document" };
-    mockLatePrefill = {
-      dueDate: "2026-08-11",
-      startDate: "2026-09-03",
-      endDate: "2026-09-08",
     };
 
     render(<NewClientPage />);
 
     await waitFor(() => expect(useClientWizardStore.getState().startDate).toBe("2026-09-01"));
     expect(useClientWizardStore.getState().endDate).toBe("2026-09-22");
-    expect(useClientWizardStore.getState().dueDate).toBe("2026-08-11");
   });
 
   it("requires edit confirmation and prevents duplicate confirmed submissions", async () => {

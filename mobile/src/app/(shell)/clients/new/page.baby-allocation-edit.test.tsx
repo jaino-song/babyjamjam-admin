@@ -1,4 +1,3 @@
-import { useLayoutEffect, useReducer } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createProblemDetails } from "@babyjamjam/shared";
@@ -8,6 +7,7 @@ import { clientQueryKeys } from "@/hooks/useClients";
 import { voucherQueryKeys } from "@/hooks/useVoucherData";
 import { api } from "@/lib/api/client";
 import type { Client, UpdateClientDto } from "@/lib/client/types";
+import type { EformsignDocument } from "@/lib/eformsign/types";
 import { eformsignApi } from "@/services/api";
 import { useClientWizardStore as store } from "@/stores/client-wizard-store";
 
@@ -17,23 +17,19 @@ const mockUpdateClient = jest.fn();
 const mockPush = jest.fn();
 const mockSearchParams = new URLSearchParams("clientId=7");
 const mockEmployees = [
-  { id: 11, name: "박주", phone: "01000000011" },
-  { id: 12, name: "김보조", phone: "01000000012" },
-  { id: 13, name: "이보조", phone: "01000000013" },
-  { id: 14, name: "최보조", phone: "01000000014" },
-  { id: 15, name: "새담당", phone: "01000000015" },
+  { id: 11, name: "박주", phone: "01000000011", workArea: [] },
+  { id: 12, name: "김보조", phone: "01000000012", workArea: [] },
+  { id: 13, name: "이보조", phone: "01000000013", workArea: [] },
+  { id: 14, name: "최보조", phone: "01000000014", workArea: [] },
+  { id: 15, name: "새담당", phone: "01000000015", workArea: [] },
 ];
 const mockYears = [2026];
 const mockPrices = Object.fromEntries(["A가1형", "B가1형", "B가2형", "D가2형"].map((type) => [
   type, [{ type, duration: "10", fullPrice: "100", grant: "75", actualPrice: "25" }],
 ]));
 const mockEmpty: never[] = [];
-let mockContractPrefill: Record<string, unknown>;
-let mockEmployeesLoading: boolean;
-let mockMissingCatalogYear: number | undefined;
 let mockUseVoucherPriceQuery: boolean;
 let mockUseRealProviderPicker: boolean;
-const mockBuildClientEditPrefill = jest.fn(() => mockContractPrefill);
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush }),
@@ -46,8 +42,8 @@ jest.mock("@/hooks/useClients", () => ({
 }));
 jest.mock("@/hooks/useEmployees", () => ({
   useEmployees: () => ({
-    data: mockEmployeesLoading ? undefined : mockEmployees,
-    isLoading: mockEmployeesLoading,
+    data: mockEmployees,
+    isLoading: false,
     refetch: jest.fn(),
   }),
 }));
@@ -55,12 +51,12 @@ jest.mock("@/hooks/useVoucherData", () => {
   const actual = jest.requireActual<typeof import("@/hooks/useVoucherData")>("@/hooks/useVoucherData");
   return {
     ...actual,
-    useAllVoucherPrices: () => ({ data: mockEmpty }),
+    useAllVoucherPrices: () => ({ data: mockPrices["B가2형"] }),
     useOutOfPocketPriceInfos: () => ({ data: mockEmpty }),
     useVoucherPriceInfos(type: string, year: number) {
       const query = actual.useVoucherPriceInfos(mockUseVoucherPriceQuery ? type : "", year);
       if (mockUseVoucherPriceQuery) return query;
-      return { data: year === mockMissingCatalogYear ? mockEmpty : mockPrices[type] };
+      return { data: mockPrices[type] };
     },
   };
 });
@@ -73,9 +69,6 @@ jest.mock("@/hooks/use-navigation-pending", () => ({
 }));
 jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn() } }));
 jest.mock("@/services/api", () => ({ eformsignApi: { getDocument: jest.fn() } }));
-jest.mock("@/lib/eformsign/client-prefill", () => ({
-  buildClientEditPrefillFromEformsignDocument: () => mockBuildClientEditPrefill(),
-}));
 jest.mock("@/components/app/clients/client-baby-allocation", () => {
   const actual = jest.requireActual<typeof import("@/components/app/clients/client-baby-allocation")>(
     "@/components/app/clients/client-baby-allocation",
@@ -152,21 +145,6 @@ function confirmed(overrides: Partial<Client> = {}): Client {
   };
 }
 
-function legacy(overrides: Partial<Client> = {}): Client {
-  return confirmed({
-    secondaryEmployee: null,
-    fetalType: undefined,
-    fetalConfirmation: undefined,
-    babyCount: undefined,
-    babies: undefined,
-    providers: undefined,
-    historicalMaxOrdinal: undefined,
-    babyAssignments: undefined,
-    allocationVersion: undefined,
-    ...overrides,
-  });
-}
-
 function unconfirmed(overrides: Partial<Client> = {}): Client {
   return confirmed({
     fetalType: null, fetalConfirmation: "UNCONFIRMED", babyCount: 0, babies: [], babyAssignments: [], historicalMaxOrdinal: 0,
@@ -224,12 +202,6 @@ async function saved() {
   return dto();
 }
 
-function signedContract(prefill: Record<string, unknown>) {
-  mockContractPrefill = prefill;
-  getContract.mockResolvedValue({} as Awaited<ReturnType<typeof eformsignApi.getDocument>>);
-  return { eDocId: "contract", hasSigned: true };
-}
-
 function rejectAllocation(pointer: string) {
   const data = createProblemDetails({
     code: "REQUEST_CONFLICT",
@@ -250,12 +222,8 @@ beforeEach(() => {
     return get(...args);
   });
   getContract.mockReset();
-  mockContractPrefill = {};
-  mockEmployeesLoading = false;
-  mockMissingCatalogYear = undefined;
   mockUseVoucherPriceQuery = false;
   mockUseRealProviderPicker = false;
-  mockBuildClientEditPrefill.mockClear();
   allocationBodySizeCheck.mockReset().mockImplementation(realAllocationBodySizeCheck);
   mockUpdateClient.mockReset().mockResolvedValue({ id: 7 });
   mockPush.mockClear();
@@ -378,153 +346,12 @@ it("does not resurrect historical staff of a terminated client", async () => {
   expect(await saved()).toEqual({});
 });
 
-it("a contract prefill does not fill staff for a terminated client", async () => {
-  mockContractPrefill = { primaryEmployeeName: "새담당", secondaryEmployeeName: "이보조", address: "계약서 주소" };
-  getContract.mockResolvedValue({} as Awaited<ReturnType<typeof eformsignApi.getDocument>>);
-  await open({ ...terminated(), eDocId: "contract", address: null });
-  await waitFor(() => expect(field("address")).toHaveValue("계약서 주소"));
-  go(1);
-  expect(screen.getByLabelText("주 제공인력")).toHaveValue("박주");
-  expect(screen.getByLabelText("보조 제공인력 1")).toHaveValue("김보조");
-  go(2);
-  save();
-  expect(await saved()).toEqual({ address: "계약서 주소" });
-});
-
-it("saves the contract type and a manually picked secondary as a version-guarded allocation", async () => {
-  await open(confirmed({
-    ...signedContract({ type: "B가2형", secondaryEmployeeName: "새담당" }),
-    type: null,
-    providers: [providers[0]],
-    babyAssignments: twins.map((baby) => ({ ...baby, providerSlot: 0 })),
-  }));
-  go(1);
-  await waitFor(() => expect(screen.getByRole("combobox", { name: "바우처 유형" })).toHaveValue("B가2형"));
-  expect(provider(1)).toHaveDisplayValue("미배정");
-  choose(provider(1), "15");
-  go(2);
-  save();
-  expect(await saved()).toEqual({
-    type: "B가2형",
-    fetalType: "TWINS",
-    babyCount: 2,
-    providers: [providers[0], { slot: 1, employeeId: 15 }],
-    voucherIssuanceYear: 2026,
-    babyAssignments: [{ babyId: "saved-1", providerSlot: 0 }, { babyId: "saved-2", providerSlot: 0 }],
-    expectedAllocationVersion: "opening-version",
-  });
-  expect(dto()).not.toHaveProperty("secondaryEmployeeId");
-});
-
-it("prefills and saves only the primary for an UNCONFIRMED voucher client", async () => {
-  mockUseRealProviderPicker = true;
-  await open(unconfirmed({
-    ...signedContract({ primaryEmployeeName: "새담당", secondaryEmployeeName: "이보조" }),
-    providers: [],
-  }));
-  go(1);
-  await waitFor(() => expect(provider(0)).toHaveDisplayValue("새담당"));
-  expect(provider(1)).toBeEnabled();
-  expect(provider(1)).toHaveValue("");
-  go(2);
-  save();
-  expect(await saved()).toEqual({ primaryEmployeeId: 15 });
-});
-
-it("prefills and saves only the primary for a CONFIRMED twin client", async () => {
-  await open(confirmed({
-    ...signedContract({ primaryEmployeeName: "새담당", secondaryEmployeeName: "이보조" }),
-    providers: [],
-    babyAssignments: twins.map((baby) => ({ ...baby, providerSlot: null })),
-  }));
-  go(1);
-  await waitFor(() => expect(provider(0)).toHaveDisplayValue("새담당"));
-  expect(provider(1)).toBeEnabled();
-  expect(provider(1)).toHaveDisplayValue("미배정");
-  go(2);
-  save();
-  const body = await saved();
-  expect(body).toMatchObject({
-    fetalType: "TWINS",
-    babyCount: 2,
-    voucherIssuanceYear: 2026,
-    expectedAllocationVersion: "opening-version",
-  });
-  expect(body.providers).toEqual([{ slot: 0, employeeId: 15 }]);
-  expect(body).not.toHaveProperty("secondaryEmployeeId");
-});
-
-it.each([
-  { scenario: "no contract primary", primary: undefined },
-  { scenario: "an unmatched contract primary", primary: "미등록 담당" },
-])("drops a legacy contract secondary without a primary ($scenario)", async ({ primary }) => {
-  await open(legacy({
-    ...signedContract({ primaryEmployeeName: primary, secondaryEmployeeName: "이보조" }),
-    primaryEmployee: null,
-  }));
-  await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalled());
-  go(1);
-  expect(provider(0)).toHaveDisplayValue("미배정");
-  expect(provider(1)).toHaveDisplayValue("미배정");
-  go(2);
-  save();
-  expect(await saved()).toEqual({});
-});
-
-it("does not prefill a legacy contract secondary for a terminated client", async () => {
-  await open(legacy({
-    ...signedContract({ secondaryEmployeeName: "이보조" }),
-    serviceStatus: "terminated",
-  }));
-  await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalled());
-  go(1);
-  expect(provider(0)).toHaveDisplayValue("박주");
-  expect(provider(1)).toHaveDisplayValue("미배정");
-  go(2);
-  save();
-  expect(await saved()).toEqual({});
-});
-
-it("keeps an occupied legacy secondary slot when the contract names another person", async () => {
-  await open(legacy({
-    ...signedContract({ secondaryEmployeeName: "이보조" }),
-    secondaryEmployee: mockEmployees[1],
-  }));
-  await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalled());
-  go(1);
-  expect(provider(1)).toHaveDisplayValue("김보조");
-  go(2);
-  save();
-  expect(await saved()).toEqual({});
-});
-
-it("does not prefill a legacy secondary who is already the primary", async () => {
-  await open(legacy(signedContract({ secondaryEmployeeName: "박주" })));
-  await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalled());
-  go(1);
-  expect(provider(0)).toHaveDisplayValue("박주");
-  expect(provider(1)).toHaveDisplayValue("미배정");
-  go(2);
-  save();
-  expect(await saved()).toEqual({});
-});
-
 function deferVoucherYears() {
   let resolveYears: (years: number[]) => void = () => { throw new Error("Voucher years were not requested"); };
   getYears.mockImplementationOnce(() => new Promise((resolve) => {
     resolveYears = (years) => resolve({ data: years });
   }));
   return (years: number[]) => resolveYears(years);
-}
-
-async function openWithContractSecondary(type: string) {
-  const view = await open(unconfirmed({
-    ...signedContract({ secondaryEmployeeName: "이보조" }),
-    type,
-    providers: [providers[0]],
-  }));
-  await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalled());
-  return view;
 }
 
 it("opens and saves an out-of-pocket address edit while voucher years are pending", async () => {
@@ -587,12 +414,10 @@ async function openConfirmedWithCatalog(initialCatalog: "admitting" | "empty" | 
     finishPriceLookup = () => resolve({ data: finallyAdmitted ? mockPrices[type] : [] });
   }));
   await open(confirmed({
-    ...signedContract({ secondaryEmployeeName: "이보조" }),
     secondaryEmployee: null,
     providers: [providers[0]],
     babyAssignments: twins.map((baby) => ({ ...baby, providerSlot: 0 })),
   }), queryClient);
-  await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalled());
   expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status).toBe("pending");
   expect(queryClient.getQueryState(initialPriceKey)?.status).toBe(initialCatalog === "loading" ? "pending" : "success");
   return async () => {
@@ -681,302 +506,172 @@ it.each(["empty", "loading"] as const)(
   },
 );
 
-describe("contract secondary prefill state matrix", () => {
-  const rows = (["none", "unconfirmed", "confirmed"] as const).flatMap((projection) =>
-    (["B가1형", "B가2형"] as const).flatMap((type) =>
-      (["pending", "empty", "admitting"] as const).flatMap((price) =>
-        (["pending", "resolved"] as const).map((years) => ({ projection, type, price, years })),
-      ),
-    ),
-  );
-
-  function refusalMessages() {
-    // A refusal can be a field message on the provider step or a save-summary alert.
-    const describedErrors = [...document.querySelectorAll('[aria-invalid="true"][aria-describedby]')]
-      .flatMap((control) => (control.getAttribute("aria-describedby") ?? "").split(/\s+/))
-      .map((id) => document.getElementById(id)?.textContent?.trim());
-    const alerts = screen.queryAllByRole("alert").map((alert) => alert.textContent?.trim());
-    return [...new Set([...describedErrors, ...alerts].filter(Boolean))];
-  }
-
-  async function addressEdit(
-    { projection, type, price, years }: (typeof rows)[number],
-    contractPrefill: Record<string, unknown>,
-  ) {
-    store.getState().reset();
-    mockUpdateClient.mockClear();
-    mockBuildClientEditPrefill.mockClear();
-    mockUseVoucherPriceQuery = true;
-    mockUseRealProviderPicker = true;
-    const contract = signedContract(contractPrefill);
-    const common = { ...contract, type, secondaryEmployee: null, providers: [providers[0]] };
-    const client = projection === "none" ? legacy({ ...common, providers: undefined })
-      : projection === "unconfirmed" ? unconfirmed(common)
-      : confirmed({ ...common, babyAssignments: twins.map((baby) => ({ ...baby, providerSlot: 0 })) });
-
-    // Seed settled query results before opening the form. The pending queries
-    // stay in flight through save, so neither response changes the row mid-test.
-    const queryClient = newWizardQueryClient();
-    const effectiveYear = years === "pending" ? 2026 : 2025;
-    const priceKey = voucherQueryKeys.voucherPriceInfos(type, effectiveYear);
-    if (years === "pending") getYears.mockImplementation(() => new Promise(() => {}));
-    else queryClient.setQueryData(voucherQueryKeys.voucherYears, [effectiveYear]);
-    if (price === "pending") getPrice.mockImplementation(() => new Promise(() => {}));
-    else queryClient.setQueryData(priceKey, price === "empty" ? [] : mockPrices[type]);
-
-    const { unmount } = await open(client, queryClient);
-    try {
-      await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalled());
-      expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status)
-        .toBe(years === "pending" ? "pending" : "success");
-      expect(queryClient.getQueryState(priceKey)?.status).toBe(price === "pending" ? "pending" : "success");
-      choose(field("address"), editedAddress);
-      next();
-      expect(provider(0)).toHaveDisplayValue("박주");
-      // The picker unmounts on the save step. Observe it just before leaving this step.
-      const picker = screen.getByLabelText<HTMLInputElement>("보조 제공인력 1");
-      const secondaryPicker = { value: picker.value, enabled: picker.matches(":enabled") };
-      next();
-      await act(async () => {
-        const button = screen.queryByRole("button", { name: "저장" });
-        if (button) fireEvent.click(button);
-      });
-      const body: UpdateClientDto | undefined = dto();
-      if (body) expect(body.address).toBe(editedAddress);
-      return { body, patched: mockUpdateClient.mock.calls.length > 0, refusals: refusalMessages(), secondaryPicker };
-    } finally {
-      unmount();
-      queryClient.clear();
-    }
-  }
-
-  it.each(rows)("$projection / $type / price $price / years $years", async (row) => {
-    const control = await addressEdit(row, {});
-    const prefilled = await addressEdit(row, { secondaryEmployeeName: "이보조" });
-
-    // I1: prefill cannot turn an address-only save into a refusal.
-    expect(prefilled.patched).toBe(control.patched);
-    expect(control.refusals).toEqual(expect.arrayContaining(prefilled.refusals));
-
-    // I2: a legacy row must visibly prefill and send the secondary, even with pending lookups.
-    const secondarySlot = prefilled.body?.providers?.find(({ slot }) => slot === 1);
-    expect(secondarySlot).toBeUndefined();
-    if (row.projection === "none") {
-      expect({
-        picker: prefilled.secondaryPicker,
-        body: prefilled.body,
-      }).toEqual({
-        picker: { value: "이보조", enabled: true },
-        body: { address: editedAddress, secondaryEmployeeId: 13 },
-      });
-    } else {
-      const capacityLocksSecondary = row.type === "B가1형" && row.price === "admitting";
-      expect(prefilled.secondaryPicker).toEqual({ value: "", enabled: !capacityLocksSecondary });
-      expect(prefilled.body ?? {}).not.toHaveProperty("secondaryEmployeeId");
-    }
-  });
-});
-
-it("prefills and saves a legacy contract secondary without waiting for voucher prices", async () => {
-  mockUseRealProviderPicker = true;
-  mockUseVoucherPriceQuery = true;
-  deferVoucherYears();
-  getPrice.mockImplementation(() => new Promise(() => {}));
-  const { queryClient } = await open(legacy({
-    ...signedContract({ secondaryEmployeeName: "이보조" }),
-    type: "B가1형",
-  }));
-  expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status).toBe("pending");
-  expect(queryClient.getQueryState(voucherQueryKeys.voucherPriceInfos("B가1형", 2026))?.status).toBe("pending");
-  await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalled());
-  go(1);
-  expect(provider(1)).toHaveDisplayValue("이보조");
-  go(2);
-  save();
-  expect(await saved()).toEqual({ secondaryEmployeeId: 13 });
-});
-
-it("does not save a hidden contract secondary after voucher years reveal a one-provider type", async () => {
-  mockMissingCatalogYear = 2026;
-  const finishVoucherYears = deferVoucherYears();
-  const { queryClient } = await openWithContractSecondary("B가1형");
-  expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status).toBe("pending");
-  const secondaryWhileYearsPending = store.getState().secondaryEmployeeId;
-  go(1);
-  expect(provider(1)).toBeEnabled();
-
-  finishVoucherYears([2025]);
-  await waitFor(() => expect(screen.getByLabelText("보조 제공인력 1")).toBeDisabled());
-  expect(screen.getByLabelText("보조 제공인력 1")).toHaveValue("");
-
-  go(2);
-  save();
-  // Check the PATCH first so a regression exposes the hidden write even if it also filled the picker early.
-  expect(await saved()).not.toHaveProperty("secondaryEmployeeId");
-  expect(secondaryWhileYearsPending).toBeNull();
-  expect(store.getState().secondaryEmployeeId).toBeNull();
-});
-
-it("does not revive a refused contract secondary after switching to a two-provider type", async () => {
-  deferVoucherYears();
-  await openWithContractSecondary("B가1형");
-  go(1);
-  expect(screen.getByLabelText("보조 제공인력 1")).toBeDisabled();
-
-  choose(screen.getByRole("combobox", { name: "바우처 유형" }), "B가2형");
-  expect(provider(1)).toHaveDisplayValue("미배정");
-});
-
-it.each(["B가2형", "B가1형"])("leaves the secondary empty for projected %s when voucher years fail", async (type) => {
-  mockMissingCatalogYear = 2026;
-  getYears.mockRejectedValueOnce(new Error("Voucher years request failed"));
-  const { queryClient } = await openWithContractSecondary(type);
-  await waitFor(() => expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status).toBe("error"));
-  go(1);
-  expect(provider(1)).toBeEnabled();
-  expect(provider(1)).toHaveDisplayValue("미배정");
-  go(2);
-  save();
-  expect(await saved()).toEqual({});
-});
-
-it("keeps a projected one-provider secondary empty and locked after the contract's type is applied", async () => {
-  mockUseRealProviderPicker = true;
-  await open(unconfirmed({
-    ...signedContract({ type: "B가1형", secondaryEmployeeName: "이보조" }),
-    type: null,
-    providers: [providers[0]],
-  }));
-  go(1);
-  await waitFor(() => expect(screen.getByRole("combobox", { name: "바우처 유형" })).toHaveValue("B가1형"));
-  expect(screen.getByLabelText("보조 제공인력 1")).toBeDisabled();
-  expect(screen.getByLabelText("보조 제공인력 1")).toHaveValue("");
-  expect(store.getState().secondaryEmployeeId).toBeNull();
-  go(2);
-  save();
-  expect(await saved()).toEqual({ type: "B가1형" });
-});
-
-async function openLegacyBeforeContractSecondary(onTypeCommit: (refresh: () => void) => void) {
-  const contract = signedContract({ type: "B가2형", secondaryEmployeeName: "이보조" });
-  type ContractDocument = Awaited<ReturnType<typeof eformsignApi.getDocument>>;
-  let finishContract: (doc: ContractDocument) => void = () => {
-    throw new Error("Contract was not requested");
+function documentWithFields(fields: unknown[]): EformsignDocument {
+  return {
+    id: "contract",
+    document_number: "C-0001",
+    template: { id: "template-1", name: "계약서" },
+    document_name: "계약서",
+    creator: { recipient_type: "01", id: "creator", name: "creator" },
+    created_date: 0,
+    last_editor: { recipient_type: "01", id: "editor", name: "editor" },
+    updated_date: 0,
+    current_status: {
+      status_type: "003",
+      status_doc_type: "",
+      status_doc_detail: "",
+      step_type: "01",
+      step_index: "3",
+      step_name: "완료",
+      step_recipients: [],
+      step_group: 0,
+      expired_date: 0,
+      _expired: false,
+    },
+    fields,
+    next_status: [],
+    previous_status: [],
+    histories: [],
+    recipients: [],
+    detail_template_info: [],
   };
-  getContract.mockImplementationOnce(() => new Promise((resolve) => { finishContract = resolve; }));
-  const client = legacy({ ...contract, type: null });
-  get.mockResolvedValue({ data: client });
-
-  function WizardWithTypeObserver() {
-    const type = store((state) => state.type);
-    const [, refresh] = useReducer((n: number) => n + 1, 0);
-    // Commit the contract type before the page's passive secondary effect runs.
-    useLayoutEffect(() => {
-      if (type === "B가2형") onTypeCommit(refresh);
-    }, [type, refresh]);
-    return <NewClientPage />;
-  }
-
-  render(<QueryClientProvider client={newWizardQueryClient()}><WizardWithTypeObserver /></QueryClientProvider>);
-  await waitFor(() => expect(field("name")).toHaveValue(client.name));
-  await waitFor(() => expect(getContract).toHaveBeenCalledWith(client.eDocId));
-  go(1);
-  expect(provider(1)).toHaveDisplayValue("미배정");
-  await act(async () => finishContract({} as ContractDocument));
 }
 
-it.each([
-  { action: "pick", shown: "새담당", body: { type: "B가2형", secondaryEmployeeId: 15 } },
-  { action: "pick and clear", shown: "미배정", body: { type: "B가2형" } },
-])("honors a legacy secondary $action before the contract secondary settles", async ({ action, shown, body }) => {
-  const changeSecondary = jest.fn(() => {
-    choose(provider(1), "15");
-    if (action === "pick and clear") choose(provider(1), "");
-  });
-  await openLegacyBeforeContractSecondary(changeSecondary);
-  await waitFor(() => expect(changeSecondary).toHaveBeenCalledTimes(1));
-  expect(provider(1)).toHaveDisplayValue(shown);
-  go(2);
-  save();
-  expect(await saved()).toEqual(body);
-});
+function mockSavedClientContract() {
+  getContract.mockResolvedValue(documentWithFields([
+    { id: "이용자 주소", value: "계약서 주소" },
+    { id: "바우처 유형", value: "B가2형" },
+    { id: "총 서비스 금액", value: "100" },
+    { id: "정부지원금", value: "75" },
+    { id: "본인부담금", value: "25" },
+    { id: "제공인력 1 성명", value: "새담당" },
+    { id: "제공인력 2 성명", value: "이보조" },
+  ]));
+}
 
-it("discards a pending legacy contract secondary when switching to another client", async () => {
-  const nextClient = legacy({
-    id: 8, name: "다음 고객", eDocId: "next-contract", address: null, type: "B가1형",
+function emptyVoucherClient() {
+  return unconfirmed({
+    address: null, type: null, fullPrice: null, grant: null, actualPrice: null,
+    primaryEmployee: null, secondaryEmployee: null, providers: [],
   });
-  const switchClient = jest.fn((refresh: () => void) => {
-    // Keep the outgoing contract effect waiting on this render, until the client switch commits.
-    store.getState().setField("endDate", "2026-11-14");
-    signedContract({ address: "다음 고객 계약서 주소" });
-    get.mockResolvedValue({ data: nextClient });
-    mockSearchParams.set("clientId", String(nextClient.id));
-    refresh();
-  });
-  try {
-    await openLegacyBeforeContractSecondary(switchClient);
-    await waitFor(() => expect(switchClient).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(field("name")).toHaveValue(nextClient.name));
-    await waitFor(() => expect(field("address")).toHaveValue("다음 고객 계약서 주소"));
-    go(1);
-    expect(provider(1)).toHaveDisplayValue("미배정");
-    go(2);
+}
+
+async function openSettled(client: Client) {
+  const view = await open(client);
+  await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+  // Let React Query deliver the settled responses to the form's observers.
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  return view;
+}
+
+it("R1 does not request or fill from the contract for a saved client", async () => {
+  mockSavedClientContract();
+  const client = { ...emptyVoucherClient(), hasSigned: true };
+
+  async function openAndSaveUntouched(eDocId: string | null) {
+    const view = await openSettled({ ...client, eDocId });
+    const controls = () => {
+      expect(view.container.querySelector("[aria-busy]")).toBeNull();
+      return Array.from(view.container.querySelectorAll("button, input, select, textarea, [role='tab']"),
+        (control) => ({
+          key: control.id || control.getAttribute("data-component") || control.textContent,
+          disabled: control.matches(":disabled, [aria-disabled='true']"),
+        }),
+      );
+    };
+
+    expect(getContract).not.toHaveBeenCalled();
+    expect(field("address")).toHaveValue("");
+    const basics = controls();
+    next();
+    for (const id of ["type", "fullPrice", "grant", "actualPrice"]) {
+      expect(field(id)).toHaveValue("");
+    }
+    for (const slot of [0, 1]) {
+      expect(provider(slot)).toHaveDisplayValue("미배정");
+    }
+    const service = controls();
+    next();
+    const period = controls();
     save();
-    expect(await saved()).toEqual({ address: "다음 고객 계약서 주소" });
-  } finally {
-    mockSearchParams.set("clientId", "7");
+    return { view, controls: [basics, service, period], body: await saved() };
   }
+
+  const withoutContract = await openAndSaveUntouched(null);
+  withoutContract.view.unmount();
+  mockUpdateClient.mockClear();
+
+  const withContract = await openAndSaveUntouched("contract");
+  expect(withContract.controls).toStrictEqual(withoutContract.controls);
+  expect(withContract.body).toStrictEqual(withoutContract.body);
+  mockUpdateClient.mockClear();
+
+  go(0);
+  choose(field("address"), editedAddress);
+  next();
+  next();
+  save();
+  expect(await saved()).toStrictEqual({ address: editedAddress });
+  expect(getContract).not.toHaveBeenCalled();
 });
 
 it.each([
-  { state: "projected out-of-pocket", voucherClient: false, projection: true, prefillsSecondary: true },
-  { state: "projected voucher", voucherClient: true, projection: true, prefillsSecondary: false },
-  { state: "legacy voucher", voucherClient: true, projection: false, prefillsSecondary: true },
-])("keeps both pickers available with no type for a $state client", async ({ voucherClient, projection, prefillsSecondary }) => {
-  const contract = signedContract({ primaryEmployeeName: "새담당", secondaryEmployeeName: "이보조" });
-  const common = { ...contract, voucherClient, type: null };
-  await open(projection ? unconfirmed({ ...common, providers: [] }) : legacy({ ...common, primaryEmployee: null }));
-  go(1);
-  await waitFor(() => expect(provider(0)).toHaveDisplayValue("새담당"));
-  expect(provider(1)).toBeEnabled();
-  expect(provider(1)).toHaveDisplayValue(prefillsSecondary ? "이보조" : "미배정");
-  go(2);
-  save();
-  expect(await saved()).toEqual(prefillsSecondary ? { primaryEmployeeId: 15, secondaryEmployeeId: 13 } : { primaryEmployeeId: 15 });
-});
+  ["unconfirmed voucher client", emptyVoucherClient(), false],
+  ["confirmed twin client", confirmed({ address: null }), true],
+  ["out-of-pocket client", unconfirmed({ voucherClient: false, type: null, address: null }), false],
+] as const)("R2 opens and saves a %s the same with and without a contract", async (_label, client, changeProvider) => {
+  mockSavedClientContract();
 
-it("does not prefill a primary who already occupies the projected secondary slot", async () => {
-  await open(unconfirmed({
-    ...signedContract({ primaryEmployeeName: "김보조" }),
-    providers: [providers[1]],
-  }));
-  await waitFor(() => expect(mockBuildClientEditPrefill).toHaveBeenCalledTimes(1));
-  go(1);
-  expect(provider(1)).toHaveDisplayValue("김보조");
-  expect(provider(0)).toHaveDisplayValue("미배정");
-  go(2);
-  save();
-  expect(await saved()).toEqual({});
-});
+  async function openAndEdit(eDocId: string | null) {
+    const view = await openSettled({ ...client, eDocId, hasSigned: true });
+    const openedStore = store.getState();
+    choose(field("address"), editedAddress);
+    next();
+    if (changeProvider) choose(provider(1), "15");
+    next();
+    save();
+    const body = await saved();
+    view.unmount();
+    mockUpdateClient.mockClear();
+    return { openedStore, body };
+  }
 
-it("waits for employees before prefilling an empty projected staff slot", async () => {
-  mockEmployeesLoading = true;
-  const client = unconfirmed({
-    ...signedContract({ primaryEmployeeName: "새담당", address: "계약서 주소" }),
-    address: null,
-    providers: [],
+  const withoutContract = await openAndEdit(null);
+  const withContract = await openAndEdit("contract");
+  expect(withContract.openedStore).toStrictEqual(withoutContract.openedStore);
+  expect(withContract.body).toStrictEqual(withoutContract.body);
+  expect(withContract.body).toMatchObject({
+    address: editedAddress,
+    ...(changeProvider ? {
+      providers: [providers[0], { slot: 1, employeeId: 15 }],
+      expectedAllocationVersion: "opening-version",
+    } : {}),
   });
-  const { queryClient, rerender } = await open(client);
-  await waitFor(() => expect(queryClient.getQueryData(["eformsign-docs", "document", client.eDocId])).toEqual({}));
-  expect(field("address")).toHaveValue("");
-  mockEmployeesLoading = false;
-  rerender(<QueryClientProvider client={queryClient}><NewClientPage /></QueryClientProvider>);
-  await waitFor(() => expect(field("address")).toHaveValue("계약서 주소"));
-  go(1);
-  expect(provider(0)).toHaveDisplayValue("새담당");
-  go(2);
+});
+
+it("R4 omits a locked hand-picked secondary and sends it when its picker is active again", async () => {
+  mockUseRealProviderPicker = true;
+  await open(unconfirmed({ providers: [providers[0]], dueDate: "2026-10-30" }));
+  next();
+  fireEvent.focus(provider(1));
+  fireEvent.click(await screen.findByRole("option", { name: /이보조/ }));
+
+  await waitFor(() => expect(provider(1)).toHaveValue("이보조"));
+  choose(field("type"), "B가1형");
+  expect(screen.getByLabelText("보조 제공인력 1")).toBeDisabled();
+  expect(screen.getByLabelText("보조 제공인력 1")).toHaveValue("");
+  expect(store.getState().secondaryEmployeeId).toBe(13);
+  next();
   save();
-  expect(await saved()).toEqual({ address: "계약서 주소", primaryEmployeeId: 15 });
+  expect(await saved()).not.toHaveProperty("secondaryEmployeeId");
+  mockUpdateClient.mockClear();
+
+  fireEvent.click(screen.getByRole("button", { name: "이전" }));
+  choose(field("type"), "B가2형");
+  expect(provider(1)).toHaveValue("이보조");
+  next();
+  save();
+  expect(await saved()).toHaveProperty("secondaryEmployeeId", 13);
 });
 
 it("blocks the first multi-baby allocation on a booked active client and sends nothing", async () => {
