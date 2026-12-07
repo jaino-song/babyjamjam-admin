@@ -124,11 +124,11 @@ export function ClientEndDateChangeModal({
                     }
                     return (
                         <div key={row.slot} data-component={rowComponent} data-slot={row.slot}>
-                            <InfoRow label={row.label} value={(
+                            <InfoRow label={row.label} wrap="value" value={(
                                 <>
-                                    <span data-component={`${rowComponent}_before`} data-slot="before">{row.before}</span>
+                                    <span data-component={`${rowComponent}_before`} data-slot="before" className="whitespace-nowrap">{row.before}</span>
                                     {" → "}
-                                    <span data-component={`${rowComponent}_after`} data-slot="after">{row.after}</span>
+                                    <span data-component={`${rowComponent}_after`} data-slot="after" className="whitespace-nowrap">{row.after}</span>
                                 </>
                             )} />
                         </div>

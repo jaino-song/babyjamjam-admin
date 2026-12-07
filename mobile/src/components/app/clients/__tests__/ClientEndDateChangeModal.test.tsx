@@ -54,14 +54,14 @@ function record(caseId: string, babyName: string | null, edited: boolean, remove
 function show(answer: ClientEndDateChangePreview | null, loading = false) {
     const onConfirm = jest.fn();
     const onDismiss = jest.fn();
-    render(<ClientEndDateChangeModal
+    const { unmount } = render(<ClientEndDateChangeModal
         data-component={dc}
         pending={answer ? { endDate: answer.period.after.endDate ?? after.endDate, answer } : null}
         loading={loading}
         onConfirm={onConfirm}
         onDismiss={onDismiss}
     />);
-    return { onConfirm, onDismiss };
+    return { onConfirm, onDismiss, unmount };
 }
 
 function rows() {
@@ -76,6 +76,7 @@ function expectChange(slot: string, label: string, beforeText: string, afterText
     expect(row.querySelector('[data-slot="before"]')).toHaveTextContent(beforeText);
     expect(row.querySelector('[data-slot="after"]')).toHaveTextContent(afterText);
     expect(row).toHaveTextContent(`${beforeText} → ${afterText}`);
+    return row;
 }
 
 describe("ClientEndDateChangeModal", () => {
@@ -156,6 +157,26 @@ describe("ClientEndDateChangeModal", () => {
         expectChange("period", "서비스 기간", "2026.04.03 ~ 2026.04.30", "2026.04.03 ~ 2026.05.04");
         expect(rows()).toHaveLength(1);
         expect(screen.queryByText(/회차 수|삭제/)).not.toBeInTheDocument();
+    });
+
+    it("lays out a change row so that the label is not squeezed", () => {
+        const expectWrappedChange = (slot: string, label: string, beforeText: string, afterText: string) => {
+            const row = expectChange(slot, label, beforeText, afterText);
+            expect(within(row).getByText(label, { exact: true })).toHaveClass("shrink-0");
+            expect(row.querySelector('[data-slot="before"]')).toHaveClass("whitespace-nowrap");
+            expect(row.querySelector('[data-slot="after"]')).toHaveClass("whitespace-nowrap");
+        };
+
+        const extension = { ...after, endDate: "2026-05-04" };
+        const { unmount } = show({ ...trim, kind: "EXTEND", period: { before, after: extension }, preview: {
+            ...basePreview, after: { ...extension, sessions: [] },
+        } });
+        expectWrappedChange("period", "서비스 기간", "2026.04.03 ~ 2026.04.30", "2026.04.03 ~ 2026.05.04");
+        unmount();
+
+        show(slide);
+        expectWrappedChange("start-date", "시작일", "2026.04.03", "2026.04.01");
+        expectWrappedChange("end-date", "종료일", "2026.04.30", "2026.04.28");
     });
 
     it("renders nothing without a pending answer", () => {
