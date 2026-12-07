@@ -1634,14 +1634,21 @@ function ClientFormContent({
 
     const fieldMessageId = (field: ClientInputField) => `clients-form-${surface}-${field}-helper`;
 
-    /** The label-row slot content for a field, or null while it has nothing to say. */
-    const renderFieldMessage = (field: ClientInputField, dataComponent: string) => {
+    /** The field message for this placement, or null when it belongs elsewhere or is absent. */
+    const renderFieldMessage = (
+        field: ClientInputField,
+        dataComponent: string,
+        placement: "above" | "underneath" = "above",
+    ) => {
+        const messagePlacement = field === "endDate" && hasEndDateServerError ? "underneath" : "above";
+        if (placement !== messagePlacement) return null;
         const message = inputFieldMessages[field];
         return message ? (
             <FieldMessageText
                 id={fieldMessageId(field)}
                 data-component={dataComponent}
                 tone={message.tone}
+                placement={placement}
             >
                 {message.text}
             </FieldMessageText>
@@ -3021,6 +3028,7 @@ function ClientFormContent({
                             onChange={(e) => handleInputChange("endDate", formatIsoDateInput(e.target.value))}
                             {...getInputFieldProps("endDate")}
                         />
+                        {renderFieldMessage("endDate", `${base}_contract-grid_field-end-date_helper`, "underneath")}
                     </FormField>
                     {calendarLoadNotice ? <div className="lg:col-span-3">{calendarLoadNotice}</div> : null}
                 </FormGrid>
@@ -3416,6 +3424,7 @@ function ClientFormContent({
                     maxLength={10}
                     {...getInputFieldProps("endDate")}
                 />
+                {renderFieldMessage("endDate", `${base}_end-date-input_helper`, "underneath")}
             </FormField>
             {calendarLoadNotice ? <div className={PANEL_FULL_FIELD_CLASS_NAME}>{calendarLoadNotice}</div> : null}
 
