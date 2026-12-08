@@ -1,5 +1,5 @@
 import type { ComponentProps } from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createProblemDetails } from "@babyjamjam/shared";
 
 import { useCreateClient, useUpdateClient } from "@/hooks/useClients";
@@ -9,6 +9,7 @@ import { useClientDialogStore } from "@/stores/client-dialog-store";
 
 import { ClientFormDialog } from "../ClientFormDialog";
 
+jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("@/hooks/useClients", () => ({
     useCreateClient: jest.fn(),
     useUpdateClient: jest.fn(),
@@ -81,6 +82,11 @@ const renderDialog = async (client: DialogClient) => {
     });
 };
 
+async function confirmMismatchedPeriod() {
+    const modal = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
+    fireEvent.click(within(modal).getByRole("button", { name: "확인" }));
+}
+
 const calledDto = () => updateMutateAsync.mock.calls[0]?.[0]?.dto;
 
 describe("mobile ClientFormDialog edit saves do not write back a stale snapshot", () => {
@@ -118,11 +124,11 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
         expect(updateMutateAsync).toHaveBeenCalledWith({ id: 77, dto: { address: "인천시 연수구" } });
     });
 
-    it("sends the whole period and the opening end date when the start date changes", async () => {
+    it("sends the recalculated period and guards it with the opening end date when the start date changes", async () => {
         await renderDialog(storedClient());
 
         fireEvent.change(input("startDate"), { target: { value: "2026-11-03" } });
-        fireEvent.change(input("endDate"), { target: { value: "2026-11-16" } });
+        await waitFor(() => expect(input("endDate")).toHaveValue("2026-11-16"));
         save();
 
         await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
@@ -152,6 +158,7 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
 
         fireEvent.change(input("endDate"), { target: { value: "2026-11-16" } });
         save();
+        await confirmMismatchedPeriod();
 
         expect(await screen.findByText(END_DATE_CHANGED_MESSAGE)).toBeInTheDocument();
         // The edit stays in the form; nothing was applied and the form is not closed under the user.
@@ -236,6 +243,7 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
 
             fireEvent.change(input("endDate"), { target: { value: "2026-11-16" } });
             save();
+            await confirmMismatchedPeriod();
 
             await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
             expect(calledDto()).toEqual(expect.objectContaining({
@@ -280,6 +288,7 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
             await waitFor(() => expect(input("fullPrice")).toHaveValue("1,000,000"));
 
             save();
+            await confirmMismatchedPeriod();
 
             await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
             expect(calledDto()).toEqual(expect.objectContaining({ fullPrice: "1000000", actualPrice: "1000000" }));

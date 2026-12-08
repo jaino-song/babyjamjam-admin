@@ -418,6 +418,72 @@ describe("mobile client service date confirmation", () => {
     expect(mockPush).toHaveBeenCalledWith("/clients");
   });
 
+  function prepareUnavailableEmployee(...names: string[]) {
+    mockEmployees = [{ id: 17, name: names[0], phone: "010-1111-2222", openToNextWork: false }];
+    for (const name of names) {
+      mockCreateClient.mockRejectedValueOnce({
+        response: {
+          status: 409,
+          data: {
+            code: "EMPLOYEE_ACTIVATION_CONFIRMATION_REQUIRED",
+            unavailableEmployees: [{ id: 17, name }],
+          },
+        },
+      });
+    }
+    renderCreate();
+    act(() => {
+      useClientWizardStore.getState().setField("primaryEmployeeId", 17);
+      useClientWizardStore.getState().setField("endDate", "2026-09-23");
+    });
+  }
+
+  const employeeQuestion = (name: string) =>
+    `${name} 제공인력은 현재 배정이 불가한 상태입니다. 배정 가능 상태로 전환하고 배정을 진행할까요?`;
+  const employeeDialog = () => screen.findByRole("dialog", { name: "제공인력 배정 확인" });
+
+  it("keeps the employee names while the unavailable-employee dialog exits", async () => {
+    const original = window.getComputedStyle.bind(window);
+    const style = jest.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const computed = original(element);
+      if (element.getAttribute("data-component") === "mobile_clients-new_screen_root_unavailable-employee-confirmation") {
+        // Radix reads a live animation name in the browser. JSDOM returns a snapshot.
+        Object.defineProperty(computed, "animationName", {
+          get: () => element.getAttribute("data-state") === "closed" ? "test-exit" : "none",
+        });
+      }
+      return computed;
+    });
+    try {
+      prepareUnavailableEmployee("김관리");
+      fireEvent.click(screen.getByRole("button", { name: "등록" }));
+      const dialog = await employeeDialog();
+      expect(dialog).toHaveAccessibleDescription(employeeQuestion("김관리"));
+      fireEvent.click(within(dialog).getByRole("button", { name: "취소" }));
+
+      expect(dialog).toBeInTheDocument();
+      expect(dialog).toHaveAttribute("data-state", "closed");
+      expect(within(dialog).getByText(employeeQuestion("김관리"))).toBeInTheDocument();
+    } finally {
+      style.mockRestore();
+    }
+  });
+
+  it("shows the next employee names after cancelling and reopening", async () => {
+    prepareUnavailableEmployee("김관리", "이관리");
+    const submit = screen.getByRole("button", { name: "등록" });
+    fireEvent.click(submit);
+    const first = await employeeDialog();
+    expect(first).toHaveAccessibleDescription(employeeQuestion("김관리"));
+    fireEvent.click(within(first).getByRole("button", { name: "취소" }));
+
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    const second = await employeeDialog();
+    expect(second).toHaveAccessibleDescription(employeeQuestion("이관리"));
+    expect(mockCreateClient).toHaveBeenCalledTimes(2);
+  });
+
   it("re-prompts with the changed locked employee set before activating anyone", async () => {
     mockEmployees = [
       { id: 17, name: "김주", phone: "010-1111-2222", openToNextWork: false },

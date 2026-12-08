@@ -650,7 +650,7 @@
           "TwoButtonModalSize",
           "TwoButtonModalLayout"
         ],
-        "note": "size compact: 300px with a fixed 5:3 ratio; review: 300px whose height follows a short body; detail: 420px with a scrolling body. The visible description is 12px: its block sits centered, its lines are left-aligned, and each sentence of a text description starts on its own line (after . ? or ! and a space, not after a digit); a \\n also starts a new line. review and detail leave 12px under the header; any body gets 12px under it, so bodies add no outer margin. layout question: the description is the question, so the title is for screen readers only and the description is always shown, centered, semibold, dark and balanced, with 20px above and below and its sentences on shared lines; the modal is at least 180px tall and the spare height splits above and below the description.",
+        "note": "size compact: 300px with a fixed 5:3 ratio; review: 300px whose height follows a short body; detail: 420px with a scrolling body. The visible description is 12px: its block sits centered, its lines are left-aligned, and the text flows as one paragraph. review and detail leave 12px under the header; any body gets 12px under it, so bodies add no outer margin. layout question: the description is the question, so the title is for screen readers only and the description is always shown, centered, semibold, dark and balanced, with 20px above and below and its sentences on shared lines; the modal is at least 180px tall and the spare height splits above and below the description. onCancel makes the left button the other choice instead of a way out (Escape and the overlay still close), and cancelDisabled disables it.",
         "replaces": [
           "custom two-button confirmation modal markup"
         ],
@@ -1262,17 +1262,22 @@
           "ContractInfoMismatchIcon",
           "ContractInfoMismatchPill",
           "ContractInfoChangeList",
+          "ContractInfoChangeListGroup",
           "getContractInfoMismatchNotice",
           "CONTRACT_INFO_MISMATCH_HINT",
           "CONTRACT_INFO_MISMATCH_NOTICE_TEXT",
           "CONTRACT_INFO_CHANGE_CONFIRM_TITLE",
           "CONTRACT_INFO_CHANGE_CONFIRM_DESCRIPTION",
           "CONTRACT_INFO_CHANGE_LIST_TITLE",
+          "CONTRACT_AND_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION",
+          "SERVICE_RECORD_DOCUMENT_CHANGE_LIST_TITLE",
+          "ContractInfoChangeListGroupProps",
           "ContractInfoChangeListProps",
           "ContractInfoChangeListRow"
         ],
         "requiredFor": [
-          "\"정보 불일치\" list icon, detail pill and header notice, and the changed-fields card of the edit confirmation"
+          "\"정보 불일치\" list icon, detail pill and header notice, and the changed-fields card of the edit confirmation",
+          "the contract and service-record change cards stacked in one confirmation when both documents are completed"
         ]
       },
       {
@@ -2247,6 +2252,27 @@
         "replaces": [
           "loading text",
           "Spinner + 로딩 문구"
+        ]
+      },
+      {
+        "name": "MobileContractInfoChangeList",
+        "layer": "molecule",
+        "import": "@/components/app/ui/MobileContractInfoChangeList",
+        "file": "mobile/src/components/app/ui/MobileContractInfoChangeList.tsx",
+        "exports": [
+          "MobileContractInfoChangeList",
+          "MobileContractInfoChangeListGroup"
+        ],
+        "typeExports": [
+          "MobileContractInfoChangeListGroupProps",
+          "MobileContractInfoChangeListProps",
+          "MobileContractInfoChangeListRow"
+        ],
+        "replaces": [
+          "page-local old and new value cards for completed documents"
+        ],
+        "requiredFor": [
+          "mobile confirmation of edits that leave completed electronic documents out of date"
         ]
       },
       {

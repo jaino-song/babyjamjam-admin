@@ -1,6 +1,8 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { ArrowRight, TriangleAlert } from "lucide-react";
+import { CONTRACT_INFO_CHANGE_LIST_TITLE } from "@babyjamjam/shared/utils/contract-info-changes";
 
 import { StatusPill } from "@/components/app/ui/status-badge";
 import { APP_CONTENT_CARD_TITLE_CLASS_NAME } from "@/components/ui/app-surface";
@@ -15,11 +17,13 @@ export const CONTRACT_INFO_MISMATCH_HINT = "계약서와 정보가 달라요";
 export const CONTRACT_INFO_MISMATCH_NOTICE_TEXT =
   "계약서가 완료된 상태라 변경된 정보를 반영하지 못했어요. 계약서는 따로 확인해 주세요.";
 
-/** Title and description of the confirmation shown before saving such a change. */
-export const CONTRACT_INFO_CHANGE_CONFIRM_TITLE = "확인이 필요해요";
-export const CONTRACT_INFO_CHANGE_CONFIRM_DESCRIPTION =
-  "계약서 전자문서가 완료된 상태여서 전자문서는 변경할 수 없어요. 그래도 수정할까요?";
-export const CONTRACT_INFO_CHANGE_LIST_TITLE = "계약서와 달라지는 수정 사항";
+export {
+  CONTRACT_AND_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION,
+  CONTRACT_INFO_CHANGE_CONFIRM_DESCRIPTION,
+  CONTRACT_INFO_CHANGE_CONFIRM_TITLE,
+  CONTRACT_INFO_CHANGE_LIST_TITLE,
+  SERVICE_RECORD_DOCUMENT_CHANGE_LIST_TITLE,
+} from "@babyjamjam/shared/utils/contract-info-changes";
 
 const ICON_STROKE_WIDTH = 2.25;
 
@@ -81,10 +85,16 @@ export interface ContractInfoChangeListRow {
 export interface ContractInfoChangeListProps {
   "data-component": string;
   rows: ContractInfoChangeListRow[];
+  /** Which document the card compares against; defaults to the contract. */
+  title?: string;
 }
 
-/** The card listing each contract field a save changes: old value struck through, then the new one. */
-export function ContractInfoChangeList({ "data-component": dataComponent, rows }: ContractInfoChangeListProps) {
+/** The card listing each document field a save changes: old value struck through, then the new one. */
+export function ContractInfoChangeList({
+  "data-component": dataComponent,
+  rows,
+  title = CONTRACT_INFO_CHANGE_LIST_TITLE,
+}: ContractInfoChangeListProps) {
   return (
     <div
       data-component={dataComponent}
@@ -92,7 +102,7 @@ export function ContractInfoChangeList({ "data-component": dataComponent, rows }
       className="grid gap-[calc(10px*var(--glint-ui-scale,1))] rounded-[18px] bg-white p-[calc(16px*var(--glint-ui-scale,1))]"
     >
       <p data-component={`${dataComponent}_title`} className={APP_CONTENT_CARD_TITLE_CLASS_NAME}>
-        {CONTRACT_INFO_CHANGE_LIST_TITLE}
+        {title}
       </p>
       <dl className="m-0 grid gap-[calc(10px*var(--glint-ui-scale,1))]">
         {rows.map((row) => (
@@ -115,6 +125,24 @@ export function ContractInfoChangeList({ "data-component": dataComponent, rows }
           </div>
         ))}
       </dl>
+    </div>
+  );
+}
+
+export interface ContractInfoChangeListGroupProps {
+  "data-component": string;
+  children: ReactNode;
+}
+
+/** Stacks one change card per completed document (the contract first, then the service record). */
+export function ContractInfoChangeListGroup({ "data-component": dataComponent, children }: ContractInfoChangeListGroupProps) {
+  return (
+    <div
+      data-component={dataComponent}
+      data-source-component="ContractInfoChangeListGroup"
+      className="grid gap-[calc(12px*var(--glint-ui-scale,1))]"
+    >
+      {children}
     </div>
   );
 }

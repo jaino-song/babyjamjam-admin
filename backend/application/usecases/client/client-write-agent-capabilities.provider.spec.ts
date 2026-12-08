@@ -1101,6 +1101,26 @@ describe("ClientWriteAgentCapabilitiesProvider", () => {
         );
     });
 
+    it.each([
+        { scenario: "an unchanged re-sent duration", stored: 10, supplied: 10, validated: undefined },
+        { scenario: "a changed duration", stored: 10, supplied: 12, validated: 12 },
+        { scenario: "an omitted duration derived for an unset count", stored: null, supplied: undefined, validated: undefined },
+    ])("inspects an agent end-date edit with $scenario", async ({ stored, supplied, validated }) => {
+        const { capabilities, existingClient, serviceRecordLifecycle } = setup();
+        Object.assign(existingClient, { duration: stored });
+        const update = capabilities.find((entry) => entry.meta.name === "clients.update")!;
+        const context = {
+            principal: { userId: "user-a", branchId: "branch-a", globalRole: "admin", branchRole: "admin" },
+            sessionId: "session-a", traceId: "trace-a", locale: "ko",
+        } as const;
+
+        await update.inspect!(context, { id: 1, endDate: "2024-05-31", duration: supplied });
+
+        expect(serviceRecordLifecycle.validatePeriodChange).toHaveBeenCalledWith(expect.objectContaining({
+            clientId: 1, endDate: new Date("2024-05-31"), duration: validated,
+        }), undefined);
+    });
+
     it.each(["SERVICE_RECORD_START_DATE_LOCKED", "SERVICE_RECORD_FINALIZED"])(
         "denies lifecycle-protected %s updates before mutation",
         async (code) => {

@@ -35,19 +35,6 @@ const DEFAULT_DATA_COMPONENT = "desktop_v3_two-button-modal";
 export type TwoButtonModalSize = ApprovalModalSize;
 export type { TwoButtonModalLayout };
 
-/**
- * A sentence ends at ".", "?" or "!" after a character that is not a digit,
- * so "1. 항목" and "2.5" stay whole.
- */
-const SENTENCE_GAP = /([^\d\s][.?!])[ \t]+(?=\S)/g;
-
-/** Starts each sentence of a visible text description on its own line. */
-function breakBetweenSentences(description: ReactNode): ReactNode {
-  return typeof description === "string"
-    ? description.replace(SENTENCE_GAP, "$1\n")
-    : description;
-}
-
 export interface TwoButtonModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -56,6 +43,12 @@ export interface TwoButtonModalProps {
   description: ReactNode;
   children?: ReactNode;
   cancelLabel?: ReactNode;
+  /**
+   * Runs on the left button in place of closing, when that button is the other choice
+   * rather than a way out. Escape and the overlay still close.
+   */
+  onCancel?: () => void;
+  cancelDisabled?: boolean;
   approvalLabel: ReactNode;
   pendingLabel?: ReactNode;
   onApprove: () => void;
@@ -88,6 +81,8 @@ export function TwoButtonModal({
   description,
   children,
   cancelLabel = "취소",
+  onCancel,
+  cancelDisabled = false,
   approvalLabel,
   pendingLabel,
   onApprove,
@@ -169,12 +164,10 @@ export function TwoButtonModal({
                 ? "my-auto py-5 text-center text-balance font-semibold text-v3-dark"
                 : "mt-0 text-left text-v3-text-muted",
               isDescriptionHidden && "sr-only",
-              !isQuestion && !isDescriptionHidden && "mx-auto w-fit max-w-full whitespace-pre-line",
+              !isQuestion && !isDescriptionHidden && "mx-auto w-fit max-w-full",
             )}
           >
-            {isQuestion || isDescriptionHidden
-              ? description
-              : breakBetweenSentences(description)}
+            {description}
           </DialogDescription>
         </DialogHeader>
 
@@ -200,8 +193,8 @@ export function TwoButtonModal({
             size="sm"
             className="w-1/2"
             data-component={cancelButtonDataComponent ?? sub("cancel")}
-            disabled={isPending}
-            onClick={() => handleOpenChange(false)}
+            disabled={isPending || cancelDisabled}
+            onClick={() => (onCancel ? onCancel() : handleOpenChange(false))}
           >
             {cancelLabel}
           </Button>

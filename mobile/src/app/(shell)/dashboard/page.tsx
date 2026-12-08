@@ -555,7 +555,7 @@ export default function DashboardPage() {
         data-component="mobile_dashboard_detail-sheet_delete-modal"
         open={deleteTargetClientId != null}
         title={t(locale, "common.delete")}
-        description={t(locale, "clients.delete-confirm")}
+        description={`${t(locale, "clients.delete-confirm")} ${t(locale, "clients.delete-confirm-question")}`}
         cancelLabel={t(locale, "common.cancel")}
         confirmLabel={t(locale, "common.delete")}
         loading={deleteClient.isPending}

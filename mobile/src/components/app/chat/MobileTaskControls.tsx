@@ -408,7 +408,7 @@ export function MobileTaskControls({ "data-component": dataComponent, task, task
                 data-component={sub("cancel-confirmation")}
                 open={cancelOpen}
                 title="업무 초안을 취소할까요?"
-                description="취소한 초안은 다시 실행할 수 없습니다."
+                description="취소한 초안은 다시 실행할 수 없습니다. 업무 초안을 취소할까요?"
                 cancelLabel="돌아가기"
                 confirmLabel="초안 취소"
                 loading={localBusy}

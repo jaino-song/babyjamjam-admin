@@ -32,6 +32,12 @@ const providers = ["김봄", "박여름", "이하늘", "최가을", "한겨울"]
 }));
 const roles = ["주 제공인력", "보조 제공인력 1", "보조 제공인력 2", "보조 제공인력 3"];
 const year = 2026;
+// Only Date is faked when a test pins the clock; timers stay real.
+const FAKE_DATE_ONLY = [
+  "nextTick", "setImmediate", "clearImmediate", "setInterval", "clearInterval", "setTimeout", "clearTimeout",
+  "queueMicrotask", "requestAnimationFrame", "cancelAnimationFrame", "requestIdleCallback", "cancelIdleCallback",
+  "hrtime", "performance",
+] as const;
 const firstBranch = "11111111-1111-4111-8111-111111111111";
 const secondBranch = "22222222-2222-4222-8222-222222222222";
 const originalUserId = "qa-user";
@@ -157,6 +163,7 @@ function expectInactiveSlots(capacity: number) {
 describe("desktop client service-record allocation", () => {
   let queries: QueryClient;
   let currentClient: Client;
+  let recordedSessions: { sessionIndex: number }[];
   let retiredSetting: boolean | undefined;
   const calendarHook = jest.mocked(useBusinessDayCalendar);
   const defaultCalendar = calendarHook.getMockImplementation()!;
@@ -182,6 +189,7 @@ describe("desktop client service-record allocation", () => {
     alignAuth(firstBranch);
     queries.setQueryData(employeeQueryKeys.lists(), providers);
     currentClient = savedTwins;
+    recordedSessions = [{ sessionIndex: 1 }];
     get.mockReset().mockImplementation(async (url, config) => {
       if (url === "/clients/baby-record-capability" && retiredSetting === false) {
         return { data: { enabled: retiredSetting } };
@@ -200,7 +208,7 @@ describe("desktop client service-record allocation", () => {
       }
       if (url === "/clients/523") return { data: currentClient };
       if (url === "/admin/service-records/client/523") return {
-        data: { record: { id: "existing-case", startDate: savedTwins.startDate, sessions: [{ sessionIndex: 1 }] }, assignments: [] },
+        data: { record: { id: "existing-case", startDate: savedTwins.startDate, sessions: recordedSessions }, assignments: [] },
       };
       throw new Error("Unexpected fixture GET " + url);
     });
@@ -209,6 +217,7 @@ describe("desktop client service-record allocation", () => {
   });
 
   afterEach(() => {
+    jest.useRealTimers();
     calendarHook.mockImplementation(defaultCalendar);
     queries.clear();
     document.cookie = "selected_branch_id=; max-age=0; path=/";
@@ -383,6 +392,8 @@ describe("desktop client service-record allocation", () => {
   });
 
   it("opens a booked twin case, confirms corrected dates, and saves both changes in exactly one PATCH", async () => {
+    // Keep the service running to exercise the records question while it is active.
+    jest.useFakeTimers({ now: new Date("2026-08-10T12:00:00+09:00"), doNotFake: [...FAKE_DATE_ONLY] });
     patch.mockImplementation(async (_url, body) => {
       const dto = body as UpdateClientDto;
       currentClient = {
@@ -409,10 +420,9 @@ describe("desktop client service-record allocation", () => {
     fireEvent.change(screen.getByLabelText("시작일"), { target: { value: "2026-08-04" } });
     await waitFor(() => expect(screen.getByLabelText("종료일")).toHaveValue("2026-08-18"));
     click("저장");
-    const started = await screen.findByRole("dialog", { name: "서비스 시작 후 변경" });
-    expect(patch).not.toHaveBeenCalled();
-    fireEvent.click(within(started).getByRole("button", { name: "진행" }));
     const records = await screen.findByRole("dialog", { name: "제공기록지 회차 처리" });
+    expect(screen.queryByRole("dialog", { name: "서비스 시작 후 변경" })).not.toBeInTheDocument();
+    expect(patch).not.toHaveBeenCalled();
     fireEvent.click(within(records).getByRole("button", { name: "모두 옮기기" }));
     await waitFor(() => expect(onSuccess).toHaveBeenCalled());
     expect(patch).toHaveBeenCalledTimes(1);
@@ -428,6 +438,85 @@ describe("desktop client service-record allocation", () => {
     await open({ client: after, initialStep: 2 });
     expect(ownerSelect("둘째 기록지")).toHaveValue("1");
     await waitFor(() => expect(screen.getByRole("combobox", { name: roles[0] })).toHaveTextContent("한겨울"));
+  });
+
+  it.each(["확인", "취소"])("handles %s before the first PATCH for a running service without records", async (action) => {
+    jest.useFakeTimers({ now: new Date("2026-08-10T12:00:00+09:00"), doNotFake: [...FAKE_DATE_ONLY] });
+    recordedSessions = [];
+    const onSuccess = jest.fn();
+    await open({ client: savedTwins, initialStep: 2, onSuccess });
+    await selectProvider(0, providers[4]);
+    select("둘째 기록지 담당자", "1");
+    next();
+    fireEvent.change(screen.getByLabelText("시작일"), { target: { value: "2026-08-04" } });
+    await waitFor(() => expect(screen.getByLabelText("종료일")).toHaveValue("2026-08-18"));
+
+    const confirmsPeriod = action === "확인";
+    if (confirmsPeriod) select("종료일", "2026-08-19");
+    click("저장");
+    const title = confirmsPeriod ? "서비스 기간 확인" : "서비스 시작 후 변경";
+    const confirmation = await screen.findByRole("dialog", { name: title });
+    expect(patch).not.toHaveBeenCalled();
+    fireEvent.click(within(confirmation).getByRole("button", { name: action }));
+
+    if (confirmsPeriod) {
+      await waitFor(() => expect(onSuccess).toHaveBeenCalled());
+      expect(patch).toHaveBeenCalledTimes(1);
+      expect(patch).toHaveBeenCalledWith("/clients/523", expect.objectContaining({
+        startDate: "2026-08-04", endDate: "2026-08-19", allowBusinessDayMismatch: true,
+        startDateChangeMode: "CONFIRM_STARTED", expectedAllocationVersion: "fixture-version-1",
+      }));
+    } else {
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: title })).not.toBeInTheDocument());
+      expect(patch).not.toHaveBeenCalled();
+      expect(onSuccess).not.toHaveBeenCalled();
+    }
+    expect(screen.queryByRole("dialog", { name: "서비스 시작 후 변경" })).not.toBeInTheDocument();
+  });
+
+  it("skips 서비스 시작 후 변경 once the service has ended and asks only the records question", async () => {
+    jest.useFakeTimers({ now: new Date("2026-08-20T12:00:00+09:00"), doNotFake: [...FAKE_DATE_ONLY] });
+    const before = (await api.get<Client>("/clients/523")).data;
+    const onSuccess = jest.fn();
+    await open({ client: before, initialStep: 2, onSuccess });
+    await selectProvider(0, providers[4]);
+    select("둘째 기록지 담당자", "1");
+    next();
+    fireEvent.change(screen.getByLabelText("시작일"), { target: { value: "2026-08-04" } });
+    await waitFor(() => expect(screen.getByLabelText("종료일")).toHaveValue("2026-08-18"));
+    click("저장");
+    const records = await screen.findByRole("dialog", { name: "제공기록지 회차 처리" });
+    expect(screen.queryByRole("dialog", { name: "서비스 시작 후 변경" })).not.toBeInTheDocument();
+    expect(within(records).getByRole("button", { name: "처음부터 시작" })).toBeEnabled();
+    expect(patch).not.toHaveBeenCalled();
+    fireEvent.click(within(records).getByRole("button", { name: "모두 옮기기" }));
+    await waitFor(() => expect(onSuccess).toHaveBeenCalled());
+    expect(patch).toHaveBeenCalledTimes(1);
+    expect(patch.mock.calls[0][1]).toMatchObject({ startDate: "2026-08-04", startDateChangeMode: "MOVE" });
+  });
+
+  it("asks the records question with only 모두 옮기기 for a finalized case before the one PATCH", async () => {
+    const before = (await api.get<Client>("/clients/523")).data;
+    const onSuccess = jest.fn();
+    await open({ client: { ...before, serviceRecordFinalized: true }, initialStep: 2, onSuccess });
+    await selectProvider(0, providers[4]);
+    select("둘째 기록지 담당자", "1");
+    next();
+    fireEvent.change(screen.getByLabelText("시작일"), { target: { value: "2026-08-04" } });
+    await waitFor(() => expect(screen.getByLabelText("종료일")).toHaveValue("2026-08-18"));
+    click("저장");
+    const records = await screen.findByRole("dialog", { name: "제공기록지 회차 처리" });
+    expect(within(records).getByText(
+      "이미 제출된 제공기록지 기록이 있어요. 새로운 시작일을 기준으로 1회차부터 작성된 회차까지 모두 옮길까요?",
+      { selector: "p:not(.sr-only)" },
+    )).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "서비스 시작 후 변경" })).not.toBeInTheDocument();
+    expect(within(records).getByRole("button", { name: "처음부터 시작" })).toBeDisabled();
+    expect(patch).not.toHaveBeenCalled();
+    fireEvent.click(within(records).getByRole("button", { name: "모두 옮기기" }));
+    await waitFor(() => expect(onSuccess).toHaveBeenCalled());
+    expect(patch).toHaveBeenCalledTimes(1);
+    expect(patch.mock.calls[0][1]).toMatchObject({ startDate: "2026-08-04", startDateChangeMode: "MOVE" });
   });
 
   it("retains explicit choices until valid and maps field errors to the correct submitted row and step", async () => {

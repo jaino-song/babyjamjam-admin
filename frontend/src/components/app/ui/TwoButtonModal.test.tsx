@@ -60,6 +60,50 @@ describe("TwoButtonModal", () => {
     expect(handleApprove).toHaveBeenCalledTimes(1);
   });
 
+  it("makes the left button the other choice with onCancel, while Escape still closes", () => {
+    const handleOpenChange = jest.fn();
+    const handleCancel = jest.fn();
+
+    const { rerender } = render(
+      <TwoButtonModal
+        open
+        onOpenChange={handleOpenChange}
+        layout="question"
+        title="제공기록지 회차 처리"
+        description="이미 제출된 제공기록지 기록이 있어요."
+        cancelLabel="처음부터 시작"
+        onCancel={handleCancel}
+        approvalLabel="모두 옮기기"
+        onApprove={jest.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "처음부터 시작" }));
+    expect(handleCancel).toHaveBeenCalledTimes(1);
+    expect(handleOpenChange).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(handleOpenChange).toHaveBeenCalledWith(false);
+    expect(handleCancel).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <TwoButtonModal
+        open
+        onOpenChange={handleOpenChange}
+        layout="question"
+        title="제공기록지 회차 처리"
+        description="이미 제출된 제공기록지 기록이 있어요."
+        cancelLabel="처음부터 시작"
+        onCancel={handleCancel}
+        cancelDisabled
+        approvalLabel="모두 옮기기"
+        onApprove={jest.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "처음부터 시작" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "모두 옮기기" })).toBeEnabled();
+  });
+
   it("locks both actions and shows the pending label while approving", () => {
     const handleOpenChange = jest.fn();
     const handleApprove = jest.fn();
@@ -139,28 +183,30 @@ describe("TwoButtonModal", () => {
       "mx-auto",
       "w-fit",
       "max-w-full",
-      "whitespace-pre-line",
     );
     expect(screen.getByTestId("review-body").parentElement).toHaveClass("overflow-y-auto");
   });
 
-  it("starts each sentence of a visible text description on its own line", () => {
+  it("renders a visible text description as one paragraph", () => {
+    const text = "메시지는 발송되지 않았습니다. 아래 링크를 복사해 주세요.";
     render(
       <TwoButtonModal
         open
         size="review"
         onOpenChange={jest.fn()}
         title="확인"
-        description="메시지는 발송되지 않았습니다. 아래 링크를 복사해 주세요? 1. 항목은 2.5시간이에요!  끝"
+        description={text}
         isDescriptionVisuallyHidden={false}
         approvalLabel="확인"
         onApprove={jest.fn()}
       />,
     );
 
-    expect(screen.getByText(/메시지는 발송되지 않았습니다/).textContent).toBe(
-      "메시지는 발송되지 않았습니다.\n아래 링크를 복사해 주세요?\n1. 항목은 2.5시간이에요!\n끝",
-    );
+    const description = screen.getByText(text);
+    expect(description.childNodes).toHaveLength(1);
+    expect(description.firstChild?.nodeType).toBe(Node.TEXT_NODE);
+    expect(description.firstChild?.nodeValue).toBe(text);
+    expect(description).not.toHaveClass("whitespace-pre-line");
   });
 
   it("leaves a hidden or non-text description as written", () => {

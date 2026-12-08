@@ -16,6 +16,8 @@ import {
     type StartDateChangeMode,
 } from "@babyjamjam/shared";
 import { isValidBirthdayIsoDate, normalizeBirthdayIsoDate } from "@babyjamjam/shared/utils/birthday";
+import { SERVICE_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION } from "@babyjamjam/shared/utils/contract-info-changes";
+import { getStartDateChangeStep, type StartDateChangeStep } from "@babyjamjam/shared/utils/start-date-change-step";
 import {
     isRealIsoDate,
     resolveFieldMessage,
@@ -45,17 +47,21 @@ import {
     type ClientBabyField, type ClientProviderField, type ClientProviderIds,
 } from "./client-baby-allocation";
 import { ClientBabyRecordOwners, ClientBabyRetirementList, ClientSavedProviderInput } from "./ClientBabyRecordOwners";
-import { getStartDateLock } from "./start-date-lock";
+import { getStartDateLock, type StartDateLock } from "./start-date-lock";
 import {
     getContractInfoChangeKey,
     getContractInfoChanges,
+    getServiceRecordDocumentChanges,
     isContractLocked,
     type ContractInfoChangeRow,
 } from "./contract-info-changes";
 import {
+    CONTRACT_AND_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION,
     CONTRACT_INFO_CHANGE_CONFIRM_DESCRIPTION,
     CONTRACT_INFO_CHANGE_CONFIRM_TITLE,
     ContractInfoChangeList,
+    ContractInfoChangeListGroup,
+    SERVICE_RECORD_DOCUMENT_CHANGE_LIST_TITLE,
 } from "@/components/app/v3/ContractInfoMismatch";
 import { EmployeeAutocomplete } from "./EmployeeAutocomplete";
 import { EmployeeFormDialog } from "@/components/app/employees/EmployeeFormDialog";
@@ -139,6 +145,15 @@ export type { ClientFormData };
 
 /** Static guidance shown in a field's label-row slot while nothing more urgent applies. */
 const AREA_FIELD_GUIDANCE = "자동문자 입금 계좌에 쓰여요";
+const START_DATE_STARTED_TITLE = "서비스 시작 후 변경";
+const START_DATE_STARTED_DESCRIPTION = "서비스가 이미 시작되었어요. 그래도 변경할까요?";
+const START_DATE_RECORDS_TITLE = "제공기록지 회차 처리";
+const START_DATE_RECORDS_DESCRIPTION =
+    "이미 제출된 제공기록지 기록이 있어요. 새로운 시작일을 기준으로 1회차부터 작성된 회차까지 모두 옮길까요?";
+// Mirrors DATE_EDITABLE_FINALIZED_STATUSES in service-record-lifecycle.service.ts: such a case only
+// moves its sessions with the new start, since starting over would delete the signed ones.
+const FINALIZED_SERVICE_RECORD_STATUSES = new Set<string>(["FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"]);
+
 const OUT_OF_POCKET_PRICE_ERROR = "자부담 요금을 불러오지 못했어요";
 const CLIENT_END_DATE_CHANGED_MESSAGE =
     "그동안 서비스 종료일이 바뀌어 저장하지 않았어요. 창을 닫고 다시 열어 최신 정보로 수정해 주세요.";
@@ -653,12 +668,21 @@ function ClientFormContent({
         confirmedPeriod?: string;
         key: string;
         rows: ContractInfoChangeRow[];
+        /** Set when the service-record document is completed too: one question covers both. */
+        recordDocument?: { key: string; rows: ContractInfoChangeRow[] };
+    } | null>(null);
+    // A completed service-record document keeps the old name and dates. When the contract is not
+    // completed, a save that changes them asks this on its own, remembering the period answer.
+    const [pendingRecordDocumentChange, setPendingRecordDocumentChange] = useState<{
+        confirmedPeriod?: string;
+        contractInfoChangeKey?: string;
+        key: string;
     } | null>(null);
     const [pendingStartDateChange, setPendingStartDateChange] = useState<{
         id: number;
         dto: UpdateClientDto;
-        lock: { serviceStarted: boolean; recordedSessionCount: number };
-        step: "started" | "records";
+        lock: StartDateLock;
+        step: StartDateChangeStep;
     } | null>(null);
     const submissionInFlightRef = useRef(false);
     const summaryRef = useRef<HTMLDivElement>(null);
@@ -1195,6 +1219,7 @@ function ClientFormContent({
                 pendingFieldFocusRef.current = null;
                 setPendingDurationConfirmation(null);
                 setPendingContractInfoChange(null);
+                setPendingRecordDocumentChange(null);
                 setPendingStartDateChange(null);
             });
         }
@@ -1812,7 +1837,11 @@ function ClientFormContent({
             && !current.isInvalidated;
     };
 
-    const handleSubmit = async (confirmedPeriod?: string, confirmedContractInfoChangeKey?: string) => {
+    const handleSubmit = async (
+        confirmedPeriod?: string,
+        confirmedContractInfoChangeKey?: string,
+        confirmedRecordDocumentChangeKey?: string,
+    ) => {
         const session = formSessionRef.current;
         if (submissionInFlightRef.current || error?.outcome === "UNKNOWN" || isCalendarBlockingSubmit
             || (isEditMode && initializedEditClientId !== client?.id)
@@ -1906,6 +1935,7 @@ function ClientFormContent({
             if (fresh.changed || recalculated) {
                 setPendingDurationConfirmation(null);
                 setPendingContractInfoChange(null);
+                setPendingRecordDocumentChange(null);
                 setErrorAndScroll(t(locale, "common.calendar-changed-before-save"));
                 return;
             }
@@ -1933,23 +1963,52 @@ function ClientFormContent({
                 setPendingDurationConfirmation(periodKey);
                 return;
             }
-            const durationConfirmation = hasDurationMismatch && confirmedPeriod === periodKey
+            const confirmedDurationMismatch = hasDurationMismatch && confirmedPeriod === periodKey;
+            const durationConfirmation = confirmedDurationMismatch
                 ? { allowBusinessDayMismatch: true }
                 : {};
             setPendingDurationConfirmation(null);
 
             if (isEditMode && client) {
-                // The completed contract can no longer change, so saving one of its fields leaves the
-                // client and the contract disagreeing. Ask first, bound to these exact values.
-                if (isContractLocked(client.documentStatus)) {
-                    const contractInfoChanges = getContractInfoChanges(getEffectiveBaseline(), formData);
-                    const contractInfoChangeKey = getContractInfoChangeKey(contractInfoChanges);
-                    if (contractInfoChanges.length > 0 && confirmedContractInfoChangeKey !== contractInfoChangeKey) {
-                        setPendingContractInfoChange({ confirmedPeriod, key: contractInfoChangeKey, rows: contractInfoChanges });
-                        return;
-                    }
+                // A completed contract or service-record document can no longer change, so saving one
+                // of its fields leaves the client and that document disagreeing. Ask first, bound to
+                // these exact values. The service record carries only contract fields, so when both
+                // documents are completed a save that touches the service record asks once, showing
+                // both lists.
+                const documentBaseline = getEffectiveBaseline();
+                const contractInfoChanges = isContractLocked(client.documentStatus)
+                    ? getContractInfoChanges(documentBaseline, formData)
+                    : [];
+                const contractInfoChangeKey = getContractInfoChangeKey(contractInfoChanges);
+                const recordDocumentChanges = client.serviceRecordCompleted === true
+                    ? getServiceRecordDocumentChanges(documentBaseline, formData)
+                    : [];
+                const recordDocumentChangeKey = getContractInfoChangeKey(recordDocumentChanges);
+                const asksRecordDocument = recordDocumentChanges.length > 0
+                    && confirmedRecordDocumentChangeKey !== recordDocumentChangeKey;
+                if (contractInfoChanges.length > 0 && confirmedContractInfoChangeKey !== contractInfoChangeKey) {
+                    setPendingContractInfoChange({
+                        confirmedPeriod,
+                        key: contractInfoChangeKey,
+                        rows: contractInfoChanges,
+                        recordDocument: asksRecordDocument
+                            ? { key: recordDocumentChangeKey, rows: recordDocumentChanges }
+                            : undefined,
+                    });
+                    return;
                 }
                 setPendingContractInfoChange(null);
+                if (asksRecordDocument) {
+                    setPendingRecordDocumentChange({
+                        confirmedPeriod,
+                        contractInfoChangeKey: confirmedContractInfoChangeKey,
+                        key: recordDocumentChangeKey,
+                    });
+                    return;
+                }
+                setPendingRecordDocumentChange(null);
+                const otherConfirmationShown = confirmedDurationMismatch
+                    || contractInfoChanges.length > 0 || recordDocumentChanges.length > 0;
                 // Send only what the user changed since the form was opened. The backend moves the
                 // end date by itself (a delayed session extends it), so a full snapshot would roll
                 // that back. A save that touches the service period carries the end date this form
@@ -1958,7 +2017,7 @@ function ClientFormContent({
                 const updateDto = buildClientUpdatePayload({
                     baseline: getEffectiveBaseline(),
                     current: formData,
-                    allowBusinessDayMismatch: hasDurationMismatch && confirmedPeriod === periodKey,
+                    allowBusinessDayMismatch: confirmedDurationMismatch,
                     allocation: allocation && allocationVersion ? { ...allocation, expectedAllocationVersion: allocationVersion } : undefined,
                 });
                 endDateGuardSent = updateDto.expectedEndDate !== undefined;
@@ -1978,17 +2037,21 @@ function ClientFormContent({
                     }
                     const { record } = overview;
                     if (record && Array.isArray(record.sessions) && (record.startDate ?? "") !== (updateDto.startDate ?? "")) {
-                        const lock = {
+                        const finalized = client.serviceRecordFinalized === true
+                            || FINALIZED_SERVICE_RECORD_STATUSES.has(record.status);
+                        const lock: StartDateLock = {
                             serviceStarted: Boolean(record.startDate && isoDateInKorea() >= record.startDate),
                             recordedSessionCount: record.sessions.length,
+                            ...(finalized ? { finalized: true as const } : {}),
                         };
-                        if (lock.serviceStarted || lock.recordedSessionCount > 0) {
-                            setPendingStartDateChange({
-                                id: client.id,
-                                dto: updateDto,
-                                lock,
-                                step: lock.serviceStarted ? "started" : "records",
-                            });
+                        const step = getStartDateChangeStep(lock, normalizeDateForDisplayState(client.endDate), { otherConfirmationShown });
+                        if (step) {
+                            setPendingStartDateChange({ id: client.id, dto: updateDto, lock, step });
+                            return;
+                        }
+                        if (lock.serviceStarted) {
+                            // The server still needs the started mode when there is no question to show.
+                            await retryStartDateChangeCore(client.id, updateDto, "CONFIRM_STARTED", session);
                             return;
                         }
                     }
@@ -2000,16 +2063,12 @@ function ClientFormContent({
                     if (!isCurrentSession(session)) return;
                     const lock = getStartDateLock(cause);
                     if (!lock) throw cause;
-                    if (!lock.serviceStarted && lock.recordedSessionCount === 0) {
+                    const step = getStartDateChangeStep(lock, normalizeDateForDisplayState(client.endDate), { otherConfirmationShown });
+                    if (step === null) {
                         await retryStartDateChangeCore(client.id, updateDto, "CONFIRM_STARTED", session);
                         return;
                     }
-                    setPendingStartDateChange({
-                        id: client.id,
-                        dto: updateDto,
-                        lock,
-                        step: lock.serviceStarted ? "started" : "records",
-                    });
+                    setPendingStartDateChange({ id: client.id, dto: updateDto, lock, step });
                     return;
                 }
                 if (!isCurrentSession(session)) return;
@@ -2180,6 +2239,7 @@ function ClientFormContent({
 
         setPendingDurationConfirmation(null);
         setPendingContractInfoChange(null);
+        setPendingRecordDocumentChange(null);
         setPendingStartDateChange(null);
         setPendingBabyRetirement(null);
         if (searchParams.get("openClientForm") === "1") {
@@ -3207,6 +3267,12 @@ function ClientFormContent({
         />
     );
 
+    const toChangeListRows = (rows: ContractInfoChangeRow[]) => rows.map((row) => ({
+        key: row.field,
+        label: t(locale, row.labelKey),
+        previous: row.previous,
+        next: row.next,
+    }));
     const contractInfoChangeConfirmationDialog = (
         <TwoButtonModal
             data-component={`${base}_contract-info-change-confirmation`}
@@ -3215,26 +3281,36 @@ function ClientFormContent({
             size="review"
             layout="question"
             title={CONTRACT_INFO_CHANGE_CONFIRM_TITLE}
-            description={CONTRACT_INFO_CHANGE_CONFIRM_DESCRIPTION}
+            description={pendingContractInfoChange?.recordDocument
+                ? CONTRACT_AND_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION
+                : CONTRACT_INFO_CHANGE_CONFIRM_DESCRIPTION}
             cancelLabel="취소"
             approvalLabel="수정"
             approvalDisabled={isSubmitting || isUnknownOutcome}
             onApprove={() => {
                 if (pendingContractInfoChange !== null) {
-                    void handleSubmit(pendingContractInfoChange.confirmedPeriod, pendingContractInfoChange.key);
+                    void handleSubmit(
+                        pendingContractInfoChange.confirmedPeriod,
+                        pendingContractInfoChange.key,
+                        pendingContractInfoChange.recordDocument?.key,
+                    );
                 }
             }}
         >
             {pendingContractInfoChange ? (
-                <ContractInfoChangeList
-                    data-component={`${base}_contract-info-change-confirmation_body_changes`}
-                    rows={pendingContractInfoChange.rows.map((row) => ({
-                        key: row.field,
-                        label: t(locale, row.labelKey),
-                        previous: row.previous,
-                        next: row.next,
-                    }))}
-                />
+                <ContractInfoChangeListGroup data-component={`${base}_contract-info-change-confirmation_body_lists`}>
+                    <ContractInfoChangeList
+                        data-component={`${base}_contract-info-change-confirmation_body_changes`}
+                        rows={toChangeListRows(pendingContractInfoChange.rows)}
+                    />
+                    {pendingContractInfoChange.recordDocument ? (
+                        <ContractInfoChangeList
+                            data-component={`${base}_contract-info-change-confirmation_body_record-document-changes`}
+                            title={SERVICE_RECORD_DOCUMENT_CHANGE_LIST_TITLE}
+                            rows={toChangeListRows(pendingContractInfoChange.recordDocument.rows)}
+                        />
+                    ) : null}
+                </ContractInfoChangeListGroup>
             ) : null}
         </TwoButtonModal>
     );
@@ -3274,89 +3350,70 @@ function ClientFormContent({
         </Dialog>
     );
 
+    const recordDocumentChangeConfirmationDialog = (
+        <TwoButtonModal
+            data-component={`${base}_record-document-change-confirmation`}
+            open={open && !isBranchBlockingSubmit && pendingRecordDocumentChange !== null}
+            onOpenChange={(isOpen) => { if (!isOpen) setPendingRecordDocumentChange(null); }}
+            size="review"
+            layout="question"
+            title={CONTRACT_INFO_CHANGE_CONFIRM_TITLE}
+            description={SERVICE_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION}
+            cancelLabel="취소"
+            approvalLabel="수정"
+            approvalDisabled={isSubmitting || isUnknownOutcome}
+            onApprove={() => {
+                if (pendingRecordDocumentChange !== null) {
+                    void handleSubmit(
+                        pendingRecordDocumentChange.confirmedPeriod,
+                        pendingRecordDocumentChange.contractInfoChangeKey,
+                        pendingRecordDocumentChange.key,
+                    );
+                }
+            }}
+        />
+    );
+
     const startDateStartedConfirmationDialog = (
-        <Dialog
+        <TwoButtonModal
+            data-component={`${base}_start-date-started-confirmation`}
             open={open && !isBranchBlockingSubmit && pendingStartDateChange?.step === "started"}
             onOpenChange={(isOpen) => { if (!isOpen) setPendingStartDateChange(null); }}
-        >
-            <FormDialogShell
-                data-component={`${base}_start-date-started-confirmation`}
-                size="compact"
-                title="서비스 시작 후 변경"
-                description="서비스가 이미 시작되었어요. 그래도 변경할까요?"
-                footer={(
-                    <>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            data-component={`${base}_start-date-started-confirmation_cancel`}
-                            disabled={isSubmitting}
-                            onClick={() => setPendingStartDateChange(null)}
-                        >
-                            취소
-                        </Button>
-                        <Button
-                            type="button"
-                            data-component={`${base}_start-date-started-confirmation_proceed`}
-                            disabled={isSubmitting}
-                            onClick={() => {
-                                if (!pendingStartDateChange) return;
-                                if (pendingStartDateChange.lock.recordedSessionCount > 0) {
-                                    setPendingStartDateChange({ ...pendingStartDateChange, step: "records" });
-                                } else {
-                                    void retryStartDateChange("CONFIRM_STARTED");
-                                }
-                            }}
-                        >
-                            진행
-                        </Button>
-                    </>
-                )}
-            >
-                <p data-component={`${base}_start-date-started-confirmation_message`}>
-                    서비스가 이미 시작되었어요. 그래도 변경할까요?
-                </p>
-            </FormDialogShell>
-        </Dialog>
+            size="review"
+            layout="question"
+            title={START_DATE_STARTED_TITLE}
+            description={START_DATE_STARTED_DESCRIPTION}
+            cancelLabel="취소"
+            cancelDisabled={isSubmitting}
+            cancelButtonDataComponent={`${base}_start-date-started-confirmation_cancel`}
+            approvalLabel="진행"
+            approvalDisabled={isSubmitting}
+            approvalButtonDataComponent={`${base}_start-date-started-confirmation_proceed`}
+            onApprove={() => {
+                void retryStartDateChange("CONFIRM_STARTED");
+            }}
+        />
     );
 
     const startDateRecordsConfirmationDialog = (
-        <Dialog
+        <TwoButtonModal
+            data-component={`${base}_start-date-records-confirmation`}
             open={open && !isBranchBlockingSubmit && pendingStartDateChange?.step === "records"}
             onOpenChange={(isOpen) => { if (!isOpen) setPendingStartDateChange(null); }}
-        >
-            <FormDialogShell
-                data-component={`${base}_start-date-records-confirmation`}
-                size="compact"
-                title="제공기록지 회차 처리"
-                description="이미 제출된 제공기록지 기록이 있어요. 새로운 시작일을 기준으로 1회차부터 작성된 회차까지 모두 옮길까요?"
-                footer={(
-                    <>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            data-component={`${base}_start-date-records-confirmation_restart`}
-                            disabled={isSubmitting}
-                            onClick={() => void retryStartDateChange("RESTART")}
-                        >
-                            처음부터 시작
-                        </Button>
-                        <Button
-                            type="button"
-                            data-component={`${base}_start-date-records-confirmation_move`}
-                            disabled={isSubmitting}
-                            onClick={() => void retryStartDateChange("MOVE")}
-                        >
-                            모두 옮기기
-                        </Button>
-                    </>
-                )}
-            >
-                <p data-component={`${base}_start-date-records-confirmation_message`}>
-                    이미 제출된 제공기록지 기록이 있어요. 새로운 시작일을 기준으로 1회차부터 작성된 회차까지 모두 옮길까요?
-                </p>
-            </FormDialogShell>
-        </Dialog>
+            size="review"
+            layout="question"
+            title={START_DATE_RECORDS_TITLE}
+            description={START_DATE_RECORDS_DESCRIPTION}
+            cancelLabel="처음부터 시작"
+            onCancel={() => void retryStartDateChange("RESTART")}
+            // Starting over would delete a finalized household's signed sessions, so it only moves them.
+            cancelDisabled={isSubmitting || pendingStartDateChange?.lock.finalized === true}
+            cancelButtonDataComponent={`${base}_start-date-records-confirmation_restart`}
+            approvalLabel="모두 옮기기"
+            approvalDisabled={isSubmitting}
+            approvalButtonDataComponent={`${base}_start-date-records-confirmation_move`}
+            onApprove={() => void retryStartDateChange("MOVE")}
+        />
     );
 
     const panelFooter = panelFormActions;
@@ -3389,6 +3446,7 @@ function ClientFormContent({
                 {durationConfirmationDialog}
                 {babyRetirementDialog}
                 {contractInfoChangeConfirmationDialog}
+                {recordDocumentChangeConfirmationDialog}
                 {startDateStartedConfirmationDialog}
                 {startDateRecordsConfirmationDialog}
             </>
@@ -3416,6 +3474,7 @@ function ClientFormContent({
             {durationConfirmationDialog}
             {babyRetirementDialog}
             {contractInfoChangeConfirmationDialog}
+            {recordDocumentChangeConfirmationDialog}
             {startDateStartedConfirmationDialog}
             {startDateRecordsConfirmationDialog}
         </>

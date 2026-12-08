@@ -19,16 +19,19 @@ beforeEach(() => {
 
 afterEach(() => globalFocusStyle.remove());
 
-it("puts outline cancel before request with one-third and two-thirds widths", () => {
+it("puts neutral cancel before request in equal columns with one visible paragraph", () => {
   const onCancel = jest.fn();
   const onRequest = jest.fn();
   render(<MessageSenderApprovalModal open needsRequestPermission={false} onOpenChange={jest.fn()} onCancel={onCancel} onRequest={onRequest} />);
   const cancel = screen.getByRole("button", { name: "취소" });
   const request = screen.getByRole("button", { name: "신청하기" });
   expect(screen.getAllByRole("button")).toEqual([cancel, request]);
-  expect(cancel).toHaveClass("flex-1", "border");
-  expect(request).toHaveClass("flex-[2]");
-  expect(cancel.parentElement).toHaveClass("grid", "grid-cols-[minmax(0,1fr)_minmax(0,2fr)]", "[&>*]:min-w-0");
+  expect(cancel).toHaveAttribute("data-variant", "neutral");
+  expect(request).toHaveAttribute("data-variant", "default");
+  expect(cancel.parentElement).toHaveClass("grid", "grid-cols-2", "[&>*]:min-w-0");
+  expect(cancel.parentElement).not.toHaveClass("grid-cols-[minmax(0,1fr)_minmax(0,2fr)]");
+  expect(screen.getByRole("heading", { name: "메시지 전송 권한이 필요합니다." })).toHaveClass("sr-only");
+  expect(screen.getByText("메시지 전송 권한이 필요합니다. 문자 발신번호 승인 신청을 완료해야 메시지를 발송할 수 있습니다.")).toHaveClass("text-balance");
   expect(cancel.parentElement).toHaveAttribute("data-source-component", "ActionRow");
   expect(cancel.parentElement).toHaveAttribute("data-slot", "action-row");
   expect(cancel).toHaveClass("h-10", "rounded-full");
@@ -48,9 +51,14 @@ it("puts outline cancel before request with one-third and two-thirds widths", ()
 it.each([{ isApprovalPending: true, needsRequestPermission: false }, { needsRequestPermission: true }])("keeps the single confirmation action full width (%o)", (props) => {
   render(<MessageSenderApprovalModal open {...props} onOpenChange={jest.fn()} onCancel={jest.fn()} onRequest={jest.fn()} />);
   expect(screen.getAllByRole("button")).toHaveLength(1);
-  expect(screen.getByRole("button", { name: "확인" })).toHaveClass("flex-1");
-  expect(screen.getByRole("button", { name: "확인" }).parentElement).toHaveClass("flex");
-  expect(screen.getByRole("button", { name: "확인" }).parentElement).not.toHaveAttribute("data-source-component", "ActionRow");
+  const confirm = screen.getByRole("button", { name: "확인" });
+  expect(confirm).toHaveAttribute("data-variant", "default");
+  expect(confirm.parentElement).toHaveClass("grid", "[&>:only-child]:col-span-full");
+  const pending = Boolean(props.isApprovalPending);
+  const title = pending ? "메시지 발송 신청 승인 대기중 입니다." : "지점장 또는 매니저 권한이 필요합니다.";
+  const description = pending ? "메시지 발송 신청이 승인 대기중입니다." : "현재 계정은 메시지 발송 기능 신청 권한이 없습니다.";
+  expect(screen.getByRole("heading", { name: title })).toHaveClass("text-balance");
+  expect(screen.getByText(description)).toHaveClass("sr-only");
   const dialog = screen.getByRole("dialog");
   expect(dialog).toHaveFocus();
   expect(dialog.matches(":focus-visible")).toBe(true);

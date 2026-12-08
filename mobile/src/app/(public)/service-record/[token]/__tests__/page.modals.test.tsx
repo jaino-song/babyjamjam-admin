@@ -63,21 +63,38 @@ async function openEdit() {
 }
 
 it.each([
-    ["submit", "제출하시겠어요?", "확인"],
-    ["delete", "1회차 기록을 삭제할까요?", "삭제"],
-])("keeps equal-width actions in the public %s modal", async (trigger, title, approvalLabel) => {
+    ["submit", "제출하시겠어요?", "확인", "확인하면 1회차 기록이 수정 제출됩니다. 제출하시겠어요?"],
+    ["delete", "1회차 기록을 삭제할까요?", "삭제", "기록과 고객 서명이 모두 삭제됩니다. 1회차 기록을 삭제할까요?"],
+])("keeps one paragraph and equal-width actions in the public %s modal", async (trigger, title, approvalLabel, copy) => {
     await openEdit();
     fireEvent.click(screen.getByText(trigger));
 
     const dialog = screen.getByRole("dialog", { name: title });
+    expect(dialog).toHaveAccessibleDescription(copy);
+    expect(within(dialog).getByText(copy)).toHaveClass("text-balance");
+    expect(within(dialog).getByRole("heading", { name: title })).toHaveClass("sr-only");
     const cancel = within(dialog).getByRole("button", { name: "취소" });
     const approve = within(dialog).getByRole("button", { name: approvalLabel });
     expect(within(dialog).getAllByRole("button")).toEqual([cancel, approve]);
+    expect(cancel.parentElement).toHaveClass("grid-cols-2");
     for (const button of [cancel, approve]) {
-        expect(button).toHaveClass("w-1/2");
+        expect(button).toHaveClass("h-10", "text-sm", "min-w-0");
         expect(button).not.toHaveClass("flex-1");
         expect(button).not.toHaveClass("flex-[2_1_0]");
     }
+});
+
+it("shows the exact submit question for a new service record", async () => {
+    render(<ServiceRecordPage />);
+    await waitFor(() => expect(screen.getByTestId("screen")).toHaveTextContent("overview"));
+    fireEvent.click(screen.getByText("new 2"));
+    expect(screen.getByTestId("screen")).toHaveTextContent("day");
+    fireEvent.click(screen.getByText("submit"));
+
+    const dialog = screen.getByRole("dialog", { name: "제출하시겠어요?" });
+    const copy = "확인하면 2회차 기록이 제출됩니다. 제출하시겠어요?";
+    expect(dialog).toHaveAccessibleDescription(copy);
+    expect(within(dialog).getByText(copy)).toHaveClass("text-balance");
 });
 
 it("keeps the date sheet's button sizes and close-button shape", async () => {
@@ -137,8 +154,8 @@ it("reopens with the unsaved date selected and clears the review change by retur
 it("cancel leaves the record and DELETE untouched; confirm deletes then reloads and toasts", async () => {
     await openEdit();
     fireEvent.click(screen.getByText("delete"));
-    expect(screen.getByText("기록과 고객 서명이 모두 삭제됩니다.")).toBeVisible();
-    expect(screen.getByText("기록과 고객 서명이 모두 삭제됩니다.")).not.toHaveClass("sr-only");
+    expect(screen.getByText("기록과 고객 서명이 모두 삭제됩니다. 1회차 기록을 삭제할까요?")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "1회차 기록을 삭제할까요?" })).toHaveClass("sr-only");
     expect(screen.getByRole("button", { name: "삭제" })).toHaveAttribute("data-variant", "destructive");
     fireEvent.click(screen.getByRole("button", { name: "취소" }));
     expect(mockFetch.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
