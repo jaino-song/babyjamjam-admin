@@ -7,12 +7,14 @@ import { SystemTemplateModule } from "module/system-template.module";
 import { SystemSettingModule } from "module/system-setting.module";
 import { EformsignDocModule } from "module/eformsign-doc.module";
 import { AdminServiceRecordController } from "interface/controllers/admin-service-record.controller";
+import { AdminServiceRecordFormController } from "interface/controllers/admin-service-record-form.controller";
 import { OWNER_RECORD_JSON_JWT_DECODER, OwnerRecordJsonBearerGuard, OwnerRecordJsonController } from "interface/controllers/owner-record-json.controller";
 import { ServiceRecordEntryController } from "interface/controllers/service-record-entry.controller";
 import { ServiceRecordPeriodMismatchService } from "application/services/service-record-period-mismatch.service";
 import { AdminAuditEventWriter } from "application/services/admin-audit-event.service";
 import { AdminServiceRecordService } from "application/services/admin-service-record.service";
 import { AdminServiceRecordEditService } from "application/services/admin-service-record-edit.service";
+import { ServiceRecordFormService } from "application/services/service-record-form.service";
 import { ServiceRecordCaseEventBus } from "application/services/service-record-case-event-bus.service";
 import { ServiceRecordEntryService } from "application/services/service-record-entry.service";
 import { ServiceRecordTokenService } from "application/services/service-record-token.service";
@@ -31,6 +33,9 @@ import { OwnerGuard } from "infrastructure/auth/owner.guard";
 import { BranchManagerGuard } from "infrastructure/auth/branch-manager.guard";
 import { SERVICE_RECORD_EDIT_REPOSITORY } from "domain/repositories/service-record-edit.repository.interface";
 import { ServiceRecordEditRepository } from "infrastructure/database/repositories/service-record-edit.repository";
+import { SERVICE_RECORD_FORM_SOURCE_REPOSITORY } from "domain/repositories/service-record-form-source.repository.interface";
+import { ServiceRecordFormSourceRepository } from "infrastructure/database/repositories/service-record-form-source.repository";
+import { ServiceRecordFormRenderer } from "infrastructure/pdf/service-record-form-renderer";
 import { HolidayModule } from "./holiday.module";
 
 /**
@@ -40,7 +45,7 @@ import { HolidayModule } from "./holiday.module";
  */
 @Module({
     imports: [DatabaseModule, AligoModule, MessageModule, SystemTemplateModule, SystemSettingModule, EformsignDocModule, HolidayModule],
-    controllers: [ServiceRecordEntryController, AdminServiceRecordController, OwnerRecordJsonController],
+    controllers: [ServiceRecordEntryController, AdminServiceRecordController, OwnerRecordJsonController, AdminServiceRecordFormController],
     providers: [
         AdminAuditEventWriter,
         AdminServiceRecordService,
@@ -72,6 +77,9 @@ import { HolidayModule } from "./holiday.module";
         ServiceRecordGuard,
         ServiceRecordEditAgentCapabilitiesProvider,
         { provide: SERVICE_RECORD_EDIT_REPOSITORY, useClass: ServiceRecordEditRepository },
+        { provide: SERVICE_RECORD_FORM_SOURCE_REPOSITORY, useClass: ServiceRecordFormSourceRepository },
+        ServiceRecordFormService,
+        ServiceRecordFormRenderer,
     ],
     exports: [
         AdminAuditEventWriter,
