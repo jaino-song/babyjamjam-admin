@@ -56,3 +56,28 @@ reason = "No fix exists in minimatch 9.x, and the only affected version is used 
 id = "GHSA-c859-jr93-m5j4"
 ignoreUntil = 2027-01-31T00:00:00Z
 reason = "No fix exists in minimatch 9.x, and the reviewed Jest paths do not call the affected escape API."
+
+[[IgnoredVulns]]
+id = "GHSA-c6wh-w8c3-cv3g"
+ignoreUntil = 2027-01-31T00:00:00Z
+# Glob absolute `ignore` pattern bypass when the `root`/`cwd` path contains
+# braces (CVE-2026-144291). The declared range is <=14.0.5 and 14.0.6 is fixed.
+# The advisory was verified on 14.0.4 only ("Earlier versions not checked").
+# Exposure review (2026-12-08): `pnpm why glob -r` shows 10.5.0 and 7.2.3 as the
+# only affected versions. 10.5.0 is reached via Jest 30 (@jest/reporters,
+# jest-config, jest-runtime), including ts-jest, in backend and
+# @babyjamjam/shared devDependencies. 7.2.3 is reached via Jest 29 in frontend
+# and mobile devDependencies, and via test-exclude 6.0.0 (babel-plugin-istanbul)
+# in all four workspaces. `pnpm why glob -r --prod` shows only fixed glob
+# 14.0.6, and repository code does not import glob.
+# The affected code pastes the root path into the ignore glob string
+# (`slashRoot` in src/ignore.ts). It is absent from the installed 10.5.0 and
+# 7.2.3 sources. The Jest call sites pass no `ignore` or `root`, and
+# babel-plugin-istanbul calls only test-exclude's shouldInstrument(), never its
+# glob()/globSync().
+# No fix is reachable: the only patched release is 14.0.6, Jest 30.5.2 still
+# reaches glob 10.x through test-exclude ^7.0.1, and glob >=9 cannot replace 7.x
+# for test-exclude 6 (`promisify(require('glob'))`).
+# Revisit when babel-plugin-istanbul accepts a test-exclude that uses a fixed
+# glob, when frontend and mobile move off Jest 29, or when this entry expires.
+reason = "No fix exists in glob 10.x or 7.x, and both affected versions are confined to Jest test tooling that does not pass the affected ignore/root options."
