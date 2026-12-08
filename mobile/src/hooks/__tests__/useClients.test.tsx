@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/reac
 import type { ReactNode } from "react";
 
 import { api } from "@/lib/api/client";
-import { useAllClients, useClient, useCreateClient, useUpdateClient } from "../useClients";
+import { clientQueryKeys, useAllClients, useClient, useCreateClient, useUpdateClient } from "../useClients";
 
 jest.mock("@/lib/api/client", () => ({
   api: {
@@ -57,6 +57,25 @@ describe("useClient", () => {
     await waitFor(() => expect(result.current.data?.id).toBe(7));
 
     expect(mockedApiGet).toHaveBeenCalledWith("/clients/7");
+  });
+  it("leaves the standard detail query cached while the wizard waits for a successful fetch", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 30 * 60 * 1000, retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const cached = { id: 7, name: "Cached Client", allocationVersion: "old" };
+    queryClient.setQueryData(clientQueryKeys.detail(7), cached);
+
+    const normal = renderHook(() => useClient(7), { wrapper });
+    expect(normal.result.current.data).toEqual(cached);
+    expect(mockedApiGet).not.toHaveBeenCalled();
+
+    mockedApiGet.mockRejectedValueOnce(new Error("fetch failed"));
+    const wizard = renderHook(() => useClient(7, { freshOnMount: true }), { wrapper });
+    expect(wizard.result.current.data).toBeUndefined();
+    await waitFor(() => expect(wizard.result.current.isError).toBe(true));
+    expect(wizard.result.current.data).toBeUndefined();
+    expect(normal.result.current.data).toEqual(cached);
   });
 });
 
