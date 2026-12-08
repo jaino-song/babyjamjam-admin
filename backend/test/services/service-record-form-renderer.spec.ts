@@ -862,6 +862,27 @@ describe("mixed-script pixel layout", () => {
         expect(body.join("")).toBe(value);
     });
 
+    it("keeps mixed-script annex lines with an inset first glyph inside the fixed-origin right margin", async () => {
+        // The Hangul prefix forces overflow. The mixed tail yields an annex line starting
+        // with Ⅰ, whose inset ink can fit by total width but cross the fixed right margin.
+        const syllables = "가나다라마바사";
+        const mixedTail = Array.from({ length: 150 }, (_, i) =>
+            (i % 3 === 0 ? "Ⅰ" : "") + "A" + syllables[i % syllables.length] + "b가",
+        ).join("");
+        const value = ("가".repeat(300) + mixedTail).slice(0, 900);
+        const { pages, form } = await singleField("특이사항 1", value);
+        expect(form.pageCount).toBe(2);
+
+        const annex = await capture(pages, 2);
+        const headingOnly = await capture(pages, 2, renderer, (index) => index < 2);
+        const ink = changedInk(await pixels(headingOnly.png), await pixels(annex.png));
+        const annexWidth = 515 * S;
+        const rightMargin = (WIDTH - annexWidth) / 2 + annexWidth;
+        expectInkInside(ink, [0, 0, Math.ceil(rightMargin), HEIGHT]);
+        const [, ...body] = annexText(annex.calls);
+        expect(body.join("")).toBe(value);
+    });
+
     it("agrees with pixel right edges in wide boxes across the measurement table", async () => {
         const values = [
             colorOverflow, "QA-가", "가QA", "개발QA점", "QA산모", "김Anna", "BCG 접종", "황색 ml",
