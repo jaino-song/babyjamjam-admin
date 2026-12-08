@@ -103,7 +103,7 @@ function readFormat4Coverage(table: Buffer): ReadonlySet<number> | undefined {
     return coverage.size > 0 ? coverage : undefined;
 }
 
-function readNanumMyeongjoCoverage(font: Buffer): ReadonlySet<number> | undefined {
+export function readNanumMyeongjoCoverage(font: Buffer): ReadonlySet<number> | undefined {
     const tableCount = font.readUInt16BE(4);
     for (let index = 0; index < tableCount; index++) {
         const record = 12 + index * 16;

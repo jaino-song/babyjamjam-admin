@@ -43,6 +43,7 @@ import {
 import {
     buildServiceRecordDocumentFields,
     chunkSessionsByTier,
+    groupServiceRecordDaysByCaregiver,
     type ServiceRecordDayInput,
 } from "./service-record-field-mapper";
 import {
@@ -1071,40 +1072,9 @@ export class CreateAndSendServiceRecordSnapshotUsecase {
             );
         }
 
-        const assignmentsBySchedule = new Map(
-            record.assignments
-                .filter((assignment) => assignment.scheduleId !== null)
-                .map((assignment) => [assignment.scheduleId!, assignment]),
-        );
-        const groups: Array<{
-            key: string;
-            assignmentId: string | null;
-            scheduleId: number | null;
-            employeeName: string;
-            days: ServiceRecordDayInput[];
-        }> = [];
-
-        for (const day of record.days) {
-            const assignment = day.scheduleId
-                ? assignmentsBySchedule.get(day.scheduleId) ?? null
-                : this.findAssignmentForDay(record, day.employeeId, day.serviceDate);
-            const employeeName = day.employeeNameSnapshot
-                ?? assignment?.employeeNameSnapshot
-                ?? "미확인 제공인력";
-            const groupKey = assignment?.id
-                ?? `employee:${day.employeeId ?? "unknown"}:${employeeName}`;
-            let group = groups.at(-1);
-            if (!group || group.key !== groupKey) {
-                group = {
-                    key: groupKey,
-                    assignmentId: assignment?.id ?? null,
-                    scheduleId: day.scheduleId ?? assignment?.scheduleId ?? null,
-                    employeeName,
-                    days: [],
-                };
-                groups.push(group);
-            }
-            group.days.push({
+        const groups = groupServiceRecordDaysByCaregiver(record).map((group) => ({
+            ...group,
+            days: group.days.map((day): ServiceRecordDayInput => ({
                 sessionIndex: day.caseSessionIndex!,
                 serviceDate: day.serviceDate,
                 answers: (day.answers ?? {}) as Record<string, unknown>,
@@ -1113,8 +1083,8 @@ export class CreateAndSendServiceRecordSnapshotUsecase {
                 paymentConfirmed: day.paymentConfirmed,
                 momApproval: day.momApproval,
                 clientSignature: day.clientSignature,
-            });
-        }
+            })),
+        }));
 
         const rawChunks = groups.flatMap((group) => (
             chunkSessionsByTier(group.days, tiers).map(({ days, tier }) => ({ ...group, days, tier }))
@@ -1251,18 +1221,6 @@ export class CreateAndSendServiceRecordSnapshotUsecase {
             throw new ConflictException({ code: "SERVICE_RECORD_SNAPSHOT_LAYOUT_INVALID" });
         }
         return chunks;
-    }
-
-    private findAssignmentForDay(
-        record: ServiceRecordCaseForSnapshot,
-        employeeId: number | null,
-        serviceDate: Date,
-    ) {
-        return record.assignments.find((assignment) => (
-            (employeeId === null || assignment.employeeId === employeeId)
-            && assignment.startDate <= serviceDate
-            && assignment.endDate >= serviceDate
-        )) ?? null;
     }
 
     private async prepareChunkRows(
