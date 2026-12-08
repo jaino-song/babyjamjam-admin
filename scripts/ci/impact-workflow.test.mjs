@@ -76,7 +76,7 @@ function frontendPlaywrightStepsAtBase(steps,baseSteps) {
     assert.equal(steps.filter(step=>step.with?.name===name).length,1,`frontend Playwright: exactly one ${name} upload`);
   }
   const approved=[
-    install,{...run,run:'pnpm --filter ./frontend exec playwright test tests/auth-lifecycle.spec.ts tests/dashboard-activities.spec.ts'},
+    install,{...run,run:'pnpm --filter ./frontend exec playwright test tests/auth-lifecycle.spec.ts tests/dashboard-activities.spec.ts tests/service-record-form-download.spec.ts'},
     ...releaseSteps.map((step,index)=>({...step,env:{...step.env,PLAYWRIGHT_HTML_OUTPUT_DIR:folders[index]}})),
     report,...uploads,backendLog,
   ];

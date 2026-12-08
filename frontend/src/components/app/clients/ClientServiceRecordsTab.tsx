@@ -4,6 +4,7 @@ import { serviceRecordResetTarget } from "@babyjamjam/shared/utils";
 import type { ServiceRecordLinkResetSelection } from "./ServiceRecordLinkResetDialog";
 
 import { ServiceRecordCasePicker } from "@/components/app/service-record/ServiceRecordCasePicker";
+import { ServiceRecordFormDialog } from "@/components/app/service-record/ServiceRecordFormDialog";
 import { serviceRecordEditorPath } from "@/features/service-records/utils/case-selection";
 import Link from "next/link";
 
@@ -394,6 +395,7 @@ function ClientServiceRecordsTabContent({
                         >
                             <RecordStatusCard
                                 record={record}
+                                clientId={clientId}
                                 isRefreshing={isTextRefreshing}
                                 viewHref={layout === "desktop" && clientId != null
                                     ? serviceRecordEditorPath(clientId, selectedCaseId)
@@ -732,10 +734,12 @@ function ServiceRecordValueSkeleton() {
 
 function RecordStatusCard({
     record,
+    clientId,
     isRefreshing,
     viewHref,
 }: {
     record: ServiceRecordCase;
+    clientId: number | null;
     isRefreshing: boolean;
     /** Same destination as the client menu's 제공기록지 보기 item. */
     viewHref: string | null;
@@ -743,6 +747,7 @@ function RecordStatusCard({
     const dataComponent = useClientServiceRecordsDataComponent("overview-grid", "status-card");
     const authUserQuery = useGetAuthUser();
     const canViewServiceRecord = canManageBranchFromAuthQuery(authUserQuery);
+    const [isFormOpen, setFormOpen] = useState(false);
     const status = getRecordStatusMeta(record.status);
     const { activeSessions } = partitionSessionsByPeriod(
         record.startDate,
@@ -779,7 +784,7 @@ function RecordStatusCard({
                 isRefreshing={isRefreshing}
             />
             {viewHref && canViewServiceRecord && (
-                <div className="mt-[calc(14px*var(--glint-ui-scale,1))] flex flex-col items-end">
+                <div className="mt-[calc(14px*var(--glint-ui-scale,1))] flex flex-wrap justify-end gap-2">
                     <Button
                         asChild
                         variant="positive"
@@ -792,6 +797,26 @@ function RecordStatusCard({
                             제공기록지 보기
                         </a>
                     </Button>
+                    <Button
+                        type="button"
+                        variant="positive-outline"
+                        size="sm"
+                        width="lg"
+                        className="shrink-0"
+                        data-component={`${dataComponent}_actions_form`}
+                        onClick={() => setFormOpen(true)}
+                    >
+                        양식 보기
+                    </Button>
+                    {isFormOpen && clientId != null && (
+                        <ServiceRecordFormDialog
+                            key={`${clientId}:${record.id}`}
+                            data-component={`${dataComponent}_form-dialog`}
+                            clientId={clientId}
+                            caseId={record.id}
+                            onClose={() => setFormOpen(false)}
+                        />
+                    )}
                 </div>
             )}
         </InfoCard>

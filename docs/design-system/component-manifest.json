@@ -1713,6 +1713,19 @@
         ]
       },
       {
+        "name": "ServiceRecordFormDialog",
+        "layer": "organism",
+        "import": "@/components/app/service-record/ServiceRecordFormDialog",
+        "file": "frontend/src/components/app/service-record/ServiceRecordFormDialog.tsx",
+        "exports": [
+          "ServiceRecordFormDialog",
+          "ServiceRecordFormDialogProps"
+        ],
+        "requiredFor": [
+          "service-record admin form preview and PDF download"
+        ]
+      },
+      {
         "name": "EmployeeDirectoryManager",
         "layer": "organism",
         "import": "@/components/app/employees/EmployeeDirectoryManager",
