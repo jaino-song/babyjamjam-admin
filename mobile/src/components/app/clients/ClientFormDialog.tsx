@@ -467,7 +467,9 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     }, [isEditMode, selectedPriceInfo, pricesManuallyEdited]);
 
     const requestEndDateCalculation = (reason: EndDateCalculation) => {
-        autoEndDateRef.current = { pending: true, reason };
+        const previous = autoEndDateRef.current;
+        const pendingDuration = previous?.pending && previous.reason === "duration";
+        autoEndDateRef.current = { pending: true, reason: pendingDuration && reason === "start" ? "duration" : reason };
         setEndDateUnsupported(false);
     };
 
@@ -641,6 +643,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         if (PRICE_BASELINE_FREEZING_FIELDS.has(field)) priceBaselineFrozenRef.current = true;
         if (field === "endDate") {
             autoEndDateRef.current = null;
+            autoDayCountRef.current = null;
             const held = holdServicePeriod(startDate ?? "", String(value ?? ""), serviceDays);
             if (held) heldServicePeriodRef.current = held;
             setEndDateUnsupported(false);

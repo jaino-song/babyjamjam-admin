@@ -688,9 +688,23 @@ export default function NewClientPage() {
     if (!hydratedStore.fullPrice && prefill.fullPrice) setContractField("fullPrice", prefill.fullPrice);
     if (!hydratedStore.grant && prefill.grant) setContractField("grant", prefill.grant);
     if (!hydratedStore.actualPrice && prefill.actualPrice) setContractField("actualPrice", prefill.actualPrice);
-    if (!hydratedStore.startDate && prefill.startDate) setContractField("startDate", toIsoDate(prefill.startDate));
-    if (!hydratedStore.endDate && prefill.endDate && !hasUserEditedServicePeriodRef.current) {
-      setContractField("endDate", toIsoDate(prefill.endDate));
+    const prefilledStartDate = !hydratedStore.startDate && prefill.startDate
+      ? toIsoDate(prefill.startDate) : undefined;
+    const prefilledEndDate = !hydratedStore.endDate && prefill.endDate && !hasUserEditedServicePeriodRef.current
+      ? toIsoDate(prefill.endDate) : undefined;
+    if (prefilledStartDate !== undefined) setContractField("startDate", prefilledStartDate);
+    if (prefilledEndDate !== undefined) setContractField("endDate", prefilledEndDate);
+    if (prefilledStartDate !== undefined || prefilledEndDate !== undefined) {
+      const held = holdServicePeriod(
+        prefilledStartDate ?? hydratedStore.startDate,
+        prefilledEndDate ?? hydratedStore.endDate,
+        {
+          saturday: hydratedStore.allowSaturdayService,
+          sunday: hydratedStore.allowSundayService,
+          holiday: hydratedStore.allowHolidayService,
+        },
+      );
+      if (held) heldServicePeriodRef.current = held;
     }
     if (hydratedStore.primaryEmployeeId == null && primaryEmployee) setField("primaryEmployeeId", primaryEmployee.id);
     if (hydratedStore.secondaryEmployeeId == null && secondaryEmployee) setField("secondaryEmployeeId", secondaryEmployee.id);
@@ -851,6 +865,7 @@ export default function NewClientPage() {
   // change clears it, so it can never be a stale leftover.
   const storedDuration = store.duration != null && store.duration > 0 ? store.duration : null;
   const chosenDuration = effectiveDuration ?? storedDuration;
+  const autoEndDateDurationTrigger = isEditMode ? chosenDuration : effectiveDuration;
   // The prices of the picked voucher type failed to load (no period can be picked).
   const isVoucherPriceUnavailable = store.voucherClient && Boolean(store.type) && isVoucherPriceError;
 
@@ -940,21 +955,21 @@ export default function NewClientPage() {
 
   // 시작일(YYYY-MM-DD) + 바우처 기간이 정해지면 평일(주말+지점 휴일 캘린더 기준 공휴일 제외)로 종료일 자동 계산.
   // 사용자가 종료일을 수동 편집해도 startDate/duration이 다시 바뀌어야만 덮어쓴다.
-  // 재계산 시점은 가격표 기준 기간(effectiveDuration) 변화로 감지하고, 계산에는 저장될 기간(chosenDuration)을 쓴다:
-  // 현재 가격표에 없는 기존 기간도 서비스 요일 변경에 따라 재계산되어야 한다.
+  // 편집에서는 가격표를 다시 불러와도 선택한 기간이 그대로면 재계산하지 않는다.
+  // 생성에서는 가격표가 처음 준비됐을 때도 재계산한다.
   // 종료일은 저장되는 값이라 지점 캘린더가 로드된 뒤에만 계산한다. 로드 중에 건너뛴 계산은
   // 캘린더가 준비되는 순간 한 번만 실행하고, 캘린더 객체/버전이 바뀌어도 다시 계산하지 않는다.
   useEffect(() => {
     const previousServicePeriod = previousServicePeriodRef.current;
     const pending = endDateCalcSkippedRef.current;
-    const reason = previousServicePeriod === null || previousServicePeriod.duration !== effectiveDuration
+    const reason = previousServicePeriod === null || previousServicePeriod.duration !== autoEndDateDurationTrigger || pending === "duration"
       ? "duration"
       : previousServicePeriod.startDate !== store.startDate
         ? "start"
         : pending ?? (previousServicePeriod.serviceDaysKey !== serviceDaysKey ? "service-days" : null);
     previousServicePeriodRef.current = {
       startDate: store.startDate,
-      duration: effectiveDuration,
+      duration: autoEndDateDurationTrigger,
       serviceDaysKey,
     };
     if (!reason) return;
@@ -1013,7 +1028,7 @@ export default function NewClientPage() {
     }
     if (store.endDate === endIso) return;
     setField("endDate", endIso);
-  }, [calendarReady, chosenDuration, effectiveDuration, isEditMode, serviceDaysKey, setField, store.endDate, store.startDate]);
+  }, [autoEndDateDurationTrigger, calendarReady, chosenDuration, isEditMode, serviceDaysKey, setField, store.endDate, store.startDate]);
 
   useEffect(() => {
     if (pendingDurationConfirmation === null) return;
@@ -2058,6 +2073,7 @@ export default function NewClientPage() {
                           hasUserEditedServicePeriodRef.current = true;
                           // A manual end date wins over a calculation that was waiting for the calendar.
                           autoEndDateRef.current = null;
+                          autoDayCountRef.current = null;
                           endDateCalcSkippedRef.current = null;
                           setEndDateUnsupported(false);
                           const endDate = formatIsoDateInput(e.target.value);

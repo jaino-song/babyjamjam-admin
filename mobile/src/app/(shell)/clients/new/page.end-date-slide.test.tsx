@@ -14,8 +14,12 @@ const mockUpdateClient = jest.fn();
 const mockPush = jest.fn();
 const mockEmptyPrices: never[] = [];
 const mockOutOfPocketPrices = [{ id: 1, duration: 10, fullPrice: "900000" }, { id: 2, duration: 5, fullPrice: "500000" }];
+const mockVoucherPricesForYear = jest.fn();
+const mockVoucherYears = [2026, 2027];
 let mockSearchParams = new URLSearchParams();
 let mockEditingClient: Client | undefined;
+let mockEditingContractDocument: { id: string } | undefined;
+let mockLatePrefill: Partial<Client>;
 
 jest.mock("@/hooks/useBusinessDayCalendar");
 
@@ -25,7 +29,7 @@ jest.mock("next/navigation", () => ({
 }));
 
 jest.mock("@tanstack/react-query", () => ({
-  useQuery: () => ({ data: undefined }),
+  useQuery: () => ({ data: mockEditingContractDocument }),
 }));
 
 jest.mock("@/hooks/useClients", () => ({
@@ -41,8 +45,8 @@ jest.mock("@/hooks/useEmployees", () => ({
 jest.mock("@/hooks/useVoucherData", () => ({
   useAllVoucherPrices: () => ({ data: mockEmptyPrices, isLoading: false, isFetching: false }),
   useOutOfPocketPriceInfos: () => ({ data: mockOutOfPocketPrices, isLoading: false, isError: false }),
-  useVoucherPriceInfos: () => ({ data: mockEmptyPrices, isLoading: false, isError: false }),
-  useVoucherYears: () => ({ data: mockEmptyPrices }),
+  useVoucherPriceInfos: (_type: string, year: number) => mockVoucherPricesForYear(year),
+  useVoucherYears: () => ({ data: mockVoucherYears }),
 }));
 
 jest.mock("@/components/app/clients/EmployeeAutocomplete", () => ({
@@ -74,7 +78,7 @@ jest.mock("@/services/api", () => ({
 }));
 
 jest.mock("@/lib/eformsign/client-prefill", () => ({
-  buildClientEditPrefillFromEformsignDocument: () => ({}),
+  buildClientEditPrefillFromEformsignDocument: () => mockLatePrefill,
 }));
 
 const field = (id: string) => document.getElementById(id) as HTMLInputElement;
@@ -154,10 +158,41 @@ function openCreate() {
 
 let ready: boolean;
 const refreshForSave = jest.fn();
+const mockTestCalendar = (calendar = KR_BUILTIN_CALENDAR) => {
+  refreshForSave.mockReset().mockResolvedValue({ ok: true, calendar, changed: false });
+  mockedCalendarHook.mockReset().mockImplementation(() => ({
+    ready, calendar, error: null, retry: jest.fn(), refreshForSave, version: calendar.version,
+  }));
+};
 const moveStart = async (expected = "2026-11-18") => {
   editDate("startDate", "2026-11-03");
   await waitFor(() => expect(endDate()).toHaveValue(expected));
 };
+
+async function openVoucherEdit() {
+  mockTestCalendar(createKrBusinessDayCalendar([], { supportedYears: [2026, 2027] }));
+  const prices2026 = [{ id: 1, duration: 10, fullPrice: "900000", grant: "0", actualPrice: "900000" }];
+  const prices2027 = [{ ...prices2026[0], id: 2 }];
+  const loaded2027 = { data: prices2027, isLoading: false, isError: false };
+  const loading = { data: undefined, isLoading: true, isError: false };
+  let nextYearReady = false;
+  mockVoucherPricesForYear.mockImplementation((year: number) => (
+    year === 2026 ? { data: prices2026, isLoading: false, isError: false }
+      : nextYearReady ? loaded2027 : loading
+  ));
+  const refreshView = await openEdit(makeClient({
+    type: "A통합1형", voucherClient: true, startDate: "2026-12-07", endDate: "2026-12-22",
+  }));
+
+  return () => {
+    expect(mockVoucherPricesForYear).toHaveBeenCalledWith(2027);
+    expect(mockVoucherPricesForYear).toHaveLastReturnedWith(loading);
+    nextYearReady = true;
+    refreshView();
+    expect(mockVoucherPricesForYear).toHaveBeenLastCalledWith(2027);
+    expect(mockVoucherPricesForYear).toHaveLastReturnedWith(loaded2027);
+  };
+}
 
 describe("mobile client page end-date slide", () => {
   beforeEach(() => {
@@ -165,13 +200,12 @@ describe("mobile client page end-date slide", () => {
     mockUpdateClient.mockReset().mockResolvedValue({ id: 7 });
     mockSearchParams = new URLSearchParams();
     mockEditingClient = undefined;
+    mockEditingContractDocument = undefined;
+    mockLatePrefill = {};
+    mockVoucherPricesForYear.mockReset().mockReturnValue({ data: mockEmptyPrices, isLoading: false, isError: false });
     act(() => useClientWizardStore.getState().reset());
     ready = true;
-    const calendar = KR_BUILTIN_CALENDAR;
-    refreshForSave.mockReset().mockResolvedValue({ ok: true, calendar, changed: false });
-    mockedCalendarHook.mockReset().mockImplementation(() => ({
-      ready, calendar, error: null, retry: jest.fn(), refreshForSave, version: calendar.version,
-    }));
+    mockTestCalendar();
   });
 
   it("T1 slides a delayed client's end date when the start moves", async () => {
@@ -256,5 +290,57 @@ describe("mobile client page end-date slide", () => {
     ready = true;
     refreshView();
     await waitFor(() => expect(endDate()).toHaveValue("2026-11-18"));
+  });
+
+  it("F1-a keeps the slid end date while cross-year voucher prices reload", async () => {
+    const finishPriceReload = await openVoucherEdit();
+    editDate("startDate", "2026-12-21");
+    const endWhileLoading = endDate().value;
+    finishPriceReload();
+
+    expect(endDate()).toHaveValue("2027-01-05");
+    expect(endWhileLoading).toBe("2027-01-05");
+  });
+
+  it("F1-b keeps a typed end date when cross-year voucher prices arrive", async () => {
+    const finishPriceReload = await openVoucherEdit();
+    editDate("endDate", "2027-01-08");
+    expect(endDate()).toHaveValue("2027-01-08");
+
+    finishPriceReload();
+
+    expect(endDate()).toHaveValue("2027-01-08");
+  });
+
+  it("F2 keeps a pending duration change when the start changes before the calendar is ready", async () => {
+    ready = false;
+    const refreshView = await openEdit(delayed);
+    chooseFiveDays();
+    editDate("startDate", "2026-11-03");
+    expect(endDate()).toHaveValue("2026-11-17");
+
+    ready = true;
+    refreshView();
+    await waitFor(() => expect(endDate()).toHaveValue("2026-11-09"));
+  });
+
+  it("F3 uses the duration for Saturday service after typing over a slid end date", async () => {
+    await openEdit(delayed);
+    await moveStart();
+    editDate("endDate", "2026-11-16");
+    toggleSaturday();
+
+    expect(endDate()).toHaveValue("2026-11-13");
+  });
+
+  it("F4 slides the service period written by the edit-mode contract prefill", async () => {
+    const eDocId = "pending-contract-document";
+    const refreshView = await openEdit(makeClient({ startDate: "", endDate: "", eDocId }));
+    mockLatePrefill = { startDate: delayed.startDate, endDate: delayed.endDate };
+    mockEditingContractDocument = { id: eDocId };
+    refreshView();
+
+    await waitFor(() => expect(endDate()).toHaveValue("2026-11-17"));
+    await moveStart();
   });
 });

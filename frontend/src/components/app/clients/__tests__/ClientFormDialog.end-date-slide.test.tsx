@@ -205,4 +205,24 @@ describe("web client dialog end-date slide", () => {
     expect(endDate()).toHaveValue("2026-11-17");
     await moveStart("2026-11-16");
   });
+
+  it("F2 keeps a pending duration change when the start changes before the calendar is ready", async () => {
+    ready = false;
+    const refreshView = await openEdit(delayed);
+    chooseFiveDays();
+    editDate("startDate", "2026-11-03");
+    expect(endDate()).toHaveValue("2026-11-17");
+
+    ready = true;
+    refreshView();
+    await waitFor(() => expect(endDate()).toHaveValue("2026-11-09"));
+  });
+
+  it("F3 keeps a typed end date when Saturday service is enabled after a slide", async () => {
+    await openEdit(delayed);
+    await moveStart();
+    editDate("endDate", "2026-11-16");
+    await toggleSaturday();
+    expect(endDate()).toHaveValue("2026-11-16");
+  });
 });

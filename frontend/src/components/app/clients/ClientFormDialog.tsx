@@ -962,7 +962,7 @@ function ClientFormContent({
     } = useBusinessDayCalendar({
         extraYears: getClientCalendarYears(formData.startDate ?? "", formData.endDate ?? ""),
     });
-    // 달력을 기다리는 동안 건너뛴 자동 계산이 있는지. 달력이 준비되면 한 번만 다시 계산해요(달력 객체가 바뀌어도 다시 계산하지 않아요).
+    // 달력을 기다리는 동안 보류한 자동 계산의 이유예요. 달력이 준비되면 한 번만 다시 계산해요.
     const pendingAutoEndDateRef = useRef<EndDateCalculation | null>(null);
     const autoEndDateOwnedRef = useRef(false);
     const heldServicePeriodRef = useRef<HeldServicePeriod | null>(null);
@@ -1027,7 +1027,8 @@ function ClientFormContent({
             pendingAutoEndDateRef.current = null;
             return;
         }
-        const reason = previous && previous.duration === formData.duration && previous.startDate !== startDate ? "start" : "duration";
+        const reason = previous && previous.duration === formData.duration && previous.startDate !== startDate
+            && pendingAutoEndDateRef.current !== "duration" ? "start" : "duration";
         // 기간이나 시작일이 비면 종료일을 비우는 일이라 달력이 필요 없어요.
         const needsCalendar = Boolean(formData.duration) && isRealIsoDate(startDate);
         pendingAutoEndDateRef.current = needsCalendar && !isCalendarReady ? reason : null;
@@ -1474,6 +1475,7 @@ function ClientFormContent({
         if (field === "endDate") {
             autoEndDateOwnedRef.current = false;
             pendingAutoEndDateRef.current = null;
+            autoDayCountRef.current = null;
             const held = holdServicePeriod(formData.startDate ?? "", value, serviceDays);
             if (held) heldServicePeriodRef.current = held;
             setIsEndDateUnsupported(false);
