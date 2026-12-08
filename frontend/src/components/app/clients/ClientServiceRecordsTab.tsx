@@ -784,7 +784,7 @@ function RecordStatusCard({
                 isRefreshing={isRefreshing}
             />
             {viewHref && canViewServiceRecord && (
-                <div className="mt-[calc(14px*var(--glint-ui-scale,1))] flex flex-wrap justify-end gap-2">
+                <div className="mt-[calc(14px*var(--glint-ui-scale,1))] grid grid-cols-[repeat(auto-fit,minmax(min(7rem,100%),1fr))] gap-2">
                     <Button
                         asChild
                         variant="positive"
