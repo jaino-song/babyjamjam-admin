@@ -435,6 +435,42 @@ function filteredFixture(width: number, height: number, bpp: 3 | 4, noise = fals
     return { bytes, rgba, rows, header, compressed };
 }
 
+it("repaints every box after a fully filled page with five signatures", async () => {
+    const signature = dataUrl(filteredFixture(100, 40, 4).bytes);
+    const fields = Array.from(boxes, ([id, { kind }]) => ({
+        id,
+        value: kind === "signature" ? signature : kind === "check" ? "체크1" : "3",
+    }));
+    expect(fields.filter(({ value }) => value === signature)).toHaveLength(5);
+    const pages: ServiceRecordFormPage[] = [
+        { withHeader: true, runFirstSessionIndex: 1, sessions: [], fields },
+        { withHeader: false, runFirstSessionIndex: 1, sessions: [], fields: [] },
+    ];
+
+    const reused = new ServiceRecordFormRenderer();
+    const filled = await reused.render(pages, 1);
+    const afterFilled = await reused.render(pages, 2);
+    const fresh = await new ServiceRecordFormRenderer().render(pages, 2);
+    expect(filled.png.equals(fresh.png)).toBe(false);
+    expect(afterFilled.png.equals(fresh.png)).toBe(true);
+    expect(afterFilled.stamp).toBe(fresh.stamp);
+});
+
+it("encodes overlapping renders on one instance just like sequential renders", async () => {
+    const { pages } = placementFixture();
+    const subject = new ServiceRecordFormRenderer();
+    const first = await subject.render(pages, 1);
+    const second = await subject.render(pages, 2);
+    expect(first.png.equals(second.png)).toBe(false);
+
+    for (const [a, b] of [[1, 2], [2, 1], [1, 2]] as const) {
+        const [one, two] = await Promise.all([subject.render(pages, a), subject.render(pages, b)]);
+        expect(one.png.equals(a === 1 ? first.png : second.png)).toBe(true);
+        expect(two.png.equals(b === 1 ? first.png : second.png)).toBe(true);
+        expect([one.stamp, two.stamp]).toEqual([first.stamp, second.stamp]);
+    }
+});
+
 function expectDecoded(bytes: Buffer, width: number, height: number, rgba: Buffer) {
     const decoded = decodeSignaturePng(bytes);
     expect(decoded).toMatchObject({ width, height });

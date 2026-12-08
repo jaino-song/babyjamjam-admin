@@ -342,12 +342,11 @@ interface TextLine {
 }
 
 class Typesetter {
-    private readonly context = createCanvas(1, 1).getContext("2d");
     private readonly folded = new Map<string, string[]>();
     private readonly metrics = new Map<string, Ink>();
     private points = 0;
 
-    constructor(private readonly font: LoadedFont) {}
+    constructor(private readonly font: LoadedFont, private readonly context: SKRSContext2D) {}
 
     glyphs(value: string): string[] {
         const memoized = this.folded.get(value);
@@ -383,9 +382,10 @@ class Typesetter {
         for (let start = 0; start < glyphs.length;) {
             let length = 1;
             let line = glyphs[start]!;
+            let candidate = "";
             // Grow a line only until the first unfit grapheme; whitespace is never discarded.
             for (; start + length <= glyphs.length; length++) {
-                const candidate = glyphs.slice(start, start + length).join("");
+                candidate += glyphs[start + length - 1]!;
                 const { left, right } = this.measure(candidate, points);
                 if (left + right > width) break;
                 line = candidate;
@@ -455,7 +455,7 @@ interface FormLayout {
     marks: Array<{ area: ServiceRecordFormArea; value: string }>;
 }
 
-function drawMarks(context: SKRSContext2D, marks: FormLayout["marks"]) {
+function drawMarks(context: SKRSContext2D, marks: FormLayout["marks"], surface: SignatureSurface | undefined) {
     let maxWidth = 0;
     let maxHeight = 0;
     const prepared = marks.map(({ area, value }) => {
@@ -469,9 +469,7 @@ function drawMarks(context: SKRSContext2D, marks: FormLayout["marks"]) {
         return { area, png };
     });
 
-    // Only compressed bytes are held for multiple cells. Inflate one cell at a time
-    // and reuse the same native pixel buffer and scratch canvas.
-    let surface: SignatureSurface | undefined;
+    // Only compressed bytes are held for multiple cells. Inflate one cell at a time.
     for (const { area, png } of prepared) {
         if (area.kind === "check") {
             drawCheck(context, area.box);
@@ -482,9 +480,16 @@ function drawMarks(context: SKRSContext2D, marks: FormLayout["marks"]) {
                 scratch: createCanvas(png.width, png.height),
                 imageData: new ImageData(maxWidth, maxHeight),
             };
+            if (maxWidth > surface.imageData.width || maxHeight > surface.imageData.height) {
+                surface.imageData = new ImageData(
+                    Math.max(maxWidth, surface.imageData.width),
+                    Math.max(maxHeight, surface.imageData.height),
+                );
+            }
             drawSignature(context, png, rows, surface, area.box);
         }
     }
+    return surface;
 }
 
 interface OverflowEntry {
@@ -573,6 +578,10 @@ interface RenderedServiceRecordFormPage {
 }
 
 export class ServiceRecordFormRenderer {
+    private measureContext?: SKRSContext2D;
+    private pageSurface?: { canvas: Canvas; context: SKRSContext2D };
+    private signatureSurface?: SignatureSurface;
+
     constructor(private readonly options: ServiceRecordFormRendererOptions = {}) {}
 
     async render(pages: readonly ServiceRecordFormPage[], page: number): Promise<RenderedServiceRecordFormPage> {
@@ -581,7 +590,10 @@ export class ServiceRecordFormRenderer {
             loadOnce(templates, this.options.templatePath ?? TEMPLATE_PATH, readTemplate),
             loadOnce(fonts, this.options.fontPath ?? FONT_PATH, readFont),
         ]);
-        const typesetter = new Typesetter(font);
+        // Keep measurement, repaint, and PNG encoding synchronous. An overlapping
+        // call must not touch these surfaces until this call has encoded its page.
+        const measureContext = this.measureContext ??= createCanvas(1, 1).getContext("2d");
+        const typesetter = new Typesetter(font, measureContext);
         const overflow: OverflowEntry[] = [];
         const boxes = this.options.boxes ?? SERVICE_RECORD_FORM_BOXES;
         const laidOut = pages.map((formPage) => layoutFormPage(formPage, boxes, typesetter, overflow));
@@ -600,8 +612,13 @@ export class ServiceRecordFormRenderer {
             .update(JSON.stringify(pages))
             .digest("hex").slice(0, 32);
 
-        const canvas = createCanvas(WIDTH, HEIGHT);
-        const context = canvas.getContext("2d", { alpha: false });
+        if (!this.pageSurface) {
+            const canvas = createCanvas(WIDTH, HEIGHT);
+            // Set alpha once. Reapplying the option can allocate another full-size raster.
+            this.pageSurface = { canvas, context: canvas.getContext("2d", { alpha: false }) };
+        }
+        const { canvas, context } = this.pageSurface;
+        // Repaint the entire reused surface, including the blank background of annex pages.
         context.fillStyle = "#ffffff";
         context.fillRect(0, 0, WIDTH, HEIGHT);
         const layout = laidOut[page - 1];
@@ -616,7 +633,7 @@ export class ServiceRecordFormRenderer {
         context.textBaseline = "alphabetic";
         if (layout) {
             drawText(context, font.family, layout.text);
-            drawMarks(context, layout.marks);
+            this.signatureSurface = drawMarks(context, layout.marks, this.signatureSurface);
         } else {
             const start = (page - laidOut.length - 1) * ANNEX_LINES;
             drawAnnex(context, font.family, annex.slice(start, start + ANNEX_LINES));
