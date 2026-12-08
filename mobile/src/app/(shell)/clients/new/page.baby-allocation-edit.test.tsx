@@ -448,6 +448,27 @@ async function submitAddressEdit() {
 }
 
 const addressOnlySave = { refusal: null, patches: 1, body: { address: editedAddress } };
+const noProviders = { primaryEmployee: null, secondaryEmployee: null, providers: [], babyAssignments: [] };
+
+it.each(["A가1형", "D가2형", "missing allocationVersion"])(
+  "keeps an address-only save available for confirmed %s",
+  async (scenario) => {
+    mockUseRealProviderPicker = true;
+    await open(confirmed({
+      ...noProviders,
+      dueDate: "2026-10-30",
+      ...(scenario === "missing allocationVersion" ? { allocationVersion: undefined } : { type: scenario }),
+    }));
+    choose(field("address"), editedAddress);
+    next();
+    await waitFor(() => expect(provider(0)).toBeEnabled());
+    expect(provider(0)).toHaveValue("");
+    expect(screen.getByLabelText("보조 제공인력 1")).toHaveValue("");
+    next();
+    expect(await submitAddressEdit()).toEqual(addressOnlySave);
+    expect(screen.queryByRole("dialog", { name: "아기 수 변경 확인" })).not.toBeInTheDocument();
+  },
+);
 
 it("leaves the confirmed two-provider picker empty and saves only the address with an admitting catalog", async () => {
   await openConfirmedWithCatalog("admitting", true);
