@@ -83,17 +83,17 @@ describe("GET form page eligibility", () => {
         expect(upstreamGet).not.toHaveBeenCalled();
     });
 
-    it.each([
+    it.each<[name: string, page: string, query: string, pointer: string, clientId: string]>([
         ["invalid clientId", "2", `caseId=${CASE_ID}`, "/clientId", "abc"],
-        ["zero page", "0", `caseId=${CASE_ID}`, "/page"],
-        ["negative page", "-1", `caseId=${CASE_ID}`, "/page"],
-        ["fractional page", "1.5", `caseId=${CASE_ID}`, "/page"],
-        ["nonnumeric page", "x", `caseId=${CASE_ID}`, "/page"],
-        ["hexadecimal page", "0x2", `caseId=${CASE_ID}`, "/page"],
-        ["exponent-form page", "1e1", `caseId=${CASE_ID}`, "/page"],
-        ["invalid caseId", "2", "caseId=invalid", "/caseId"],
-        ["missing caseId", "2", "", "/caseId"],
-        ["duplicate caseId", "2", `caseId=${CASE_ID}&caseId=${CASE_ID}`, "/caseId"],
+        ["zero page", "0", `caseId=${CASE_ID}`, "/page", "12"],
+        ["negative page", "-1", `caseId=${CASE_ID}`, "/page", "12"],
+        ["fractional page", "1.5", `caseId=${CASE_ID}`, "/page", "12"],
+        ["nonnumeric page", "x", `caseId=${CASE_ID}`, "/page", "12"],
+        ["hexadecimal page", "0x2", `caseId=${CASE_ID}`, "/page", "12"],
+        ["exponent-form page", "1e1", `caseId=${CASE_ID}`, "/page", "12"],
+        ["invalid caseId", "2", "caseId=invalid", "/caseId", "12"],
+        ["missing caseId", "2", "", "/caseId", "12"],
+        ["duplicate caseId", "2", `caseId=${CASE_ID}&caseId=${CASE_ID}`, "/caseId", "12"],
     ])("rejects %s before calling upstream", async (_name, page, query, pointer, clientId) => {
         await runPositiveControl();
         const response = await requestPage(page, query, true, clientId);
