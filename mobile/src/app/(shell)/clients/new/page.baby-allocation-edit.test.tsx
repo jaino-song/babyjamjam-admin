@@ -731,6 +731,32 @@ it.each([
 });
 
 it.each([
+  ["L1c restores the saved secondary after picking a different primary and switching back", true],
+  ["L1c clears the saved secondary when saving with one provider after picking a different primary", false],
+] as const)("%s", async (_name, switchBack) => {
+  mockUseRealProviderPicker = true;
+  await open(unconfirmed({ providers: [providers[0], providers[1]], dueDate: "2026-10-30" }));
+  next();
+  expect(provider(1)).toHaveValue("김보조");
+  choose(field("type"), "B가1형");
+  await waitFor(expectLockedSecondary);
+  fireEvent.focus(provider(0));
+  fireEvent.click(await screen.findByRole("option", { name: /이보조/ }));
+  expect(provider(0)).toHaveValue("이보조");
+
+  if (switchBack) {
+    choose(field("type"), "B가2형");
+    expect(provider(1)).toBeEnabled();
+    expect(provider(1)).toHaveValue("김보조");
+  }
+  next();
+  save();
+  expect(await saved()).toStrictEqual(switchBack
+    ? { primaryEmployeeId: 13 }
+    : { type: "B가1형", primaryEmployeeId: 13, secondaryEmployeeId: null });
+});
+
+it.each([
   ["L2 saves a secondary cleared before switching to one provider", true],
   ["L3 removes an untouched saved secondary when saving with one provider", false],
 ] as const)("%s", async (_name, clearSecondary) => {
