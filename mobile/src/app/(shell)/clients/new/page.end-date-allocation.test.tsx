@@ -363,6 +363,31 @@ it("E5 clears the saved secondary for an unconfirmed client switching to one pro
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
+it("E6 saves a changed provider and matching end date without period confirmation", async () => {
+  const storedEndDate = "2026-11-16";
+  await open(confirmed({ endDate: storedEndDate }));
+  go(1);
+  change(screen.getByRole("combobox", { name: "주 제공인력" }), "15");
+  await saveWithEndDate(before.endDate);
+
+  expect(preview).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog", { name: "서비스 기간 확인" })).not.toBeInTheDocument();
+  expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+  expect(mockUpdateClient).toHaveBeenCalledWith({
+    id: 7,
+    dto: expect.objectContaining({
+      ...before,
+      duration: 10,
+      expectedEndDate: storedEndDate,
+      providers: [{ slot: 0, employeeId: 15 }, { slot: 1, employeeId: 12 }],
+      expectedAllocationVersion: "opening-version",
+    }),
+  });
+  const { dto } = mockUpdateClient.mock.calls[0][0];
+  expect(dto).not.toHaveProperty("allowBusinessDayMismatch");
+  expect(dto).not.toHaveProperty("endDateChange");
+});
+
 describe("end-date preview draft ownership", () => {
   function expectDiscardedPreview() {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
