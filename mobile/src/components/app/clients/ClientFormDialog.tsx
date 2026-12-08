@@ -467,6 +467,10 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     }, [isEditMode, selectedPriceInfo, pricesManuallyEdited]);
 
     const requestEndDateCalculation = (reason: EndDateCalculation) => {
+        if (isEditMode && reason === "duration") {
+            heldServicePeriodRef.current = null;
+            autoDayCountRef.current = null;
+        }
         const previous = autoEndDateRef.current;
         const pendingDuration = previous?.pending && previous.reason === "duration";
         autoEndDateRef.current = { pending: true, reason: pendingDuration && reason === "start" ? "duration" : reason };

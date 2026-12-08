@@ -1029,6 +1029,10 @@ function ClientFormContent({
         }
         const reason = previous && previous.duration === formData.duration && previous.startDate !== startDate
             && pendingAutoEndDateRef.current !== "duration" ? "start" : "duration";
+        if (isEditMode && reason === "duration") {
+            heldServicePeriodRef.current = null;
+            autoDayCountRef.current = null;
+        }
         // 기간이나 시작일이 비면 종료일을 비우는 일이라 달력이 필요 없어요.
         const needsCalendar = Boolean(formData.duration) && isRealIsoDate(startDate);
         pendingAutoEndDateRef.current = needsCalendar && !isCalendarReady ? reason : null;

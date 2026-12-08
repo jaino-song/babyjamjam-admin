@@ -218,6 +218,27 @@ describe("web client dialog end-date slide", () => {
     await waitFor(() => expect(endDate()).toHaveValue("2026-11-09"));
   });
 
+  it("G1 uses the new duration after clearing the start while the calendar is not ready", async () => {
+    ready = false;
+    const refreshView = await openEdit(delayed);
+    chooseFiveDays();
+    await act(async () => editDate("startDate", ""));
+    expect(endDate()).toHaveValue("");
+    editDate("startDate", "2026-11-03");
+    expect(endDate()).toHaveValue("");
+
+    ready = true;
+    refreshView();
+    await waitFor(() => expect(endDate()).toHaveValue("2026-11-09"));
+  });
+
+  it("G2 uses the new duration chosen while the start is empty and the calendar is ready", async () => {
+    await openEdit(delayed);
+    await act(async () => editDate("startDate", ""));
+    await act(async () => chooseFiveDays());
+    await moveStart("2026-11-09");
+  });
+
   it("F3 keeps a typed end date when Saturday service is enabled after a slide", async () => {
     await openEdit(delayed);
     await moveStart();

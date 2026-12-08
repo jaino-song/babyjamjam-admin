@@ -973,6 +973,11 @@ export default function NewClientPage() {
       serviceDaysKey,
     };
     if (!reason) return;
+    // Hydration can also produce a "duration" reason, but its loaded period is authoritative.
+    if (isEditMode && reason === "duration" && hasUserEditedServicePeriodRef.current) {
+      heldServicePeriodRef.current = null;
+      autoDayCountRef.current = null;
+    }
     if (!store.startDate || !chosenDuration) {
       endDateCalcSkippedRef.current = null;
       setEndDateUnsupported(false);
