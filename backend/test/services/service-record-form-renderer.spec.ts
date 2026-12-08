@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 
@@ -32,6 +33,7 @@ const HEIGHT = 2341;
 const S = 1654 / 595;
 const TEMPLATE = join(__dirname, "../../infrastructure/pdf/templates/service-record-form.png");
 const SOURCE_PDF = join(__dirname, "../../infrastructure/pdf/templates/service-record-form-05.pdf");
+const FONT = join(__dirname, "../../infrastructure/pdf/fonts/NanumMyeongjo.ttf");
 const PNG_BYTES = readFileSync(TEMPLATE);
 const TEMPLATE_HASH = "0ce35a0416ba2c70dcc84f1b821c9fb04ed47162528a32d3279bcea42b8a2ac2";
 
@@ -69,7 +71,7 @@ function build(days: ServiceRecordFormDay[], options?: Partial<ServiceRecordForm
 }
 
 type Pixels = Uint32Array;
-type TextCall = [text: string, x: number, y: number, maxWidth?: number];
+type TextCall = [text: string, x: number, y: number, font: string];
 
 async function pixels(png: Buffer, continuation = false): Promise<Pixels> {
     const image = await readTrustedPng(png);
@@ -115,10 +117,16 @@ afterAll(() => {
 
 async function capture(pages: ServiceRecordFormPage[], page = 1, subject = renderer) {
     const ctx = canvas.createCanvas(1, 1).getContext("2d");
-    const fillText = jest.spyOn(Object.getPrototypeOf(ctx) as SKRSContext2D, "fillText");
+    const prototype = Object.getPrototypeOf(ctx) as SKRSContext2D;
+    const original = prototype.fillText;
+    const calls: TextCall[] = [];
+    const fillText = jest.spyOn(prototype, "fillText").mockImplementation(function (this: SKRSContext2D, text, x, y, maxWidth) {
+        calls.push([text, x, y, this.font]);
+        original.call(this, text, x, y, maxWidth);
+    });
     try {
         const result = await subject.render(pages, page);
-        return { ...result, calls: [...fillText.mock.calls] as TextCall[] };
+        return { ...result, calls };
     } finally {
         fillText.mockRestore();
     }
@@ -480,6 +488,20 @@ it("decodes each PNG row filter, consecutive IDATs, RGB with opaque alpha, and c
     expect(differs(blank, image, boxFor("산모확인서명 4"))).toBe(false);
 });
 
+it("breaks Paeth ties in favour of left, then above, before upper left", () => {
+    const rows = Buffer.from([
+        0, 20, 20, 20, 10, 40, 10,
+        4, 20, 246, 20, 3, 4, 5,
+    ]);
+    // By hand: the filtered row starts with (40, 10, 40). At its second pixel
+    // the Paeth estimate is 30 in every channel but the distance ties are left/corner,
+    // above/corner, left/corner. The chosen bytes (40, 40, 40) get deltas (3, 4, 5).
+    expectDecoded(pngOf(ihdr(2, 2, 2), chunk("IDAT", deflateSync(rows)), end), 2, 2, Buffer.from([
+        20, 20, 20, 255, 10, 40, 10, 255,
+        40, 10, 40, 255, 43, 44, 45, 255,
+    ]));
+});
+
 async function expectRejectedInDecoderAndCell(cases: readonly Buffer[], valid: Buffer) {
     expect(decodeSignaturePng(valid)).not.toBeNull();
     for (const bytes of cases) expect(decodeSignaturePng(bytes)).toBeNull();
@@ -545,6 +567,20 @@ it("refuses duplicate headers, split runs of IDAT, a nonempty IEND, and zlib tra
     ], good.bytes);
 });
 
+it("refuses a single wrong CRC without changing the valid zlib stream", () => {
+    const good = filteredFixture(2, 2, 4);
+    const idat = chunk("IDAT", good.compressed);
+    expectDecoded(pngOf(good.header, idat, end), 2, 2, good.rgba);
+    idat[idat.length - 1] = idat[idat.length - 1]! ^ 1;
+    expect(decodeSignaturePng(pngOf(good.header, idat, end))).toBeNull();
+});
+
+it("refuses one byte after an otherwise valid IEND", () => {
+    const good = filteredFixture(2, 2, 4);
+    expectDecoded(good.bytes, 2, 2, good.rgba);
+    expect(decodeSignaturePng(Buffer.concat([good.bytes, Buffer.from([0])]))).toBeNull();
+});
+
 it("refuses dimensions, colour types, bit depths, or interlacing outside the approved PNG subset", async () => {
     const cases: Buffer[] = [];
     const good = filteredFixture(100, 40, 4);
@@ -566,6 +602,19 @@ it("refuses dimensions, colour types, bit depths, or interlacing outside the app
     await expectRejectedInDecoderAndCell(cases, good.bytes);
 });
 
+it.each([
+    ["palette", 3, 8, 0],
+    ["greyscale", 0, 8, 0],
+    ["16-bit RGBA", 6, 16, 0],
+    ["interlaced RGBA", 6, 8, 1],
+] as const)("refuses the %s header even with decodable 8-bit rows", (_name, color, depth, interlace) => {
+    const bpp = color === 6 ? 4 : 3;
+    const good = filteredFixture(2, 2, bpp);
+    const data = chunk("IDAT", good.compressed);
+    expectDecoded(pngOf(good.header, data, end), 2, 2, good.rgba);
+    expect(decodeSignaturePng(pngOf(ihdr(2, 2, color, depth, interlace), data, end))).toBeNull();
+});
+
 it("leaves a valid but overlong stored signature untouched", async () => {
     const large = filteredFixture(600, 200, 4, true);
     const stored = dataUrl(large.bytes);
@@ -575,13 +624,48 @@ it("leaves a valid but overlong stored signature untouched", async () => {
 });
 
 function overflowMetric() {
-    const font = readFileSync(join(__dirname, "../../infrastructure/pdf/fonts/NanumMyeongjo.ttf"));
+    const font = readFileSync(FONT);
     const family = "ServiceRecordFormOverflowOracle";
     if (!canvas.GlobalFonts.has(family)) expect(canvas.GlobalFonts.register(font, family)).toBeTruthy();
     const ctx = canvas.createCanvas(1, 1).getContext("2d");
     ctx.font = `${5 * S}px ${family}`;
     return ctx;
 }
+
+it("draws short text at 8 pt, steps down to 7.5 pt, and marks text that only fits at 4.5 pt", async () => {
+    const text = "가나다라마바사아자차";
+    const metric = overflowMetric();
+    const family = "ServiceRecordFormOverflowOracle";
+    const minimumWidth = (points: number) => {
+        metric.font = `${points * S}px ${family}`;
+        const ink = metric.measureText(text);
+        return ink.actualBoundingBoxLeft + ink.actualBoundingBoxRight + 2;
+    };
+    const fitWidth = Math.ceil(minimumWidth(7.5));
+    const overflowWidth = Math.ceil(minimumWidth(4.5));
+    expect(fitWidth).toBeLessThan(minimumWidth(8));
+    expect(overflowWidth).toBeLessThan(minimumWidth(5));
+
+    const [empty] = build([]);
+    const areas = new Map<string, ServiceRecordFormArea>([
+        ["short", { kind: "text", box: [0, 0, 200, 50] }],
+        ["step", { kind: "text", box: [0, 50, fitWidth, 100] }],
+        ["overflow", { kind: "text", box: [0, 100, overflowWidth, 150] }],
+    ]);
+    const { calls } = await capture([{
+        ...empty!,
+        fields: [
+            { id: "short", value: "가" },
+            { id: "step", value: text },
+            { id: "overflow", value: text },
+        ],
+    }], 1, new ServiceRecordFormRenderer({ boxes: areas }));
+    expect(calls.map(([value, , , font]) => [value, Number.parseFloat(font)])).toEqual([
+        ["가", 8 * S],
+        [text, 7.5 * S],
+        ["※", 5 * S],
+    ]);
+});
 
 function expectNameDoesNotFit(text: string, id: string) {
     const [left, , right] = boxFor(id);
@@ -742,6 +826,23 @@ it("stamps every form and annex page alike, and binds answers, box coordinates a
         expect((await renderer.render(pages, 1)).stamp).not.toBe(expected.stamp);
     } finally {
         contract.restore();
+    }
+});
+
+it("binds the stamp to the font bytes rather than the path", async () => {
+    const pages = build([day(1)]);
+    const dir = mkdtempSync(join(tmpdir(), "sr-form-font-"));
+    try {
+        const original = readFileSync(FONT);
+        const identical = join(dir, "identical.ttf");
+        const changed = join(dir, "changed.ttf");
+        writeFileSync(identical, original);
+        writeFileSync(changed, Buffer.concat([original, Buffer.from([0])]));
+        const { stamp } = await renderer.render(pages, 1);
+        expect((await new ServiceRecordFormRenderer({ fontPath: identical }).render(pages, 1)).stamp).toBe(stamp);
+        expect((await new ServiceRecordFormRenderer({ fontPath: changed }).render(pages, 1)).stamp).not.toBe(stamp);
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
     }
 });
 

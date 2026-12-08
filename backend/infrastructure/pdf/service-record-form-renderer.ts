@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 
-import { createCanvas, GlobalFonts, ImageData, loadImage, type Image, type SKRSContext2D } from "@napi-rs/canvas";
+import { createCanvas, GlobalFonts, ImageData, loadImage, type Canvas, type Image, type SKRSContext2D } from "@napi-rs/canvas";
 
 import type { ServiceRecordFormPage } from "../../application/services/service-record-form-pages";
 import { CHECKBOX_CHECKED_VALUE } from "../../application/usecases/eformsign-doc/service-record-field-ids";
@@ -73,6 +73,13 @@ interface SignatureRaster {
     pixels: Uint8ClampedArray<ArrayBuffer>;
 }
 
+interface SignaturePng {
+    width: number;
+    height: number;
+    bpp: number;
+    compressed: Buffer;
+}
+
 function paeth(left: number, above: number, upperLeft: number): number {
     const predicted = left + above - upperLeft;
     const a = Math.abs(predicted - left);
@@ -82,12 +89,12 @@ function paeth(left: number, above: number, upperLeft: number): number {
     return b <= c ? above : upperLeft;
 }
 
-function unfilter(rows: Buffer, width: number, height: number, bpp: number): SignatureRaster | null {
+function unfilter(rows: Buffer, { width, height, bpp }: SignaturePng): boolean {
     const stride = width * bpp + 1;
     for (let y = 0; y < height; y++) {
         const start = y * stride + 1;
         const filter = rows[start - 1];
-        if (filter === undefined || filter > 4) return null;
+        if (filter === undefined || filter > 4) return false;
         if (filter === 0) continue;
 
         for (let x = 0; x < stride - 1; x++) {
@@ -107,15 +114,19 @@ function unfilter(rows: Buffer, width: number, height: number, bpp: number): Sig
         }
     }
 
-    const pixels = new Uint8ClampedArray(width * height * 4);
-    if (bpp === 4) {
-        for (let y = 0; y < height; y++) {
-            pixels.set(rows.subarray(y * stride + 1, (y + 1) * stride), y * width * 4);
-        }
-    } else {
-        let target = 0;
-        for (let y = 0; y < height; y++) {
-            for (let source = y * stride + 1; source < (y + 1) * stride; source += 3) {
+    return true;
+}
+
+function writeRgba(rows: Buffer, { width, height, bpp }: SignaturePng, pixels: Uint8ClampedArray, pixelWidth: number) {
+    const stride = width * bpp + 1;
+    for (let y = 0; y < height; y++) {
+        let target = y * pixelWidth * 4;
+        const end = (y + 1) * stride;
+        const start = y * stride + 1;
+        if (bpp === 4) {
+            pixels.set(rows.subarray(start, end), target);
+        } else {
+            for (let source = start; source < end; source += 3) {
                 pixels[target++] = rows[source]!;
                 pixels[target++] = rows[source + 1]!;
                 pixels[target++] = rows[source + 2]!;
@@ -123,11 +134,9 @@ function unfilter(rows: Buffer, width: number, height: number, bpp: number): Sig
             }
         }
     }
-    return { width, height, pixels };
 }
 
-/** Decode the bounded PNG subset used for signatures without a native image decoder. */
-export function decodeSignaturePng(bytes: Buffer): SignatureRaster | null {
+function parseSignaturePng(bytes: Buffer): SignaturePng | null {
     if (!bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) return null;
 
     let width = 0;
@@ -174,10 +183,20 @@ export function decodeSignaturePng(bytes: Buffer): SignatureRaster | null {
     if (!hasEnd || idat.length === 0) return null;
 
     const compressed = idat.length === 1 ? idat[0]! : Buffer.concat(idat);
+    return { width, height, bpp, compressed };
+}
+
+function decodeSignatureRows(png: SignaturePng): Buffer | null {
+    const { width, height, bpp, compressed } = png;
     const expectedLength = height * (width * bpp + 1);
     let rows: Buffer;
     try {
-        const result = inflateSync(compressed, { maxOutputLength: expectedLength, info: true }) as unknown as {
+        // Leave space for stream termination so zlib returns one buffer without concatenating chunks.
+        const result = inflateSync(compressed, {
+            chunkSize: Math.max(64, expectedLength + 1),
+            maxOutputLength: expectedLength,
+            info: true,
+        }) as unknown as {
             buffer: Buffer;
             engine: { bytesWritten: number };
         };
@@ -186,18 +205,39 @@ export function decodeSignaturePng(bytes: Buffer): SignatureRaster | null {
     } catch {
         return null;
     }
-
-    return unfilter(rows, width, height, bpp);
+    return unfilter(rows, png) ? rows : null;
 }
 
-function drawSignature(context: SKRSContext2D, value: string, [left, top, right, bottom]: ServiceRecordFormBox) {
-    if (value.length > MAX_SIGNATURE_LENGTH || !SIGNATURE_PATTERN.test(value)) return;
-    const signature = decodeSignaturePng(Buffer.from(value.slice(SIGNATURE_PREFIX.length), "base64"));
-    if (!signature) return;
+/** Decode the bounded PNG subset used for signatures without a native image decoder. */
+export function decodeSignaturePng(bytes: Buffer): SignatureRaster | null {
+    const png = parseSignaturePng(bytes);
+    if (!png) return null;
+    const rows = decodeSignatureRows(png);
+    if (!rows) return null;
+    const { width, height } = png;
+    const pixels = new Uint8ClampedArray(width * height * 4);
+    writeRgba(rows, png, pixels, width);
+    return { width, height, pixels };
+}
 
-    const { width, height, pixels } = signature;
-    const scratch = createCanvas(width, height);
-    scratch.getContext("2d").putImageData(new ImageData(pixels, width, height), 0, 0);
+interface SignatureSurface {
+    scratch: Canvas;
+    imageData: ImageData;
+}
+
+function drawSignature(
+    context: SKRSContext2D,
+    png: SignaturePng,
+    rows: Buffer,
+    { scratch, imageData }: SignatureSurface,
+    [left, top, right, bottom]: ServiceRecordFormBox,
+) {
+    const { width, height } = png;
+    writeRgba(rows, png, imageData.data, imageData.width);
+    // Exact scratch dimensions keep drawImage's sampling at the signature's edges unchanged.
+    if (scratch.width !== width) scratch.width = width;
+    if (scratch.height !== height) scratch.height = height;
+    scratch.getContext("2d").putImageData(imageData, 0, 0);
 
     const scale = Math.min((right - left) / width, (bottom - top) / height);
     const fitWidth = width * scale;
@@ -415,6 +455,38 @@ interface FormLayout {
     marks: Array<{ area: ServiceRecordFormArea; value: string }>;
 }
 
+function drawMarks(context: SKRSContext2D, marks: FormLayout["marks"]) {
+    let maxWidth = 0;
+    let maxHeight = 0;
+    const prepared = marks.map(({ area, value }) => {
+        const png = area.kind === "signature" && value.length <= MAX_SIGNATURE_LENGTH && SIGNATURE_PATTERN.test(value)
+            ? parseSignaturePng(Buffer.from(value.slice(SIGNATURE_PREFIX.length), "base64"))
+            : null;
+        if (png) {
+            maxWidth = Math.max(maxWidth, png.width);
+            maxHeight = Math.max(maxHeight, png.height);
+        }
+        return { area, png };
+    });
+
+    // Only compressed bytes are held for multiple cells. Inflate one cell at a time
+    // and reuse the same native pixel buffer and scratch canvas.
+    let surface: SignatureSurface | undefined;
+    for (const { area, png } of prepared) {
+        if (area.kind === "check") {
+            drawCheck(context, area.box);
+        } else if (png) {
+            const rows = decodeSignatureRows(png);
+            if (!rows) continue;
+            surface ??= {
+                scratch: createCanvas(png.width, png.height),
+                imageData: new ImageData(maxWidth, maxHeight),
+            };
+            drawSignature(context, png, rows, surface, area.box);
+        }
+    }
+}
+
 interface OverflowEntry {
     heading: string;
     glyphs: string[];
@@ -544,10 +616,7 @@ export class ServiceRecordFormRenderer {
         context.textBaseline = "alphabetic";
         if (layout) {
             drawText(context, font.family, layout.text);
-            for (const { area, value } of layout.marks) {
-                if (area.kind === "check") drawCheck(context, area.box);
-                else drawSignature(context, value, area.box);
-            }
+            drawMarks(context, layout.marks);
         } else {
             const start = (page - laidOut.length - 1) * ANNEX_LINES;
             drawAnnex(context, font.family, annex.slice(start, start + ANNEX_LINES));
