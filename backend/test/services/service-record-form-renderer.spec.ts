@@ -915,6 +915,42 @@ describe("mixed-script pixel layout", () => {
     });
 });
 
+describe("fixed-origin annex pixel layout", () => {
+    async function expectAnnexBodyInsideRightMargin(pages: ServiceRecordFormPage[], id: string, value: string) {
+        const form = await capture(pages);
+        expect(textAt(form.calls, id)).toEqual(["※"]);
+        expect(form.pageCount).toBe(2);
+
+        const annex = await capture(pages, 2);
+        const [, ...body] = annexText(annex.calls);
+        expect(body.join("")).toBe(value);
+        const headingOnly = await capture(pages, 2, renderer, (index) => index < 2);
+        const ink = changedInk(await pixels(headingOnly.png), await pixels(annex.png));
+        expectInkInside(ink, [0, 0, Math.ceil((WIDTH + 515 * S) / 2), HEIGHT]);
+        return body;
+    }
+
+    it("keeps first-column stool color beginning with ʼ inside the annex right margin", async () => {
+        const value = "ʼ" + "가".repeat(78);
+        const pages = build([day(1, { answers: { stool_color: value } })]);
+        await expectAnnexBodyInsideRightMargin(pages, "색깔 1", value);
+    });
+
+    it("keeps a line beginning with ℓ inside the annex right margin", async () => {
+        const value = "ℓ" + "가".repeat(53) + "1" + "가".repeat(24);
+        const pages = build([day(1, { answers: { stool_color: value } })]);
+        await expectAnnexBodyInsideRightMargin(pages, "색깔 1", value);
+    });
+
+    it("keeps successive lines beginning with ℓ inside the annex right margin", async () => {
+        // The next ℓ fits by ink width alone, but not at the fixed drawing origin.
+        const value = ("ℓ" + "가".repeat(51) + "000").repeat(5);
+        const pages = build([day(1, { notes: value })]);
+        const body = await expectAnnexBodyInsideRightMargin(pages, "특이사항 1", value);
+        expect(body.map((line) => line[0])).toEqual(["ℓ", "ℓ", "ℓ", "ℓ", "ℓ"]);
+    });
+});
+
 it("replaces an overfull box with exactly one mark and draws the folded body once", async () => {
     const text = "가".repeat(199) + " " + "가".repeat(200);
     const [left, top, right, bottom] = boxFor("기타서비스 1");
@@ -1035,6 +1071,11 @@ it("renders both ordinary caregiver names on their own header pages", async () =
     const pages = build([day(1), day(2, { employeeId: 2, employeeNameSnapshot: "이제공" })]);
     expect(textAt((await capture(pages, 1)).calls, "제공인력 이름")).toEqual(["김제공"]);
     expect(textAt((await capture(pages, 2)).calls, "제공인력 이름")).toEqual(["이제공"]);
+});
+
+it("pins the drawing contract version used by the form stamp", () => {
+    // A change to the drawing rules bumps this version.
+    expect(formRenderer.RENDER_CONTRACT).toBe("service-record-form/2");
 });
 
 it("stamps every form and annex page alike, and binds answers, box coordinates and the contract", async () => {
