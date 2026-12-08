@@ -1331,7 +1331,7 @@ export default function NewClientPage() {
     capturedDraft: string,
   ): Promise<boolean> => {
     if (result.status === "pending") endDateDecisionDraftRef.current = capturedDraft;
-    if (result.status === "none" || result.status === "pending") {
+    if (result.status === "none" || result.status === "pending" || result.status === "superseded") {
       const previewError = endDatePreviewErrorRef.current;
       endDatePreviewErrorRef.current = null;
       if (previewError) {

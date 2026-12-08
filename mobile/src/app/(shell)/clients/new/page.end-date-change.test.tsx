@@ -356,6 +356,53 @@ describe("mobile client end-date change", () => {
     expect(screen.queryByRole("alert", { hidden: true })).not.toBeInTheDocument();
   });
 
+  it.each([
+    { name: "R1 clears an earlier refusal when a retry answer is discarded", failSave: false },
+    { name: "R1 preserves a failed save's error when a retry answer is discarded", failSave: true },
+  ])("$name", async ({ failSave }) => {
+    preview.mockResolvedValueOnce(answer(refused));
+    await openEdit();
+    await save();
+    expect(await screen.findByRole("alert")).toHaveTextContent(refusalTitle);
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+
+    if (failSave) {
+      // Save a non-period edit so the mutation error replaces the refusal without another preview.
+      mockUpdateClient.mockRejectedValueOnce(problem("REQUEST_CONFLICT", 409, "NOT_APPLIED"));
+      fireEvent.change(field("endDate"), { target: { value: before.endDate } });
+      act(() => useClientWizardStore.getState().setField("address", "인천시 남동구"));
+      await save();
+      expect(await screen.findByRole("alert")).toHaveTextContent(genericConflictMessage);
+      expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    }
+
+    let finish: (response: AxiosResponse<ClientEndDateChangePreview>) => void = () => {
+      throw new Error("Preview retry was not started");
+    };
+    preview.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const retryEndDate = "2026-04-27";
+    fireEvent.change(field("endDate"), { target: { value: retryEndDate } });
+    await save();
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(preview).toHaveBeenLastCalledWith(7, { ...previewBody, endDate: retryEndDate });
+    expect(screen.getByRole("alert")).toHaveTextContent(failSave ? genericConflictMessage : refusalTitle);
+
+    fireEvent.change(field("endDate"), { target: { value: "2026-04-29" } });
+    await act(async () => finish(answer({
+      ...slide,
+      period: { before, after: { ...slide.period.after, endDate: retryEndDate } },
+    })));
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(mockUpdateClient).toHaveBeenCalledTimes(failSave ? 1 : 0);
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+    if (failSave) {
+      expect(screen.getByRole("alert")).toHaveTextContent(genericConflictMessage);
+    } else {
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    }
+  });
+
   it("clears the refusal when the next preview answers outside act", async () => {
     let finish: (response: AxiosResponse<ClientEndDateChangePreview>) => void = () => {
       throw new Error("Preview was not started");
