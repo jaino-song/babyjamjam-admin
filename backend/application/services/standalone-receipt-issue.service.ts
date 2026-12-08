@@ -81,8 +81,8 @@ function missingClientFields(client: ReceiptClient, birthday: string | null, pho
     const end = serviceDate(client.endDate);
     const validStart = isStandaloneReceiptDate(start);
     const validEnd = isStandaloneReceiptDate(end);
-    if (!validStart) labels.push("서비스 시작일");
-    if (!validEnd) labels.push("서비스 종료일");
+    if (!validStart) labels.push("시작일");
+    if (!validEnd) labels.push("종료일");
     if (validStart && validEnd && start > end) labels.push("서비스 기간");
 
     for (const [label, value] of [
