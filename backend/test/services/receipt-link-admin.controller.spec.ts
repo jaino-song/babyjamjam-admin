@@ -186,6 +186,15 @@ describe("ReceiptLinkAdminController", () => {
         expect(res.body).toMatchObject({ code, message });
     });
 
+    it.each([
+        ["MISSING_RECEIPT_FIELDS", "영수증에 필요한 고객 정보가 비어 있거나 올바르지 않아요. 확인할 항목: 생년월일, 총 서비스 금액, 본인부담금"],
+        ["INVALID_RECEIVED_DATE", "본인부담금 납부일이 올바른 날짜인지 확인해 주세요."],
+    ])("keeps the %s code and detail unchanged through the production filter", async (code, detail) => {
+        standaloneIssue.issue.mockRejectedValue(new BadRequestException({ code, detail }));
+        const res = await request(app.getHttpServer()).post("/receipt-links/standalone").send(standaloneInput).expect(400);
+        expect(res.body).toEqual({ code, detail });
+    });
+
     it("rejects a changed branch, a non-staff role and caller-supplied branding before admission", async () => {
         const issue = () => request(app.getHttpServer()).post("/receipt-links/standalone");
         await issue().set("X-Expected-Branch-Id", "foreign").send(standaloneInput).expect(403);
