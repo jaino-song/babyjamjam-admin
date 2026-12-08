@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ClientEndDateChangePreview } from "@babyjamjam/shared/types/service-record";
+import type { ClientEndDateChangePreview, ServiceRecordPlannedSession } from "@babyjamjam/shared/types/service-record";
 import type { AxiosResponse } from "axios";
 
 import { clientsApi } from "@/features/clients/api/clients.api";
@@ -19,7 +19,7 @@ const mockEmployees = [
   { id: 14, name: "최보조", phone: "01000000014", workArea: [] },
   { id: 15, name: "새담당", phone: "01000000015", workArea: [] },
 ];
-const mockPrices = Object.fromEntries(["B가2형", "D가2형"].map((type) => [
+const mockPrices = Object.fromEntries(["B가1형", "B가2형", "D가2형"].map((type) => [
   type, [{ type, duration: "10", fullPrice: "100", grant: "75", actualPrice: "25" }],
 ]));
 const mockEmpty: never[] = [];
@@ -77,6 +77,34 @@ const slide: ClientEndDateChangePreview = {
   refusal: null,
   preview: null,
 };
+const removedSession: ServiceRecordPlannedSession = {
+  sessionIndex: 10, serviceDate: before.endDate, originalDate: before.endDate, assignmentId: "assignment",
+  scheduleId: 1, employeeId: 11, provenanceVersion: "1",
+};
+const trim: ClientEndDateChangePreview = {
+  ...slide,
+  kind: "TRIM",
+  period: { before, after },
+  decisionKey: "trim-key",
+  preview: {
+    requiredSessionCount: 10,
+    before: { ...before, sessions: [removedSession] },
+    after: { ...after, sessions: [] },
+    removedSessionIndexes: [10],
+    sessionCount: { before: 10, after: 9 },
+    contentChanges: { headerChanged: false, changedSessionIndexes: [] },
+    impactedAssignments: [],
+    blockingReasons: [],
+    signatureMetadata: { treatment: "preserve_existing", evidence: "observed", sessions: [] },
+    documentScope: {
+      evidence: "observed",
+      serviceRecordSnapshot: { documentIds: [], snapshotVersion: null, chunks: [] },
+      currentRevision: { id: null, revisionNumber: null, formVersion: null },
+      form: { version: null },
+      contract: { currentDocumentId: null, stage: null },
+    },
+  },
+};
 
 const answer = (data: ClientEndDateChangePreview) => ({ data } as AxiosResponse<ClientEndDateChangePreview>);
 const household = (count: number) => Array.from({ length: count }, (_, i) => ({ babyId: `saved-${i + 1}`, ordinal: i + 1 }));
@@ -118,6 +146,13 @@ function confirmed(overrides: Partial<Client> = {}): Client {
     allocationVersion: "opening-version",
     ...overrides,
   };
+}
+
+function unconfirmed(overrides: Partial<Client> = {}): Client {
+  return confirmed({
+    fetalType: null, fetalConfirmation: "UNCONFIRMED", babyCount: 0, babies: [], babyAssignments: [], historicalMaxOrdinal: 0,
+    ...overrides,
+  });
 }
 
 function quadruplets(): Client {
@@ -163,6 +198,14 @@ function expectPreviewRequest() {
 async function confirmSlide() {
   const modal = await screen.findByRole("dialog", { name: "서비스 기간 변경" });
   await click(within(modal).getByRole("button", { name: "수정" }));
+}
+
+async function confirmTrim() {
+  expectPreviewRequest();
+  expect(mockUpdateClient).not.toHaveBeenCalled();
+  const modal = await screen.findByRole("dialog", { name: "수정 내용 확인" });
+  await click(within(modal).getByRole("button", { name: "수정 확정" }));
+  expect(screen.queryByRole("dialog", { name: "서비스 기간 확인" })).not.toBeInTheDocument();
 }
 
 async function confirmDurationWithoutEndDatePreview() {
@@ -259,4 +302,50 @@ it("E3 confirms the baby reduction once before the duration and saves both chang
   });
   expect(mockUpdateClient.mock.calls[0][0].dto).not.toHaveProperty("endDateChange");
   expect(preview).not.toHaveBeenCalled();
+});
+
+it("E4 saves a primary staff change with the TRIM decision and no allocation for an unconfirmed client", async () => {
+  preview.mockResolvedValue(answer(trim));
+  await open(unconfirmed());
+  go(1);
+  change(screen.getByRole("combobox", { name: "주 제공인력" }), "15");
+  await changeEndAndSave();
+  await confirmTrim();
+
+  expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+  expect(mockUpdateClient).toHaveBeenCalledWith({
+    id: 7,
+    dto: expect.objectContaining({
+      ...periodBody,
+      primaryEmployeeId: 15,
+      endDateChange: { kind: "TRIM", decisionKey: "trim-key" },
+    }),
+  });
+  const { dto } = mockUpdateClient.mock.calls[0][0];
+  for (const key of ["fetalType", "babyCount", "providers", "babyAssignments", "voucherIssuanceYear", "expectedAllocationVersion"]) {
+    expect(dto).not.toHaveProperty(key);
+  }
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("E5 clears the saved secondary for an unconfirmed client switching to one provider with a TRIM decision", async () => {
+  preview.mockResolvedValue(answer(trim));
+  await open(unconfirmed());
+  go(1);
+  expect(screen.getByRole("combobox", { name: "보조 제공인력 1" })).toHaveValue("12");
+  change(screen.getByRole("combobox", { name: "바우처 유형" }), "B가1형");
+  await changeEndAndSave();
+  await confirmTrim();
+
+  expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+  expect(mockUpdateClient).toHaveBeenCalledWith({
+    id: 7,
+    dto: expect.objectContaining({
+      ...periodBody,
+      type: "B가1형",
+      secondaryEmployeeId: null,
+      endDateChange: { kind: "TRIM", decisionKey: "trim-key" },
+    }),
+  });
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
