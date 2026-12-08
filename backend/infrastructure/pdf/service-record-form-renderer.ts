@@ -327,11 +327,32 @@ const Segmenter = (Intl as unknown as {
 }).Segmenter;
 const graphemeSegmenter = new Segmenter("ko", { granularity: "grapheme" });
 
+// These are the strong scripts in the bundled NanumMyeongjo cmap. Common
+// characters (including digits and punctuation) travel with the adjoining run.
+const NEUTRAL_SCRIPTS = "\\p{Script=Common}\\p{Script=Inherited}";
+const HANGUL_OR_NEUTRAL = new RegExp(`^[\\p{Script=Hangul}${NEUTRAL_SCRIPTS}]*$`, "u");
+const FONT_SCRIPT_RUN = new RegExp(`[${NEUTRAL_SCRIPTS}]*(?:${
+    ["Hangul", "Latin", "Greek", "Cyrillic", "Hiragana", "Katakana"].map((name) => {
+        const script = `\\p{Script=${name}}`;
+        return `${script}[${script}${NEUTRAL_SCRIPTS}]*`;
+    }).join("|")
+})`, "gu");
+
 interface Ink {
     left: number;
     right: number;
     ascent: number;
     descent: number;
+    mixedScripts?: true;
+}
+
+function inkFromMetrics(metrics: ReturnType<SKRSContext2D["measureText"]>): Ink {
+    return {
+        left: metrics.actualBoundingBoxLeft,
+        right: metrics.actualBoundingBoxRight,
+        ascent: metrics.actualBoundingBoxAscent,
+        descent: metrics.actualBoundingBoxDescent,
+    };
 }
 
 interface TextLine {
@@ -344,6 +365,7 @@ interface TextLine {
 class Typesetter {
     private readonly folded = new Map<string, string[]>();
     private readonly metrics = new Map<string, Ink>();
+    private readonly runMetrics = new Map<string, ReturnType<SKRSContext2D["measureText"]>>();
     private points = 0;
 
     constructor(private readonly font: LoadedFont, private readonly context: SKRSContext2D) {}
@@ -367,17 +389,49 @@ class Typesetter {
             this.points = points;
         }
         const metrics = this.context.measureText(text);
-        const ink = {
-            left: metrics.actualBoundingBoxLeft,
-            right: metrics.actualBoundingBoxRight,
-            ascent: metrics.actualBoundingBoxAscent,
-            descent: metrics.actualBoundingBoxDescent,
-        };
+        const runs = HANGUL_OR_NEUTRAL.test(text) ? null : text.match(FONT_SCRIPT_RUN);
+        const ink = runs && runs.length > 1
+            ? this.measureRuns(runs, points, metrics.width)
+            : inkFromMetrics(metrics);
         this.metrics.set(key, ink);
         return ink;
     }
 
-    wrap(glyphs: readonly string[], points: number, width: number): string[] {
+    private measureRuns(runs: string[], points: number, width: number): Ink {
+        // Canvas 0.1.100 advances the whole string but reports only the first
+        // shaping run's ink. Measure script runs separately and union their
+        // ink at the advances used when fillText draws the unbroken string.
+        let advance = 0;
+        let left = -Infinity;
+        let right = -Infinity;
+        let ascent = -Infinity;
+        let descent = -Infinity;
+        for (const [i, run] of runs.entries()) {
+            const key = `${points}:${run}`;
+            let metrics = this.runMetrics.get(key);
+            if (!metrics) {
+                metrics = this.context.measureText(run);
+                this.runMetrics.set(key, metrics);
+            }
+            const {
+                width: runWidth, actualBoundingBoxLeft: runLeft, actualBoundingBoxRight: runRight,
+                actualBoundingBoxAscent: runAscent, actualBoundingBoxDescent: runDescent,
+            } = metrics;
+            // Anchor the last run to the full advance to avoid cumulative rounding.
+            const x = i === runs.length - 1 ? width - runWidth : advance;
+            advance += runWidth;
+            if (!runLeft && !runRight && !runAscent && !runDescent) continue;
+            left = Math.max(left, runLeft - x);
+            right = Math.max(right, runRight + x);
+            ascent = Math.max(ascent, runAscent);
+            descent = Math.max(descent, runDescent);
+        }
+        return left === -Infinity
+            ? { left: 0, right: 0, ascent: 0, descent: 0 }
+            : { left, right, ascent, descent, mixedScripts: true };
+    }
+
+    wrap(glyphs: readonly string[], points: number, width: number, fixedOrigin = false): string[] {
         const lines = [];
         for (let start = 0; start < glyphs.length;) {
             let length = 1;
@@ -386,8 +440,9 @@ class Typesetter {
             // Grow a line only until the first unfit grapheme; whitespace is never discarded.
             for (; start + length <= glyphs.length; length++) {
                 candidate += glyphs[start + length - 1]!;
-                const { left, right } = this.measure(candidate, points);
-                if (left + right > width) break;
+                const { left, right, mixedScripts } = this.measure(candidate, points);
+                // Newly corrected annex lines also need to account for overhang at their fixed origin.
+                if (left + right > width || (fixedOrigin && mixedScripts && right > width)) break;
                 line = candidate;
             }
             lines.push(line);
@@ -598,8 +653,8 @@ export class ServiceRecordFormRenderer {
         const boxes = this.options.boxes ?? SERVICE_RECORD_FORM_BOXES;
         const laidOut = pages.map((formPage) => layoutFormPage(formPage, boxes, typesetter, overflow));
         const annex = overflow.flatMap(({ heading, glyphs }) => [
-            ...typesetter.wrap(typesetter.glyphs(heading), ANNEX_POINTS, ANNEX_WIDTH),
-            ...typesetter.wrap(glyphs, ANNEX_POINTS, ANNEX_WIDTH),
+            ...typesetter.wrap(typesetter.glyphs(heading), ANNEX_POINTS, ANNEX_WIDTH, true),
+            ...typesetter.wrap(glyphs, ANNEX_POINTS, ANNEX_WIDTH, true),
         ]);
         const pageCount = laidOut.length + Math.ceil(annex.length / ANNEX_LINES);
         if (page > pageCount) throw new ServiceRecordFormPageOutOfRangeError();

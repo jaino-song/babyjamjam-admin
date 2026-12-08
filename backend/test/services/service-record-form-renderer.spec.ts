@@ -115,14 +115,16 @@ afterAll(() => {
     imageSpy.mockRestore();
 });
 
-async function capture(pages: ServiceRecordFormPage[], page = 1, subject = renderer) {
+async function capture(
+    pages: ServiceRecordFormPage[], page = 1, subject = renderer, draw = (_index: number) => true,
+) {
     const ctx = canvas.createCanvas(1, 1).getContext("2d");
     const prototype = Object.getPrototypeOf(ctx) as SKRSContext2D;
     const original = prototype.fillText;
     const calls: TextCall[] = [];
     const fillText = jest.spyOn(prototype, "fillText").mockImplementation(function (this: SKRSContext2D, text, x, y, maxWidth) {
         calls.push([text, x, y, this.font]);
-        original.call(this, text, x, y, maxWidth);
+        if (draw(calls.length - 1)) original.call(this, text, x, y, maxWidth);
     });
     try {
         const result = await subject.render(pages, page);
@@ -756,6 +758,141 @@ function annexText(calls: TextCall[]): string[] {
     expect(lines[0]).toBe("별지");
     return lines.slice(1);
 }
+
+function changedInk(before: Pixels, after: Pixels, rows: readonly [number, number] = [0, HEIGHT]): ServiceRecordFormBox {
+    let [left, top, right, bottom] = [WIDTH, HEIGHT, 0, 0];
+    for (let y = rows[0]; y < rows[1]; y++) {
+        for (let x = 0; x < WIDTH; x++) {
+            const i = y * WIDTH + x;
+            if (before[i] === after[i]) continue;
+            left = Math.min(left, x);
+            right = Math.max(right, x + 1);
+            top = Math.min(top, y);
+            bottom = y + 1;
+        }
+    }
+    return [left, top, right, bottom];
+}
+
+function expectInkInside([left, top, right, bottom]: ServiceRecordFormBox, box: ServiceRecordFormBox) {
+    expect(right - left).toBeGreaterThan(0);
+    expect(bottom - top).toBeGreaterThan(0);
+    expect(left).toBeGreaterThanOrEqual(box[0]);
+    expect(top).toBeGreaterThanOrEqual(box[1]);
+    expect(right).toBeLessThanOrEqual(box[2]);
+    expect(bottom).toBeLessThanOrEqual(box[3]);
+}
+
+describe("mixed-script pixel layout", () => {
+    const [empty] = build([]);
+    const emptyPage = { ...empty!, fields: [] };
+    const colorOverflow = "QA-" + "가".repeat(77);
+    let withoutValue: Pixels;
+
+    beforeAll(async () => {
+        withoutValue = await pixels((await renderer.render([emptyPage], 1)).png);
+    });
+
+    async function singleField(id: string, value: string) {
+        const pages = [{ ...emptyPage, fields: [{ id, value }] }];
+        const form = await capture(pages);
+        const ink = changedInk(withoutValue, await pixels(form.png));
+        expectInkInside(ink, boxFor(id));
+        return { pages, form, ink };
+    }
+
+    it("keeps an overflowing first-column color inside its box and moves the whole value to an annex", async () => {
+        const id = "색깔 1";
+        const { pages, form } = await singleField(id, colorOverflow);
+        expect(textAt(form.calls, id)).toEqual(["※"]);
+        expect(form.pageCount).toBe(2);
+        const [, ...body] = annexText((await capture(pages, 2)).calls);
+        expect(body.join("")).toBe(colorOverflow);
+    });
+
+    it("fits mixed color and notes without spilling from columns one and five", async () => {
+        for (const slot of [1, 5]) {
+            for (const [id, value] of [
+                [`색깔 ${slot}`, "A형 황색"],
+                [`특이사항 ${slot}`, "BCG 접종 후 38.5도, 수유량 80 ml"],
+            ] as const) {
+                const { form } = await singleField(id, value);
+                expect(form.pageCount).toBe(1);
+                expect(textAt(form.calls, id).join("")).toBe(value);
+            }
+        }
+    });
+
+    it("keeps 80 alternating characters inside the other-services and notes boxes", async () => {
+        const value = "A가".repeat(40);
+        for (const id of ["기타서비스 1", "특이사항 1"]) {
+            const { form } = await singleField(id, value);
+            expect(form.pageCount).toBe(1);
+            const lines = textAt(form.calls, id);
+            expect(lines.length).toBeGreaterThan(1);
+            expect(lines.join("")).toBe(value);
+        }
+    });
+
+    it("centers the ink of each mixed name in its header box", async () => {
+        for (const [id, value] of [
+            ["산모 이름", "QA산모"], ["제공기관 이름", "개발QA점"], ["제공인력 이름", "김Anna"],
+        ] as const) {
+            const { ink } = await singleField(id, value);
+            const [left, , right] = boxFor(id);
+            expect(Math.abs((ink[0] - left) - (right - ink[2]))).toBeLessThanOrEqual(2);
+        }
+    });
+
+    it("wraps every annex slice of alternating scripts inside the right margin", async () => {
+        // Force an annex even with the old metrics so this also tests the annex's own wrapping.
+        const value = "가".repeat(240) + "Aa가Bb나".repeat(40);
+        const id = "특이사항 1";
+        const { pages, form } = await singleField(id, value);
+        expect(textAt(form.calls, id)).toEqual(["※"]);
+        expect(form.pageCount).toBe(2);
+        const annex = await capture(pages, 2);
+        // Leave the same heading and title on the comparison page, but remove the value's ink.
+        const headingOnly = await capture(pages, 2, renderer, (index) => index < 2);
+        const ink = changedInk(await pixels(headingOnly.png), await pixels(annex.png));
+        const annexWidth = 515 * S;
+        expectInkInside(ink, [0, 0, Math.ceil((WIDTH + annexWidth) / 2), HEIGHT]);
+        const [, ...body] = annexText(annex.calls);
+        expect(body.length).toBeGreaterThan(1);
+        expect(body.join("")).toBe(value);
+    });
+
+    it("agrees with pixel right edges in wide boxes across the measurement table", async () => {
+        const values = [
+            colorOverflow, "QA-가", "가QA", "개발QA점", "QA산모", "김Anna", "BCG 접종", "황색 ml",
+            "가 a 나", "Aa가Bb나", "3회 구토", "38.5도", "황색(묽음)", "황색, 녹색", "①가", "가3",
+            "ml", "가".repeat(80), "y겨울", "밝은 B", "두 g 모금", "맥박 mL 2회", "가α", "Ж나", "한あア",
+        ];
+        const areas = new Map<string, ServiceRecordFormArea>();
+        const fields = values.map((value, i) => {
+            const id = `sample ${i}`;
+            areas.set(id, { kind: "text", box: [8, i * 56, WIDTH - 8, (i + 1) * 56] });
+            return { id, value };
+        });
+        const subject = new ServiceRecordFormRenderer({ boxes: areas });
+        const form = await capture([{ ...emptyPage, fields }], 1, subject);
+        const baseline = await pixels((await subject.render([emptyPage], 1)).png);
+        const raster = await pixels(form.png);
+        expect(form.calls.map(([value]) => value)).toEqual(values);
+        const errors = fields.flatMap(({ id, value }) => {
+            const box = areas.get(id)!.box;
+            const ink = changedInk(baseline, raster, [box[1], box[3]]);
+            expectInkInside(ink, box);
+            // Centered layout puts the measured edges at equal distances from the box center.
+            // Reflect the observed left edge to predict its computed right edge without measureText.
+            const predictedRight = box[0] + box[2] - ink[0];
+            const horizontal = Math.abs(ink[2] - predictedRight);
+            const vertical = Math.abs(ink[3] - (box[1] + box[3] - ink[1]));
+            return horizontal > 2 || vertical > 2 ? [{ value, horizontal, vertical }] : [];
+        });
+        expect(errors).toEqual([]);
+    });
+});
 
 it("replaces an overfull box with exactly one mark and draws the folded body once", async () => {
     const text = "가".repeat(199) + " " + "가".repeat(200);
