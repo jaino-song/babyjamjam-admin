@@ -456,6 +456,48 @@ it("repaints every box after a fully filled page with five signatures", async ()
     expect(afterFilled.stamp).toBe(fresh.stamp);
 });
 
+it("repaints an annex after rendering a filled and signed form on the same instance", async () => {
+    const pages = build([day(1, {
+        answers: { meals_meal: 3 },
+        etcService: "가".repeat(400),
+        paymentConfirmed: true,
+        clientSignature: dataUrl(filteredFixture(100, 40, 4).bytes),
+    })]);
+    const annexPage = pages.length + 1;
+    const reused = new ServiceRecordFormRenderer();
+    const form = await reused.render(pages, 1);
+    expect(form.pageCount).toBe(annexPage);
+    expectReplacedPencil(await pixels(form.png), 1);
+
+    const annex = await reused.render(pages, annexPage);
+    const fresh = await new ServiceRecordFormRenderer().render(pages, annexPage);
+    expect(annex.png.equals(fresh.png)).toBe(true);
+});
+
+it("shrinks the signature scratch canvas within a page and grows the pixel buffer across renders", async () => {
+    const large = dataUrl(filteredFixture(800, 300, 4).bytes);
+    const small = dataUrl(filteredFixture(100, 40, 3).bytes);
+    const mixed = build([day(1, { clientSignature: large }), day(2, { clientSignature: small })]);
+
+    const reused = new ServiceRecordFormRenderer();
+    const mixedResult = await reused.render(mixed, 1);
+    const freshMixed = await new ServiceRecordFormRenderer().render(mixed, 1);
+    expect(mixedResult.png.equals(freshMixed.png)).toBe(true);
+
+    // Both mixed renders reuse scratch within the page. Isolate the small cell to test that reuse.
+    const onlySmall = build([day(1), day(2, { clientSignature: small })]);
+    const freshSmall = await new ServiceRecordFormRenderer().render(onlySmall, 1);
+    const smallPixels = await pixels(freshSmall.png);
+    expectReplacedPencil(smallPixels, 2);
+    expect(differs(smallPixels, await pixels(mixedResult.png), boxFor("산모확인서명 2"))).toBe(false);
+
+    const larger = dataUrl(filteredFixture(1200, 600, 3).bytes);
+    const largerPage = build([day(1, { clientSignature: larger })]);
+    const largerResult = await reused.render(largerPage, 1);
+    const freshLarger = await new ServiceRecordFormRenderer().render(largerPage, 1);
+    expect(largerResult.png.equals(freshLarger.png)).toBe(true);
+});
+
 it("encodes overlapping renders on one instance just like sequential renders", async () => {
     const { pages } = placementFixture();
     const subject = new ServiceRecordFormRenderer();
