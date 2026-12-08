@@ -14,6 +14,8 @@ export interface ServiceRecordFormDialogProps {
     clientId: number;
     caseId: string;
     onClose: () => void;
+    /** Lets the caller restore focus to the button that opened the dialog. */
+    onCloseAutoFocus?: (event: Event) => void;
     "data-component": string;
 }
 
@@ -51,7 +53,7 @@ function savePdf(bytes: Uint8Array, filename: string, signal: AbortSignal) {
     anchor.click();
 }
 
-export function ServiceRecordFormDialog({ clientId, caseId, onClose, "data-component": dataComponent }: ServiceRecordFormDialogProps) {
+export function ServiceRecordFormDialog({ clientId, caseId, onClose, onCloseAutoFocus, "data-component": dataComponent }: ServiceRecordFormDialogProps) {
     const [state, setState] = useState<FormState>({ status: "loading" });
     const [attempt, setAttempt] = useState(0);
     const [buildingPdf, setBuildingPdf] = useState(false);
@@ -103,6 +105,7 @@ export function ServiceRecordFormDialog({ clientId, caseId, onClose, "data-compo
                 data-source-component="ServiceRecordFormDialog"
                 className="grid-rows-[auto_auto_minmax(0,1fr)] overflow-hidden sm:max-w-[760px]"
                 showCloseButton
+                onCloseAutoFocus={onCloseAutoFocus}
             >
                 <DialogHeader data-component={`${dataComponent}_header`}>
                     <DialogTitle data-component={`${dataComponent}_header_title`}>제공기록지 양식</DialogTitle>

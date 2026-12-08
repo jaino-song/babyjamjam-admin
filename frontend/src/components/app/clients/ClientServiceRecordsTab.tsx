@@ -748,6 +748,7 @@ function RecordStatusCard({
     const authUserQuery = useGetAuthUser();
     const canViewServiceRecord = canManageBranchFromAuthQuery(authUserQuery);
     const [isFormOpen, setFormOpen] = useState(false);
+    const formTriggerRef = useRef<HTMLButtonElement>(null);
     const status = getRecordStatusMeta(record.status);
     const { activeSessions } = partitionSessionsByPeriod(
         record.startDate,
@@ -798,6 +799,7 @@ function RecordStatusCard({
                         </a>
                     </Button>
                     <Button
+                        ref={formTriggerRef}
                         type="button"
                         variant="positive-outline"
                         size="sm"
@@ -815,6 +817,10 @@ function RecordStatusCard({
                             clientId={clientId}
                             caseId={record.id}
                             onClose={() => setFormOpen(false)}
+                            onCloseAutoFocus={(event) => {
+                                event.preventDefault();
+                                formTriggerRef.current?.focus({ preventScroll: true });
+                            }}
                         />
                     )}
                 </div>

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { fetchServiceRecordFormPages } from "@/features/service-records/form/form-pages.api";
 import type { ServiceRecordAssignment, ServiceRecordCase } from "@/features/service-records/types";
@@ -63,6 +63,26 @@ it("opens the form with record.id even without a selected case", () => {
     );
     expect(fetchServiceRecordFormPages).toHaveBeenCalledTimes(1);
     expect(fetchServiceRecordFormPages).toHaveBeenCalledWith(CLIENT_ID, RECORD.id, expect.any(AbortSignal));
+});
+
+it.each(["Escape", "the close control"] as const)("returns focus to the form action after closing with %s", async (dismissal) => {
+    render(tab());
+    const action = screen.getByRole("button", { name: "양식 보기" });
+    action.focus();
+    expect(document.activeElement).toBe(action);
+    fireEvent.click(action);
+    const dialog = screen.getByRole("dialog", { name: "제공기록지 양식" });
+    const closeControl = screen.getByRole("button", { name: "Close" });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    if (dismissal === "Escape") {
+        fireEvent.keyDown(closeControl, { key: "Escape" });
+    } else {
+        fireEvent.click(closeControl);
+    }
+
+    expect(dialog).not.toBeInTheDocument();
+    await waitFor(() => expect(document.activeElement).toBe(action));
 });
 
 it.each(["non-manager", "mobile", "assignment only"] as const)("matches the existing action gate for %s", (condition) => {

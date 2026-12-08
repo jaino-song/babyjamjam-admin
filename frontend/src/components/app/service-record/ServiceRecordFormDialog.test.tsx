@@ -125,6 +125,23 @@ it("names the PDF by the local calendar date", async () => {
     close();
 });
 
+it("does not start a download when a pending PDF build resolves after close", async () => {
+    const pdf = deferred<Uint8Array>();
+    fetchPages.mockResolvedValueOnce(PAGES);
+    buildPdf.mockReturnValueOnce(pdf.promise);
+    render(<Harness />);
+    await screen.findByRole("img", { name: "제공기록지 2쪽" });
+    fireEvent.click(downloadButton());
+    expect(buildPdf).toHaveBeenCalledTimes(1);
+
+    close();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await act(async () => pdf.resolve(PDF_BYTES));
+
+    expect(createUrl.mock.calls.map(([blob]) => blob.type)).toEqual(["image/png", "image/png"]);
+    expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+});
+
 it.each([
     ["a failed fetch", new Error("unavailable"), "제공기록지 양식을 불러오지 못했습니다"],
     ["a changed snapshot", new ServiceRecordFormChangedError(), "불러오는 중에 제공기록지가 변경되었습니다"],
