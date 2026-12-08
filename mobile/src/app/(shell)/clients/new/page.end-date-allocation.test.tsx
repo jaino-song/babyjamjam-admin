@@ -5,6 +5,7 @@ import type { ClientEndDateChangePreview, ServiceRecordPlannedSession } from "@b
 import type { AxiosResponse } from "axios";
 
 import { clientsApi } from "@/features/clients/api/clients.api";
+import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { api } from "@/lib/api/client";
 import type { Client } from "@/lib/client/types";
 import { useClientWizardStore } from "@/stores/client-wizard-store";
@@ -188,6 +189,21 @@ function deferPreview() {
   preview.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
   return async (data: ClientEndDateChangePreview) => {
     await act(async () => finish(answer(data)));
+  };
+}
+
+function trackCalendarRefresh() {
+  const hook = jest.mocked(useBusinessDayCalendar);
+  const implementation = hook.getMockImplementation();
+  if (!implementation) throw new Error("Expected the calendar mock implementation");
+  const calendar = implementation();
+  const refresh = jest.fn(calendar.refreshForSave);
+  const held = { ...calendar, refreshForSave: refresh };
+  hook.mockImplementation(() => held);
+  return {
+    refresh,
+    refreshCalendar: calendar.refreshForSave,
+    restore: () => hook.mockImplementation(implementation),
   };
 }
 
@@ -558,25 +574,145 @@ describe("end-date preview draft ownership", () => {
     expectDiscardedPreview();
   });
 
-  it("P3 requests a new preview for a changed end date without saving on a replacement NONE", async () => {
+  it("P3 drops a decision whose end date changed while the dialog was open", async () => {
     const storedPeriod = { ...before, endDate: "2026-11-16" };
     await open(confirmed(storedPeriod));
     await changeEndAndSave();
     expect(preview).toHaveBeenCalledTimes(1);
 
-    preview.mockResolvedValueOnce(answer({
-      kind: "NONE",
-      period: { before: storedPeriod, after: before },
-      decisionKey: null,
-      sessionCount: null,
-      refusal: null,
-      preview: null,
-    }));
     act(() => useClientWizardStore.getState().setField("endDate", before.endDate));
     await confirmSlide();
 
-    expect(preview).toHaveBeenCalledTimes(2);
-    expect(preview).toHaveBeenLastCalledWith(7, { endDate: before.endDate, expectedEndDate: storedPeriod.endDate });
+    expect(preview).toHaveBeenCalledTimes(1);
     expectDiscardedPreview();
+  });
+
+  it("D1 drops a decision after prices arrive and previews the priced draft on the next save", async () => {
+    const { refresh, restore } = trackCalendarRefresh();
+    try {
+      const storedPeriod = { ...before, endDate: "2026-11-16" };
+      const prices = { fullPrice: "100", grant: "75", actualPrice: "25" };
+      const previewInput = { endDate: before.endDate, expectedEndDate: storedPeriod.endDate };
+      const trimWithLaterEnd: ClientEndDateChangePreview = {
+        ...trim,
+        period: { before: storedPeriod, after: before },
+        preview: trim.preview && {
+          ...trim.preview,
+          before: { ...storedPeriod, sessions: [{ ...removedSession, serviceDate: storedPeriod.endDate }] },
+          after: { ...before, sessions: [] },
+        },
+      };
+      preview.mockResolvedValue(answer(trimWithLaterEnd));
+      await open(confirmed({ ...storedPeriod, fullPrice: null, grant: null, actualPrice: null }));
+      // The synchronous catalog mock fills the store on open. Recreate the held-catalog draft.
+      act(() => {
+        const { setField } = useClientWizardStore.getState();
+        setField("fullPrice", "");
+        setField("grant", "");
+        setField("actualPrice", "");
+      });
+      await saveWithEndDate(before.endDate);
+      const modal = await screen.findByRole("dialog", { name: "수정 내용 확인" });
+      expect(preview).toHaveBeenCalledTimes(1);
+      expect(preview).toHaveBeenLastCalledWith(7, previewInput);
+
+      act(() => {
+        const { setField } = useClientWizardStore.getState();
+        setField("fullPrice", prices.fullPrice);
+        setField("grant", prices.grant);
+        setField("actualPrice", prices.actualPrice);
+      });
+      await click(within(modal).getByRole("button", { name: "수정 확정" }));
+      expectDiscardedPreview();
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(preview).toHaveBeenCalledTimes(1);
+
+      await click(saveButton());
+      expect(preview).toHaveBeenCalledTimes(2);
+      expect(preview).toHaveBeenLastCalledWith(7, previewInput);
+      expect(mockUpdateClient).not.toHaveBeenCalled();
+      const freshModal = await screen.findByRole("dialog", { name: "수정 내용 확인" });
+      await click(within(freshModal).getByRole("button", { name: "수정 확정" }));
+      expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+      expect(mockUpdateClient).toHaveBeenCalledWith({
+        id: 7,
+        dto: {
+          ...prices,
+          ...before,
+          duration: 10,
+          expectedEndDate: storedPeriod.endDate,
+          endDateChange: { kind: "TRIM", decisionKey: "trim-key" },
+        },
+      });
+      expect(preview).toHaveBeenCalledTimes(2);
+    } finally {
+      restore();
+    }
+  });
+
+  it("D2 drops a decision if a provider changes during its calendar refresh", async () => {
+    const { refresh, refreshCalendar, restore } = trackCalendarRefresh();
+    try {
+      let finishRefresh: () => void = () => { throw new Error("Calendar refresh was not started"); };
+      refresh.mockImplementationOnce(refreshCalendar).mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => { finishRefresh = resolve; });
+        return refreshCalendar();
+      });
+      await open(confirmed());
+      await changeEndAndSave();
+      expectPreviewRequest();
+      await confirmSlide();
+      expect(refresh).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole("button", { name: "이전" })).toBeEnabled();
+      expectDiscardedPreview();
+
+      act(() => useClientWizardStore.getState().setField("primaryEmployeeId", 15));
+      await act(async () => finishRefresh());
+      expectPreviewRequest();
+      expectDiscardedPreview();
+    } finally {
+      restore();
+    }
+  });
+
+  it.each([
+    ["D4a drops the stale retry's new decision when its draft changes", true],
+    ["D4b saves the stale retry's new decision when its draft is unchanged", false],
+  ])("%s", async (_name, changeDraft) => {
+    mockUpdateClient.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: createProblemDetails({ code: "CLIENT_END_DATE_CHANGE_STALE", status: 409, requestId: "stale-preview" }),
+      },
+    });
+    preview.mockResolvedValueOnce(answer(slide)).mockResolvedValueOnce(answer(trim));
+    await open(confirmed());
+    await changeEndAndSave();
+    expectPreviewRequest();
+    await confirmSlide();
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    expect(mockUpdateClient.mock.calls[0][0].dto.endDateChange).toEqual({ kind: "SLIDE", decisionKey: "slide-key" });
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(preview).toHaveBeenLastCalledWith(7, { endDate: after.endDate, expectedEndDate: before.endDate });
+
+    const modal = await screen.findByRole("dialog", { name: "수정 내용 확인" });
+    if (changeDraft) {
+      act(() => useClientWizardStore.getState().setField("fullPrice", "101"));
+    }
+    await click(within(modal).getByRole("button", { name: "수정 확정" }));
+
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    if (changeDraft) {
+      expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+      expect(saveButton()).toBeEnabled();
+    } else {
+      expect(mockUpdateClient).toHaveBeenCalledTimes(2);
+      expect(mockUpdateClient).toHaveBeenLastCalledWith({
+        id: 7,
+        dto: { ...periodBody, endDateChange: { kind: "TRIM", decisionKey: "trim-key" } },
+      });
+    }
   });
 });

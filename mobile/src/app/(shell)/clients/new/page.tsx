@@ -11,7 +11,7 @@ import type { NormalizedApiError } from "@babyjamjam/shared/errors/problem-detai
 import type { ClientEndDateChangeDecision } from "@babyjamjam/shared/types/service-record";
 
 
-import { useState, useMemo, useEffect, useRef, type ReactNode } from "react";
+import { useState, useMemo, useEffect, useRef, useCallback, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ChevronLeft, X } from "lucide-react";
 import {
@@ -406,7 +406,12 @@ export default function NewClientPage() {
   const [hasPhoneDuplicateCheckFailed, setHasPhoneDuplicateCheckFailed] = useState(false);
   const [lastCheckedPhoneDigits, setLastCheckedPhoneDigits] = useState<string | null>(null);
   const [startDateConfirmation, setStartDateConfirmation] = useState<StartDateConfirmation | null>(null);
-  const { pending, isChecking, request, takeDecision, dismiss, markStale } = useClientEndDateChange();
+  const { pending, isChecking, request, takeDecision, dismiss: dismissEndDatePreview, markStale } = useClientEndDateChange();
+  const endDateDecisionDraftRef = useRef<string | null>(null);
+  const dismiss = useCallback(() => {
+    endDateDecisionDraftRef.current = null;
+    dismissEndDatePreview();
+  }, [dismissEndDatePreview]);
   const startDateRetryInFlightRef = useRef(false);
   const [isRetryingStartDate, setIsRetryingStartDate] = useState(false);
   const mountedRef = useRef(false);
@@ -1323,7 +1328,9 @@ export default function NewClientPage() {
   const handleEndDatePreviewResult = async (
     result: Awaited<ReturnType<typeof request>>,
     capturedKey: string,
+    capturedDraft: string,
   ): Promise<boolean> => {
+    if (result.status === "pending") endDateDecisionDraftRef.current = capturedDraft;
     if (result.status === "none" || result.status === "pending") {
       const previewError = endDatePreviewErrorRef.current;
       endDatePreviewErrorRef.current = null;
@@ -1362,7 +1369,7 @@ export default function NewClientPage() {
   const handleComplete = async (
     confirmedPeriod?: string,
     confirmedUnavailableEmployeeIds?: number[],
-    decision?: EndDateDecision,
+    decision?: EndDateDecision & { draftSignature: string },
   ) => {
     if (submissionInFlightRef.current || hasUnknownMutationOutcome
       || startDateConfirmation || startDateRetryInFlightRef.current
@@ -1412,12 +1419,13 @@ export default function NewClientPage() {
     let appliedDecision: EndDateDecision | undefined;
     let requestedPreview = false;
     const capturedKey = formSessionKey;
-    const capturedDraft = getDraftSignature();
+    const capturedDraft = decision?.draftSignature ?? getDraftSignature();
     const isCurrent = () => getDraftSignature() === capturedDraft;
 
     try {
       const fresh = await refreshForSave();
       if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
+      if (decision && !isCurrent()) return;
       setCalendarSaveFailed(!fresh.ok);
       if (!fresh.ok) {
         // Close the duration dialog so it does not hide the calendar notice.
@@ -1505,7 +1513,7 @@ export default function NewClientPage() {
             isCurrent,
           });
           // A replacement preview must not resume a confirmed save without its decision, even for NONE.
-          if (!await handleEndDatePreviewResult(result, capturedKey) || decision) return;
+          if (!await handleEndDatePreviewResult(result, capturedKey, capturedDraft) || decision) return;
         }
       }
       if (decision && !appliedDecision && !requestedPreview) return;
@@ -1608,7 +1616,7 @@ export default function NewClientPage() {
           locale,
           isCurrent,
         });
-        await handleEndDatePreviewResult(result, capturedKey);
+        await handleEndDatePreviewResult(result, capturedKey, capturedDraft);
         return;
       }
       await handleMutationError(err, endDateGuardSent, true, capturedKey, updateDto, confirmedPeriod, submittedAllocation);
@@ -2495,7 +2503,11 @@ export default function NewClientPage() {
         loading={isSaving}
         onConfirm={() => {
           const decision = takeDecision();
-          if (decision) void handleComplete(undefined, undefined, decision);
+          const draftSignature = endDateDecisionDraftRef.current;
+          endDateDecisionDraftRef.current = null;
+          if (decision && draftSignature === getDraftSignature()) {
+            void handleComplete(undefined, undefined, { ...decision, draftSignature });
+          }
         }}
         onDismiss={dismiss}
       />
