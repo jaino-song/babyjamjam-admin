@@ -1329,13 +1329,15 @@ export default function NewClientPage() {
     result: Awaited<ReturnType<typeof request>>,
     capturedKey: string,
     capturedDraft: string,
+    capturedPreviewError: NormalizedApiError | null,
   ): Promise<boolean> => {
     if (result.status === "pending") endDateDecisionDraftRef.current = capturedDraft;
-    if (result.status === "none" || result.status === "pending" || result.status === "superseded") {
-      const previewError = endDatePreviewErrorRef.current;
+    const currentPreviewError = endDatePreviewErrorRef.current;
+    if (result.status === "none" || result.status === "pending"
+      || (result.status === "superseded" && capturedPreviewError !== null && currentPreviewError === capturedPreviewError)) {
       endDatePreviewErrorRef.current = null;
-      if (previewError) {
-        setErrorState((current) => (current === previewError ? null : current));
+      if (currentPreviewError) {
+        setErrorState((current) => (current === currentPreviewError ? null : current));
       }
     }
     if (result.status === "none") return true;
@@ -1505,6 +1507,7 @@ export default function NewClientPage() {
           appliedDecision = decision;
         } else {
           requestedPreview = true;
+          const capturedPreviewError = endDatePreviewErrorRef.current;
           const result = await request({
             clientId: editingClientId,
             endDate,
@@ -1513,7 +1516,7 @@ export default function NewClientPage() {
             isCurrent,
           });
           // A replacement preview must not resume a confirmed save without its decision, even for NONE.
-          if (!await handleEndDatePreviewResult(result, capturedKey, capturedDraft) || decision) return;
+          if (!await handleEndDatePreviewResult(result, capturedKey, capturedDraft, capturedPreviewError) || decision) return;
         }
       }
       if (decision && !appliedDecision && !requestedPreview) return;
@@ -1609,6 +1612,7 @@ export default function NewClientPage() {
       if (editingClientId !== null && appliedDecision && normalizeApiError(err).problem?.code === "CLIENT_END_DATE_CHANGE_STALE") {
         if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
         markStale(appliedDecision.decisionKey, err);
+        const capturedPreviewError = endDatePreviewErrorRef.current;
         const result = await request({
           clientId: editingClientId,
           endDate: appliedDecision.endDate,
@@ -1616,7 +1620,7 @@ export default function NewClientPage() {
           locale,
           isCurrent,
         });
-        await handleEndDatePreviewResult(result, capturedKey, capturedDraft);
+        await handleEndDatePreviewResult(result, capturedKey, capturedDraft, capturedPreviewError);
         return;
       }
       await handleMutationError(err, endDateGuardSent, true, capturedKey, updateDto, confirmedPeriod, submittedAllocation);

@@ -403,6 +403,51 @@ describe("mobile client end-date change", () => {
     }
   });
 
+  it.each([
+    { name: "R2 preserves the new refusal after switching clients (A to B)", clientId: 8 },
+    { name: "R3 preserves the new refusal after switching back (A to B to A)", clientId: 7 },
+  ])("$name", async ({ clientId }) => {
+    let finish: (response: AxiosResponse<ClientEndDateChangePreview>) => void = () => {
+      throw new Error("The first preview was not started");
+    };
+    preview.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    preview.mockResolvedValueOnce(answer(refused));
+    const view = await openEdit();
+    await save();
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(preview).toHaveBeenLastCalledWith(7, previewBody);
+
+    const nextClient = {
+      ...editingClient(), id: 8, name: "다음 고객",
+      // Give the intermediate form a distinct period so each switch settles the hydrated dates.
+      endDate: clientId === 7 ? "2026-05-01" : before.endDate,
+    };
+    for (const client of clientId === 8 ? [nextClient] : [nextClient, editingClient()]) {
+      mockSearchParams = new URLSearchParams({ clientId: String(client.id) });
+      mockEditingClient = client;
+      view.rerender(<NewClientPage />);
+      await waitFor(() => {
+        const { name, endDate } = useClientWizardStore.getState();
+        expect(name).toBe(client.name);
+        expect(endDate).toBe(client.endDate);
+      });
+    }
+
+    act(() => useClientWizardStore.getState().setCurrentStep(2));
+    fireEvent.change(field("endDate"), { target: { value: after.endDate } });
+    expect(field("endDate")).toHaveValue(after.endDate);
+    await save();
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(preview).toHaveBeenLastCalledWith(clientId, previewBody);
+    expect(await screen.findByRole("alert")).toHaveTextContent(refusalTitle);
+
+    await act(async () => finish(answer(slide)));
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(refusalTitle);
+  });
+
   it("clears the refusal when the next preview answers outside act", async () => {
     let finish: (response: AxiosResponse<ClientEndDateChangePreview>) => void = () => {
       throw new Error("Preview was not started");
