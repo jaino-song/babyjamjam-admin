@@ -674,6 +674,152 @@ it("R4 omits a locked hand-picked secondary and sends it when its picker is acti
   expect(await saved()).toHaveProperty("secondaryEmployeeId", 13);
 });
 
+function expectLockedSecondary() {
+  const secondary = screen.getByLabelText("보조 제공인력 1");
+  expect(secondary).toBeDisabled();
+  expect(secondary).toHaveValue("");
+}
+
+it.each([
+  ["L1 promotes the locked secondary and removes the saved secondary", false],
+  ["L1b leaves the secondary empty after promoting it and switching back", true],
+] as const)("%s", async (_name, switchBack) => {
+  mockUseRealProviderPicker = true;
+  await open(unconfirmed({ providers: [providers[0], providers[1]], dueDate: "2026-10-30" }));
+  choose(field("address"), editedAddress);
+  next();
+  choose(field("type"), "B가1형");
+  await waitFor(expectLockedSecondary);
+  fireEvent.focus(provider(0));
+  fireEvent.click(await screen.findByRole("option", { name: /김보조/ }));
+  expect(provider(0)).toHaveValue("김보조");
+
+  if (switchBack) {
+    choose(field("type"), "B가2형");
+    expect(provider(1)).toBeEnabled();
+    expect(provider(1)).toHaveValue("");
+  }
+  next();
+  save();
+  expect(await saved()).toEqual({
+    address: editedAddress,
+    ...(!switchBack ? { type: "B가1형" } : {}),
+    primaryEmployeeId: 12,
+    secondaryEmployeeId: null,
+  });
+});
+
+it.each([
+  ["L2 saves a secondary cleared before switching to one provider", true],
+  ["L3 removes an untouched saved secondary when saving with one provider", false],
+] as const)("%s", async (_name, clearSecondary) => {
+  await open(unconfirmed({ providers: [providers[0], providers[1]] }));
+  next();
+  expect(provider(1)).toHaveValue("12");
+  if (clearSecondary) choose(provider(1), "");
+  choose(field("type"), "B가1형");
+  expectLockedSecondary();
+  next();
+  save();
+  expect(await saved()).toEqual({ type: "B가1형", secondaryEmployeeId: null });
+});
+
+it("L3 keeps the saved secondary when switching back before saving", async () => {
+  await open(unconfirmed({ providers: [providers[0], providers[1]] }));
+  choose(field("address"), editedAddress);
+  next();
+  choose(field("type"), "B가1형");
+  expectLockedSecondary();
+  choose(field("type"), "B가2형");
+  expect(provider(1)).toHaveValue("12");
+  next();
+  save();
+  expect(await saved()).toEqual({ address: editedAddress });
+});
+
+it("L5 does not send historical staff for a terminated one-provider client", async () => {
+  await open(unconfirmed({ type: "B가1형", serviceStatus: "terminated", providers: [] }));
+  choose(field("address"), editedAddress);
+  next();
+  expect(screen.getByLabelText("주 제공인력")).toBeDisabled();
+  expect(screen.getByLabelText("주 제공인력")).toHaveValue("박주");
+  expect(screen.getByLabelText("보조 제공인력 1")).toBeDisabled();
+  expect(screen.getByLabelText("보조 제공인력 1")).toHaveValue("김보조");
+  next();
+  save();
+  expect(await saved()).toEqual({ address: editedAddress });
+});
+
+it("L6 leaves the confirmed secondary and allocation out of an address-only save", async () => {
+  await open(confirmed({ type: "B가1형", providers: [providers[0], providers[1]] }));
+  choose(field("address"), editedAddress);
+  next();
+  expectLockedSecondary();
+  next();
+  save();
+  expect(await saved()).toEqual({ address: editedAddress });
+});
+
+it.each([
+  ["L7 removes the secondary if the catalog settles on the last step before saving", true],
+  ["L7 keeps the secondary if the catalog is still pending at save", false],
+] as const)("%s", async (_name, settlesBeforeSave) => {
+  mockUseVoucherPriceQuery = true;
+  mockUseRealProviderPicker = true;
+  const queryClient = newWizardQueryClient();
+  const oneProviderKey = voucherQueryKeys.voucherPriceInfos("B가1형", 2026);
+  queryClient.setQueryData(voucherQueryKeys.voucherPriceInfos("B가2형", 2026), mockPrices["B가2형"]);
+  let finishPriceLookup: () => void = () => { throw new Error("One-provider prices were not requested"); };
+  getPrice.mockImplementationOnce(() => new Promise((resolve) => {
+    finishPriceLookup = () => resolve({ data: mockPrices["B가1형"] });
+  }));
+  await open(unconfirmed(), queryClient);
+  next();
+  choose(field("type"), "B가1형");
+  expect(getPrice).toHaveBeenCalledWith("/voucher-price-infos/type", { params: { type: "B가1형", year: 2026 } });
+  expect(queryClient.getQueryState(oneProviderKey)?.status).toBe("pending");
+  expect(provider(1)).toBeEnabled();
+  expect(provider(1)).toHaveValue("김보조");
+  next();
+  expect(screen.queryByLabelText("보조 제공인력 1")).not.toBeInTheDocument();
+
+  if (settlesBeforeSave) {
+    await act(async () => finishPriceLookup());
+    await waitFor(() => expect(store.getState().duration).toBe(10));
+  }
+  save();
+  const body = await saved();
+  if (settlesBeforeSave) {
+    expect(body).toHaveProperty("secondaryEmployeeId", null);
+  } else {
+    expect(body).not.toHaveProperty("secondaryEmployeeId");
+    await act(async () => finishPriceLookup());
+  }
+});
+
+it("L8 keeps the secondary when a catalog refetch drops admission on the last step", async () => {
+  mockUseVoucherPriceQuery = true;
+  const queryClient = newWizardQueryClient();
+  const oneProviderKey = voucherQueryKeys.voucherPriceInfos("B가1형", 2026);
+  queryClient.setQueryData(voucherQueryKeys.voucherPriceInfos("B가2형", 2026), mockPrices["B가2형"]);
+  queryClient.setQueryData(oneProviderKey, mockPrices["B가1형"]);
+  getPrice.mockResolvedValueOnce({ data: [] });
+  await open(unconfirmed(), queryClient);
+  next();
+  choose(field("type"), "B가1형");
+  expectLockedSecondary();
+  next();
+  expect(screen.queryByLabelText("보조 제공인력 1")).not.toBeInTheDocument();
+  await act(async () => {
+    await queryClient.refetchQueries({ queryKey: oneProviderKey, exact: true });
+    // Deliver the refetch notification to the mounted form before saving.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(queryClient.getQueryData(oneProviderKey)).toEqual([]);
+  save();
+  expect(await saved()).not.toHaveProperty("secondaryEmployeeId");
+});
+
 it("blocks the first multi-baby allocation on a booked active client and sends nothing", async () => {
   await open(unconfirmed({ serviceStatus: "active", bookingConfirmedAt: "2026-10-01" }));
   go(1);

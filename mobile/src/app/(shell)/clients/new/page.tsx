@@ -987,6 +987,8 @@ export default function NewClientPage() {
       ...current.babyDraft.extraProviders,
     }, current.babyDraft, latestProviderCapacity.current ?? 2);
     if (!next) return;
+    if (slot === 0 && employeeId !== null && employeeId === current.secondaryEmployeeId
+      && (latestProviderCapacity.current ?? 2) < 2) setField("secondaryEmployeeId", null);
     clearAllocationFields(CLIENT_PROVIDER_FIELDS[slot]);
     if (slot === 0 || slot === 1) setField(CLIENT_PROVIDER_FIELDS[slot], next.ids[slot]);
     else setBabyDraft(next.draft);
@@ -1452,7 +1454,8 @@ export default function NewClientPage() {
         areaId: store.areaId || null,
       } satisfies Omit<CreateClientDto, "primaryEmployeeId" | "secondaryEmployeeId" | "type">;
       if (editingClientId !== null && editBaseline) {
-        // Send only what the user changed since the form was opened; see `editBaselineRef`.
+        // 선택기는 현재 값, 잠긴 슬롯은 열었을 때의 값으로 비교한다.
+        // 단, 저장 시 정원이 1명이고 배정이 미확정이면 이력 표시가 아닌 보조 슬롯을 비운다.
         updateDto = buildClientUpdatePayload({
           baseline: editBaseline,
           current: {
@@ -1462,7 +1465,9 @@ export default function NewClientPage() {
             }) === "autocomplete" ? currentForm.primaryEmployeeId : editBaseline.primaryEmployeeId,
             secondaryEmployeeId: getProviderSlotView({
               slot: 1, capacity: providerCapacity, hasHistoricalEmployee: Boolean(historicalStaff?.[1]),
-            }) === "autocomplete" ? currentForm.secondaryEmployeeId : editBaseline.secondaryEmployeeId,
+            }) === "autocomplete" ? currentForm.secondaryEmployeeId
+              : !historicalStaff?.[1] && providerCapacity === 1 && !hasSavedAllocation ? null
+                : editBaseline.secondaryEmployeeId,
           },
           allowBusinessDayMismatch: hasMismatch && confirmedPeriod === periodKey,
           allocation: submittedAllocation && allocationVersion
