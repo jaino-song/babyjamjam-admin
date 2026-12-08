@@ -76,6 +76,10 @@ const PROBLEM_CODES = [
     "SERVICE_RECORD_FINALIZED",
     "SERVICE_RECORD_START_DATE_LOCKED",
     "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION",
+    "CLIENT_END_DATE_CHANGE_STALE",
+    "CLIENT_END_DATE_CHANGE_DECISION_REQUIRED",
+    "CLIENT_END_DATE_NOT_SERVICE_DAY",
+    "CLIENT_END_DATE_SESSION_COUNT_MISMATCH",
     "SERVICE_RECORD_END_DATE_REQUIRED",
     "SERVICE_RECORD_DURATION_REQUIRED",
     "SERVICE_RECORD_DURATION_CANNOT_DECREASE",
@@ -698,12 +702,56 @@ const PROBLEM_DEFINITIONS = {
     SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION: {
         status: 409,
         title: {
-            "ko-KR": "종료일을 앞당길 수 없어요",
-            "en-US": "The end date cannot be moved earlier",
+            "ko-KR": "제출된 회차의 날짜보다 이전으로 수정할 수 없어요",
+            "en-US": "The end date cannot be before a submitted session",
         },
         detail: {
-            "ko-KR": "이미 제출된 회차보다 종료일을 앞으로 당길 수 없어요. 마지막 제출 회차 이후 날짜로 정해 주세요.",
-            "en-US": "The end date cannot be earlier than a session that was already submitted. Choose a date after the last submitted session.",
+            "ko-KR": "종료일은 마지막으로 제출된 회차 날짜이거나 그 이후여야 해요.",
+            "en-US": "The end date must be on or after the date of the last submitted session.",
+        },
+    },
+    CLIENT_END_DATE_CHANGE_STALE: {
+        status: 409,
+        title: {
+            "ko-KR": "변경 내용을 다시 확인해 주세요",
+            "en-US": "Review the change again",
+        },
+        detail: {
+            "ko-KR": "그동안 제공기록지가 바뀌었어요. 변경 내용을 다시 확인해 주세요.",
+            "en-US": "The service record changed in the meantime. Review the change again.",
+        },
+    },
+    CLIENT_END_DATE_CHANGE_DECISION_REQUIRED: {
+        status: 409,
+        title: {
+            "ko-KR": "종료일 변경을 확인해 주세요",
+            "en-US": "Confirm the end date change",
+        },
+        detail: {
+            "ko-KR": "종료일을 바꾸면 서비스 기간이나 회차가 함께 바뀌어요. 고객 수정에서 변경 내용을 확인한 뒤 저장해 주세요.",
+            "en-US": "Changing the end date also changes the service period or the sessions. Review the change in the client edit form before saving.",
+        },
+    },
+    CLIENT_END_DATE_NOT_SERVICE_DAY: {
+        status: 409,
+        title: {
+            "ko-KR": "종료일은 서비스하는 날로 선택해 주세요",
+            "en-US": "Choose a service day as the end date",
+        },
+        detail: {
+            "ko-KR": "고객의 서비스 요일이 아닌 날은 종료일로 정할 수 없어요.",
+            "en-US": "The end date must be a day on which the client receives service.",
+        },
+    },
+    CLIENT_END_DATE_SESSION_COUNT_MISMATCH: {
+        status: 409,
+        title: {
+            "ko-KR": "종료일을 바꿀 수 없어요",
+            "en-US": "The end date cannot be changed",
+        },
+        detail: {
+            "ko-KR": "기록지마다 회차 수가 달라 종료일을 바꿀 수 없어요. 기록지 수정에서 날짜를 바꿔 주세요.",
+            "en-US": "The records have different session counts. Change the dates in the record editor.",
         },
     },
     SERVICE_RECORD_END_DATE_REQUIRED: {

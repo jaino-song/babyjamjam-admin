@@ -2064,7 +2064,7 @@ function stableValue(value: unknown): string {
     return JSON.stringify(value);
 }
 
-function vectorDates(
+export function vectorDates(
     entries: SharedPlannedSession[],
 ): ServiceRecordEditPreviewVector {
     return {
@@ -2074,7 +2074,7 @@ function vectorDates(
     };
 }
 
-function signatureMetadataForPreview(
+export function signatureMetadataForPreview(
     source: ServiceRecordEditSource,
     blockingReasons: ServiceRecordEditPreviewBlockingReason[],
 ): ServiceRecordEditSignatureMetadata {
@@ -2103,7 +2103,7 @@ function signatureMetadataForPreview(
     };
 }
 
-function documentScopeForPreview(source: ServiceRecordEditSource): ServiceRecordEditDocumentScope {
+export function documentScopeForPreview(source: ServiceRecordEditSource): ServiceRecordEditDocumentScope {
     if (source.documentScope) return source.documentScope;
     return {
         evidence: "unverified",

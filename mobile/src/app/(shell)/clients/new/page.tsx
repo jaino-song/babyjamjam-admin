@@ -8,6 +8,7 @@ import {
   type ProviderSlot,
 } from "@babyjamjam/shared";
 import type { NormalizedApiError } from "@babyjamjam/shared/errors/problem-details";
+import type { ClientEndDateChangeDecision } from "@babyjamjam/shared/types/service-record";
 
 
 import { useState, useMemo, useEffect, useRef, type ReactNode } from "react";
@@ -60,10 +61,14 @@ import {
   resolveClientBabyDraft,
   type ClientBabyDraft,
 } from "@/components/app/clients/client-baby-allocation";
+import { ClientEndDateChangeModal } from "@/components/app/clients/ClientEndDateChangeModal";
+import { isEndDateOnlyChange } from "@/components/app/clients/end-date-change";
+import { useClientEndDateChange } from "@/components/app/clients/use-client-end-date-change";
 import {
   buildClientUpdatePayload,
   splitEmployeeChangeFromStartDateChange,
   CLIENT_END_DATE_CHANGED_MESSAGE,
+  CLIENT_END_DATE_WITH_CAREGIVER_MESSAGE,
   END_DATE_CHANGED_PROBLEM_CODE,
   hasServicePeriodChange,
   type ClientUpdateFormFields,
@@ -150,6 +155,7 @@ const SERVICE_DAY_FIELDS = ["allowSaturdayService", "allowSundayService", "allow
 const isServiceDayField = (key: string): boolean => (SERVICE_DAY_FIELDS as readonly string[]).includes(key);
 
 type WizardValidatedField = "name" | "phone" | "birthday" | "dueDate" | "birthDate" | "address" | "startDate" | "endDate";
+type EndDateDecision = ClientEndDateChangeDecision & { endDate: string };
 
 // DOM order of the validated fields per wizard step; the first invalid one is focused.
 const STEP_VALIDATED_FIELDS: Readonly<Record<number, readonly WizardValidatedField[]>> = {
@@ -394,6 +400,7 @@ export default function NewClientPage() {
   const [hasPhoneDuplicateCheckFailed, setHasPhoneDuplicateCheckFailed] = useState(false);
   const [lastCheckedPhoneDigits, setLastCheckedPhoneDigits] = useState<string | null>(null);
   const [startDateConfirmation, setStartDateConfirmation] = useState<StartDateConfirmation | null>(null);
+  const { pending, isChecking, request, takeDecision, dismiss, markStale } = useClientEndDateChange();
   const startDateRetryInFlightRef = useRef(false);
   const [isRetryingStartDate, setIsRetryingStartDate] = useState(false);
   const mountedRef = useRef(false);
@@ -409,6 +416,7 @@ export default function NewClientPage() {
     confirmedPeriod?: string;
   } | null>(null);
   const [errorState, setErrorState] = useState<NormalizedApiError | null>(null);
+  const endDatePreviewErrorRef = useRef<NormalizedApiError | null>(null);
   const [allocationSaveMessage, setAllocationSaveMessage] = useState<string | null>(null);
   const [allocationBodyTooLarge, setAllocationBodyTooLarge] = useState(false);
   const [hasStaleAllocation, setHasStaleAllocation] = useState(false);
@@ -488,6 +496,7 @@ export default function NewClientPage() {
     setPendingBabyRetirement(null);
     confirmedBabyRetirementRef.current = null;
     setStartDateConfirmation(null);
+    dismiss();
     setErrorState(null);
     setAllocationSaveMessage(null);
     setAllocationBodyTooLarge(false);
@@ -498,7 +507,7 @@ export default function NewClientPage() {
     setHasUnknownMutationOutcome(false);
     reset();
     resetFieldMessages();
-  }, [formSessionKey, reset, resetFieldMessages]);
+  }, [formSessionKey, reset, resetFieldMessages, dismiss]);
 
   useEffect(() => {
     if (!prefillName) return;
@@ -524,6 +533,7 @@ export default function NewClientPage() {
     serviceDaysEditedRef.current = false;
     previousServicePeriodRef.current = null;
     setPendingDurationConfirmation(null);
+    dismiss();
     reset();
     resetFieldMessages();
 
@@ -563,7 +573,7 @@ export default function NewClientPage() {
     }
 
     clearPrefillClient();
-  }, [prefillClient, clearPrefillClient, isEditMode, reset, resetFieldMessages, setField, setPricesManuallyEdited]);
+  }, [prefillClient, clearPrefillClient, isEditMode, reset, resetFieldMessages, setField, setPricesManuallyEdited, dismiss]);
 
   // 편집 모드: 기존 client 데이터를 wizard store에 1회 하이드레이트 (editingClient.id 변경 시 재실행).
   // pricesManuallyEdited=true 로 두어 voucherPriceInfos 자동 입력 effect가 저장된 요금을 덮어쓰지 못하게 한다.
@@ -1109,7 +1119,7 @@ export default function NewClientPage() {
     updateDto?: UpdateClientDto,
     confirmedPeriod?: string,
     submitted?: ClientAllocationWrite,
-  ): Promise<void> => {
+  ): Promise<NormalizedApiError | null> => {
     const responseData = (err as { response?: { data?: unknown } } | null)?.response?.data;
     if (
       editingClientId === null
@@ -1135,14 +1145,14 @@ export default function NewClientPage() {
         });
         setErrorState(null);
         setHasUnknownMutationOutcome(false);
-        return;
+        return null;
       }
     }
     const normalized = normalizeApiError(err, {
       locale: locale === "en" ? "en-US" : "ko-KR",
       operation: "mutation",
     });
-    if (capturedKey !== lastInitializedFormKeyRef.current || !mountedRef.current) return;
+    if (capturedKey !== lastInitializedFormKeyRef.current || !mountedRef.current) return null;
     const problem = normalized.problem;
     if (editingClientId !== null && normalized.status === 409
       && problem?.errors?.some(({ pointer }) => pointer === "/expectedAllocationVersion")) {
@@ -1158,7 +1168,7 @@ export default function NewClientPage() {
         problem: { ...problem, errors: problem.errors.filter(({ pointer }) => pointer !== "/expectedAllocationVersion") },
       });
       void refetchClient();
-      return;
+      return null;
     }
     // Only the initial update may open confirmations or silently retry a lock.
     const lock = normalized.problem?.startDateLock;
@@ -1168,7 +1178,7 @@ export default function NewClientPage() {
       && normalized.problem?.code === "SERVICE_RECORD_START_DATE_LOCKED"
       && lock
     ) {
-      if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
+      if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return null;
       setErrorState(null);
       if (!lock.serviceStarted && lock.recordedSessionCount === 0) {
         await retryStartDateChange("CONFIRM_STARTED", { id: editingClientId, dto: updateDto });
@@ -1180,7 +1190,7 @@ export default function NewClientPage() {
           step: lock.serviceStarted ? "started" : "records",
         });
       }
-      return;
+      return null;
     }
     // The save carried the end date this form was opened with and the backend found it moved.
     if (
@@ -1188,9 +1198,23 @@ export default function NewClientPage() {
       && normalized.status === 409
       && normalized.problem?.code === END_DATE_CHANGED_PROBLEM_CODE
     ) {
-      setErrorState({ ...normalized, message: CLIENT_END_DATE_CHANGED_MESSAGE });
+      const displayedError = { ...normalized, message: CLIENT_END_DATE_CHANGED_MESSAGE };
+      setErrorState(displayedError);
       setHasUnknownMutationOutcome(false);
-      return;
+      return displayedError;
+    }
+    if (
+      normalized.status === 409
+      && normalized.problem?.code === "REQUEST_CONFLICT"
+      && normalized.problem.errors?.some(({ pointer }) => pointer === "/endDateChange")
+    ) {
+      setErrorState({
+        ...normalized,
+        message: CLIENT_END_DATE_WITH_CAREGIVER_MESSAGE,
+        problem: { ...normalized.problem, errors: [] },
+      });
+      setHasUnknownMutationOutcome(false);
+      return null;
     }
     // A handover the server cannot re-lay on its own: send the admin to the schedule editor.
     if (
@@ -1201,7 +1225,7 @@ export default function NewClientPage() {
     ) {
       setErrorState({ ...normalized, message: t(locale, "clients.form.error-manual-schedule") });
       setHasUnknownMutationOutcome(false);
-      return;
+      return null;
     }
     setFailedAllocation(submitted);
     setClearedAllocationFields(new Set());
@@ -1215,6 +1239,7 @@ export default function NewClientPage() {
     if (normalized.outcome === "UNKNOWN" || normalized.outcome === "PARTIALLY_APPLIED") {
       setHasUnknownMutationOutcome(true);
     }
+    return null;
   };
 
   const rejectOversizedAllocationBody = (dto: CreateClientDto | UpdateClientDto): boolean => {
@@ -1289,9 +1314,49 @@ export default function NewClientPage() {
     if (!startDateRetryInFlightRef.current) setStartDateConfirmation(null);
   };
 
+  const handleEndDatePreviewResult = async (
+    result: Awaited<ReturnType<typeof request>>,
+    capturedKey: string,
+  ): Promise<boolean> => {
+    if (result.status === "none" || result.status === "pending") {
+      const previewError = endDatePreviewErrorRef.current;
+      endDatePreviewErrorRef.current = null;
+      if (previewError) {
+        setErrorState((current) => (current === previewError ? null : current));
+      }
+    }
+    if (result.status === "none") return true;
+    if (result.status === "superseded") return false;
+
+    // A fresh decision or preview error replaces any duration confirmation.
+    setPendingDurationConfirmation(null);
+    if (result.status === "refused") {
+      const previewError: NormalizedApiError = {
+        origin: "client", verified: false, canceled: false, suppress: false, message: result.message,
+      };
+      endDatePreviewErrorRef.current = previewError;
+      setErrorState(previewError);
+    } else if (result.status === "failed") {
+      const normalized = normalizeApiError(result.error, {
+        locale: locale === "en" ? "en-US" : "ko-KR",
+        operation: "read",
+      });
+      if (result.reason === "stale" || normalized.problem?.code === END_DATE_CHANGED_PROBLEM_CODE) {
+        const previewError = await handleMutationError(result.error, true, false, capturedKey);
+        if (previewError) endDatePreviewErrorRef.current = previewError;
+      } else {
+        // A preview never writes, so an unknown outcome must not lock the save button.
+        endDatePreviewErrorRef.current = normalized;
+        setErrorState(normalized);
+      }
+    }
+    return false;
+  };
+
   const handleComplete = async (
     confirmedPeriod?: string,
     confirmedUnavailableEmployeeIds?: number[],
+    decision?: EndDateDecision,
   ) => {
     if (submissionInFlightRef.current || hasUnknownMutationOutcome
       || startDateConfirmation || startDateRetryInFlightRef.current
@@ -1338,6 +1403,7 @@ export default function NewClientPage() {
     submissionInFlightRef.current = true;
     let endDateGuardSent = false;
     let updateDto: UpdateClientDto | undefined;
+    let appliedDecision: EndDateDecision | undefined;
     const capturedKey = formSessionKey;
 
     try {
@@ -1412,12 +1478,27 @@ export default function NewClientPage() {
         setPendingDurationConfirmation(null);
         return;
       }
+      const endDate = currentForm.endDate;
+      if (editingClientId !== null && editBaseline && endDate && isEndDateOnlyChange(editBaseline, currentForm)) {
+        if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
+        if (decision?.endDate === endDate) {
+          appliedDecision = decision;
+        } else {
+          const result = await request({
+            clientId: editingClientId,
+            endDate,
+            expectedEndDate: editBaseline.endDate || null,
+            locale,
+          });
+          if (!await handleEndDatePreviewResult(result, capturedKey)) return;
+        }
+      }
       const { hasMismatch: periodMismatch, periodKey } = getServiceDateDurationCheck(
         isoOrNull(store.startDate), isoOrNull(store.endDate), chosenDuration, freshServiceCalendar,
       );
       // An edit that leaves the service period alone sends no period field, so a period whose length
       // differs from its business days (a delayed client) needs no confirmation to save an address.
-      const hasMismatch = periodMismatch
+      const hasMismatch = periodMismatch && !appliedDecision
         && (!editBaseline || hasServicePeriodChange(editBaseline, currentForm));
       if (hasMismatch && confirmedPeriod !== periodKey) {
         setPendingDurationConfirmation(periodKey);
@@ -1474,6 +1555,10 @@ export default function NewClientPage() {
             ? { ...submittedAllocation, expectedAllocationVersion: allocationVersion }
             : undefined,
         });
+        if (appliedDecision) {
+          const { kind, decisionKey } = appliedDecision;
+          updateDto.endDateChange = { kind, decisionKey };
+        }
         endDateGuardSent = updateDto.expectedEndDate !== undefined;
         if (rejectOversizedAllocationBody(updateDto)) return;
         await updateClient.mutateAsync({ id: editingClientId, dto: updateDto });
@@ -1499,6 +1584,18 @@ export default function NewClientPage() {
       startNavigation();
       router.push(clientsReturnHref);
     } catch (err: unknown) {
+      if (editingClientId !== null && appliedDecision && normalizeApiError(err).problem?.code === "CLIENT_END_DATE_CHANGE_STALE") {
+        if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
+        markStale(appliedDecision.decisionKey, err);
+        const result = await request({
+          clientId: editingClientId,
+          endDate: appliedDecision.endDate,
+          expectedEndDate: updateDto?.expectedEndDate ?? null,
+          locale,
+        });
+        await handleEndDatePreviewResult(result, capturedKey);
+        return;
+      }
       await handleMutationError(err, endDateGuardSent, true, capturedKey, updateDto, confirmedPeriod, submittedAllocation);
     } finally {
       submissionInFlightRef.current = false;
@@ -1523,7 +1620,7 @@ export default function NewClientPage() {
   });
   const isBookingUnconfirmed = !isEditMode || editingClient?.bookingConfirmedAt == null;
   const clientsReturnHref = editingClientId !== null ? `/clients?id=${editingClientId}` : "/clients";
-  const isSaving = createClient.isPending || updateClient.isPending || isNavigationPending || isRetryingStartDate;
+  const isSaving = createClient.isPending || updateClient.isPending || isNavigationPending || isRetryingStartDate || isChecking;
   const saveProblemMessage = errorState?.message ?? allocationSaveMessage;
   const structuredErrors = useMemo(
     () => presentClientWizardErrors(errorState?.problem?.errors ?? [], locale, failedAllocation)
@@ -1714,9 +1811,13 @@ export default function NewClientPage() {
                     content: `${CLIENT_WIZARD_ERROR_SUMMARY_ID}_content`,
                   }}
                   variant="destructive"
+                  className="mb-2.5"
                   tabIndex={-1}
                 >
-                  <AlertDescription data-component={`${CLIENT_WIZARD_ERROR_SUMMARY_ID}_description`}>
+                  <AlertDescription
+                    data-component={`${CLIENT_WIZARD_ERROR_SUMMARY_ID}_description`}
+                    wordBreak="keep"
+                  >
                     <p data-component={`${CLIENT_WIZARD_ERROR_SUMMARY_ID}_message`}>{saveProblemMessage}</p>
                     {structuredErrors.length > 0 ? (
                       <ul data-component={`${CLIENT_WIZARD_ERROR_SUMMARY_ID}_items`}>
@@ -2372,6 +2473,16 @@ export default function NewClientPage() {
             void handleComplete(pendingDurationConfirmation);
           }
         }}
+      />
+      <ClientEndDateChangeModal
+        data-component="mobile_clients-new_screen_root_end-date-change"
+        pending={pending}
+        loading={isSaving}
+        onConfirm={() => {
+          const decision = takeDecision();
+          if (decision) void handleComplete(undefined, undefined, decision);
+        }}
+        onDismiss={dismiss}
       />
       <MobileTwoButtonModal
         data-component="mobile_clients-new_screen_root_unavailable-employee-confirmation"

@@ -733,7 +733,8 @@
           "ad-hoc field error text"
         ],
         "requiredFor": [
-          "field hint, error and status messages in a field's label row (FormField labelAccessory)"
+          "field hint, error and status messages in a field's label row (FormField labelAccessory)",
+          "a field message that must be readable in full: placement=\"underneath\", rendered after the control inside FormField (owner decision 2026-12-07; first use: the end-date refusal of the client edit form)"
         ]
       },
       {

@@ -18,6 +18,9 @@ import type { ClientAllocationWrite, ServiceStatus, UpdateClientDto } from "@/li
 export const CLIENT_END_DATE_CHANGED_MESSAGE =
     "그동안 서비스 종료일이 바뀌어 저장하지 않았어요. 창을 닫고 다시 열어 최신 정보로 수정해 주세요.";
 
+export const CLIENT_END_DATE_WITH_CAREGIVER_MESSAGE =
+    "종료일 변경과 제공인력 변경은 따로 저장해 주세요.";
+
 export const END_DATE_CHANGED_PROBLEM_CODE = "SERVICE_RECORD_WRITE_TARGET_CHANGED";
 
 /**

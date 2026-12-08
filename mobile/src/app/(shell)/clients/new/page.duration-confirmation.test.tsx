@@ -7,6 +7,8 @@ import { KR_BUILTIN_CALENDAR, calcEndDateBusinessDays } from "@/lib/date/busines
 import { useClientDialogStore } from "@/stores/client-dialog-store";
 import { useClientWizardStore } from "@/stores/client-wizard-store";
 
+import { clientsApi } from "@/features/clients/api/clients.api";
+
 import NewClientPage from "./page";
 
 const mockCreateClient = jest.fn();
@@ -26,6 +28,11 @@ const mockOutOfPocketPrices = [{ id: 1, duration: 15, fullPrice: "1" }];
 const mockEmptyPrices: never[] = [];
 
 jest.mock("@/hooks/useBusinessDayCalendar");
+
+jest.mock("@/features/clients/api/clients.api", () => {
+  const a = jest.requireActual("@/features/clients/api/clients.api");
+  return { ...a, clientsApi: { ...a.clientsApi, previewEndDateChange: jest.fn() } };
+});
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush }),
@@ -535,6 +542,19 @@ describe("mobile client service date confirmation", () => {
   });
 
   it("requires edit confirmation and prevents duplicate confirmed submissions", async () => {
+    (clientsApi.previewEndDateChange as jest.Mock).mockResolvedValue({
+      data: {
+        kind: "NONE",
+        decisionKey: null,
+        period: {
+          before: { startDate: "2026-09-03", endDate: "2026-09-08" },
+          after: { startDate: "2026-09-03", endDate: "2026-09-09" },
+        },
+        sessionCount: null,
+        refusal: null,
+        preview: null,
+      },
+    });
     let finish!: (value: { id: number }) => void;
     mockUpdateClient.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     mockSearchParams = new URLSearchParams("clientId=7");

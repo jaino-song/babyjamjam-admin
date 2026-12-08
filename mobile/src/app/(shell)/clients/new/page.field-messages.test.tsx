@@ -5,6 +5,8 @@ import { useClientWizardStore } from "@/stores/client-wizard-store";
 
 import type { Client } from "@/lib/client/types";
 
+import { clientsApi } from "@/features/clients/api/clients.api";
+
 import NewClientPage from "./page";
 
 const mockCreateClient = jest.fn();
@@ -17,6 +19,11 @@ let mockSearchParams = new URLSearchParams();
 let mockEditingClient: Client | undefined;
 
 jest.mock("@/hooks/useBusinessDayCalendar");
+
+jest.mock("@/features/clients/api/clients.api", () => {
+  const a = jest.requireActual("@/features/clients/api/clients.api");
+  return { ...a, clientsApi: { ...a.clientsApi, previewEndDateChange: jest.fn() } };
+});
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: jest.fn() }),
@@ -323,6 +330,19 @@ describe("mobile client wizard field messages", () => {
     };
 
     it("asks for the business-day confirmation before saving an edited period whose stored duration is missing from the price list", async () => {
+      (clientsApi.previewEndDateChange as jest.Mock).mockResolvedValue({
+        data: {
+          kind: "NONE",
+          decisionKey: null,
+          period: {
+            before: { startDate: "2026-12-01", endDate: "2026-12-19" },
+            after: { startDate: "2026-12-01", endDate: "2026-12-18" },
+          },
+          sessionCount: null,
+          refusal: null,
+          preview: null,
+        },
+      });
       // 2026-12-01 .. 2026-12-18 is 13 business days, not the stored 99.
       await openStoredPeriodEdit(editingVoucherClient(99, "2026-12-19"));
       fireEvent.change(field("endDate"), { target: { value: "2026-12-18" } });
