@@ -3,6 +3,7 @@ import type {
     ClientBadgeStatus,
 } from "@babyjamjam/shared/tokens/status-badge";
 import type { ClientActionRequired } from "@babyjamjam/shared/types/client-action-required";
+import type { ClientEndDateChangeDecision } from "@babyjamjam/shared/types/service-record";
 
 export type {
     ActionRequiredReason,
@@ -142,6 +143,7 @@ export interface UpdateClientDto {
      * moved meanwhile. Not a field to update.
      */
     expectedEndDate?: string | null;
+    endDateChange?: ClientEndDateChangeDecision;
 }
 
 // DTO for terminating service

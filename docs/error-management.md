@@ -268,6 +268,22 @@ EM-CAT 코드 정렬 검토(2026-09-14): EM-CAT-01은 코드가 카탈로그에 
 
 `SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION`
 
+### client-end-date-change-stale
+
+`CLIENT_END_DATE_CHANGE_STALE`
+
+### client-end-date-change-decision-required
+
+`CLIENT_END_DATE_CHANGE_DECISION_REQUIRED`
+
+### client-end-date-not-service-day
+
+`CLIENT_END_DATE_NOT_SERVICE_DAY`
+
+### client-end-date-session-count-mismatch
+
+`CLIENT_END_DATE_SESSION_COUNT_MISMATCH`
+
 ### service-record-end-date-required
 
 `SERVICE_RECORD_END_DATE_REQUIRED`

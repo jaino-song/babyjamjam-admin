@@ -121,16 +121,23 @@ const AlertTitle = React.forwardRef<
 ));
 AlertTitle.displayName = "AlertTitle";
 
-const AlertDescription = React.forwardRef<
-  HTMLParagraphElement,
-  React.HTMLAttributes<HTMLParagraphElement>
->(({ className, ...props }, ref) => (
-  <div
-    ref={ref}
-    className={cn("text-sm [&_p]:leading-relaxed", className)}
-    {...props}
-  />
-));
+interface AlertDescriptionProps extends React.HTMLAttributes<HTMLParagraphElement> {
+  wordBreak?: "normal" | "keep";
+}
+
+const AlertDescription = React.forwardRef<HTMLParagraphElement, AlertDescriptionProps>(
+  ({ className, wordBreak = "normal", ...props }, ref) => (
+    <div
+      ref={ref}
+      className={cn(
+        "text-sm [&_p]:leading-relaxed",
+        wordBreak === "keep" && "break-keep [overflow-wrap:anywhere]",
+        className
+      )}
+      {...props}
+    />
+  )
+);
 AlertDescription.displayName = "AlertDescription";
 
 export { Alert, AlertTitle, AlertDescription };

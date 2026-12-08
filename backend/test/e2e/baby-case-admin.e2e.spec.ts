@@ -766,7 +766,7 @@ describeE2E("case-bound administration using the real app and PostgreSQL", () =>
             expect(revision.payload).toMatchObject({ startDate: "2026-09-07", endDate: "2026-09-14" });
         });
 
-        it("an unmoved legacy sibling stores its dates and keeps its count after a client date save", async () => {
+        it("an unmoved legacy sibling stores its dates and keeps its count when an undecided trim is refused", async () => {
             const fixture = await seedFamily(db, { twins: true, sharedProvider: true });
             const [first, second] = fixture.cases;
             const extended = await moveAndConfirm(fixture, first!, {
@@ -792,15 +792,12 @@ describeE2E("case-bound administration using the real app and PostgreSQL", () =>
             ]);
 
             const http = await as(fixture);
-            await http.patch(`/clients/${fixture.clientId}`)
-                .send({ endDate: "2026-09-09", allowBusinessDayMismatch: true }).expect(200);
+            const { body } = await http.patch(`/clients/${fixture.clientId}`)
+                .send({ endDate: "2026-09-09", allowBusinessDayMismatch: true }).expect(409);
+            expect(body).toMatchObject({ code: "CLIENT_END_DATE_CHANGE_DECISION_REQUIRED" });
 
             const afterSave = await periodSnapshot(fixture);
-            for (const key of ["first", "second"] as const) {
-                expect(afterSave[key].requiredSessionCount).toBe(5);
-                expect(afterSave[key].plannedSessions).toEqual(beforeSave[key].plannedSessions);
-                expect(afterSave[key].days).toEqual(beforeSave[key].days);
-            }
+            expect(afterSave).toEqual(beforeSave);
         });
 
         it("keeping an explicit second case leaves sibling mismatch and household dates untouched", async () => {

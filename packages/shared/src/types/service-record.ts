@@ -234,6 +234,8 @@ export interface ServiceRecordEditPreviewHouseholdRecord {
     sessions?: ServiceRecordEditPreviewHouseholdSession[];
     /** Signed or submitted sessions among `sessions`; their signatures are kept. */
     signedSessions?: ServiceRecordEditSignatureSessionMetadata[];
+    removedSessionIndexes?: number[];
+    sessionCount?: ServiceRecordSessionCountChange;
 }
 
 /** Everything a confirm writes outside the edited record's own sessions. */
@@ -682,3 +684,52 @@ export type SendServiceRecordLinkRequest =
 export type ResetServiceRecordLinkRequest =
     | { caseId?: string }
     | { employeeId: number; members: ServiceRecordLinkTarget[] };
+
+export const CLIENT_END_DATE_CHANGE_KINDS = ["NONE", "SLIDE", "TRIM", "EXTEND", "REFUSED"] as const;
+export type ClientEndDateChangeKind = (typeof CLIENT_END_DATE_CHANGE_KINDS)[number];
+export const CLIENT_END_DATE_CHANGE_DECISION_KINDS = ["SLIDE", "TRIM", "EXTEND"] as const;
+export type ClientEndDateChangeDecisionKind = (typeof CLIENT_END_DATE_CHANGE_DECISION_KINDS)[number];
+
+export function isClientEndDateChangeDecisionKind(value: unknown): value is ClientEndDateChangeDecisionKind {
+    return CLIENT_END_DATE_CHANGE_DECISION_KINDS.some((kind) => kind === value);
+}
+
+/** Sent with a client update to confirm what the preview showed. */
+export interface ClientEndDateChangeDecision {
+    kind: ClientEndDateChangeDecisionKind;
+    decisionKey: string;
+}
+
+export interface ServiceRecordSessionCountChange {
+    before: number;
+    after: number;
+}
+
+/** What the preview window reads: the wizard's preview without its draft identity, plus removed sessions. */
+export type ServiceRecordEditPreviewView = Omit<
+    ServiceRecordEditPreviewResponse,
+    "previewId" | "draftId" | "draftVersion" | "sourceCaseVersion" | "sourceFingerprint" | "calendarVersion" | "provenance"
+> & {
+    /** Session indexes present in `before` and removed by the change, ascending. */
+    removedSessionIndexes?: number[];
+    sessionCount?: ServiceRecordSessionCountChange;
+};
+
+export interface ClientEndDateChangePeriod {
+    before: { startDate: string | null; endDate: string | null };
+    after: { startDate: string | null; endDate: string | null };
+}
+
+/** Answer of the client end-date change preview. */
+export interface ClientEndDateChangePreview {
+    kind: ClientEndDateChangeKind;
+    /** Null for NONE and REFUSED. */
+    decisionKey: string | null;
+    period: ClientEndDateChangePeriod;
+    /** The client's session count before the change (SLIDE and EXTEND keep it; TRIM's before and after are in `preview.sessionCount`). Null for NONE and REFUSED. */
+    sessionCount: number | null;
+    /** Set only for REFUSED: the problem code and its localized text. */
+    refusal: { code: string; title: string; detail: string } | null;
+    /** Set for TRIM and EXTEND; may be set for REFUSED when the window shows blocking reasons. */
+    preview: ServiceRecordEditPreviewView | null;
+}

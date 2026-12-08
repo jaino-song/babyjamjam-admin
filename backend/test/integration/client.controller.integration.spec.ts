@@ -829,6 +829,7 @@ describe("ClientController (Integration)", () => {
                         duration: undefined,
                         startDateChangeMode: undefined,
                         actorUserId: "user-1",
+                        requireEndDateDecision: true,
                         fullPrice: undefined,
                         grant: undefined,
                         actualPrice: undefined,

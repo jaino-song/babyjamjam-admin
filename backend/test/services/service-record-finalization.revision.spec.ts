@@ -1034,3 +1034,110 @@ describe("U3b INITIAL state regeneration", () => {
         expect(f.queue.enqueueInTransaction).toHaveBeenCalledTimes(1);
     });
 });
+
+describe("ServiceRecordFinalizationService after an end-date trim", () => {
+    async function trimHarness() {
+        const { trimServiceRecordRevision } = await import("application/policies/service-record-revision-trim.policy");
+        const requiredSessionCount = 18;
+        const original = source();
+        const templatePlan = original.plannedSessions[0]!;
+        const templateDay = original.days[0]!;
+        const plannedSessions = Array.from({ length: 20 }, (_, index) => {
+            const sessionIndex = index + 1;
+            const serviceDate = KR_BUILTIN_CALENDAR.calcEndDateBusinessDays("2026-09-01", sessionIndex);
+            if (!serviceDate) throw new Error("Missing service date for the test");
+            return { ...templatePlan, sessionIndex, serviceDate, originalDate: serviceDate };
+        });
+        const sessions = [1, 2, 3, 19].map((sessionIndex) => ({
+            ...plannedSessions[sessionIndex - 1]!,
+            locked: sessionIndex <= 3,
+            clientSignature: sessionIndex <= 3 ? templateDay.clientSignature : null,
+        }));
+        const payload = {
+            caseId, branchName: original.branchName, clientId, requiredSessionCount: 20,
+            startDate: plannedSessions[0]!.serviceDate, endDate: plannedSessions[19]!.serviceDate,
+            formVersion: original.formVersion, caseLifecycle: { status: "IN_PROGRESS" },
+            header: {
+                momName: original.momName, momBirth: original.momBirth, babyName: original.babyName,
+                babyBirth: original.babyBirth, deliveryType: original.deliveryType, babyWeight: original.babyWeight,
+            },
+            plannedSessions, sessions, newSessions: sessions.slice(3),
+            signatureMetadata: { sessions: sessions.map(({ sessionIndex, locked }) => ({ sessionIndex, locked })) },
+            documentScope: {}, completeness: "partial",
+        };
+        const result = trimServiceRecordRevision({
+            payload, plannedSessions, requiredSessionCount,
+            endDate: plannedSessions[17]!.serviceDate, previousEndDate: payload.endDate,
+        });
+        if (!result) throw new Error("Expected trimmed revision");
+
+        const toDate = (serviceDate: string) => new Date(serviceDate + "T00:00:00.000Z");
+        const startDate = toDate(plannedSessions[0]!.serviceDate);
+        const endDate = toDate(plannedSessions[17]!.serviceDate);
+        const keptPlan = plannedSessions.slice(0, requiredSessionCount);
+        const record = sourceWith({
+            requiredSessionCount, plannedSessions: keptPlan, startDate, endDate,
+            client: { ...original.client, startDate, endDate },
+            assignments: [{ ...original.assignments[0]!, startDate, endDate }],
+            days: keptPlan.map(({ sessionIndex, serviceDate }) => ({
+                ...templateDay, id: "day-" + sessionIndex, caseSessionIndex: sessionIndex, sessionIndex,
+                serviceDate: toDate(serviceDate),
+                clientSignedAt: new Date(serviceDate + "T07:59:00.000Z"),
+                submittedAt: new Date(serviceDate + "T08:00:00.000Z"),
+            })),
+        });
+        const revision = { id: revisionId, revisionNumber: 2, payload: result.payload, plannedSessions: result.plannedSessions };
+        const tx = {
+            eformsign_document_job: { findMany: jest.fn().mockResolvedValue([]) },
+            service_record_revision: { findUnique: jest.fn().mockResolvedValue(revision) },
+            service_record_revision_document_state: { findFirst: jest.fn().mockResolvedValue(null) },
+        };
+        const jobService = {
+            findByRequestKeyInTransaction: jest.fn().mockResolvedValue(null),
+            enqueueInTransaction: jest.fn().mockResolvedValue({ existing: false, job: { requestKey: "unused" } }),
+        };
+        const finalizer = buildService(jobService) as unknown as {
+            freezeInitialFinalizationGeneration: (db: unknown, source: unknown, calendar: KrBusinessDayCalendar) => Promise<void>;
+        };
+        return { tx, jobService, payload, revision, keptPlan, freeze: () => finalizer.freezeInitialFinalizationGeneration(tx, record, KR_BUILTIN_CALENDAR) };
+    }
+
+    it("freezes the trimmed current revision with all 18 signed rows and their provenance", async () => {
+        const { tx, jobService, keptPlan, freeze } = await trimHarness();
+        await freeze();
+
+        expect(tx.service_record_revision_document_state.findFirst).toHaveBeenCalledTimes(1);
+        expect(jobService.enqueueInTransaction).toHaveBeenCalledTimes(1);
+        const [, input] = jobService.enqueueInTransaction.mock.calls[0]!;
+        expect(input).toMatchObject({
+            branchId, clientId, jobType: "create_document", source: "auto_finalize",
+            requestKey: "service-record-initial-finalization:" + revisionId,
+            payloadFingerprint: expect.stringMatching(/^[0-9a-f]{64}$/),
+        });
+        expect(input.payload).toMatchObject({
+            kind: "service_record_revision", generationKind: "INITIAL_FINALIZATION",
+            revisionId, revisionNumber: 2, completeness: "complete", manualReviewRequired: true,
+            documentVersion: 3, documentStateId: stateId,
+            context: {
+                branchId, clientId, serviceRecordCaseId: caseId, revisionId,
+                documentSyncStatus: "capability_unverified", plannedSessionCount: 18,
+                plannedSessionDates: keptPlan.map(({ sessionIndex, serviceDate }) => ({ sessionIndex, serviceDate })),
+            },
+            immutablePayload: {
+                sessions: keptPlan.map(({ sessionIndex, serviceDate, originalDate }) => ({
+                    sessionIndex, serviceDate, originalDate, clientSignature: "signature-bytes", employeeNameSnapshot: "제공인력",
+                    submittedAt: serviceDate + "T08:00:00.000Z",
+                })),
+            },
+        });
+        expect(input.payloadFingerprint).toBe(sha256CanonicalJson(input.payload.immutablePayload));
+    });
+
+    it("refuses the same source with the untrimmed 20-entry revision payload", async () => {
+        const { tx, jobService, payload, revision, freeze } = await trimHarness();
+        tx.service_record_revision.findUnique.mockResolvedValue({ ...revision, payload });
+
+        await expect(freeze()).rejects.toMatchObject({ status: 409, response: { code: "SERVICE_RECORD_REVISION_SOURCE_UNAVAILABLE" } });
+        expect(jobService.enqueueInTransaction).not.toHaveBeenCalled();
+    });
+});

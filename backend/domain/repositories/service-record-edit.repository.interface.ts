@@ -658,6 +658,22 @@ export interface ServiceRecordEditTransactionContext {
     readonly tx: Prisma.TransactionClient;
 }
 
+export interface ClientEndDateChangeFacts {
+    client: {
+        startDate: string | null;
+        endDate: string | null;
+        duration: number | null;
+        allowSaturdayService: boolean;
+        allowSundayService: boolean;
+        allowHolidayService: boolean;
+        fetalConfirmation: string | null;
+    };
+    liveSchedule: { scheduleId: number; startDate: string; endDate: string } | null;
+    cases: Array<{ caseId: string; status: string; babyId: string | null; documentsBlockTrim: boolean; submittedDates: string[] }>;
+    babies: Array<{ id: string; active: boolean }>;
+    hasArchivedSubmission: boolean;
+}
+
 export interface IServiceRecordEditRepository {
     /** Return the one active draft, creating it atomically when absent. */
     createOrResumeDraft(input: CreateServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft>;
@@ -700,12 +716,32 @@ export interface IServiceRecordEditRepository {
         branchId: string,
         target: { clientId?: number; caseId?: string; writable?: boolean },
     ): Promise<ServiceRecordEditSource | null>;
+    loadSourceInTransaction(
+        tx: Prisma.TransactionClient,
+        branchId: string,
+        target: { clientId?: number; caseId?: string; writable?: boolean },
+    ): Promise<ServiceRecordEditSource | null>;
+    loadClientEndDateChangeFacts(
+        tx: Prisma.TransactionClient | null,
+        branchId: string,
+        clientId: number,
+    ): Promise<ClientEndDateChangeFacts | null>;
     /** Compare-and-swap a draft's changes and increment its version. */
     updateDraft(input: UpdateServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft>;
     /** Compare-and-swap the active draft to a terminal discarded state. */
     discardDraft(input: DiscardServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft>;
     /** Append an immutable revision, allocating the next case-local number under a row lock. */
     appendRevision(input: AppendServiceRecordRevisionInput): Promise<ServiceRecordRevision>;
+    appendEndDateTrimRevisionInTransaction(tx: Prisma.TransactionClient, input: {
+        branchId: string;
+        clientId: number;
+        serviceRecordCaseId: string;
+        expectedRevisionId: string;
+        requiredSessionCount: number;
+        actorUserId: string;
+        endDate: string;
+        previousEndDate: string | null;
+    }): Promise<{ status: "appended"; revisionId: string; revisionNumber: number } | { status: "blocked" } | { status: "unreadable" }>;
     /** Read branch/client-scoped revision history and safe operation summaries. */
     /** Includes the advisory regeneration blocker for the current INITIAL generation. */
     listRevisionHistory(branchId: string, clientId: number, caseId?: string): Promise<ServiceRecordRevisionHistoryResponse | null>;
