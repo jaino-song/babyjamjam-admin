@@ -362,11 +362,11 @@ describe("ClientFormDialog start-date confirmation", () => {
         });
     });
 
-    it("replaces a hand-typed end date on the next start-date edit", async () => {
+    it("slides a hand-typed end date on the next start-date edit", async () => {
         await renderDialog(twoDayPeriod);
         fireEvent.change(input("endDate"), { target: { value: "2026-12-10" } });
         fireEvent.change(input("startDate"), { target: { value: "2026-12-07" } });
-        await waitFor(() => expect(input("endDate")).toHaveValue("2026-12-08"));
+        await waitFor(() => expect(input("endDate")).toHaveValue("2026-12-11"));
     });
 
     it("recomputes an auto end date when Saturday service is enabled", async () => {
@@ -454,7 +454,7 @@ describe("ClientFormDialog start-date confirmation", () => {
         const { refreshForSave, finishRefresh } = deferCalendarRefresh();
         mockedCalendarHook.mockReturnValue({ ...defaultCalendarHook(), calendar, refreshForSave });
         await renderDialog({ startDate: "2032-12-06", endDate: "2032-12-07", duration: 2 });
-        fireEvent.change(input("endDate"), { target: { value: "2032-12-06" } });
+        fireEvent.change(input("endDate"), { target: { value: "2032-12-08" } });
         fireEvent.click(button("저장"));
         expect(refreshForSave).toHaveBeenCalledTimes(1);
 
