@@ -305,6 +305,81 @@ it.each(["old answer first", "new answer first"])("ignores a superseded open wit
     expect(await readBytes(createUrl.mock.calls[1][0])).toEqual(Array.from(PAGES[2]));
 });
 
+it("ignores a late abort rejection from a superseded open", async () => {
+    const oldRequest = deferred<Uint8Array[]>();
+    const newRequest = deferred<Uint8Array[]>();
+    fetchPages.mockReturnValueOnce(oldRequest.promise).mockReturnValueOnce(newRequest.promise);
+    render(<Harness />);
+    openFrom();
+    await closeAndFlushFocusScope();
+    openFrom("B");
+    expect(fetchPages).toHaveBeenCalledTimes(2);
+
+    await act(async () => oldRequest.reject(new DOMException("Aborted", "AbortError")));
+    expect(loading()).toBeInTheDocument();
+    expect(screen.queryByText(GENERIC_ERROR)).not.toBeInTheDocument();
+    expect(screen.queryByText(CHANGED_ERROR)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    const newPages = [PAGES[1], PAGES[2]];
+    await act(async () => newRequest.resolve(newPages));
+    const images = pageElements();
+    expect(images).toHaveLength(newPages.length);
+    expect(createUrl).toHaveBeenCalledTimes(newPages.length);
+    for (const [index, page] of newPages.entries()) {
+        expect(images[index]).toHaveAttribute("src", createUrl.mock.results[index].value);
+        expect(await readBytes(createUrl.mock.calls[index][0])).toEqual(Array.from(page));
+    }
+});
+
+it("clears loaded pages and disables download while a reopened sheet loads", async () => {
+    const newRequest = deferred<Uint8Array[]>();
+    fetchPages.mockResolvedValueOnce([PAGES[0], PAGES[1]]).mockReturnValueOnce(newRequest.promise);
+    render(<Harness />);
+    openFrom();
+    await screen.findByRole("img", { name: "제공기록지 2쪽" });
+    expect(pageElements()).toHaveLength(2);
+    expect(downloadButton()).toBeEnabled();
+
+    await closeAndFlushFocusScope();
+    openFrom("B");
+    expect(fetchPages).toHaveBeenCalledTimes(2);
+    expect(loading()).toBeInTheDocument();
+    expect(pageElements()).toHaveLength(0);
+    expect(downloadButton()).toBeDisabled();
+
+    await act(async () => newRequest.resolve([PAGES[2]]));
+    expect(pageElements()).toHaveLength(1);
+    expect(screen.getByRole("img", { name: "제공기록지 1쪽" }))
+        .toHaveAttribute("src", createUrl.mock.results[2].value);
+    expect(await readBytes(createUrl.mock.calls[2][0])).toEqual(Array.from(PAGES[2]));
+    expect(downloadButton()).toBeEnabled();
+});
+
+it("replaces the old case's pages with loading when the case changes in an open sheet", async () => {
+    const nextCaseId = "another-case";
+    const nextRequest = deferred<Uint8Array[]>();
+    fetchPages.mockResolvedValueOnce([PAGES[0]]).mockReturnValueOnce(nextRequest.promise);
+    const props = { "data-component": BASE, open: true, onClose: jest.fn(), clientId: CLIENT_ID };
+    const { rerender } = render(<ServiceRecordFormViewer {...props} caseId={CASE_ID} />);
+    const oldImage = await screen.findByRole("img", { name: "제공기록지 1쪽" });
+    expect(oldImage).toHaveAttribute("src", createUrl.mock.results[0].value);
+    expect(await readBytes(createUrl.mock.calls[0][0])).toEqual(Array.from(PAGES[0]));
+
+    rerender(<ServiceRecordFormViewer {...props} caseId={nextCaseId} />);
+    expect(fetchPages).toHaveBeenCalledTimes(2);
+    expect(fetchPages).toHaveBeenLastCalledWith(CLIENT_ID, nextCaseId, expect.any(AbortSignal));
+    expect(loading()).toBeInTheDocument();
+    expect(pageElements()).toHaveLength(0);
+    expect(oldImage).not.toBeInTheDocument();
+
+    await act(async () => nextRequest.resolve([PAGES[1]]));
+    expect(pageElements()).toHaveLength(1);
+    expect(screen.getByRole("img", { name: "제공기록지 1쪽" }))
+        .toHaveAttribute("src", createUrl.mock.results[1].value);
+    expect(await readBytes(createUrl.mock.calls[1][0])).toEqual(Array.from(PAGES[1]));
+});
+
 it.each([false, true])("discards a PDF that resolves after close (reopened: %s)", async (reopen) => {
     const pdf = deferred<Uint8Array>();
     fetchPages.mockResolvedValue([PAGES[0]]);
