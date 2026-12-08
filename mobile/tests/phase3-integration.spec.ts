@@ -191,7 +191,7 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     await expect.poll(() => employeeRequests, { timeout: 5_000 }).toBeLessThanOrEqual(requestsAfterSelect + 3);
   });
 
-  test("3. hydrates birthday and document dates into normalized fields without changing saved period", async ({ page }) => {
+  test("3. shows the saved birthday and period in normalized fields and never requests the contract document", async ({ page }) => {
     const client = {
       id: 42,
       name: "테스트 고객",
@@ -216,12 +216,15 @@ test.describe("Phase 3.1 functional integration matrix", () => {
       hasSigned: false,
       documentStatus: null,
     };
+    let employeeRequests = 0;
+    let contractRequests = 0;
 
     await installPhase3ShellFixture(page);
     await page.route("**/api/clients/42", async (route) => {
       await route.fulfill(phase3Json(client));
     });
     await page.route("**/api/employees**", async (route) => {
+      employeeRequests += 1;
       await route.fulfill(phase3Json(PHASE3_EMPLOYEES));
     });
     await page.route("**/api/voucher-price-infos**", async (route) => {
@@ -241,22 +244,8 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     await page.route("**/api/out-of-pocket-price-infos**", async (route) => {
       await route.fulfill(phase3Json([]));
     });
-    let resolveEformDocumentRequest!: () => void;
-    let releaseEformDocumentResponse!: () => void;
-    let resolveEformDocumentResponse!: () => void;
-    const eformDocumentRequest = new Promise<void>((resolve) => {
-      resolveEformDocumentRequest = resolve;
-    });
-    const eformDocumentRelease = new Promise<void>((resolve) => {
-      releaseEformDocumentResponse = resolve;
-    });
-    const eformDocumentResponse = new Promise<void>((resolve) => {
-      resolveEformDocumentResponse = resolve;
-    });
-
     await page.route("**/api/eformsign/documents/doc-42", async (route) => {
-      resolveEformDocumentRequest();
-      await eformDocumentRelease;
+      contractRequests += 1;
       await route.fulfill(
         phase3Json({
           id: "doc-42",
@@ -267,15 +256,10 @@ test.describe("Phase 3.1 functional integration matrix", () => {
           ],
         }),
       );
-      resolveEformDocumentResponse();
     });
 
     await page.goto("/clients/new?clientId=42");
     await expect(page.locator(selector("mobile_clients-new_screen_root_page_navbar_title"))).toHaveText("고객 정보 수정");
-    // Hold the real document response open until the operator has cleared the
-    // already-populated end date. This handshake makes hydration ordering
-    // deterministic and avoids timing-based sleeps.
-    await eformDocumentRequest;
     await expect(page.locator(phase3Selectors.birthday)).toHaveValue("1995-04-14");
     await expect(page.locator(phase3Selectors.dueDate)).toHaveValue("2026-09-15");
     await advanceWizardStep(page);
@@ -283,14 +267,12 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     await expect(page.locator(phase3Selectors.startDate)).toHaveValue("2026-09-03");
     await expect(page.locator(phase3Selectors.endDate)).toHaveValue("2026-09-30");
 
-    // The operator clears the field before the non-empty e-form end date is
-    // released. Hydration must not replace this explicit user edit.
     await page.locator(phase3Selectors.endDate).fill("");
     await expect(page.locator(phase3Selectors.endDate)).toHaveValue("");
-    releaseEformDocumentResponse();
-    await eformDocumentResponse;
+    await expect.poll(() => employeeRequests, { timeout: 5_000 }).toBeGreaterThan(0);
     await expect(page.locator(phase3Selectors.startDate)).toHaveValue("2026-09-03");
     await expect(page.locator(phase3Selectors.endDate)).toHaveValue("");
+    expect(contractRequests).toBe(0);
   });
 
   test("4. renders receipt PNG and ordinary PDF links with their byte contracts", async ({ page }) => {

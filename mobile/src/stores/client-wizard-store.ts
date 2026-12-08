@@ -1,4 +1,6 @@
 import { create } from "zustand";
+
+import { openClientBabyDraft, type ClientBabyDraft } from "@/components/app/clients/client-baby-allocation";
 import type { ServiceStatus } from "@/lib/client/types";
 
 interface ClientWizardFormData {
@@ -32,11 +34,13 @@ interface ClientWizardStore extends ClientWizardFormData {
   currentStep: number;
   pricesManuallyEdited: boolean;
   voucherYear: number | null;
+  babyDraft: ClientBabyDraft;
 
   setField: <K extends keyof ClientWizardFormData>(key: K, value: ClientWizardFormData[K]) => void;
   setCurrentStep: (step: number) => void;
   setPricesManuallyEdited: (edited: boolean) => void;
   setVoucherYear: (year: number | null) => void;
+  setBabyDraft: (draft: ClientBabyDraft | ((previous: ClientBabyDraft) => ClientBabyDraft)) => void;
   reset: () => void;
 }
 
@@ -71,10 +75,14 @@ export const useClientWizardStore = create<ClientWizardStore>((set) => ({
   currentStep: 0,
   pricesManuallyEdited: false,
   voucherYear: null,
+  babyDraft: openClientBabyDraft(),
 
   setField: (key, value) => set({ [key]: value }),
   setCurrentStep: (step) => set({ currentStep: step }),
   setPricesManuallyEdited: (edited) => set({ pricesManuallyEdited: edited }),
   setVoucherYear: (year) => set({ voucherYear: year }),
-  reset: () => set({ ...INITIAL_FORM, currentStep: 0, pricesManuallyEdited: false, voucherYear: null }),
+  setBabyDraft: (draft) => set((state) => ({
+    babyDraft: typeof draft === "function" ? draft(state.babyDraft) : draft,
+  })),
+  reset: () => set({ ...INITIAL_FORM, currentStep: 0, pricesManuallyEdited: false, voucherYear: null, babyDraft: openClientBabyDraft() }),
 }));

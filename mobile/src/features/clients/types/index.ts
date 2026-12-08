@@ -1,3 +1,4 @@
+import type { ExistingBaby, FetalType, FetalTypeConfirmation, ProviderSlot } from "@babyjamjam/shared";
 import type {
     ClientBadgeKey,
     ClientBadgeStatus,
@@ -78,18 +79,50 @@ export interface Client {
     /** 서비스 기록이 확정 단계라 시작일·종료일·서비스 기간을 바꿀 수 없어요. */
     serviceRecordPeriodLocked?: boolean;
     servicePeriodMismatch?: boolean;
+    fetalType?: FetalType | null;
+    fetalConfirmation?: FetalTypeConfirmation | null;
+    babyCount?: number | null;
+    babies?: readonly ExistingBaby[];
+    historicalMaxOrdinal?: number;
+    providers?: readonly ClientProvider[];
+    babyAssignments?: readonly (ExistingBaby & { providerSlot: ProviderSlot | null })[];
+    allocationVersion?: string;
 }
 
+export interface ClientProvider {
+    slot: ProviderSlot;
+    employeeId: number;
+}
+
+export type ClientBabyAssignmentWrite = { providerSlot: ProviderSlot | null } & (
+    | { babyId: string; ordinal?: never }
+    | { ordinal: number; babyId?: never }
+);
+
+export interface ClientAllocationWrite {
+    fetalType: FetalType;
+    babyCount: number;
+    providers: ClientProvider[];
+    voucherIssuanceYear: number;
+    babyAssignments: ClientBabyAssignmentWrite[];
+}
+
+type AllocationProviders = ClientAllocationWrite & { primaryEmployeeId?: never; secondaryEmployeeId?: never };
+type LegacyClientProviders = {
+    [Key in keyof ClientAllocationWrite | "expectedAllocationVersion"]?: never;
+} & {
+    primaryEmployeeId?: number | null;
+    secondaryEmployeeId?: number | null;
+};
+
 // Create client DTO - Frontend sends employeeId, backend converts to scheduleId
-export interface CreateClientDto {
+interface CreateClientFields {
     name: string;
     birthday?: string | null;
     dueDate?: string | null;
     birthDate?: string | null;
     address?: string | null;
     phone?: string | null;
-    primaryEmployeeId: number | null;  // Employee ID (backend converts to schedule)
-    secondaryEmployeeId?: number | null; // Employee ID (backend converts to schedule)
     type?: string | null;
     duration?: number | null;
     fullPrice?: string | null;
@@ -111,16 +144,19 @@ export interface CreateClientDto {
     reuseExistingClient?: boolean;
 }
 
+export type CreateClientAllocationDto =
+    Omit<CreateClientFields, "voucherClient" | "type"> & AllocationProviders & { voucherClient: true; type: string };
+export type CreateClientDto =
+    (CreateClientFields & LegacyClientProviders & { primaryEmployeeId: number | null }) | CreateClientAllocationDto;
+
 // Update client DTO - Frontend sends employeeId, backend converts to scheduleId
-export interface UpdateClientDto {
+interface UpdateClientFields {
     name?: string;
     birthday?: string | null;
     dueDate?: string | null;
     birthDate?: string | null;
     address?: string | null;
     phone?: string | null;
-    primaryEmployeeId?: number | null;  // Employee ID (backend converts to schedule)
-    secondaryEmployeeId?: number | null; // Employee ID (backend converts to schedule)
     type?: string | null;
     duration?: number | null;
     fullPrice?: string | null;
@@ -145,6 +181,11 @@ export interface UpdateClientDto {
     expectedEndDate?: string | null;
     endDateChange?: ClientEndDateChangeDecision;
 }
+
+export type UpdateClientAllocationDto =
+    Omit<UpdateClientFields, "voucherClient" | "type"> &
+    AllocationProviders & { expectedAllocationVersion: string; voucherClient?: true; type?: string };
+export type UpdateClientDto = (UpdateClientFields & LegacyClientProviders) | UpdateClientAllocationDto;
 
 // DTO for terminating service
 export interface TerminateServiceDto {
