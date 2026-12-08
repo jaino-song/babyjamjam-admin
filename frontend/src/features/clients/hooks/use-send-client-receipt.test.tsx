@@ -217,15 +217,17 @@ it("uses a different request UUID when changing the date after a lost response",
   await act(async () => result.current.dialog?.submit()); // Resolve the earlier unknown request as well.
 });
 
-it.each([
+it.each<[number, string, string?]>([
   [400, "INVALID_RECEIVED_DATE"],
   [400, "MISSING_RECEIPT_FIELDS"],
   [403, "ACCESS_DENIED"],
+  [403, "RECEIPT_TEMPLATE_UNAVAILABLE", "이 지점의 영수증 양식을 사용할 수 없어요. 관리자에게 양식 등록을 요청해 주세요."],
+  [403, "MESSAGE_SENDER_NOT_APPROVED", "문자 발신번호 승인이 끝나지 않아 보낼 수 없어요. 설정에서 승인 상태를 확인해 주세요."],
   [404, "RESOURCE_NOT_FOUND"],
   [409, "REQUEST_ID_CONFLICT"],
-])("shows the %s %s refusal without marking it accepted", async (status, code) => {
-  const detail = "영수증 발송 정보를 확인해 주세요.";
-  mockFetch.mockResolvedValueOnce(reply(status, { code, detail }));
+])("shows the %s %s refusal without marking it accepted", async (status, code, message = undefined) => {
+  const detail = message ?? "영수증 발송 정보를 확인해 주세요.";
+  mockFetch.mockResolvedValueOnce(reply(status, message === undefined ? { code, detail } : { code, message }));
   const { result } = setup(B);
 
   await act(async () => result.current.dialog?.submit());

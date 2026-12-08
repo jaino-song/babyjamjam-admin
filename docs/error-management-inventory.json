@@ -126,9 +126,9 @@
     "status": "verified",
     "source": "packages/shared/tsconfig.backend-runtime.json",
     "generated": "backend/vendor/shared-agent",
-    "product_sha": "bafbad3101dca104ae071ed9862878aab6f03dc8",
+    "product_sha": "4193c753e938d3bf60a80133481f80727ca68e7d",
     "command": "pnpm --filter ./packages/shared exec tsc -p tsconfig.backend-runtime.json --outDir <temporary-directory>",
-    "comparison": "Vendor regenerated for the contract-guard codes (CLIENT_ASSIGNMENT_REQUIRED, DOCUMENT_PROVIDER_MISMATCH, CLIENT_SERVICE_TERMINATED); local pnpm file: copy refreshed and byte-identical to the committed vendor at the reviewed SHA. Vendor export surface otherwise matches source.",
+    "comparison": "Vendor regenerated for the standalone receipt refusal codes (RECEIPT_TEMPLATE_UNAVAILABLE and MESSAGE_SENDER_NOT_APPROVED) with build:backend-runtime. Only errors/problem-details.js and errors/problem-details.d.ts changed. The refreshed offline pnpm file: copy is byte-identical to the committed vendor at product_sha.",
     "mismatches": []
   },
   "status": "inventory-complete; spec-mapped-em-v1",
@@ -76222,7 +76222,7 @@
       "path": "backend/application/services/standalone-receipt-issue.service.ts",
       "root": "backend/application/",
       "classification": "approved-exception",
-      "reason": "Boundary-specific compatibility per docs/error-management.md (호환성 경계) and the signed-in receipt request/response contract in backend/application/services/standalone-receipt-issue.service.ts and packages/shared/src/client/standalone-receipt.ts (covered by frontend/src/app/api/receipt-links/standalone/route.test.ts and mobile/src/app/api/receipt-links/standalone/route.test.ts). The standalone receipt admission contract uses fixed, code-only bodies for MISSING_RECEIPT_FIELDS (400, L42), INVALID_RECEIVED_DATE (400, L100) and REQUEST_ID_CONFLICT (409, L145 and L152). These three status/code pairs are explicitly recognized by readStandaloneReceiptRefusal in both app routes and use the unregistered 4xx compatibility path in mapHttpProblem. ACCESS_DENIED (403, L106) and RESOURCE_NOT_FOUND (404, L107) use codeOnlyProblemBody and are registered in the shared catalog.",
+      "reason": "Boundary-specific compatibility per docs/error-management.md (호환성 경계) and the signed-in receipt request/response contract. Fixed, code-only MISSING_RECEIPT_FIELDS (400, L42), INVALID_RECEIVED_DATE (400, L100) and REQUEST_ID_CONFLICT (409, L150 and L157) are explicitly recognized by readStandaloneReceiptRefusal and use the unregistered 4xx path in mapHttpProblem. Registered 403 refusals use MESSAGE_SENDER_NOT_APPROVED for the initial sender approval ForbiddenException (L118), RECEIPT_TEMPLATE_UNAVAILABLE for unavailable artwork without a replay binding (L129), and ACCESS_DENIED for a missing or inactive branch (L113) or failed issuer recheck (L138). Client visibility refusals use registered RESOURCE_NOT_FOUND (404, L107).",
       "seams": [
         {
           "line": 2,
@@ -76286,63 +76286,84 @@
           ]
         },
         {
-          "line": 115,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 121,
+          "line": 116,
           "kinds": [
             "catch_boundary"
           ]
         },
         {
-          "line": 122,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 124,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 133,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 139,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 145,
+          "line": 117,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 152,
+          "line": 118,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 155,
+          "line": 120,
           "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 127,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 129,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 144,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 150,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 157,
+          "kinds": [
+            "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
           "line": 160,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 165,
           "kinds": [
             "throw_or_reject"
           ]
@@ -76362,10 +76383,12 @@
         "MISSING_RECEIPT_FIELDS",
         "INVALID_RECEIVED_DATE",
         "ACCESS_DENIED",
+        "MESSAGE_SENDER_NOT_APPROVED",
+        "RECEIPT_TEMPLATE_UNAVAILABLE",
         "RESOURCE_NOT_FOUND",
         "REQUEST_ID_CONFLICT"
       ],
-      "outcome_evidence": "An invalid date rejects before template lookup or transaction entry. Input and snapshot refusals precede job insertion. The template-unavailable error is handled as catalog ACCESS_DENIED if a replay binding is absent. Unexpected loader errors are rethrown to the HTTP error boundary. The real-DB tests check matching replay returns the same job, changed date or accessible client returns 409 without rewriting the client dates, and a foreign client returns 404. Both route tests assert the three boundary-specific status/code pairs are preserved and upstream diagnostics are excluded from the transport-failure response.",
+      "outcome_evidence": "Input and snapshot refusals precede job insertion. The initial approval check maps only ForbiddenException to MESSAGE_SENDER_NOT_APPROVED and propagates other errors unchanged. Unavailable artwork returns RECEIPT_TEMPLATE_UNAVAILABLE only if no replay binding is found; a binding allows replay without artwork, and unexpected loader errors propagate. A missing or inactive branch and the in-transaction issuer recheck still refuse with ACCESS_DENIED. The controller spec checks 403, top-level code and Korean message through the production filter; both apps' route and hook specs check propagation and display. The real-DB tests check that matching replay returns the same job, changed date or accessible client returns 409 without rewriting the client dates, and a foreign client returns 404.",
       "consumer_paths": [
         "backend/interface/controllers/receipt-link-admin.controller.ts (ReceiptLinkAdminController.standalone, POST /receipt-links/standalone)",
         "frontend/src/app/api/receipt-links/standalone/route.ts",
@@ -76374,14 +76397,17 @@
       ],
       "test_evidence": [
         "backend/test/services/standalone-receipt-issue.service.spec.ts",
+        "backend/test/services/receipt-link-admin.controller.spec.ts",
         "backend/test/prisma/standalone-receipt-issue.real-db.spec.ts",
         "frontend/src/app/api/receipt-links/standalone/route.test.ts",
-        "mobile/src/app/api/receipt-links/standalone/route.test.ts"
+        "mobile/src/app/api/receipt-links/standalone/route.test.ts",
+        "frontend/src/features/clients/hooks/use-send-client-receipt.test.tsx",
+        "mobile/src/hooks/__tests__/use-send-client-receipt.test.tsx"
       ],
       "followup_task": null,
       "review_task": null,
       "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "The compatibility exception covers only MISSING_RECEIPT_FIELDS, INVALID_RECEIVED_DATE and REQUEST_ID_CONFLICT. ACCESS_DENIED and RESOURCE_NOT_FOUND use the shared catalog. Provider and storage diagnostics are outside the exception."
+      "spec_mapping_note": "The compatibility exception covers only MISSING_RECEIPT_FIELDS, INVALID_RECEIVED_DATE and REQUEST_ID_CONFLICT. The shared catalog covers initial sender refusal (MESSAGE_SENDER_NOT_APPROVED), unavailable artwork without replay (RECEIPT_TEMPLATE_UNAVAILABLE), missing or inactive branch and failed transactional issuer recheck (ACCESS_DENIED), and client lookup refusals (RESOURCE_NOT_FOUND). Provider and storage diagnostics are not public."
     },
     {
       "id": "owner-950efdfe40d2",

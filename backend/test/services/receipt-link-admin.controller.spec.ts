@@ -176,10 +176,14 @@ describe("ReceiptLinkAdminController", () => {
         expect(standaloneIssue.issue).toHaveBeenCalledWith({ ...standaloneInput, branchId: BRANCH, userId: "user-1" });
     });
 
-    it("keeps the artwork refusal as a top-level ACCESS_DENIED code through the production filter", async () => {
-        standaloneIssue.issue.mockRejectedValue(new ForbiddenException(codeOnlyProblemBody("ACCESS_DENIED")));
+    it.each([
+        ["RECEIPT_TEMPLATE_UNAVAILABLE", "이 지점의 영수증 양식을 사용할 수 없어요. 관리자에게 양식 등록을 요청해 주세요."],
+        ["MESSAGE_SENDER_NOT_APPROVED", "문자 발신번호 승인이 끝나지 않아 보낼 수 없어요. 설정에서 승인 상태를 확인해 주세요."],
+        ["ACCESS_DENIED", "이 작업을 할 권한이 없어요."],
+    ] as const)("keeps the %s refusal as a top-level code through the production filter", async (code, message) => {
+        standaloneIssue.issue.mockRejectedValue(new ForbiddenException(codeOnlyProblemBody(code)));
         const res = await request(app.getHttpServer()).post("/receipt-links/standalone").send(standaloneInput).expect(403);
-        expect(res.body).toMatchObject({ code: "ACCESS_DENIED" });
+        expect(res.body).toMatchObject({ code, message });
     });
 
     it("rejects a changed branch, a non-staff role and caller-supplied branding before admission", async () => {
