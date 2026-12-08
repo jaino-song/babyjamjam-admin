@@ -155,6 +155,33 @@ describe("useClientEndDateChange", () => {
         expect(result.current.pending?.answer.decisionKey).toBe("new-key");
     });
 
+    it.each(["SLIDE", "NONE", "REFUSED"] as const)("supersedes a %s answer for a draft that is no longer current", async (kind) => {
+        const preview = deferResponse();
+        mockPreview.mockReturnValueOnce(preview.promise);
+        const { result } = renderHook(useClientEndDateChange);
+
+        const outcome = begin(result.current.request, { ...input, isCurrent: () => false });
+        expect(result.current.isChecking).toBe(true);
+        preview.resolve({ data: answer(kind) });
+
+        expect(await finish(outcome)).toEqual({ status: "superseded" });
+        expect(result.current.pending).toBeNull();
+        expect(result.current.isChecking).toBe(false);
+    });
+
+    it("supersedes a rejected preview for a draft that is no longer current", async () => {
+        const preview = deferResponse();
+        mockPreview.mockReturnValueOnce(preview.promise);
+        const { result } = renderHook(useClientEndDateChange);
+
+        const outcome = begin(result.current.request, { ...input, isCurrent: () => false });
+        preview.reject(new Error("network"));
+
+        expect(await finish(outcome)).toEqual({ status: "superseded" });
+        expect(result.current.pending).toBeNull();
+        expect(result.current.isChecking).toBe(false);
+    });
+
     it("dismisses an in-flight preview immediately and ignores its answer", async () => {
         const preview = deferResponse();
         mockPreview.mockReturnValueOnce(preview.promise);

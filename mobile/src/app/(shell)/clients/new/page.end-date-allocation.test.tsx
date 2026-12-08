@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createProblemDetails } from "@babyjamjam/shared";
 import type { ClientEndDateChangePreview, ServiceRecordPlannedSession } from "@babyjamjam/shared/types/service-record";
 import type { AxiosResponse } from "axios";
 
@@ -182,12 +183,24 @@ const click = async (button: HTMLElement) => {
   await act(async () => { fireEvent.click(button); });
 };
 
-async function changeEndAndSave() {
+function deferPreview() {
+  let finish!: (response: AxiosResponse<ClientEndDateChangePreview>) => void;
+  preview.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  return async (data: ClientEndDateChangePreview) => {
+    await act(async () => finish(answer(data)));
+  };
+}
+
+async function saveWithEndDate(value: string) {
   go(2);
   const endDate = document.getElementById("endDate");
   if (!endDate) throw new Error("Expected the end-date field in the service period step");
-  change(endDate, after.endDate);
+  change(endDate, value);
   await click(saveButton());
+}
+
+async function changeEndAndSave() {
+  await saveWithEndDate(after.endDate);
 }
 
 function expectPreviewRequest() {
@@ -348,4 +361,197 @@ it("E5 clears the saved secondary for an unconfirmed client switching to one pro
     }),
   });
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+describe("end-date preview draft ownership", () => {
+  function expectDiscardedPreview() {
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    expect(saveButton()).toBeEnabled();
+  }
+
+  it("P1 disables 이전 and shows a busy save while the preview loads", async () => {
+    const finish = deferPreview();
+    await open(confirmed());
+    await changeEndAndSave();
+
+    expectPreviewRequest();
+    expect(screen.getByRole("button", { name: "이전" })).toBeDisabled();
+    const busySave = screen.getByRole("button", { name: "저장 중" });
+    expect(busySave).toBeDisabled();
+    expect(busySave).toHaveAttribute("aria-busy", "true");
+
+    await finish(slide);
+    const modal = screen.getByRole("dialog", { name: "서비스 기간 변경" });
+    await click(within(modal).getByRole("button", { name: "취소" }));
+    expect(screen.getByRole("button", { name: "이전" })).toBeEnabled();
+    expect(saveButton()).toBeEnabled();
+  });
+
+  it("P2a discards a pending preview after a provider edit adds allocation to the draft", async () => {
+    const finish = deferPreview();
+    await open(confirmed());
+    await changeEndAndSave();
+
+    expectPreviewRequest();
+    act(() => useClientWizardStore.getState().setField("primaryEmployeeId", 15));
+    await finish(slide);
+    expectDiscardedPreview();
+
+    await click(saveButton());
+    expectPreviewRequest();
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    const modal = screen.getByRole("dialog", { name: "서비스 기간 확인" });
+    await click(within(modal).getByRole("button", { name: "확인" }));
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    expect(mockUpdateClient).toHaveBeenCalledWith({
+      id: 7,
+      dto: expect.objectContaining({
+        ...periodBody,
+        allowBusinessDayMismatch: true,
+        providers: [{ slot: 0, employeeId: 15 }, { slot: 1, employeeId: 12 }],
+        expectedAllocationVersion: "opening-version",
+      }),
+    });
+    expect(mockUpdateClient.mock.calls[0][0].dto).not.toHaveProperty("endDateChange");
+    expectPreviewRequest();
+  });
+
+  it("P2b discards a pending preview after the start date is edited", async () => {
+    const finish = deferPreview();
+    await open(confirmed());
+    await changeEndAndSave();
+
+    expectPreviewRequest();
+    change(screen.getByRole("textbox", { name: "시작일" }), "2026-11-03");
+    await finish(slide);
+    expectDiscardedPreview();
+
+    await click(saveButton());
+    expectPreviewRequest();
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    expect(mockUpdateClient).toHaveBeenCalledWith({
+      id: 7,
+      dto: expect.objectContaining({ startDate: "2026-11-03", expectedEndDate: before.endDate }),
+    });
+    expect(mockUpdateClient.mock.calls[0][0].dto).not.toHaveProperty("endDateChange");
+  });
+
+  it("P2b-none discards a NONE answer instead of saving an older draft", async () => {
+    const finish = deferPreview();
+    const storedPeriod = { ...before, endDate: "2026-11-16" };
+    await open(confirmed(storedPeriod));
+    await saveWithEndDate(before.endDate);
+
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(preview).toHaveBeenCalledWith(7, { endDate: before.endDate, expectedEndDate: storedPeriod.endDate });
+    change(screen.getByRole("textbox", { name: "시작일" }), "2026-11-03");
+    await finish({
+      kind: "NONE",
+      period: { before: storedPeriod, after: before },
+      decisionKey: null,
+      sessionCount: null,
+      refusal: null,
+      preview: null,
+    });
+    expectDiscardedPreview();
+  });
+
+  it("P2c publishes a deferred answer for the unchanged draft and saves its decision", async () => {
+    const finish = deferPreview();
+    await open(confirmed());
+    await changeEndAndSave();
+
+    expectPreviewRequest();
+    await finish(slide);
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    await confirmSlide();
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    expect(mockUpdateClient).toHaveBeenCalledWith({
+      id: 7,
+      dto: { ...periodBody, endDateChange: { kind: "SLIDE", decisionKey: "slide-key" } },
+    });
+    expectPreviewRequest();
+  });
+
+  it("P2d discards a stale-decision retry when the draft changed during the PATCH", async () => {
+    let fail!: (error: unknown) => void;
+    mockUpdateClient.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    await open(confirmed());
+    await changeEndAndSave();
+    expectPreviewRequest();
+    await confirmSlide();
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    expect(mockUpdateClient.mock.calls[0][0].dto).toHaveProperty("endDateChange");
+
+    const finish = deferPreview();
+    change(screen.getByRole("textbox", { name: "시작일" }), "2026-11-03");
+    await act(async () => fail({
+      response: {
+        status: 409,
+        data: createProblemDetails({ code: "CLIENT_END_DATE_CHANGE_STALE", status: 409, requestId: "stale-preview" }),
+      },
+    }));
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(preview).toHaveBeenLastCalledWith(7, { endDate: after.endDate, expectedEndDate: before.endDate });
+    await finish(slide);
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    expect(saveButton()).toBeEnabled();
+  });
+
+  it("P3 returns to the form if the confirmed decision cannot be applied", async () => {
+    await open(confirmed());
+    await changeEndAndSave();
+    expectPreviewRequest();
+    expect(screen.getByRole("dialog", { name: "서비스 기간 변경" })).toBeVisible();
+
+    act(() => useClientWizardStore.getState().setField("primaryEmployeeId", 15));
+    await confirmSlide();
+    expectDiscardedPreview();
+
+    await click(saveButton());
+    expectPreviewRequest();
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    const modal = screen.getByRole("dialog", { name: "서비스 기간 확인" });
+    await click(within(modal).getByRole("button", { name: "확인" }));
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    expect(mockUpdateClient.mock.calls[0][0].dto).not.toHaveProperty("endDateChange");
+    expectPreviewRequest();
+  });
+
+  it("P3 does not replace an inapplicable decision with a baby retirement dialog", async () => {
+    await open(quadruplets());
+    await changeEndAndSave();
+    expectPreviewRequest();
+
+    act(() => useClientWizardStore.getState().setBabyDraft((draft) => ({ ...draft, count: "4" })));
+    await confirmSlide();
+    expectDiscardedPreview();
+  });
+
+  it("P3 requests a new preview for a changed end date without saving on a replacement NONE", async () => {
+    const storedPeriod = { ...before, endDate: "2026-11-16" };
+    await open(confirmed(storedPeriod));
+    await changeEndAndSave();
+    expect(preview).toHaveBeenCalledTimes(1);
+
+    preview.mockResolvedValueOnce(answer({
+      kind: "NONE",
+      period: { before: storedPeriod, after: before },
+      decisionKey: null,
+      sessionCount: null,
+      refusal: null,
+      preview: null,
+    }));
+    act(() => useClientWizardStore.getState().setField("endDate", before.endDate));
+    await confirmSlide();
+
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(preview).toHaveBeenLastCalledWith(7, { endDate: before.endDate, expectedEndDate: storedPeriod.endDate });
+    expectDiscardedPreview();
+  });
 });

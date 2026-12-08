@@ -258,6 +258,12 @@ const isoOrNull = (value: string | null | undefined): string | null => {
 
 const normalizePriceDigits = (value: string | null | undefined): string => (value ?? "").replace(/\D/g, "");
 
+function getDraftSignature() {
+  return JSON.stringify(Object.entries(useClientWizardStore.getState()).filter(
+    ([key, value]) => key !== "currentStep" && typeof value !== "function",
+  ));
+}
+
 const findVoucherPriceByAmounts = (
   voucherPrices: readonly VoucherPriceInfo[],
   amounts: { fullPrice?: string; grant?: string; actualPrice?: string },
@@ -1397,14 +1403,17 @@ export default function NewClientPage() {
     }
     if (submittedAllocation && retirementKey !== null && confirmedBabyRetirementRef.current !== retirementKey) {
       setPendingDurationConfirmation(null);
-      setPendingBabyRetirement(retirementKey);
+      if (!decision) setPendingBabyRetirement(retirementKey);
       return;
     }
     submissionInFlightRef.current = true;
     let endDateGuardSent = false;
     let updateDto: UpdateClientDto | undefined;
     let appliedDecision: EndDateDecision | undefined;
+    let requestedPreview = false;
     const capturedKey = formSessionKey;
+    const capturedDraft = getDraftSignature();
+    const isCurrent = () => getDraftSignature() === capturedDraft;
 
     try {
       const fresh = await refreshForSave();
@@ -1487,15 +1496,19 @@ export default function NewClientPage() {
         if (decision?.endDate === endDate) {
           appliedDecision = decision;
         } else {
+          requestedPreview = true;
           const result = await request({
             clientId: editingClientId,
             endDate,
             expectedEndDate: editBaseline.endDate || null,
             locale,
+            isCurrent,
           });
-          if (!await handleEndDatePreviewResult(result, capturedKey)) return;
+          // A replacement preview must not resume a confirmed save without its decision, even for NONE.
+          if (!await handleEndDatePreviewResult(result, capturedKey) || decision) return;
         }
       }
+      if (decision && !appliedDecision && !requestedPreview) return;
       const { hasMismatch: periodMismatch, periodKey } = getServiceDateDurationCheck(
         isoOrNull(store.startDate), isoOrNull(store.endDate), chosenDuration, freshServiceCalendar,
       );
@@ -1593,6 +1606,7 @@ export default function NewClientPage() {
           endDate: appliedDecision.endDate,
           expectedEndDate: updateDto?.expectedEndDate ?? null,
           locale,
+          isCurrent,
         });
         await handleEndDatePreviewResult(result, capturedKey);
         return;
@@ -2354,7 +2368,7 @@ export default function NewClientPage() {
               <button
                 type="button"
                 onClick={handlePrev}
-                disabled={isFirstStep}
+                disabled={isFirstStep || isSaving}
                 className={cn(styles.wizardButton, styles.secondaryButton)}
               >
                 이전

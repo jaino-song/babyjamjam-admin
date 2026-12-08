@@ -21,6 +21,7 @@ interface PreviewInput {
     endDate: string;
     expectedEndDate: string | null;
     locale: Locale;
+    isCurrent?: () => boolean;
 }
 
 type PreviewResult =
@@ -46,7 +47,7 @@ export function useClientEndDateChange() {
         setPending(value);
     }, []);
 
-    const request = useCallback(async ({ clientId, endDate, expectedEndDate, locale }: PreviewInput): Promise<PreviewResult> => {
+    const request = useCallback(async ({ clientId, endDate, expectedEndDate, locale, isCurrent }: PreviewInput): Promise<PreviewResult> => {
         const activeGeneration = ++generation.current;
         const stale = staleRef.current;
         staleRef.current = null;
@@ -56,6 +57,7 @@ export function useClientEndDateChange() {
         try {
             const { data: answer } = await clientsApi.previewEndDateChange(clientId, { endDate, expectedEndDate });
             if (generation.current !== activeGeneration) return { status: "superseded" };
+            if (isCurrent?.() === false) return { status: "superseded" };
             if (stale && (answer.kind === "NONE" || answer.decisionKey === stale.decisionKey)) {
                 return { status: "failed", reason: "stale", error: stale.cause };
             }
@@ -75,6 +77,7 @@ export function useClientEndDateChange() {
             return { status: "pending" };
         } catch (error) {
             if (generation.current !== activeGeneration) return { status: "superseded" };
+            if (isCurrent?.() === false) return { status: "superseded" };
             return { status: "failed", reason: "preview", error };
         } finally {
             if (generation.current === activeGeneration) setIsChecking(false);
