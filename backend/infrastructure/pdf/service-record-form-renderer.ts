@@ -18,7 +18,7 @@ import {
 import { readNanumMyeongjoCoverage } from "./standalone-receipt-renderer";
 
 export const SERVICE_RECORD_FORM_TEMPLATE_SHA256 = "0ce35a0416ba2c70dcc84f1b821c9fb04ed47162528a32d3279bcea42b8a2ac2";
-export const RENDER_CONTRACT: string = "service-record-form/1";
+export const RENDER_CONTRACT: string = "service-record-form/2";
 
 const TEMPLATE_PATH = join(__dirname, "templates", "service-record-form.png");
 const FONT_PATH = join(__dirname, "fonts", "NanumMyeongjo.ttf");
@@ -343,7 +343,6 @@ interface Ink {
     right: number;
     ascent: number;
     descent: number;
-    mixedScripts?: true;
 }
 
 function inkFromMetrics(metrics: ReturnType<SKRSContext2D["measureText"]>): Ink {
@@ -428,7 +427,7 @@ class Typesetter {
         }
         return left === -Infinity
             ? { left: 0, right: 0, ascent: 0, descent: 0 }
-            : { left, right, ascent, descent, mixedScripts: true };
+            : { left, right, ascent, descent };
     }
 
     wrap(glyphs: readonly string[], points: number, width: number, fixedOrigin = false): string[] {
@@ -440,9 +439,9 @@ class Typesetter {
             // Grow a line only until the first unfit grapheme; whitespace is never discarded.
             for (; start + length <= glyphs.length; length++) {
                 candidate += glyphs[start + length - 1]!;
-                const { left, right, mixedScripts } = this.measure(candidate, points);
-                // Newly corrected annex lines also need to account for overhang at their fixed origin.
-                if (left + right > width || (fixedOrigin && mixedScripts && right > width)) break;
+                const { left, right } = this.measure(candidate, points);
+                // Annex lines use a fixed origin, so inset ink can still cross the right margin.
+                if (left + right > width || (fixedOrigin && right > width)) break;
                 line = candidate;
             }
             lines.push(line);
