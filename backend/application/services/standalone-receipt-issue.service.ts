@@ -111,7 +111,12 @@ export class StandaloneReceiptIssueService {
 
         const branch = await this.prisma.branch.findFirst({ where: { id: branchId, isActive: true }, select: { id: true } });
         if (!branch) throw denied();
-        await this.senderApproval.ensureApproved(branchId);
+        try {
+            await this.senderApproval.ensureApproved(branchId);
+        } catch (error) {
+            if (!(error instanceof ForbiddenException)) throw error;
+            throw new ForbiddenException(codeOnlyProblemBody("MESSAGE_SENDER_NOT_APPROVED"));
+        }
         if (!await this.prisma.client.findFirst({ where: clientWhere, select: { id: true } })) throw notFound();
 
         let existing = await this.prisma.message_trigger_job.findFirst({ where: bindingWhere, select: bindingSelect });
@@ -121,7 +126,7 @@ export class StandaloneReceiptIssueService {
             } catch (error) {
                 if (!(error instanceof StandaloneReceiptTemplateUnavailableError)) throw error;
                 existing = await this.prisma.message_trigger_job.findFirst({ where: bindingWhere, select: bindingSelect });
-                if (!existing) throw denied();
+                if (!existing) throw new ForbiddenException(codeOnlyProblemBody("RECEIPT_TEMPLATE_UNAVAILABLE"));
             }
         }
 

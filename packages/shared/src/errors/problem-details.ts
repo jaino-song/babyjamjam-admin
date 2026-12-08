@@ -14,6 +14,8 @@ export type ProblemCode =
     | "VALIDATION_FAILED"
     | "AUTH_REQUIRED"
     | "ACCESS_DENIED"
+    | "RECEIPT_TEMPLATE_UNAVAILABLE"
+    | "MESSAGE_SENDER_NOT_APPROVED"
     | "RESOURCE_NOT_FOUND"
     | "REQUEST_CONFLICT"
     | "METHOD_NOT_ALLOWED"
@@ -244,6 +246,8 @@ const PROBLEM_CODES: readonly ProblemCode[] = [
     "VALIDATION_FAILED",
     "AUTH_REQUIRED",
     "ACCESS_DENIED",
+    "RECEIPT_TEMPLATE_UNAVAILABLE",
+    "MESSAGE_SENDER_NOT_APPROVED",
     "RESOURCE_NOT_FOUND",
     "REQUEST_CONFLICT",
     "METHOD_NOT_ALLOWED",
@@ -457,6 +461,28 @@ const PROBLEM_DEFINITIONS: Readonly<
         detail: {
             "ko-KR": "이 작업을 할 권한이 없어요.",
             "en-US": "You don’t have permission to perform this operation.",
+        },
+    },
+    RECEIPT_TEMPLATE_UNAVAILABLE: {
+        status: 403,
+        title: {
+            "ko-KR": "영수증 양식을 사용할 수 없어요",
+            "en-US": "Receipt template unavailable",
+        },
+        detail: {
+            "ko-KR": "이 지점의 영수증 양식을 사용할 수 없어요. 관리자에게 양식 등록을 요청해 주세요.",
+            "en-US": "This branch's receipt template is unavailable. Ask an administrator to register it.",
+        },
+    },
+    MESSAGE_SENDER_NOT_APPROVED: {
+        status: 403,
+        title: {
+            "ko-KR": "문자 발신번호 승인이 필요해요",
+            "en-US": "Message sender not approved",
+        },
+        detail: {
+            "ko-KR": "문자 발신번호 승인이 끝나지 않아 보낼 수 없어요. 설정에서 승인 상태를 확인해 주세요.",
+            "en-US": "The SMS sender number is not approved yet. Check the approval status in settings.",
         },
     },
     RESOURCE_NOT_FOUND: {
