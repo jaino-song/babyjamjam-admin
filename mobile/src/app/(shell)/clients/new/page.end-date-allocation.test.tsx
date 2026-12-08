@@ -33,7 +33,21 @@ jest.mock("next/navigation", () => ({
 jest.mock("@/hooks/useClients", () => ({
   ...jest.requireActual("@/hooks/useClients"),
   useCreateClient: () => ({ isPending: false }),
-  useUpdateClient: () => ({ isPending: false, mutateAsync: mockUpdateClient }),
+  useUpdateClient: () => {
+    const { useState } = jest.requireActual<typeof import("react")>("react");
+    const [isPending, setPending] = useState(false);
+    return {
+      isPending,
+      mutateAsync: async (...args: Parameters<typeof mockUpdateClient>) => {
+        setPending(true);
+        try {
+          return await mockUpdateClient(...args);
+        } finally {
+          setPending(false);
+        }
+      },
+    };
+  },
 }));
 jest.mock("@/hooks/useEmployees", () => ({
   useEmployees: () => ({ data: mockEmployees, isLoading: false, refetch: jest.fn() }),
@@ -714,5 +728,160 @@ describe("end-date preview draft ownership", () => {
         dto: { ...periodBody, endDateChange: { kind: "TRIM", decisionKey: "trim-key" } },
       });
     }
+  });
+
+  describe("signature checks for a pending preview", () => {
+    const storedPeriod = { ...before, endDate: "2026-11-16" };
+    const previewInput = { endDate: before.endDate, expectedEndDate: storedPeriod.endDate };
+    const none: ClientEndDateChangePreview = {
+      kind: "NONE",
+      period: { before: storedPeriod, after: before },
+      decisionKey: null,
+      sessionCount: null,
+      refusal: null,
+      preview: null,
+    };
+
+    function expectNonePreviewRequest() {
+      expect(preview).toHaveBeenCalledTimes(1);
+      expect(preview).toHaveBeenCalledWith(7, previewInput);
+    }
+
+    function editStartKeepingEndDate() {
+      const startDate = screen.getByRole("textbox", { name: "시작일" });
+      change(startDate, "2026-11-01");
+      expect(startDate).toHaveValue("2026-11-01");
+      expect(document.getElementById("endDate")).toHaveValue(before.endDate);
+    }
+
+    it("S1 discards a NONE answer after only the start date changes during preview", async () => {
+      const finish = deferPreview();
+      await open(confirmed(storedPeriod));
+      await saveWithEndDate(before.endDate);
+      expectNonePreviewRequest();
+
+      editStartKeepingEndDate();
+      await finish(none);
+      expectDiscardedPreview();
+
+      await click(saveButton());
+      expectNonePreviewRequest();
+      expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+      expect(mockUpdateClient).toHaveBeenCalledWith({
+        id: 7,
+        dto: { ...previewInput, startDate: "2026-11-01", duration: 10 },
+      });
+    });
+
+    it("S2 discards a NONE answer after the start date changes during the first calendar refresh", async () => {
+      const { refresh, refreshCalendar, restore } = trackCalendarRefresh();
+      try {
+        let finishRefresh: () => void = () => { throw new Error("Calendar refresh was not started"); };
+        refresh.mockImplementationOnce(async () => {
+          await new Promise<void>((resolve) => { finishRefresh = resolve; });
+          return refreshCalendar();
+        });
+        const finish = deferPreview();
+        await open(confirmed(storedPeriod));
+        await saveWithEndDate(before.endDate);
+        expect(refresh).toHaveBeenCalledTimes(1);
+        expect(preview).not.toHaveBeenCalled();
+
+        editStartKeepingEndDate();
+        await act(async () => finishRefresh());
+        expectNonePreviewRequest();
+        await finish(none);
+        expectDiscardedPreview();
+      } finally {
+        restore();
+      }
+    });
+
+    it("S3 discards a NONE answer after only a baby's record owner changes", async () => {
+      const finish = deferPreview();
+      await open(confirmed(storedPeriod));
+      await saveWithEndDate(before.endDate);
+      expectNonePreviewRequest();
+
+      act(() => useClientWizardStore.getState().setBabyDraft((draft) => ({
+        ...draft,
+        owners: { ...draft.owners, "baby-saved-2": 0 },
+      })));
+      await finish(none);
+      expectDiscardedPreview();
+
+      await click(saveButton());
+      expectNonePreviewRequest();
+      expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+      expect(mockUpdateClient).toHaveBeenCalledWith({
+        id: 7,
+        dto: expect.objectContaining({
+          ...previewInput,
+          babyAssignments: twins.map(({ babyId }) => ({ babyId, providerSlot: 0 })),
+          expectedAllocationVersion: "opening-version",
+        }),
+      });
+    });
+
+    it("S4 discards a NONE answer after the end date is retyped during preview", async () => {
+      const finish = deferPreview();
+      await open(confirmed(storedPeriod));
+      await saveWithEndDate(before.endDate);
+      expectNonePreviewRequest();
+
+      change(screen.getByRole("textbox", { name: "종료일" }), after.endDate);
+      await finish(none);
+      expectDiscardedPreview();
+    });
+
+    it("S5 discards a NONE answer after the voucher year changes during preview", async () => {
+      const finish = deferPreview();
+      await open(confirmed(storedPeriod));
+      await saveWithEndDate(before.endDate);
+      expectNonePreviewRequest();
+
+      expect(useClientWizardStore.getState().voucherYear).toBeNull();
+      act(() => useClientWizardStore.getState().setVoucherYear(2026));
+      await finish(none);
+      expectDiscardedPreview();
+    });
+
+    it("S7 opens the preview dialog after only the current step changes", async () => {
+      const finish = deferPreview();
+      await open(confirmed());
+      await changeEndAndSave();
+      expectPreviewRequest();
+
+      go(1);
+      await finish(slide);
+      expect(screen.getByRole("dialog", { name: "서비스 기간 변경" })).toBeVisible();
+      expect(mockUpdateClient).not.toHaveBeenCalled();
+    });
+  });
+
+  it("B1 disables 이전 during a pending PATCH and re-enables it after an error", async () => {
+    let fail!: (error: unknown) => void;
+    mockUpdateClient.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    await open(confirmed());
+    const address = "인천시 연수구";
+    change(screen.getByRole("textbox", { name: "주소" }), address);
+    go(2);
+    const backButton = () => screen.getByRole("button", { name: "이전" });
+    expect(backButton()).toBeEnabled();
+
+    await click(saveButton());
+    expect(preview).not.toHaveBeenCalled();
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    expect(mockUpdateClient).toHaveBeenCalledWith({ id: 7, dto: { address } });
+    expect(backButton()).toBeDisabled();
+
+    await act(async () => fail({
+      response: {
+        status: 409,
+        data: createProblemDetails({ code: "REQUEST_CONFLICT", status: 409, requestId: "address-conflict" }),
+      },
+    }));
+    expect(screen.getByRole("alert")).toBeVisible();
+    expect(backButton()).toBeEnabled();
   });
 });
