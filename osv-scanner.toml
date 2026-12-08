@@ -20,19 +20,32 @@ id = "GHSA-c6wh-w8c3-cv3g"
 ignoreUntil = 2027-01-31T00:00:00Z
 # Glob can drop absolute ignore rules on brace-containing root/cwd paths
 # (CVE-2026-144291, affects glob <14.0.6 and is fixed in 14.0.6).
-# Exposure review (2026-12-08): glob 7.2.3 is reached via Jest 29 in frontend
-# and mobile and via test-exclude@6.0.0 in all four test workspaces. Glob
-# 10.5.0 is reached via Jest 30 in backend and @babyjamjam/shared. Both are
-# dev-only, via Jest's reporters, config and runtime or coverage tooling.
-# `pnpm why glob -r --prod` shows only fixed glob 14.0.6 via Sentry in frontend
-# and mobile. Repository code does not import glob. The reviewed test paths
-# come from developer/CI checkouts without braces, not request, tenant or
-# upload data. A dropped exclusion would affect only test/coverage file lists.
-# None of the declared ranges admit the fix: Jest 29 requires ^7.1.3,
-# Jest 30 requires ^10.5.0, and test-exclude@6.0.0 requires ^7.1.4.
-# Revisit when a Jest or test-exclude release admits a fixed glob, a local or
-# CI checkout path contains braces, or this entry expires.
-reason = "The affected versions are confined to developer- and CI-controlled Jest and coverage tooling, and their dependency ranges do not admit a fixed glob."
+# Exposure review (2026-12-08). Affected copies exist in two places:
+# 1. In the lockfile (what this scan reports): glob 7.2.3 via Jest 29 in
+#    frontend and mobile and via test-exclude@6.0.0 in all four test
+#    workspaces, and glob 10.5.0 via Jest 30 in backend and @babyjamjam/shared.
+#    All dev-only. Jest's glob calls pass no `ignore` option, and
+#    babel-plugin-istanbul calls only test-exclude's shouldInstrument, never
+#    its glob helpers, so the affected code path is not reached there.
+#    `pnpm why glob -r --prod` shows only fixed glob 14.0.6 (via Sentry).
+#    No affected range admits the fix: Jest 29 requires ^7.1.3, Jest 30
+#    ^10.5.0, and test-exclude@6.0.0 ^7.1.4.
+# 2. Outside the lockfile (not scanned or replaceable by pnpm overrides):
+#    next@16.4.5 ships legacy glob in next/dist/compiled/glob and glob 13.x
+#    inside its compiled @vercel/nft. Exact embedded versions are unverified.
+#    The reviewed calls are in dev and build tooling, not the deployed
+#    server. Both copies can run during `next build` in either app, but
+#    default Turbopack tracing does not use these JS tracing paths.
+#    The optional debug build-path flag can pass absolute `ignore` patterns
+#    to the direct copy, and non-Turbopack tracing does so inside @vercel/nft.
+#    CI and Vercel build checkout paths contain no braces and are not
+#    request, tenant or upload data.
+# Repository code does not import glob.
+# Revisit when Next.js ships fixed compiled copies, when a Jest, test-exclude
+# or babel-plugin-istanbul release admits a fixed glob or starts passing
+# `ignore`, when a local, CI or build checkout path contains braces, or when
+# this entry expires.
+reason = "The affected lockfile copies are dev-only and do not reach the affected glob path. Next's compiled copies run in dev and build tooling, not the deployed server. CI and Vercel build checkout paths contain no braces, the affected lockfile ranges exclude the fix, and Next's compiled copies cannot be overridden."
 
 [[IgnoredVulns]]
 id = "GHSA-86h8-372j-hxmj"
