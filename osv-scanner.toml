@@ -28,24 +28,39 @@ ignoreUntil = 2027-01-31T00:00:00Z
 #    babel-plugin-istanbul calls only test-exclude's shouldInstrument, never
 #    its glob helpers, so the affected code path is not reached there.
 #    `pnpm why glob -r --prod` shows only fixed glob 14.0.6 (via Sentry).
-#    No affected range admits the fix: Jest 29 requires ^7.1.3, Jest 30
+#    No declared range admits the fix: Jest 29 requires ^7.1.3, Jest 30
 #    ^10.5.0, and test-exclude@6.0.0 ^7.1.4.
 # 2. Outside the lockfile (not scanned or replaceable by pnpm overrides):
-#    next@16.4.5 ships legacy glob in next/dist/compiled/glob and glob 13.x
-#    inside its compiled @vercel/nft. Exact embedded versions are unverified.
-#    The reviewed calls are in dev and build tooling, not the deployed
-#    server. Both copies can run during `next build` in either app, but
-#    default Turbopack tracing does not use these JS tracing paths.
-#    The optional debug build-path flag can pass absolute `ignore` patterns
-#    to the direct copy, and non-Turbopack tracing does so inside @vercel/nft.
-#    CI and Vercel build checkout paths contain no braces and are not
-#    request, tenant or upload data.
+#    next@16.4.5 ships legacy glob in next/dist/compiled/glob and a copy in
+#    its compiled file tracer. Neither bundle has a version field. Exact
+#    glob versions, including the copy in @vercel/nft, are unverified.
+#    This entry does not remediate either copy. No deployed-server call
+#    was found in the reviewed code.
+#    The non-Turbopack paths for build tracing (including the webpack server
+#    plugin) and configured adapter packaging can reach NFT glob calls that
+#    pass absolute `ignore` patterns. The `--debug-build-paths` selector can
+#    pass absolute `ignore` patterns to the direct copy. Other direct calls pass
+#    no `ignore`: matching `outputFileTracingIncludes` in non-Turbopack
+#    builds, static-env inlining in non-Turbopack `generate` or `generate-env`
+#    mode, `experimental.optimizeCss` during build, and webpack dev handling
+#    of missing root layouts.
+#    Both apps use plain `next build` (Turbopack by default, `optimizeCss`
+#    unset), which invokes no glob calls at these sites.
+#    The GitHub Actions workspace observed in run 47990432997 was brace-free.
+#    Vercel's effective build and tracing paths were not verified.
 # Repository code does not import glob.
-# Revisit when Next.js ships fixed compiled copies, when a Jest, test-exclude
-# or babel-plugin-istanbul release admits a fixed glob or starts passing
-# `ignore`, when a local, CI or build checkout path contains braces, or when
-# this entry expires.
-reason = "The affected lockfile copies are dev-only and do not reach the affected glob path. Next's compiled copies run in dev and build tooling, not the deployed server. CI and Vercel build checkout paths contain no braces, the affected lockfile ranges exclude the fix, and Next's compiled copies cannot be overridden."
+# Revisit when either app switches to a non-Turbopack build (such as webpack),
+# uses `--debug-build-paths`, or enables `experimental.optimizeCss`; when
+# `pnpm why glob -r --prod` shows a glob below 14.0.6; when a Next.js upgrade
+# changes either compiled bundle; when a Jest, test-exclude or
+# babel-plugin-istanbul release admits a fixed glob or starts passing
+# `ignore`; when a local or CI checkout path contains braces; or when this
+# entry expires.
+reason = """
+The affected lockfile copies are dev-only and their callers pass no `ignore`, \
+so the affected glob path is not reached. The declared ranges exclude the \
+fixed version. Next's compiled copies are outside this scan and are not \
+remediated by this entry."""
 
 [[IgnoredVulns]]
 id = "GHSA-86h8-372j-hxmj"
