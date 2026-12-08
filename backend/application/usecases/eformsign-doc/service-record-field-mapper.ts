@@ -249,3 +249,78 @@ export function buildServiceRecordDocumentFields(input: {
 
     return fields;
 }
+
+interface ServiceRecordCaregiverAssignment {
+    id: string;
+    scheduleId: number | null;
+    employeeId: number | null;
+    employeeNameSnapshot: string | null;
+    startDate: Date;
+    endDate: Date;
+}
+
+function findAssignmentForDay(
+    assignments: ReadonlyArray<ServiceRecordCaregiverAssignment>,
+    employeeId: number | null,
+    serviceDate: Date,
+) {
+    return assignments.find((assignment) => (
+        (employeeId === null || assignment.employeeId === employeeId)
+        && assignment.startDate <= serviceDate
+        && assignment.endDate >= serviceDate
+    )) ?? null;
+}
+
+/** Split ordered days into consecutive runs using the vendor assignment rules. */
+export function groupServiceRecordDaysByCaregiver<D extends {
+    scheduleId: number | null;
+    employeeId: number | null;
+    employeeNameSnapshot: string | null;
+    serviceDate: Date;
+}>(record: {
+    assignments: ReadonlyArray<ServiceRecordCaregiverAssignment>;
+    days: ReadonlyArray<D>;
+}): Array<{
+    key: string;
+    assignmentId: string | null;
+    scheduleId: number | null;
+    employeeName: string;
+    days: D[];
+}> {
+    const assignmentsBySchedule = new Map(
+        record.assignments
+            .filter((assignment) => assignment.scheduleId !== null)
+            .map((assignment) => [assignment.scheduleId!, assignment]),
+    );
+    const groups: Array<{
+        key: string;
+        assignmentId: string | null;
+        scheduleId: number | null;
+        employeeName: string;
+        days: D[];
+    }> = [];
+
+    for (const day of record.days) {
+        const assignment = day.scheduleId
+            ? assignmentsBySchedule.get(day.scheduleId) ?? null
+            : findAssignmentForDay(record.assignments, day.employeeId, day.serviceDate);
+        const employeeName = day.employeeNameSnapshot
+            ?? assignment?.employeeNameSnapshot
+            ?? "미확인 제공인력";
+        const groupKey = assignment?.id
+            ?? `employee:${day.employeeId ?? "unknown"}:${employeeName}`;
+        let group = groups.at(-1);
+        if (!group || group.key !== groupKey) {
+            group = {
+                key: groupKey,
+                assignmentId: assignment?.id ?? null,
+                scheduleId: day.scheduleId ?? assignment?.scheduleId ?? null,
+                employeeName,
+                days: [],
+            };
+            groups.push(group);
+        }
+        group.days.push(day);
+    }
+    return groups;
+}
