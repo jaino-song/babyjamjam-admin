@@ -74836,6 +74836,192 @@
       "spec_mapping_note": "Registered codes only"
     },
     {
+      "id": "owner-2e217c8b7b40",
+      "path": "backend/application/services/client-end-date-change.service.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "Added by the client end-date rules work on this branch and discovered unclassified by the raw-error intake gate. Fully on-contract: every throw is a registered problem body. Stale preview or missing case source via writeTargetChanged() -> ConflictException(codeOnlyProblemBody SERVICE_RECORD_WRITE_TARGET_CHANGED) 409; no client facts for the caller branch -> NotFoundException(codeOnlyProblemBody RESOURCE_NOT_FOUND) 404; a supplied expected end date differs from the stored end date -> ConflictException(codeOnlyProblemBody SERVICE_RECORD_WRITE_TARGET_CHANGED) 409; an open case source is missing when loaded -> ConflictException(codeOnlyProblemBody SERVICE_RECORD_WRITE_TARGET_CHANGED) 409. The codes are registered in packages/shared/src/errors/problem-details.ts.",
+      "seams": [
+        {
+          "line": 1,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 29,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "client-end-date-rules-intake",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-CORE-01",
+        "EM-ARCH-01"
+      ],
+      "public_codes": [],
+      "outcome_evidence": null,
+      "consumer_paths": [
+        "HTTP client.controller (previewEndDateChange)",
+        "HTTP client.controller (update) via ClientService and ServiceRecordEndDateChangeService"
+      ],
+      "test_evidence": [
+        "backend/test/services/client-end-date-change.service.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Registered codes only"
+    },
+    {
+      "id": "owner-6aa2764f9620",
+      "path": "backend/application/services/service-record-end-date-change.service.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "Added by the client end-date rules work on this branch and discovered unclassified by the raw-error intake gate. Fully on-contract: every throw is a registered problem body. Stale decision or changed trim state via staleDecision() -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; the confirmed request is not an end-date-only change -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; the recalculated kind or decision key differs from the submitted decision -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; TRIM classification has no trim plan -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; non-TRIM classification has no session count -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; SLIDE classification has no slide plan -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; a slide case has no loaded source -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; a trim case is missing, requires migration review, has a usable revision or document version, or has a changed session count -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; trimming a case with a current revision without an actor -> ConflictException(codeOnlyProblemBody REQUEST_CONFLICT) 409; a locked day is above the proposed trimmed session count -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; the stored planned vector is unreadable -> ConflictException(codeOnlyProblemBody SERVICE_RECORD_PLANNED_DATE_UNAVAILABLE) 409; appending the trim revision is blocked -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; appending the trim revision reports an unreadable result -> ConflictException(codeOnlyProblemBody REQUEST_CONFLICT) 409. The codes are registered in packages/shared/src/errors/problem-details.ts.",
+      "seams": [
+        {
+          "line": 3,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 111,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 113,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 117,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 128,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 172,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 176,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 183,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 217,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 218,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "client-end-date-rules-intake",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-CORE-01",
+        "EM-ARCH-01"
+      ],
+      "public_codes": [],
+      "outcome_evidence": null,
+      "consumer_paths": [
+        "HTTP client.controller (update) via ClientService"
+      ],
+      "test_evidence": [
+        "backend/test/services/service-record-end-date-change.service.spec.ts",
+        "backend/test/services/client.service.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Registered codes only"
+    },
+    {
       "id": "owner-202b8665a89c",
       "path": "backend/application/usecases/service-record/service-record-edit-agent-capabilities.provider.ts",
       "root": "backend/application/",

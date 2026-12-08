@@ -1,3 +1,5 @@
+import type { ClientEndDateChangeDecision } from "@babyjamjam/shared/types/service-record";
+
 // Employee summary for client responses
 export interface EmployeeSummary {
     id: number;
@@ -199,7 +201,7 @@ export interface LegacyRecordBinding {
     babyOrdinal: number;
 }
 
-export type UpdateClientDto = UpdateClientFields & (
+export type UpdateClientDto = UpdateClientFields & { endDateChange?: ClientEndDateChangeDecision } & (
     | (LegacyClientProviders & { legacyRecordBinding?: never })
     | (AllocationProviders & { expectedAllocationVersion: string; legacyRecordBinding?: LegacyRecordBinding })
 );

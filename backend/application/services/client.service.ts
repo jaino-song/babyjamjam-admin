@@ -1,4 +1,5 @@
 import { readBackfilledScalarHousehold } from "application/policies/baby-record-provenance.policy";
+import type { ClientEndDateChangeDecision } from "@babyjamjam/shared/types/service-record";
 import type { StartDateChangeMode } from "@babyjamjam/shared/types/start-date-change";
 import { BadRequestException, ConflictException, Injectable, Inject, InternalServerErrorException, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
@@ -58,7 +59,10 @@ import {
 } from "application/policies/employee-assignment-eligibility.policy";
 import { codeOnlyProblemBody, codeOnlyProblemException, problemBody, uncertainProblemBody } from "application/utils/problem-bodies";
 import {
+    assertCorrectedSchedulePeriodsDoNotOverlap,
     assertNoActiveEmployeeScheduleOverlap,
+    CLIENT_LIVE_SCHEDULE_ORDER,
+    clientLiveScheduleWhere,
     employeeScheduleHandoverPeriod,
     employeeScheduleReplacementEndDate,
     lockEmployeesForScheduleWrite,
@@ -122,6 +126,7 @@ import {
     servicePeriodSessionCount,
 } from "./service-record-period-mismatch.service";
 import { ServiceRecordStartDateChangeService } from "./service-record-start-date-change.service";
+import { isEndDateOnlyChange, ServiceRecordEndDateChangeService } from "./service-record-end-date-change.service";
 import { SystemSettingService } from "./system-setting.service";
 import { permitsRecordLinkRecovery, recordLinkClientStatus, type RecordLinkStatusInputs } from "infrastructure/database/repositories/record-link-recovery.repository";
 import { MessageAutomationBranchLockService } from "./message-automation-branch-lock.service";
@@ -330,6 +335,7 @@ export class ClientService {
         @Optional() private readonly messageAutomationBranchLockService?: MessageAutomationBranchLockService,
         @Optional() private readonly serviceRecordStartDateChangeService?: ServiceRecordStartDateChangeService,
         @Optional() private readonly adminAudit?: AdminAuditEventWriter,
+        @Optional() private readonly serviceRecordEndDateChangeService?: ServiceRecordEndDateChangeService,
     ) {}
 
     /**
@@ -2206,6 +2212,8 @@ export class ClientService {
          * to update.
          */
         expectedEndDate?: string | null;
+        endDateChange?: ClientEndDateChangeDecision;
+        requireEndDateDecision?: boolean;
         /**
          * Companion of `expectedEndDate` for a date computed on the client's own
          * service days: the locked client row's Saturday / Sunday / holiday flags
@@ -2251,8 +2259,11 @@ export class ClientService {
             }
         }
 
+        const decided = params.endDateChange !== undefined;
         const hasRequestedUpdate = Object.entries(params).some(
-            ([field, value]) => field !== "expectedEndDate" && field !== "expectedServiceDays" && value !== undefined,
+            ([field, value]) => field !== "expectedEndDate" && field !== "expectedServiceDays"
+                && field !== "endDateChange" && field !== "requireEndDateDecision"
+                && !(decided && field === "actorUserId") && value !== undefined,
         );
         if (!hasRequestedUpdate) {
             const existingPhone = normalizePhone(existingClient.phone);
@@ -2260,6 +2271,9 @@ export class ClientService {
                 await this.linkContractDocumentsByPhone(branchid, existingClient, existingPhone);
             }
             return this.attachAllocation(branchid, existingClient);
+        }
+        if (decided && !this.serviceRecordEndDateChangeService) {
+            throw new InternalServerErrorException(uncertainProblemBody("INTERNAL_ERROR"));
         }
 
         const hasPricingUpdate = params.voucherClient !== undefined
@@ -2279,8 +2293,8 @@ export class ClientService {
             : null;
         assertAllowedServiceStatus(params.serviceStatus);
         await assertAllowedClientArea(this.prismaService, branchid, params.areaId);
-        const startDateUpdate = params.startDate === undefined ? undefined : parseClientDate(params.startDate, "startDate");
-        const endDateUpdate = params.endDate === undefined ? undefined : parseClientDate(params.endDate, "endDate");
+        const requestedStartDate = params.startDate === undefined ? undefined : parseClientDate(params.startDate, "startDate");
+        const requestedEndDate = params.endDate === undefined ? undefined : parseClientDate(params.endDate, "endDate");
         // Parsed the same way as the service period above and as create() does,
         // rather than with a raw `new Date`: that reads "2026-08" as 1 August
         // and hands anything it cannot parse to Prisma as an Invalid Date. Both
@@ -2307,38 +2321,63 @@ export class ClientService {
             ? undefined
             : normalizePhone(params.phone);
 
-        const mergedServicePeriod = mergeAndValidateClientServicePeriod(existingClient, {
-            startDate: startDateUpdate,
-            endDate: endDateUpdate,
-        });
-        const hasDateUpdate = params.startDate !== undefined || params.endDate !== undefined;
-        // SAVED computation: validates and persists the duration. The same
-        // calendar instance is reused for the locked re-check below.
+        const requested = {
+            startDate: requestedStartDate,
+            endDate: requestedEndDate,
+            duration: params.duration,
+            allowSaturdayService: params.allowSaturdayService,
+            allowSundayService: params.allowSundayService,
+            allowHolidayService: params.allowHolidayService,
+            startDateChangeMode: params.startDateChangeMode,
+            hasAllocationInput: configured,
+        };
+        const decisionCandidate = params.requireEndDateDecision === true && !decided
+            && isEndDateOnlyChange({
+                currentClient: existingClient, requested,
+            });
+        let preflightPeriodError: BadRequestException | undefined;
+        const checkPreflightPeriod = <T>(check: () => T): T | undefined => {
+            try {
+                return check();
+            } catch (error) {
+                if (!decisionCandidate || !(error instanceof BadRequestException)) throw error;
+                preflightPeriodError = error;
+                return undefined;
+            }
+        };
+        const mergedServicePeriod = checkPreflightPeriod(() => mergeAndValidateClientServicePeriod(
+            existingClient, decided ? {} : { startDate: requestedStartDate, endDate: requestedEndDate },
+        ));
+        // Load the branch calendar before the lock, including when the period
+        // check failed but the locked classifier still needs to run.
         const calendar = await this.holidayCalendar.forBranch(branchid, { fresh: true });
-        // Duration is judged on the client's effective service days (current
-        // flags with this patch applied); `calendar` itself stays the plain
-        // branch calendar for the lifecycle calls.
-        const derivedDuration = deriveClientDuration(
-            mergedServicePeriod.startDate,
-            mergedServicePeriod.endDate,
-            calendar.withServiceDays(mergeServiceDayPolicy(existingClient, params)),
-        );
-        assertClientDurationMatchesDates(params.duration, derivedDuration, params.allowBusinessDayMismatch);
-        if (hasDateUpdate && params.duration === null && derivedDuration !== null) {
-            throw new BadRequestException(clientProblemBody("CLIENT_DURATION_OUT_OF_RANGE", {
-                pointer: "/duration",
-                code: "OUT_OF_RANGE",
-                detail: clientDurationOutOfRangeMessage(derivedDuration),
-                location: "body",
-            }));
-        }
-        if (hasDateUpdate && derivedDuration === null && params.duration !== undefined && params.duration !== null) {
-            throw new BadRequestException(clientProblemBody("CLIENT_DURATION_NEEDS_SERVICE_PERIOD", {
-                pointer: "/duration",
-                code: "REQUIRED",
-                detail: CLIENT_DURATION_NEEDS_SERVICE_PERIOD_MESSAGE,
-                location: "body",
-            }));
+        if (mergedServicePeriod) {
+            checkPreflightPeriod(() => {
+                const hasDateUpdate = params.startDate !== undefined || params.endDate !== undefined;
+                // Duration uses the patched service days; lifecycle calls reuse the plain branch calendar.
+                const derivedDuration = deriveClientDuration(
+                    mergedServicePeriod.startDate,
+                    mergedServicePeriod.endDate,
+                    calendar.withServiceDays(mergeServiceDayPolicy(existingClient, params)),
+                );
+                assertClientDurationMatchesDates(params.duration, derivedDuration, params.allowBusinessDayMismatch || decided);
+                if (hasDateUpdate && params.duration === null && derivedDuration !== null) {
+                    throw new BadRequestException(clientProblemBody("CLIENT_DURATION_OUT_OF_RANGE", {
+                        pointer: "/duration",
+                        code: "OUT_OF_RANGE",
+                        detail: clientDurationOutOfRangeMessage(derivedDuration),
+                        location: "body",
+                    }));
+                }
+                if (hasDateUpdate && derivedDuration === null && params.duration !== undefined && params.duration !== null) {
+                    throw new BadRequestException(clientProblemBody("CLIENT_DURATION_NEEDS_SERVICE_PERIOD", {
+                        pointer: "/duration",
+                        code: "REQUIRED",
+                        detail: CLIENT_DURATION_NEEDS_SERVICE_PERIOD_MESSAGE,
+                        location: "body",
+                    }));
+                }
+            });
         }
         // duration is the contracted session count and is authoritative once
         // set: a supplied value always wins and is never overwritten by the
@@ -2368,8 +2407,8 @@ export class ClientService {
 
         const writeTransaction = async (transaction: Prisma.TransactionClient): Promise<void> => {
             if (params.eDocId !== undefined) await this.lockPointerWriteClients(transaction, branchid, id, [], [], params.eDocId);
-            // Internal callers can claim their source decision atomically with this write.
-            await beforeWrite?.(transaction);
+            // Internal callers can claim their source decision atomically with a valid write.
+            if (!preflightPeriodError) await beforeWrite?.(transaction);
             // Always serialize client-owned service-record state before any
             // update write. The policy rereads historical schedules after the
             // client lock and locks their complete employee union, plus any
@@ -2457,6 +2496,30 @@ export class ClientService {
             ) {
                 throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
             }
+            const endDateChangeInput = {
+                branchId: branchid,
+                clientId: id,
+                currentClient,
+                requested,
+                calendar,
+            };
+            if (params.requireEndDateDecision === true && params.endDateChange === undefined) {
+                if (!this.serviceRecordEndDateChangeService) {
+                    throw new InternalServerErrorException(uncertainProblemBody("INTERNAL_ERROR"));
+                }
+                if (await this.serviceRecordEndDateChangeService.requiresDecisionInTransaction(transaction, endDateChangeInput)) {
+                    throw new ConflictException(codeOnlyProblemBody("CLIENT_END_DATE_CHANGE_DECISION_REQUIRED"));
+                }
+            }
+            if (preflightPeriodError) throw preflightPeriodError;
+            // A decided save has already checked the optional provider before opening the transaction.
+            const resolved = params.endDateChange === undefined ? null
+                : await this.serviceRecordEndDateChangeService!.resolveInTransaction(transaction, {
+                    ...endDateChangeInput, decision: params.endDateChange,
+                });
+            const endDateOnly = resolved != null && resolved.kind !== "SLIDE";
+            const startDateUpdate = endDateOnly ? undefined : resolved?.startDate ?? requestedStartDate;
+            const endDateUpdate = requestedEndDate;
             const lockedMergedServicePeriod = mergeAndValidateClientServicePeriod(currentClient, {
                 startDate: startDateUpdate,
                 endDate: endDateUpdate,
@@ -2488,7 +2551,7 @@ export class ClientService {
             assertClientDurationMatchesDates(
                 params.duration,
                 lockedDerivedDuration,
-                params.allowBusinessDayMismatch,
+                params.allowBusinessDayMismatch || resolved != null,
             );
             if (lockedHasDateUpdate && params.duration === null && lockedDerivedDuration !== null) {
                 throw new BadRequestException(clientProblemBody("CLIENT_DURATION_OUT_OF_RANGE", {
@@ -2527,14 +2590,16 @@ export class ClientService {
                 || (["allowSaturdayService", "allowSundayService", "allowHolidayService"] as const).some(
                     field => params[field] !== undefined && params[field] !== (currentClient[field] ?? false))
             )) legacyRecordBindingConflict("schedule");
-            const startDateChangeDecision = await this.serviceRecordLifecycleService?.validatePeriodChange({
-                branchId: branchid,
-                clientId: id,
-                startDate: startDateUpdate,
-                endDate: endDateUpdate,
-                duration,
-                startDateChangeMode: params.startDateChangeMode,
-            }, transaction);
+            const startDateChangeDecision = resolved?.kind === "SLIDE"
+                ? resolved.startDateChangeDecision
+                : await this.serviceRecordLifecycleService?.validatePeriodChange({
+                    branchId: branchid,
+                    clientId: id,
+                    startDate: startDateUpdate,
+                    endDate: endDateUpdate,
+                    duration,
+                    startDateChangeMode: params.startDateChangeMode,
+                }, transaction);
             if (startDateChangeDecision && !this.serviceRecordStartDateChangeService) {
                 throw new InternalServerErrorException(uncertainProblemBody("INTERNAL_ERROR"));
             }
@@ -2579,8 +2644,8 @@ export class ClientService {
                     ? await planLegacyClientAllocation(transaction, snapshot, params, true) : null;
             const currentSchedule = employeeChanged || allocation || (snapshot && lockedHasDateUpdate)
                 ? await transaction.employee_schedule.findFirst({
-                    where: { clientId: id, branchId: branchid, replaced: false, ...(snapshot ? { terminatedAt: null } : {}) },
-                    orderBy: { id: "desc" },
+                    where: snapshot ? clientLiveScheduleWhere(scope) : { clientId: id, branchId: branchid, replaced: false },
+                    orderBy: CLIENT_LIVE_SCHEDULE_ORDER,
                 })
                 : null;
             let lockedBinding: AuditedLegacyRecordBinding | undefined;
@@ -2666,6 +2731,14 @@ export class ClientService {
             const employeeIds = allocation?.providers.map(({ employeeId }) => employeeId);
             if (handoverNeeded || teamChanged || (configured && allocation && !allocation.unchanged && primary !== null)) {
                 if (startDateChangeDecision && handoverNeeded && !configured) throw manualScheduleConflict();
+                if (endDateOnly && snapshot && handoverNeeded) {
+                    throw new ConflictException(problemBody("REQUEST_CONFLICT", {
+                        pointer: "/endDateChange",
+                        code: "INVALID_VALUE",
+                        detail: "종료일 변경과 제공인력 변경은 따로 저장해 주세요.",
+                        location: "body",
+                    }));
+                }
                 if (primary === null && (!configured || !configuredPreBooking)) {
                     throw new BadRequestException(problemBody("VALIDATION_FAILED", {
                         pointer: configured ? "/providers" : "/primaryEmployeeId",
@@ -2698,7 +2771,7 @@ export class ClientService {
             const alignConfiguredPeriod = snapshot && currentSchedule && !handoverNeeded && !startDateChangeDecision
                 && lockedHasDateUpdate && lockedMergedServicePeriod.startDate && lockedMergedServicePeriod.endDate;
             const alignment = alignConfiguredPeriod ? {
-                startDate: configuredPreBooking || startDateUpdate !== undefined ? startDate : currentSchedule.startDate,
+                startDate: !endDateOnly && (configuredPreBooking || startDateUpdate !== undefined) ? startDate : currentSchedule.startDate,
                 endDate: configuredPreBooking || endDateUpdate !== undefined ? endDate : currentSchedule.endDate,
             } : null;
             const alignSchedule = alignment && currentSchedule && (
@@ -2806,6 +2879,10 @@ export class ClientService {
                     newStartDate: startDateUpdate ?? null,
                     actorUserId: params.actorUserId,
                     calendar,
+                    ...(resolved?.kind === "SLIDE" ? {
+                        validateCorrectedPeriods: (periods) =>
+                            assertCorrectedSchedulePeriodsDoNotOverlap(transaction, { ...scope, periods }),
+                    } : {}),
                     ...(deferDateIntents ? {
                         allocationSave: {
                             clientPeriod: {
@@ -2825,6 +2902,18 @@ export class ClientService {
                     } : {}),
                 })
                 : null;
+            if (resolved?.kind === "TRIM") {
+                await this.serviceRecordEndDateChangeService!.applyTrimInTransaction(transaction, {
+                    branchId: branchid,
+                    clientId: id,
+                    trim: resolved.classification.trim ?? [],
+                    actorUserId: params.actorUserId,
+                    calendar,
+                    // A resolved TRIM requires a non-null requested end date.
+                    endDate: endDateUpdate!.toISOString().slice(0, 10),
+                    previousEndDate: currentClient.endDate?.toISOString().slice(0, 10) ?? null,
+                });
+            }
             if (configured && allocation) await saveStaffing(finalPeriod);
             if (configured && allocation && !allocation.unchanged && !configuredPreBooking) {
                 const finalScheduleId = handoverNeeded ? createdScheduleId : currentSchedule?.id ?? null;
@@ -2851,7 +2940,8 @@ export class ClientService {
                 ? await this.serviceRecordLifecycleService?.ensureAllForClient(id, transaction, calendar, lockedBinding.caseId)
                 : await this.serviceRecordLifecycleService?.ensureAllForClient(id, transaction, calendar)) ?? [];
             for (const record of syncedRecords) {
-                const required = startDateChange?.restoreByCase?.get(record.id)
+                const required = resolved?.sessionCounts.get(record.id)
+                    ?? startDateChange?.restoreByCase?.get(record.id)
                     ?? (syncedRecords.length === 1 ? startDateChange?.restoreRequiredSessionCount : null);
                 if (required != null && record.requiredSessionCount !== required) {
                     await transaction.service_record_case.update({
