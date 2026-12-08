@@ -1,7 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createProblemDetails } from "@babyjamjam/shared";
-import type { ClientEndDateChangePreview, ServiceRecordPlannedSession } from "@babyjamjam/shared/types/service-record";
+import type { ClientEndDateChangePreview } from "@babyjamjam/shared/types/service-record";
 import type { AxiosResponse } from "axios";
 
 import { clientsApi } from "@/features/clients/api/clients.api";
@@ -77,34 +76,6 @@ const slide: ClientEndDateChangePreview = {
   sessionCount: 10,
   refusal: null,
   preview: null,
-};
-const removedSession: ServiceRecordPlannedSession = {
-  sessionIndex: 10, serviceDate: before.endDate, originalDate: before.endDate, assignmentId: "assignment",
-  scheduleId: 1, employeeId: 11, provenanceVersion: "1",
-};
-const trim: ClientEndDateChangePreview = {
-  ...slide,
-  kind: "TRIM",
-  period: { before, after },
-  decisionKey: "trim-key",
-  preview: {
-    requiredSessionCount: 10,
-    before: { ...before, sessions: [removedSession] },
-    after: { ...after, sessions: [] },
-    removedSessionIndexes: [10],
-    sessionCount: { before: 10, after: 9 },
-    contentChanges: { headerChanged: false, changedSessionIndexes: [] },
-    impactedAssignments: [],
-    blockingReasons: [],
-    signatureMetadata: { treatment: "preserve_existing", evidence: "observed", sessions: [] },
-    documentScope: {
-      evidence: "observed",
-      serviceRecordSnapshot: { documentIds: [], snapshotVersion: null, chunks: [] },
-      currentRevision: { id: null, revisionNumber: null, formVersion: null },
-      form: { version: null },
-      contract: { currentDocumentId: null, stage: null },
-    },
-  },
 };
 
 const answer = (data: ClientEndDateChangePreview) => ({ data } as AxiosResponse<ClientEndDateChangePreview>);
@@ -194,6 +165,14 @@ async function confirmSlide() {
   await click(within(modal).getByRole("button", { name: "수정" }));
 }
 
+async function confirmDurationWithoutEndDatePreview() {
+  expect(preview).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog", { name: /^(서비스 기간 변경|수정 내용 확인)$/ })).not.toBeInTheDocument();
+  expect(mockUpdateClient).not.toHaveBeenCalled();
+  const modal = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
+  await click(within(modal).getByRole("button", { name: "확인" }));
+}
+
 beforeEach(() => {
   useClientWizardStore.getState().reset();
   jest.mocked(api.get).mockReset();
@@ -221,44 +200,30 @@ it("E1 saves just the service period and decision for an end-date-only edit", as
   expectPreviewRequest();
 });
 
-it("E2 sends the changed primary provider with the TRIM decision and stays editable on conflict", async () => {
-  preview.mockResolvedValue(answer(trim));
-  mockUpdateClient.mockRejectedValueOnce({
-    response: {
-      status: 409,
-      data: createProblemDetails({
-        code: "REQUEST_CONFLICT", requestId: "req-end-date-allocation", outcome: "NOT_APPLIED",
-        errors: [{ pointer: "/endDateChange", code: "INVALID_VALUE", location: "body", detail: "Rejected field" }],
-      }),
-    },
-  });
+it("E2 saves the changed primary provider with the end date after confirming the duration", async () => {
   await open(confirmed());
   go(1);
   change(screen.getByRole("combobox", { name: "주 제공인력" }), "15");
   await changeEndAndSave();
 
-  expectPreviewRequest();
-  expect(mockUpdateClient).not.toHaveBeenCalled();
-  const modal = await screen.findByRole("dialog", { name: "수정 내용 확인" });
-  await click(within(modal).getByRole("button", { name: "수정 확정" }));
+  await confirmDurationWithoutEndDatePreview();
 
   expect(mockUpdateClient).toHaveBeenCalledTimes(1);
   expect(mockUpdateClient).toHaveBeenCalledWith({
     id: 7,
     dto: expect.objectContaining({
       ...periodBody,
+      allowBusinessDayMismatch: true,
       providers: [{ slot: 0, employeeId: 15 }, { slot: 1, employeeId: 12 }],
       babyAssignments: [{ babyId: "saved-1", providerSlot: 0 }, { babyId: "saved-2", providerSlot: 1 }],
       expectedAllocationVersion: "opening-version",
-      endDateChange: { kind: "TRIM", decisionKey: "trim-key" },
     }),
   });
-  expect(await screen.findByText("종료일 변경과 제공인력 변경은 따로 저장해 주세요.")).toBeVisible();
-  expect(saveButton()).toBeEnabled();
-  expectPreviewRequest();
+  expect(mockUpdateClient.mock.calls[0][0].dto).not.toHaveProperty("endDateChange");
+  expect(preview).not.toHaveBeenCalled();
 });
 
-it("E3 confirms the baby reduction once before the end-date decision and saves both in one request", async () => {
+it("E3 confirms the baby reduction once before the duration and saves both changes in one request", async () => {
   const client = quadruplets();
   await open(client);
   go(1);
@@ -271,10 +236,8 @@ it("E3 confirms the baby reduction once before the end-date decision and saves b
   expect(mockUpdateClient).not.toHaveBeenCalled();
   await click(within(retirement).getByRole("button", { name: "확인" }));
 
-  expectPreviewRequest();
   expect(screen.queryByRole("dialog", { name: retirementTitle })).not.toBeInTheDocument();
-  expect(mockUpdateClient).not.toHaveBeenCalled();
-  await confirmSlide();
+  await confirmDurationWithoutEndDatePreview();
 
   expect(screen.queryByRole("dialog", { name: retirementTitle })).not.toBeInTheDocument();
   expect(mockUpdateClient).toHaveBeenCalledTimes(1);
@@ -282,6 +245,7 @@ it("E3 confirms the baby reduction once before the end-date decision and saves b
     id: 7,
     dto: expect.objectContaining({
       ...periodBody,
+      allowBusinessDayMismatch: true,
       babyCount: 4,
       providers: client.providers,
       babyAssignments: [
@@ -291,8 +255,8 @@ it("E3 confirms the baby reduction once before the end-date decision and saves b
         { babyId: "saved-4", providerSlot: 2 },
       ],
       expectedAllocationVersion: "opening-version",
-      endDateChange: { kind: "SLIDE", decisionKey: "slide-key" },
     }),
   });
-  expectPreviewRequest();
+  expect(mockUpdateClient.mock.calls[0][0].dto).not.toHaveProperty("endDateChange");
+  expect(preview).not.toHaveBeenCalled();
 });

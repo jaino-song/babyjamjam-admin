@@ -1478,8 +1478,11 @@ export default function NewClientPage() {
         setPendingDurationConfirmation(null);
         return;
       }
+      const allocation = submittedAllocation && allocationVersion
+        ? { ...submittedAllocation, expectedAllocationVersion: allocationVersion }
+        : undefined;
       const endDate = currentForm.endDate;
-      if (editingClientId !== null && editBaseline && endDate && isEndDateOnlyChange(editBaseline, currentForm)) {
+      if (editingClientId !== null && editBaseline && endDate && !allocation && isEndDateOnlyChange(editBaseline, currentForm)) {
         if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
         if (decision?.endDate === endDate) {
           appliedDecision = decision;
@@ -1551,9 +1554,7 @@ export default function NewClientPage() {
                 : editBaseline.secondaryEmployeeId,
           },
           allowBusinessDayMismatch: hasMismatch && confirmedPeriod === periodKey,
-          allocation: submittedAllocation && allocationVersion
-            ? { ...submittedAllocation, expectedAllocationVersion: allocationVersion }
-            : undefined,
+          allocation,
         });
         if (appliedDecision) {
           const { kind, decisionKey } = appliedDecision;
