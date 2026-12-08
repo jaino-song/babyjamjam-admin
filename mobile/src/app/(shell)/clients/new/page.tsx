@@ -90,6 +90,7 @@ import {
 } from "@/lib/validations/field-message";
 import { resolveVoucherLookupYear } from "./voucher-year";
 import { calendarYearsForDates, getServiceDateDurationCheck } from "@/components/app/clients/duration-mismatch";
+import { holdServicePeriod, slideServicePeriodEnd, type HeldServicePeriod } from "@/components/app/clients/service-period-slide";
 import {
   CLIENT_WIZARD_ERROR_SUMMARY_ID,
   getClientWizardFieldStep,
@@ -336,10 +337,12 @@ export default function NewClientPage() {
   );
   const serviceDaysKey = `${serviceDays.saturday ? 1 : 0}${serviceDays.sunday ? 1 : 0}${serviceDays.holiday ? 1 : 0}`;
   const serviceCalendar = useMemo(() => calendar.withServiceDays(serviceDays), [calendar, serviceDays]);
-  const calendarRef = useRef(serviceCalendar);
-  calendarRef.current = serviceCalendar;
-  const endDateCalcSkippedRef = useRef(false);
+  const calendarRef = useRef({ base: calendar, service: serviceCalendar, serviceDays });
+  calendarRef.current = { base: calendar, service: serviceCalendar, serviceDays };
+  const endDateCalcSkippedRef = useRef<"start" | "duration" | "service-days" | null>(null);
   const autoEndDateRef = useRef<string | null>(null);
+  const heldServicePeriodRef = useRef<HeldServicePeriod | null>(null);
+  const autoDayCountRef = useRef<number | null>(null);
   const [isRefreshingCalendar, setIsRefreshingCalendar] = useState(false);
   const [calendarSaveFailed, setCalendarSaveFailed] = useState(false);
   const [calendarSaveMessage, setCalendarSaveMessage] = useState<string | null>(null);
@@ -478,6 +481,8 @@ export default function NewClientPage() {
     contractPrefillRef.current = {};
     openingTablePricesRef.current = null;
     previousServicePeriodRef.current = null;
+    heldServicePeriodRef.current = null;
+    autoDayCountRef.current = null;
     submissionInFlightRef.current = false;
     setIsRefreshingCalendar(false);
     setPendingDurationConfirmation(null);
@@ -513,6 +518,8 @@ export default function NewClientPage() {
     hasUserEditedServicePeriodRef.current = false;
     serviceDaysEditedRef.current = false;
     previousServicePeriodRef.current = null;
+    heldServicePeriodRef.current = null;
+    autoDayCountRef.current = null;
     setPendingDurationConfirmation(null);
     reset();
     resetFieldMessages();
@@ -564,7 +571,9 @@ export default function NewClientPage() {
     hasUserEditedServicePeriodRef.current = false;
     serviceDaysEditedRef.current = false;
     previousServicePeriodRef.current = null;
-    editBaselineRef.current = {
+    heldServicePeriodRef.current = null;
+    autoDayCountRef.current = null;
+    const baseline = {
       name: editingClient.name,
       // Normalized exactly like `currentForm` in handleComplete, so an untouched field compares equal.
       birthday: (normalizeBirthdayIsoDate(editingClient.birthday) ?? editingClient.birthday ?? "") || null,
@@ -589,8 +598,14 @@ export default function NewClientPage() {
       allowHolidayService: editingClient.allowHolidayService ?? false,
       serviceStatus: editingClient.serviceStatus ?? "pre_booking",
       areaId: editingClient.areaId ?? "",
-    };
+    } satisfies ClientUpdateFormFields;
 
+    editBaselineRef.current = baseline;
+    heldServicePeriodRef.current = holdServicePeriod(baseline.startDate, baseline.endDate, {
+      saturday: baseline.allowSaturdayService,
+      sunday: baseline.allowSundayService,
+      holiday: baseline.allowHolidayService,
+    });
     setField("name", editingClient.name);
     setField("birthday", normalizeBirthdayIsoDate(editingClient.birthday) ?? editingClient.birthday ?? "");
     setField("dueDate", normalizeIsoDate(editingClient.dueDate));
@@ -673,9 +688,23 @@ export default function NewClientPage() {
     if (!hydratedStore.fullPrice && prefill.fullPrice) setContractField("fullPrice", prefill.fullPrice);
     if (!hydratedStore.grant && prefill.grant) setContractField("grant", prefill.grant);
     if (!hydratedStore.actualPrice && prefill.actualPrice) setContractField("actualPrice", prefill.actualPrice);
-    if (!hydratedStore.startDate && prefill.startDate) setContractField("startDate", toIsoDate(prefill.startDate));
-    if (!hydratedStore.endDate && prefill.endDate && !hasUserEditedServicePeriodRef.current) {
-      setContractField("endDate", toIsoDate(prefill.endDate));
+    const prefilledStartDate = !hydratedStore.startDate && prefill.startDate
+      ? toIsoDate(prefill.startDate) : undefined;
+    const prefilledEndDate = !hydratedStore.endDate && prefill.endDate && !hasUserEditedServicePeriodRef.current
+      ? toIsoDate(prefill.endDate) : undefined;
+    if (prefilledStartDate !== undefined) setContractField("startDate", prefilledStartDate);
+    if (prefilledEndDate !== undefined) setContractField("endDate", prefilledEndDate);
+    if (prefilledStartDate !== undefined || prefilledEndDate !== undefined) {
+      const held = holdServicePeriod(
+        prefilledStartDate ?? hydratedStore.startDate,
+        prefilledEndDate ?? hydratedStore.endDate,
+        {
+          saturday: hydratedStore.allowSaturdayService,
+          sunday: hydratedStore.allowSundayService,
+          holiday: hydratedStore.allowHolidayService,
+        },
+      );
+      if (held) heldServicePeriodRef.current = held;
     }
     if (hydratedStore.primaryEmployeeId == null && primaryEmployee) setField("primaryEmployeeId", primaryEmployee.id);
     if (hydratedStore.secondaryEmployeeId == null && secondaryEmployee) setField("secondaryEmployeeId", secondaryEmployee.id);
@@ -836,6 +865,7 @@ export default function NewClientPage() {
   // change clears it, so it can never be a stale leftover.
   const storedDuration = store.duration != null && store.duration > 0 ? store.duration : null;
   const chosenDuration = effectiveDuration ?? storedDuration;
+  const autoEndDateDurationTrigger = isEditMode ? chosenDuration : effectiveDuration;
   // The prices of the picked voucher type failed to load (no period can be picked).
   const isVoucherPriceUnavailable = store.voucherClient && Boolean(store.type) && isVoucherPriceError;
 
@@ -925,48 +955,67 @@ export default function NewClientPage() {
 
   // 시작일(YYYY-MM-DD) + 바우처 기간이 정해지면 평일(주말+지점 휴일 캘린더 기준 공휴일 제외)로 종료일 자동 계산.
   // 사용자가 종료일을 수동 편집해도 startDate/duration이 다시 바뀌어야만 덮어쓴다.
-  // 재계산 시점은 가격표 기준 기간(effectiveDuration) 변화로 감지하고, 계산에는 저장될 기간(chosenDuration)을 쓴다:
-  // 현재 가격표에 없는 기존 기간도 서비스 요일 변경에 따라 재계산되어야 한다.
+  // 편집에서는 가격표를 다시 불러와도 선택한 기간이 그대로면 재계산하지 않는다.
+  // 생성에서는 가격표가 처음 준비됐을 때도 재계산한다.
   // 종료일은 저장되는 값이라 지점 캘린더가 로드된 뒤에만 계산한다. 로드 중에 건너뛴 계산은
   // 캘린더가 준비되는 순간 한 번만 실행하고, 캘린더 객체/버전이 바뀌어도 다시 계산하지 않는다.
   useEffect(() => {
     const previousServicePeriod = previousServicePeriodRef.current;
-    const servicePeriodChanged = previousServicePeriod === null
-      || previousServicePeriod.startDate !== store.startDate
-      || previousServicePeriod.duration !== effectiveDuration
-      || previousServicePeriod.serviceDaysKey !== serviceDaysKey;
+    const pending = endDateCalcSkippedRef.current;
+    const reason = previousServicePeriod === null || previousServicePeriod.duration !== autoEndDateDurationTrigger || pending === "duration"
+      ? "duration"
+      : previousServicePeriod.startDate !== store.startDate
+        ? "start"
+        : pending ?? (previousServicePeriod.serviceDaysKey !== serviceDaysKey ? "service-days" : null);
     previousServicePeriodRef.current = {
       startDate: store.startDate,
-      duration: effectiveDuration,
+      duration: autoEndDateDurationTrigger,
       serviceDaysKey,
     };
-    if (!servicePeriodChanged && !endDateCalcSkippedRef.current) return;
+    if (!reason) return;
+    // Hydration can also produce a "duration" reason, but its loaded period is authoritative.
+    if (isEditMode && reason === "duration" && hasUserEditedServicePeriodRef.current) {
+      heldServicePeriodRef.current = null;
+      autoDayCountRef.current = null;
+    }
     if (!store.startDate || !chosenDuration) {
-      endDateCalcSkippedRef.current = false;
+      endDateCalcSkippedRef.current = null;
       setEndDateUnsupported(false);
       return;
     }
     // Only once the whole date has been typed — a half-entered one would
     // otherwise keep recomputing the end date under the user's cursor.
     if (!isStrictIsoDate(store.startDate)) {
-      endDateCalcSkippedRef.current = false;
+      endDateCalcSkippedRef.current = null;
       setEndDateUnsupported(false);
       return;
     }
     // Existing and explicitly prefilled periods are authoritative until the
     // operator changes the start date or duration in this form.
     if (!hasUserEditedServicePeriodRef.current && !serviceDaysEditedRef.current && store.endDate) {
-      endDateCalcSkippedRef.current = false;
+      endDateCalcSkippedRef.current = null;
       return;
     }
     if (!calendarReady) {
-      endDateCalcSkippedRef.current = true;
+      endDateCalcSkippedRef.current = reason;
       return;
     }
-    endDateCalcSkippedRef.current = false;
-    let endIso: string | null = null;
+    endDateCalcSkippedRef.current = null;
+    const { base, service, serviceDays } = calendarRef.current;
+    const held = heldServicePeriodRef.current;
+    let days = isEditMode && reason === "service-days" ? autoDayCountRef.current ?? chosenDuration : chosenDuration;
+    let endIso: string;
     try {
-      endIso = calendarRef.current.calcEndDateBusinessDays(store.startDate, chosenDuration);
+      const slid = isEditMode && reason === "start" && held
+        ? slideServicePeriodEnd({
+          heldCalendar: base.withServiceDays(held.serviceDays),
+          calendar: service,
+          held,
+          nextStartDate: store.startDate,
+        })
+        : null;
+      days = slid?.days ?? days;
+      endIso = slid?.endDate ?? service.calcEndDateBusinessDays(store.startDate, days);
     } catch {
       // A year the branch calendar does not cover: clear the end date instead of keeping the
       // previous one, and leave it to the user (the server validates a typed date).
@@ -977,9 +1026,14 @@ export default function NewClientPage() {
     setEndDateUnsupported(false);
     if (!endIso) return;
     autoEndDateRef.current = endIso;
+    const nextHeld = holdServicePeriod(store.startDate, endIso, serviceDays);
+    if (nextHeld) {
+      heldServicePeriodRef.current = nextHeld;
+      autoDayCountRef.current = days;
+    }
     if (store.endDate === endIso) return;
     setField("endDate", endIso);
-  }, [calendarReady, chosenDuration, effectiveDuration, serviceDaysKey, setField, store.endDate, store.startDate]);
+  }, [autoEndDateDurationTrigger, calendarReady, chosenDuration, isEditMode, serviceDaysKey, setField, store.endDate, store.startDate]);
 
   useEffect(() => {
     if (pendingDurationConfirmation === null) return;
@@ -1277,7 +1331,8 @@ export default function NewClientPage() {
         && (hasUserEditedServicePeriodRef.current || serviceDaysEditedRef.current)
         && store.startDate && chosenDuration) {
         try {
-          recalculatedEnd = freshServiceCalendar.calcEndDateBusinessDays(store.startDate, chosenDuration) ?? store.endDate;
+          const days = isEditMode ? autoDayCountRef.current ?? chosenDuration : chosenDuration;
+          recalculatedEnd = freshServiceCalendar.calcEndDateBusinessDays(store.startDate, days) ?? store.endDate;
         } catch {
           setEndDateUnsupported(true);
           setPendingDurationConfirmation(null);
@@ -1288,6 +1343,8 @@ export default function NewClientPage() {
       if (fresh.changed || recalculatedEnd !== store.endDate) {
         if (recalculatedEnd !== store.endDate) {
           autoEndDateRef.current = recalculatedEnd;
+          const held = holdServicePeriod(store.startDate, recalculatedEnd, serviceDays);
+          if (held) heldServicePeriodRef.current = held;
           setField("endDate", recalculatedEnd);
         }
         setCalendarSaveMessage(CALENDAR_CHANGED_FOR_SAVE_MESSAGE);
@@ -2021,9 +2078,13 @@ export default function NewClientPage() {
                           hasUserEditedServicePeriodRef.current = true;
                           // A manual end date wins over a calculation that was waiting for the calendar.
                           autoEndDateRef.current = null;
-                          endDateCalcSkippedRef.current = false;
+                          autoDayCountRef.current = null;
+                          endDateCalcSkippedRef.current = null;
                           setEndDateUnsupported(false);
-                          setField("endDate", formatIsoDateInput(e.target.value));
+                          const endDate = formatIsoDateInput(e.target.value);
+                          const held = holdServicePeriod(store.startDate, endDate, serviceDays);
+                          if (held) heldServicePeriodRef.current = held;
+                          setField("endDate", endDate);
                         }}
                         {...fieldMessages.bind("endDate")}
                         inputMode="numeric"

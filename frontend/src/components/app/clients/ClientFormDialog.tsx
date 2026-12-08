@@ -26,6 +26,7 @@ import {
 import { useCreateClient, useUpdateClient } from "@/hooks/useClients";
 import { useClientPhoneDuplicateCheck } from "@/hooks/useClientPhoneDuplicateCheck";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
+import { holdServicePeriod, slideServicePeriodEnd, type HeldServicePeriod } from "./service-period-slide";
 import { CalendarLoadNotice } from "@/components/app/holidays/CalendarLoadNotice";
 import { useFieldInputStates } from "@/hooks/useFieldInputStates";
 import {
@@ -526,24 +527,23 @@ function resolveAutoEndDate(
     duration: number | null | undefined,
     startDate: string,
     calendar: KrBusinessDayCalendar,
-): { endDate: string; unsupported: boolean } {
-    if (!duration || !isRealIsoDate(startDate)) return { endDate: "", unsupported: false };
+    slide?: () => ReturnType<typeof slideServicePeriodEnd>,
+): { endDate: string; days: number | null; unsupported: boolean } {
+    if (!duration || !isRealIsoDate(startDate)) return { endDate: "", days: null, unsupported: false };
 
     try {
+        const slid = slide?.();
         return {
-            endDate: normalizeDateForDisplayState(calendar.calcEndDateBusinessDays(startDate, duration)),
+            endDate: normalizeDateForDisplayState(slid?.endDate ?? calendar.calcEndDateBusinessDays(startDate, duration)),
+            days: slid?.days ?? duration,
             unsupported: false,
         };
     } catch {
-        return { endDate: "", unsupported: true };
+        return { endDate: "", days: null, unsupported: true };
     }
 }
 
-// 시작일과 서비스 기간으로 종료일을 다시 계산한 폼 값이에요.
-function withAutoEndDate(prev: ClientFormData, calendar: KrBusinessDayCalendar): ClientFormData {
-    const { endDate } = resolveAutoEndDate(prev.duration, prev.startDate ?? "", calendar);
-    return (prev.endDate ?? "") === endDate ? prev : { ...prev, endDate };
-}
+type EndDateCalculation = "start" | "duration" | "service-days";
 
 function ClientFormContent({
     surface,
@@ -962,52 +962,82 @@ function ClientFormContent({
     } = useBusinessDayCalendar({
         extraYears: getClientCalendarYears(formData.startDate ?? "", formData.endDate ?? ""),
     });
-    // 달력을 기다리는 동안 건너뛴 자동 계산이 있는지. 달력이 준비되면 한 번만 다시 계산해요(달력 객체가 바뀌어도 다시 계산하지 않아요).
-    const pendingAutoEndDateRef = useRef(false);
+    // 달력을 기다리는 동안 보류한 자동 계산의 이유예요. 달력이 준비되면 한 번만 다시 계산해요.
+    const pendingAutoEndDateRef = useRef<EndDateCalculation | null>(null);
     const autoEndDateOwnedRef = useRef(false);
+    const heldServicePeriodRef = useRef<HeldServicePeriod | null>(null);
+    const autoDayCountRef = useRef<number | null>(null);
     const [calendarRefreshFailed, setCalendarRefreshFailed] = useState(false);
     // 고객이 허용한 토·일·공휴일을 서비스일로 보는 달력이에요. 종료일·회차 계산은 모두 이 달력으로 해요.
     const allowSaturdayService = formData.allowSaturdayService ?? false;
     const allowSundayService = formData.allowSundayService ?? false;
     const allowHolidayService = formData.allowHolidayService ?? false;
+    const serviceDays = useMemo(() => ({
+        saturday: allowSaturdayService,
+        sunday: allowSundayService,
+        holiday: allowHolidayService,
+    }), [allowSaturdayService, allowSundayService, allowHolidayService]);
     const serviceCalendar = useMemo(
-        () => businessDayCalendar.withServiceDays({
-            saturday: allowSaturdayService,
-            sunday: allowSundayService,
-            holiday: allowHolidayService,
-        }),
-        [businessDayCalendar, allowSaturdayService, allowSundayService, allowHolidayService],
+        () => businessDayCalendar.withServiceDays(serviceDays),
+        [businessDayCalendar, serviceDays],
     );
-    const businessDayCalendarRef = useRef(serviceCalendar);
-    businessDayCalendarRef.current = serviceCalendar;
 
     // 자동 계산이 달력이 지원하지 않는 연도에 닿아 종료일을 비웠는지. 안내를 보여 주고 저장을 막아요.
     const [isEndDateUnsupported, setIsEndDateUnsupported] = useState(false);
-    const autoEndDateInputsRef = useRef({ duration: formData.duration, startDate: formData.startDate ?? "" });
-    autoEndDateInputsRef.current = { duration: formData.duration, startDate: formData.startDate ?? "" };
+    const autoEndDateInputs = {
+        duration: formData.duration, startDate: formData.startDate ?? "",
+        businessDayCalendar, serviceCalendar, serviceDays, isEditMode,
+    };
+    const autoEndDateInputsRef = useRef(autoEndDateInputs);
+    autoEndDateInputsRef.current = autoEndDateInputs;
+    const previousAutoEndDateInputsRef = useRef<{ duration: typeof formData.duration; startDate: string } | null>(null);
 
-    const recalculateEndDate = useCallback(() => {
-        const calendar = businessDayCalendarRef.current;
-        const { duration, startDate } = autoEndDateInputsRef.current;
+    const recalculateEndDate = useCallback((reason: EndDateCalculation) => {
+        const { duration, startDate, businessDayCalendar, serviceCalendar, serviceDays, isEditMode } = autoEndDateInputsRef.current;
         autoEndDateOwnedRef.current = Boolean(duration) && isRealIsoDate(startDate);
         queueMicrotask(() => {
-            setIsEndDateUnsupported(resolveAutoEndDate(duration, startDate, calendar).unsupported);
-            setFormData(prev => withAutoEndDate(prev, calendar));
+            const held = heldServicePeriodRef.current;
+            const slide = isEditMode && reason === "start" && held
+                ? () => slideServicePeriodEnd({
+                    heldCalendar: businessDayCalendar.withServiceDays(held.serviceDays),
+                    calendar: serviceCalendar,
+                    held,
+                    nextStartDate: startDate,
+                })
+                : undefined;
+            const days = isEditMode && reason === "service-days" ? autoDayCountRef.current ?? duration : duration;
+            const next = resolveAutoEndDate(days, startDate, serviceCalendar, slide);
+            const nextHeld = holdServicePeriod(startDate, next.endDate, serviceDays);
+            if (nextHeld) {
+                heldServicePeriodRef.current = nextHeld;
+                autoDayCountRef.current = next.days;
+            }
+            setIsEndDateUnsupported(next.unsupported);
+            setFormData(prev => (prev.endDate ?? "") === next.endDate ? prev : { ...prev, endDate: next.endDate });
         });
     }, []);
 
     useEffect(() => {
+        const startDate = formData.startDate ?? "";
+        const previous = previousAutoEndDateInputsRef.current;
+        previousAutoEndDateInputsRef.current = { duration: formData.duration, startDate };
         if (skipNextEndDateRecalculationRef.current) {
             autoEndDateOwnedRef.current = false;
             skipNextEndDateRecalculationRef.current = false;
-            pendingAutoEndDateRef.current = false;
+            pendingAutoEndDateRef.current = null;
             return;
         }
+        const reason = previous && previous.duration === formData.duration && previous.startDate !== startDate
+            && pendingAutoEndDateRef.current !== "duration" ? "start" : "duration";
+        if (isEditMode && reason === "duration") {
+            heldServicePeriodRef.current = null;
+            autoDayCountRef.current = null;
+        }
         // 기간이나 시작일이 비면 종료일을 비우는 일이라 달력이 필요 없어요.
-        const needsCalendar = Boolean(formData.duration) && isRealIsoDate(formData.startDate ?? "");
-        pendingAutoEndDateRef.current = needsCalendar && !isCalendarReady;
+        const needsCalendar = Boolean(formData.duration) && isRealIsoDate(startDate);
+        pendingAutoEndDateRef.current = needsCalendar && !isCalendarReady ? reason : null;
         if (pendingAutoEndDateRef.current) return;
-        recalculateEndDate();
+        recalculateEndDate(reason);
         // 입력(기간·시작일)이 바뀔 때만 다시 계산한다. 달력 준비 여부는 아래 effect가 따로 본다.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [formData.duration, formData.startDate]);
@@ -1018,20 +1048,24 @@ function ClientFormContent({
     useEffect(() => {
         if (previousServiceDayKeyRef.current === serviceDayKey) return;
         previousServiceDayKeyRef.current = serviceDayKey;
-        if (!autoEndDateOwnedRef.current && !pendingAutoEndDateRef.current) return;
+        const pending = pendingAutoEndDateRef.current;
+        if (!autoEndDateOwnedRef.current && !pending) return;
+        const reason = pending ?? "service-days";
         if (!isCalendarReady) {
-            pendingAutoEndDateRef.current = true;
+            pendingAutoEndDateRef.current = reason;
             return;
         }
-        recalculateEndDate();
+        pendingAutoEndDateRef.current = null;
+        recalculateEndDate(reason);
         // 서비스일 선택이 바뀔 때만 다시 계산한다.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [serviceDayKey]);
 
     useEffect(() => {
-        if (!isCalendarReady || !pendingAutoEndDateRef.current) return;
-        pendingAutoEndDateRef.current = false;
-        recalculateEndDate();
+        const reason = pendingAutoEndDateRef.current;
+        if (!isCalendarReady || !reason) return;
+        pendingAutoEndDateRef.current = null;
+        recalculateEndDate(reason);
     }, [isCalendarReady, recalculateEndDate]);
 
     // Reset duration/prices when the voucher year changes (same semantics as handleTypeChange)
@@ -1197,6 +1231,14 @@ function ClientFormContent({
             }
             queueMicrotask(() => {
                 formDataBaselineRef.current = nextFormData;
+                heldServicePeriodRef.current = client
+                    ? holdServicePeriod(nextFormData.startDate ?? "", nextFormData.endDate ?? "", {
+                        saturday: nextFormData.allowSaturdayService ?? false,
+                        sunday: nextFormData.allowSundayService ?? false,
+                        holiday: nextFormData.allowHolidayService ?? false,
+                    })
+                    : null;
+                autoDayCountRef.current = null;
                 priceBaselineFrozenRef.current = false;
                 openingTablePricesRef.current = null;
                 setFormData(nextFormData);
@@ -1436,7 +1478,10 @@ function ClientFormContent({
     const handleInputChange = (field: ClientInputField, value: string) => {
         if (field === "endDate") {
             autoEndDateOwnedRef.current = false;
-            pendingAutoEndDateRef.current = false;
+            pendingAutoEndDateRef.current = null;
+            autoDayCountRef.current = null;
+            const held = holdServicePeriod(formData.startDate ?? "", value, serviceDays);
+            if (held) heldServicePeriodRef.current = held;
             setIsEndDateUnsupported(false);
         }
         fields.onChange(field, inputValueOf(field), value);
@@ -1919,17 +1964,22 @@ function ClientFormContent({
             if (!canWriteInSession(session)) return;
             setCalendarRefreshFailed(!fresh.ok);
             if (!fresh.ok) return;
-            const freshServiceCalendar = fresh.calendar.withServiceDays({
-                saturday: allowSaturdayService,
-                sunday: allowSundayService,
-                holiday: allowHolidayService,
-            });
+            const freshServiceCalendar = fresh.calendar.withServiceDays(serviceDays);
             let recalculated = false;
             if (autoEndDateOwnedRef.current || pendingAutoEndDateRef.current) {
-                const next = resolveAutoEndDate(formData.duration, formData.startDate ?? "", freshServiceCalendar);
+                const days = isEditMode ? autoDayCountRef.current ?? formData.duration : formData.duration;
+                const startDate = formData.startDate ?? "";
+                const next = resolveAutoEndDate(days, startDate, freshServiceCalendar);
                 setIsEndDateUnsupported(next.unsupported);
                 recalculated = next.endDate !== (formData.endDate ?? "");
-                if (recalculated) setFormData(previous => ({ ...previous, endDate: next.endDate }));
+                if (recalculated) {
+                    const held = holdServicePeriod(startDate, next.endDate, serviceDays);
+                    if (held) {
+                        heldServicePeriodRef.current = held;
+                        autoDayCountRef.current = next.days;
+                    }
+                    setFormData(previous => ({ ...previous, endDate: next.endDate }));
+                }
                 if (next.unsupported) return;
             }
             if (fresh.changed || recalculated) {

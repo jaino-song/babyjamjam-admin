@@ -28,6 +28,7 @@ import {
     hasServicePeriodChange,
 } from "./client-update-payload";
 import { calendarYearsForDates, getServiceDateDurationCheck } from "./duration-mismatch";
+import { holdServicePeriod, slideServicePeriodEnd, type HeldServicePeriod } from "./service-period-slide";
 import { ClientDocumentConfirmation, ClientServicePeriodConfirmation, useClientDocumentConfirmation } from "./client-save-confirmations";
 import { getDocumentConfirmationForSave } from "./contract-info-changes";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
@@ -246,13 +247,20 @@ const formatDateForInput = (dateString: string | null | undefined): string => {
 };
 
 // A null result means the calculation reached a year the calendar cannot cover.
-function calculateEndDate(calendar: KrBusinessDayCalendar, startDate: string, duration: number): string | null {
+function calculateEndDate(
+    calendar: KrBusinessDayCalendar,
+    startDate: string,
+    days: number,
+    slide?: () => ReturnType<typeof slideServicePeriodEnd>,
+): { endDate: string; days: number } | null {
     try {
-        return calendar.calcEndDateBusinessDays(startDate, duration);
+        return slide?.() ?? { endDate: calendar.calcEndDateBusinessDays(startDate, days), days };
     } catch {
         return null;
     }
 }
+
+type EndDateCalculation = "start" | "duration" | "service-days";
 
 export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFormDialogProps) {
     const locale = useLocale();
@@ -273,7 +281,9 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     const [calendarSaveMessage, setCalendarSaveMessage] = useState<string | null>(null);
     const [endDateUnsupported, setEndDateUnsupported] = useState(false);
     // Each request has its own identity so a save-time refresh cannot overwrite a newer edit.
-    const autoEndDateRef = useRef<{ pending: boolean } | null>(null);
+    const autoEndDateRef = useRef<{ pending: true; reason: EndDateCalculation } | { pending: false } | null>(null);
+    const heldServicePeriodRef = useRef<HeldServicePeriod | null>(null);
+    const autoDayCountRef = useRef<number | null>(null);
     const submissionInFlightRef = useRef(false);
     const [startDateConfirmation, setStartDateConfirmation] = useState<StartDateConfirmation | null>(null);
     const [isRetryingStartDate, setIsRetryingStartDate] = useState(false);
@@ -456,15 +466,21 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         }
     }, [isEditMode, selectedPriceInfo, pricesManuallyEdited]);
 
-    const requestEndDateCalculation = () => {
-        autoEndDateRef.current = { pending: true };
+    const requestEndDateCalculation = (reason: EndDateCalculation) => {
+        if (isEditMode && reason === "duration") {
+            heldServicePeriodRef.current = null;
+            autoDayCountRef.current = null;
+        }
+        const previous = autoEndDateRef.current;
+        const pendingDuration = previous?.pending && previous.reason === "duration";
+        autoEndDateRef.current = { pending: true, reason: pendingDuration && reason === "start" ? "duration" : reason };
         setEndDateUnsupported(false);
     };
 
     // Reset duration when type changes
     const handleTypeChange = (newType: string) => {
         priceBaselineFrozenRef.current = true;
-        if (duration != null) requestEndDateCalculation();
+        if (duration != null) requestEndDateCalculation("duration");
         setFormData(prev => ({
             ...prev,
             type: newType,
@@ -480,7 +496,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
 
     const handleVoucherClientChange = (voucherClient: boolean) => {
         priceBaselineFrozenRef.current = true;
-        if (duration != null) requestEndDateCalculation();
+        if (duration != null) requestEndDateCalculation("duration");
         setPricesManuallyEdited(false);
         setFormData(prev => ({
             ...prev,
@@ -565,6 +581,12 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             : false;
 
         queueMicrotask(() => {
+            heldServicePeriodRef.current = holdServicePeriod(nextFormData.startDate, nextFormData.endDate, {
+                saturday: nextFormData.allowSaturdayService,
+                sunday: nextFormData.allowSundayService,
+                holiday: nextFormData.allowHolidayService,
+            });
+            autoDayCountRef.current = null;
             formDataBaselineRef.current = nextFormData;
             priceBaselineFrozenRef.current = false;
             openingTablePricesRef.current = null;
@@ -594,24 +616,50 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         let active = true;
         queueMicrotask(() => {
             if (!active || autoEndDateRef.current !== request) return;
-            const endDate = duration && startDate && canCalculate
-                ? calculateEndDate(calendar.withServiceDays(serviceDays), startDate, duration)
-                : "";
-            autoEndDateRef.current = endDate ? { pending: false } : null;
-            setEndDateUnsupported(endDate === null);
-            setFormData(previous => ({ ...previous, endDate: endDate ?? "" }));
+            let next: ReturnType<typeof calculateEndDate> = null;
+            if (duration && startDate && canCalculate) {
+                const serviceCalendar = calendar.withServiceDays(serviceDays);
+                const held = heldServicePeriodRef.current;
+                const slide = isEditMode && request.reason === "start" && held
+                    ? () => slideServicePeriodEnd({
+                        heldCalendar: calendar.withServiceDays(held.serviceDays),
+                        calendar: serviceCalendar,
+                        held,
+                        nextStartDate: startDate,
+                    })
+                    : undefined;
+                const days = isEditMode && request.reason === "service-days" ? autoDayCountRef.current ?? duration : duration;
+                next = calculateEndDate(serviceCalendar, startDate, days, slide);
+                const nextHeld = holdServicePeriod(startDate, next?.endDate ?? "", serviceDays);
+                if (nextHeld) {
+                    heldServicePeriodRef.current = nextHeld;
+                    autoDayCountRef.current = next?.days ?? null;
+                }
+            }
+            autoEndDateRef.current = next?.endDate ? { pending: false } : null;
+            setEndDateUnsupported(canCalculate && next === null);
+            setFormData(previous => ({ ...previous, endDate: next?.endDate ?? "" }));
         });
         return () => { active = false; };
-    }, [open, startDate, duration, calendar, calendarReady, serviceDays]);
+    }, [open, startDate, duration, calendar, calendarReady, serviceDays, isEditMode]);
 
     const handleChange = (field: keyof CreateClientDto, value: unknown) => {
         if (PRICE_BASELINE_FREEZING_FIELDS.has(field)) priceBaselineFrozenRef.current = true;
         if (field === "endDate") {
             autoEndDateRef.current = null;
+            autoDayCountRef.current = null;
+            const held = holdServicePeriod(startDate ?? "", String(value ?? ""), serviceDays);
+            if (held) heldServicePeriodRef.current = held;
             setEndDateUnsupported(false);
-        } else if (formData[field] !== value && (field === "startDate" || field === "duration"
-            || (autoEndDateRef.current && SERVICE_DAY_FIELDS.some(({ key }) => key === field)))) {
-            requestEndDateCalculation();
+        } else if (formData[field] !== value) {
+            if (field === "startDate") requestEndDateCalculation("start");
+            else if (field === "duration") requestEndDateCalculation("duration");
+            else {
+                const auto = autoEndDateRef.current;
+                if (auto && SERVICE_DAY_FIELDS.some(({ key }) => key === field)) {
+                    requestEndDateCalculation(auto.pending ? auto.reason : "service-days");
+                }
+            }
         }
         setFormData(prev => ({ ...prev, [field]: value }));
     };
@@ -797,10 +845,19 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             let recalculated = false;
             let unsupported = false;
             if (autoEndDate && startDate && duration) {
-                const endDate = calculateEndDate(serviceCalendar, startDate, duration);
-                unsupported = endDate === null;
-                recalculated = (endDate ?? "") !== formData.endDate;
-                if (recalculated) setFormData(previous => ({ ...previous, endDate: endDate ?? "" }));
+                const days = isEditMode ? autoDayCountRef.current ?? duration : duration;
+                const next = calculateEndDate(serviceCalendar, startDate, days);
+                const endDate = next?.endDate ?? "";
+                unsupported = next === null;
+                recalculated = endDate !== formData.endDate;
+                if (recalculated) {
+                    const held = holdServicePeriod(startDate, endDate, serviceDays);
+                    if (held) {
+                        heldServicePeriodRef.current = held;
+                        autoDayCountRef.current = days;
+                    }
+                    setFormData(previous => ({ ...previous, endDate }));
+                }
                 if (unsupported) {
                     autoEndDateRef.current = null;
                     setEndDateUnsupported(true);
