@@ -75,6 +75,8 @@ describe("GET form page eligibility", () => {
         ["negative page", "-1", `caseId=${CASE_ID}`, "/page"],
         ["fractional page", "1.5", `caseId=${CASE_ID}`, "/page"],
         ["nonnumeric page", "next", `caseId=${CASE_ID}`, "/page"],
+        ["hexadecimal page", "0x2", `caseId=${CASE_ID}`, "/page"],
+        ["exponent-form page", "1e1", `caseId=${CASE_ID}`, "/page"],
         ["invalid caseId", "2", "caseId=invalid", "/caseId"],
         ["missing caseId", "2", "", "/caseId"],
         ["duplicate caseId", "2", `caseId=${CASE_ID}&caseId=${CASE_ID}`, "/caseId"],
@@ -115,6 +117,23 @@ describe("GET form page upstream contract", () => {
             body: () => Buffer.concat([pagePng.subarray(0, 33), pagePng.subarray(-12)]),
         },
         { name: "wrong width", body: () => wrongSizePng },
+        { name: "wrong height", body: () => Buffer.from(encodeTestPng(1654, 2340, () => white)) },
+        {
+            name: "IHDX instead of IHDR",
+            body: () => {
+                const png = Buffer.from(pagePng);
+                png.write("IHDX", 12, 4, "ascii");
+                return png;
+            },
+        },
+        {
+            name: "IEND with a four-byte payload",
+            body: () => {
+                // Length 4, type IEND, four zero data bytes, then their chunk CRC.
+                const nonemptyIend = Buffer.from("0000000449454e4400000000dde2c9e4", "hex");
+                return Buffer.concat([pagePng.subarray(0, -12), nonemptyIend]);
+            },
+        },
         { name: "wrong MIME type", headers: { ...HEADERS, "content-type": "application/json" } },
         { name: "PNG MIME prefix only", headers: { ...HEADERS, "content-type": "image/png-other" } },
         { name: "missing stamp", headers: { "content-type": "image/png", "x-form-page-count": "3" } },

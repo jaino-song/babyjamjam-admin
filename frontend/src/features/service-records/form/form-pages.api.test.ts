@@ -78,6 +78,7 @@ describe("fetchServiceRecordFormPages", () => {
         ["missing count", { "x-form-stamp": STAMP }],
         ["zero count", { "x-form-page-count": "0", "x-form-stamp": STAMP }],
         ["fractional count", { "x-form-page-count": "1.5", "x-form-stamp": STAMP }],
+        ["exponent-form count", { "x-form-page-count": "3e0", "x-form-stamp": STAMP }],
         ["missing stamp", { "x-form-page-count": "1" }],
         ["invalid stamp", { "x-form-page-count": "1", "x-form-stamp": "not-a-stamp" }],
     ])("rejects a page with %s", async (_name, headers) => {

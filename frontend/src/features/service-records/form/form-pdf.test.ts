@@ -5,6 +5,9 @@ import { buildServiceRecordFormPdf } from "./form-pdf";
 import { decodePngToRgb, encodeTestPng, readPdfPageImages } from "./form-pixels.testing";
 
 const white = [255, 255, 255] as const;
+// Built with Python struct/zlib from two hand-filtered Paeth rows. At the
+// bottom-right red channel, left=25, up=40, upper-left=30 gives distances 10, 5, 5.
+const PAETH_TIE_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFUlEQVR4nGORk1fg4uJi+f37N5ACABS7A5OemRCAAAAAAElFTkSuQmCC";
 
 it("decodes a standalone RGBA PNG with all five row filters to known RGB pixels", () => {
     // Constructed independently with Python struct/zlib, with filters 0–4 in row order.
@@ -23,6 +26,25 @@ it("decodes a standalone RGBA PNG with all five row filters to known RGB pixels"
             22, 33, 44, 60, 70, 80,
         ),
     });
+});
+
+it("decodes Paeth rows by choosing up when up and upper-left tie for closest", () => {
+    const png = Buffer.from(PAETH_TIE_PNG, "base64");
+
+    expect(decodePngToRgb(png)).toEqual({
+        width: 2, height: 2,
+        rgb: Uint8Array.of(
+            30, 31, 32, 40, 41, 42,
+            25, 26, 27, 50, 51, 52,
+        ),
+    });
+});
+
+it("rejects the Paeth PNG when one byte of the IEND CRC changes", () => {
+    const png = Buffer.from(PAETH_TIE_PNG, "base64");
+    png[png.length - 1] ^= 1;
+
+    expect(() => decodePngToRgb(png)).toThrow("Invalid PNG chunk");
 });
 
 it("draws the input PNGs full-page with their original pixels in order", async () => {
