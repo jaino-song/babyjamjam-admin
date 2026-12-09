@@ -324,6 +324,20 @@ describe("ClientService record completion", () => {
             ]);
         });
 
+        it("keeps a contract send alert on the last day of service in Korea", async () => {
+            jest.setSystemTime(new Date("2026-12-09T14:30:00.000Z")); // 23:30 KST
+            const client = {
+                ...candidate(1, TODAY, NOW, "active"),
+                bookingConfirmedAt: NOW,
+                startDate: new Date(TODAY),
+            };
+            const { service } = withCandidates([client], [record(client.id)]);
+
+            await expect(service.getActionRequiredAlerts(BRANCH_ID, 3)).resolves.toEqual([
+                expect.objectContaining({ id: client.id, reason: "발송 필요" }),
+            ]);
+        });
+
         it("keeps a replacement alert with no end date and still scans ordinary clients with no end date", async () => {
             const replacement = candidate(1, null, NOW, "replacement_requested");
             const ordinary = candidate(2, null, new Date("2026-12-08"));
