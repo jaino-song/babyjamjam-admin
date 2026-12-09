@@ -7,6 +7,7 @@ import type {
 import { useState } from "react";
 
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
+import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { api } from "@/lib/api/client";
 import type { Client } from "@/lib/client/types";
 import { expectNoFieldMessageBelowControl } from "@/test-utils/field-message-slot";
@@ -174,6 +175,31 @@ const findPreview = () => screen.findByRole("dialog", { name: previewTitle });
 const findDuration = () => screen.findByRole("dialog", { name: durationTitle });
 const separateSaveMessage = "종료일 변경과 제공인력 변경은 따로 저장해 주세요.";
 const genericConflictMessage = "현재 데이터 상태와 요청이 충돌해 처리할 수 없어요.";
+
+const editedAddress = "인천시 연수구";
+
+function changeAddress() {
+  fireEvent.change(screen.getByLabelText(/주소/), { target: { value: editedAddress } });
+}
+
+function holdPreview() {
+  let finish!: (result: { data: ClientEndDateChangePreview }) => void;
+  let fail!: (cause: unknown) => void;
+  mockPost.mockImplementationOnce(() => new Promise((resolve, reject) => {
+    finish = resolve;
+    fail = reject;
+  }));
+  return {
+    resolve: (data: ClientEndDateChangePreview) => act(async () => { finish({ data }); }),
+    reject: (cause: unknown) => act(async () => { fail(cause); }),
+  };
+}
+
+function expectNoConfirmation() {
+  for (const name of [slideTitle, previewTitle, durationTitle]) {
+    expect(screen.queryByRole("dialog", { name })).not.toBeInTheDocument();
+  }
+}
 
 async function rejectTrimSave(pointer: string) {
   mockPost.mockResolvedValue({ data: trim });
@@ -915,6 +941,158 @@ describe("ClientFormDialog end-date change", () => {
     expect(mockPatch).not.toHaveBeenCalled();
     await act(async () => { finish({ data: slide }); });
     await findSlide();
+  });
+
+  it("T1 discards NONE after an address edit and saves both edits on a fresh preview", async () => {
+    const held = holdPreview();
+    const { onClose } = await openForm({ ...client, endDate: "2026-04-29" });
+    changeEnd("2026-04-30");
+    save();
+    await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(1));
+    changeAddress();
+    await held.resolve(none);
+
+    expect(mockPatch).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/주소/)).toHaveValue(editedAddress);
+    expectNoConfirmation();
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+
+    const next = holdPreview();
+    save();
+    await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(2));
+    await next.resolve(none);
+    expect(mockPatch).toHaveBeenCalledTimes(1);
+    expect(mockPatch.mock.calls[0][1]).toMatchObject({
+      endDate: "2026-04-30",
+      address: editedAddress,
+    });
+  });
+
+  it("T2 discards SLIDE after another end-date edit", async () => {
+    const held = holdPreview();
+    await openForm();
+    changeEnd();
+    save();
+    await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(1));
+    changeEnd(extendedEnd);
+    await held.resolve(slide);
+
+    expectNoConfirmation();
+    expect(mockPatch).not.toHaveBeenCalled();
+  });
+
+  it("T2r discards a refusal without marking, focusing, or scrolling to the end date", async () => {
+    const scroll = mockScrollIntoView();
+    const held = holdPreview();
+    await openForm();
+    changeEnd();
+    save();
+    await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(1));
+    changeAddress();
+    await held.resolve(refused);
+
+    const endDate = screen.getByLabelText("종료일");
+    expect(endDate).not.toHaveAttribute("aria-invalid");
+    expect(endDate).not.toHaveFocus();
+    expect(scroll).not.toHaveBeenCalled();
+    expect(screen.queryByText(refusal.title)).not.toBeInTheDocument();
+    expect(mockPatch).not.toHaveBeenCalled();
+  });
+
+  it("T3 discards a preview request failure after an edit", async () => {
+    const held = holdPreview();
+    await openForm();
+    changeEnd();
+    save();
+    await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(1));
+    changeAddress();
+    await held.reject(new Error("Network Error"));
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(mockPatch).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+  });
+
+  it("T4 discards TRIM from the re-preview after a stale decision and an edit", async () => {
+    mockPost.mockResolvedValueOnce({ data: slide });
+    const held = holdPreview();
+    mockPatch.mockRejectedValueOnce(problem("CLIENT_END_DATE_CHANGE_STALE"));
+    await openForm();
+    changeEnd();
+    save();
+    clickIn(await findSlide(), "수정");
+    await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(2));
+    changeAddress();
+    await held.resolve(trim);
+
+    expectNoConfirmation();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(mockPatch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { answer: slide, findModal: findSlide, confirm: "수정", edit: () => changeEnd(extendedEnd) },
+    { answer: trim, findModal: findPreview, confirm: "수정 확정", edit: changeAddress },
+  ])("T5 drops an approved $answer.kind decision if the form changed under the window", async ({
+    answer, findModal, confirm, edit,
+  }) => {
+    mockPost.mockResolvedValue({ data: answer });
+    await openForm();
+    changeEnd();
+    save();
+    const modal = await findModal();
+    edit();
+    clickIn(modal, confirm);
+    await act(async () => {});
+
+    expectNoConfirmation();
+    expect(mockPatch).not.toHaveBeenCalled();
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("T6 saves after a delayed NONE if the form has not changed", async () => {
+    const held = holdPreview();
+    await openForm({ ...client, endDate: "2026-04-29" });
+    changeEnd("2026-04-30");
+    save();
+    await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(1));
+    expect(mockPatch).not.toHaveBeenCalled();
+    await held.resolve(none);
+
+    expect(mockPatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("T7 discards NONE after an edit during the calendar refresh before preview", async () => {
+    const mockCalendar = jest.mocked(useBusinessDayCalendar);
+    const original = mockCalendar.getMockImplementation();
+    if (!original) throw new Error("The business-day calendar mock is missing");
+    const ready = original();
+    let finishRefresh!: () => void;
+    const refreshForSave = jest.fn(() => new Promise<Awaited<ReturnType<typeof ready.refreshForSave>>>((resolve) => {
+      finishRefresh = () => resolve({ ok: true, calendar: ready.calendar, changed: false });
+    }));
+    const held = { ...ready, refreshForSave };
+    mockCalendar.mockImplementation(() => held);
+    try {
+      mockPost.mockResolvedValue({ data: none });
+      const { onClose } = await openForm({ ...client, endDate: "2026-04-29" });
+      changeEnd("2026-04-30");
+      save();
+      await waitFor(() => expect(refreshForSave).toHaveBeenCalledTimes(1));
+      expect(mockPost).not.toHaveBeenCalled();
+      changeAddress();
+      await act(async () => { finishRefresh(); });
+
+      expect(mockPost).toHaveBeenCalledTimes(1);
+      expect(mockPatch).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+      expectNoConfirmation();
+      expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+    } finally {
+      mockCalendar.mockImplementation(original);
+    }
   });
 
   it("drops a pending answer when another client is loaded into the form", async () => {
