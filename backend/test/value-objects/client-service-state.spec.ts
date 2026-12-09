@@ -41,6 +41,7 @@ describe("resolveClientServiceState", () => {
         ["applies the rule when the end date equals D", "active", "11-02", "12-01", true, "incomplete", NOON, "2026-12-01", "active", true],
         ["uses dates for closed records ending before D", "active", "11-02", "11-30", true, "complete", NOON, "2026-12-01", "completed", false],
         ["keeps a service ending before D active during service", "active", "11-02", "11-30", true, "incomplete", new Date("2026-11-20T03:00:00.000Z"), "2026-12-01", "active", false],
+        ["uses dates for closed records ending before D during service", "active", "11-02", "11-30", true, "complete", new Date("2026-11-20T03:00:00.000Z"), "2026-12-01", "active", false],
         ["does not flag open records before midnight in Korea", "active", "11-10", "12-05", true, "incomplete", new Date("2026-12-05T14:30:00.000Z"), null, "active", false],
         ["flags open records after midnight in Korea", "active", "11-10", "12-05", true, "incomplete", new Date("2026-12-05T15:30:00.000Z"), null, "active", true],
     ];
