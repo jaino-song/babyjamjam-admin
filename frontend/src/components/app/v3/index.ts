@@ -12,6 +12,7 @@ export { ExpandableSearch } from './ExpandableSearch';
 export { CompactDateSelect } from './CompactDateSelect';
 export type { CompactDateSelectOption } from './CompactDateSelect';
 export { PanelTitleGroup } from './PanelTitleGroup';
+export type { PanelTitleNotice, PanelTitleNoticeTone } from './PanelTitleGroup';
 export { FilterChips } from './FilterChips';
 export { SearchFilterBar } from './SearchFilterBar';
 export { InfoCard } from './InfoCard';

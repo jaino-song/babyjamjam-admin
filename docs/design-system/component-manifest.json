@@ -1026,6 +1026,7 @@
           "DetailPanel",
           "DetailPanelFooterActions"
         ],
+        "note": "headerNotice ({ tone, icon?, content }) renders a reusable one-line notice under the subtitle via PanelTitleGroup and is hidden while loading.",
         "replaces": [
           "custom detail containers"
         ],
@@ -1227,9 +1228,11 @@
         "import": "@/components/app/v3",
         "file": "frontend/src/components/app/v3/PanelTitleGroup.tsx",
         "exports": [
-          "PanelTitleGroup"
+          "PanelTitleGroup",
+          "PanelTitleNotice",
+          "PanelTitleNoticeTone"
         ],
-        "note": "Optional data-component omits owned metadata when absent or empty; title, subtitle and all badge slots are preserved."
+        "note": "Optional data-component omits owned metadata when absent or empty; title, subtitle and all badge slots are preserved. notice renders a one-line role=status notice under the subtitle (tone defaults to warning; icon sized 14px)."
       },
       {
         "name": "QuickActionButton",
@@ -2003,6 +2006,14 @@
         "file": "frontend/src/components/app/ui/period-mismatch-indicator.tsx",
         "exports": ["PeriodMismatchIndicator"],
         "requiredFor": ["service-period mismatch marker in client list rows"]
+      },
+      {
+        "name": "WarningTriangleIcon",
+        "layer": "molecule",
+        "import": "@/components/app/ui/warning-triangle-icon",
+        "file": "frontend/src/components/app/ui/warning-triangle-icon.tsx",
+        "exports": ["WarningTriangleIcon"],
+        "requiredFor": ["caution symbol shown in place of a status badge in list rows"]
       }
     ],
     "mobile": [
@@ -3118,6 +3129,18 @@
         ],
         "requiredFor": [
           "service-period mismatch marker in client list rows"
+        ]
+      },
+      {
+        "name": "WarningTriangleIcon",
+        "layer": "molecule",
+        "import": "@/components/app/ui/warning-triangle-icon",
+        "file": "mobile/src/components/app/ui/warning-triangle-icon.tsx",
+        "exports": [
+          "WarningTriangleIcon"
+        ],
+        "requiredFor": [
+          "caution symbol shown in place of a status badge in list rows"
         ]
       }
     ]
