@@ -35,6 +35,7 @@ import {
 } from "@babyjamjam/shared/utils/date";
 
 import { InfoCard, InfoRow } from "@/components/app/mobile-redesign/detail-sheet";
+import { ServiceRecordFormViewer } from "@/components/app/service-record/ServiceRecordFormViewer";
 import { ApprovalTwoButtonModal } from "@/components/app/ui/ApprovalTwoButtonModal";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { Button, ButtonLoadingContent } from "@/components/ui/button";
@@ -312,13 +313,15 @@ function ClientServiceRecordsContent({
                 <div
                     key={assignment.scheduleId}
                     className="detail-column"
-                    data-component={`${dataComponent}_assignment`}
+                    data-component={`${dataComponent}_assignment-${assignmentIndex + 1}`}
                     data-slot="client-service-records-assignment"
                 >
                     <LinkCard
+                        data-component={`${dataComponent}_assignment-${assignmentIndex + 1}_link-card`}
                         assignment={assignment}
                         clientId={client.id}
                         caseId={selectedCaseId}
+                        formCaseId={record?.id}
                         readOnly={!matchesCredential(assignment) || (Boolean(groupTarget) && isSelectionFetching)}
                         target={matchesCredential(assignment) ? groupTarget : undefined}
                         onResetLink={selectedCase?.babyId && groupTarget && onResetServiceRecordLink && matchesCredential(assignment)
@@ -432,29 +435,33 @@ function getRecordStatusLabel(status: string): string {
 }
 
 function LinkCard({
+    "data-component": dataComponent,
     assignment,
     clientId,
     caseId,
+    formCaseId,
     readOnly,
     target,
     onResetLink,
     delay,
     showStatus,
 }: {
+    "data-component": string;
     assignment: ServiceRecordAssignment;
     clientId: number;
     caseId?: string;
+    formCaseId?: string;
     readOnly?: boolean;
     target?: Extract<ResetServiceRecordLinkRequest, { members: unknown }>;
     onResetLink?: () => void;
     delay: number;
     showStatus: boolean;
 }) {
-    const dataComponent = useClientServiceRecordsDataComponent("link-card");
     const sendLinkMutation = useSendServiceRecordLink();
     const authUserQuery = useGetAuthUser();
     const canEditServiceRecord = canManageBranchFromAuthQuery(authUserQuery);
     const [resendModalOpen, setResendModalOpen] = useState(false);
+    const [formViewerOpen, setFormViewerOpen] = useState(false);
     const [isSending, setIsSending] = useState(false);
     const statusMeta = LINK_STATUS_META[assignment.link.status];
     const isResend = assignment.link.status === "sent" || assignment.link.status === "failed";
@@ -616,7 +623,31 @@ function LinkCard({
                         </a>
                     </Button>
                 ) : null}
+                {canEditServiceRecord && formCaseId ? (
+                    <Button
+                        type="button"
+                        variant="v3-outline"
+                        size="md"
+                        className="w-full"
+                        data-component={`${dataComponent}_actions_view-form`}
+                        onClick={(event) => {
+                            event.currentTarget.focus();
+                            setFormViewerOpen(true);
+                        }}
+                    >
+                        문서로 보기
+                    </Button>
+                ) : null}
             </div>
+            {formCaseId ? (
+                <ServiceRecordFormViewer
+                    data-component={`${dataComponent}_form-viewer`}
+                    open={formViewerOpen}
+                    onClose={() => setFormViewerOpen(false)}
+                    clientId={clientId}
+                    caseId={formCaseId}
+                />
+            ) : null}
             <ApprovalTwoButtonModal
                 open={resendModalOpen}
                 onOpenChange={(open) => {
