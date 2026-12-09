@@ -99,10 +99,11 @@ export function ServiceRecordFormViewer({
         <Sheet open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
             <SheetContent
                 side="bottom"
+                overlayClassName="z-[200]"
                 data-component={root}
                 data-slot="sheet"
                 data-source-component="ServiceRecordFormViewer"
-                className="h-dvh gap-0 overflow-hidden p-0"
+                className="z-[201] h-dvh gap-0 overflow-hidden p-0"
                 aria-describedby={undefined}
                 onOpenAutoFocus={() => { openerRef.current = document.activeElement; }}
                 onCloseAutoFocus={(event) => {

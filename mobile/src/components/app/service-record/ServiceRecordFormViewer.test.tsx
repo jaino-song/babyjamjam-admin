@@ -123,6 +123,20 @@ it("does not render or fetch until the sheet opens", () => {
     expect(loading()).toHaveAttribute("data-component", `${BASE}_loading`);
 });
 
+it("replaces the default sheet stacking classes with the client-detail layers", () => {
+    fetchPages.mockReturnValueOnce(deferred<Uint8Array[]>().promise);
+    render(<Harness />);
+    openFrom();
+
+    const dialog = sheet();
+    expect(dialog).toHaveClass("z-[201]");
+    expect(dialog).not.toHaveClass("z-50");
+    const overlay = document.querySelector('[data-slot="sheet-overlay"]');
+    expect(overlay).not.toBeNull();
+    expect(overlay).toHaveClass("z-[200]");
+    expect(overlay).not.toHaveClass("z-50");
+});
+
 it("displays three ordered images, each made from its own fetched page bytes", async () => {
     fetchPages.mockResolvedValueOnce(PAGES);
     render(<Harness />);
