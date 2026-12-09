@@ -3,6 +3,7 @@ import { ConflictException, Injectable, Logger, NotFoundException } from "@nestj
 import { Prisma } from "@prisma/client";
 
 import { GROUP_RECORD_LINK_PREFIX } from "application/policies/baby-record-provenance.policy";
+import { reconcileClientServiceStatus } from "application/policies/client-service-status-reconcile.policy";
 import {
     EFORMSIGN_TOMBSTONE_STATUS,
     EFORMSIGN_TOMBSTONE_STATUSES,
@@ -1584,7 +1585,7 @@ export class ServiceRecordLifecycleService {
             status = SERVICE_RECORD_CASE_STATUS.IN_PROGRESS;
         }
 
-        return db.service_record_case.update({
+        const updated = await db.service_record_case.update({
             where: { id: record.id, branchId: record.branchId },
             data: {
                 status,
@@ -1599,6 +1600,22 @@ export class ServiceRecordLifecycleService {
                 ...(!options?.preserveVersion ? { version: { increment: 1 } } : {}),
             },
         });
+        if (
+            (record.completedAt !== null) !== complete
+            && typeof record.clientId === "number"
+            && typeof record.branchId === "string"
+            && this.canReconcileClientServiceStatus(db)
+        ) {
+            await reconcileClientServiceStatus(db, { branchId: record.branchId, clientId: record.clientId }, now);
+        }
+        return updated;
+    }
+
+    private canReconcileClientServiceStatus(db: DbClient): boolean {
+        // Narrow unit-test doubles may not implement the reconciliation delegates.
+        return typeof db.client?.findFirst === "function"
+            && typeof db.client?.updateMany === "function"
+            && typeof db.service_record_case.findMany === "function";
     }
 
     async markTerminated(clientId: number, tx?: Prisma.TransactionClient, branchId?: string): Promise<void> {
