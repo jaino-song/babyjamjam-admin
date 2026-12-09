@@ -1654,6 +1654,7 @@ describe("SbClientRepository", () => {
                                 now: YEAR_END,
                                 serviceStatus: "active",
                                 startDate: client.startDate as Date,
+                                endDate: client.endDate ?? null,
                                 hasActiveContractDocument: docs.some((doc) => doc.clientId === client.id),
                             },
                             KR_BUILTIN_CALENDAR,

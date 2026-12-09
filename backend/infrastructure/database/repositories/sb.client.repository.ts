@@ -1196,6 +1196,7 @@ export class SbClientRepository implements IClientRepository {
                         now,
                     ),
                     startDate: client.startDate ?? null,
+                    endDate: client.endDate ?? null,
                     hasActiveContractDocument: isActiveContractSignal(latestContracts.get(client.id)),
                 },
                 calendar,
