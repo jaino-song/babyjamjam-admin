@@ -5741,7 +5741,7 @@ describe("ClientService", () => {
                 const rows = await service.findAll(branchId);
 
                 expect(rows.map((row) => row.servicePeriodMismatch)).toEqual(clients.map(() => true));
-                expect(prismaService.service_record_case.findMany).toHaveBeenCalledTimes(2); // Includes the existing finalized read.
+                expect(prismaService.service_record_case.findMany).toHaveBeenCalledTimes(3); // Finalized, mismatch, and completion reads.
                 expect(prismaService.service_record_day.findMany).toHaveBeenCalledTimes(1);
             });
 

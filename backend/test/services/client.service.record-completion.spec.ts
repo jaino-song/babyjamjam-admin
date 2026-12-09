@@ -1,0 +1,253 @@
+import type { Prisma } from "@prisma/client";
+
+import { ClientService } from "application/services/client.service";
+import { ClientEntity } from "domain/entities/client.entity";
+import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
+
+const BRANCH_ID = "branch-1";
+const NOW = new Date("2026-12-09T03:00:00.000Z");
+const PAST_END = "2026-12-05";
+const TODAY = "2026-12-09";
+const FUTURE_END = "2026-12-20";
+
+function confirmedClient(id: number, endDate: string, status = "active"): ClientEntity {
+    return new ClientEntity(
+        id, `Client ${id}`, null, null, "A형", 15, null, null, null,
+        new Date("2026-11-10"), new Date(endDate), false, true, null, status, false, null,
+        null, null, null, BRANCH_ID, false, null, undefined, new Date("2026-11-01"),
+    );
+}
+
+function record(clientId: number, completedAt: Date | null = null) {
+    return { clientId, completedAt, status: "AWAITING_COMPLETION" };
+}
+
+function isCompletionRead({ where }: Prisma.service_record_caseFindManyArgs): boolean {
+    return where?.OR?.some((clause) => clause.babyId === null) ?? false;
+}
+
+function createService(clients: ClientEntity[], cases: ReturnType<typeof record>[]) {
+    const client = clients[0];
+    const readCompletion = (query: Prisma.service_record_caseFindManyArgs) => {
+        if (!isCompletionRead(query) || query.where?.branchId !== BRANCH_ID) return [];
+        const clientId = query.where.clientId;
+        const ids = typeof clientId === "object" && Array.isArray(clientId?.in) ? clientId.in : [];
+        return cases.filter((row) => ids.includes(row.clientId));
+    };
+    const employeeSchedule = { findMany: jest.fn().mockResolvedValue([]) };
+    const caseId = "case-1";
+    const prisma = {
+        employee_schedule: employeeSchedule,
+        service_record_case: { findMany: jest.fn(async (query: Prisma.service_record_caseFindManyArgs) => readCompletion(query)) },
+        eformsign_doc: { findMany: jest.fn().mockResolvedValue([]) },
+        client: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const transaction = {
+        $queryRaw: jest.fn(async (query: Prisma.Sql) => [{ id: query.values.includes(caseId) ? caseId : client?.id }]),
+        employee_schedule: employeeSchedule,
+        service_record_case: {
+            findMany: jest.fn(async (query: Prisma.service_record_caseFindManyArgs) =>
+                client && query.where?.clientId === client.id && query.select?.id
+                    ? [{ id: caseId }]
+                    : readCompletion(query)),
+            findUnique: jest.fn(),
+        },
+        client: {
+            findUnique: jest.fn().mockResolvedValue(client ? { ...client, deletedAt: null } : null),
+            updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+    };
+    const branchLock = {
+        runExclusive: jest.fn(async (_branchId: string, work: (tx: typeof transaction) => Promise<void>) => work(transaction)),
+    };
+    const repository = {
+        updateServiceStatusIfCurrent: jest.fn().mockResolvedValue("updated"),
+        findDashboardDueCandidates: jest.fn().mockResolvedValue(clients),
+        findByIds: jest.fn().mockResolvedValue(clients),
+    };
+    const lifecycle = {
+        validatePeriodChange: jest.fn().mockResolvedValue(undefined),
+        ensureAllForClient: jest.fn().mockResolvedValue([]),
+    };
+    const service = new ClientService(
+        {} as never,
+        { execute: jest.fn().mockResolvedValue(client) } as never,
+        { execute: jest.fn().mockResolvedValue(clients) } as never,
+        { execute: jest.fn().mockResolvedValue({ data: clients, total: clients.length, page: 1, limit: 3, totalPages: 1 }) } as never,
+        {} as never, {} as never,
+        prisma as never, repository as never,
+        {} as never, {} as never, {} as never, createHolidayCalendarStub(),
+        undefined, undefined, lifecycle as never, undefined, undefined, undefined, undefined, branchLock as never,
+    );
+    return { service, prisma, repository, transaction, lifecycle };
+}
+
+describe("ClientService record completion", () => {
+    beforeEach(() => jest.useFakeTimers().setSystemTime(NOW));
+    afterEach(() => jest.useRealTimers());
+
+    it.each([
+        ["active", false],
+        ["completed", true],
+    ] as const)("shows overdue records as active when the stored status is %s", async (storedStatus, writesBack) => {
+        const client = confirmedClient(1, PAST_END, storedStatus);
+        const { service, repository } = createService([client], [record(client.id)]);
+
+        const [row] = await service.findAll(BRANCH_ID);
+
+        expect(row).toMatchObject({ serviceStatus: "active", serviceRecordOverdue: true });
+        if (writesBack) {
+            expect(repository.updateServiceStatusIfCurrent.mock.calls).toEqual([[BRANCH_ID, client.id, "completed", "active"]]);
+        } else {
+            expect(repository.updateServiceStatusIfCurrent).not.toHaveBeenCalled();
+        }
+    });
+
+    it("shows the completed badge before the end date when all cases are closed and writes back the status", async () => {
+        const client = confirmedClient(1, FUTURE_END);
+        const { service, repository } = createService([client], [record(client.id, NOW), record(client.id, NOW)]);
+
+        const [row] = await service.findAll(BRANCH_ID);
+
+        expect(row).toMatchObject({ serviceStatus: "completed", serviceRecordOverdue: false });
+        expect(row?.badges.find(({ key }) => key === "service_status")).toMatchObject({ status: "completed", label: "완료", tone: "success" });
+        expect(repository.updateServiceStatusIfCurrent.mock.calls).toEqual([[BRANCH_ID, client.id, "active", "completed"]]);
+    });
+
+    it("keeps the date rule for a client without any cases", async () => {
+        const { service } = createService([confirmedClient(1, PAST_END)], []);
+
+        const [row] = await service.findAll(BRANCH_ID);
+
+        expect(row).toMatchObject({ serviceStatus: "completed", serviceRecordOverdue: false });
+    });
+
+    it("does not show the overdue warning while open cases are still within the service period", async () => {
+        const { service } = createService([confirmedClient(1, FUTURE_END)], [record(1)]);
+
+        const [row] = await service.findAll(BRANCH_ID);
+
+        expect(row).toMatchObject({ serviceStatus: "active", serviceRecordOverdue: false });
+    });
+
+    it("preserves the terminated status without an overdue warning or a write-back", async () => {
+        const { service, repository } = createService([confirmedClient(1, PAST_END, "terminated")], [record(1)]);
+
+        const [row] = await service.findAll(BRANCH_ID);
+
+        expect(row).toMatchObject({ serviceStatus: "terminated", serviceRecordOverdue: false });
+        expect(repository.updateServiceStatusIfCurrent).not.toHaveBeenCalled();
+    });
+
+    it("stops requiring contract send after the end date even when records are still open", async () => {
+        const overdue = confirmedClient(1, PAST_END);
+        const lastDay = confirmedClient(2, TODAY);
+        const { service } = createService([overdue, lastDay], [record(overdue.id), record(lastDay.id)]);
+
+        const [overdueRow, lastDayRow] = await service.findAll(BRANCH_ID);
+
+        expect(overdueRow?.actionRequired).toBeNull();
+        expect(overdueRow?.badges.some(({ key }) => key === "contract_required")).toBe(false);
+        expect(lastDayRow?.actionRequired?.reason).toBe("발송 필요");
+        expect(lastDayRow?.badges.some(({ key }) => key === "contract_required")).toBe(true);
+    });
+
+    it("loads completion once for every client id on the requested page and branch", async () => {
+        const clients = [3, 5, 7].map((id) => confirmedClient(id, FUTURE_END));
+        const { service, prisma } = createService(clients, []);
+
+        const page = await service.findAllPaginated(BRANCH_ID, 1, 3);
+
+        expect(page.data.map(({ id }) => id)).toEqual([3, 5, 7]);
+        const completionReads = prisma.service_record_case.findMany.mock.calls.filter(([query]) => isCompletionRead(query));
+        expect(completionReads).toHaveLength(1);
+        expect(completionReads[0]?.[0].where).toMatchObject({ branchId: BRANCH_ID, clientId: { in: [3, 5, 7] } });
+    });
+
+    it("counts overdue clients as active without adding contract reminders for them or early completions", async () => {
+        const clients = [confirmedClient(1, PAST_END), confirmedClient(2, PAST_END), confirmedClient(3, FUTURE_END)];
+        const { service, prisma } = createService(clients, [record(1), record(2), record(3, NOW)]);
+        prisma.client.findMany.mockResolvedValue(clients);
+
+        expect(await service.getStats(BRANCH_ID)).toMatchObject({ activeClients: 2, contractsNotSent: 0 });
+    });
+
+    it.each([
+        ["closed", 0, NOW],
+        ["open", 1, null],
+    ] as const)("counts a candidate with %s records in the ending window as %i", async (_state, count, completedAt) => {
+        const client = confirmedClient(1, "2026-12-11");
+        const { service } = createService([client], [record(client.id, completedAt)]);
+
+        const dashboard = await service.getDashboardDue(BRANCH_ID, { page: 1, limit: 10 });
+
+        expect(dashboard.counts.ending).toBe(count);
+    });
+
+    it("alerts only for the open case whose service has not ended", async () => {
+        const earlyComplete = confirmedClient(1, FUTURE_END);
+        const overdue = confirmedClient(2, PAST_END);
+        const active = confirmedClient(3, FUTURE_END);
+        const clients = [earlyComplete, overdue, active];
+        const { service, prisma } = createService(clients, [record(1, NOW), record(2), record(3)]);
+        prisma.client.findMany.mockResolvedValue(clients);
+
+        const alerts = await service.getActionRequiredAlerts(BRANCH_ID);
+
+        expect(alerts.map(({ id, reason }) => ({ id, reason }))).toEqual([{ id: active.id, reason: "발송 필요" }]);
+    });
+
+    describe("update with legacy record binding", () => {
+        const allocation = {
+            providers: [{ slot: 0 as const, employeeId: 7 }],
+            babyCount: 2,
+        };
+        const binding = {
+            selection: { caseId: "case-1", babyOrdinal: 1 },
+            actor: { userId: "admin-1", globalRole: "admin", branchRole: "admin" },
+        };
+
+        it("reaches period validation for an overdue client with an open case", async () => {
+            const client = confirmedClient(1, PAST_END);
+            const { service, lifecycle, transaction, prisma } = createService([client], [record(client.id)]);
+            const stopAfterGuard = new Error("stop at period validation");
+            lifecycle.validatePeriodChange.mockRejectedValue(stopAfterGuard);
+
+            await expect(service.update(BRANCH_ID, client.id, allocation, undefined, binding)).rejects.toBe(stopAfterGuard);
+
+            expect(lifecycle.validatePeriodChange).toHaveBeenCalledWith(
+                expect.objectContaining({ branchId: BRANCH_ID, clientId: client.id }), transaction,
+            );
+            expect(transaction.service_record_case.findMany.mock.calls.some(([query]) => isCompletionRead(query))).toBe(true);
+            expect(prisma.service_record_case.findMany).not.toHaveBeenCalled();
+        });
+
+        it("rejects a completed client before period validation even when its end date is in the future", async () => {
+            const client = confirmedClient(1, FUTURE_END);
+            const { service, lifecycle } = createService([client], [record(client.id, NOW)]);
+
+            await expect(service.update(BRANCH_ID, client.id, allocation, undefined, binding)).rejects.toMatchObject({
+                response: {
+                    code: "REQUEST_CONFLICT",
+                    errors: [{
+                        pointer: "/legacyRecordBinding", code: "INVALID_VALUE",
+                        detail: "서비스 기간과 현재 담당 일정이 그대로인 상태에서 기존 기록을 연결해 주세요.",
+                        location: "body",
+                    }],
+                },
+            });
+            expect(lifecycle.validatePeriodChange).not.toHaveBeenCalled();
+        });
+
+        it("does not read completion on an ordinary update, including inside the write transaction", async () => {
+            const client = confirmedClient(1, PAST_END);
+            const { service, prisma, transaction } = createService([client], [record(client.id)]);
+
+            await expect(service.update(BRANCH_ID, client.id, { address: "New address" })).resolves.toBe(client);
+
+            const caseReads = [...transaction.service_record_case.findMany.mock.calls, ...prisma.service_record_case.findMany.mock.calls];
+            expect(caseReads).toContainEqual([{ where: { branchId: BRANCH_ID, clientId: client.id }, select: { id: true } }]);
+            expect(caseReads.some(([query]) => isCompletionRead(query))).toBe(false);
+        });
+    });
+});

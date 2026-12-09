@@ -96,9 +96,11 @@ import {
     type DashboardDueInfo,
 } from "domain/utils/dashboard-due-window";
 import { PrismaService } from "infrastructure/database/prisma.service";
+import { loadClientRecordCompletion } from "infrastructure/database/utils/client-record-completion.loader";
 import {
     computeServiceStatus,
     isAutomaticServiceStatusTransitionAllowed,
+    resolveClientServiceState,
     SERVICE_STATUS,
     ServiceStatusType,
 } from "domain/value-objects/service-status.vo";
@@ -258,6 +260,8 @@ export interface ClientWithEmployees extends Partial<ClientAllocationProjection>
     serviceRecordPeriodLocked?: boolean;
     /** 기간 밖에 제출됐고 아직 유지하지 않은 회차가 있는 편집 가능 기록지가 있어요. */
     servicePeriodMismatch: boolean;
+    /** 종료일이 지났는데 제공기록지가 모두 제출되지 않았어요 (상태는 진행중으로 남아요). */
+    serviceRecordOverdue: boolean;
     primaryEmployee: { id: number; name: string; phone: string | null } | null;
     secondaryEmployee: { id: number; name: string; phone: string | null } | null;
 }
@@ -1031,6 +1035,7 @@ export class ClientService {
         clientId?: number;
         serviceStatus: string | null;
         startDate: Date | null;
+        endDate: Date | null;
         hasActiveContractDocument: boolean;
         now?: Date;
     }, calendar: KrBusinessDayCalendar): ClientActionRequired | null {
@@ -1055,6 +1060,7 @@ export class ClientService {
         clientId?: number;
         serviceStatus: string | null;
         startDate: Date | null;
+        endDate: Date | null;
         hasActiveContractDocument: boolean;
     }, calendar: KrBusinessDayCalendar): ClientActionRequired | null {
         if (params.serviceStatus === SERVICE_STATUS.REPLACEMENT_REQUESTED) {
@@ -1876,6 +1882,7 @@ export class ClientService {
         // Display-only: the cached branch calendar is enough for badges and period warnings.
         const calendar = await this.holidayCalendar.forBranch(branchid);
         const periodMismatchClientIds = await this.loadServicePeriodMismatchClientIds(clients, clientIds, branchid, calendar);
+        const recordCompletion = await loadClientRecordCompletion(this.prismaService, branchid, clientIds);
 
         // Compute and update service status for each client (lazy update strategy)
         const clientsNeedingUpdate: {
@@ -1890,13 +1897,11 @@ export class ClientService {
             const schedule = projectedScheduleId === undefined
                 ? scheduleMap.get(client.id) : schedulesById.get(projectedScheduleId);
 
-            // Compute current service status based on dates
-            const computedStatus = getEffectiveClientServiceStatus(
-                client.serviceStatus,
-                client.startDate,
-                client.endDate,
-                client.bookingConfirmedAt,
+            const serviceState = resolveClientServiceState(
+                { serviceStatus: client.serviceStatus, startDate: client.startDate, endDate: client.endDate, bookingConfirmedAt: client.bookingConfirmedAt },
+                recordCompletion.get(client.id) ?? "none",
             );
+            const computedStatus = serviceState.status;
 
             // Track clients that need status update in DB
             if (isAutomaticServiceStatusTransitionAllowed(client.serviceStatus, computedStatus)) {
@@ -1919,6 +1924,7 @@ export class ClientService {
                 clientId: client.id,
                 serviceStatus: computedStatus,
                 startDate: client.startDate,
+                endDate: client.endDate,
                 hasActiveContractDocument,
             };
             const badges = this.buildClientBadges({
@@ -1967,6 +1973,7 @@ export class ClientService {
                     actionRequired,
                     serviceRecordPeriodLocked: periodLockedClientIds.has(client.id),
                     servicePeriodMismatch: periodMismatchClientIds.has(client.id),
+                    serviceRecordOverdue: serviceState.serviceRecordOverdue,
                     ...(allocation ? allocationProjection(allocation) : {}),
                     primaryEmployee: schedule?.primaryEmployee
                         ? {
@@ -2579,17 +2586,24 @@ export class ClientService {
                 : currentClient.duration === null && lockedDerivedDuration !== null
                     ? lockedDerivedDuration
                     : undefined;
-            if (legacyRecordBinding && (
-                lockedClient?.branchId !== branchid
-                || getEffectiveClientServiceStatus(currentClient.serviceStatus ?? null, currentClient.startDate,
-                    currentClient.endDate, currentClient.bookingConfirmedAt) !== SERVICE_STATUS.ACTIVE
-                || (savedServiceStatus !== undefined && savedServiceStatus !== currentClient.serviceStatus)
-                || (startDateUpdate !== undefined && startDateUpdate?.getTime() !== currentClient.startDate?.getTime())
-                || (endDateUpdate !== undefined && endDateUpdate?.getTime() !== currentClient.endDate?.getTime())
-                || (duration !== undefined && duration !== currentClient.duration)
-                || (["allowSaturdayService", "allowSundayService", "allowHolidayService"] as const).some(
-                    field => params[field] !== undefined && params[field] !== (currentClient[field] ?? false))
-            )) legacyRecordBindingConflict("schedule");
+            if (legacyRecordBinding) {
+                const completion = (await loadClientRecordCompletion(transaction, branchid, [currentClient.id])).get(currentClient.id) ?? "none";
+                if (
+                    lockedClient?.branchId !== branchid
+                    || resolveClientServiceState({
+                        serviceStatus: currentClient.serviceStatus ?? null,
+                        startDate: currentClient.startDate,
+                        endDate: currentClient.endDate,
+                        bookingConfirmedAt: currentClient.bookingConfirmedAt,
+                    }, completion).status !== SERVICE_STATUS.ACTIVE
+                    || (savedServiceStatus !== undefined && savedServiceStatus !== currentClient.serviceStatus)
+                    || (startDateUpdate !== undefined && startDateUpdate?.getTime() !== currentClient.startDate?.getTime())
+                    || (endDateUpdate !== undefined && endDateUpdate?.getTime() !== currentClient.endDate?.getTime())
+                    || (duration !== undefined && duration !== currentClient.duration)
+                    || (["allowSaturdayService", "allowSundayService", "allowHolidayService"] as const).some(
+                        field => params[field] !== undefined && params[field] !== (currentClient[field] ?? false))
+                ) legacyRecordBindingConflict("schedule");
+            }
             const startDateChangeDecision = resolved?.kind === "SLIDE"
                 ? resolved.startDateChangeDecision
                 : await this.serviceRecordLifecycleService?.validatePeriodChange({
@@ -3655,22 +3669,21 @@ export class ClientService {
             where: { branchId: branchid, deletedAt: null },
             select: { id: true, startDate: true, endDate: true, serviceStatus: true, bookingConfirmedAt: true },
         });
+        const recordCompletion = await loadClientRecordCompletion(this.prismaService, branchid, branchClients.map((client) => client.id));
 
         // Every figure below counts the DERIVED service status the client list shows
-        // (getEffectiveClientServiceStatus), never the stored column, which lags until the
+        // (resolveClientServiceState), never the stored column, which lags until the
         // lazy update runs. Month boundaries are the KST ones from getClientListDateRanges.
         const effectiveStatusByClientId = new Map<number, ServiceStatusType>();
         let activeClients = 0;
         let upcomingThisMonth = 0;
         let upcomingNextMonth = 0;
         for (const client of branchClients) {
-            const effectiveStatus = getEffectiveClientServiceStatus(
-                client.serviceStatus ?? null,
-                client.startDate ?? null,
-                client.endDate ?? null,
-                client.bookingConfirmedAt,
+            const effectiveStatus = resolveClientServiceState(
+                client,
+                recordCompletion.get(client.id) ?? "none",
                 now,
-            );
+            ).status;
             effectiveStatusByClientId.set(client.id, effectiveStatus);
             if (effectiveStatus === SERVICE_STATUS.ACTIVE) {
                 activeClients++;
@@ -3700,6 +3713,7 @@ export class ClientService {
                 now,
                 serviceStatus: effectiveStatusByClientId.get(client.id) ?? null,
                 startDate: client.startDate ?? null,
+                endDate: client.endDate ?? null,
                 hasActiveContractDocument: this.isActiveContractDocument(latestContracts.get(client.id)),
             }, calendar)?.reason === "발송 필요",
         ).length;
@@ -3757,15 +3771,14 @@ export class ClientService {
             this.clientRepository.findDashboardDueCandidates(branchid, now),
             this.getStats(branchid),
         ]);
+        const recordCompletion = await loadClientRecordCompletion(this.prismaService, branchid, candidates.map((candidate) => candidate.id));
         const dueCandidates = candidates.map((candidate) => ({
             id: candidate.id,
-            serviceStatus: getEffectiveClientServiceStatus(
-                candidate.serviceStatus,
-                candidate.startDate,
-                candidate.endDate,
-                candidate.bookingConfirmedAt,
+            serviceStatus: resolveClientServiceState(
+                candidate,
+                recordCompletion.get(candidate.id) ?? "none",
                 now,
-            ),
+            ).status,
             startDate: candidate.startDate?.toISOString() ?? null,
             endDate: candidate.endDate?.toISOString() ?? null,
             allowSaturdayService: candidate.allowSaturdayService,
@@ -3860,6 +3873,7 @@ export class ClientService {
             orderBy: { createdAt: "desc" },
             take: Math.max(limit * 4, 12),
         });
+        const recordCompletion = await loadClientRecordCompletion(this.prismaService, branchid, clients.map((client) => client.id));
 
         // Reads the latest contract, matching the badge — not the document
         // pinned by eDocId, which can lag behind a re-issued contract.
@@ -3869,17 +3883,13 @@ export class ClientService {
 
         return clients
             .map((client): ClientActionRequiredAlert | null => {
-                const serviceStatus = computeServiceStatus(
-                    client.serviceStatus,
-                    client.startDate,
-                    client.endDate,
-                    client.bookingConfirmedAt,
-                );
+                const serviceStatus = resolveClientServiceState(client, recordCompletion.get(client.id) ?? "none").status;
 
                 const actionRequired = this.computeActionRequired({
                     clientId: client.id,
                     serviceStatus,
                     startDate: client.startDate,
+                    endDate: client.endDate,
                     hasActiveContractDocument: hasActiveDocumentByClientId.get(client.id) ?? false,
                 }, calendar);
 

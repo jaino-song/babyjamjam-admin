@@ -8,6 +8,7 @@ import {
     selectCurrentContractDocument,
     type CurrentContractCandidate,
 } from "application/utils/current-contract-document";
+import { KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
 
 type Row = CurrentContractCandidate & {
     id: number;
@@ -102,6 +103,7 @@ describe("requested-state contract signals (060 / 063 / 064 / 070 / 071)", () =>
             {
                 serviceStatus: "active",
                 startDate: new Date("2026-07-16T00:00:00Z"),
+                endDate: null,
                 hasActiveContractDocument:
                     statusType === null
                         ? false
@@ -140,6 +142,7 @@ describe("voided (계약 파기) newest contract", () => {
             {
                 serviceStatus: "active",
                 startDate: new Date("2026-07-16T00:00:00Z"),
+                endDate: null,
                 hasActiveContractDocument,
                 now: new Date("2026-07-14T03:00:00Z"),
             },
@@ -196,6 +199,33 @@ describe("voided (계약 파기) newest contract", () => {
     it("isVoidedContractSignal is false for an absent contract", () => {
         expect(isVoidedContractSignal(null)).toBe(false);
         expect(isVoidedContractSignal(undefined)).toBe(false);
+    });
+});
+
+describe("isContractSendRequired after the service end date", () => {
+    const startDate = new Date("2026-12-04");
+    const now = new Date("2026-12-06T03:00:00.000Z");
+
+    const needsSend = (serviceStatus: string, endDate: Date | null, clock = now) =>
+        isContractSendRequired({ serviceStatus, startDate, endDate, hasActiveContractDocument: false, now: clock }, KR_BUILTIN_CALENDAR);
+
+    it.each([
+        ["yesterday", new Date("2026-12-05"), false],
+        ["today", new Date("2026-12-06"), true],
+        ["unset", null, true],
+    ] as const)("checks an active client with end date %s", (_label, endDate, expected) => {
+        expect(needsSend("active", endDate)).toBe(expected);
+    });
+
+    it.each([
+        ["2026-12-05T14:30:00.000Z", true],
+        ["2026-12-05T15:30:00.000Z", false],
+    ] as const)("uses the Korean calendar date at %s", (instant, expected) => {
+        expect(needsSend("active", new Date("2026-12-05"), new Date(instant))).toBe(expected);
+    });
+
+    it.each(["replacement_requested", "waiting"])("keeps the reminder for %s even with a past end date", (status) => {
+        expect(needsSend(status, new Date("2026-12-05"))).toBe(true);
     });
 });
 
