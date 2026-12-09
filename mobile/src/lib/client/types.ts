@@ -17,6 +17,7 @@ export {
     type ClientProvider,
     type ClientBabyAssignmentWrite,
     type ClientAllocationWrite,
+    type LegacyRecordBinding,
     type CreateClientDto,
     type CreateClientAllocationDto,
     type UpdateClientAllocationDto,
