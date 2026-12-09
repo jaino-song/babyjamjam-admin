@@ -1,6 +1,13 @@
 import type { ServiceRecordEditSource, ServiceRecordEditSourceDay } from "./service-record-edit.repository.interface";
+import { clientRecordCompletionTabWhere } from "./client-record-completion";
 import { ClientEntity } from "domain/entities/client.entity";
-import { SERVICE_STATUS, ServiceStatusType, computeServiceStatus } from "domain/value-objects/service-status.vo";
+import {
+    SERVICE_STATUS,
+    SERVICE_RECORD_COMPLETION_RULE_START_DATE,
+    computeServiceStatus,
+    type ClientCalendarDate,
+    type ServiceStatusType,
+} from "domain/value-objects/service-status.vo";
 import { isoDateInKorea, type KrBusinessDayCalendar } from "domain/utils/business-days";
 import type { Prisma } from "@prisma/client";
 
@@ -156,9 +163,10 @@ export function getClientDateWindow(
 }
 
 /**
- * Resolve the status shown by the client list from the stored status and the
- * authoritative Korean calendar date. The stored manual states are preserved;
- * every other state follows booking confirmation and the service period dates.
+ * The date-only status: the stored manual states are preserved; every other
+ * state follows booking confirmation and the service period dates on the
+ * authoritative Korean calendar date. The status the client list SHOWS also
+ * looks at the client's service records: resolveClientServiceState.
  */
 export function getEffectiveClientServiceStatus(
     currentStatus: string | null,
@@ -190,6 +198,7 @@ function withNonManualStatus(
 export function clientListTabWhere(
     tab: Exclude<ClientListTab, "all">,
     todayStart = getClientListDateRanges().todayStart,
+    ruleStartDate: ClientCalendarDate | null = SERVICE_RECORD_COMPLETION_RULE_START_DATE,
 ): Prisma.clientWhereInput {
     switch (tab) {
         case SERVICE_STATUS.PRE_BOOKING:
@@ -206,13 +215,15 @@ export function clientListTabWhere(
             return withNonManualStatus([
                 { bookingConfirmedAt: { not: null } },
                 { startDate: { lte: todayStart } },
-                { endDate: { gte: todayStart } },
+                { endDate: { not: null } },
+                clientRecordCompletionTabWhere("active", todayStart, ruleStartDate),
             ]);
         case SERVICE_STATUS.COMPLETED:
             return withNonManualStatus([
                 { bookingConfirmedAt: { not: null } },
                 { startDate: { lte: todayStart } },
-                { endDate: { lt: todayStart } },
+                { endDate: { not: null } },
+                clientRecordCompletionTabWhere("completed", todayStart, ruleStartDate),
             ]);
         case SERVICE_STATUS.TERMINATED:
         case SERVICE_STATUS.REPLACEMENT_REQUESTED:
