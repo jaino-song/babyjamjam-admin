@@ -49,6 +49,7 @@ import { serviceRecordsApi } from "@/features/service-records/api/service-record
 import { serviceRecordKeys } from "@/features/service-records/hooks/keys";
 import { buildClientUpdatePayload, hasServicePeriodChange, splitEmployeeChangeFromStartDateChange } from "./client-update-payload";
 import { isEndDateOnlyChange } from "./end-date-change";
+import { endDatePreviewDraftSignature } from "./end-date-preview-draft";
 import { readFirstAllocationRecord } from "./first-allocation-record";
 import {
     babyField, CLIENT_PROVIDER_FIELDS, CLIENT_PROVIDER_SLOTS, MAX_CLIENT_BABY_COUNT, clientProviderLabel, clientRecordRankLabel,
@@ -686,6 +687,7 @@ function ClientFormContent({
     const [pendingEndDateChange, setPendingEndDateChange] = useState<{
         endDate: string;
         answer: ClientEndDateChangePreview;
+        draftSignature: string;
     } | null>(null);
     const [pendingStartDateChange, setPendingStartDateChange] = useState<{
         id: number;
@@ -1475,6 +1477,14 @@ function ClientFormContent({
         legacyOptOutDraftRef.current = legacyOptOutDraft;
     }, [firstAllocationSaveKey, legacyOptOutDraft]);
 
+    const endDateDraftSignature = endDatePreviewDraftSignature({
+        formData, babyDraft, voucherYear, boundBabyOrdinal, optsOut,
+    });
+    const endDateDraftSignatureRef = useRef(endDateDraftSignature);
+    useLayoutEffect(() => {
+        endDateDraftSignatureRef.current = endDateDraftSignature;
+    }, [endDateDraftSignature]);
+
     const firstAllocationNeedsAttention = recordCheckClientId !== null &&
         (isFirstAllocationRecordLoading || isFirstAllocationRecordUnavailable || (legacyRecord && !legacyRecordBinding && !optsOut));
     const showLegacyRecordLoading = isFirstAllocationRecordLoading && (!hasLegacyRecordChoice || !isSavingFirstAllocation);
@@ -2079,6 +2089,8 @@ function ClientFormContent({
         endDate: string;
         decision: ClientEndDateChangeDecision;
     }) => {
+        // Match the draft used to build the PATCH, even if the calendar refresh waits.
+        const submittedDraftSignature = endDateDraftSignature;
         const session = formSessionRef.current;
         if (submissionInFlightRef.current || error?.outcome === "UNKNOWN" || isCalendarBlockingSubmit
             || (isEditMode && initializedEditClientId !== client?.id)
@@ -2219,6 +2231,7 @@ function ClientFormContent({
                     }));
                 } catch (cause: unknown) {
                     if (!isCurrentSession(session)) return false;
+                    if (endDateDraftSignatureRef.current !== submittedDraftSignature) return false;
                     setPendingDurationConfirmation(null);
                     const normalized = normalizeApiError(cause, { operation: "read" });
                     if (normalized.problem?.code === "SERVICE_RECORD_WRITE_TARGET_CHANGED") {
@@ -2231,6 +2244,7 @@ function ClientFormContent({
                     if (session === formSessionRef.current) setIsCheckingStartDate(false);
                 }
                 if (!canWriteInSession(session)) return false;
+                if (endDateDraftSignatureRef.current !== submittedDraftSignature) return false;
                 if (stale && (answer.kind === "NONE" || answer.decisionKey === stale.decisionKey)) {
                     setMutationError(stale.cause, { endDateGuardSent: true });
                     return false;
@@ -2244,7 +2258,7 @@ function ClientFormContent({
                     } else if (answer.refusal) setErrorAndScroll(`${answer.refusal.title}. ${answer.refusal.detail}`);
                     else setErrorAndScroll(normalizeApiError(null, { operation: "read" }).message);
                 } else {
-                    setPendingEndDateChange({ endDate: normalizedEndDate, answer });
+                    setPendingEndDateChange({ endDate: normalizedEndDate, answer, draftSignature: submittedDraftSignature });
                 }
                 return false;
             };
@@ -3605,9 +3619,10 @@ function ClientFormContent({
     };
     const confirmEndDateChange = () => {
         if (!pendingEndDateChange) return;
-        const { endDate, answer: { kind, decisionKey } } = pendingEndDateChange;
+        const { endDate, answer: { kind, decisionKey }, draftSignature } = pendingEndDateChange;
         if (!isClientEndDateChangeDecisionKind(kind) || decisionKey === null) return;
         setPendingEndDateChange(null);
+        if (endDateDraftSignature !== draftSignature) return;
         void handleSubmit(undefined, { endDate, decision: { kind, decisionKey } });
     };
     const answer = pendingEndDateChange?.answer;
