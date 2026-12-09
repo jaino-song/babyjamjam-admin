@@ -137,6 +137,20 @@ async function confirmSlide() {
     await act(async () => { fireEvent.click(confirm); });
 }
 
+function holdPreview() {
+    let resolve!: (response: PreviewResponse) => void;
+    let reject!: (error: Error) => void;
+    const response = new Promise<PreviewResponse>((finish, fail) => {
+        resolve = finish;
+        reject = fail;
+    });
+    return {
+        response,
+        finish: (data: ClientEndDateChangePreview) => act(async () => { resolve({ data }); }),
+        fail: (error: Error) => act(async () => { reject(error); }),
+    };
+}
+
 async function renderEdit() {
     const props = { open: true, client, onClose: jest.fn() };
     const view = render(<ClientFormDialog {...props} />);
@@ -367,6 +381,138 @@ describe("ClientFormDialog end-date changes", () => {
 
         await act(async () => { resolvePreview({ data: slide }); });
         expect(await slideDialog()).toBeInTheDocument();
+    });
+
+    it("T1 discards NONE after an address edit and previews the updated draft on the next save", async () => {
+        const held = holdPreview();
+        preview.mockReturnValueOnce(held.response).mockResolvedValueOnce({ data: none });
+        const { props } = await renderEdit();
+        save();
+        expect(preview).toHaveBeenCalledTimes(1);
+
+        const address = "인천시 서구";
+        fireEvent.change(input("address"), { target: { value: address } });
+        await held.finish(none);
+
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+        expect(props.onClose).not.toHaveBeenCalled();
+        expect(input("address")).toHaveValue(address);
+        expect(screen.getAllByRole("dialog")).toHaveLength(1);
+        expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+
+        save();
+        await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
+        expect(preview).toHaveBeenCalledTimes(2);
+        expect(preview).toHaveBeenNthCalledWith(2, client.id, previewBody);
+        expect(calledDto()).toMatchObject({ ...previewBody, address });
+    });
+
+    it("T2 discards SLIDE after the end date changes again", async () => {
+        const held = holdPreview();
+        preview.mockReturnValueOnce(held.response);
+        await renderEdit();
+        save();
+        expect(preview).toHaveBeenCalledWith(client.id, previewBody);
+
+        fireEvent.change(input("endDate"), { target: { value: "2026-04-27" } });
+        await held.finish(slide);
+
+        expect(screen.queryByRole("dialog", { name: "서비스 기간 변경" })).not.toBeInTheDocument();
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+    });
+
+    it("T2r discards a refusal after an address edit", async () => {
+        const held = holdPreview();
+        preview.mockReturnValueOnce(held.response);
+        await renderEdit();
+        save();
+        expect(preview).toHaveBeenCalledTimes(1);
+
+        const title = "제출된 회차의 날짜보다 이전으로 수정할 수 없어요";
+        fireEvent.change(input("address"), { target: { value: "인천시 서구" } });
+        await held.finish({
+            ...none,
+            kind: "REFUSED",
+            refusal: {
+                code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION",
+                title,
+                detail: "종료일은 마지막으로 제출된 회차 날짜이거나 그 이후여야 해요.",
+            },
+        });
+
+        expect(screen.queryByText(title, { exact: false })).not.toBeInTheDocument();
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+    });
+
+    it("T3 discards a network failure after an address edit", async () => {
+        const held = holdPreview();
+        preview.mockReturnValueOnce(held.response);
+        await renderEdit();
+        save();
+        expect(preview).toHaveBeenCalledTimes(1);
+
+        fireEvent.change(input("address"), { target: { value: "인천시 서구" } });
+        await held.fail(new Error("Network Error"));
+
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+    });
+
+    it("T4 discards a replacement TRIM after an edit during the stale-decision preview", async () => {
+        const held = holdPreview();
+        preview.mockResolvedValueOnce({ data: slide }).mockReturnValueOnce(held.response);
+        updateMutateAsync.mockRejectedValueOnce(problem("CLIENT_END_DATE_CHANGE_STALE", 409));
+        await renderEdit();
+        save();
+        await confirmSlide();
+        await waitFor(() => expect(preview).toHaveBeenCalledTimes(2));
+
+        fireEvent.change(input("address"), { target: { value: "인천시 서구" } });
+        await held.finish(trim);
+
+        expect(screen.queryByRole("dialog", { name: "수정 내용 확인" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        expect(updateMutateAsync).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        { answer: slide, dialog: "서비스 기간 변경", confirm: "수정", field: "endDate", value: "2026-04-27" },
+        { answer: trim, dialog: "수정 내용 확인", confirm: "수정 확정", field: "startDate", value: "2026-04-01" },
+    ])("T5 drops $answer.kind on confirm if a control changed while its modal was open", async ({ answer, dialog, confirm, field, value }) => {
+        preview.mockResolvedValueOnce({ data: answer }).mockResolvedValue({ data: none });
+        await renderEdit();
+        save();
+        const modal = await screen.findByRole("dialog", { name: dialog });
+        expect(preview).toHaveBeenCalledTimes(1);
+
+        fireEvent.change(input(field), { target: { value } });
+        expect(input(field)).toHaveValue(value);
+        await act(async () => { fireEvent.click(within(modal).getByRole("button", { name: confirm })); });
+
+        expect(modal).not.toBeInTheDocument();
+        expect(preview).toHaveBeenCalledTimes(1);
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it.each([false, true])("T6 saves after a held NONE with the same form values (restored address: %s)", async (restoreAddress) => {
+        const held = holdPreview();
+        preview.mockReturnValueOnce(held.response);
+        await renderEdit();
+        save();
+        expect(preview).toHaveBeenCalledTimes(1);
+
+        if (restoreAddress) {
+            const address = input("address").value;
+            fireEvent.change(input("address"), { target: { value: "인천시 서구" } });
+            fireEvent.change(input("address"), { target: { value: address } });
+        }
+        await held.finish(none);
+
+        expect(updateMutateAsync).toHaveBeenCalledTimes(1);
+        expect(calledDto()).toMatchObject(previewBody);
+        expect(calledDto()).not.toHaveProperty("address");
     });
 
     it("does not save when an in-flight NONE preview resolves after the dialog closes", async () => {
