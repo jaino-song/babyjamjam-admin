@@ -8,7 +8,7 @@ export const SERVICE_STATUS = {
     PRE_BOOKING: "pre_booking",       // 예약 전 - 상담만 진행되어 서비스가 아직 없음
     WAITING: "waiting",               // 대기 - start_date not yet reached
     ACTIVE: "active",                 // 진행중 - currently between start_date and end_date
-    COMPLETED: "completed",           // 완료 - end_date has passed
+    COMPLETED: "completed",           // 완료 - service finished (date rule: computeServiceStatus; shown status: resolveClientServiceState)
     TERMINATED: "terminated",         // 중단 - manually terminated before end_date
     REPLACEMENT_REQUESTED: "replacement_requested", // 교체 요청 - provider change requested
 } as const;
@@ -59,6 +59,7 @@ export function clientCalendarDate(date: Date): ClientCalendarDate {
  * Compute service status from booking confirmation and the service dates
  * Manual statuses (terminated, replacement_requested) are preserved
  *
+ * This is the date-only rule, while the status shown to users comes from `resolveClientServiceState`.
  * "Today" is the Korean (Asia/Seoul) calendar date, regardless of the runtime
  * timezone, so it matches getEffectiveClientServiceStatus.
  *
@@ -134,4 +135,39 @@ export function isAutomaticServiceStatusTransitionAllowed(
  */
 export function isManualStatus(status: string | null): boolean {
     return !!status && MANUAL_STATUSES.includes(status as ServiceStatusType);
+}
+
+export type ClientRecordCompletion = "none" | "incomplete" | "complete";
+
+/** Rule-start date D of the record-completion rule; null = the rule applies to every client. */
+export const SERVICE_RECORD_COMPLETION_RULE_START_DATE: ClientCalendarDate | null = null;
+
+export interface ClientServiceStateFacts {
+    serviceStatus: string | null;
+    startDate: Date | null;
+    endDate: Date | null;
+    bookingConfirmedAt: Date | null;
+}
+
+export function resolveClientServiceState(
+    facts: ClientServiceStateFacts,
+    completion: ClientRecordCompletion,
+    now: Date = new Date(),
+    ruleStartDate: ClientCalendarDate | null = SERVICE_RECORD_COMPLETION_RULE_START_DATE,
+): { status: ServiceStatusType; serviceRecordOverdue: boolean } {
+    const { serviceStatus, startDate, endDate, bookingConfirmedAt } = facts;
+    const byDates = computeServiceStatus(serviceStatus, startDate, endDate, bookingConfirmedAt, now);
+    if (byDates !== SERVICE_STATUS.ACTIVE && byDates !== SERVICE_STATUS.COMPLETED) {
+        return { status: byDates, serviceRecordOverdue: false };
+    }
+
+    if (completion === "none" || (ruleStartDate !== null && endDate !== null && clientCalendarDate(endDate) < ruleStartDate)) {
+        return { status: byDates, serviceRecordOverdue: false };
+    }
+
+    if (completion === "complete") {
+        return { status: SERVICE_STATUS.COMPLETED, serviceRecordOverdue: false };
+    }
+
+    return { status: SERVICE_STATUS.ACTIVE, serviceRecordOverdue: byDates === SERVICE_STATUS.COMPLETED };
 }
