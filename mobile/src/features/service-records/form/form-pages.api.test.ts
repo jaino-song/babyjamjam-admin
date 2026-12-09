@@ -137,6 +137,7 @@ describe("fetchServiceRecordFormPages", () => {
         { name: "exponent-form count", headers: { "x-form-page-count": "3e0", "x-form-stamp": STAMP } },
         { name: "missing stamp", headers: { "x-form-page-count": "1" } },
         { name: "short stamp", headers: { "x-form-page-count": "1", "x-form-stamp": "a".repeat(31) } },
+        { name: "long stamp", headers: { "x-form-page-count": "1", "x-form-stamp": "a".repeat(33) } },
         { name: "nonhex stamp", headers: { "x-form-page-count": "1", "x-form-stamp": "a".repeat(31) + "g" } },
         { name: "non-OK response", headers: { "x-form-page-count": "1", "x-form-stamp": STAMP }, status: 503 },
     ])(

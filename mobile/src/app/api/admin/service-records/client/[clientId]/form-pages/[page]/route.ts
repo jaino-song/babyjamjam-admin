@@ -18,6 +18,7 @@ type RouteParams = { params: Promise<{ clientId: string; page: string }> };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CONTEXT = "fetch service record form page";
+const STAMP_LENGTH = 32;
 const PNG_WIDTH = 1654;
 const PNG_HEIGHT = 2341;
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
@@ -88,13 +89,15 @@ export async function GET(request: NextRequest, { params }: RouteParams): Promis
         const { data, headers } = response;
         const contentType = headers["content-type"];
         const count = headers["x-form-page-count"];
+        const pageCount = typeof count === "string" ? Number(count) : NaN;
         const stamp = headers["x-form-stamp"];
         const bytes = data instanceof ArrayBuffer ? new Uint8Array(data)
             : data instanceof Uint8Array && data.buffer instanceof ArrayBuffer
                 ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : null;
         if (response.status !== 200 || typeof contentType !== "string"
             || contentType.split(";", 1)[0]?.trim().toLowerCase() !== "image/png"
-            || typeof count !== "string" || typeof stamp !== "string"
+            || typeof count !== "string" || /[^0-9]/.test(count) || !Number.isSafeInteger(pageCount) || pageCount < 1
+            || typeof stamp !== "string" || stamp.length !== STAMP_LENGTH || /[^0-9a-f]/i.test(stamp)
             || !bytes || !isFormPng(bytes)) {
             return upstreamUnavailableProblemResponse("read");
         }

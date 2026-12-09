@@ -174,6 +174,47 @@ describe("GET form page upstream contract", () => {
         });
     });
 
+    it.each<{ name: string; count: string; stamp: string; expectedStatus: 200 | 502 }>([
+        { name: "valid count and stamp", count: "3", stamp: STAMP, expectedStatus: 200 },
+        { name: "uppercase hex stamp", count: "3", stamp: STAMP.toUpperCase(), expectedStatus: 200 },
+        { name: "nonnumeric count", count: "abc", stamp: STAMP, expectedStatus: 502 },
+        { name: "zero count", count: "0", stamp: STAMP, expectedStatus: 502 },
+        { name: "fractional count", count: "1.5", stamp: STAMP, expectedStatus: 502 },
+        { name: "exponent-form count", count: "3e0", stamp: STAMP, expectedStatus: 502 },
+        { name: "signed count", count: "+1", stamp: STAMP, expectedStatus: 502 },
+        { name: "empty count", count: "", stamp: STAMP, expectedStatus: 502 },
+        { name: "unsafe integer count", count: "9007199254740992", stamp: STAMP, expectedStatus: 502 },
+        { name: "short stamp", count: "3", stamp: "a".repeat(31), expectedStatus: 502 },
+        { name: "long stamp", count: "3", stamp: "a".repeat(33), expectedStatus: 502 },
+        { name: "nonhex stamp", count: "3", stamp: "a".repeat(31) + "g", expectedStatus: 502 },
+        { name: "empty stamp", count: "3", stamp: "", expectedStatus: 502 },
+    ])("checks the upstream page headers for $name", async ({ count, stamp, expectedStatus }) => {
+        upstreamGet.mockResolvedValueOnce({
+            status: 200,
+            data: pagePng,
+            headers: { ...HEADERS, "x-form-page-count": count, "x-form-stamp": stamp },
+        });
+
+        const response = await requestPage();
+
+        expect(response.status).toBe(expectedStatus);
+        if (expectedStatus === 200) {
+            expect(response.headers.get("Content-Type")).toBe("image/png");
+            expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+            expect(response.headers.get("X-Form-Page-Count")).toBe(count);
+            expect(response.headers.get("X-Form-Stamp")).toBe(stamp);
+            expect(Buffer.from(await response.arrayBuffer())).toEqual(pagePng);
+        } else {
+            expect(response.headers.get("Content-Type")).toBe("application/problem+json");
+            expect(response.headers.get("Cache-Control")).toBe("no-store, max-age=0");
+            expect(response.headers.get("X-Form-Page-Count")).toBeNull();
+            expect(response.headers.get("X-Form-Stamp")).toBeNull();
+            expect(await response.json()).toMatchObject({
+                code: "UPSTREAM_INVALID_RESPONSE", status: 502, outcome: "NOT_APPLIED",
+            });
+        }
+    });
+
     it.each([
         [403, "ACCESS_DENIED"],
         [404, "RESOURCE_NOT_FOUND"],
