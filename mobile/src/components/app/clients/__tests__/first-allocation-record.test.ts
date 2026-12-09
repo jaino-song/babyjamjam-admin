@@ -109,6 +109,65 @@ describe("readFirstAllocationRecord", () => {
     });
 
     it.each([
+        ["a retired case", { retired: true }],
+        ["a case already assigned to a baby", { babyId: "b1" }],
+        ["a different case ID", { caseId: anotherCaseId }],
+    ])("rejects an editor summary with %s", async (_label, change) => {
+        respond(inProgress, { ...inProgress, cases: [{ ...summary, ...change }] });
+
+        await expect(read()).rejects.toThrow(/^Service record changed$/);
+    });
+
+    it.each([
+        ["a binding status different from its summary", { status: "READY_TO_FINALIZE" }],
+        ["a different record ID", { id: anotherCaseId }],
+        ["finalizedAt set", { finalizedAt }],
+        ["finalizationStartedAt set", { finalizationStartedAt: finalizedAt }],
+    ])("rejects an editor record with %s", async (_label, change) => {
+        respond(inProgress, { ...inProgress, record: { ...inProgress.record, ...change } });
+
+        await expect(read()).rejects.toThrow(/^Service record changed$/);
+    });
+
+    it.each([
+        ["a different record ID", { id: anotherCaseId }],
+        ["a non-binding status", { status: "FINALIZED" }],
+    ])("rejects an overview record with %s", async (_label, change) => {
+        respond({ ...inProgress, record: { ...inProgress.record, ...change } }, inProgress);
+
+        await expect(read()).rejects.toThrow(/^Unresolved service record$/);
+    });
+
+    it("rejects a matching non-UUID case ID in the overview", async () => {
+        const invalidCaseId = "not-a-uuid";
+        respond({
+            ...inProgress,
+            cases: [{ ...summary, caseId: invalidCaseId }],
+            record: { ...inProgress.record, id: invalidCaseId },
+        });
+
+        await expect(read()).rejects.toThrow(/^Unresolved service record$/);
+        expect(get).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns a null primary for READY_TO_FINALIZE with two assignees", async () => {
+        const ready = fixture("READY_TO_FINALIZE");
+        const [readySummary] = ready.cases;
+        respond({ ...ready, cases: [{ ...readySummary, assignees: [...readySummary.assignees, { id: 12 }] }] });
+
+        await expect(read()).resolves.toEqual({ caseId, currentPrimary: null });
+    });
+
+    it("rejects a signed session with a string employeeId", async () => {
+        respond(inProgress, {
+            ...inProgress,
+            record: { ...inProgress.record, sessions: [{ ...signedDay, employeeId: "187" }] },
+        });
+
+        await expect(read()).rejects.toThrow(/^Missing signed session owner$/);
+    });
+
+    it.each([
         ["schedule", { ...primary, scheduleId: 32 }],
         ["employee", { ...primary, employeeId: 12 }],
     ])("rejects an overview/editor primary %s mismatch", async (_label, legacyLinkAssignment) => {

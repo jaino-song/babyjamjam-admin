@@ -76,6 +76,8 @@ describe("resolveFirstAllocationGate", () => {
         { status: "success", fetchStatus: "fetching", authority },
         { status: "success", fetchStatus: "paused", authority: null },
         { status: "success", fetchStatus: "paused", authority },
+        { status: "error", fetchStatus: "fetching", authority },
+        { status: "error", fetchStatus: "paused", authority },
     ])("S2 waits for unsettled auth ($status/$fetchStatus, authority $authority)", (auth) => {
         expect(gate({ auth })).toStrictEqual({
             ...inactive, view: { kind: "loading" }, hold: "attention",
