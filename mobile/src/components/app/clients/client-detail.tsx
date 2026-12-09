@@ -3,7 +3,7 @@
 import { serviceRecordResetTarget, serviceRecordResetUrl } from "@babyjamjam/shared/utils";
 
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { CalendarCheck, CircleAlert, FileCheck2, MessageCircle, MoreVertical, RotateCcw, Send, SquarePen, Trash2, User } from "lucide-react";
+import { CalendarCheck, CircleAlert, FileCheck2, MessageCircle, MoreVertical, RotateCcw, Send, SquarePen, Trash2, TriangleAlert, User } from "lucide-react";
 import { isAxiosError } from "axios";
 
 import { Client } from "@/lib/client/types";
@@ -84,6 +84,7 @@ import { useResendMessageTriggerJob, useRetryMessageHistory } from "@/features/m
 import { canRetryFailedHistory, getResendableJobId, retryMessageHistory } from "@/features/message-triggers/retry-history";
 
 import { ContractLinkConfirmSheet } from "./contract-link-confirm-sheet";
+import { SERVICE_RECORD_OVERDUE_NOTICE } from "./service-record-overdue";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -1168,6 +1169,9 @@ export function ClientDetailContent({
         avatarTone={detailAvatarTone}
         title={client.name}
         badges={clientBadges.map((badge) => ({ label: badge.label, tone: badge.tone }))}
+        notice={client.serviceRecordOverdue === true
+          ? { icon: <TriangleAlert aria-hidden="true" />, content: SERVICE_RECORD_OVERDUE_NOTICE }
+          : null}
         menu={
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>

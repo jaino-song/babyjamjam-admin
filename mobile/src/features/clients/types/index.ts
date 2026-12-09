@@ -79,6 +79,8 @@ export interface Client {
     /** 서비스 기록이 확정 단계라 시작일·종료일·서비스 기간을 바꿀 수 없어요. */
     serviceRecordPeriodLocked?: boolean;
     servicePeriodMismatch?: boolean;
+    /** 종료일이 지났는데 제공기록지가 모두 제출되지 않았어요. */
+    serviceRecordOverdue?: boolean;
     fetalType?: FetalType | null;
     fetalConfirmation?: FetalTypeConfirmation | null;
     babyCount?: number | null;
