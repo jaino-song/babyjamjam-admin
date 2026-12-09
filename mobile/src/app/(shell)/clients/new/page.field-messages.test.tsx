@@ -18,6 +18,14 @@ let mockVoucherPricesError = false;
 let mockSearchParams = new URLSearchParams();
 let mockEditingClient: Client | undefined;
 
+jest.mock("@/hooks/useGetAuthUser", () => ({
+  useGetAuthUser: () => ({
+    data: { id: "staff", branchId: "branch-1", role: "staff", branchRole: "staff" },
+    status: "success",
+    fetchStatus: "idle",
+    refetch: jest.fn(),
+  }),
+}));
 jest.mock("@/hooks/useBusinessDayCalendar");
 
 jest.mock("@/features/clients/api/clients.api", () => {

@@ -11,6 +11,7 @@ import {
   CLIENT_PROVIDER_SLOTS,
   type ClientBabyField,
 } from "@/components/app/clients/client-baby-allocation";
+import { LEGACY_RECORD_FIELD_ID, LEGACY_RECORD_FIELD_LABEL } from "@/components/app/clients/first-allocation-gate";
 import type { ClientAllocationWrite } from "@/lib/client/types";
 import { t, type Locale } from "@/lib/i18n/translations";
 import { SERVICE_STATUS_BOOKING_REFUSAL } from "@/lib/client/service-status-form-options";
@@ -44,7 +45,7 @@ export const CLIENT_WIZARD_FIELD_IDS = [
 
 export type LegacyClientWizardFieldId = typeof CLIENT_WIZARD_FIELD_IDS[number];
 export type ClientWizardFieldId = LegacyClientWizardFieldId
-  | "voucherYear" | "fetalType" | "babyCount" | "provider-2" | "provider-3" | ClientBabyField;
+  | "voucherYear" | "fetalType" | "babyCount" | "provider-2" | "provider-3" | ClientBabyField | typeof LEGACY_RECORD_FIELD_ID;
 
 export interface ClientWizardStructuredError {
   detail: string;
@@ -167,6 +168,7 @@ const FIELD_STEPS: Readonly<Partial<Record<ClientWizardFieldId, number>>> = {
   allowSundayService: 1,
   allowHolidayService: 1,
   serviceStatus: 2,
+  [LEGACY_RECORD_FIELD_ID]: 1,
 };
 
 export function getClientWizardFieldId(
@@ -180,7 +182,7 @@ export function getClientWizardFieldId(
   if (submitted) {
     const field = allocationFieldForPointer(problemError, submitted);
     if (field === "voucherIssuanceYear") return "voucherYear";
-    if (field && field !== "legacy-record-baby") return field;
+    if (field) return field;
   }
   return Object.hasOwn(FIELD_POINTERS, problemError.pointer) ? FIELD_POINTERS[problemError.pointer] : undefined;
 }
@@ -196,6 +198,7 @@ function getClientWizardFieldLabel(fieldId: ClientWizardFieldId, locale: Locale,
     const index = submitted.babyAssignments.findIndex((row) => babyField(row) === fieldId);
     if (index >= 0) return clientRecordLabel(index + 1, submitted.babyCount);
   }
+  if (fieldId === LEGACY_RECORD_FIELD_ID) return LEGACY_RECORD_FIELD_LABEL;
   if (fieldId === "fetalType") return "태아 유형";
   if (fieldId === "babyCount") return "실제 아기 수";
   if (fieldId === "voucherYear") return locale === "en" ? "Voucher year" : "바우처 연도";
