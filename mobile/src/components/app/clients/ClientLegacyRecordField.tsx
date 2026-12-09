@@ -95,7 +95,7 @@ export function ClientLegacyRecordField({
       );
       break;
     case "choice": {
-      const errorId = errorMessage !== undefined ? `${id}-error` : undefined;
+      const errorId = errorMessage ? `${id}-error` : undefined;
       const guidanceId = view.canOptOut ? `${id}-opt-out` : undefined;
       const describedBy = [errorId, guidanceId].filter(Boolean).join(" ") || undefined;
       content = (

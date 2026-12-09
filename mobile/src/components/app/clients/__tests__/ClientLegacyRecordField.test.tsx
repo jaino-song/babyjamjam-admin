@@ -134,6 +134,18 @@ it("shows the controlled ordinal and reports the chosen value, not its label", (
   expect(within(select).getByRole("option", { name: optOutLabel })).toHaveProperty("selected", true);
 });
 
+it("updates the controlled choice from view.value without user input", () => {
+  const optOutChoice = { ...choice, canOptOut: true };
+  const { rerender } = render(show({ ...optOutChoice, value: "2" }));
+  expect(screen.getByRole("combobox", { name: choiceLabel })).toHaveValue("2");
+
+  rerender(show({ ...optOutChoice, value: "" }));
+  expect(screen.getByRole("combobox", { name: choiceLabel })).toHaveValue("");
+
+  rerender(show({ ...optOutChoice, value: "leave-unlinked" }));
+  expect(screen.getByRole("combobox", { name: choiceLabel })).toHaveValue("leave-unlinked");
+});
+
 it("describes the choice with only the opt-out guidance when there is no error", () => {
   render(show({ ...choice, canOptOut: true }));
   const select = screen.getByRole("combobox", { name: choiceLabel });
@@ -156,6 +168,31 @@ it("marks the select invalid and describes it with the error before any opt-out 
   rerender(show({ ...choice, canOptOut: true }, { errorMessage }));
   expect(select).toHaveAttribute("aria-describedby", `${id}-error ${id}-opt-out`);
   expect(select).toHaveAccessibleDescription(`${errorMessage} ${guidance}`);
+});
+
+it("derives the select and both description IDs from the supplied id", () => {
+  const fieldId = "other-field";
+  const errorMessage = "연결할 아기를 지정해 주세요.";
+  render(show({ ...choice, canOptOut: true }, { id: fieldId, errorMessage }));
+
+  const select = screen.getByRole("combobox", { name: choiceLabel });
+  expect(select).toHaveAttribute("id", fieldId);
+  expect(screen.getByText(errorMessage)).toHaveAttribute("id", `${fieldId}-error`);
+  expect(screen.getByText(guidance)).toHaveAttribute("id", `${fieldId}-opt-out`);
+  expect(select).toHaveAttribute("aria-describedby", `${fieldId}-error ${fieldId}-opt-out`);
+});
+
+it("treats an empty error message as no error with or without opt-out", () => {
+  const { rerender } = render(show(choice, { errorMessage: "" }));
+  const select = screen.getByRole("combobox", { name: choiceLabel });
+  expect(select).not.toHaveAttribute("aria-invalid");
+  expect(select).not.toHaveAttribute("aria-describedby");
+  expect(document.getElementById(`${id}-error`)).not.toBeInTheDocument();
+
+  rerender(show({ ...choice, canOptOut: true }, { errorMessage: "" }));
+  expect(select).not.toHaveAttribute("aria-invalid");
+  expect(select).toHaveAttribute("aria-describedby", `${id}-opt-out`);
+  expect(document.getElementById(`${id}-error`)).not.toBeInTheDocument();
 });
 
 it("disables the select during a save and leaves its row focusable", () => {
