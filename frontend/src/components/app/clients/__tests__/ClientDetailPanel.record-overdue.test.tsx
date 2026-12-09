@@ -59,7 +59,7 @@ it.each([false, true])("shows the warning and keeps the header badge with period
   const header = container.querySelector<HTMLElement>('[data-slot="detail-panel-header"]')!;
   const notice = within(header).getByRole("status");
   expect(notice).toHaveAttribute("data-slot", "panel-notice");
-  expect(notice).toHaveTextContent("제공기록지가 완료되지 않았습니다. 확인해 주세요");
+  expect(notice.textContent).toBe("제공기록지가 완료되지 않았습니다. 확인해 주세요");
   expect(notice).toHaveAttribute("data-tone", "warning");
   expect(notice.querySelector("svg.lucide-triangle-alert")).toHaveAttribute("aria-hidden", "true");
   expect(within(header).getByText("진행중")).toHaveAttribute("data-slot", "status-badge");

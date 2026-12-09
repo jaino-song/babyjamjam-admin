@@ -30,7 +30,7 @@ it("shows the notice right after the header's status badge wrapper", () => {
   const badgeWrapper = within(header).getByText("진행중").parentElement;
 
   expect(notice).toBe(header.querySelector(noticeSelector));
-  expect(notice).toHaveTextContent("제공기록지가 완료되지 않았습니다. 확인해 주세요");
+  expect(notice.textContent).toBe("제공기록지가 완료되지 않았습니다. 확인해 주세요");
   expect(badgeWrapper?.parentElement).toBe(header);
   expect(badgeWrapper?.nextElementSibling).toBe(notice);
 });
