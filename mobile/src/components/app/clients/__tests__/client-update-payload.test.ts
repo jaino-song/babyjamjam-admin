@@ -277,3 +277,32 @@ describe("mobile client update payload: service days", () => {
         expect(fields).not.toHaveProperty("allowHolidayService");
     });
 });
+
+describe("mobile client update payload: legacy record binding", () => {
+    const allocation: NonNullable<BuildClientUpdatePayloadInput["allocation"]> = {
+        fetalType: "TWINS",
+        babyCount: 2,
+        providers: [{ slot: 0, employeeId: 3 }],
+        voucherIssuanceYear: 2026,
+        babyAssignments: [{ ordinal: 1, providerSlot: 0 }, { ordinal: 2, providerSlot: 0 }],
+        expectedAllocationVersion: "opening-version",
+    };
+
+    it("emits the legacy record binding alongside the expected allocation version", () => {
+        const legacyRecordBinding = { caseId: "18c2f310-a2db-4b42-a681-3f6f26969880", babyOrdinal: 2 };
+        const result = buildClientUpdatePayload({
+            baseline: stored, current: stored, allocation: { ...allocation, legacyRecordBinding },
+        });
+
+        expect(result).toStrictEqual({ ...allocation, legacyRecordBinding });
+    });
+
+    it("omits the legacy record binding key when absent or undefined", () => {
+        for (const input of [allocation, { ...allocation, legacyRecordBinding: undefined }]) {
+            const result = buildClientUpdatePayload({ baseline: stored, current: stored, allocation: input });
+
+            expect(result).not.toHaveProperty("legacyRecordBinding");
+            expect(result).toStrictEqual(allocation);
+        }
+    });
+});
