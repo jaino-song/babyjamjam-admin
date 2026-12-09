@@ -2,6 +2,7 @@ import type { Prisma } from "@prisma/client";
 
 import { ClientService } from "application/services/client.service";
 import { ClientEntity } from "domain/entities/client.entity";
+import type { ClientListPage } from "domain/repositories/client.repository.interface";
 import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
 
 const BRANCH_ID = "branch-1";
@@ -26,6 +27,10 @@ function isCompletionRead({ where }: Prisma.service_record_caseFindManyArgs): bo
     return where?.OR?.some((clause) => clause.babyId === null) ?? false;
 }
 
+function pageOf(clients: ClientEntity[], recordCompletion: ClientListPage["recordCompletion"] = new Map()): ClientListPage {
+    return { data: clients, total: clients.length, page: 1, limit: 3, totalPages: 1, recordCompletion };
+}
+
 function createService(clients: ClientEntity[], cases: ReturnType<typeof record>[]) {
     const client = clients[0];
     const readCompletion = (query: Prisma.service_record_caseFindManyArgs) => {
@@ -40,7 +45,7 @@ function createService(clients: ClientEntity[], cases: ReturnType<typeof record>
         employee_schedule: employeeSchedule,
         service_record_case: { findMany: jest.fn(async (query: Prisma.service_record_caseFindManyArgs) => readCompletion(query)) },
         eformsign_doc: { findMany: jest.fn().mockResolvedValue([]) },
-        client: { findMany: jest.fn().mockResolvedValue([]) },
+        client: { findMany: jest.fn().mockResolvedValue(clients) },
     };
     const transaction = {
         $queryRaw: jest.fn(async (query: Prisma.Sql) => [{ id: query.values.includes(caseId) ? caseId : client?.id }]),
@@ -69,17 +74,19 @@ function createService(clients: ClientEntity[], cases: ReturnType<typeof record>
         validatePeriodChange: jest.fn().mockResolvedValue(undefined),
         ensureAllForClient: jest.fn().mockResolvedValue([]),
     };
+    const listPaginated = jest.fn().mockResolvedValue(pageOf(clients));
     const service = new ClientService(
         {} as never,
         { execute: jest.fn().mockResolvedValue(client) } as never,
         { execute: jest.fn().mockResolvedValue(clients) } as never,
-        { execute: jest.fn().mockResolvedValue({ data: clients, total: clients.length, page: 1, limit: 3, totalPages: 1 }) } as never,
+        { execute: listPaginated } as never,
         {} as never, {} as never,
         prisma as never, repository as never,
         {} as never, {} as never, {} as never, createHolidayCalendarStub(),
         undefined, undefined, lifecycle as never, undefined, undefined, undefined, undefined, branchLock as never,
     );
-    return { service, prisma, repository, transaction, lifecycle };
+    const completionReads = () => prisma.service_record_case.findMany.mock.calls.filter(([query]) => isCompletionRead(query));
+    return { service, prisma, repository, transaction, lifecycle, listPaginated, completionReads };
 }
 
 describe("ClientService record completion", () => {
@@ -152,16 +159,71 @@ describe("ClientService record completion", () => {
         expect(lastDayRow?.badges.some(({ key }) => key === "contract_required")).toBe(true);
     });
 
-    it("loads completion once for every client id on the requested page and branch", async () => {
+    it("loads completion once for every client id on the requested page and branch (in the repository snapshot)", async () => {
         const clients = [3, 5, 7].map((id) => confirmedClient(id, FUTURE_END));
-        const { service, prisma } = createService(clients, []);
+        const { service, listPaginated, completionReads } = createService(clients, []);
+        listPaginated.mockResolvedValue(pageOf(clients, new Map([[3, "incomplete"], [5, "complete"], [7, "none"]])));
 
         const page = await service.findAllPaginated(BRANCH_ID, 1, 3);
 
         expect(page.data.map(({ id }) => id)).toEqual([3, 5, 7]);
-        const completionReads = prisma.service_record_case.findMany.mock.calls.filter(([query]) => isCompletionRead(query));
-        expect(completionReads).toHaveLength(1);
-        expect(completionReads[0]?.[0].where).toMatchObject({ branchId: BRANCH_ID, clientId: { in: [3, 5, 7] } });
+        expect(page.data.map(({ serviceStatus }) => serviceStatus)).toEqual(["active", "completed", "active"]);
+        expect(completionReads()).toHaveLength(0);
+    });
+
+    it.each([
+        ["active", "incomplete", NOW, true],
+        ["completed", "complete", null, false],
+    ] as const)("keeps a row %s when the live cases disagree with the page snapshot", async (tab, completion, liveCompletedAt, overdue) => {
+        const clients = [confirmedClient(1, PAST_END)];
+        const { service, listPaginated, completionReads } = createService(clients, [record(1, liveCompletedAt)]);
+        listPaginated.mockResolvedValue(pageOf(clients, new Map([[1, completion]])));
+
+        const page = await service.findAllPaginated(BRANCH_ID, 1, 3, undefined, tab);
+
+        expect(page.data[0]).toMatchObject({ serviceStatus: tab, serviceRecordOverdue: overdue });
+        expect(completionReads()).toHaveLength(0);
+    });
+
+    it("uses the list request instant for row status and contract checks across Korean midnight", async () => {
+        const beforeMidnight = new Date("2026-12-09T14:59:50.000Z");
+        jest.setSystemTime(beforeMidnight);
+        const clients = [confirmedClient(1, TODAY)];
+        const { service, listPaginated } = createService(clients, [record(1)]);
+        listPaginated.mockImplementation(async () => {
+            jest.advanceTimersByTime(60_000);
+            return pageOf(clients, new Map([[1, "incomplete"]]));
+        });
+
+        const page = await service.findAllPaginated(BRANCH_ID, 1, 3, undefined, "active");
+
+        expect(listPaginated).toHaveBeenCalledWith(BRANCH_ID, 1, 3, undefined, "active", beforeMidnight);
+        expect(page.data[0]).toMatchObject({
+            serviceStatus: "active",
+            serviceRecordOverdue: false,
+            actionRequired: { reason: "발송 필요" },
+            badges: expect.arrayContaining([expect.objectContaining({ key: "contract_required" })]),
+        });
+    });
+
+    it("does not expose the completion map on the paginated response", async () => {
+        const clients = [confirmedClient(1, PAST_END)];
+        const { service, listPaginated } = createService(clients, []);
+        listPaginated.mockResolvedValue(pageOf(clients, new Map([[1, "incomplete"]])));
+
+        expect(await service.findAllPaginated(BRANCH_ID, 1, 3)).not.toHaveProperty("recordCompletion");
+    });
+
+    it.each(["findAll", "findById"] as const)("reads completion once without a snapshot in %s", async (method) => {
+        const client = confirmedClient(1, PAST_END);
+        const { service, completionReads } = createService([client], [record(client.id)]);
+
+        const row = method === "findAll"
+            ? (await service.findAll(BRANCH_ID))[0]
+            : await service.findById(BRANCH_ID, client.id);
+
+        expect(row).toMatchObject({ serviceStatus: "active", serviceRecordOverdue: true });
+        expect(completionReads()).toHaveLength(1);
     });
 
     it("counts overdue clients as active without adding contract reminders for them or early completions", async () => {
@@ -182,6 +244,24 @@ describe("ClientService record completion", () => {
         const dashboard = await service.getDashboardDue(BRANCH_ID, { page: 1, limit: 10 });
 
         expect(dashboard.counts.ending).toBe(count);
+    });
+
+    it("reads completion once for the due dashboard's counts, rows and stats", async () => {
+        const client = confirmedClient(1, "2026-12-11");
+        const { service, completionReads } = createService([client], [record(client.id)]);
+
+        const dashboard = await service.getDashboardDue(BRANCH_ID, { page: 1, limit: 10 });
+
+        expect(completionReads()).toHaveLength(1);
+        expect(completionReads()[0]?.[0].where).toMatchObject({ branchId: BRANCH_ID, clientId: { in: [1] } });
+        expect(dashboard).toMatchObject({
+            asOf: TODAY,
+            counts: { starting: 0, ending: 1, total: 1 },
+            data: [{ id: client.id, serviceStatus: "active", serviceRecordOverdue: false,
+                due: { group: "ending", date: "2026-12-11", businessDaysLeft: 2 } }],
+            stats: { activeClients: 1, contractsNotSent: 1, contractsPendingSignature: 0,
+                upcomingThisMonth: 0, upcomingNextMonth: 0 },
+        });
     });
 
     it("alerts only for the open case whose service has not ended", async () => {

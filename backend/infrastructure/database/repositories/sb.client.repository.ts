@@ -9,6 +9,7 @@ import {
     IClientRepository,
     InitialClientSchedule,
     buildClientListWhere,
+    type ClientListPage,
     ClientListSummary,
     ClientDeleteOutcome,
     ClientListTab,
@@ -20,7 +21,6 @@ import {
     getClientListDateRanges,
     getEffectiveClientServiceStatus,
     getKstDayInstantRange,
-    PaginatedResult,
 } from "domain/repositories/client.repository.interface";
 import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
 import { isoDateInKorea, type KrBusinessDayCalendar } from "domain/utils/business-days";
@@ -34,6 +34,7 @@ import {
 import { configuredServiceRecordTemplateIds } from "application/utils/eformsign-document-kind";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { ClientMapper } from "infrastructure/database/mapper/client.mapper";
+import { loadClientRecordCompletion } from "../utils/client-record-completion.loader";
 import {
     hasColumn,
     type SchemaCapabilityClient,
@@ -469,9 +470,10 @@ export class SbClientRepository implements IClientRepository {
         limit: number,
         search?: string,
         tab: ClientListTab = "all",
-    ): Promise<PaginatedResult<ClientEntity>> {
+        now?: Date,
+    ): Promise<ClientListPage> {
         const skip = (page - 1) * limit;
-        const ranges = getClientListDateRanges();
+        const ranges = getClientListDateRanges(now);
         const specialSearch = search !== undefined && requiresClientSearchFallback(search);
         const matchingIds = specialSearch
             ? await this.findSpecialSearchClientIds(branchid, search)
@@ -486,16 +488,20 @@ export class SbClientRepository implements IClientRepository {
 
         try {
             const select = await this.getClientSelect();
-            const [clients, total] = await Promise.all([
-                this.prismaService.client.findMany({
-                    where,
-                    skip,
-                    take: limit,
-                    orderBy: { id: 'desc' },
-                    select,
-                }),
-                this.prismaService.client.count({ where }),
-            ]);
+            const { clients, total, recordCompletion } = await this.prismaService.$transaction(async (transaction) => {
+                const [clients, total] = await Promise.all([
+                    transaction.client.findMany({
+                        where,
+                        skip,
+                        take: limit,
+                        orderBy: { id: 'desc' },
+                        select,
+                    }),
+                    transaction.client.count({ where }),
+                ]);
+                const recordCompletion = await loadClientRecordCompletion(transaction, branchid, clients.map(({ id }) => id));
+                return { clients, total, recordCompletion };
+            }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 
             return {
                 data: clients.map((client) => ClientMapper.toDomain(client as any)),
@@ -503,6 +509,7 @@ export class SbClientRepository implements IClientRepository {
                 page,
                 limit,
                 totalPages: Math.ceil(total / limit),
+                recordCompletion,
             };
         } catch (error) {
             console.error('[ClientRepository] findAllPaginated error:', error);
@@ -609,7 +616,7 @@ export class SbClientRepository implements IClientRepository {
             this.prismaService.client.count({
                 where: withPredicate({
                     AND: [
-                        clientListTabWhere(SERVICE_STATUS.ACTIVE, ranges.todayStart),
+                        clientListTabWhere(SERVICE_STATUS.ACTIVE, branchid, ranges.todayStart),
                         {
                             endDate: {
                                 gte: ranges.todayStart,
