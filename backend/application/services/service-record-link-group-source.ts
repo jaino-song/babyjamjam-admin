@@ -153,7 +153,9 @@ export function canSendRecordLinkGroup(source: RecordLinkGroupSource, manual: bo
     const status = getEffectiveClientServiceStatus(client.serviceStatus, client.startDate, client.endDate, client.bookingConfirmedAt, now);
     return client.fetalConfirmation === "CONFIRMED" && status !== "pre_booking"
         && client.serviceStatus !== "terminated"
-        && (manual || (client.serviceStatus !== "completed" && getServiceRecordServiceEndedAt(endDate) > now));
+        && (manual || (client.serviceStatus !== "completed"
+            && getServiceRecordServiceEndedAt(endDate) > now
+            && (!client.endDate || getServiceRecordServiceEndedAt(client.endDate) > now)));
 }
 
 const dateForMessage = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "long" });
