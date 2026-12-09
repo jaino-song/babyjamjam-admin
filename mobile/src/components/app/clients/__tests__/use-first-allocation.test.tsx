@@ -121,6 +121,13 @@ async function offered() {
     return hook;
 }
 
+async function withFailedRecord() {
+    route({ [overview]: response({ cases: [] }) });
+    const hook = setup();
+    await waitFor(() => expect(view(hook)).toEqual({ kind: "failed" }));
+    return hook;
+}
+
 describe("useFirstAllocation", () => {
     beforeEach(() => {
         get.mockReset();
@@ -611,6 +618,164 @@ describe("useFirstAllocation", () => {
         await expect(hook.result.current.recheck(token)).resolves.toBe("stale");
         expect(get).toHaveBeenCalledTimes(calls);
         first.reject(new Error("aborted by effect replay"));
+    });
+
+    it("re-reads a failed record once after one auth retry settles as the same manager", async () => {
+        const hook = await withFailedRecord();
+        const next = deferred();
+        route({ [overview]: () => next.promise });
+        auth(manager, "error", "idle");
+        hook.rerender(input);
+        retry(hook);
+        expect(refetch).toHaveBeenCalledTimes(1);
+        expect(get).toHaveBeenCalledTimes(1);
+
+        auth(manager, "error", "fetching");
+        hook.rerender(input);
+        expect(view(hook)).toEqual({ kind: "loading" });
+        expect(get).toHaveBeenCalledTimes(1);
+
+        auth();
+        hook.rerender(input);
+        expect(view(hook)).toEqual({ kind: "loading" });
+        expect(get).toHaveBeenCalledTimes(2);
+        await act(async () => { next.resolve({ data: record }); });
+        expect(view(hook)).toMatchObject({ kind: "choice", value: "" });
+        expect(get.mock.calls.map(([url]) => url)).toEqual([overview, overview, editor]);
+    });
+
+    it("keeps a failed check after automatic auth recovery without a retry", async () => {
+        const hook = await withFailedRecord();
+        auth(manager, "error", "idle");
+        hook.rerender(input);
+        auth(manager, "error", "fetching");
+        hook.rerender(input);
+        expect(view(hook)).toEqual({ kind: "loading" });
+
+        route();
+        auth();
+        hook.rerender(input);
+        expect(get).toHaveBeenCalledTimes(1);
+        expect(refetch).not.toHaveBeenCalled();
+        expect(view(hook)).toEqual({ kind: "failed" });
+    });
+
+    it("keeps a successful check and choice after an auth retry settles as the same manager", async () => {
+        const hook = await chosen();
+        auth(manager, "error", "idle");
+        hook.rerender(input);
+        retry(hook);
+        expect(refetch).toHaveBeenCalledTimes(1);
+        auth(manager, "error", "fetching");
+        hook.rerender(input);
+        expect(view(hook)).toEqual({ kind: "loading" });
+
+        auth();
+        hook.rerender(input);
+        expect(get.mock.calls.map(([url]) => url)).toEqual([overview, editor]);
+        expect(view(hook)).toMatchObject({ kind: "choice", value: "1" });
+    });
+
+    it("does not re-read a failed record when an auth retry settles as staff", async () => {
+        const hook = await withFailedRecord();
+        auth(manager, "error", "idle");
+        hook.rerender(input);
+        retry(hook);
+        expect(refetch).toHaveBeenCalledTimes(1);
+        auth(manager, "error", "fetching");
+        hook.rerender(input);
+        expect(view(hook)).toEqual({ kind: "loading" });
+
+        auth(staff);
+        hook.rerender(input);
+        expect(get.mock.calls.map(([url]) => url)).toEqual([overview]);
+        expect(view(hook)).toEqual({ kind: "none" });
+    });
+
+    it("skips the editor GET for a superseded recheck even when its signal was not aborted", async () => {
+        const hook = await chosen();
+        const token = begin(hook);
+        const earlier = deferred();
+        route({ [overview]: () => earlier.promise });
+        const pending = hook.result.current.recheck(token);
+        const signal = get.mock.calls[2]?.[1]?.signal;
+        expect(signal).toBeInstanceOf(AbortSignal);
+
+        route();
+        expect(await recheck(hook, token)).toBe("ok");
+        await act(async () => {
+            earlier.resolve({ data: record });
+            expect(await pending).toBe("stale");
+        });
+        expect(signal?.aborted).toBe(false);
+        expect(get.mock.calls.map(([url]) => url)).toEqual([overview, editor, overview, overview, editor]);
+    });
+
+    it("ignores a blank selection while auth is refetching without a draft key", async () => {
+        const hook = await chosen();
+        auth(manager, "success", "fetching");
+        hook.rerender(input);
+        expect(hook.result.current.gate.draftKey).toBeNull();
+        select(hook, "");
+
+        auth();
+        hook.rerender(input);
+        expect(view(hook)).toMatchObject({ kind: "choice", value: "1" });
+    });
+
+    it("does not revive busy when returning to the previous client without ending its save", async () => {
+        const hook = await chosen();
+        begin(hook);
+        expect(hook.result.current.isBusy).toBe(true);
+
+        hook.rerender({ ...input, clientId: 524 });
+        expect(hook.result.current.isBusy).toBe(false);
+        await waitFor(() => expect(view(hook)).toEqual({ kind: "none" }));
+
+        hook.rerender(input);
+        expect(hook.result.current.isBusy).toBe(false);
+        await ready(hook);
+        expect(hook.result.current.isBusy).toBe(false);
+    });
+
+    it("defers a new client's read until refetching auth settles", async () => {
+        const hook = await ready(setup());
+        const nextClient = { ...input, clientId: 524 };
+        auth(manager, "success", "fetching");
+        hook.rerender(nextClient);
+        expect(view(hook)).toEqual({ kind: "loading" });
+        expect(get.mock.calls.map(([url]) => url)).toEqual([overview, editor]);
+
+        auth();
+        hook.rerender(nextClient);
+        await waitFor(() => expect(view(hook)).toEqual({ kind: "none" }));
+        expect(get.mock.calls.map(([url]) => url)).toEqual([overview, editor, otherClient]);
+    });
+
+    it("ignores retry of a failed check while auth is refetching", async () => {
+        const hook = await withFailedRecord();
+        auth(manager, "success", "fetching");
+        hook.rerender(input);
+        retry(hook);
+        expect(view(hook)).toEqual({ kind: "loading" });
+        expect(get.mock.calls.map(([url]) => url)).toEqual([overview]);
+        expect(refetch).not.toHaveBeenCalled();
+    });
+
+    it("allows retry and selection for a new client without ending the previous client's save", async () => {
+        const hook = await chosen();
+        begin(hook);
+        route({ [otherClient]: response({ cases: [] }) });
+        hook.rerender({ ...input, clientId: 524 });
+        await waitFor(() => expect(view(hook)).toEqual({ kind: "failed" }));
+
+        const otherEditor = `${otherClient}/editor?caseId=${caseId}`;
+        route({ [otherClient]: response(record), [otherEditor]: response(record) });
+        retry(hook);
+        expect(get.mock.calls.map(([url]) => url)).toEqual([overview, editor, otherClient, otherClient]);
+        await ready(hook);
+        select(hook, "2");
+        expect(view(hook)).toMatchObject({ kind: "choice", value: "2" });
     });
 });
 

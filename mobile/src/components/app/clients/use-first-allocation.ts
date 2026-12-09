@@ -224,6 +224,11 @@ export function useFirstAllocation(input: UseFirstAllocationInput): FirstAllocat
         const draft = committed.current;
         if (!mounted.current || !draft?.isFirstAllocation || latestToken.current?.saveKey != null) return;
         if (draft.authFailed) {
+            if (draft.check.status === "failed") {
+                // Only an explicit retry re-arms a failed read for the next settled auth state.
+                setChecked({ scopeKey: draft.scopeKey, check: LOADING });
+                initialStarted.current = false;
+            }
             void draft.refetchAuth();
         } else if (draft.canRead && draft.check.status === "failed") {
             setChecked({ scopeKey: draft.scopeKey, check: LOADING });
