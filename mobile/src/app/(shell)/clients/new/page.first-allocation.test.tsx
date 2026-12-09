@@ -24,6 +24,14 @@ const chooseMessage = "아기를 선택해 주세요";
 const periodMessage = "기존 기록지는 서비스 기간, 상태, 서비스 요일을 유지한 상태에서 연결할 수 있어요.";
 const removedMessage = "이미 서비스 중인 고객의 아기별 기록지 배정은 PC 화면에서 해 주세요.";
 const loadingMessage = "기존 제공기록지 확인 중";
+const failedMessage = "기존 제공기록지를 확인하지 못했어요.";
+const changedMessage = "기존 제공기록지나 배정이 바뀌었어요. 연결할 아기를 다시 확인해 주세요.";
+const optOutLabel = "기존 기록지를 연결하지 않고 배정";
+const optOutValue = "leave-unlinked";
+const optOutGuidance = "연결하지 않고 저장하면 기존 링크가 작동하지 않을 수 있어요. 서명된 기존 기록지는 별도로 남아요.";
+const invalidMessage = "입력 내용을 확인해 주세요.";
+const startedTitle = "서비스 시작 후 변경";
+const recordsTitle = "제공기록지 회차 처리";
 const recordOwnerCard = "mobile_clients-new_screen_root_page_wizard_form-scroll_record-owner-card";
 
 const mockSearchParams = new URLSearchParams(`clientId=${clientId}`);
@@ -36,6 +44,7 @@ const mockYears = [2026];
 const mockEmpty: never[] = [];
 const mockPush = jest.fn();
 const mockRefetch = jest.fn();
+const mockRecheck = jest.fn();
 const mockUpdateClient = jest.fn<Promise<unknown>, [{ id: number; dto: UpdateClientDto }]>();
 
 const manager: AuthUser = { id: "user-1", name: "관리자", branchId: "branch-1", role: "staff", branchRole: "manager" };
@@ -57,7 +66,7 @@ jest.mock("@/hooks/useGetAuthUser", () => ({
   useGetAuthUser: () => mockAuth,
 }));
 jest.mock("@/hooks/useClients", () => ({
-  useClient: () => ({ data: mockEditingClient }),
+  useClient: () => ({ data: mockEditingClient, refetch: mockRefetch }),
   useCreateClient: () => ({ isPending: false }),
   useUpdateClient: () => ({ isPending: mockIsPending, mutateAsync: mockUpdateClient }),
 }));
@@ -105,6 +114,24 @@ jest.mock("@/components/app/clients/first-allocation-gate", () => {
     "@/components/app/clients/first-allocation-gate",
   );
   return { ...actual, hasLegacyLinkPeriodChange: jest.fn(actual.hasLegacyLinkPeriodChange) };
+});
+jest.mock("@/components/app/clients/use-first-allocation", () => {
+  const actual = jest.requireActual<typeof import("@/components/app/clients/use-first-allocation")>(
+    "@/components/app/clients/use-first-allocation",
+  );
+  return {
+    ...actual,
+    useFirstAllocation(input: Parameters<typeof actual.useFirstAllocation>[0]) {
+      const hook = actual.useFirstAllocation(input);
+      return {
+        ...hook,
+        recheck(token: Parameters<typeof hook.recheck>[0]) {
+          mockRecheck(token);
+          return hook.recheck(token);
+        },
+      };
+    },
+  };
 });
 
 const get = jest.mocked(api.get);
@@ -157,12 +184,12 @@ function client(overrides: Partial<Client> = {}): Client {
   };
 }
 
-function recordFixture(signer = 11) {
+function recordFixture(signer = 11, id = caseId) {
   const status = "IN_PROGRESS";
   const primary = { scheduleId: 31, employeeId: 11 };
-  const record = { id: caseId, status, finalizedAt: null };
+  const record = { id, status, finalizedAt: null };
   const overview = {
-    cases: [{ caseId, babyId: null, retired: false, status, submittedSessions: 1, assignees: [{ id: 11 }] }],
+    cases: [{ caseId: id, babyId: null, retired: false, status, submittedSessions: 1, assignees: [{ id: 11 }] }],
     record,
     legacyLinkAssignment: primary,
     assignments: [{ scheduleId: 31, replaced: false, employee: { id: 11 } }],
@@ -183,21 +210,25 @@ function recordFixture(signer = 11) {
 const noRecord = { cases: [], assignments: [], record: null };
 let record: { overview: object; editor: object };
 const recordGets = () => get.mock.calls.map(([url]) => url).filter((url) => url.startsWith("/admin/service-records/client/"));
+const recordGetOrder = () => get.mock.calls.flatMap(([url], index) => url.startsWith("/admin/service-records/client/")
+  ? [get.mock.invocationCallOrder[index]] : []);
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  let reject!: (error: Error) => void;
+  let reject!: (error: unknown) => void;
   const promise = new Promise<T>((accept, decline) => { resolve = accept; reject = decline; });
   return { promise, resolve, reject };
 }
 
 const choose = (element: HTMLElement, value: string) => fireEvent.change(element, { target: { value } });
-const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+const button = (name: string) => screen.getByRole("button", { name });
+const click = (name: string) => fireEvent.click(button(name));
 const go = (step: number) => act(() => useClientWizardStore.getState().setCurrentStep(step));
 const next = () => click("다음");
 const save = () => click("저장");
 const select = () => screen.getByRole("combobox", { name: fieldLabel });
 const findSelect = () => screen.findByRole("combobox", { name: fieldLabel });
+const optOutOption = () => within(select()).queryByRole("option", { name: optOutLabel });
 const changeProvider = (label: string, value: string) => choose(screen.getByRole("combobox", { name: label }), value);
 const loading = () => screen.getByRole("group", { name: loadingMessage });
 const summary = () => document.getElementById(CLIENT_WIZARD_ERROR_SUMMARY_ID);
@@ -225,15 +256,52 @@ async function expectHeldAt(target: () => HTMLElement) {
   expect(mockUpdateClient).not.toHaveBeenCalled();
 }
 
-function rejectSave(pointer: string, detail: string, status: 409 | 422) {
+function saveError(pointer: string, detail: string, status: 409 | 422, outcome: "NOT_APPLIED" | "UNKNOWN" = "NOT_APPLIED") {
   const data = createProblemDetails({
     code: status === 409 ? "REQUEST_CONFLICT" : "VALIDATION_FAILED",
     status,
     requestId: "req-first-allocation",
-    outcome: "NOT_APPLIED",
+    outcome,
     errors: [{ pointer, code: "INVALID_VALUE", detail, location: "body" }],
   });
-  mockUpdateClient.mockRejectedValueOnce({ response: { status, data } });
+  return { response: { status, data } };
+}
+
+function rejectSave(pointer: string, detail: string, status: 409 | 422) {
+  mockUpdateClient.mockRejectedValueOnce(saveError(pointer, detail, status));
+}
+
+function rejectStartDateLock(serviceStarted: boolean) {
+  const data = {
+    ...createProblemDetails({ code: "SERVICE_RECORD_START_DATE_LOCKED", requestId: "req-allocation-lock" }),
+    startDateLock: { serviceStarted, recordedSessionCount: 0 },
+  };
+  mockUpdateClient.mockRejectedValueOnce({ response: { status: 409, data } });
+}
+
+async function openBound() {
+  const wizard = await open();
+  choose(await findSelect(), "1");
+  next();
+  return wizard;
+}
+
+async function offerOptOut() {
+  rejectSave("/legacyRecordBinding", "연결할 수 없어요.", 409);
+  save();
+  await waitFor(() => expect(optOutOption()).toBeInTheDocument());
+  expectStep(1);
+}
+
+async function expectChanged() {
+  await waitFor(() => expect(summary()).toHaveTextContent(changedMessage));
+  expectStep(1);
+}
+
+function expectRecheckBetweenRefreshAndPatch() {
+  const recheckOrder = recordGetOrder().filter((order) => order > refreshForSave.mock.invocationCallOrder[0]);
+  expect(recheckOrder.length).toBeGreaterThan(0);
+  for (const order of recheckOrder) expect(order).toBeLessThan(mockUpdateClient.mock.invocationCallOrder[0]);
 }
 
 beforeEach(() => {
@@ -250,7 +318,7 @@ beforeEach(() => {
   mockUpdateClient.mockReset().mockResolvedValue({ id: clientId });
   get.mockReset().mockImplementation(async (url) => {
     if (url === overviewUrl) return { data: record.overview };
-    if (url === editorUrl) return { data: record.editor };
+    if (url.startsWith(`${overviewUrl}/editor?caseId=`)) return { data: record.editor };
     return { data: { exists: false } };
   });
 });
@@ -264,6 +332,7 @@ it("S0 saves a manager's non-first allocation edit without a binding or a record
   expect(body).toHaveProperty("expectedAllocationVersion", "opening-version");
   expect(body).not.toHaveProperty("legacyRecordBinding");
   expect(recordGets()).toEqual([]);
+  expect(mockRecheck).not.toHaveBeenCalled();
 });
 
 it("S1 saves a non-manager's first allocation without a question, binding or record read", async () => {
@@ -276,6 +345,7 @@ it("S1 saves a non-manager's first allocation without a question, binding or rec
   expect(body).toHaveProperty("expectedAllocationVersion", "opening-version");
   expect(body).not.toHaveProperty("legacyRecordBinding");
   expect(recordGets()).toEqual([]);
+  expect(mockRecheck).not.toHaveBeenCalled();
   expect(screen.queryByText(removedMessage)).not.toBeInTheDocument();
 });
 
@@ -315,7 +385,8 @@ it("S4 saves without a binding when the read finds no record", async () => {
   next();
   save();
   expect(await saved()).not.toHaveProperty("legacyRecordBinding");
-  expect(recordGets()).toEqual([overviewUrl]);
+  expect(recordGets()).toEqual([overviewUrl, overviewUrl]);
+  expectRecheckBetweenRefreshAndPatch();
 });
 
 it("S5 explains that a record cannot carry over but saves without a binding", async () => {
@@ -472,7 +543,7 @@ it("drops a choice when a manager refetch settles as staff", async () => {
   expect(recordGets()).toEqual([overviewUrl, editorUrl]);
 });
 
-it("S10 links the server detail to the field and clears it when a baby is picked without offering opt-out", async () => {
+it("S10 links the server detail, offers opt-out, and clears both when a different baby is picked", async () => {
   const detail = "허용되지 않는 값이에요.";
   rejectSave("/legacyRecordBinding", detail, 409);
   await open();
@@ -487,8 +558,8 @@ it("S10 links the server detail to the field and clears it when a baby is picked
   fireEvent.click(link);
   expect(select()).toHaveFocus();
   expect(select()).toHaveAttribute("aria-invalid", "true");
-  expect(select()).toHaveAccessibleDescription(detail);
-  expect(within(select()).queryByRole("option", { name: "기존 기록지를 연결하지 않고 배정" })).not.toBeInTheDocument();
+  expect(select()).toHaveAccessibleDescription(`${detail} ${optOutGuidance}`);
+  expect(optOutOption()).toBeInTheDocument();
   choose(select(), "2");
   expect(select()).not.toHaveAttribute("aria-invalid");
   expect(select()).not.toHaveAccessibleDescription();
@@ -507,7 +578,7 @@ it("ignores a choice during calendar refresh, sends the pressed binding and disa
   save();
   expect(refreshForSave).toHaveBeenCalled();
   go(1);
-  expect(select()).toBeEnabled();
+  expect(select()).toBeDisabled();
   choose(select(), "2");
   expect(select()).toHaveValue("1");
 
@@ -530,11 +601,12 @@ it("ignores retry during a calendar refresh when auth fails mid-save", async () 
   go(1);
   mockAuth = { ...mockAuth, status: "error" };
   wizard.refresh();
-  expect(screen.getByRole("button", { name: "다시 확인" })).toBeEnabled();
+  expect(button("다시 확인")).toBeDisabled();
   click("다시 확인");
   expect(mockRefetch).not.toHaveBeenCalled();
   await act(async () => fresh.resolve(calendar));
-  expect(await saved()).toHaveProperty("legacyRecordBinding", { caseId, babyOrdinal: 1 });
+  expect(mockUpdateClient).not.toHaveBeenCalled();
+  expect(summary()).not.toBeInTheDocument();
 });
 
 describe("defensive body hold independently of the render period gate", () => {
@@ -564,4 +636,436 @@ describe("defensive body hold independently of the render period gate", () => {
     expect(body).not.toHaveProperty("startDate");
     expect(body).toHaveProperty("legacyRecordBinding", { caseId, babyOrdinal: 1 });
   });
+
+  it.each([
+    ["endDate", "2026-11-12"],
+    ["duration", 9],
+    ["serviceStatus", "completed"],
+    ["allowSaturdayService", true],
+    ["allowSundayService", true],
+    ["allowHolidayService", true],
+  ] as const)("holds a built bound allocation containing just %s and replaces the earlier error", async (key, value) => {
+    rejectSave("/unmapped", "허용되지 않는 값이에요.", 422);
+    await openBound();
+    save();
+    await waitFor(() => expect(summary()).toHaveTextContent(invalidMessage));
+    const original = jest.requireActual<typeof import("@/components/app/clients/client-update-payload")>(
+      "@/components/app/clients/client-update-payload",
+    ).buildClientUpdatePayload;
+    jest.mocked(buildClientUpdatePayload).mockImplementationOnce((input) => ({ ...original(input), [key]: value }));
+    save();
+    await waitFor(() => expect(summary()).toHaveTextContent(periodMessage));
+    expect(summary()).not.toHaveTextContent(invalidMessage);
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+  });
+});
+
+it("keeps keyless controls enabled during calendar refresh and saves the values at the press", async () => {
+  const fresh = deferred<typeof calendar>();
+  refreshForSave.mockReturnValueOnce(fresh.promise);
+  await open({ bookingConfirmedAt: null, serviceStatus: "pre_booking" });
+  next();
+  const editAddress = (address: string) => act(() => useClientWizardStore.getState().setField("address", address));
+  editAddress("인천시 연수구");
+  save();
+  expect(button("저장")).toBeEnabled();
+  expect(button("이전")).toBeEnabled();
+  expect(button("고객 목록으로 돌아가기")).toBeEnabled();
+  expect(button("고객 정보 수정 닫기")).toBeEnabled();
+  editAddress("인천시 서구");
+  expect(button("저장")).toBeEnabled();
+  expect(button("이전")).toBeEnabled();
+  expect(button("고객 목록으로 돌아가기")).toBeEnabled();
+  expect(button("고객 정보 수정 닫기")).toBeEnabled();
+  await act(async () => fresh.resolve(calendar));
+  expect(await saved()).toHaveProperty("address", "인천시 연수구");
+  expect(mockRecheck).not.toHaveBeenCalled();
+  expect(recordGets()).toEqual([]);
+});
+
+it("locks bound save controls through refresh and PATCH, then unlocks them", async () => {
+  const fresh = deferred<typeof calendar>();
+  const patch = deferred<unknown>();
+  refreshForSave.mockReturnValueOnce(fresh.promise);
+  mockUpdateClient.mockReturnValueOnce(patch.promise);
+  await openBound();
+  save();
+  expect(button("저장 중")).toBeDisabled();
+  expect(button("이전")).toBeDisabled();
+  expect(button("고객 목록으로 돌아가기")).toBeDisabled();
+  expect(button("고객 정보 수정 닫기")).toBeDisabled();
+  go(1);
+  expect(select()).toBeDisabled();
+  await act(async () => fresh.resolve(calendar));
+  expect(await saved()).toHaveProperty("legacyRecordBinding", { caseId, babyOrdinal: 1 });
+  expect(select()).toBeDisabled();
+  await act(async () => patch.resolve({ id: clientId }));
+  expect(select()).toBeEnabled();
+  expect(button("고객 목록으로 돌아가기")).toBeEnabled();
+  expect(button("고객 정보 수정 닫기")).toBeEnabled();
+  next();
+  expect(button("이전")).toBeEnabled();
+  expect(button("저장")).toBeEnabled();
+});
+
+it("rechecks both record endpoints after refresh and before a bound PATCH", async () => {
+  await openBound();
+  save();
+  expect(await saved()).toHaveProperty("legacyRecordBinding", { caseId, babyOrdinal: 1 });
+  expect(recordGets()).toEqual([overviewUrl, editorUrl, overviewUrl, editorUrl]);
+  const orders = recordGetOrder();
+  expect(orders[1]).toBeLessThan(refreshForSave.mock.invocationCallOrder[0]);
+  expect(orders[2]).toBeGreaterThan(refreshForSave.mock.invocationCallOrder[0]);
+  expectRecheckBetweenRefreshAndPatch();
+});
+
+it("S5 rechecks the non-bindable record after refresh before sending no binding", async () => {
+  record = recordFixture(12);
+  await open();
+  await screen.findByText("이 변경에서는 기존 제공기록지 링크가 새 아기 기록지에 연결되지 않아요.");
+  next();
+  save();
+  expect(await saved()).not.toHaveProperty("legacyRecordBinding");
+  expect(recordGets()).toEqual([overviewUrl, editorUrl, overviewUrl, editorUrl]);
+  expectRecheckBetweenRefreshAndPatch();
+});
+
+it("S12 holds a different case, forgets the choice, and replaces a previous server error", async () => {
+  rejectSave("/unmapped", "허용되지 않는 값이에요.", 422);
+  await openBound();
+  save();
+  await waitFor(() => expect(summary()).toHaveTextContent(invalidMessage));
+  record = recordFixture(11, "587bfe62-ba47-4a72-a89d-9b7fe46e8500");
+  save();
+  await expectChanged();
+  expect(summary()).not.toHaveTextContent(invalidMessage);
+  expect(select()).toHaveValue("");
+  expect(within(select()).getByRole("option", { name: "둘째 기록지 · 주 제공인력" })).toBeInTheDocument();
+  expect(optOutOption()).not.toBeInTheDocument();
+  expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+  next();
+  expect(button("저장")).toBeEnabled();
+});
+
+it("S12 publishes a failed read without an unknown write outcome and allows a fresh choice and save", async () => {
+  await openBound();
+  get.mockRejectedValueOnce(new Error("Record recheck failed"));
+  save();
+  await expectChanged();
+  expect(screen.getByText(failedMessage)).toBeVisible();
+  expect(button("다시 확인")).toBeEnabled();
+  expect(mockUpdateClient).not.toHaveBeenCalled();
+  next();
+  expect(button("저장")).toBeEnabled();
+  click("이전");
+  click("다시 확인");
+  const choice = await findSelect();
+  expect(choice).toHaveValue("");
+  choose(choice, "2");
+  next();
+  save();
+  expect(await saved()).toHaveProperty("legacyRecordBinding", { caseId, babyOrdinal: 2 });
+});
+
+it("silently drops a held recheck when the client changes and leaves the new form usable", async () => {
+  const pending = deferred<{ data: object }>();
+  const wizard = await openBound();
+  get.mockReturnValueOnce(pending.promise);
+  save();
+  await waitFor(() => expect(recordGets()).toEqual([overviewUrl, editorUrl, overviewUrl]));
+  mockEditingClient = client({ id: 8, name: "새 고객", bookingConfirmedAt: null, serviceStatus: "pre_booking" });
+  mockSearchParams.set("clientId", "8");
+  try {
+    wizard.refresh();
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /^이름/ })).toHaveValue("새 고객"));
+    await act(async () => pending.resolve({ data: record.overview }));
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    expect(summary()).not.toBeInTheDocument();
+    go(2);
+    expect(button("저장")).toBeEnabled();
+  } finally {
+    mockSearchParams.set("clientId", String(clientId));
+  }
+});
+
+it("S12 holds when the allocation changes during the recheck for the same client", async () => {
+  const pending = deferred<{ data: object }>();
+  await openBound();
+  get.mockReturnValueOnce(pending.promise);
+  save();
+  await waitFor(() => expect(recordGets()).toEqual([overviewUrl, editorUrl, overviewUrl]));
+  go(1);
+  changeProvider("주 제공인력", "12");
+  await act(async () => pending.resolve({ data: record.overview }));
+  await expectChanged();
+  expect(mockUpdateClient).not.toHaveBeenCalled();
+  expect(screen.getByText("기존 제공기록지를 이어 쓰려면 지금의 주 제공인력을 아기 한 명 이상에게 배정해 주세요.")).toBeVisible();
+});
+
+it("silently discards the pressed body if a non-allocation draft field changes during an equal recheck", async () => {
+  const pending = deferred<{ data: object }>();
+  await openBound();
+  get.mockReturnValueOnce(pending.promise);
+  save();
+  await waitFor(() => expect(recordGets()).toEqual([overviewUrl, editorUrl, overviewUrl]));
+  act(() => useClientWizardStore.getState().setField("address", "인천시 연수구"));
+  await act(async () => pending.resolve({ data: record.overview }));
+  expect(recordGets()).toEqual([overviewUrl, editorUrl, overviewUrl, editorUrl]);
+  expect(mockUpdateClient).not.toHaveBeenCalled();
+  expect(summary()).not.toBeInTheDocument();
+  expect(button("저장")).toBeEnabled();
+});
+
+it("silently drops a save if auth settles as staff during refresh", async () => {
+  const fresh = deferred<typeof calendar>();
+  refreshForSave.mockReturnValueOnce(fresh.promise);
+  const wizard = await openBound();
+  save();
+  mockAuth.data = staff;
+  wizard.refresh();
+  await act(async () => fresh.resolve(calendar));
+  expect(mockRecheck).not.toHaveBeenCalled();
+  expect(recordGets()).toEqual([overviewUrl, editorUrl]);
+  expect(mockUpdateClient).not.toHaveBeenCalled();
+  expect(summary()).not.toBeInTheDocument();
+  expect(button("저장")).toBeEnabled();
+});
+
+it("S10 withdraws an offer at the start of a bound attempt and only renews it for a new refusal", async () => {
+  await openBound();
+  await offerOptOut();
+  expect(screen.getByText(optOutGuidance)).toBeVisible();
+  expect(select()).toHaveValue("1");
+  choose(select(), "1");
+  next();
+  const fresh = deferred<typeof calendar>();
+  refreshForSave.mockReturnValueOnce(fresh.promise);
+  rejectSave("/unmapped", "허용되지 않는 값이에요.", 422);
+  save();
+  go(1);
+  expect(optOutOption()).not.toBeInTheDocument();
+  expect(select()).toHaveValue("1");
+  await act(async () => fresh.resolve(calendar));
+  expect(mockUpdateClient.mock.calls[1][0].dto).toHaveProperty("legacyRecordBinding", { caseId, babyOrdinal: 1 });
+  expect(summary()).toHaveTextContent(invalidMessage);
+  expect(optOutOption()).not.toBeInTheDocument();
+  next();
+  await offerOptOut();
+  expect(mockUpdateClient.mock.calls[2][0].dto).toHaveProperty("legacyRecordBinding", { caseId, babyOrdinal: 1 });
+  choose(select(), optOutValue);
+  next();
+  save();
+  await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(4));
+  expect(mockUpdateClient.mock.calls[3][0].dto).not.toHaveProperty("legacyRecordBinding");
+  expect(mockUpdateClient.mock.calls[3][0].dto).toHaveProperty("expectedAllocationVersion", "opening-version");
+});
+
+it("S11 consumes the opt-out after a known failed allocation sent without the binding key", async () => {
+  await openBound();
+  await offerOptOut();
+  choose(select(), optOutValue);
+  next();
+  rejectSave("/unmapped", "허용되지 않는 값이에요.", 422);
+  save();
+  await waitFor(() => expect(summary()).toHaveTextContent(invalidMessage));
+  expect(mockUpdateClient).toHaveBeenCalledTimes(2);
+  expect(mockUpdateClient.mock.calls[1][0].dto).not.toHaveProperty("legacyRecordBinding");
+  expect(mockUpdateClient.mock.calls[1][0].dto).toHaveProperty("providers", [{ slot: 0, employeeId: 11 }]);
+  click("이전");
+  expect(optOutOption()).not.toBeInTheDocument();
+  expect(select()).toBeEnabled();
+});
+
+it("S11 shows a start-date lock as an error without opening confirmation or retrying", async () => {
+  await openBound();
+  await offerOptOut();
+  choose(select(), optOutValue);
+  next();
+  rejectStartDateLock(true);
+  save();
+  await waitFor(() => expect(summary()).toBeVisible());
+  expect(screen.queryByRole("dialog", { name: startedTitle })).not.toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: recordsTitle })).not.toBeInTheDocument();
+  expect(mockUpdateClient).toHaveBeenCalledTimes(2);
+  expect(mockUpdateClient.mock.calls[1][0].dto).not.toHaveProperty("legacyRecordBinding");
+});
+
+it.each([
+  ["/expectedAllocationVersion", "NOT_APPLIED"],
+  ["/legacyRecordBinding", "UNKNOWN"],
+] as const)("does not offer opt-out for a 409 on %s with outcome %s", async (pointer, outcome) => {
+  mockUpdateClient.mockRejectedValueOnce(saveError(pointer, "저장이 거부됐어요.", 409, outcome));
+  await openBound();
+  save();
+  await waitFor(() => expect(summary()).toBeVisible());
+  expectStep(1);
+  expect(optOutOption()).not.toBeInTheDocument();
+  if (pointer === "/expectedAllocationVersion") {
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+    next();
+    expect(button("저장")).toBeDisabled();
+  } else {
+    expect(button("다음")).toBeDisabled();
+  }
+});
+
+it.each(["draft edit", "live allocation version"])("does not offer opt-out after a %s during the PATCH", async (change) => {
+  const patch = deferred<unknown>();
+  mockUpdateClient.mockReturnValueOnce(patch.promise);
+  const wizard = await openBound();
+  save();
+  await saved();
+  if (change === "draft edit") {
+    act(() => useClientWizardStore.getState().setField("address", "인천시 연수구"));
+  } else {
+    mockEditingClient = { ...mockEditingClient, allocationVersion: "new-version" };
+    wizard.refresh();
+  }
+  await act(async () => patch.reject(saveError("/legacyRecordBinding", "연결할 수 없어요.", 409)));
+  expectStep(1);
+  expect(select()).toHaveValue("1");
+  expect(optOutOption()).not.toBeInTheDocument();
+  expect(summary()).toContainElement(screen.getByRole("link", { name: new RegExp(fieldLabel) }));
+});
+
+it("S10 falls back to the period hold after a service-day edit", async () => {
+  await openBound();
+  await offerOptOut();
+  click("공휴일 서비스");
+  next();
+  save();
+  expect(summary()).toHaveTextContent(periodMessage);
+  expectStep(2);
+  expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+});
+
+describe("R8 start-date retries of a remembered bound save", () => {
+  async function openConfirmation() {
+    rejectStartDateLock(true);
+    const wizard = await openBound();
+    save();
+    const modal = await screen.findByRole("dialog", { name: startedTitle });
+    return { wizard, modal };
+  }
+
+  const confirm = (modal: HTMLElement) => fireEvent.click(within(modal).getByRole("button", { name: "진행" }));
+
+  it("rechecks before retrying and keeps the field disabled through the retry", async () => {
+    const pending = deferred<{ data: object }>();
+    const patch = deferred<unknown>();
+    const { modal } = await openConfirmation();
+    get.mockReturnValueOnce(pending.promise);
+    mockUpdateClient.mockReturnValueOnce(patch.promise);
+    go(1);
+    const control = screen.getByLabelText(fieldLabel);
+    expect(control).toBeEnabled();
+    confirm(modal);
+    expect(control).toBeDisabled();
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    await act(async () => pending.resolve({ data: record.overview }));
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(2));
+    const reads = recordGetOrder();
+    const [firstPatch, retryPatch] = mockUpdateClient.mock.invocationCallOrder;
+    expect(recordGets()).toEqual([overviewUrl, editorUrl, overviewUrl, editorUrl, overviewUrl, editorUrl]);
+    expect(reads[4]).toBeGreaterThan(firstPatch);
+    expect(reads[5]).toBeLessThan(retryPatch);
+    expect(mockUpdateClient.mock.calls[1][0].dto).toEqual({
+      ...mockUpdateClient.mock.calls[0][0].dto, startDateChangeMode: "CONFIRM_STARTED",
+    });
+    expect(control).toBeDisabled();
+    await act(async () => patch.resolve({ id: clientId }));
+    expect(select()).toBeEnabled();
+  });
+
+  it("closes the confirmation and shows S12 instead of retrying after a changed result", async () => {
+    const { modal } = await openConfirmation();
+    record.overview = noRecord;
+    confirm(modal);
+    await expectChanged();
+    expect(modal).not.toBeInTheDocument();
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes a stale retry silently when the manager changes roles", async () => {
+    const pending = deferred<{ data: object }>();
+    const { wizard, modal } = await openConfirmation();
+    get.mockReturnValueOnce(pending.promise);
+    confirm(modal);
+    await waitFor(() => expect(recordGets()).toHaveLength(5));
+    mockAuth.data = staff;
+    wizard.refresh();
+    await act(async () => pending.resolve({ data: record.overview }));
+    expect(modal).not.toBeInTheDocument();
+    expect(summary()).not.toBeInTheDocument();
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+  });
+
+  it("rechecks before the automatic retry of an unstarted, empty record", async () => {
+    rejectStartDateLock(false);
+    await openBound();
+    save();
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(2));
+    const reads = recordGetOrder();
+    const [firstPatch, retryPatch] = mockUpdateClient.mock.invocationCallOrder;
+    expect(recordGets()).toEqual([overviewUrl, editorUrl, overviewUrl, editorUrl, overviewUrl, editorUrl]);
+    expect(reads[4]).toBeGreaterThan(firstPatch);
+    expect(reads[5]).toBeLessThan(retryPatch);
+    expect(mockUpdateClient.mock.calls[1][0].dto).toHaveProperty("startDateChangeMode", "CONFIRM_STARTED");
+    expect(screen.queryByRole("dialog", { name: startedTitle })).not.toBeInTheDocument();
+  });
+});
+
+it("withdraws an opt-out offer after the draft is edited and restored", async () => {
+  await openBound();
+  await offerOptOut();
+  const address = useClientWizardStore.getState().address;
+  act(() => useClientWizardStore.getState().setField("address", "인천시 연수구"));
+  act(() => useClientWizardStore.getState().setField("address", address));
+  expect(select()).toHaveValue("1");
+  expect(optOutOption()).not.toBeInTheDocument();
+});
+
+it("S7 holds before confirming retirement on a first allocation with an extra baby", async () => {
+  await open({
+    babyCount: 3,
+    historicalMaxOrdinal: 3,
+    babies: [1, 2, 3].map((ordinal) => ({ babyId: `existing-baby-${ordinal}`, ordinal })),
+  });
+  await findSelect();
+  next();
+  save();
+  await expectHeldAt(select);
+  expect(select()).toHaveAccessibleDescription(chooseMessage);
+  expect(screen.queryByRole("dialog", { name: "아기 수 변경 확인" })).not.toBeInTheDocument();
+});
+
+it("a period hold closes an already open duration confirmation", async () => {
+  mockAuth.data = staff;
+  const wizard = await open();
+  next();
+  choose(screen.getByRole("textbox", { name: "종료일" }), "2026-11-12");
+  save();
+  const confirmation = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
+  mockAuth.data = manager;
+  wizard.refresh();
+  await waitFor(() => expect(recordGets()).toEqual([overviewUrl, editorUrl]));
+  // Once the record read settles, the gate prioritizes the edited period.
+  await waitFor(() => expect(screen.queryByText(loadingMessage)).not.toBeInTheDocument());
+  fireEvent.click(within(confirmation).getByRole("button", { name: "확인" }));
+  expect(confirmation).not.toBeInTheDocument();
+  expect(summary()).toHaveTextContent(periodMessage);
+  expect(mockUpdateClient).not.toHaveBeenCalled();
+});
+
+it("a hold before a choice exists does not mark the later select invalid", async () => {
+  const pending = deferred<{ data: object }>();
+  get.mockReturnValueOnce(pending.promise);
+  await open();
+  next();
+  save();
+  await expectHeldAt(loading);
+  await act(async () => pending.resolve({ data: record.overview }));
+  const control = await findSelect();
+  expect(control).not.toHaveAttribute("aria-invalid");
+  expect(control).not.toHaveAccessibleDescription();
 });
