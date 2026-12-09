@@ -26,6 +26,14 @@ const mockPrices = Object.fromEntries(["B가1형", "B가2형", "D가2형"].map((
 ]));
 const mockEmpty: never[] = [];
 
+jest.mock("@/hooks/useGetAuthUser", () => ({
+  useGetAuthUser: () => ({
+    data: { id: "staff", branchId: "branch-1", role: "staff", branchRole: "staff" },
+    status: "success",
+    fetchStatus: "idle",
+    refetch: jest.fn(),
+  }),
+}));
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: jest.fn() }),
   useSearchParams: () => mockSearchParams,

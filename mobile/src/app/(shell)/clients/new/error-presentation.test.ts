@@ -20,6 +20,7 @@ it.each([
   ["/babyCount", "babyCount", "실제 아기 수"],
   ["/type", "type", "바우처 유형"],
   ["/voucherIssuanceYear", "voucherYear", "바우처 연도"],
+  ["/legacyRecordBinding", "legacy-record-baby", "기존 제공기록지를 이어 쓸 아기"],
 ] as const)("maps %s to the submitted wizard field", (pointer, fieldId, label) => {
   expect(presentClientWizardErrors([error(pointer)], "ko", submitted)[0]).toMatchObject({ fieldId, label });
   expect(getClientWizardFieldStep(fieldId)).toBe(1);

@@ -16,6 +16,14 @@ const mockEmpty: never[] = [];
 const mockPrice = [{ type: "C가2형", duration: "10", fullPrice: "100", grant: "75", actualPrice: "25" }];
 const mockRefetch = jest.fn();
 
+jest.mock("@/hooks/useGetAuthUser", () => ({
+  useGetAuthUser: () => ({
+    data: { id: "staff", branchId: "branch-1", role: "staff", branchRole: "staff" },
+    status: "success",
+    fetchStatus: "idle",
+    refetch: jest.fn(),
+  }),
+}));
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: jest.fn() }),
   useSearchParams: () => mockSearchParams,
