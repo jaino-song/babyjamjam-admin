@@ -4,6 +4,7 @@ import { ClientService } from "application/services/client.service";
 import { ClientEntity } from "domain/entities/client.entity";
 import type { ClientListPage } from "domain/repositories/client.repository.interface";
 import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
+import { matchesWhere } from "../utils/prisma-where-evaluator";
 
 const BRANCH_ID = "branch-1";
 const NOW = new Date("2026-12-09T03:00:00.000Z");
@@ -275,6 +276,64 @@ describe("ClientService record completion", () => {
         const alerts = await service.getActionRequiredAlerts(BRANCH_ID);
 
         expect(alerts.map(({ id, reason }) => ({ id, reason }))).toEqual([{ id: active.id, reason: "발송 필요" }]);
+    });
+
+    describe("action-required alert candidates", () => {
+        const candidate = (id: number, endDate: string | null, createdAt: Date, status = "active") => ({
+            ...confirmedClient(id, endDate ?? FUTURE_END, status),
+            endDate: endDate === null ? null : new Date(endDate),
+            createdAt,
+            deletedAt: null,
+        });
+
+        const withCandidates = (rows: ReturnType<typeof candidate>[], cases: ReturnType<typeof record>[] = []) => {
+            const fixture = createService([], cases);
+            fixture.prisma.client.findMany.mockImplementation(async (args: {
+                where: Record<string, unknown>;
+                orderBy: { createdAt: "asc" | "desc" };
+                take: number;
+            }) => rows
+                .filter((row) => matchesWhere(row, args.where))
+                .sort((left, right) => args.orderBy.createdAt === "desc"
+                    ? right.createdAt.getTime() - left.createdAt.getTime()
+                    : left.createdAt.getTime() - right.createdAt.getTime())
+                .slice(0, args.take));
+            return fixture;
+        };
+
+        it("keeps twelve newer overdue clients with open cases from crowding out an older contract alert", async () => {
+            const older = {
+                ...candidate(1, FUTURE_END, new Date("2026-11-25"), "waiting"),
+                startDate: new Date("2026-12-11"),
+            };
+            const overdue = Array.from({ length: 12 }, (_, index) =>
+                candidate(index + 2, PAST_END, new Date(Date.UTC(2026, 10, 26 + index))));
+            const { service } = withCandidates([older, ...overdue], overdue.map(({ id }) => record(id)));
+
+            await expect(service.getActionRequiredAlerts(BRANCH_ID, 3)).resolves.toEqual([
+                expect.objectContaining({ id: older.id, reason: "발송 필요" }),
+            ]);
+        });
+
+        it("keeps an ended replacement request in the alerts", async () => {
+            const client = candidate(1, PAST_END, NOW, "replacement_requested");
+            const { service } = withCandidates([client], [record(client.id)]);
+
+            await expect(service.getActionRequiredAlerts(BRANCH_ID, 3)).resolves.toEqual([
+                expect.objectContaining({ id: client.id, reason: "교체 요청" }),
+            ]);
+        });
+
+        it("keeps a replacement alert with no end date and still scans ordinary clients with no end date", async () => {
+            const replacement = candidate(1, null, NOW, "replacement_requested");
+            const ordinary = candidate(2, null, new Date("2026-12-08"));
+            const { service, completionReads } = withCandidates([replacement, ordinary]);
+
+            await expect(service.getActionRequiredAlerts(BRANCH_ID, 3)).resolves.toEqual([
+                expect.objectContaining({ id: replacement.id, reason: "교체 요청" }),
+            ]);
+            expect(completionReads()[0]?.[0].where).toMatchObject({ clientId: { in: [replacement.id, ordinary.id] } });
+        });
     });
 
     describe("update with legacy record binding", () => {

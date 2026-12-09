@@ -1121,17 +1121,42 @@ describe("SbClientRepository", () => {
     });
 
     describe("automatic service-status CAS", () => {
+        const now = new Date("2026-12-09T03:00:00.000Z");
+        const facts = (serviceStatus: string, dates: { startDate?: Date; endDate?: Date } = {}) => ({
+            serviceStatus,
+            startDate: new Date("2026-12-01"),
+            endDate: new Date("2026-12-20"),
+            bookingConfirmedAt: new Date("2026-11-25"),
+            ...dates,
+        });
+        const record = (completedAt: Date | null) => ({ clientId: 1, status: "AWAITING_COMPLETION", completedAt });
+        const createTransaction = () => ({
+            $queryRaw: jest.fn().mockResolvedValue([{ id: 1 }]),
+            client: {
+                findFirst: jest.fn().mockResolvedValue(facts("waiting")),
+                updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+            },
+            service_record_case: { findMany: jest.fn().mockResolvedValue([]) },
+        });
+        let tx: ReturnType<typeof createTransaction>;
+
+        beforeEach(() => {
+            jest.useFakeTimers().setSystemTime(now);
+            tx = createTransaction();
+            (prisma.$transaction as jest.Mock).mockImplementation(async (callback) => callback(tx));
+        });
+
+        afterEach(() => jest.useRealTimers());
+
         it("allows stored pre_booking to move after confirmation-derived recomputation", async () => {
-            clientModel.updateMany.mockResolvedValue({ count: 1 });
+            tx.client.findFirst.mockResolvedValue(facts("pre_booking", { startDate: new Date("2026-12-10") }));
             expect(await repository.updateServiceStatusIfCurrent(branchId, 1, "pre_booking", "waiting")).toBe("updated");
-            expect(clientModel.updateMany).toHaveBeenCalledWith({
-                where: { id: 1, branchId, serviceStatus: "pre_booking" },
+            expect(tx.client.updateMany).toHaveBeenCalledWith({
+                where: { id: 1, branchId, serviceStatus: "pre_booking", deletedAt: null },
                 data: { serviceStatus: "waiting" },
             });
         });
         it("updates only when the branch and observed status still match", async () => {
-            clientModel.updateMany.mockResolvedValue({ count: 1 });
-
             const result = await repository.updateServiceStatusIfCurrent(
                 branchId,
                 1,
@@ -1140,14 +1165,14 @@ describe("SbClientRepository", () => {
             );
 
             expect(result).toBe("updated");
-            expect(clientModel.updateMany).toHaveBeenCalledWith({
-                where: { id: 1, branchId, serviceStatus: "waiting" },
+            expect(tx.client.updateMany).toHaveBeenCalledWith({
+                where: { id: 1, branchId, serviceStatus: "waiting", deletedAt: null },
                 data: { serviceStatus: "active" },
             });
         });
 
         it("returns stale when the expected status no longer matches", async () => {
-            clientModel.updateMany.mockResolvedValue({ count: 0 });
+            tx.client.updateMany.mockResolvedValue({ count: 0 });
 
             const result = await repository.updateServiceStatusIfCurrent(
                 branchId,
@@ -1157,8 +1182,8 @@ describe("SbClientRepository", () => {
             );
 
             expect(result).toBe("stale");
-            expect(clientModel.updateMany).toHaveBeenCalledWith({
-                where: { id: 1, branchId, serviceStatus: "waiting" },
+            expect(tx.client.updateMany).toHaveBeenCalledWith({
+                where: { id: 1, branchId, serviceStatus: "waiting", deletedAt: null },
                 data: { serviceStatus: "active" },
             });
         });
@@ -1174,12 +1199,14 @@ describe("SbClientRepository", () => {
                 );
 
                 expect(result).toBe("stale");
+                expect(prisma.$transaction).not.toHaveBeenCalled();
                 expect(clientModel.updateMany).not.toHaveBeenCalled();
+                expect(tx.client.updateMany).not.toHaveBeenCalled();
             },
         );
 
         it("returns stale for a missing or wrong-branch client without an unscoped write", async () => {
-            clientModel.updateMany.mockResolvedValue({ count: 0 });
+            tx.client.findFirst.mockResolvedValue(null);
 
             await expect(repository.updateServiceStatusIfCurrent(
                 "wrong-branch",
@@ -1188,16 +1215,17 @@ describe("SbClientRepository", () => {
                 "active",
             )).resolves.toBe("stale");
 
-            expect(clientModel.updateMany).toHaveBeenCalledWith({
-                where: { id: 999, branchId: "wrong-branch", serviceStatus: "waiting" },
-                data: { serviceStatus: "active" },
-            });
+            expect(tx.client.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+                where: { id: 999, branchId: "wrong-branch", deletedAt: null },
+            }));
+            expect(clientModel.updateMany).not.toHaveBeenCalled();
+            expect(tx.client.updateMany).not.toHaveBeenCalled();
         });
 
         it("refuses a late first generation after a newer background generation has won", async () => {
-            clientModel.updateMany
-                .mockResolvedValueOnce({ count: 1 })
-                .mockResolvedValueOnce({ count: 0 });
+            tx.client.findFirst
+                .mockResolvedValueOnce(facts("waiting"))
+                .mockResolvedValueOnce(facts("active"));
 
             await expect(repository.updateServiceStatusIfCurrent(
                 branchId,
@@ -1211,6 +1239,96 @@ describe("SbClientRepository", () => {
                 "waiting",
                 "completed",
             )).resolves.toBe("stale");
+            expect(tx.client.updateMany).toHaveBeenCalledTimes(1);
+        });
+
+        it("rejects queued completion when a case was reopened without changing the stored status", async () => {
+            clientModel.updateMany.mockResolvedValue({ count: 1 });
+            tx.client.findFirst.mockResolvedValue(facts("active"));
+            tx.service_record_case.findMany.mockResolvedValue([record(now), record(null)]);
+
+            await expect(repository.updateServiceStatusIfCurrent(branchId, 1, "active", "completed")).resolves.toBe("stale");
+
+            expect(tx.client.updateMany).not.toHaveBeenCalled();
+            expect(clientModel.updateMany).not.toHaveBeenCalled();
+        });
+
+        it("locks the client before re-reading its facts and closed cases, then writes once", async () => {
+            tx.client.findFirst.mockResolvedValue(facts("active"));
+            tx.service_record_case.findMany.mockResolvedValue([record(now), record(now)]);
+
+            await expect(repository.updateServiceStatusIfCurrent(branchId, 1, "active", "completed")).resolves.toBe("updated");
+
+            expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+            expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+            expect(tx.$queryRaw).toHaveBeenCalledWith(expect.arrayContaining([
+                expect.stringContaining('FROM "client"'),
+                expect.stringContaining('AND "branch_id" ='),
+                expect.stringContaining('::uuid AND "deleted_at" IS NULL'),
+                expect.stringContaining("FOR UPDATE"),
+            ]), 1, branchId);
+            expect(tx.client.findFirst).toHaveBeenCalledTimes(1);
+            expect(tx.service_record_case.findMany).toHaveBeenCalledTimes(1);
+            const callOrder = [tx.$queryRaw, tx.client.findFirst, tx.service_record_case.findMany, tx.client.updateMany]
+                .flatMap((mock) => mock.mock.invocationCallOrder);
+            expect(callOrder).toEqual([...callOrder].sort((left, right) => left - right));
+            expect(tx.service_record_case.findMany).toHaveBeenCalledWith(expect.objectContaining({
+                where: expect.objectContaining({ branchId, clientId: { in: [1] } }),
+            }));
+            expect(tx.client.updateMany).toHaveBeenCalledTimes(1);
+            expect(tx.client.updateMany).toHaveBeenCalledWith({
+                where: { id: 1, branchId, serviceStatus: "active", deletedAt: null },
+                data: { serviceStatus: "completed" },
+            });
+            expect(clientModel.updateMany).not.toHaveBeenCalled();
+        });
+
+        it("stops before reading cases when the stored status moved to terminated", async () => {
+            tx.client.findFirst.mockResolvedValue(facts("terminated"));
+
+            await expect(repository.updateServiceStatusIfCurrent(branchId, 1, "active", "completed")).resolves.toBe("stale");
+
+            expect(tx.service_record_case.findMany).not.toHaveBeenCalled();
+            expect(tx.client.updateMany).not.toHaveBeenCalled();
+        });
+
+        it("stops before reading cases when the client was removed or soft-deleted", async () => {
+            tx.$queryRaw.mockResolvedValue([]);
+            tx.client.findFirst.mockResolvedValue(null);
+
+            await expect(repository.updateServiceStatusIfCurrent(branchId, 1, "active", "completed")).resolves.toBe("stale");
+
+            expect(tx.client.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+                where: { id: 1, branchId, deletedAt: null },
+            }));
+            expect(tx.service_record_case.findMany).not.toHaveBeenCalled();
+            expect(tx.client.updateMany).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["open", null, "updated"],
+            ["closed", now, "stale"],
+        ] as const)("rechecks a queued completed-to-active repair when an overdue case is %s", async (_state, completedAt, result) => {
+            tx.client.findFirst.mockResolvedValue(facts("completed", { endDate: new Date("2026-12-08") }));
+            tx.service_record_case.findMany.mockResolvedValue([record(completedAt)]);
+
+            await expect(repository.updateServiceStatusIfCurrent(branchId, 1, "completed", "active")).resolves.toBe(result);
+
+            if (result === "updated") {
+                expect(tx.client.updateMany).toHaveBeenCalledTimes(1);
+                expect(tx.client.updateMany).toHaveBeenCalledWith({
+                    where: { id: 1, branchId, serviceStatus: "completed", deletedAt: null },
+                    data: { serviceStatus: "active" },
+                });
+            } else {
+                expect(tx.client.updateMany).not.toHaveBeenCalled();
+            }
+        });
+
+        it("does not open a transaction for an automatic transition into a manual status", async () => {
+            await expect(repository.updateServiceStatusIfCurrent(branchId, 1, "active", "terminated")).resolves.toBe("stale");
+
+            expect(prisma.$transaction).not.toHaveBeenCalled();
         });
     });
 

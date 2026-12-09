@@ -140,6 +140,23 @@ describe("fenceRecordLinkAttempt at the client's service end", () => {
         expect(tx.message_trigger_job.updateMany).not.toHaveBeenCalled();
     });
 
+    it("cancels a pending automatic link exactly at next-day midnight in Korea", async () => {
+        const before = createFenceFixture(today);
+        const lastMillisecond = new Date("2026-12-09T14:59:59.999Z");
+        await expect(fenceRecordLinkAttempt(before.tx as unknown as Prisma.TransactionClient, before.job, lastMillisecond, "pending"))
+            .resolves.toEqual({ kind: "allow" });
+        expect(before.tx.message_trigger_job.updateMany).not.toHaveBeenCalled();
+
+        const at = createFenceFixture(today);
+        const midnight = new Date("2026-12-09T15:00:00.000Z");
+        await expect(fenceRecordLinkAttempt(at.tx as unknown as Prisma.TransactionClient, at.job, midnight, "pending"))
+            .resolves.toEqual({ kind: "stale", reason: SERVICE_RECORD_LINK_ENDED_REASON });
+        expect(at.tx.message_trigger_job.updateMany).toHaveBeenCalledWith({
+            where: expect.objectContaining({ id: at.job.id, branchId: at.job.branchId, status: "pending" }),
+            data: expect.objectContaining({ status: "canceled", canceledAt: midnight, cancelReason: SERVICE_RECORD_LINK_ENDED_REASON }),
+        });
+    });
+
     it("keeps the existing refusal reason for a claimed recovery successor after the client ends", async () => {
         const { attempt, job, tx } = createFenceFixture(yesterday, true);
 

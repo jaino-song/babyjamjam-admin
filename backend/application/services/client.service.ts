@@ -3835,7 +3835,9 @@ export class ClientService {
         branchid: string,
         limit = 3,
     ): Promise<ClientActionRequiredAlert[]> {
-        const today = isoDateInKorea(new Date());
+        const now = new Date();
+        const today = isoDateInKorea(now);
+        const { todayStart } = getClientListDateRanges(now);
 
         // Display-only: one cached calendar instance serves both the cutoff
         // pre-filter and the per-client decision below.
@@ -3876,6 +3878,7 @@ export class ClientService {
                         ],
                         bookingConfirmedAt: { not: null },
                         startDate: startDateBound,
+                        AND: [{ OR: [{ endDate: null }, { endDate: { gte: todayStart } }] }],
                     },
                 ],
             },
@@ -3901,7 +3904,7 @@ export class ClientService {
 
         return clients
             .map((client): ClientActionRequiredAlert | null => {
-                const serviceStatus = resolveClientServiceState(client, recordCompletion.get(client.id) ?? "none").status;
+                const serviceStatus = resolveClientServiceState(client, recordCompletion.get(client.id) ?? "none", now).status;
 
                 const actionRequired = this.computeActionRequired({
                     clientId: client.id,
@@ -3909,6 +3912,7 @@ export class ClientService {
                     startDate: client.startDate,
                     endDate: client.endDate,
                     hasActiveContractDocument: hasActiveDocumentByClientId.get(client.id) ?? false,
+                    now,
                 }, calendar);
 
                 if (!actionRequired) {
