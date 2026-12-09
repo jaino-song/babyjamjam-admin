@@ -6,6 +6,7 @@ import {
     SERVICE_RECORD_COMPLETION_RULE_START_DATE,
     computeServiceStatus,
     type ClientCalendarDate,
+    type ClientRecordCompletion,
     type ServiceStatusType,
 } from "domain/value-objects/service-status.vo";
 import { isoDateInKorea, type KrBusinessDayCalendar } from "domain/utils/business-days";
@@ -19,6 +20,10 @@ export interface PaginatedResult<T> {
     page: number;
     limit: number;
     totalPages: number;
+}
+
+export interface ClientListPage extends PaginatedResult<ClientEntity> {
+    recordCompletion: ReadonlyMap<number, ClientRecordCompletion>;
 }
 
 export const CLIENT_LIST_TAB_VALUES = [
@@ -197,6 +202,7 @@ function withNonManualStatus(
 
 export function clientListTabWhere(
     tab: Exclude<ClientListTab, "all">,
+    branchId: string,
     todayStart = getClientListDateRanges().todayStart,
     ruleStartDate: ClientCalendarDate | null = SERVICE_RECORD_COMPLETION_RULE_START_DATE,
 ): Prisma.clientWhereInput {
@@ -216,14 +222,14 @@ export function clientListTabWhere(
                 { bookingConfirmedAt: { not: null } },
                 { startDate: { lte: todayStart } },
                 { endDate: { not: null } },
-                clientRecordCompletionTabWhere("active", todayStart, ruleStartDate),
+                clientRecordCompletionTabWhere("active", branchId, todayStart, ruleStartDate),
             ]);
         case SERVICE_STATUS.COMPLETED:
             return withNonManualStatus([
                 { bookingConfirmedAt: { not: null } },
                 { startDate: { lte: todayStart } },
                 { endDate: { not: null } },
-                clientRecordCompletionTabWhere("completed", todayStart, ruleStartDate),
+                clientRecordCompletionTabWhere("completed", branchId, todayStart, ruleStartDate),
             ]);
         case SERVICE_STATUS.TERMINATED:
         case SERVICE_STATUS.REPLACEMENT_REQUESTED:
@@ -254,7 +260,7 @@ export function buildClientListWhere(
     };
 
     if (tab !== "all") {
-        where.AND = [clientListTabWhere(tab, todayStart)];
+        where.AND = [clientListTabWhere(tab, branchid, todayStart)];
     }
 
     return where;
@@ -317,7 +323,8 @@ export interface IClientRepository {
         limit: number,
         search?: string,
         tab?: ClientListTab,
-    ): Promise<PaginatedResult<ClientEntity>>;
+        now?: Date,
+    ): Promise<ClientListPage>;
     findByIds(branchid: string, ids: number[]): Promise<ClientEntity[]>;
     /** Lean branch candidates with a start or end on or after Korean today. */
     findDashboardDueCandidates(branchid: string, now: Date): Promise<DashboardDueCandidate[]>;

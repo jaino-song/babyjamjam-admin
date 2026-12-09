@@ -80,14 +80,15 @@ describe("completionOfCountableCases", () => {
 });
 
 describe("clientRecordCompletionTabWhere", () => {
+    const branchId = "branch-1";
     const todayStart = new Date("2026-12-09T00:00:00.000Z");
     const ruleStartDate = "2026-12-01";
     const ruleStart = new Date("2026-12-01T00:00:00.000Z");
 
     it("matches the active tab without a rule-start date", () => {
-        expect(clientRecordCompletionTabWhere("active", todayStart, null)).toEqual({
+        expect(clientRecordCompletionTabWhere("active", branchId, todayStart, null)).toEqual({
             OR: [
-                { serviceRecordCases: { some: { AND: [
+                { serviceRecordCases: { some: { branchId, AND: [
                     {
                         status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
                         OR: [{ babyId: null }, { baby: { is: { active: true } } }],
@@ -96,6 +97,7 @@ describe("clientRecordCompletionTabWhere", () => {
                 ] } } },
                 { AND: [
                     { serviceRecordCases: { none: {
+                        branchId,
                         status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
                         OR: [{ babyId: null }, { baby: { is: { active: true } } }],
                     } } },
@@ -106,14 +108,15 @@ describe("clientRecordCompletionTabWhere", () => {
     });
 
     it("matches the completed tab without a rule-start date", () => {
-        expect(clientRecordCompletionTabWhere("completed", todayStart, null)).toEqual({
+        expect(clientRecordCompletionTabWhere("completed", branchId, todayStart, null)).toEqual({
             OR: [
                 { AND: [
                     { serviceRecordCases: { some: {
+                        branchId,
                         status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
                         OR: [{ babyId: null }, { baby: { is: { active: true } } }],
                     } } },
-                    { serviceRecordCases: { none: { AND: [
+                    { serviceRecordCases: { none: { branchId, AND: [
                         {
                             status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
                             OR: [{ babyId: null }, { baby: { is: { active: true } } }],
@@ -123,6 +126,7 @@ describe("clientRecordCompletionTabWhere", () => {
                 ] },
                 { AND: [
                     { serviceRecordCases: { none: {
+                        branchId,
                         status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
                         OR: [{ babyId: null }, { baby: { is: { active: true } } }],
                     } } },
@@ -133,11 +137,11 @@ describe("clientRecordCompletionTabWhere", () => {
     });
 
     it("matches the active tab with a rule-start date", () => {
-        expect(clientRecordCompletionTabWhere("active", todayStart, ruleStartDate)).toEqual({
+        expect(clientRecordCompletionTabWhere("active", branchId, todayStart, ruleStartDate)).toEqual({
             OR: [
                 { AND: [
                     { endDate: { gte: ruleStart } },
-                    { serviceRecordCases: { some: { AND: [
+                    { serviceRecordCases: { some: { branchId, AND: [
                         {
                             status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
                             OR: [{ babyId: null }, { baby: { is: { active: true } } }],
@@ -149,6 +153,7 @@ describe("clientRecordCompletionTabWhere", () => {
                     { endDate: { gte: todayStart } },
                     { OR: [
                         { serviceRecordCases: { none: {
+                            branchId,
                             status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
                             OR: [{ babyId: null }, { baby: { is: { active: true } } }],
                         } } },
@@ -160,16 +165,17 @@ describe("clientRecordCompletionTabWhere", () => {
     });
 
     it("matches the completed tab with a rule-start date", () => {
-        expect(clientRecordCompletionTabWhere("completed", todayStart, ruleStartDate)).toEqual({
+        expect(clientRecordCompletionTabWhere("completed", branchId, todayStart, ruleStartDate)).toEqual({
             OR: [
                 { AND: [
                     { endDate: { gte: ruleStart } },
                     { AND: [
                         { serviceRecordCases: { some: {
+                            branchId,
                             status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
                             OR: [{ babyId: null }, { baby: { is: { active: true } } }],
                         } } },
-                        { serviceRecordCases: { none: { AND: [
+                        { serviceRecordCases: { none: { branchId, AND: [
                             {
                                 status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
                                 OR: [{ babyId: null }, { baby: { is: { active: true } } }],
@@ -182,6 +188,7 @@ describe("clientRecordCompletionTabWhere", () => {
                     { endDate: { lt: todayStart } },
                     { OR: [
                         { serviceRecordCases: { none: {
+                            branchId,
                             status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
                             OR: [{ babyId: null }, { baby: { is: { active: true } } }],
                         } } },
@@ -193,8 +200,8 @@ describe("clientRecordCompletionTabWhere", () => {
     });
 
     it.each(["active", "completed"] as const)("defaults to the exported rule-start date for the %s tab", (tab) => {
-        expect(clientRecordCompletionTabWhere(tab, todayStart)).toEqual(
-            clientRecordCompletionTabWhere(tab, todayStart, SERVICE_RECORD_COMPLETION_RULE_START_DATE),
+        expect(clientRecordCompletionTabWhere(tab, branchId, todayStart)).toEqual(
+            clientRecordCompletionTabWhere(tab, branchId, todayStart, SERVICE_RECORD_COMPLETION_RULE_START_DATE),
         );
     });
 });

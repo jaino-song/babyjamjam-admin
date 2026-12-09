@@ -6909,12 +6909,17 @@ describe("ClientService", () => {
             candidate(2, "terminated", "2026-12-03", "2026-12-17"),
         ];
 
-        let getStats: jest.SpiedFunction<ClientService["getStats"]>;
+        let getStatsWithRecordCompletion: jest.SpiedFunction<ClientService["getStatsWithRecordCompletion"]>;
         let fullRecords: ClientEntity[];
 
         beforeEach(() => {
             jest.useFakeTimers().setSystemTime(now);
-            getStats = jest.spyOn(service, "getStats").mockResolvedValue(stats);
+            getStatsWithRecordCompletion = jest.spyOn(
+                service as unknown as {
+                    getStatsWithRecordCompletion: ClientService["getStatsWithRecordCompletion"];
+                },
+                "getStatsWithRecordCompletion",
+            ).mockResolvedValue({ stats, recordCompletion: new Map() });
             jest.mocked(holidayCalendar.forBranch).mockResolvedValue(branchCalendar2026([]));
             clientRepository.findDashboardDueCandidates.mockResolvedValue(candidates);
             fullRecords = candidates.map((row) => ClientMapper.toDomain({
@@ -6930,7 +6935,7 @@ describe("ClientService", () => {
         });
 
         afterEach(() => {
-            getStats.mockRestore();
+            getStatsWithRecordCompletion.mockRestore();
             jest.useRealTimers();
         });
 
@@ -6947,7 +6952,7 @@ describe("ClientService", () => {
                 limit: 50,
                 totalPages: 1,
             });
-            expect(getStats).toHaveBeenCalledWith(branchId);
+            expect(getStatsWithRecordCompletion).toHaveBeenCalledWith(branchId, now);
             expect(clientRepository.findDashboardDueCandidates).toHaveBeenCalledWith(branchId, now);
             expect(result.data.map((row) => row.servicePeriodMismatch)).toEqual([false, false, false, false, false, false]);
             expect(result.data.map(({ id, due }) => ({ id, due }))).toEqual([
@@ -6988,6 +6993,7 @@ describe("ClientService", () => {
         it("returns the client list row with its due information", async () => {
             listClientsPaginatedUsecase.execute.mockResolvedValue({
                 data: fullRecords.filter((client) => client.id === 6),
+                recordCompletion: new Map(),
                 total: 1,
                 page: 1,
                 limit: 10,
@@ -9287,6 +9293,7 @@ describe("ClientService", () => {
             const mockClients = [createClientEntity()];
             const paginatedResult = {
                 data: mockClients,
+                recordCompletion: new Map(),
                 total: 1,
                 page: 1,
                 limit: 10,
@@ -9298,7 +9305,7 @@ describe("ClientService", () => {
             const result = await service.findAllPaginated(branchId, 1, 10, "Test");
 
             // Assert
-            expect(listClientsPaginatedUsecase.execute).toHaveBeenCalledWith(branchId, 1, 10, "Test");
+            expect(listClientsPaginatedUsecase.execute).toHaveBeenCalledWith(branchId, 1, 10, "Test", undefined, expect.any(Date));
             expect(result.data).toHaveLength(1);
             expect(result.data[0]?.servicePeriodMismatch).toBe(false);
             expect(result.total).toBe(1);
@@ -9309,6 +9316,7 @@ describe("ClientService", () => {
         it("passes the selected client tab through to the paginated use case", async () => {
             const paginatedResult = {
                 data: [createClientEntity()],
+                recordCompletion: new Map(),
                 total: 1,
                 page: 1,
                 limit: 10,
@@ -9324,6 +9332,7 @@ describe("ClientService", () => {
                 10,
                 "Kim",
                 "active",
+                expect.any(Date),
             );
         });
 
@@ -9331,6 +9340,7 @@ describe("ClientService", () => {
             // Arrange
             const paginatedResult = {
                 data: [],
+                recordCompletion: new Map(),
                 total: 0,
                 page: 1,
                 limit: 10,

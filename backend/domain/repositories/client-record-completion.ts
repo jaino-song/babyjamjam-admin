@@ -38,16 +38,18 @@ export function completionOfCountableCases(
 /** The extra predicate of the client list's ACTIVE / COMPLETED tab. */
 export function clientRecordCompletionTabWhere(
     tab: "active" | "completed",
+    branchId: string,
     todayStart: Date,
     ruleStartDate: ClientCalendarDate | null = SERVICE_RECORD_COMPLETION_RULE_START_DATE,
 ): Prisma.clientWhereInput {
     const countable = countableServiceRecordCaseWhere();
-    const openCountable = { AND: [countable, openServiceRecordCaseWhere()] };
-    const noCase = { serviceRecordCases: { none: countable } };
+    const branchCountable = { ...countable, branchId };
+    const openCountable = { branchId, AND: [countable, openServiceRecordCaseWhere()] };
+    const noCase = { serviceRecordCases: { none: branchCountable } };
     const byDates = { endDate: tab === "active" ? { gte: todayStart } : { lt: todayStart } };
     const byRecords = tab === "active"
         ? { serviceRecordCases: { some: openCountable } }
-        : { AND: [{ serviceRecordCases: { some: countable } }, { serviceRecordCases: { none: openCountable } }] };
+        : { AND: [{ serviceRecordCases: { some: branchCountable } }, { serviceRecordCases: { none: openCountable } }] };
 
     if (ruleStartDate === null) {
         return { OR: [byRecords, { AND: [noCase, byDates] }] };

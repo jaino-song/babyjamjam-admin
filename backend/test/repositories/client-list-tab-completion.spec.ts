@@ -1,4 +1,5 @@
-import { clientListTabWhere } from "domain/repositories/client.repository.interface";
+import { clientRecordCompletionTabWhere } from "domain/repositories/client-record-completion";
+import { buildClientListWhere, clientListTabWhere } from "domain/repositories/client.repository.interface";
 import {
     resolveClientServiceState,
     SERVICE_RECORD_COMPLETION_RULE_START_DATE,
@@ -12,10 +13,13 @@ import { matchesWhere } from "../utils/prisma-where-evaluator";
 const NOW = new Date("2026-12-09T03:00:00.000Z");
 const todayStart = new Date("2026-12-09T00:00:00.000Z");
 const D = "2026-12-01";
+const BRANCH = "branch-a";
+const OTHER_BRANCH = "branch-b";
 const day = (monthDay: string) => new Date(`2026-${monthDay}T00:00:00.000Z`);
 const tabs = ["pre_booking", "waiting", "active", "completed", "terminated", "replacement_requested"] as const;
 
 type RecordCase = {
+    branchId: string;
     babyId: number | null;
     baby: { active: boolean } | null;
     status: string;
@@ -23,7 +27,7 @@ type RecordCase = {
 };
 type ClientRow = ClientServiceStateFacts & Record<string, unknown> & { serviceRecordCases?: RecordCase[] };
 
-const open: RecordCase = { babyId: null, baby: null, status: "AWAITING_COMPLETION", completedAt: null };
+const open: RecordCase = { branchId: BRANCH, babyId: null, baby: null, status: "AWAITING_COMPLETION", completedAt: null };
 const closed: RecordCase = { ...open, status: "READY_TO_FINALIZE", completedAt: day("11-29") };
 const finalized: RecordCase = { ...open, status: "DOCUMENTS_CREATED" };
 const activeBabyOpen: RecordCase = { ...open, babyId: 1, baby: { active: true } };
@@ -33,6 +37,7 @@ const migrationReview: RecordCase = { ...open, status: "MIGRATION_REVIEW_REQUIRE
 
 function clientRow(serviceRecordCases: RecordCase[] | undefined, end = "12-05", overrides: Partial<ClientServiceStateFacts> = {}): ClientRow {
     return {
+        branchId: BRANCH,
         serviceStatus: "active",
         startDate: day("11-10"),
         endDate: day(end),
@@ -43,7 +48,7 @@ function clientRow(serviceRecordCases: RecordCase[] | undefined, end = "12-05", 
 }
 
 function matchingTabs(row: ClientRow, ruleStartDate: ClientCalendarDate | null): ServiceStatusType[] {
-    return tabs.filter((tab) => matchesWhere(row, clientListTabWhere(tab, todayStart, ruleStartDate)));
+    return tabs.filter((tab) => matchesWhere(row, clientListTabWhere(tab, BRANCH, todayStart, ruleStartDate)));
 }
 
 function fixtureCompletion(row: ClientRow): ClientRecordCompletion {
@@ -113,9 +118,40 @@ describe("clientListTabWhere record completion", () => {
     });
 
     it.each(tabs)("defaults %s to the exported rule-start date", (tab) => {
-        expect(clientListTabWhere(tab, todayStart)).toEqual(
-            clientListTabWhere(tab, todayStart, SERVICE_RECORD_COMPLETION_RULE_START_DATE),
+        expect(clientListTabWhere(tab, BRANCH, todayStart)).toEqual(
+            clientListTabWhere(tab, BRANCH, todayStart, SERVICE_RECORD_COMPLETION_RULE_START_DATE),
         );
+    });
+
+    it("uses the end date when an ended client's only open case belongs to another branch", () => {
+        const row = clientRow([{ ...open, branchId: OTHER_BRANCH }], "12-08");
+
+        expect(matchesWhere(row, buildClientListWhere(BRANCH, undefined, "active", todayStart))).toBe(false);
+        expect(matchesWhere(row, buildClientListWhere(BRANCH, undefined, "completed", todayStart))).toBe(true);
+        expect(matchesWhere(row, clientListTabWhere("active", BRANCH, todayStart, D))).toBe(false);
+        expect(matchesWhere(row, clientListTabWhere("completed", BRANCH, todayStart, D))).toBe(true);
+    });
+
+    it("keeps an ended client active when only another branch's case is closed", () => {
+        const row = clientRow([open, { ...closed, branchId: OTHER_BRANCH }], "12-08");
+
+        expect(matchesWhere(row, buildClientListWhere(BRANCH, undefined, "active", todayStart))).toBe(true);
+        expect(matchesWhere(row, buildClientListWhere(BRANCH, undefined, "completed", todayStart))).toBe(false);
+    });
+
+    it.each([null, D] as const)("scopes every active and completed case predicate with rule start %s", (ruleStartDate) => {
+        function collectCasePredicates(value: unknown): unknown[] {
+            if (Array.isArray(value)) return value.flatMap(collectCasePredicates);
+            if (value === null || typeof value !== "object") return [];
+            return Object.entries(value).flatMap(([key, child]) =>
+                key === "serviceRecordCases" ? Object.values(child as Record<string, unknown>) : collectCasePredicates(child));
+        }
+
+        for (const tab of ["active", "completed"] as const) {
+            const predicates = collectCasePredicates(clientRecordCompletionTabWhere(tab, BRANCH, todayStart, ruleStartDate));
+            expect(predicates).toHaveLength(tab === "active" ? 2 : 3);
+            for (const predicate of predicates) expect(predicate).toMatchObject({ branchId: BRANCH });
+        }
     });
 
     it("preserves the four other tab predicates", () => {
@@ -125,10 +161,10 @@ describe("clientListTabWhere record completion", () => {
                 { serviceStatus: { notIn: ["terminated", "replacement_requested"] } },
             ],
         };
-        expect(clientListTabWhere("pre_booking", todayStart, D)).toEqual({
+        expect(clientListTabWhere("pre_booking", BRANCH, todayStart, D)).toEqual({
             AND: [nonManual, { OR: [{ bookingConfirmedAt: null }, { startDate: null }, { endDate: null }] }],
         });
-        expect(clientListTabWhere("waiting", todayStart, D)).toEqual({
+        expect(clientListTabWhere("waiting", BRANCH, todayStart, D)).toEqual({
             AND: [
                 nonManual,
                 { bookingConfirmedAt: { not: null } },
@@ -136,7 +172,7 @@ describe("clientListTabWhere record completion", () => {
                 { endDate: { not: null } },
             ],
         });
-        expect(clientListTabWhere("terminated", todayStart, D)).toEqual({ serviceStatus: "terminated" });
-        expect(clientListTabWhere("replacement_requested", todayStart, D)).toEqual({ serviceStatus: "replacement_requested" });
+        expect(clientListTabWhere("terminated", BRANCH, todayStart, D)).toEqual({ serviceStatus: "terminated" });
+        expect(clientListTabWhere("replacement_requested", BRANCH, todayStart, D)).toEqual({ serviceStatus: "replacement_requested" });
     });
 });

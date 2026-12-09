@@ -102,6 +102,7 @@ import {
     isAutomaticServiceStatusTransitionAllowed,
     resolveClientServiceState,
     SERVICE_STATUS,
+    type ClientRecordCompletion,
     ServiceStatusType,
 } from "domain/value-objects/service-status.vo";
 import { normalizeEformsignStatusCode } from "domain/utils/eformsign-status-code";
@@ -1062,6 +1063,7 @@ export class ClientService {
         startDate: Date | null;
         endDate: Date | null;
         hasActiveContractDocument: boolean;
+        now?: Date;
     }, calendar: KrBusinessDayCalendar): ClientActionRequired | null {
         if (params.serviceStatus === SERVICE_STATUS.REPLACEMENT_REQUESTED) {
             return { reason: "교체 요청", priority: 1 };
@@ -1766,10 +1768,12 @@ export class ClientService {
         search?: string,
         tab?: ClientListTab,
     ): Promise<PaginatedClientWithEmployees> {
-        const result = tab === undefined
-            ? await this.listClientsPaginatedUsecase.execute(branchid, page, limit, search)
-            : await this.listClientsPaginatedUsecase.execute(branchid, page, limit, search, tab);
-        const clientsWithEmployees = await this.attachEmployeesToClients(result.data, branchid);
+        const now = new Date();
+        const result = await this.listClientsPaginatedUsecase.execute(branchid, page, limit, search, tab, now);
+        const clientsWithEmployees = await this.attachEmployeesToClients(result.data, branchid, {
+            now,
+            recordCompletion: result.recordCompletion,
+        });
         return {
             data: clientsWithEmployees,
             total: result.total,
@@ -1846,9 +1850,11 @@ export class ClientService {
     private async attachEmployeesToClients(
         clients: ClientEntity[],
         branchid: string,
+        context: { now?: Date; recordCompletion?: ReadonlyMap<number, ClientRecordCompletion> } = {},
     ): Promise<ClientWithEmployees[]> {
         if (clients.length === 0) return [];
 
+        const now = context.now ?? new Date();
         const clientIds = clients.map(c => c.id);
 
         // Get all active schedules for these clients with employee info
@@ -1882,7 +1888,8 @@ export class ClientService {
         // Display-only: the cached branch calendar is enough for badges and period warnings.
         const calendar = await this.holidayCalendar.forBranch(branchid);
         const periodMismatchClientIds = await this.loadServicePeriodMismatchClientIds(clients, clientIds, branchid, calendar);
-        const recordCompletion = await loadClientRecordCompletion(this.prismaService, branchid, clientIds);
+        const recordCompletion = context.recordCompletion
+            ?? await loadClientRecordCompletion(this.prismaService, branchid, clientIds);
 
         // Compute and update service status for each client (lazy update strategy)
         const clientsNeedingUpdate: {
@@ -1900,6 +1907,7 @@ export class ClientService {
             const serviceState = resolveClientServiceState(
                 { serviceStatus: client.serviceStatus, startDate: client.startDate, endDate: client.endDate, bookingConfirmedAt: client.bookingConfirmedAt },
                 recordCompletion.get(client.id) ?? "none",
+                now,
             );
             const computedStatus = serviceState.status;
 
@@ -1926,6 +1934,7 @@ export class ClientService {
                 startDate: client.startDate,
                 endDate: client.endDate,
                 hasActiveContractDocument,
+                now,
             };
             const badges = this.buildClientBadges({
                 contractActionRequired: this.computeContractActionRequired(contractSignals, calendar),
@@ -3659,7 +3668,14 @@ export class ClientService {
         upcomingThisMonth: number;
         upcomingNextMonth: number;
     }> {
-        const now = new Date();
+        const { stats } = await this.getStatsWithRecordCompletion(branchid, new Date());
+        return stats;
+    }
+
+    private async getStatsWithRecordCompletion(branchid: string, now: Date): Promise<{
+        stats: DashboardOverview["stats"];
+        recordCompletion: ReadonlyMap<number, ClientRecordCompletion>;
+    }> {
         // Month boundaries follow the Korean calendar date, as UTC-midnight dates
         // like the stored @db.Date start dates (the server runs in UTC).
         const { thisMonthStart, nextMonthStart, nextMonthEndExclusive } =
@@ -3747,7 +3763,10 @@ export class ClientService {
             }
         }).length;
 
-        return { activeClients, contractsNotSent, contractsPendingSignature, upcomingThisMonth, upcomingNextMonth };
+        return {
+            stats: { activeClients, contractsNotSent, contractsPendingSignature, upcomingThisMonth, upcomingNextMonth },
+            recordCompletion,
+        };
     }
 
     async getDashboardOverview(
@@ -3767,11 +3786,10 @@ export class ClientService {
         { page, limit }: { page: number; limit: number },
     ): Promise<DashboardDue> {
         const now = new Date();
-        const [candidates, stats] = await Promise.all([
+        const [candidates, { stats, recordCompletion }] = await Promise.all([
             this.clientRepository.findDashboardDueCandidates(branchid, now),
-            this.getStats(branchid),
+            this.getStatsWithRecordCompletion(branchid, now),
         ]);
-        const recordCompletion = await loadClientRecordCompletion(this.prismaService, branchid, candidates.map((candidate) => candidate.id));
         const dueCandidates = candidates.map((candidate) => ({
             id: candidate.id,
             serviceStatus: resolveClientServiceState(
@@ -3793,7 +3811,7 @@ export class ClientService {
         const clients = entries.length > 0
             ? await this.clientRepository.findByIds(branchid, entries.map(({ client }) => client.id))
             : [];
-        const rows = await this.attachEmployeesToClients(clients, branchid);
+        const rows = await this.attachEmployeesToClients(clients, branchid, { now, recordCompletion });
         const rowsById = new Map(rows.map((row) => [row.id, row]));
         const data = entries.flatMap(({ client, due }) => {
             const row = rowsById.get(client.id);

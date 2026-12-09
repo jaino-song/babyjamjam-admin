@@ -13,7 +13,7 @@ import {
     getClientListDateRanges,
     IClientRepository,
     InitialClientSchedule,
-    PaginatedResult,
+    type ClientListPage,
 } from "domain/repositories/client.repository.interface";
 import { KR_BUILTIN_CALENDAR, type KrBusinessDayCalendar } from "domain/utils/business-days";
 import type { Prisma } from "@prisma/client";
@@ -116,7 +116,7 @@ export class MockClientRepository implements IClientRepository {
         limit: number,
         search?: string,
         tab: ClientListTab = "all",
-    ): Promise<PaginatedResult<ClientEntity>> {
+    ): Promise<ClientListPage> {
         let data = Array.from(this.clients.values()).filter(client => client.branchId === branchid);
 
         // 검색 필터 적용
@@ -151,6 +151,7 @@ export class MockClientRepository implements IClientRepository {
             page,
             limit,
             totalPages,
+            recordCompletion: new Map(),
         };
     }
 

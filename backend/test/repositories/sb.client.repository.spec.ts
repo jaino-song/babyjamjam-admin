@@ -86,6 +86,8 @@ describe("SbClientRepository", () => {
     const branchId = "org-1";
 
     let clientModel: ReturnType<typeof createMockPrismaClient>;
+    let pageClientModel: Pick<typeof clientModel, "findMany" | "count">;
+    let transactionCaseModel: { findMany: jest.Mock };
     let eformsignDocModel: { findMany: jest.Mock };
     let transactionQueryRaw: jest.Mock;
     let prisma: PrismaService;
@@ -98,6 +100,8 @@ describe("SbClientRepository", () => {
         // answer and silently pass/fail for the wrong reason.
         clearSchemaCapabilityCache();
         clientModel = createMockPrismaClient();
+        pageClientModel = { findMany: jest.fn(), count: jest.fn() };
+        transactionCaseModel = { findMany: jest.fn().mockResolvedValue([]) };
         eformsignDocModel = { findMany: jest.fn().mockResolvedValue([]) };
         transactionQueryRaw = jest.fn()
             .mockResolvedValueOnce([{ id: 1 }])
@@ -106,8 +110,16 @@ describe("SbClientRepository", () => {
             client: clientModel,
             eformsign_doc: eformsignDocModel,
             $queryRawUnsafe: jest.fn().mockResolvedValue([{ exists: true }]),
-            $transaction: jest.fn(async (callback: (transaction: unknown) => Promise<unknown>) =>
-                callback({ client: clientModel, $queryRaw: transactionQueryRaw, $queryRawUnsafe: prisma.$queryRawUnsafe })),
+            $transaction: jest.fn(async (
+                callback: (transaction: unknown) => Promise<unknown>,
+                options?: { isolationLevel: string },
+            ) =>
+                callback({
+                    client: options?.isolationLevel === "RepeatableRead" ? pageClientModel : clientModel,
+                    service_record_case: transactionCaseModel,
+                    $queryRaw: transactionQueryRaw,
+                    $queryRawUnsafe: prisma.$queryRawUnsafe,
+                })),
         } as unknown as PrismaService;
         repository = new SbClientRepository(prisma);
     });
@@ -224,6 +236,44 @@ describe("SbClientRepository", () => {
     // findAllPaginated
     // ============================================
     describe("findAllPaginated", () => {
+        it("reads page, count and branch-scoped completion from one repeatable-read transaction", async () => {
+            const now = new Date("2026-12-09T14:59:59.000Z");
+            pageClientModel.findMany.mockResolvedValue([createClientRow({ id: 7 }), createClientRow({ id: 3 })]);
+            pageClientModel.count.mockResolvedValue(4);
+            transactionCaseModel.findMany.mockResolvedValue([{ clientId: 7, completedAt: null, status: "IN_PROGRESS" }]);
+
+            const result = await repository.findAllPaginated(branchId, 1, 20, undefined, "active", now);
+
+            expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+            expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: "RepeatableRead" });
+            expect(pageClientModel.findMany).toHaveBeenCalledTimes(1);
+            expect(pageClientModel.count).toHaveBeenCalledTimes(1);
+            expect(pageClientModel.count).toHaveBeenCalledWith({ where: pageClientModel.findMany.mock.calls[0]?.[0].where });
+            expect(transactionCaseModel.findMany).toHaveBeenCalledTimes(1);
+            expect(transactionCaseModel.findMany).toHaveBeenCalledWith(expect.objectContaining({
+                where: expect.objectContaining({ branchId, clientId: { in: [7, 3] } }),
+            }));
+            expect(clientModel.findMany).not.toHaveBeenCalled();
+            expect(clientModel.count).not.toHaveBeenCalled();
+            expect(result.data.map(({ id }) => id)).toEqual([7, 3]);
+            expect(result.total).toBe(4);
+            expect(result.recordCompletion.get(7)).toBe("incomplete");
+            expect(result.recordCompletion.get(3) ?? "none").toBe("none");
+        });
+
+        it.each([
+            ["2026-12-09T14:59:59.000Z", "2026-12-09"],
+            ["2026-12-09T15:00:00.000Z", "2026-12-10"],
+        ])("uses %s to bound the active tab at Korean day %s", async (instant, today) => {
+            pageClientModel.findMany.mockResolvedValue([]);
+            pageClientModel.count.mockResolvedValue(0);
+
+            await repository.findAllPaginated(branchId, 1, 20, undefined, "active", new Date(instant));
+
+            const where = pageClientModel.findMany.mock.calls[0]?.[0].where;
+            expect(JSON.stringify(where)).toContain(`"endDate":{"gte":"${today}T00:00:00.000Z"}`);
+        });
+
         describe("given page 1 with limit 10 and no search", () => {
             it("should return paginated result with correct metadata", async () => {
                 // Arrange
@@ -231,21 +281,21 @@ describe("SbClientRepository", () => {
                     createClientRow({ id: 1, name: "John" }),
                     createClientRow({ id: 2, name: "Jane" }),
                 ];
-                clientModel.findMany.mockResolvedValue(rows);
-                clientModel.count.mockResolvedValue(15);
+                pageClientModel.findMany.mockResolvedValue(rows);
+                pageClientModel.count.mockResolvedValue(15);
 
                 // Act
                 const result = await repository.findAllPaginated(branchId, 1, 10);
 
                 // Assert
-                expect(clientModel.findMany).toHaveBeenCalledWith(expect.objectContaining({
+                expect(pageClientModel.findMany).toHaveBeenCalledWith(expect.objectContaining({
                     where: { branchId: branchId, deletedAt: null },
                     skip: 0,
                     take: 10,
                     orderBy: { id: "desc" },
                     select: expect.any(Object),
                 }));
-                expect(clientModel.count).toHaveBeenCalledWith({
+                expect(pageClientModel.count).toHaveBeenCalledWith({
                     where: { branchId: branchId, deletedAt: null },
                 });
                 expect(result).toEqual({
@@ -257,6 +307,7 @@ describe("SbClientRepository", () => {
                     page: 1,
                     limit: 10,
                     totalPages: 2,
+                    recordCompletion: new Map(),
                 });
             });
         });
@@ -264,14 +315,14 @@ describe("SbClientRepository", () => {
         describe("given page 2 with limit 10", () => {
             it("should calculate correct skip offset", async () => {
                 // Arrange
-                clientModel.findMany.mockResolvedValue([]);
-                clientModel.count.mockResolvedValue(25);
+                pageClientModel.findMany.mockResolvedValue([]);
+                pageClientModel.count.mockResolvedValue(25);
 
                 // Act
                 await repository.findAllPaginated(branchId, 2, 10);
 
                 // Assert
-                expect(clientModel.findMany).toHaveBeenCalledWith(
+                expect(pageClientModel.findMany).toHaveBeenCalledWith(
                     expect.objectContaining({
                         skip: 10,
                         take: 10,
@@ -283,14 +334,14 @@ describe("SbClientRepository", () => {
         describe("given page 3 with limit 5", () => {
             it("should calculate correct skip offset for different page sizes", async () => {
                 // Arrange
-                clientModel.findMany.mockResolvedValue([]);
-                clientModel.count.mockResolvedValue(100);
+                pageClientModel.findMany.mockResolvedValue([]);
+                pageClientModel.count.mockResolvedValue(100);
 
                 // Act
                 await repository.findAllPaginated(branchId, 3, 5);
 
                 // Assert
-                expect(clientModel.findMany).toHaveBeenCalledWith(
+                expect(pageClientModel.findMany).toHaveBeenCalledWith(
                     expect.objectContaining({
                         skip: 10, // (3-1) * 5 = 10
                         take: 5,
@@ -302,8 +353,8 @@ describe("SbClientRepository", () => {
         describe("given a search term", () => {
             it("should apply search filter to name, address, and phone", async () => {
                 // Arrange
-                clientModel.findMany.mockResolvedValue([createClientRow()]);
-                clientModel.count.mockResolvedValue(1);
+                pageClientModel.findMany.mockResolvedValue([createClientRow()]);
+                pageClientModel.count.mockResolvedValue(1);
 
                 const expectedWhere = {
                     OR: [
@@ -319,38 +370,38 @@ describe("SbClientRepository", () => {
                 const result = await repository.findAllPaginated(branchId, 1, 10, "John");
 
                 // Assert
-                expect(clientModel.findMany).toHaveBeenCalledWith(expect.objectContaining({
+                expect(pageClientModel.findMany).toHaveBeenCalledWith(expect.objectContaining({
                     where: expectedWhere,
                     skip: 0,
                     take: 10,
                     orderBy: { id: "desc" },
                     select: expect.any(Object),
                 }));
-                expect(clientModel.count).toHaveBeenCalledWith({ where: expectedWhere });
+                expect(pageClientModel.count).toHaveBeenCalledWith({ where: expectedWhere });
                 expect(result.data).toHaveLength(1);
                 expect(result.total).toBe(1);
             });
         });
 
         it("treats whitespace-only search as an ordinary branch-scoped query", async () => {
-            clientModel.findMany.mockResolvedValue([]);
-            clientModel.count.mockResolvedValue(0);
+            pageClientModel.findMany.mockResolvedValue([]);
+            pageClientModel.count.mockResolvedValue(0);
 
             await repository.findAllPaginated(branchId, 1, 10, "   ");
 
-            expect(clientModel.findMany).toHaveBeenCalledTimes(1);
-            expect(clientModel.findMany).toHaveBeenCalledWith(expect.objectContaining({
+            expect(pageClientModel.findMany).toHaveBeenCalledTimes(1);
+            expect(pageClientModel.findMany).toHaveBeenCalledWith(expect.objectContaining({
                 where: { branchId, deletedAt: null },
             }));
-            expect(clientModel.count).toHaveBeenCalledWith({ where: { branchId, deletedAt: null } });
+            expect(pageClientModel.count).toHaveBeenCalledWith({ where: { branchId, deletedAt: null } });
         });
 
         it("applies the effective status tab to both rows and total", async () => {
-            clientModel.findMany.mockResolvedValue([]);
-            clientModel.count.mockResolvedValue(51);
+            pageClientModel.findMany.mockResolvedValue([]);
+            pageClientModel.count.mockResolvedValue(51);
 
             const result = await repository.findAllPaginated(branchId, 1, 50, "Kim", "active");
-            const listWhere = clientModel.findMany.mock.calls[0]?.[0]?.where;
+            const listWhere = pageClientModel.findMany.mock.calls[0]?.[0]?.where;
 
             expect(listWhere).toEqual({
                 branchId,
@@ -360,9 +411,9 @@ describe("SbClientRepository", () => {
                     { address: { contains: "Kim", mode: "insensitive" } },
                     { phone: { contains: "Kim", mode: "insensitive" } },
                 ],
-                AND: [clientListTabWhere("active", getClientListDateRanges().todayStart)],
+                AND: [clientListTabWhere("active", branchId, getClientListDateRanges().todayStart)],
             });
-            expect(clientModel.count).toHaveBeenCalledWith({ where: listWhere });
+            expect(pageClientModel.count).toHaveBeenCalledWith({ where: listWhere });
             expect(result.total).toBe(51);
             expect(result.totalPages).toBe(2);
         });
@@ -370,16 +421,16 @@ describe("SbClientRepository", () => {
         it.each(["completed", "terminated"] as const)(
             "uses the effective status predicate for the %s tab",
             async (tab) => {
-                clientModel.findMany.mockResolvedValue([]);
-                clientModel.count.mockResolvedValue(1);
+                pageClientModel.findMany.mockResolvedValue([]);
+                pageClientModel.count.mockResolvedValue(1);
 
                 await repository.findAllPaginated(branchId, 1, 10, undefined, tab);
 
-                expect(clientModel.findMany).toHaveBeenCalledWith(expect.objectContaining({
+                expect(pageClientModel.findMany).toHaveBeenCalledWith(expect.objectContaining({
                     where: {
                         branchId,
                         deletedAt: null,
-                        AND: [clientListTabWhere(tab, getClientListDateRanges().todayStart)],
+                        AND: [clientListTabWhere(tab, branchId, getClientListDateRanges().todayStart)],
                     },
                 }));
             },
@@ -402,9 +453,9 @@ describe("SbClientRepository", () => {
                         phone: "010-9999-9999",
                         phoneNormalized: "01099999999",
                     },
-                ])
-                .mockResolvedValueOnce([createClientRow({ id: 7, name: "김현아" })]);
-            clientModel.count.mockResolvedValue(1);
+                ]);
+            pageClientModel.findMany.mockResolvedValueOnce([createClientRow({ id: 7, name: "김현아" })]);
+            pageClientModel.count.mockResolvedValue(1);
 
             await repository.findAllPaginated(branchId, 1, 10, "ㄱㅎ", "all");
 
@@ -418,7 +469,7 @@ describe("SbClientRepository", () => {
                     phoneNormalized: true,
                 },
             });
-            expect(clientModel.findMany.mock.calls[1]?.[0]?.where).toEqual({
+            expect(pageClientModel.findMany.mock.calls[0]?.[0]?.where).toEqual({
                 branchId,
                 deletedAt: null,
                 AND: [{ id: { in: [7] } }],
@@ -435,14 +486,14 @@ describe("SbClientRepository", () => {
                         phone: "010-1234-5678",
                         phoneNormalized: "01012345678",
                     },
-                ])
-                .mockResolvedValueOnce([createClientRow({ id: 7, name: "Kim" })]);
-            clientModel.count.mockResolvedValue(1);
+                ]);
+            pageClientModel.findMany.mockResolvedValueOnce([createClientRow({ id: 7, name: "Kim" })]);
+            pageClientModel.count.mockResolvedValue(1);
 
             await repository.findAllPaginated(branchId, 1, 10, "+82 10 1234 5678", "all");
 
             expect(clientModel.findMany.mock.calls[0]?.[0]?.where).toEqual({ branchId, deletedAt: null });
-            expect(clientModel.findMany.mock.calls[1]?.[0]?.where).toEqual({
+            expect(pageClientModel.findMany.mock.calls[0]?.[0]?.where).toEqual({
                 branchId,
                 deletedAt: null,
                 AND: [{ id: { in: [7] } }],
@@ -455,13 +506,13 @@ describe("SbClientRepository", () => {
                     { id: 1, name: "A", address: "Seoul", phone: "010-1234-5678", phoneNormalized: "01012345678" },
                     { id: 2, name: "B", address: "Seoul", phone: "010-8212-0000", phoneNormalized: "01082120000" },
                     { id: 3, name: "C", address: "Seoul", phone: "010-5555-0120", phoneNormalized: "01055550120" },
-                ])
-                .mockResolvedValueOnce([createClientRow({ id: 2, name: "B" })]);
-            clientModel.count.mockResolvedValue(1);
+                ]);
+            pageClientModel.findMany.mockResolvedValueOnce([createClientRow({ id: 2, name: "B" })]);
+            pageClientModel.count.mockResolvedValue(1);
 
             await repository.findAllPaginated(branchId, 1, 10, "8212", "all");
 
-            expect(clientModel.findMany.mock.calls[1]?.[0]?.where).toEqual({
+            expect(pageClientModel.findMany.mock.calls[0]?.[0]?.where).toEqual({
                 branchId,
                 deletedAt: null,
                 AND: [{ id: { in: [2] } }],
@@ -471,8 +522,8 @@ describe("SbClientRepository", () => {
         describe("given no results found", () => {
             it("should return empty data with zero totals", async () => {
                 // Arrange
-                clientModel.findMany.mockResolvedValue([]);
-                clientModel.count.mockResolvedValue(0);
+                pageClientModel.findMany.mockResolvedValue([]);
+                pageClientModel.count.mockResolvedValue(0);
 
                 // Act
                 const result = await repository.findAllPaginated(branchId, 1, 10);
@@ -484,6 +535,7 @@ describe("SbClientRepository", () => {
                     page: 1,
                     limit: 10,
                     totalPages: 0,
+                    recordCompletion: new Map(),
                 });
             });
         });
@@ -491,8 +543,8 @@ describe("SbClientRepository", () => {
         describe("given total is exact multiple of limit", () => {
             it("should calculate totalPages correctly", async () => {
                 // Arrange
-                clientModel.findMany.mockResolvedValue([]);
-                clientModel.count.mockResolvedValue(20);
+                pageClientModel.findMany.mockResolvedValue([]);
+                pageClientModel.count.mockResolvedValue(20);
 
                 // Act
                 const result = await repository.findAllPaginated(branchId, 1, 10);
@@ -505,8 +557,8 @@ describe("SbClientRepository", () => {
         describe("given total is not exact multiple of limit", () => {
             it("should round up totalPages", async () => {
                 // Arrange
-                clientModel.findMany.mockResolvedValue([]);
-                clientModel.count.mockResolvedValue(21);
+                pageClientModel.findMany.mockResolvedValue([]);
+                pageClientModel.count.mockResolvedValue(21);
 
                 // Act
                 const result = await repository.findAllPaginated(branchId, 1, 10);
@@ -579,7 +631,7 @@ describe("SbClientRepository", () => {
                 AND: [
                     {
                         AND: [
-                            clientListTabWhere("active", new Date("2026-10-01T00:00:00.000Z")),
+                            clientListTabWhere("active", branchId, new Date("2026-10-01T00:00:00.000Z")),
                             {
                                 endDate: {
                                     gte: new Date("2026-10-01T00:00:00.000Z"),
@@ -594,7 +646,7 @@ describe("SbClientRepository", () => {
 
         it("keeps stale stored statuses in the same completed tab as the summary before lazy writeback", async () => {
             jest.useFakeTimers().setSystemTime(new Date("2026-10-01T00:00:00.000Z"));
-            clientModel.findMany.mockResolvedValue([
+            pageClientModel.findMany.mockResolvedValue([
                 createClientRow({
                     id: 9,
                     serviceStatus: "active",
@@ -602,10 +654,11 @@ describe("SbClientRepository", () => {
                     endDate: new Date("2026-09-30T00:00:00.000Z"),
                 }),
             ]);
+            pageClientModel.count.mockResolvedValue(1);
             clientModel.count.mockResolvedValue(1);
 
             const list = await repository.findAllPaginated(branchId, 1, 10, undefined, "completed");
-            const listWhere = clientModel.findMany.mock.calls[0]?.[0]?.where;
+            const listWhere = pageClientModel.findMany.mock.calls[0]?.[0]?.where;
             const todayStart = new Date("2026-10-01T00:00:00.000Z");
 
             await repository.getListSummary(branchId);
@@ -636,12 +689,12 @@ describe("SbClientRepository", () => {
             expect(listWhere).toEqual({
                 branchId,
                 deletedAt: null,
-                AND: [clientListTabWhere("completed", todayStart)],
+                AND: [clientListTabWhere("completed", branchId, todayStart)],
             });
             expect(completedSummaryWhere).toEqual({
                 branchId,
                 deletedAt: null,
-                AND: [clientListTabWhere("completed", todayStart)],
+                AND: [clientListTabWhere("completed", branchId, todayStart)],
             });
             expect(clientModel.update).not.toHaveBeenCalled();
             expect(clientModel.updateMany).not.toHaveBeenCalled();
@@ -1303,11 +1356,11 @@ describe("SbClientRepository", () => {
     describe("findByIds", () => {
         it("loads and maps only the requested non-deleted clients of the branch", async () => {
             const row = createClientRow({ id: 4, branchId, allowSaturdayService: true });
-            clientModel.findMany.mockResolvedValue([row]);
-            clientModel.count.mockResolvedValue(1);
+            pageClientModel.findMany.mockResolvedValue([row]);
+            pageClientModel.count.mockResolvedValue(1);
             await repository.findAllPaginated(branchId, 1, 10);
-            const { select } = clientModel.findMany.mock.calls[0][0];
-            clientModel.findMany.mockClear();
+            const { select } = pageClientModel.findMany.mock.calls[0][0];
+            clientModel.findMany.mockResolvedValue([row]);
 
             const result = await repository.findByIds(branchId, [4, 6]);
 
