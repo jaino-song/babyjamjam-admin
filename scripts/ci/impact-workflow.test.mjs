@@ -69,16 +69,23 @@ function frontendPlaywrightStepsAtBase(steps,baseSteps) {
   const releaseSteps=[legacy,shell,real];
   const folders=['legacy','shell','real'].map(lane=>`playwright-report-release-a-${lane}`);
   const uploads=folders.map(folder=>playwrightReportUpload('frontend',folder));
-  for(const {name} of [run,...releaseSteps]) {
+  const clientCreationFolder='playwright-report-client-creation';
+  const clientCreationRun={
+    name:'Run client creation Playwright spec',
+    run:'pnpm --filter ./frontend exec playwright test tests/client-creation.spec.ts --workers=1',
+    env:{RUN_AGENT_E2E:'1',PLAYWRIGHT_HTML_OUTPUT_DIR:clientCreationFolder},
+  };
+  const clientCreationUpload=playwrightReportUpload('frontend',clientCreationFolder);
+  for(const {name} of [run,...releaseSteps,clientCreationRun]) {
     assert.equal(steps.filter(step=>step.name===name).length,1,`frontend Playwright: exactly one ${name}`);
   }
-  for(const {with:{name}} of uploads) {
+  for(const {with:{name}} of [...uploads,clientCreationUpload]) {
     assert.equal(steps.filter(step=>step.with?.name===name).length,1,`frontend Playwright: exactly one ${name} upload`);
   }
   const approved=[
     install,{...run,run:'pnpm --filter ./frontend exec playwright test tests/auth-lifecycle.spec.ts tests/dashboard-activities.spec.ts tests/service-record-form-download.spec.ts'},
     ...releaseSteps.map((step,index)=>({...step,env:{...step.env,PLAYWRIGHT_HTML_OUTPUT_DIR:folders[index]}})),
-    report,...uploads,backendLog,
+    clientCreationRun,report,...uploads,clientCreationUpload,backendLog,
   ];
   assert.deepEqual(steps.slice(start,start+approved.length),approved,'frontend Playwright: exact dashboard command and Release A report block');
   return [...steps.slice(0,start),...baseBlock,...steps.slice(start+approved.length)];

@@ -122,6 +122,11 @@ jobs:
           RUN_AGENT_REAL_E2E: '1'
           NEXT_PUBLIC_AGENT_SHELL_ENABLED: 'true'
           PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report-release-a-real
+      - name: Run client creation Playwright spec
+        run: pnpm --filter ./frontend exec playwright test tests/client-creation.spec.ts --workers=1
+        env:
+          RUN_AGENT_E2E: '1'
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report-client-creation
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -145,6 +150,12 @@ jobs:
         with:
           name: frontend-playwright-report-release-a-real
           path: frontend/playwright-report-release-a-real/
+          retention-days: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: frontend-playwright-report-client-creation
+          path: frontend/playwright-report-client-creation/
           retention-days: 30
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
