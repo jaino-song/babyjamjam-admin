@@ -543,4 +543,49 @@ describe("ClientFormDialog end-date changes", () => {
         expect(screen.queryByRole("dialog", { name: "서비스 기간 변경" })).not.toBeInTheDocument();
         expect(updateMutateAsync).not.toHaveBeenCalled();
     });
+
+    it("T8 saves the re-asked decision when the draft is unchanged", async () => {
+        preview.mockResolvedValueOnce({ data: slide }).mockResolvedValueOnce({ data: trim });
+        updateMutateAsync.mockRejectedValueOnce(problem("CLIENT_END_DATE_CHANGE_STALE", 409));
+        await renderEdit();
+        save();
+        await confirmSlide();
+
+        const modal = await screen.findByRole("dialog", { name: "수정 내용 확인" });
+        expect(updateMutateAsync).toHaveBeenCalledTimes(1);
+        await act(async () => { fireEvent.click(within(modal).getByRole("button", { name: "수정 확정" })); });
+
+        expect(updateMutateAsync).toHaveBeenCalledTimes(2);
+        expect(calledDto()).toMatchObject(previewBody);
+        expect(updateMutateAsync.mock.calls[1][0].dto).toMatchObject({
+            endDate: calledDto().endDate,
+            endDateChange: { kind: "TRIM", decisionKey: trim.decisionKey },
+        });
+        expect(preview).toHaveBeenCalledTimes(2);
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        expect(screen.queryByRole("dialog", { name: "수정 내용 확인" })).not.toBeInTheDocument();
+    });
+
+    it("T9 discards NONE after a price edit and previews the updated draft on the next save", async () => {
+        const held = holdPreview();
+        preview.mockReturnValueOnce(held.response).mockResolvedValueOnce({ data: none });
+        const { props } = await renderEdit();
+        save();
+        await waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
+
+        const fullPrice = "950000";
+        fireEvent.change(input("fullPrice"), { target: { value: fullPrice } });
+        await held.finish(none);
+
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+        expect(props.onClose).not.toHaveBeenCalled();
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+
+        save();
+        await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
+        expect(preview).toHaveBeenCalledTimes(2);
+        expect(preview).toHaveBeenNthCalledWith(2, client.id, previewBody);
+        expect(calledDto()).toMatchObject({ ...previewBody, fullPrice });
+    });
 });
