@@ -32,6 +32,7 @@ import {
     isIncompleteContractSignal,
 } from "application/utils/current-contract-document";
 import { configuredServiceRecordTemplateIds } from "application/utils/eformsign-document-kind";
+import { getPrismaErrorCode, markPrismaTransactionBudgetExceeded } from "infrastructure/database/prisma-error.utils";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { ClientMapper } from "infrastructure/database/mapper/client.mapper";
 import { loadClientRecordCompletion } from "../utils/client-record-completion.loader";
@@ -521,6 +522,9 @@ export class SbClientRepository implements IClientRepository {
                 recordCompletion,
             };
         } catch (error) {
+            if (getPrismaErrorCode(error) === "P2028") {
+                markPrismaTransactionBudgetExceeded(error);
+            }
             console.error('[ClientRepository] findAllPaginated error:', error);
             throw error;
         }
