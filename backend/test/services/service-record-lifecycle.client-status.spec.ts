@@ -20,18 +20,26 @@ function setup({
     submitted = true,
     caseStatus = CASE_STATUS.IN_PROGRESS,
     serviceStatus = "active",
+    clientStartDate = "2026-11-10",
     endDate = "2026-12-20",
     secondCaseOpen = false,
     narrowClient = false,
+    clientUpdateMany = true,
+    caseFindMany = true,
+    afterCaseUpdate,
 }: {
     ownerId?: number | null;
     completedAt?: Date | null;
     submitted?: boolean;
     caseStatus?: ServiceRecordCaseStatus;
     serviceStatus?: "active" | "completed" | "terminated";
+    clientStartDate?: string;
     endDate?: string;
     secondCaseOpen?: boolean;
     narrowClient?: boolean;
+    clientUpdateMany?: boolean;
+    caseFindMany?: boolean;
+    afterCaseUpdate?: () => void;
 } = {}) {
     const startDate = date("2026-11-10");
     const serviceEndDate = date(endDate);
@@ -64,7 +72,7 @@ function setup({
             id: clientId,
             deletedAt: null,
             serviceStatus,
-            startDate,
+            startDate: date(clientStartDate),
             endDate: serviceEndDate,
             bookingConfirmedAt: date("2026-11-01"),
         }),
@@ -72,23 +80,30 @@ function setup({
     };
     const transaction = {
         $queryRaw: jest.fn().mockResolvedValue([{ id: caseId }]),
-        client: narrowClient ? { findUnique: client.findUnique } : client,
+        client: {
+            findUnique: client.findUnique,
+            ...(!narrowClient && { findFirst: client.findFirst }),
+            ...(!narrowClient && clientUpdateMany && { updateMany: client.updateMany }),
+        },
         employee_schedule: { findMany: jest.fn().mockResolvedValue([]) },
         service_record_case: {
             findUnique: jest.fn().mockResolvedValue(freshRecord),
-            findMany: jest.fn(() => {
-                const cases = [{
-                    clientId: storedCase.clientId,
-                    completedAt: storedCase.completedAt,
-                    status: storedCase.status,
-                }];
-                if (secondCaseOpen) {
-                    cases.push({ clientId, completedAt: null, status: CASE_STATUS.IN_PROGRESS });
-                }
-                return Promise.resolve(cases);
+            ...(caseFindMany && {
+                findMany: jest.fn(() => {
+                    const cases = [{
+                        clientId: storedCase.clientId,
+                        completedAt: storedCase.completedAt,
+                        status: storedCase.status,
+                    }];
+                    if (secondCaseOpen) {
+                        cases.push({ clientId, completedAt: null, status: CASE_STATUS.IN_PROGRESS });
+                    }
+                    return Promise.resolve(cases);
+                }),
             }),
             update: jest.fn(({ data }: { data: Pick<typeof freshRecord, "completedAt" | "status"> }) => {
                 storedCase = { ...storedCase, ...data };
+                afterCaseUpdate?.();
                 return Promise.resolve(storedCase);
             }),
         },
@@ -204,6 +219,44 @@ describe("ServiceRecordLifecycleService client status reconciliation", () => {
 
         expect(transaction.service_record_case.update).toHaveBeenCalledTimes(1);
         expect(transaction.service_record_case.findMany).not.toHaveBeenCalled();
+    });
+
+    it("updates the case without reconciling when client.updateMany is missing", async () => {
+        const { service, transaction, client } = setup({ clientUpdateMany: false });
+
+        await expect(service.recompute(caseId)).resolves.toMatchObject({ completedAt: new Date(now) });
+
+        expect(transaction.service_record_case.update).toHaveBeenCalledTimes(1);
+        expect(client.findFirst).not.toHaveBeenCalled();
+    });
+
+    it("updates the case without reconciling when service_record_case.findMany is missing", async () => {
+        const { service, transaction, client } = setup({ caseFindMany: false });
+
+        await expect(service.recompute(caseId)).resolves.toMatchObject({ completedAt: new Date(now) });
+
+        expect(transaction.service_record_case.update).toHaveBeenCalledTimes(1);
+        expect(client.findFirst).not.toHaveBeenCalled();
+        expect(client.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("uses the lifecycle's captured clock for reconciliation when the case write crosses the client start date", async () => {
+        const { service, client } = setup({
+            completedAt: date("2026-12-04"),
+            caseStatus: CASE_STATUS.READY_TO_FINALIZE,
+            submitted: false,
+            serviceStatus: "completed",
+            clientStartDate: "2026-12-10",
+            afterCaseUpdate: () => jest.setSystemTime(new Date("2026-12-12T03:00:00.000Z")),
+        });
+
+        await expect(service.recompute(caseId)).resolves.toMatchObject({ completedAt: null });
+
+        expect(client.updateMany).toHaveBeenCalledTimes(1);
+        expect(client.updateMany).toHaveBeenCalledWith({
+            where: { id: clientId, branchId, serviceStatus: "completed", deletedAt: null },
+            data: { serviceStatus: "waiting" },
+        });
     });
 
     it("reconciles through a caller-owned transaction without opening a root transaction", async () => {
