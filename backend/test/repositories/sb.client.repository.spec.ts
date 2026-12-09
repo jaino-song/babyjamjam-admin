@@ -7,11 +7,14 @@ jest.mock("infrastructure/database/utils/eformsign-contract-authority", () => ({
     assertNoUnresolvedAuthorityForDocuments: jest.fn().mockResolvedValue(undefined),
 }));
 
-import { Logger } from "@nestjs/common";
+import { type ArgumentsHost, Logger } from "@nestjs/common";
+import { Prisma } from "@prisma/client";
 import { isContractSendRequired } from "application/utils/current-contract-document";
 import { findManyFrom } from "../utils/prisma-where-evaluator";
 import { SbClientRepository } from "infrastructure/database/repositories/sb.client.repository";
+import { isPrismaTransactionBudgetExceeded } from "infrastructure/database/prisma-error.utils";
 import { PrismaService } from "infrastructure/database/prisma.service";
+import { PrismaExceptionFilter } from "infrastructure/filters/prisma-exception.filter";
 import { ClientEntity } from "domain/entities/client.entity";
 import { clearSchemaCapabilityCache } from "infrastructure/database/schema-capabilities";
 import { KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
@@ -236,6 +239,62 @@ describe("SbClientRepository", () => {
     // findAllPaginated
     // ============================================
     describe("findAllPaginated", () => {
+        describe("given a failed list transaction", () => {
+            function filterPrismaError(error: Prisma.PrismaClientKnownRequestError) {
+                const response = {
+                    locals: {},
+                    status: jest.fn().mockReturnThis(),
+                    json: jest.fn(),
+                    setHeader: jest.fn(),
+                };
+                const host = {
+                    switchToHttp: () => ({
+                        getRequest: () => ({ method: "GET" }),
+                        getResponse: () => response,
+                    }),
+                } as ArgumentsHost;
+
+                new PrismaExceptionFilter().catch(error, host);
+                return response;
+            }
+
+            it("marks and rethrows P2028 so the filter responds with dependency unavailable", async () => {
+                const error = new Prisma.PrismaClientKnownRequestError("transaction timed out", {
+                    code: "P2028",
+                    clientVersion: "test",
+                });
+                jest.mocked(prisma.$transaction).mockRejectedValueOnce(error);
+
+                await expect(repository.findAllPaginated(branchId, 1, 10)).rejects.toBe(error);
+                expect(isPrismaTransactionBudgetExceeded(error)).toBe(true);
+
+                const response = filterPrismaError(error);
+                expect(response.status).toHaveBeenCalledWith(503);
+                expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ code: "DEPENDENCY_UNAVAILABLE" }));
+            });
+
+            it.each([
+                ["P2002", new Prisma.PrismaClientKnownRequestError("unique constraint", { code: "P2002", clientVersion: "test" })],
+                ["a plain Error", new Error("unexpected failure")],
+            ])("rethrows %s without marking it", async (_label, error) => {
+                jest.mocked(prisma.$transaction).mockRejectedValueOnce(error);
+
+                await expect(repository.findAllPaginated(branchId, 1, 10)).rejects.toBe(error);
+                expect(isPrismaTransactionBudgetExceeded(error)).toBe(false);
+            });
+
+            it("keeps the filter response at 500 for an unmarked P2028", () => {
+                const error = new Prisma.PrismaClientKnownRequestError("transaction timed out", {
+                    code: "P2028",
+                    clientVersion: "test",
+                });
+
+                const response = filterPrismaError(error);
+                expect(response.status).toHaveBeenCalledWith(500);
+                expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ code: "INTERNAL_ERROR" }));
+            });
+        });
+
         it("reads page, count and branch-scoped completion from one repeatable-read transaction", async () => {
             const now = new Date("2026-12-09T14:59:59.000Z");
             pageClientModel.findMany.mockResolvedValue([createClientRow({ id: 7 }), createClientRow({ id: 3 })]);
