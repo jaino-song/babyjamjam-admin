@@ -1014,6 +1014,22 @@ describe("ClientFormDialog end-date change", () => {
     expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
   });
 
+  it("T3w discards a write-target preview failure after an address edit", async () => {
+    const held = holdPreview();
+    const { onClose } = await openForm();
+    changeEnd();
+    save();
+    await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(1));
+    changeAddress();
+    await held.reject(problem("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText(/그동안 서비스 종료일이 바뀌어/)).not.toBeInTheDocument();
+    expect(mockPatch).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+  });
+
   it("T4 discards TRIM from the re-preview after a stale decision and an edit", async () => {
     mockPost.mockResolvedValueOnce({ data: slide });
     const held = holdPreview();
@@ -1029,6 +1045,28 @@ describe("ClientFormDialog end-date change", () => {
     expectNoConfirmation();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(mockPatch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { result: "NONE", answer: none },
+    { result: "the same key", answer: slide },
+  ])("T4n discards $result from the re-preview after a stale decision and an address edit", async ({ answer }) => {
+    mockPost.mockResolvedValueOnce({ data: slide });
+    const held = holdPreview();
+    mockPatch.mockRejectedValueOnce(problem("CLIENT_END_DATE_CHANGE_STALE"));
+    await openForm();
+    changeEnd();
+    save();
+    clickIn(await findSlide(), "수정");
+    await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(2));
+    changeAddress();
+    await held.resolve(answer);
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText("그동안 제공기록지가 바뀌었어요. 변경 내용을 다시 확인해 주세요.")).not.toBeInTheDocument();
+    expectNoConfirmation();
+    expect(mockPatch).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
   });
 
   it.each([
