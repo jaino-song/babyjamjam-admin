@@ -42,6 +42,7 @@ import {
 import { clientAgentTargetVersion } from "application/usecases/client/client-agent-target";
 import {
     isAutomaticServiceStatusTransitionAllowed,
+    resolveClientServiceState,
     ServiceStatusType,
 } from "domain/value-objects/service-status.vo";
 import {
@@ -388,6 +389,19 @@ export class SbClientRepository implements IClientRepository {
         return client ? ClientMapper.toDomain(client) : null;
     }
 
+    private async lockClientRow(
+        branchid: string,
+        id: number,
+        transaction: Prisma.TransactionClient,
+    ): Promise<void> {
+        await transaction.$queryRaw`
+            SELECT "id"
+            FROM "client"
+            WHERE "id" = ${id} AND "branch_id" = ${branchid}::uuid AND "deleted_at" IS NULL
+            FOR UPDATE
+        `;
+    }
+
     async findByIdForUpdate(
         branchid: string,
         id: number,
@@ -397,12 +411,7 @@ export class SbClientRepository implements IClientRepository {
         // branch-scoped row lock. Callers must perform their comparison and
         // any mutation with this same transaction; an unlocked re-read is not
         // a substitute for this linearization point.
-        await transaction.$queryRaw`
-            SELECT "id"
-            FROM "client"
-            WHERE "id" = ${id} AND "branch_id" = ${branchid}::uuid AND "deleted_at" IS NULL
-            FOR UPDATE
-        `;
+        await this.lockClientRow(branchid, id, transaction);
         const select = await this.getClientSelect(transaction);
         const client = await transaction.client.findFirst({
             where: { id, branchId: branchid, deletedAt: null },
@@ -781,16 +790,28 @@ export class SbClientRepository implements IClientRepository {
             return "stale";
         }
 
-        const result = await this.prismaService.client.updateMany({
-            where: {
-                id,
-                branchId: branchid,
-                serviceStatus: expectedServiceStatus,
-            },
-            data: { serviceStatus: newServiceStatus },
-        });
+        return this.prismaService.$transaction(async (transaction): Promise<AutomaticServiceStatusUpdateResult> => {
+            // Case writers acquire this same client lock before changing completion.
+            await this.lockClientRow(branchid, id, transaction);
+            const facts = await transaction.client.findFirst({
+                where: { id, branchId: branchid, deletedAt: null },
+                select: { serviceStatus: true, startDate: true, endDate: true, bookingConfirmedAt: true },
+            });
+            if (!facts || facts.serviceStatus !== expectedServiceStatus) {
+                return "stale";
+            }
 
-        return result.count === 1 ? "updated" : "stale";
+            const completion = (await loadClientRecordCompletion(transaction, branchid, [id])).get(id) ?? "none";
+            if (resolveClientServiceState(facts, completion, new Date()).status !== newServiceStatus) {
+                return "stale";
+            }
+
+            const result = await transaction.client.updateMany({
+                where: { id, branchId: branchid, serviceStatus: expectedServiceStatus, deletedAt: null },
+                data: { serviceStatus: newServiceStatus },
+            });
+            return result.count === 1 ? "updated" : "stale";
+        });
     }
 
     async updateIfTargetVersion(
