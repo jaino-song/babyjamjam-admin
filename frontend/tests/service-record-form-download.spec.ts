@@ -78,7 +78,7 @@ test("downloads the same three form pages shown on the client service-record tab
 
     await page.goto("/clients?id=1", { waitUntil: "domcontentloaded" });
     await page.getByRole("tab", { name: "제공기록지", exact: true }).click();
-    await page.getByRole("button", { name: "양식 보기", exact: true }).click();
+    await page.getByRole("button", { name: "문서로 보기", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "제공기록지 양식" });
     await expect(dialog.locator(FORM_PAGE_SLOT)).toHaveCount(3);
     expect(requests).toEqual([

@@ -52,7 +52,7 @@ beforeEach(() => {
 it("opens the form with record.id even without a selected case", () => {
     render(tab());
     expect(screen.getByRole("link", { name: "제공기록지 보기" })).toBeInTheDocument();
-    const action = screen.getByRole("button", { name: "양식 보기" });
+    const action = screen.getByRole("button", { name: "문서로 보기" });
     expect(action).toHaveAttribute("data-component", `${BASE}_overview-grid_status-card_actions_form`);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(fetchServiceRecordFormPages).not.toHaveBeenCalled();
@@ -67,7 +67,7 @@ it("opens the form with record.id even without a selected case", () => {
 
 it.each(["Escape", "the close control"] as const)("returns focus to the form action after closing with %s", async (dismissal) => {
     render(tab());
-    const action = screen.getByRole("button", { name: "양식 보기" });
+    const action = screen.getByRole("button", { name: "문서로 보기" });
     action.focus();
     expect(document.activeElement).toBe(action);
     fireEvent.click(action);
@@ -88,7 +88,7 @@ it.each(["Escape", "the close control"] as const)("returns focus to the form act
 it.each(["non-manager", "mobile", "assignment only"] as const)("matches the existing action gate for %s", (condition) => {
     const { rerender } = render(tab());
     expect(screen.getByRole("link", { name: "제공기록지 보기" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "양식 보기" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "문서로 보기" })).toBeInTheDocument();
 
     if (condition === "non-manager") {
         mockUseGetAuthUser.mockReturnValue({ data: { role: "user", branchRole: "staff" } });
@@ -98,6 +98,6 @@ it.each(["non-manager", "mobile", "assignment only"] as const)("matches the exis
         record: condition === "assignment only" ? null : RECORD,
     }));
     expect(screen.queryByRole("link", { name: "제공기록지 보기" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "양식 보기" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "문서로 보기" })).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
