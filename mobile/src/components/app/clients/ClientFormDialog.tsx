@@ -2,7 +2,7 @@
 
 import { normalizeBirthdayIsoDate } from "@babyjamjam/shared/utils/birthday";
 import { formatIsoDateInput } from "@babyjamjam/shared/utils/date-input";
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import {
     findOutOfPocketPriceInfo,
     formatOutOfPocketDurationLabel,
@@ -280,6 +280,12 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         allowHolidayService: false,
         serviceStatus: "pre_booking",
     });
+    const draftSignature = JSON.stringify(formData);
+    const liveDraftSignatureRef = useRef<string | null>(null);
+    const endDateDecisionDraftRef = useRef<string | null>(null);
+    useLayoutEffect(() => {
+        liveDraftSignatureRef.current = draftSignature;
+    }, [draftSignature]);
 
     const fieldSpecs: Record<ClientFormField, FieldSpec> = {
         name: { kind: "text", label: t(locale, "clients.form.name"), required: true },
@@ -676,11 +682,16 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         if (!startDateRetryInFlightRef.current) setStartDateConfirmation(null);
     };
 
-    const handleEndDatePreviewResult = async (result: Awaited<ReturnType<typeof request>>): Promise<boolean> => {
+    const handleEndDatePreviewResult = async (
+        result: Awaited<ReturnType<typeof request>>,
+        requestedDraft: string,
+    ): Promise<boolean> => {
         switch (result.status) {
             case "none":
                 return true;
             case "pending":
+                endDateDecisionDraftRef.current = requestedDraft;
+                break;
             case "superseded":
                 break;
             case "refused":
@@ -719,6 +730,8 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         let updateDto: UpdateClientDto | undefined;
         let appliedDecision: EndDateDecision | undefined;
         const session = formSessionRef.current;
+        // The render that handled the save press supplies both the draft signature and PATCH values.
+        const isCurrent = () => liveDraftSignatureRef.current === draftSignature;
         try {
             if (isEditMode && client) {
                 // Send only what the user changed since the form was opened. The backend moves the end
@@ -742,8 +755,9 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                             endDate,
                             expectedEndDate: baseline.endDate || null,
                             locale,
+                            isCurrent,
                         });
-                        if (!await handleEndDatePreviewResult(result)) return;
+                        if (!await handleEndDatePreviewResult(result, draftSignature)) return;
                     }
                 }
                 updateDto = buildClientUpdatePayload({ baseline, current: formData });
@@ -792,8 +806,9 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                     endDate: appliedDecision.endDate,
                     expectedEndDate: updateDto?.expectedEndDate ?? null,
                     locale,
+                    isCurrent,
                 });
-                await handleEndDatePreviewResult(result);
+                await handleEndDatePreviewResult(result, draftSignature);
                 return;
             }
             await handleMutationError(error, endDateGuardSent, updateDto);
@@ -1503,7 +1518,9 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                 loading={isSubmitting}
                 onConfirm={() => {
                     const decision = takeDecision();
-                    if (decision) void handleSubmit(decision);
+                    const requestedDraft = endDateDecisionDraftRef.current;
+                    endDateDecisionDraftRef.current = null;
+                    if (decision && requestedDraft === liveDraftSignatureRef.current) void handleSubmit(decision);
                 }}
                 onDismiss={dismiss}
             />

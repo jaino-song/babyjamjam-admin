@@ -2906,6 +2906,22 @@
         ]
       },
       {
+        "name": "ServiceRecordFormViewer",
+        "layer": "organism",
+        "import": "@/components/app/service-record/ServiceRecordFormViewer",
+        "file": "mobile/src/components/app/service-record/ServiceRecordFormViewer.tsx",
+        "exports": [
+          "ServiceRecordFormViewer",
+          "ServiceRecordFormViewerProps"
+        ],
+        "replaces": [
+          "hand-built service-record form previews"
+        ],
+        "requiredFor": [
+          "mobile filled service-record form viewing and PDF download"
+        ]
+      },
+      {
         "name": "EmployeeScheduleScreen",
         "layer": "organism",
         "import": "@/components/app/employees/employee-schedule-screen",

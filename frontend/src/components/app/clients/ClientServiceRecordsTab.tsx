@@ -808,7 +808,7 @@ function RecordStatusCard({
                         data-component={`${dataComponent}_actions_form`}
                         onClick={() => setFormOpen(true)}
                     >
-                        양식 보기
+                        문서로 보기
                     </Button>
                     {isFormOpen && clientId != null && (
                         <ServiceRecordFormDialog
