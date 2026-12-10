@@ -22,6 +22,8 @@ import { syncMessageDraftScope } from "@/stores/message-draft-scope";
 
 import { TemplateSendForm } from "../TemplateSendForm";
 
+const MUTATION_FAILURE_MESSAGE = "에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.";
+
 // ---------------------------------------------------------------------------
 // Module mocks
 // ---------------------------------------------------------------------------
@@ -763,7 +765,8 @@ describe("A: partial-failure send keeps only failed recipients in queue", () => 
     );
 
     expect(feedback?.textContent).toContain("메시지 발송 요청 1건을 접수했어요");
-    expect(feedback?.textContent).toContain("작업 상태를 확인해 주세요");
+    expect(feedback).toHaveTextContent(MUTATION_FAILURE_MESSAGE);
+    expect(feedback).not.toHaveTextContent("작업 상태를 확인해 주세요");
     expect(submitButton).toBeDisabled();
 
     // Only the FAILED recipient (010-2222-2222) must remain in the queue.
@@ -814,7 +817,7 @@ describe("A: partial-failure send keeps only failed recipients in queue", () => 
       '[data-component="desktop_messages_sections_template-send-form_feedback"]',
     );
     expect(feedback?.textContent).toContain("메시지 발송 요청 1건을 접수했어요");
-    expect(feedback?.textContent).toContain("작업 상태를 확인해 주세요");
+    expect(feedback).toHaveTextContent(MUTATION_FAILURE_MESSAGE);
     expect(screen.getByRole("button", { name: /즉시 발송/ })).toBeDisabled();
 
     const remainingPills = document.querySelectorAll(
@@ -1250,7 +1253,7 @@ describe("D: editing the message body updates the active recipient snapshot", ()
 });
 
 describe("Phase2a SMS outcome state machine", () => {
-  it("locks malformed, transport, and legacy errors with safe status guidance", async () => {
+  it("locks malformed, transport, and legacy errors without duplicating status guidance", async () => {
     const cases: Array<{ error?: unknown; response?: unknown }> = [
       { response: { result: { resultCode: 1, successCount: 2, errorCount: 0 } } },
       { error: new Error("Bearer secret; SELECT * FROM provider_tokens") },
@@ -1270,7 +1273,8 @@ describe("Phase2a SMS outcome state machine", () => {
       fireEvent.click(submitButton);
       // Disabled also describes preflight/sending; wait for the terminal outcome itself.
       const feedback = await screen.findByRole("status");
-      await waitFor(() => expect(feedback).toHaveTextContent("작업 상태를 확인해 주세요"));
+      await waitFor(() => expect(feedback).toHaveTextContent(MUTATION_FAILURE_MESSAGE));
+      expect(feedback).not.toHaveTextContent("작업 상태를 확인해 주세요");
       expect(submitButton).toBeDisabled();
       expect(feedback).not.toHaveTextContent("Bearer");
       expect(feedback).not.toHaveTextContent("SELECT");
@@ -1278,7 +1282,7 @@ describe("Phase2a SMS outcome state machine", () => {
       fireEvent.change(screen.getByTestId("autocomplete-휴대 전화번호"), {
         target: { value: "01022222222" },
       });
-      expect(feedback).toHaveTextContent("작업 상태를 확인해 주세요");
+      expect(feedback).toHaveTextContent(MUTATION_FAILURE_MESSAGE);
       expect(mockedSendSms).toHaveBeenCalledTimes(1);
     }
   });
@@ -1413,7 +1417,7 @@ describe("Phase2a SMS outcome state machine", () => {
     expect(screen.getByTestId("autocomplete-휴대 전화번호")).toHaveValue("01033333333");
     await waitFor(() => expect(
       document.querySelector('[data-component="desktop_messages_sections_template-send-form_feedback"]'),
-    ).toHaveTextContent("작업 상태를 확인해 주세요"));
+    ).toHaveTextContent(MUTATION_FAILURE_MESSAGE));
     expect(mockedSendSms).toHaveBeenCalledTimes(2);
   });
 
@@ -1735,7 +1739,7 @@ describe("D4 server preflight, draft keys, and queue outcomes", () => {
     renderInfoForm();
     await queueRecipient("01011111111");
     fireEvent.click(screen.getByRole("button", { name: /즉시 발송/ }));
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("작업 상태를 확인해 주세요"));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(MUTATION_FAILURE_MESSAGE));
     expect(screen.getByRole("button", { name: /즉시 발송/ })).toBeDisabled();
   });
 });

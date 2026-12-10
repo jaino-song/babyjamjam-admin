@@ -5,6 +5,7 @@ import {
   getUserErrorMessage,
   normalizeApiError,
   resolveProblemPresentation,
+  isMutationFailureMessage,
   type ProviderSlot,
 } from "@babyjamjam/shared";
 import type { NormalizedApiError } from "@babyjamjam/shared/errors/problem-details";
@@ -1999,7 +2000,7 @@ export default function NewClientPage() {
                         {locale === "en" ? "Request ID" : "요청 ID"}: {errorState.problem.requestId}
                       </p>
                     ) : null}
-                    {hasUnknownMutationOutcome ? (
+                    {hasUnknownMutationOutcome && !isMutationFailureMessage(saveProblemMessage) ? (
                       <p data-component={`${CLIENT_WIZARD_ERROR_SUMMARY_ID}_status-guidance`}>
                         {resolveProblemPresentation(locale).checkStatus}
                       </p>

@@ -2,6 +2,7 @@
 import {
   normalizeApiError,
   resolveProblemPresentation,
+  isMutationFailureMessage,
   type NormalizedApiError,
 } from "@babyjamjam/shared";
 
@@ -277,6 +278,7 @@ function normalizeMalformedSmsResponse(value: unknown): NormalizedApiError {
 }
 
 function withSmsStatusCheckGuidance(message: string): string {
+  if (isMutationFailureMessage(message)) return message;
   const guidance = resolveProblemPresentation("ko-KR").checkStatus;
   return message.includes(guidance) ? message : `${message} ${guidance}`;
 }

@@ -247,18 +247,19 @@ describe("client start-date confirmation with an employee change", () => {
   });
 
   it.each([
-    ["transport", new Error("transport failed")],
+    ["transport", new Error("transport failed"),
+      "에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요."],
     ["server", { response: { status: 500, data: createProblemDetails({
       code: "INTERNAL_ERROR", requestId: "req-unknown", outcome: "UNKNOWN",
-    }) } }],
-  ])("preserves an UNKNOWN %s employee outcome and blocks subsequent saves", async (_kind, failure) => {
+    }) } }, "다시 실행하기 전에 작업 상태를 확인해 주세요."],
+  ] as const)("preserves an UNKNOWN %s employee outcome and blocks subsequent saves", async (_kind, failure, message) => {
     mockUpdateClient.mockReset()
       .mockRejectedValueOnce(lockError({ serviceStarted: true, recordedSessionCount: 3 }))
       .mockResolvedValueOnce(client)
       .mockRejectedValueOnce(failure);
     const { onSuccess, onClose } = await submitChangedStartDateAndEmployee();
     await confirmRecords();
-    expect(await screen.findByText("다시 실행하기 전에 작업 상태를 확인해 주세요.")).toBeVisible();
+    expect(await screen.findByText(message)).toBeVisible();
     expect(screen.queryByText(partialSaveMessage)).not.toBeInTheDocument();
     const save = screen.getByRole("button", { name: "저장" });
     expect(save).toBeDisabled();

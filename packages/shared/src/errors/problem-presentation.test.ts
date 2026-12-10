@@ -1,4 +1,5 @@
-import { resolveProblemPresentation } from "./problem-presentation";
+import { normalizeApiError } from "./problem-details";
+import { isMutationFailureMessage, resolveProblemPresentation } from "./problem-presentation";
 
 describe("public problem presentation", () => {
     it.each(["ko", "ko-KR", "fr", undefined])("falls back safely for %s", (locale) => {
@@ -12,5 +13,10 @@ describe("public problem presentation", () => {
             unmappedField: "Input field",
             checkStatus: "Check the operation status before trying again.",
         });
+    });
+
+    it.each(["ko-KR", "en-US"] as const)("identifies the generic mutation message in %s", (locale) => {
+        expect(isMutationFailureMessage(normalizeApiError(new Error(), { locale, operation: "mutation" }).message)).toBe(true);
+        expect(isMutationFailureMessage(normalizeApiError(new Error(), { locale, operation: "read" }).message)).toBe(false);
     });
 });

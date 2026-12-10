@@ -624,7 +624,9 @@ describe("NewMessagePage", () => {
     renderPage();
     await addManualRecipient("010-1234-5678");
     fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
-    expect(await screen.findByText("변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.")).toBeInTheDocument();
+    expect(await screen.findByText("에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.")).toBeInTheDocument();
+    expect(screen.queryByText("다시 실행하기 전에 작업 상태를 확인해 주세요.")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "발송 상태·내역 확인" })).toHaveAttribute("href", "/messages/history");
     expect(screen.getByRole("button", { name: "즉시 발송" })).toBeDisabled();
   });
 
@@ -792,7 +794,7 @@ describe("NewMessagePage", () => {
     fireEvent.click(screen.getByRole("button", { name: "즉시 발송" }));
 
     await waitFor(() => {
-      expect(screen.getByText("변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.")).toBeInTheDocument();
+      expect(screen.getByText("에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.")).toBeInTheDocument();
     });
     expect(screen.queryByText("메시지 발송 요청이 접수되었습니다.")).not.toBeInTheDocument();
     fireEvent.change(bodyInput, { target: { value: "형식 확인 수정 본문" } });
@@ -820,7 +822,7 @@ describe("NewMessagePage", () => {
     fireEvent.click(sendButton);
 
     await waitFor(() => {
-      expect(screen.getByText("변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.")).toBeInTheDocument();
+      expect(screen.getByText("에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.")).toBeInTheDocument();
     });
     expect(sendButton).toBeDisabled();
     expect(screen.queryByText("메시지 발송 요청이 접수되었습니다.")).not.toBeInTheDocument();
@@ -840,7 +842,7 @@ describe("NewMessagePage", () => {
     fireEvent.click(sendButton);
 
     await waitFor(() => {
-      expect(screen.getByText("변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.")).toBeInTheDocument();
+      expect(screen.getByText("에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.")).toBeInTheDocument();
     });
     expect(sendButton).toBeDisabled();
     expect(screen.queryByText("메시지 발송 요청이 접수되었습니다.")).not.toBeInTheDocument();
@@ -860,7 +862,7 @@ describe("NewMessagePage", () => {
     fireEvent.click(sendButton);
 
     await waitFor(() => {
-      expect(screen.getByText("변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.")).toBeInTheDocument();
+      expect(screen.getByText("에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.")).toBeInTheDocument();
     });
     expect(sendButton).toBeDisabled();
     expect(screen.queryByText("메시지 발송 요청이 접수되었습니다.")).not.toBeInTheDocument();

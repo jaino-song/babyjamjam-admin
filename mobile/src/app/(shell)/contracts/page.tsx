@@ -1,6 +1,6 @@
 "use client";
 
-import { MESSAGE_HISTORY_STATUS_LABELS, normalizeApiError, resolveProblemPresentation } from "@babyjamjam/shared";
+import { isMutationFailureMessage, MESSAGE_HISTORY_STATUS_LABELS, normalizeApiError, resolveProblemPresentation } from "@babyjamjam/shared";
 
 
 import type { ComponentType, ReactNode } from "react";
@@ -1833,7 +1833,7 @@ function ContractDetailContent({
                   요청 ID: {presentation.requestId}
                 </p>
               ) : null}
-              {isUncertain ? (
+              {isUncertain && !isMutationFailureMessage(presentation.message) ? (
                 <p className="mt-2" data-component={`${outcomeBase}_status-guidance`}>
                   {resolveProblemPresentation("ko-KR").checkStatus}
                 </p>

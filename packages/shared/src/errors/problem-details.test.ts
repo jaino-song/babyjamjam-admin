@@ -215,7 +215,9 @@ describe("problem details public contract", () => {
         expect(normalized.status).toBeUndefined();
         expect(normalized.problem).toBeUndefined();
         expect("requestId" in normalized).toBe(false);
-        expect(normalized.message).toBe("변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.");
+        expect(normalized.message).toBe("에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.");
+        expect(normalizeApiError(new Error("database failed"), { locale: "en-US", operation: "mutation" }).message)
+            .toBe("Something went wrong and the request wasn't completed. Please check and try again.");
     });
 
     it("uses safe read messages for empty, HTML, and transport responses", () => {

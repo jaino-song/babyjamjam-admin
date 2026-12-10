@@ -3,6 +3,7 @@ import {
   getUserErrorMessage,
   normalizeApiError,
   resolveProblemPresentation,
+  isMutationFailureMessage,
   type NormalizedApiError,
 } from "@babyjamjam/shared";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -2688,9 +2689,11 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
                     || sendError.outcome === "PARTIALLY_APPLIED"
                     || sendError.recovery?.action === "CHECK_STATUS" ? (
                     <>
-                      <p data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_send-outcome_description_check-status">
-                        {resolveProblemPresentation("ko-KR").checkStatus}
-                      </p>
+                      {!isMutationFailureMessage(sendError.message) ? (
+                        <p data-component="mobile_messages_new_page_screen_form_scroll_list-card_body_send-outcome_description_check-status">
+                          {resolveProblemPresentation("ko-KR").checkStatus}
+                        </p>
+                      ) : null}
                       <Button
                         asChild
                         variant="link"

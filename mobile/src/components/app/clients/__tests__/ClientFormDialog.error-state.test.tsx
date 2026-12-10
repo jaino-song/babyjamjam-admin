@@ -219,8 +219,8 @@ describe("ClientFormDialog mutation error presentation", () => {
         await fillRequiredFields();
         fireEvent.click(submitButton());
         await waitFor(() => expect(submitButton()).toBeDisabled());
-        expect(await screen.findByRole("alert")).toHaveTextContent("변경 결과를 확인할 수 없으니");
-        expect(screen.getByText("다시 실행하기 전에 작업 상태를 확인해 주세요.")).toBeInTheDocument();
+        expect(await screen.findByRole("alert")).toHaveTextContent("에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.");
+        expect(screen.queryByText("다시 실행하기 전에 작업 상태를 확인해 주세요.")).not.toBeInTheDocument();
         fireEvent.click(submitButton());
         expect(mutateAsync).toHaveBeenCalledTimes(1);
     });

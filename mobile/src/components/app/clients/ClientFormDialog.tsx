@@ -8,6 +8,7 @@ import {
     formatOutOfPocketDurationLabel,
     getUserErrorMessage,
     resolveProblemPresentation,
+    isMutationFailureMessage,
     type StartDateChangeMode,
 } from "@babyjamjam/shared";
 import {
@@ -959,7 +960,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                         {locale === "en" ? "Request ID" : "요청 ID"}: {errorState.normalized.problem.requestId}
                                     </p>
                                 )}
-                                {hasUnknownMutationOutcome && (
+                                {hasUnknownMutationOutcome && !isMutationFailureMessage(errorState.message) && (
                                     <p
                                         className="mt-2 text-xs"
                                         data-component={`${CLIENT_FORM_ERROR_SUMMARY_ID}_status-guidance`}
