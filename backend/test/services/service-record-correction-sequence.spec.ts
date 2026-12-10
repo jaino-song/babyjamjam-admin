@@ -1331,9 +1331,9 @@ describe("service-record correction sequences (real services over one persisted 
             await expect(store.service_record_case.findMany({ where: { version: { between: [1, 2] } } })).rejects.toThrow(/unsupported operator/);
         });
 
-        it("accepts only the isolationLevel transaction option and rolls every table back when the callback throws", async () => {
+        it("rejects unknown transaction options and rolls every table back when the callback throws", async () => {
             const store = seedGoldenIncident();
-            await expect(store.$transaction(async () => undefined, { timeout: 1 })).rejects.toThrow(/unsupported \$transaction option/);
+            await expect(store.$transaction(async () => undefined, { retries: 1 })).rejects.toThrow(/unsupported \$transaction option/);
             const snapshot = store.snapshot();
             await expect(store.$transaction(async (tx) => {
                 await tx.service_record_case.updateMany({ where: { id: CASE_ID }, data: { version: { increment: 5 } } });
@@ -1341,6 +1341,29 @@ describe("service-record correction sequences (real services over one persisted 
                 throw new Error("boom");
             }, { isolationLevel: "RepeatableRead" })).rejects.toThrow("boom");
             expect(store.snapshot()).toEqual(snapshot);
+        });
+
+        it.each([
+            { label: "timing options alone", options: { maxWait: 5_000, timeout: 20_000 } },
+            { label: "timing options with isolationLevel", options: { maxWait: 5_000, timeout: 20_000, isolationLevel: "RepeatableRead" } },
+        ])("runs the transaction callback with $label", async ({ options }) => {
+            const store = seedGoldenIncident();
+            const callback = jest.fn(async () => "saved");
+            await expect(store.$transaction(callback, options)).resolves.toBe("saved");
+            expect(callback).toHaveBeenCalledTimes(1);
+            expect(callback).toHaveBeenCalledWith(store);
+        });
+
+        it.each([
+            { options: { retries: 1 }, message: /unsupported \$transaction option "retries"/ },
+            { options: { timeout: "20s" }, message: /unsupported \$transaction option value for "timeout"/ },
+            { options: { maxWait: 0 }, message: /unsupported \$transaction option value for "maxWait"/ },
+            { options: { timeout: Number.NaN }, message: /unsupported \$transaction option value for "timeout"/ },
+        ])("rejects unsupported transaction options $options", async ({ options, message }) => {
+            const store = seedGoldenIncident();
+            const callback = jest.fn(async () => undefined);
+            await expect(store.$transaction(callback, options)).rejects.toThrow(message);
+            expect(callback).not.toHaveBeenCalled();
         });
 
         it("evaluates the whole where: a wrong id matches nothing and nothing is written", async () => {

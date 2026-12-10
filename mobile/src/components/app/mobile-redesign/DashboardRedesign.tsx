@@ -78,13 +78,11 @@ export function DashboardRedesign({
   loadMoreSentinel,
   scrollRef,
 }: DashboardRedesignProps) {
-  const emptyMessage = activeFilter === "조치 필요"
-    ? "조치가 필요한 고객이 없습니다."
-    : activeFilter === "시작 예정"
-      ? "서비스 시작 예정 고객이 없습니다."
-      : activeFilter === "종료 예정"
-        ? "서비스 종료 예정 고객이 없습니다."
-        : "최근 현황이 없습니다.";
+  const emptyMessage = activeFilter === "시작 예정"
+    ? "서비스 시작 예정 고객이 없습니다."
+    : activeFilter === "종료 예정"
+      ? "서비스 종료 예정 고객이 없습니다."
+      : "3영업일 내 시작·종료 예정인 고객이 없습니다.";
   return (
     <section
       data-component={DASHBOARD_BASE}

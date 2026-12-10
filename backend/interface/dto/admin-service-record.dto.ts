@@ -191,6 +191,7 @@ export interface AdminServiceRecordCaseDto {
     status: string;
     startDate: Date | null;
     endDate: Date | null;
+    plannedEndDate: string | null;
     totalSessions: number;
     completedAt: Date | null;
     finalizationDueAt: Date | null;

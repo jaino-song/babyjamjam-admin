@@ -826,11 +826,16 @@ describe("ClientServiceRecords period mismatch", () => {
         expect(screen.getAllByText("기간 밖")).toHaveLength(1);
     });
 
-    // Any distance counts: an end date moved before a submitted session can leave it far out.
-    it.each(["2026-10-26", "2026-11-24", "2026-10-25", "2026-11-25", "2026-12-31"])("counts a session any distance outside the period: %s", (date) => {
+    it.each(["2026-10-26", "2026-11-24"])("includes the seven-day boundary %s", (date) => {
         renderComponent(overview([session(1, date)]));
         expect(screen.getByText(title)).toBeInTheDocument();
         expect(screen.getByText("기간 밖")).toBeInTheDocument();
+    });
+
+    it("does not flag a session 8 days outside the period in the client records view", () => {
+        renderComponent(overview([session(1, "2026-11-25")]));
+        expect(screen.queryByText(title)).not.toBeInTheDocument();
+        expect(screen.queryByText("기간 밖")).not.toBeInTheDocument();
     });
 
     it("asks about the latest late date and lists sessions in index order", () => {
@@ -845,6 +850,22 @@ describe("ClientServiceRecords period mismatch", () => {
         renderComponent(overview([session(1, "2026-10-30"), session(2, "2026-11-19"), session(3, "2026-10-29", "kept")]));
         expect(screen.getByText(/고객 정보의 서비스 시작일을 2026.10.30으로, 종료일을 2026.11.19로 바꿀까요\?/)).toBeInTheDocument();
         expect(screen.queryByText(/3회차 서비스 제공일/)).not.toBeInTheDocument();
+    });
+
+    it("proposes the later planned end without changing the submitted session line", () => {
+        const data = overview([session(1, "2026-12-08")]);
+        data.record = { ...data.record!, startDate: "2026-12-01", endDate: "2026-12-07", plannedEndDate: "2026-12-16" };
+        renderComponent(data);
+        expect(screen.getByText("1회차 서비스 제공일(2026.12.08)이 고객의 서비스 기간(2026.12.01 ~ 2026.12.07)보다 뒤예요. 고객 정보의 서비스 종료일을 2026.12.16으로 바꿀까요?")).toBeInTheDocument();
+    });
+
+    it("does not show the notice for a planned end with only in-period or kept sessions", () => {
+        const data = overview([session(1, "2026-11-10"), session(2, "2026-11-19", "2026-11-20T00:00:00Z")]);
+        data.record = { ...data.record!, plannedEndDate: "2026-11-26" };
+        renderComponent(data);
+        expect(screen.queryByText(title)).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "유지" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "변경" })).not.toBeInTheDocument();
     });
 
     it.each(["FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"])(
@@ -883,7 +904,7 @@ describe("ClientServiceRecords period mismatch", () => {
         expect(screen.queryByRole("button", { name: "유지" })).not.toBeInTheDocument();
     });
 
-    it.each(["2026-11-02", "2026-11-10", "2026-11-17"])("has no alert or badge for %s", (date) => {
+    it.each(["2026-11-02", "2026-11-10", "2026-11-17", "2026-10-25", "2026-11-25", "2026-12-31"])("has no alert or badge for %s", (date) => {
         renderComponent(overview([session(1, date)]));
         expect(screen.queryByText(title)).not.toBeInTheDocument();
         expect(screen.queryByText("기간 밖")).not.toBeInTheDocument();

@@ -51,6 +51,13 @@ export async function installHolidayCalendarRoute(page: Page) {
 
 /** Mock the form requests and the client list reads that are refreshed after a create. */
 export async function installClientFormRoutes(page: Page) {
+    if (process.env.RUN_AGENT_E2E === '1' && process.env.RUN_AGENT_REAL_E2E !== '1') {
+        // Match the selected branch to the synthetic user from useGetAuthUser.
+        await page.context().addCookies([{
+            name: 'selected_branch_id', value: 'e2e-branch',
+            url: process.env.BASE_URL ?? 'http://localhost:3000', sameSite: 'Lax',
+        }]);
+    }
     // Keep browser traffic on the app origin and block any write without a fixture.
     let appOrigin: string | undefined;
     await page.route('**/*', (route) => {
@@ -93,6 +100,10 @@ export async function installClientFormRoutes(page: Page) {
         serviceEnd: { count: 0, from: '2026-12-07', to: '2026-12-18' },
     }));
     await page.route('**/api/clients/service-record-missing', (route) => json(route, { count: 0, items: [] }));
+    await page.route((url) => url.pathname === '/api/clients/alerts', (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        return json(route, []);
+    });
     await page.route((url) => url.pathname === '/api/clients', (route) => {
         const request = route.request();
         if (request.method() === 'POST') {

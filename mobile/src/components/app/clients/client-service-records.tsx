@@ -35,6 +35,7 @@ import {
 } from "@babyjamjam/shared/utils/date";
 
 import { InfoCard, InfoRow } from "@/components/app/mobile-redesign/detail-sheet";
+import { ServiceRecordFormViewer } from "@/components/app/service-record/ServiceRecordFormViewer";
 import { ApprovalTwoButtonModal } from "@/components/app/ui/ApprovalTwoButtonModal";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { Button, ButtonLoadingContent } from "@/components/ui/button";
@@ -51,7 +52,7 @@ import { getServiceRecordAdminHref } from "@/lib/frontend-origin";
 import { cn } from "@/lib/utils";
 import { useGetAuthUser } from "@/hooks/useGetAuthUser";
 
-import { displayPeriodDate, outOfPeriodSessions, periodMismatchQuestion, periodFitToast } from "./period-mismatch";
+import { displayPeriodDate, outOfPeriodSessions, PERIOD_MISMATCH_WARNING_TITLE, periodMismatchQuestion, periodFitToast } from "./period-mismatch";
 
 export interface ServiceRecordLinkResetSelection {
     caseId: string;
@@ -309,13 +310,15 @@ function ClientServiceRecordsContent({
                 <div
                     key={assignment.scheduleId}
                     className="detail-column"
-                    data-component={`${dataComponent}_assignment`}
+                    data-component={`${dataComponent}_assignment-${assignmentIndex + 1}`}
                     data-slot="client-service-records-assignment"
                 >
                     <LinkCard
+                        data-component={`${dataComponent}_assignment-${assignmentIndex + 1}_link-card`}
                         assignment={assignment}
                         clientId={client.id}
                         caseId={selectedCaseId}
+                        formCaseId={record?.id}
                         readOnly={!matchesCredential(assignment) || (Boolean(groupTarget) && isSelectionFetching)}
                         target={matchesCredential(assignment) ? groupTarget : undefined}
                         onResetLink={selectedCase?.babyId && groupTarget && onResetServiceRecordLink && matchesCredential(assignment)
@@ -340,11 +343,11 @@ function ClientServiceRecordsContent({
                                 data-component={alertDataComponent}
                                 dataComponents={{ icon: `${alertDataComponent}_icon`, content: `${alertDataComponent}_content` }}
                             >
-                                <AlertTitle className="leading-[1.35]" data-component={`${alertDataComponent}_content_title`}>서비스 기간 밖에 기록된 회차가 있어요</AlertTitle>
+                                <AlertTitle className="leading-[1.35]" data-component={`${alertDataComponent}_content_title`}>{PERIOD_MISMATCH_WARNING_TITLE}</AlertTitle>
                                 <AlertDescription data-component={`${alertDataComponent}_content_description`}>
                                     {[...unkept.map((session) =>
                                         `${session.sessionIndex}회차 서비스 제공일(${displayPeriodDate(session.serviceDate)})이 고객의 서비스 기간(${displayPeriodDate(periodStart)} ~ ${displayPeriodDate(periodEnd)})보다 ${session.serviceDate.slice(0, 10) < periodStart.slice(0, 10) ? "앞이에요." : "뒤예요."}`,
-                                    ), periodMismatchQuestion(unkept, periodStart, periodEnd)].join(" ")}
+                                    ), periodMismatchQuestion(unkept, periodStart, periodEnd, record.plannedEndDate)].join(" ")}
                                 </AlertDescription>
                                 {canEditServiceRecord ? (
                                     <div className="flex gap-2 mt-2.5" data-component={`${alertDataComponent}_content_actions`}>
@@ -429,29 +432,33 @@ function getRecordStatusLabel(status: string): string {
 }
 
 function LinkCard({
+    "data-component": dataComponent,
     assignment,
     clientId,
     caseId,
+    formCaseId,
     readOnly,
     target,
     onResetLink,
     delay,
     showStatus,
 }: {
+    "data-component": string;
     assignment: ServiceRecordAssignment;
     clientId: number;
     caseId?: string;
+    formCaseId?: string;
     readOnly?: boolean;
     target?: Extract<ResetServiceRecordLinkRequest, { members: unknown }>;
     onResetLink?: () => void;
     delay: number;
     showStatus: boolean;
 }) {
-    const dataComponent = useClientServiceRecordsDataComponent("link-card");
     const sendLinkMutation = useSendServiceRecordLink();
     const authUserQuery = useGetAuthUser();
     const canEditServiceRecord = canManageBranchFromAuthQuery(authUserQuery);
     const [resendModalOpen, setResendModalOpen] = useState(false);
+    const [formViewerOpen, setFormViewerOpen] = useState(false);
     const [isSending, setIsSending] = useState(false);
     const statusMeta = LINK_STATUS_META[assignment.link.status];
     const isResend = assignment.link.status === "sent" || assignment.link.status === "failed";
@@ -613,7 +620,31 @@ function LinkCard({
                         </a>
                     </Button>
                 ) : null}
+                {canEditServiceRecord && formCaseId ? (
+                    <Button
+                        type="button"
+                        variant="v3-outline"
+                        size="md"
+                        className="w-full"
+                        data-component={`${dataComponent}_actions_view-form`}
+                        onClick={(event) => {
+                            event.currentTarget.focus();
+                            setFormViewerOpen(true);
+                        }}
+                    >
+                        문서로 보기
+                    </Button>
+                ) : null}
             </div>
+            {formCaseId ? (
+                <ServiceRecordFormViewer
+                    data-component={`${dataComponent}_form-viewer`}
+                    open={formViewerOpen}
+                    onClose={() => setFormViewerOpen(false)}
+                    clientId={clientId}
+                    caseId={formCaseId}
+                />
+            ) : null}
             <ApprovalTwoButtonModal
                 open={resendModalOpen}
                 onOpenChange={(open) => {

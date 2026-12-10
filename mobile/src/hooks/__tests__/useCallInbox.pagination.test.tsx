@@ -1,13 +1,13 @@
-import { renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { api } from "@/lib/api/client";
 import type { CallRecordListItem, Paginated } from "@/lib/call-inbox/types";
-import { useCallRecords } from "../useCallInbox";
+import { useCallRecords, useConfirmDraft } from "../useCallInbox";
 
 jest.mock("@/lib/api/client", () => ({
-  api: { get: jest.fn() },
+  api: { get: jest.fn(), post: jest.fn() },
 }));
 
 const mockedGet = api.get as jest.MockedFunction<typeof api.get>;
@@ -89,4 +89,21 @@ describe("useCallRecords page accumulation", () => {
     expect(result.current.total).toBe(0);
     expect(result.current.hasNextPage).toBe(false);
   });
+});
+
+it("invalidates the dashboard due list after confirming a client draft", async () => {
+  jest.mocked(api.post).mockResolvedValueOnce({ data: { clientId: 7 } });
+  const { result } = renderHook(() => ({
+    mutation: useConfirmDraft("draft-1"),
+    queryClient: useQueryClient(),
+  }), { wrapper });
+  const invalidate = jest.spyOn(result.current.queryClient, "invalidateQueries");
+
+  await act(async () => {
+    await result.current.mutation.mutateAsync({
+      fields: { name: "New client", careCenter: false, voucherClient: false, breastPump: false },
+    });
+  });
+
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ["dashboard", "due"] });
 });

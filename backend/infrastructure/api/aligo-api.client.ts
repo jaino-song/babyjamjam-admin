@@ -11,6 +11,9 @@ import {
     AligoDefaultSenderPolicy,
 } from "domain/ports/aligo-sms-api.port";
 
+import { SmsPreSendError } from "application/services/sms-provider-outcome.service";
+import { assertOutboundRecipients, maskOutboundContacts, maskSmsRecipient } from "infrastructure/config/outbound-recipient-policy";
+
 export const DEFAULT_ALIGO_SENDER_PHONE = "010-9641-1878";
 const ALIGO_SEND_TIMEOUT_MS = 30_000;
 export const ALIGO_HISTORY_CALL_TIMEOUT_MS = 10_000;
@@ -54,6 +57,10 @@ export class AligoApiClient implements IAligoSmsApiPort {
     }
 
     async sendSms(params: AligoSendSmsParams): Promise<AligoSmsResponse> {
+        const receivers = params.receiver.split(",");
+        // Aligo's personalization field can contain its own receiver/name pairs.
+        const destinations = params.destination?.split(",").map(pair => pair.split("|")[0]) ?? [];
+        assertOutboundRecipients("SMS", [...receivers, ...destinations]);
         this.assertConfigured();
         const url = `${this.ALIGO_SMS_API_URL}/send/`;
 
@@ -83,7 +90,7 @@ export class AligoApiClient implements IAligoSmsApiPort {
             formData.append("testmode_yn", params.testModeYn);
         }
 
-        if (!params.confidential) this.logger.debug(`[Aligo] Sending sms to ${params.receiver}`);
+        if (!params.confidential) this.logger.debug(`[Aligo] Sending sms to ${receivers.map(maskSmsRecipient).join(",")}`);
 
         const response = await fetch(url, {
             method: "POST",
@@ -93,8 +100,8 @@ export class AligoApiClient implements IAligoSmsApiPort {
 
         if (!response.ok) {
             if (params.confidential) throw new Error(`Aligo confidential SMS API error (${response.status})`);
-            const errorText = await response.text();
-            this.logger.error(`[Aligo] SMS API error: ${response.status} - ${errorText}`);
+            const errorText = maskOutboundContacts(await response.text());
+            this.logger.error(`[Aligo] SMS API error: ${response.status}`);
             throw new Error(`Aligo SMS API error (${response.status}): ${errorText}`);
         }
 
@@ -150,6 +157,7 @@ export class AligoApiClient implements IAligoSmsApiPort {
         const rows: AligoSmsDeliveryDetailRow[] = [];
         let resultCode = 1;
         let message = "";
+        let allPagesCertified = true;
 
         for (let page = 1; page <= ALIGO_LIST_MAX_PAGES; page += 1) {
             const formData = new FormData();
@@ -168,28 +176,69 @@ export class AligoApiClient implements IAligoSmsApiPort {
             });
 
             if (!response.ok) {
-                const errorText = await response.text();
+                const errorText = maskOutboundContacts(await response.text());
                 this.logger.error(`[Aligo] SMS list API error: ${response.status} - ${errorText}`);
                 throw new Error(`Aligo SMS list API error (${response.status}): ${errorText}`);
             }
+            if (!this.isDeliveryDetailsResponseCertified(response)) {
+                allPagesCertified = false;
+            }
 
             const data = await response.json() as unknown;
+            if (!this.isDeliveryDetailsPageCertified(data, mid)) {
+                allPagesCertified = false;
+            }
             const body = data && typeof data === "object" ? data as Record<string, unknown> : {};
             resultCode = this.toNumber(body["result_code"], 0);
             message = typeof body["message"] === "string" ? body["message"] : "";
             if (resultCode !== 1) {
-                return { resultCode, message, rows: [] };
+                return { resultCode, message, rows: [], complete: false };
             }
 
-            const list = Array.isArray(body["list"]) ? body["list"] as unknown[] : [];
-            for (const item of list) {
-                rows.push(this.normalizeDeliveryDetailRow(item));
+            const list = body["list"];
+            if (Array.isArray(list)) {
+                for (const item of list as unknown[]) {
+                    rows.push(this.normalizeDeliveryDetailRow(item));
+                }
             }
 
-            if (body["next_yn"] !== "Y") break;
+            if (body["next_yn"] !== "Y") {
+                return { resultCode, message, rows, complete: allPagesCertified && body["next_yn"] === "N" };
+            }
         }
 
-        return { resultCode, message, rows };
+        return { resultCode, message, rows, complete: false };
+    }
+
+    // Closed certification checks on raw transport, page, and item data.
+    private isDeliveryDetailsResponseCertified(response: Response): boolean {
+        if (response.status !== 200) return false; // T1
+        if (response.redirected === true) return false; // T2
+        if (response.headers.has("Content-Range")) return false; // T3
+        return !/^\s*multipart\//i.test(response.headers.get("Content-Type") ?? ""); // T3
+    }
+
+    private isDeliveryDetailsPageCertified(data: unknown, mid: string): boolean {
+        if (typeof data !== "object" || data === null || Array.isArray(data)) return false; // B1
+        const body = data as Record<string, unknown>;
+        const resultCode = body["result_code"];
+        if (resultCode !== 1 && resultCode !== "1") return false; // B2
+        const list = body["list"];
+        if (!Array.isArray(list) || list.length === 0) return false; // B3
+        if (body["next_yn"] !== "Y" && body["next_yn"] !== "N") return false; // B4
+        return list.every((item: unknown) => this.isDeliveryDetailsItemCertified(item, mid));
+    }
+
+    private isDeliveryDetailsItemCertified(item: unknown, mid: string): boolean {
+        if (typeof item !== "object" || item === null || Array.isArray(item)) return false; // I1
+        const fields = item as Record<string, unknown>;
+        const receiver = fields["receiver"];
+        if (typeof receiver !== "string" || !/^\d+(-\d+)*$/.test(receiver.trim())) return false; // I2
+        if (typeof fields["sms_state"] !== "string") return false; // I3
+        if (!Object.prototype.hasOwnProperty.call(fields, "mid")) return true; // I4
+        const itemMid = fields["mid"];
+        return (typeof itemMid === "string" || typeof itemMid === "number")
+            && String(itemMid).trim() === mid.trim();
     }
 
     private normalizeDeliveryDetailRow(item: unknown): AligoSmsDeliveryDetailRow {
@@ -215,7 +264,7 @@ export class AligoApiClient implements IAligoSmsApiPort {
 
         return {
             result_code: this.toNumber(response["result_code"], 0),
-            message: typeof response["message"] === "string" ? response["message"] : "",
+            message: typeof response["message"] === "string" ? maskOutboundContacts(response["message"]) : "",
             msg_id: this.toOptionalNumber(response["msg_id"]),
             success_cnt: this.toOptionalNumber(response["success_cnt"]),
             error_cnt: this.toOptionalNumber(response["error_cnt"]),
@@ -246,7 +295,7 @@ export class AligoApiClient implements IAligoSmsApiPort {
 
     private assertConfigured() {
         if (!this.isConfigured) {
-            throw new Error("Aligo SMS integration is not configured.");
+            throw new SmsPreSendError("Aligo SMS integration is not configured.");
         }
     }
 }

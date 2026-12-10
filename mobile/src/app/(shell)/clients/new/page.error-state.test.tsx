@@ -1,6 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createProblemDetails } from "@babyjamjam/shared/errors/problem-details";
-import { useQuery } from "@tanstack/react-query";
 
 import type { Client } from "@/lib/client/types";
 import { api } from "@/lib/api/client";
@@ -13,20 +12,22 @@ const mockUpdateClient = jest.fn();
 const mockPush = jest.fn();
 let mockSearchParams = new URLSearchParams();
 let mockEditingClient: Client | undefined;
-let mockEditingContractDocument: object | undefined;
-let mockLatePrefill: Record<string, unknown> = {};
 const mockOutOfPocketPrices = [{ id: 1, duration: 15, fullPrice: "1" }];
 const mockEmptyPrices: never[] = [];
 
+jest.mock("@/hooks/useGetAuthUser", () => ({
+  useGetAuthUser: () => ({
+    data: { id: "staff", branchId: "branch-1", role: "staff", branchRole: "staff" },
+    status: "success",
+    fetchStatus: "idle",
+    refetch: jest.fn(),
+  }),
+}));
 jest.mock("@/hooks/useBusinessDayCalendar");
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush }),
   useSearchParams: () => mockSearchParams,
-}));
-
-jest.mock("@tanstack/react-query", () => ({
-  useQuery: jest.fn(() => ({ data: mockEditingContractDocument })),
 }));
 
 jest.mock("@/hooks/useClients", () => ({
@@ -40,7 +41,6 @@ jest.mock("@/hooks/useEmployees", () => ({
 }));
 
 jest.mock("@/hooks/useVoucherData", () => ({
-  useAllVoucherPrices: () => ({ data: mockEmptyPrices, isLoading: false, isFetching: false }),
   useOutOfPocketPriceInfos: () => ({
     data: mockOutOfPocketPrices,
     isLoading: false,
@@ -98,14 +98,6 @@ jest.mock("@/hooks/use-navigation-pending", () => ({
 
 jest.mock("@/lib/api/client", () => ({
   api: { get: jest.fn() },
-}));
-
-jest.mock("@/services/api", () => ({
-  eformsignApi: { getDocument: jest.fn() },
-}));
-
-jest.mock("@/lib/eformsign/client-prefill", () => ({
-  buildClientEditPrefillFromEformsignDocument: () => mockLatePrefill,
 }));
 
 const initialForm = {
@@ -209,21 +201,10 @@ describe("mobile client wizard mutation error presentation", () => {
     jest.clearAllMocks();
     mockSearchParams = new URLSearchParams();
     mockEditingClient = undefined;
-    mockEditingContractDocument = undefined;
-    mockLatePrefill = {};
     useClientWizardStore.getState().reset();
     (api.get as jest.Mock).mockResolvedValue({ data: { exists: false } });
     mockCreateClient.mockReset().mockResolvedValue({ id: 1 });
     mockUpdateClient.mockReset().mockResolvedValue({ id: 7 });
-  });
-
-  it("inherits the app-wide retry policy for the eformsign document query", () => {
-    renderEdit();
-    const options = jest.mocked(useQuery).mock.calls.map(([options]) => options).find(
-      (options) => options.queryKey?.[0] === "eformsign-docs" && options.queryKey?.[1] === "document",
-    );
-    expect(options).toBeDefined();
-    expect(options).not.toHaveProperty("retry");
   });
 
   it("keeps two structured field errors, preserves input, and focuses a linked field", async () => {

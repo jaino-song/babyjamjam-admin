@@ -1,6 +1,8 @@
+import { clientsApi } from "@/features/clients/api/clients.api";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import type { ComponentProps } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createProblemDetails } from "@babyjamjam/shared";
 
 import { useCreateClient, useUpdateClient } from "@/hooks/useClients";
 import { useOutOfPocketPriceInfos, useVoucherPriceInfos } from "@/hooks/useVoucherData";
@@ -12,6 +14,10 @@ import { CALENDAR_CHANGED_FOR_SAVE_MESSAGE } from "@/hooks/calendar-save-message
 import { ClientFormDialog } from "../ClientFormDialog";
 
 jest.mock("@/hooks/useBusinessDayCalendar");
+jest.mock("@/features/clients/api/clients.api", () => ({
+  ...jest.requireActual("@/features/clients/api/clients.api"),
+  clientsApi: { previewEndDateChange: jest.fn() },
+}));
 jest.mock("@/hooks/useClients", () => ({ useCreateClient: jest.fn(), useUpdateClient: jest.fn() }));
 jest.mock("@/hooks/useVoucherData", () => ({ useOutOfPocketPriceInfos: jest.fn(), useVoucherPriceInfos: jest.fn() }));
 jest.mock("@/providers/LocaleProvider", () => ({ useLocale: jest.fn() }));
@@ -114,16 +120,13 @@ describe("mobile client dialog end-date slide", () => {
     await moveStart();
   });
 
-  it("T2 confirms the slid period and submits it exactly once", async () => {
+  it("saves a slid rest-day period without asking 서비스 기간 확인", async () => {
     await openEdit(delayed);
     await moveStart();
     save();
 
-    const question = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
-    expect(update).not.toHaveBeenCalled();
-    fireEvent.click(within(question).getByRole("button", { name: "확인" }));
-
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("dialog", { name: "서비스 기간 확인" })).not.toBeInTheDocument();
     expect(update.mock.calls[0][0].dto).toEqual(expect.objectContaining({
       startDate: "2026-11-03",
       endDate: "2026-11-18",
@@ -131,7 +134,102 @@ describe("mobile client dialog end-date slide", () => {
       expectedEndDate: "2026-11-17",
       allowBusinessDayMismatch: true,
     }));
+    expect(jest.mocked(clientsApi.previewEndDateChange)).not.toHaveBeenCalled();
+    expect(update.mock.calls[0][0].dto).not.toHaveProperty("endDateChange");
     expect(screen.queryByText(calendarChangedMessage)).not.toBeInTheDocument();
+  });
+
+  it("asks about a running service when the period question was skipped", async () => {
+    jest.useFakeTimers({
+      now: new Date("2026-11-05T12:00:00+09:00"),
+      doNotFake: [
+        "nextTick", "setImmediate", "clearImmediate", "setInterval", "clearInterval", "setTimeout", "clearTimeout",
+        "queueMicrotask", "requestAnimationFrame", "cancelAnimationFrame", "requestIdleCallback", "cancelIdleCallback",
+        "hrtime", "performance",
+      ],
+    });
+    try {
+      update.mockRejectedValueOnce({
+        response: {
+          status: 409,
+          data: {
+            ...createProblemDetails({ code: "SERVICE_RECORD_START_DATE_LOCKED", requestId: "req-start-date-lock" }),
+            startDateLock: { serviceStarted: true, recordedSessionCount: 0 },
+          },
+        },
+      });
+      await openEdit(delayed);
+      await moveStart();
+      save();
+
+      await waitFor(() => expect(update).toHaveBeenCalled());
+      const firstRequest = update.mock.calls[0][0];
+      expect(firstRequest.dto).toMatchObject({
+        startDate: "2026-11-03", endDate: "2026-11-18", allowBusinessDayMismatch: true,
+      });
+      expect(firstRequest.dto).not.toHaveProperty("startDateChangeMode");
+      expect(screen.queryByRole("dialog", { name: "서비스 기간 확인" })).not.toBeInTheDocument();
+      const started = await screen.findByRole("dialog", { name: "서비스 시작 후 변경" });
+      expect(update).toHaveBeenCalledTimes(1);
+      fireEvent.click(within(started).getByRole("button", { name: "진행" }));
+
+      await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+      expect(update).toHaveBeenLastCalledWith({
+        id: delayed.id, dto: { ...firstRequest.dto, startDateChangeMode: "CONFIRM_STARTED" },
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("still asks 서비스 기간 확인 when a typed end date changes the service-day count", async () => {
+    await openEdit(delayed);
+    await moveStart();
+    editDate("endDate", "2026-11-19");
+    save();
+
+    expect(await screen.findByRole("dialog", { name: "서비스 기간 확인" })).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("still asks when the duration changed", async () => {
+    await openEdit(delayed);
+    await moveStart();
+    await chooseFiveDays();
+    await waitFor(() => expect(endDate()).toHaveValue("2026-11-09"));
+    // Recreate the same 12 service days so only the duration guard can make this ask.
+    editDate("endDate", "2026-11-18");
+    save();
+
+    expect(await screen.findByRole("dialog", { name: "서비스 기간 확인" })).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("still asks when Saturday service changes the service-day count", async () => {
+    await openEdit(delayed);
+    await moveStart();
+    await toggleSaturday();
+    // Keep the same dates even if the Saturday switch auto-recalculates the end.
+    editDate("endDate", "2026-11-18");
+    expect(endDate()).toHaveValue("2026-11-18");
+    save();
+
+    expect(await screen.findByRole("dialog", { name: "서비스 기간 확인" })).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("asks as before when the calendar cannot count the period", async () => {
+    // The save calendar can count the new period (12 days), but not the stored year.
+    const calendar = createKrBusinessDayCalendar([], { supportedYears: [2027] });
+    refreshForSave.mockResolvedValue({ ok: true, calendar, changed: false });
+    await openEdit(delayed);
+    editDate("startDate", "2027-11-01");
+    editDate("endDate", "2027-11-16");
+    expect(endDate()).toHaveValue("2027-11-16");
+    save();
+
+    expect(await screen.findByRole("dialog", { name: "서비스 기간 확인" })).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
   });
 
   it("T3 slides a hand-typed end date on the next start edit", async () => {

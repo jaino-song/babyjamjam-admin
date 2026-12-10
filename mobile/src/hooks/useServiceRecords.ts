@@ -5,6 +5,7 @@ import type { ResetServiceRecordLinkRequest } from "@babyjamjam/shared/types/ser
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { clientQueryKeys } from "@/hooks/useClients";
+import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import { api } from "@/lib/api/client";
 import type {
     PrepareServiceRecordLinkResponse,
@@ -103,7 +104,11 @@ export function useKeepPeriodMismatch() {
             return data;
         },
         onSuccess: async (_, { clientId }) => {
-            await queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(clientId) });
+            await Promise.all([
+                queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(clientId) }),
+                queryClient.invalidateQueries({ queryKey: clientQueryKeys.lists() }),
+                queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() }),
+            ]);
         },
     });
 }
@@ -122,6 +127,8 @@ export function useFitPeriodMismatch() {
             await Promise.all([
                 queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(clientId) }),
                 queryClient.invalidateQueries({ queryKey: clientQueryKeys.detail(clientId) }),
+                queryClient.invalidateQueries({ queryKey: clientQueryKeys.lists() }),
+                queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() }),
             ]);
         },
     });

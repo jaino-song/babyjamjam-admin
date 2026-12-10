@@ -846,6 +846,7 @@ main[data-slot="main-content"]:has([data-slot="dashboard-page"]) > [data-slot="d
   gap: 5px;
 }
 .list-name,
+.list-name-text,
 .list-meta {
   min-width: 0;
   max-width: 100%;

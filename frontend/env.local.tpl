@@ -23,7 +23,7 @@ LOCAL_AUTO_LOGIN_BRANCH_NAME=
 E2E_DEV_EMAIL=
 E2E_DEV_PASSWORD=
 E2E_DEV_BRANCH_NAME=
-# Preview uses the PRODUCTION database: use a test account limited to the test branch.
+# Preview uses the shared dev database. Use a test account limited to the test branch.
 E2E_PREVIEW_EMAIL=
 E2E_PREVIEW_PASSWORD=
 E2E_PREVIEW_BRANCH_NAME=

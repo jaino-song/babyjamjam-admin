@@ -17,6 +17,14 @@ const mockPush = jest.fn();
 const mockEmptyPrices: never[] = [];
 const mockOutOfPocketPrices = [{ id: 1, duration: 15, fullPrice: "1" }];
 
+jest.mock("@/hooks/useGetAuthUser", () => ({
+  useGetAuthUser: () => ({
+    data: { id: "staff", branchId: "branch-1", role: "staff", branchRole: "staff" },
+    status: "success",
+    fetchStatus: "idle",
+    refetch: jest.fn(),
+  }),
+}));
 jest.mock("@/hooks/useBusinessDayCalendar");
 
 jest.mock("next/navigation", () => ({

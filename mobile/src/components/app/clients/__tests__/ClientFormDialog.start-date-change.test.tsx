@@ -3,7 +3,9 @@ import type { ComponentProps } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createProblemDetails } from "@babyjamjam/shared";
+import { AxiosHeaders } from "axios";
 
+import { clientsApi } from "@/features/clients/api/clients.api";
 import { useCreateClient, useUpdateClient } from "@/hooks/useClients";
 import { useOutOfPocketPriceInfos, useVoucherPriceInfos } from "@/hooks/useVoucherData";
 import { useLocale } from "@/providers/LocaleProvider";
@@ -16,6 +18,9 @@ import { ClientFormDialog } from "../ClientFormDialog";
 import { testClientSaveConfirmations } from "../save-confirmation.test-support";
 
 jest.mock("@/hooks/useBusinessDayCalendar");
+jest.mock("@/features/clients/api/clients.api", () => ({
+    clientsApi: { previewEndDateChange: jest.fn() },
+}));
 jest.mock("@/hooks/useClients", () => ({ useCreateClient: jest.fn(), useUpdateClient: jest.fn() }));
 jest.mock("@/hooks/useVoucherData", () => ({ useOutOfPocketPriceInfos: jest.fn(), useVoucherPriceInfos: jest.fn() }));
 jest.mock("@/providers/LocaleProvider", () => ({ useLocale: jest.fn() }));
@@ -128,6 +133,23 @@ describe("ClientFormDialog start-date confirmation", () => {
         jest.useFakeTimers({ now: DURING_SERVICE, doNotFake: [...FAKE_DATE_ONLY] });
         jest.resetAllMocks();
         mockedCalendarHook.mockImplementation(defaultCalendarHook);
+        jest.mocked(clientsApi.previewEndDateChange).mockImplementation(async (_id, { endDate, expectedEndDate }) => ({
+            status: 200,
+            statusText: "OK",
+            headers: {},
+            config: { headers: new AxiosHeaders() },
+            data: {
+                kind: "NONE",
+                period: {
+                    before: { startDate: client.startDate, endDate: expectedEndDate ?? null },
+                    after: { startDate: client.startDate, endDate },
+                },
+                decisionKey: null,
+                sessionCount: null,
+                refusal: null,
+                preview: null,
+            },
+        }));
         (useLocale as jest.Mock).mockReturnValue("ko");
         (useClientDialogStore as unknown as jest.Mock).mockImplementation(
             (selector: (state: { prefillName: string; clearPrefillName: jest.Mock }) => unknown) =>
@@ -449,7 +471,7 @@ describe("ClientFormDialog start-date confirmation", () => {
         expect(updateMutateAsync).not.toHaveBeenCalled();
     });
 
-    it("refuses to save from a period confirmation that opens after the edited end year becomes unsupported", async () => {
+    it("does not open a stale period confirmation when the edited end year becomes unsupported during refresh", async () => {
         const calendar = createKrBusinessDayCalendar([], { supportedYears: [2032] });
         const { refreshForSave, finishRefresh } = deferCalendarRefresh();
         mockedCalendarHook.mockReturnValue({ ...defaultCalendarHook(), calendar, refreshForSave });
@@ -464,12 +486,10 @@ describe("ClientFormDialog start-date confirmation", () => {
         expect(screen.getByText(UNSUPPORTED_YEAR_NOTICE_TEXT)).toBeInTheDocument();
         await act(async () => finishRefresh({ ok: true, calendar, changed: false }));
 
-        const question = modal("서비스 기간 확인");
-        await userEvent.setup().click(within(question).getByRole("button", { name: "확인" }));
-
         expect(updateMutateAsync).not.toHaveBeenCalled();
+        expect(clientsApi.previewEndDateChange).not.toHaveBeenCalled();
         expect(refreshForSave).toHaveBeenCalledTimes(1);
-        expect(question).not.toBeInTheDocument();
+        expect(screen.queryByRole("dialog", { name: "서비스 기간 확인" })).not.toBeInTheDocument();
         expect(button("저장")).toBeDisabled();
     });
 

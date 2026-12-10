@@ -5,6 +5,8 @@ import { useClientWizardStore } from "@/stores/client-wizard-store";
 
 import type { Client } from "@/lib/client/types";
 
+import { clientsApi } from "@/features/clients/api/clients.api";
+
 import NewClientPage from "./page";
 
 const mockCreateClient = jest.fn();
@@ -15,7 +17,20 @@ let mockOutOfPocketPrices: Array<{ id: number; duration: number; fullPrice: stri
 let mockSearchParams = new URLSearchParams();
 let mockEditingClient: Client | undefined;
 
+jest.mock("@/hooks/useGetAuthUser", () => ({
+  useGetAuthUser: () => ({
+    data: { id: "staff", branchId: "branch-1", role: "staff", branchRole: "staff" },
+    status: "success",
+    fetchStatus: "idle",
+    refetch: jest.fn(),
+  }),
+}));
 jest.mock("@/hooks/useBusinessDayCalendar");
+
+jest.mock("@/features/clients/api/clients.api", () => {
+  const a = jest.requireActual("@/features/clients/api/clients.api");
+  return { ...a, clientsApi: { ...a.clientsApi, previewEndDateChange: jest.fn() } };
+});
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush }),
@@ -321,6 +336,19 @@ describe("mobile client wizard edit saves do not write back a stale snapshot", (
     });
 
     it("sends a price the table fills in after staff touched a price driver", async () => {
+      (clientsApi.previewEndDateChange as jest.Mock).mockResolvedValue({
+        data: {
+          kind: "NONE",
+          decisionKey: null,
+          period: {
+            before: { startDate: "2026-11-02", endDate: "2026-11-13" },
+            after: { startDate: "2026-11-02", endDate: "2026-11-16" },
+          },
+          sessionCount: null,
+          refusal: null,
+          preview: null,
+        },
+      });
       // The table is not loaded yet when staff change the end date, so the later fill is a re-pricing.
       mockOutOfPocketPrices = [];
       mockSearchParams = new URLSearchParams("clientId=7");

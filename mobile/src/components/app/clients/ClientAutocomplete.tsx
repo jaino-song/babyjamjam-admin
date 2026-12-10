@@ -9,7 +9,7 @@ import { useLocale } from "@/providers/LocaleProvider";
 import { t } from "@/lib/i18n/translations";
 import type { Client } from "@/lib/client/types";
 import { useClientDialogStore } from "@/stores/client-dialog-store";
-import { matchesSearchQuery } from "@/lib/search/korean-search";
+import { findKoreanMatchIndex, matchesSearchQuery } from "@/lib/search/korean-search";
 
 import type { SlotMessage } from "@/lib/validations/field-message";
 import { Autocomplete } from "@/components/app/ui/Autocomplete";
@@ -154,6 +154,11 @@ export function ClientAutocomplete({
                     ) : null
                 }
                 filter={(c, q) => matchesSearchQuery(q, [c.name, c.phone, c.address])}
+                getMatchRank={(c, q) => {
+                    const index = findKoreanMatchIndex(c.name, q);
+                    if (index === 0) return 0;
+                    return index > 0 ? 1 : 2;
+                }}
                 placeholder={placeholder ?? t(locale, "contract-msg.client-search-placeholder")}
                 label={label}
                 required={required}

@@ -1,4 +1,4 @@
-import type { ServiceStatus, UpdateClientDto } from "@/lib/client/types";
+import type { ClientAllocationWrite, LegacyRecordBinding, ServiceStatus, UpdateClientDto } from "@/lib/client/types";
 
 /**
  * What the mobile client edit forms send to `PATCH /clients/:id`.
@@ -17,6 +17,9 @@ import type { ServiceStatus, UpdateClientDto } from "@/lib/client/types";
 /** What the backend answers when `expectedEndDate` no longer matches the stored end date. */
 export const CLIENT_END_DATE_CHANGED_MESSAGE =
     "그동안 서비스 종료일이 바뀌어 저장하지 않았어요. 창을 닫고 다시 열어 최신 정보로 수정해 주세요.";
+
+export const CLIENT_END_DATE_WITH_CAREGIVER_MESSAGE =
+    "종료일 변경과 제공인력 변경은 따로 저장해 주세요.";
 
 export const END_DATE_CHANGED_PROBLEM_CODE = "SERVICE_RECORD_WRITE_TARGET_CHANGED";
 
@@ -107,18 +110,21 @@ export interface BuildClientUpdatePayloadInput {
     current: ClientUpdateFormFields;
     /** Set after the user confirmed a service period whose length differs from its business days. */
     allowBusinessDayMismatch?: boolean;
+    allocation?: ClientAllocationWrite & { expectedAllocationVersion: string; legacyRecordBinding?: LegacyRecordBinding };
 }
 
 export function buildClientUpdatePayload({
     baseline,
     current,
     allowBusinessDayMismatch,
+    allocation,
 }: BuildClientUpdatePayloadInput): UpdateClientDto {
     const baselineFields = serializeClientUpdateFields(baseline);
     const currentFields = serializeClientUpdateFields(current);
 
     const payload: Record<string, unknown> = {};
     for (const key of Object.keys(currentFields) as Array<keyof UpdateClientDto>) {
+        if (allocation && (key === "primaryEmployeeId" || key === "secondaryEmployeeId")) continue;
         const value = currentFields[key];
         if (value === undefined || value === baselineFields[key]) continue;
         payload[key] = value;
@@ -132,7 +138,16 @@ export function buildClientUpdatePayload({
         if (allowBusinessDayMismatch) payload.allowBusinessDayMismatch = true;
     }
 
-    return payload as UpdateClientDto;
+    if (!allocation) return payload as UpdateClientDto;
+
+    // The backend rejects either legacy key even with a null value. Copy only allocation fields.
+    const {
+        fetalType, babyCount, providers, voucherIssuanceYear, babyAssignments, expectedAllocationVersion, legacyRecordBinding,
+    } = allocation;
+    return {
+        ...payload, fetalType, babyCount, providers, voucherIssuanceYear, babyAssignments, expectedAllocationVersion,
+        ...(legacyRecordBinding ? { legacyRecordBinding } : {}),
+    };
 }
 
 /** Splits a remembered start-date-change body: the backend refuses a start change and a caregiver change in one request. */
@@ -140,6 +155,8 @@ export function splitEmployeeChangeFromStartDateChange(dto: UpdateClientDto): {
     startDateDto: UpdateClientDto;
     employeeDto: UpdateClientDto | null;
 } {
+    if (dto.providers !== undefined) return { startDateDto: dto, employeeDto: null };
+
     const startDateDto = { ...dto };
     delete startDateDto.primaryEmployeeId;
     delete startDateDto.secondaryEmployeeId;

@@ -2,6 +2,8 @@ import { test, expect, type Page } from "@playwright/test";
 import path from "node:path";
 import fs from "node:fs";
 
+import { installDashboardDueFixture, type DashboardDueRow } from "./helpers/dashboard-due-fixture";
+
 /**
  * Visual verification of the mobile-ui-ethereal-seahorse animation plan.
  * Captures screenshots at rest and during transitions; also asserts computed
@@ -95,19 +97,21 @@ const ANALYTICS = {
 };
 
 async function mockBaseRoutes(page: Page) {
-  await page.route("**/api/clients/analytics", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify(ANALYTICS),
-    })
-  );
+  const asOf = "2026-06-10";
+  const rows = CLIENTS_LIST.map((client): DashboardDueRow => ({
+    ...client,
+    birthDate: null,
+    bookingConfirmedAt: "2026-06-09T03:00:00Z",
+    fullPrice: client.fullPrice?.toString() ?? null,
+    grant: client.grant?.toString() ?? null,
+    actualPrice: client.actualPrice?.toString() ?? null,
+    serviceStatus: client.serviceStatus === "replacement_requested" ? "replacement_requested" : "active",
+    documentStatus: client.documentStatus === "opened" ? "opened" : null,
+    startDate: asOf,
+    due: { group: "starting", date: asOf, businessDaysLeft: 0 },
+  }));
+  await installDashboardDueFixture(page, { asOf, pages: [rows], stats: ANALYTICS });
   await page.route("**/api/clients*", async (route) => {
-    const url = route.request().url();
-    if (url.includes("/api/clients/analytics")) {
-      await route.fallback();
-      return;
-    }
     await route.fulfill({
       status: 200,
       contentType: "application/json",

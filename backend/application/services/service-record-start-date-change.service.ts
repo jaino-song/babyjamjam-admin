@@ -28,10 +28,13 @@ interface StartDateChangeParams {
     branchId: string;
     clientId: number;
     decision: StartDateChangeDecision;
+    datePolicy: "consecutive" | "slide";
     newStartDate: Date | null;
     actorUserId?: string | null;
     calendar: KrBusinessDayCalendar;
     previousServiceDays: ServiceDayFlags;
+    /** Validates the merged schedule periods before they are written. */
+    validateCorrectedPeriods?: (periods: readonly CorrectedSchedulePeriod[]) => Promise<void>;
     /** The allocation save validates the corrected schedule and publishes its final membership. */
     allocationSave?: {
         clientPeriod: ServiceDayFlags & { endDate: Date | null };
@@ -105,6 +108,7 @@ export class ServiceRecordStartDateChangeService {
             }
         }
         const periods = [...sharedPeriods.values()];
+        await params.validateCorrectedPeriods?.(periods);
         await params.allocationSave?.beforePeriodWrite(periods);
         if (householdEnd) {
             await tx.client.updateMany({ where: { id: clientId, branchId }, data: { endDate: householdEnd } });
@@ -216,7 +220,8 @@ export class ServiceRecordStartDateChangeService {
             return { dates, caseEnd, originalDates, dayDates };
         };
         const previousStart = record.startDate ?? decision.previousStartDate;
-        const slid = !restart && previousStart ? trySlide(toIsoDate(previousStart)) : null;
+        const slid = !restart && params.datePolicy === "slide" && previousStart
+            ? trySlide(toIsoDate(previousStart)) : null;
         const dates = slid?.dates
             ?? Array.from({ length: total ?? 0 }, (_, index) => calendar.calcEndDateBusinessDays(start, index + 1));
         const lastDate = dates[dates.length - 1];

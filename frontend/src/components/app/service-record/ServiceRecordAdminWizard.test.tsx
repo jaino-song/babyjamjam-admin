@@ -2,6 +2,7 @@ import { adminServiceRecordEditApi } from "@/features/service-records/api/admin-
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { createKrBusinessDayCalendar, KR_BUILTIN_CALENDAR as KR_BUILTIN_CALENDAR_FOR_TEST, KR_BUILTIN_HOLIDAYS } from "@/lib/date/business-days";
 import { subscribeServiceRecordCaseChanges } from "@/features/service-records/case-events";
+import { publishServiceRecordRevisionSync } from "@/features/service-records/revision-sync";
 import { AdminServiceRecordEditApiError } from "@/features/service-records/types";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
@@ -23,6 +24,10 @@ import type { AdminServiceRecordEditChanges, AdminServiceRecordEditState } from 
 jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("@/features/service-records/case-events", () => ({
     subscribeServiceRecordCaseChanges: jest.fn(() => () => undefined),
+}));
+jest.mock("@/features/service-records/revision-sync", () => ({
+    ...jest.requireActual("@/features/service-records/revision-sync"),
+    publishServiceRecordRevisionSync: jest.fn(),
 }));
 jest.mock("@babyjamjam/shared/utils/service-record-schedule", () => {
     const actual = jest.requireActual("@babyjamjam/shared/utils/service-record-schedule");
@@ -568,8 +573,8 @@ describe("per-session administrator editing", () => {
             assignmentId: "assignment-7", scheduleId: 7, employeeId: 7, provenanceVersion: "projection-1",
         })), blockingReasons: [] },
     } as unknown as AdminServiceRecordEditorOverview;
-    function open() {
-        const result = render(<ServiceRecordAdminWizard clientId="42" overview={sessionOverview} initialDraftState={{ ...makeDraftState(), draft: null }} />);
+    function open(overview = sessionOverview) {
+        const result = render(<ServiceRecordAdminWizard clientId="42" overview={overview} initialDraftState={{ ...makeDraftState(), draft: null }} />);
         fireEvent.click(result.container.querySelectorAll('[data-slot="day"]')[0]);
         return result;
     }
@@ -643,6 +648,7 @@ describe("per-session administrator editing", () => {
     beforeEach(() => {
         jest.mocked(subscribeServiceRecordCaseChanges).mockReset();
         jest.mocked(subscribeServiceRecordCaseChanges).mockImplementation(() => () => undefined);
+        jest.mocked(publishServiceRecordRevisionSync).mockClear();
         // The server stores what was sent; date moves add a serviceDate override per moved session.
         sentChanges = {};
         movedDates = {};
@@ -932,7 +938,7 @@ describe("per-session administrator editing", () => {
             adminServiceRecordEditApi.discardDraft, adminServiceRecordEditApi.confirmDraft]
             .reduce((count, method) => count + jest.mocked(method).mock.calls.length, 0);
         expect(requestCount).toBeLessThanOrEqual(4);
-        expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 2);
+        expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 2, { householdDisplay: true });
     });
 
     it("opens a loading preview immediately and marks only preparation as busy on the commit button", async () => {
@@ -1002,14 +1008,28 @@ describe("per-session administrator editing", () => {
         });
         expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledTimes(1);
         expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledWith("draft-1", 1, {}, undefined, undefined, [{ sessionIndex: 3, toDate: "2026-09-10", shiftFollowing: false }]);
-        expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 2);
+        expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 2, { householdDisplay: true });
         expect(adminServiceRecordEditApi.confirmDraft).not.toHaveBeenCalled();
 
         confirmInPreview();
         await waitFor(() => expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledTimes(1));
-        expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledWith("draft-1", 2, "preview-confirm-1", expect.any(String));
+        expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledWith("draft-1", 2, "preview-confirm-1", expect.any(String), { householdDisplay: true });
         await waitFor(() => expect(screen.queryByRole("button", { name: "수정 확정" })).not.toBeInTheDocument());
         expect(screen.queryByRole("button", { name: "수정 취소" })).not.toBeInTheDocument();
+    });
+
+    it("declares household display support on preview and confirm", async () => {
+        const { container } = open();
+        editNote(container);
+        acceptEdit();
+        await screen.findByRole("button", { name: "수정 확정" });
+
+        await startCommit();
+        confirmInPreview();
+        await waitFor(() => expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledTimes(1));
+
+        expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 1, { householdDisplay: true });
+        expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledWith("draft-1", 1, "preview-confirm-1", expect.any(String), { householdDisplay: true });
     });
 
     it("discards the draft and keeps the local edits when the preview is closed", async () => {
@@ -1110,18 +1130,64 @@ describe("per-session administrator editing", () => {
     });
 
     describe("the reload after this tab's own 수정 확정", () => {
-        async function confirmWithHeldRefresh(refreshOutcome: "resolve" | "reject") {
+        function stageNote() {
+            const result = open();
+            editNote(result.container);
+            return result;
+        }
+
+        const movedDate = "2026-09-10";
+        const serverDate = "2026-09-11";
+        const originalDate = "2026.09.09";
+        const lastSessionCard = (container: HTMLElement) => container.querySelectorAll('[data-slot="day"]')[2];
+
+        function overviewWithMovedSession(serviceDate: string): AdminServiceRecordEditorOverview {
+            const { record, scheduleProjection } = sessionOverview;
+            if (!record || !scheduleProjection) throw new Error("Missing session fixture");
+            return {
+                ...sessionOverview,
+                record: {
+                    ...record,
+                    endDate: serviceDate,
+                    sessions: record.sessions.map((session) => session.sessionIndex === 3 ? { ...session, serviceDate } : session),
+                },
+                scheduleProjection: {
+                    ...scheduleProjection,
+                    entries: scheduleProjection.entries.map((entry) => entry.sessionIndex === 3 ? { ...entry, serviceDate } : entry),
+                },
+                adminEditConfirmedAtBySession: [{ sessionIndex: 3, confirmedAt: confirmResult.confirmedAt }],
+            };
+        }
+
+        function stageDateMove() {
+            movedDates = { 3: movedDate };
+            jest.mocked(adminServiceRecordEditApi.previewDraft).mockResolvedValue({
+                ...confirmPreviewResponse,
+                draftVersion: 2,
+                contentChanges: { headerChanged: false, changedSessionIndexes: [3] },
+            } as Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>);
+            const result = render(<ServiceRecordAdminWizard clientId="42" overview={sessionOverview} initialDraftState={{ ...makeDraftState(), draft: null }} />);
+            fireEvent.click(lastSessionCard(result.container));
+            pickDate(result.container, "3회차", "10일");
+            return result;
+        }
+
+        async function confirmWithHeldRefresh(
+            refreshOutcome: "resolve" | "reject",
+            stageEdit = stageNote,
+            refreshedOverview: AdminServiceRecordEditorOverview = {
+                ...sessionOverview,
+                adminEditConfirmedAtBySession: [{ sessionIndex: 1, confirmedAt: "2026-11-11T00:00:00Z" }],
+            },
+        ) {
             let settleEditor!: () => void;
             const editorLoaded = new Promise<void>((resolve) => { settleEditor = resolve; });
             global.fetch = jest.fn().mockImplementation(async () => {
                 await editorLoaded;
                 if (refreshOutcome === "reject") throw new Error("network");
-                return { ok: true, json: async () => ({ ...sessionOverview,
-                    adminEditConfirmedAtBySession: [{ sessionIndex: 1, confirmedAt: "2026-11-11T00:00:00Z" }],
-                }) };
+                return { ok: true, json: async () => ({ ...refreshedOverview }) };
             });
-            const result = open();
-            editNote(result.container);
+            const result = stageEdit();
             acceptEdit();
             await screen.findByRole("button", { name: "수정 확정" });
             await startCommit();
@@ -1159,6 +1225,86 @@ describe("per-session administrator editing", () => {
 
             expect(await screen.findByText("수정은 저장되었습니다. 최신 기록을 다시 불러와 주세요.")).toBeInTheDocument();
             expect(screen.getByRole("button", { name: "최신 기록 불러오기" })).toBeEnabled();
+        });
+
+        it("keeps the confirmed date on the card while the refresh is still loading", async () => {
+            const { container, settleEditor } = await confirmWithHeldRefresh("resolve", stageDateMove, overviewWithMovedSession(movedDate));
+
+            expect(lastSessionCard(container)).toHaveTextContent("2026.09.10");
+            expect(lastSessionCard(container)).toHaveTextContent("수정 완료");
+            expect(lastSessionCard(container)).not.toHaveTextContent(originalDate);
+
+            await act(async () => { settleEditor(); });
+
+            expect(screen.getByRole("button", { name: "기본정보 수정" })).toBeEnabled();
+            expect(lastSessionCard(container)).toHaveTextContent("2026.09.10");
+            expect(lastSessionCard(container)).toHaveTextContent("수정 완료");
+        });
+
+        it("shows the server's values once the refreshed overview lands", async () => {
+            const { container, settleEditor } = await confirmWithHeldRefresh("resolve", stageDateMove, overviewWithMovedSession(serverDate));
+
+            await act(async () => { settleEditor(); });
+
+            expect(lastSessionCard(container)).toHaveTextContent("2026.09.11");
+            expect(lastSessionCard(container)).not.toHaveTextContent("2026.09.10");
+            expect(lastSessionCard(container)).toHaveTextContent("수정 완료");
+        });
+
+        it("keeps the confirmed date when the refresh fails, until the manual reload lands", async () => {
+            const { container, settleEditor } = await confirmWithHeldRefresh("reject", stageDateMove);
+            jest.mocked(global.fetch).mockResolvedValueOnce({ ok: true, json: async () => overviewWithMovedSession(serverDate) } as Response);
+
+            await act(async () => { settleEditor(); });
+
+            expect(screen.getByText("수정은 저장되었습니다. 최신 기록을 다시 불러와 주세요.")).toBeInTheDocument();
+            expect(lastSessionCard(container)).toHaveTextContent("2026.09.10");
+            expect(lastSessionCard(container)).toHaveTextContent("수정 완료");
+            expect(lastSessionCard(container)).not.toHaveTextContent(originalDate);
+
+            fireEvent.click(screen.getByRole("button", { name: "최신 기록 불러오기" }));
+            await waitFor(() => expect(screen.queryByRole("button", { name: "최신 기록 불러오기" })).not.toBeInTheDocument());
+
+            expect(lastSessionCard(container)).toHaveTextContent("2026.09.11");
+            expect(lastSessionCard(container)).not.toHaveTextContent("2026.09.10");
+            expect(lastSessionCard(container)).toHaveTextContent("수정 완료");
+        });
+
+        it("shows the confirmed session's day page as saved after a failed refresh", async () => {
+            const { container, settleEditor } = await confirmWithHeldRefresh("reject");
+
+            await act(async () => { settleEditor(); });
+            fireEvent.click(container.querySelectorAll('[data-slot="day"]')[0]);
+
+            expect(screen.getByRole("group", { name: /기타 서비스/ })).toHaveTextContent("수정된 서비스");
+            expect(container.querySelector('[data-component$="_body_submitted-badge"]')).toHaveTextContent("수정 완료");
+            expect(container.querySelector('[data-slot="old-value"]')).toBeNull();
+            expect(container.querySelector('[data-slot="new-value"]')).toBeNull();
+        });
+
+        it("shows no confirmed overlay for a no_changes result", async () => {
+            jest.mocked(adminServiceRecordEditApi.confirmDraft).mockResolvedValue({
+                ...confirmResult, status: "no_changes",
+            } as Awaited<ReturnType<typeof adminServiceRecordEditApi.confirmDraft>>);
+            const { container, settleEditor } = await confirmWithHeldRefresh("resolve", stageDateMove, sessionOverview);
+
+            expect(lastSessionCard(container)).toHaveTextContent(originalDate);
+            expect(lastSessionCard(container)).not.toHaveTextContent("2026.09.10");
+
+            await act(async () => { settleEditor(); });
+        });
+
+        it("does not treat the confirmed overlay as a pending edit", async () => {
+            const { container, settleEditor } = await confirmWithHeldRefresh("resolve", stageDateMove, overviewWithMovedSession(movedDate));
+
+            expect(container.querySelectorAll('[data-slot="day"]')).toHaveLength(3);
+            for (const card of container.querySelectorAll('[data-slot="day"]')) {
+                expect(card).not.toHaveTextContent("수정중");
+            }
+            expect(screen.queryByRole("button", { name: "수정 확정" })).not.toBeInTheDocument();
+            expect(screen.queryByRole("button", { name: "수정 취소" })).not.toBeInTheDocument();
+
+            await act(async () => { settleEditor(); });
         });
     });
 
@@ -1647,8 +1793,12 @@ describe("per-session administrator editing", () => {
         });
     });
 
-    it("retries an unknown confirmation result with exactly the same request", async () => {
-        jest.mocked(adminServiceRecordEditApi.confirmDraft).mockRejectedValueOnce(new Error("network"));
+    it.each([
+        [new Error("network"), "저장 결과를 확인하지 못했습니다. 수정사항은 이 화면에 남아 있어요."],
+        [new AdminServiceRecordEditApiError(500, {}), "저장 결과를 확인하지 못했습니다. 수정사항은 이 화면에 남아 있어요."],
+        [new AdminServiceRecordEditApiError(503, {}), "서버 응답이 늦어 저장을 확인하지 못했어요. 잠시 후 다시 시도해 주세요. 수정사항은 이 화면에 남아 있어요."],
+    ] as const)("retries an unknown confirmation result (%p) with exactly the same request", async (failure, message) => {
+        jest.mocked(adminServiceRecordEditApi.confirmDraft).mockRejectedValueOnce(failure);
         const { container } = open();
         editNote(container);
         acceptEdit();
@@ -1657,7 +1807,7 @@ describe("per-session administrator editing", () => {
         confirmInPreview();
         await waitFor(() => expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledTimes(1));
         await waitFor(() => expect(within(previewDialog()).getByRole("button", { name: "수정 확정" })).toBeEnabled());
-        expect(within(previewDialog()).getByText("저장 결과를 확인하지 못했습니다. 수정사항은 이 화면에 남아 있어요.")).toBeInTheDocument();
+        expect(within(previewDialog()).getByText(message)).toBeInTheDocument();
         confirmInPreview();
         await waitFor(() => expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledTimes(2));
         const calls = jest.mocked(adminServiceRecordEditApi.confirmDraft).mock.calls;
@@ -1910,13 +2060,92 @@ describe("per-session administrator editing", () => {
     });
 
     describe("refresh modal", () => {
-        async function openWithPending() {
-            const result = open();
+        async function openWithPending(overview?: AdminServiceRecordEditorOverview) {
+            const result = open(overview);
             editNote(result.container);
             acceptEdit();
             await screen.findByRole("button", { name: "수정 확정" });
             return result;
         }
+
+        async function confirmHouseholdPreview() {
+            const period = {
+                before: { startDate: "2026-07-10", endDate: "2026-07-14" },
+                after: { startDate: "2026-07-10", endDate: "2026-07-15" },
+            };
+            jest.mocked(adminServiceRecordEditApi.previewDraft).mockResolvedValueOnce({
+                ...confirmPreviewResponse,
+                household: {
+                    client: period,
+                    schedules: [],
+                    records: ["case-1", "case-2", "case-3"].map((caseId) => ({
+                        record: { caseId, babyName: null }, edited: caseId === "case-1",
+                        fingerprint: `${caseId}-fingerprint`, period, assignmentPeriods: [], storesPlan: false,
+                    })),
+                },
+            } as Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>);
+            await openWithPending();
+            await startCommit();
+            confirmInPreview();
+            await waitFor(() => expect(screen.getByRole("button", { name: "기본정보 수정" })).toBeEnabled());
+        }
+
+        it("labels the other record of a household by its rank in the confirmation dialog", async () => {
+            const period = {
+                before: { startDate: "2026-07-10", endDate: "2026-07-14" },
+                after: { startDate: "2026-07-10", endDate: "2026-07-15" },
+            };
+            jest.mocked(adminServiceRecordEditApi.previewDraft).mockResolvedValueOnce({
+                ...confirmPreviewResponse,
+                household: {
+                    client: period,
+                    schedules: [],
+                    records: ["case-1", "case-2"].map((caseId) => ({
+                        record: { caseId, babyName: null }, edited: caseId === "case-1",
+                        fingerprint: `${caseId}-fingerprint`, period, assignmentPeriods: [], storesPlan: false,
+                    })),
+                },
+            } as Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>);
+            await openWithPending({
+                ...sessionOverview,
+                cases: [{
+                    caseId: "case-2", babyId: "baby-2", rank: 2, babyCount: 2, legacyName: null,
+                    retired: false, status: "IN_PROGRESS", assignees: [], totalSessions: 3, submittedSessions: 0,
+                }],
+            });
+            await startCommit();
+
+            const dialog = within(previewDialog());
+            expect(dialog.getByText(/^둘째 기록지 기간/)).toBeInTheDocument();
+            expect(dialog.queryByText(/^다른 아기 기록지 기간/)).not.toBeInTheDocument();
+        });
+
+        it("announces each sibling after a household confirm", async () => {
+            jest.mocked(adminServiceRecordEditApi.confirmDraft).mockResolvedValueOnce({
+                ...confirmResult,
+                status: "confirmed",
+                documentStatus: "waiting_for_completion",
+                siblings: [
+                    { caseId: "case-2", caseVersion: 4, revisionId: null, revisionNumber: null, documentStatus: "not_required" },
+                    { caseId: "case-3", caseVersion: 7, revisionId: null, revisionNumber: null, documentStatus: "not_required" },
+                ],
+            });
+            await confirmHouseholdPreview();
+
+            expect(jest.mocked(publishServiceRecordRevisionSync).mock.calls).toEqual([
+                [{ caseId: "case-1", caseVersion: 2 }],
+                [{ caseId: "case-2", caseVersion: 4 }],
+                [{ caseId: "case-3", caseVersion: 7 }],
+            ]);
+        });
+
+        it("announces only the edited record when the confirm has no siblings", async () => {
+            await confirmHouseholdPreview();
+
+            expect(jest.mocked(publishServiceRecordRevisionSync).mock.calls).toEqual([
+                [{ caseId: "case-1", caseVersion: 2 }],
+            ]);
+        });
 
         it("opens a blocking modal for a newer case version and 확인 reloads and clears the pending edits", async () => {
             const { container } = await openWithPending();
@@ -2164,6 +2393,7 @@ describe("per-session administrator editing", () => {
             expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정중");
             expect(screen.getByRole("button", { name: "수정 확정" })).toBeEnabled();
             expect(global.fetch).not.toHaveBeenCalled();
+            expect(adminServiceRecordEditApi.discardDraft).not.toHaveBeenCalled();
         });
 
         it.each([
@@ -2180,6 +2410,157 @@ describe("per-session administrator editing", () => {
             expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정중");
             await waitFor(() => expect(screen.getByRole("button", { name: "수정 확정" })).toBeEnabled());
             expect(global.fetch).not.toHaveBeenCalled();
+        });
+
+        const siblingReason = { code: "HOUSEHOLD_SIBLING_BLOCKED", record: { caseId: "case-2", babyName: "둘째아기" } };
+        const siblingRefusal = { code: "REQUEST_CONFLICT", blockingReasons: [siblingReason] };
+        const siblingRefusalMessage = "같은 가정의 기록지에 이 변경을 함께 적용할 수 없어요 (둘째아기). 수정사항은 이 화면에 남아 있어요.";
+        const staleMessage = "확인하는 사이에 관련 정보가 바뀌어 이 확인이 취소되었어요. 수정 확정을 다시 눌러 바뀐 내용을 확인해 주세요. 수정사항은 이 화면에 남아 있어요.";
+
+        it("explains a stale confirm inline, discards the preview draft and keeps the edits", async () => {
+            jest.mocked(adminServiceRecordEditApi.confirmDraft).mockRejectedValue(new AdminServiceRecordEditApiError(409, { code: "REQUEST_STALE" }));
+            const { container } = await openWithPending();
+            await startCommit();
+            jest.mocked(adminServiceRecordEditApi.getDraft).mockResolvedValue(unchangedSource);
+            confirmInPreview();
+
+            const alert = await screen.findByRole("alert");
+            expect(alert.textContent).toBe(staleMessage);
+            expect(alert).not.toHaveTextContent(closedDraftMessage);
+            expect(screen.queryByRole("dialog", { name: "수정 내용 확인" })).not.toBeInTheDocument();
+            expect(screen.queryByRole("dialog", { name: refreshModalTitle })).not.toBeInTheDocument();
+            expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정중");
+            expect(screen.getByRole("button", { name: "수정 확정" })).toBeEnabled();
+            expect(adminServiceRecordEditApi.discardDraft).toHaveBeenCalledTimes(1);
+            expect(adminServiceRecordEditApi.discardDraft).toHaveBeenCalledWith(confirmPreviewResponse.draftId, confirmPreviewResponse.draftVersion);
+        });
+
+        it("opens the refresh modal for a stale confirm when the record itself changed", async () => {
+            jest.mocked(adminServiceRecordEditApi.confirmDraft).mockRejectedValue(new AdminServiceRecordEditApiError(409, { code: "REQUEST_STALE" }));
+            await openWithPending();
+            await startCommit();
+            jest.mocked(adminServiceRecordEditApi.getDraft).mockResolvedValue(changedSource);
+            confirmInPreview();
+
+            await screen.findByRole("dialog", { name: refreshModalTitle });
+        });
+
+        it("shows the refusal lines when a stale body also carries blocking reasons", async () => {
+            jest.mocked(adminServiceRecordEditApi.confirmDraft).mockRejectedValue(new AdminServiceRecordEditApiError(409, {
+                code: "REQUEST_STALE",
+                blockingReasons: [siblingReason],
+            }));
+            await openWithPending();
+            await startCommit();
+            confirmInPreview();
+
+            const alert = await screen.findByRole("alert");
+            expect(alert.textContent).toBe(siblingRefusalMessage);
+            expect(alert).not.toHaveTextContent(staleMessage);
+        });
+
+        it("previews again on the next 수정 확정 after a stale confirm", async () => {
+            jest.mocked(adminServiceRecordEditApi.confirmDraft).mockRejectedValue(new AdminServiceRecordEditApiError(409, { code: "REQUEST_STALE" }));
+            await openWithPending();
+            await startCommit();
+            confirmInPreview();
+
+            await screen.findByText(staleMessage);
+            expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledTimes(1);
+            await startCommit();
+            expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledTimes(2);
+        });
+
+        it("explains a sibling refusal inline and discards the preview draft without losing the edits", async () => {
+            jest.mocked(adminServiceRecordEditApi.confirmDraft).mockRejectedValue(new AdminServiceRecordEditApiError(409, siblingRefusal));
+            const { container } = await openWithPending();
+            await startCommit();
+            confirmInPreview();
+
+            const alert = await screen.findByRole("alert");
+            expect(alert.textContent).toBe(siblingRefusalMessage);
+            expect(alert).not.toHaveTextContent(closedDraftMessage);
+            expect(screen.queryByRole("dialog", { name: "수정 내용 확인" })).not.toBeInTheDocument();
+            expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정중");
+            expect(screen.getByRole("button", { name: "수정 확정" })).toBeEnabled();
+            expect(adminServiceRecordEditApi.discardDraft).toHaveBeenCalledWith("draft-1", 1);
+        });
+
+        it("uses the sibling's case rank instead of its name when the overview lists it", async () => {
+            jest.mocked(adminServiceRecordEditApi.confirmDraft).mockRejectedValue(new AdminServiceRecordEditApiError(409, siblingRefusal));
+            await openWithPending({
+                ...sessionOverview,
+                cases: [{
+                    caseId: "case-2", babyId: "baby-2", rank: 2, babyCount: 2, legacyName: null,
+                    retired: false, status: "IN_PROGRESS", assignees: [], totalSessions: 3, submittedSessions: 0,
+                }],
+            });
+            await startCommit();
+            confirmInPreview();
+
+            expect((await screen.findByRole("alert")).textContent).toBe(
+                "같은 가정의 기록지에 이 변경을 함께 적용할 수 없어요 (둘째). 수정사항은 이 화면에 남아 있어요.",
+            );
+        });
+
+        it.each([
+            {
+                name: "the overlap found during confirm",
+                body: { code: "EMPLOYEE_SCHEDULE_OVERLAP" },
+                message: "바뀌는 기간이 이 고객의 다른 제공인력 일정과 겹쳐요. 수정사항은 이 화면에 남아 있어요.",
+            },
+            {
+                name: "a refusal with only an unknown reason",
+                body: { code: "REQUEST_CONFLICT", blockingReasons: [{ code: "UNKNOWN_X" }] },
+                message: "지금은 이 수정을 확정할 수 없어요. 수정사항은 이 화면에 남아 있어요.",
+            },
+            {
+                name: "multiple reasons without the unknown reason",
+                body: {
+                    code: "REQUEST_CONFLICT",
+                    blockingReasons: [siblingReason, { code: "LOCKED_SESSION_DATE_CHANGED", sessionIndex: 3 }, { code: "UNKNOWN_X" }],
+                },
+                message: "같은 가정의 기록지에 이 변경을 함께 적용할 수 없어요 (둘째아기). 작성이 끝났거나 제출된 회차는 제공일을 바꿀 수 없어요 (3회차). 수정사항은 이 화면에 남아 있어요.",
+            },
+        ])("explains $name inline", async ({ body, message }) => {
+            jest.mocked(adminServiceRecordEditApi.confirmDraft).mockRejectedValue(new AdminServiceRecordEditApiError(409, body));
+            await openWithPending();
+            await startCommit();
+            confirmInPreview();
+
+            expect((await screen.findByRole("alert")).textContent).toBe(message);
+        });
+
+        it("waits for best-effort discard before showing the refusal and keeps the edits if discard rejects", async () => {
+            jest.mocked(adminServiceRecordEditApi.confirmDraft).mockRejectedValue(new AdminServiceRecordEditApiError(409, siblingRefusal));
+            let rejectDiscard!: (error: Error) => void;
+            jest.mocked(adminServiceRecordEditApi.discardDraft).mockReturnValueOnce(new Promise((_resolve, reject) => {
+                rejectDiscard = reject;
+            }));
+            const { container } = await openWithPending();
+            await startCommit();
+            confirmInPreview();
+
+            await waitFor(() => expect(adminServiceRecordEditApi.discardDraft).toHaveBeenCalledWith("draft-1", 1));
+            expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+            expect(screen.getByRole("button", { name: "수정 확정" })).toBeDisabled();
+            await act(async () => { rejectDiscard(new Error("network")); });
+
+            expect((await screen.findByRole("alert")).textContent).toBe(siblingRefusalMessage);
+            expect(container.querySelectorAll('[data-slot="day"]')[0]).toHaveTextContent("수정중");
+            expect(screen.getByRole("button", { name: "수정 확정" })).toBeEnabled();
+        });
+
+        it("opens the refresh modal instead of explaining a sibling refusal when the source changed", async () => {
+            jest.mocked(adminServiceRecordEditApi.confirmDraft).mockRejectedValue(new AdminServiceRecordEditApiError(409, siblingRefusal));
+            await openWithPending();
+            await startCommit();
+            jest.mocked(adminServiceRecordEditApi.getDraft).mockResolvedValue(changedSource);
+            confirmInPreview();
+
+            await screen.findByRole("dialog", { name: refreshModalTitle });
+            expect(screen.queryByText(siblingRefusalMessage)).not.toBeInTheDocument();
+            expect(adminServiceRecordEditApi.discardDraft).not.toHaveBeenCalled();
         });
     });
 

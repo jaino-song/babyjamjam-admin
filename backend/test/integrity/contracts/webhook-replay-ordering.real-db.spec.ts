@@ -28,7 +28,8 @@ import { RowTracker } from "../helpers/tracker";
  * set of side effects, and an event without a usable timestamp must not be able
  * to overwrite a newer terminal status. Only vendors/caches are stubbed (see
  * `contracts-fixture.ts`); the completion claim, the status CAS, the client
- * link, the fenced end-date sync and the delivery ledger are all real.
+ * link, and the delivery ledger are all real. Completion links the client
+ * without writing the client's end date (BJJ-642).
  */
 
 // The service-record snapshot gate reads this env var on every call, so the
@@ -73,7 +74,8 @@ describeReal("eformsign webhook replay and ordering (real PostgreSQL)", () => {
     });
 
     invariant("SI-CONTRACT-01", "the same doc_complete webhook delivered twice runs completion side effects exactly once", async () => {
-        const client = await createContractClient(handle, tracker, branchId);
+        const clientEndDate = d("2026-10-16");
+        const client = await createContractClient(handle, tracker, branchId, { endDate: clientEndDate });
         const createdDate = d("2026-10-01");
         const completionTime = d("2026-10-02");
         const doc = await createContractDoc(handle, tracker, branchId, {
@@ -88,10 +90,15 @@ describeReal("eformsign webhook replay and ordering (real PostgreSQL)", () => {
             status: "doc_complete",
             updatedDate: completionTime,
         });
-        const mirrored = mirrorDetail({ documentId: doc.documentId, statusType: "050", updatedDate: completionTime });
+        const mirrored = mirrorDetail({
+            documentId: doc.documentId,
+            statusType: "050",
+            updatedDate: completionTime,
+            endDate: { year: "2026", month: "10", day: "30" },
+        });
 
-        // Delivery 1: the claim is taken and the real side effects run — the
-        // client link and the fenced end-date sync.
+        // Delivery 1: completion claims the document and links the client
+        // without writing the client's end date (BJJ-642).
         const first = await harness.service.processWebhook(payload, {
             mirroredDocument: mirrored,
             deferCompletionEvent: true,
@@ -99,13 +106,13 @@ describeReal("eformsign webhook replay and ordering (real PostgreSQL)", () => {
         });
         expect(first).toMatchObject({ completionClaim: "claimed", completionBranchId: branchId });
         expect((await clientRow(handle, client.id)).eDocId).toBe(doc.documentId);
-        expect((await clientRow(handle, client.id)).endDate).toEqual(d("2026-10-30"));
+        expect((await clientRow(handle, client.id)).endDate).toEqual(clientEndDate);
         expect((await docRow(handle, doc.documentId)).statusType).toBe("050");
         const bumpsAfterFirst = harness.counts.snapshotBumps;
         expect(bumpsAfterFirst).toBeGreaterThan(0);
 
-        // Delivery 2: the identical payload must be recognized as a duplicate;
-        // no second link, no second end-date write, no second cache bump.
+        // Delivery 2: the duplicate does not link again or bump the cache,
+        // and the client's end date stays unchanged.
         const second = await harness.service.processWebhook(payload, {
             mirroredDocument: mirrored,
             deferCompletionEvent: true,
@@ -113,7 +120,7 @@ describeReal("eformsign webhook replay and ordering (real PostgreSQL)", () => {
         });
         expect(second).toMatchObject({ completionClaim: "duplicate" });
         expect((await clientRow(handle, client.id)).eDocId).toBe(doc.documentId);
-        expect((await clientRow(handle, client.id)).endDate).toEqual(d("2026-10-30"));
+        expect((await clientRow(handle, client.id)).endDate).toEqual(clientEndDate);
         expect(harness.counts.snapshotBumps).toBe(bumpsAfterFirst);
         // The completion claim is the only completion write: both deliveries
         // left the row at the same terminal state, not at two different ones.

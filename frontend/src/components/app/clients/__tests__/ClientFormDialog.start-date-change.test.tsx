@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { render } from "@/test-utils/render-client-form";
 
 import { useState } from "react";
-import { createProblemDetails } from "@babyjamjam/shared";
+import { createProblemDetails, PROBLEM_CATALOG } from "@babyjamjam/shared";
 import type { UpdateClientDto } from "@/features/clients/types";
 
 import { api } from "@/lib/api/client";
@@ -384,7 +384,10 @@ describe("client start-date change confirmation", () => {
     expect(mockUpdateClient).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["SERVICE_RECORD_FINALIZED", "SERVICE_RECORD_WRITE_TARGET_CHANGED"] as const)("shows the normal guarded error when retry fails with %s", async (code) => {
+  it.each([
+    ["the case is now FINALIZING", "SERVICE_RECORD_FINALIZED", PROBLEM_CATALOG.SERVICE_RECORD_FINALIZED.detail["ko-KR"]],
+    ["the guarded write target changed", "SERVICE_RECORD_WRITE_TARGET_CHANGED", "종료일"],
+  ] as const)("shows the guarded retry error when %s", async (_reason, code, message) => {
     mockUpdateClient
       .mockRejectedValueOnce(lockError({ serviceStarted: true, recordedSessionCount: 0 }))
       .mockRejectedValueOnce({ response: { status: 409, data: createProblemDetails({ code, requestId: "req-retry" }) } });
@@ -393,13 +396,35 @@ describe("client start-date change confirmation", () => {
     fireEvent.click(within(modal).getByRole("button", { name: "진행" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toBeVisible();
-    if (code === "SERVICE_RECORD_WRITE_TARGET_CHANGED") {
-      expect(alert).toHaveTextContent("종료일");
-    }
+    expect(alert).toHaveTextContent(message);
     expectRetry("CONFIRM_STARTED");
     expect(screen.queryByRole("dialog", { name: startedTitle })).not.toBeInTheDocument();
     expect(onSuccess).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["MOVE", { serviceStarted: false, recordedSessionCount: 2 }, recordsTitle, "모두 옮기기"],
+    ["CONFIRM_STARTED", { serviceStarted: true, recordedSessionCount: 0 }, null, null],
+  ] as const)("shows the locked-session rejection in the end-date slot after the %s retry", async (mode, lock, title, action) => {
+    mockUpdateClient
+      .mockRejectedValueOnce(lockError(lock))
+      .mockRejectedValueOnce({ response: { status: 409, data: createProblemDetails({
+        code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION", requestId: "req-end-date-retry",
+      }) } });
+    await submitChangedStartDate();
+    if (title && action) {
+      const modal = await screen.findByRole("dialog", { name: title });
+      fireEvent.click(within(modal).getByRole("button", { name: action }));
+      await waitFor(() => expect(modal).not.toBeInTheDocument());
+    }
+    const message = PROBLEM_CATALOG.SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION.title["ko-KR"];
+    const endDateError = await screen.findByText(message);
+    expect(endDateError).toHaveAttribute("data-slot", "field-error-message");
+    expect(screen.queryByRole("dialog", { name: startedTitle })).not.toBeInTheDocument();
+    expectRetry(mode);
+    expectNoInlineError();
+    await waitFor(() => expect(screen.getByLabelText("종료일")).toHaveFocus());
   });
 
   it("clears the remembered confirmation when the panel closes and reopens", async () => {

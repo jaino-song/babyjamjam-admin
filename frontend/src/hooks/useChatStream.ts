@@ -4,6 +4,7 @@
 import { summarizeErrorForLog } from "@babyjamjam/shared";
 import { useState, useCallback, useRef } from "react";
 import { refreshAppAuthSession } from "@/lib/api/client";
+import { getAppAuthRefreshGeneration } from "@/lib/auth/app-auth-refresh-generation";
 import { safeStorageGetItem, safeStorageRemoveItem, safeStorageSetItem } from "@/lib/safe-storage";
 import { extractClientRegistrationDraft } from "@/lib/client/client-registration-extraction";
 
@@ -116,8 +117,17 @@ function logChatStreamError(context: string, error: unknown): void {
     console.error(`[chat] ${context}:`, summarizeErrorForLog(error));
 }
 
+async function refreshChatStreamSession(...args: [sentAtGeneration?: number]): Promise<void> {
+    try {
+        await refreshAppAuthSession(...args);
+    } catch {
+        throw new ChatStreamResponseError(401);
+    }
+}
+
 async function requestChatStream(init: RequestInit): Promise<Response> {
     const sendRequest = () => fetch("/api/ai/chat/stream", init);
+    const sentAt = getAppAuthRefreshGeneration();
     let response = await sendRequest();
 
     if (response.status === 401) {
@@ -126,13 +136,15 @@ async function requestChatStream(init: RequestInit): Promise<Response> {
         // Share the axios interceptor's single-flight refresh: a second
         // concurrent refresh would consume the rotating refresh token and
         // force a full logout on the losing request.
-        try {
-            await refreshAppAuthSession();
-        } catch {
-            throw new ChatStreamResponseError(401);
-        }
-
+        const mayHaveSkipped = sentAt !== getAppAuthRefreshGeneration();
+        await refreshChatStreamSession(sentAt);
         response = await sendRequest();
+
+        if (response.status === 401 && mayHaveSkipped) {
+            await response.body?.cancel().catch(() => undefined);
+            await refreshChatStreamSession();
+            response = await sendRequest();
+        }
     }
 
     if (!response.ok) {

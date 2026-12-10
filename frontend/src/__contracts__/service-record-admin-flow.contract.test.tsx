@@ -309,12 +309,12 @@ describe("service-record admin editor contract", () => {
                 { sessions: [{ sessionIndex: 1, answers: { sitzBath: "미실시" } }] },
             ]);
             expect(adminServiceRecordEditApi.updateDraft).not.toHaveBeenCalled();
-            expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 1);
+            expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 1, { householdDisplay: true });
 
             fireEvent.click(within(preview).getByRole("button", { name: PINNED_COPY.commit }));
 
             await waitFor(() => expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledTimes(1));
-            expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledWith("draft-1", 1, PREVIEW_ID, UUID);
+            expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledWith("draft-1", 1, PREVIEW_ID, UUID, { householdDisplay: true });
             expect(global.fetch).toHaveBeenCalledWith(EDITOR_URL, expect.objectContaining({ cache: "no-store" }));
             expect(await screen.findByRole("button", dayCard(1))).toBeInTheDocument();
             expect(screen.queryByRole("button", { name: PINNED_COPY.commit })).not.toBeInTheDocument();
@@ -359,8 +359,8 @@ describe("service-record admin editor contract", () => {
             fireEvent.click(within(preview).getByRole("button", { name: PINNED_COPY.commit }));
 
             await waitFor(() => expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledTimes(1));
-            expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 1);
-            expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledWith("draft-1", 1, PREVIEW_ID, UUID);
+            expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 1, { householdDisplay: true });
+            expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledWith("draft-1", 1, PREVIEW_ID, UUID, { householdDisplay: true });
             // The saved record is read again and the editor returns to the overview.
             expect(global.fetch).toHaveBeenCalledWith(EDITOR_URL, expect.objectContaining({ cache: "no-store" }));
             expect(await screen.findByRole("button", dayCard(1))).toBeInTheDocument();
@@ -382,7 +382,7 @@ describe("service-record admin editor contract", () => {
             await waitFor(() => expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledTimes(1));
             expect(jest.mocked(adminServiceRecordEditApi.startDraft).mock.calls[0]).toEqual([CLIENT_ID, { header: { deliveryType: "제왕절개" } }]);
             expect(adminServiceRecordEditApi.updateDraft).not.toHaveBeenCalled();
-            expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledWith("draft-1", 1, PREVIEW_ID, UUID);
+            expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledWith("draft-1", 1, PREVIEW_ID, UUID, { householdDisplay: true });
         });
 
         it("9. a new name with a space is rejected and nothing is saved", () => {
@@ -429,11 +429,11 @@ describe("service-record admin editor contract", () => {
             expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledWith(
                 "draft-1", 1, {}, undefined, undefined, [{ sessionIndex: 1, toDate: "2026-09-10", shiftFollowing: true }],
             );
-            expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 2);
+            expect(adminServiceRecordEditApi.previewDraft).toHaveBeenCalledWith("draft-1", 2, { householdDisplay: true });
             fireEvent.click(within(preview).getByRole("button", { name: PINNED_COPY.commit }));
 
             await waitFor(() => expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledTimes(1));
-            expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledWith("draft-1", 2, PREVIEW_ID, UUID);
+            expect(adminServiceRecordEditApi.confirmDraft).toHaveBeenCalledWith("draft-1", 2, PREVIEW_ID, UUID, { householdDisplay: true });
         });
     });
 

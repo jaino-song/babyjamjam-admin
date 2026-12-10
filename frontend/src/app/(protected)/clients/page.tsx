@@ -59,6 +59,7 @@ import { ServiceRecordMissingStatMini } from "@/components/app/clients/ServiceRe
 import { ClientDetailPanel, type ClientDetailTabKey } from "@/components/app/clients/ClientDetailPanel";
 import { getClientDisplayLabel } from "@/components/app/clients/client-display";
 import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
+import { PeriodMismatchIndicator } from "@/components/app/ui/period-mismatch-indicator";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { StaleDataNotice } from "@/components/app/ui/StaleDataNotice";
 import { AutomationStatusNotice } from "@/components/app/ui/automation-status-notice";
@@ -489,7 +490,7 @@ export default function ClientsPage() {
         applyClientSelection(client);
     };
 
-    const handleEdit = async (client: Client, surface: "panel" | "dialog") => {
+    const handleEdit = async (client: Client) => {
         const read = {};
         pendingEditReadRef.current = read;
         const result = await refetchClientFromParam();
@@ -500,7 +501,7 @@ export default function ClientsPage() {
             return;
         }
         setEditingClient(result.data);
-        setFormDialogOpen(surface === "dialog");
+        setFormDialogOpen(true);
         setClientFormActiveStep(0);
     };
 
@@ -730,7 +731,7 @@ export default function ClientsPage() {
         }
     };
 
-    const isDirectoryUnavailable = !directory.isBranchContextReady;
+    const isDirectoryUnavailable = directory.isBranchContextUnavailable;
     const isDirectoryInitialError = isSearchSettled && directory.isInitialError;
     const isDirectoryRefreshError = isSearchSettled && directory.hasStaleData;
     // The matched count only: "89명" for the whole branch, "검색 결과 8명" while a search is applied.
@@ -893,7 +894,6 @@ export default function ClientsPage() {
 	                                                </>
 	                                            );
 	                                        }
-
 	                                        if (!client) return null;
 	                                        const clientBadges = getClientBadges(client);
 	                                        const sortedClientBadges = prioritizeClientBadges(clientBadges);
@@ -915,7 +915,9 @@ export default function ClientsPage() {
 	                                                        ) : null}
 	                                                    </>
 	                                                }
-                                                    status={sortedClientBadges.length > 0 ? (
+                                                    status={client.servicePeriodMismatch === true ? (
+                                                        <PeriodMismatchIndicator data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_status_period-mismatch-warning" />
+                                                    ) : sortedClientBadges.length > 0 ? (
                                                         <ClientListStatus
                                                             data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_status_badges"
                                                             badges={sortedClientBadges}
@@ -1013,7 +1015,7 @@ export default function ClientsPage() {
                                         </Button>
                                     </DropdownMenuTrigger>
                                     <DropdownMenuContent align="end" className="min-w-[140px]">
-                                        <DropdownMenuItem onClick={() => void handleEdit(activeSelectedClient, "panel")} className="gap-2">
+                                        <DropdownMenuItem onClick={() => void handleEdit(activeSelectedClient)} className="gap-2">
                                             <Pencil className="w-4 h-4" />
                                             {t(locale, "common.edit")}
                                         </DropdownMenuItem>
@@ -1111,7 +1113,7 @@ export default function ClientsPage() {
                     open={detailModalOpen}
                     onClose={handleDetailModalClose}
                     client={activeSelectedClient}
-                    onEdit={(client) => void handleEdit(client, "dialog")}
+                    onEdit={(client) => void handleEdit(client)}
                     onDelete={handleDeleteRequest}
                 />
 

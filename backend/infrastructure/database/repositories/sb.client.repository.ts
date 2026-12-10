@@ -14,6 +14,7 @@ import {
     ClientListTab,
     CLIENT_LIST_TAB_VALUES,
     clientListTabWhere,
+    type DashboardDueCandidate,
     getClientCalendarDayRange,
     getClientDateWindow,
     getClientListDateRanges,
@@ -507,6 +508,38 @@ export class SbClientRepository implements IClientRepository {
             console.error('[ClientRepository] findAllPaginated error:', error);
             throw error;
         }
+    }
+
+    async findByIds(branchid: string, ids: number[]): Promise<ClientEntity[]> {
+        if (ids.length === 0) return [];
+
+        const select = await this.getClientSelect();
+        const clients = await this.prismaService.client.findMany({
+            where: { branchId: branchid, deletedAt: null, id: { in: ids } },
+            select,
+        });
+        return clients.map((client) => ClientMapper.toDomain(client));
+    }
+
+    async findDashboardDueCandidates(branchid: string, now: Date): Promise<DashboardDueCandidate[]> {
+        const { dayStart } = getClientCalendarDayRange(now);
+        return this.prismaService.client.findMany({
+            where: {
+                branchId: branchid,
+                deletedAt: null,
+                OR: [{ startDate: { gte: dayStart } }, { endDate: { gte: dayStart } }],
+            },
+            select: {
+                id: true,
+                startDate: true,
+                endDate: true,
+                serviceStatus: true,
+                bookingConfirmedAt: true,
+                allowSaturdayService: true,
+                allowSundayService: true,
+                allowHolidayService: true,
+            },
+        });
     }
 
     async getListSummary(branchid: string, search?: string): Promise<ClientListSummary> {

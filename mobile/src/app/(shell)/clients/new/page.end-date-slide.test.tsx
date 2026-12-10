@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { clientsApi } from "@/features/clients/api/clients.api";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { CALENDAR_CHANGED_FOR_SAVE_MESSAGE } from "@/hooks/calendar-save-message";
 import { createKrBusinessDayCalendar, KR_BUILTIN_CALENDAR } from "@/lib/date/business-days";
@@ -18,18 +19,25 @@ const mockVoucherPricesForYear = jest.fn();
 const mockVoucherYears = [2026, 2027];
 let mockSearchParams = new URLSearchParams();
 let mockEditingClient: Client | undefined;
-let mockEditingContractDocument: { id: string } | undefined;
-let mockLatePrefill: Partial<Client>;
 
 jest.mock("@/hooks/useBusinessDayCalendar");
+jest.mock("@/hooks/useGetAuthUser", () => ({
+  useGetAuthUser: () => ({
+    data: { id: "staff", branchId: "branch-1", role: "staff", branchRole: "staff" },
+    status: "success",
+    fetchStatus: "idle",
+    refetch: jest.fn(),
+  }),
+}));
+jest.mock("@/features/clients/api/clients.api", () => ({
+  ...jest.requireActual("@/features/clients/api/clients.api"),
+  clientsApi: { previewEndDateChange: jest.fn() },
+}));
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush }),
+  usePathname: () => "/clients/new",
   useSearchParams: () => mockSearchParams,
-}));
-
-jest.mock("@tanstack/react-query", () => ({
-  useQuery: () => ({ data: mockEditingContractDocument }),
 }));
 
 jest.mock("@/hooks/useClients", () => ({
@@ -71,14 +79,6 @@ jest.mock("@/hooks/use-navigation-pending", () => ({
 
 jest.mock("@/lib/api/client", () => ({
   api: { get: jest.fn().mockResolvedValue({ data: { exists: false } }) },
-}));
-
-jest.mock("@/services/api", () => ({
-  eformsignApi: { getDocument: jest.fn() },
-}));
-
-jest.mock("@/lib/eformsign/client-prefill", () => ({
-  buildClientEditPrefillFromEformsignDocument: () => mockLatePrefill,
 }));
 
 const field = (id: string) => document.getElementById(id) as HTMLInputElement;
@@ -197,11 +197,10 @@ async function openVoucherEdit() {
 describe("mobile client page end-date slide", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(clientsApi.previewEndDateChange).mockReset();
     mockUpdateClient.mockReset().mockResolvedValue({ id: 7 });
     mockSearchParams = new URLSearchParams();
     mockEditingClient = undefined;
-    mockEditingContractDocument = undefined;
-    mockLatePrefill = {};
     mockVoucherPricesForYear.mockReset().mockReturnValue({ data: mockEmptyPrices, isLoading: false, isError: false });
     act(() => useClientWizardStore.getState().reset());
     ready = true;
@@ -213,16 +212,13 @@ describe("mobile client page end-date slide", () => {
     await moveStart();
   });
 
-  it("T2 confirms the slid period and submits it exactly once", async () => {
+  it("saves a slid rest-day period without asking 서비스 기간 확인", async () => {
     await openEdit(delayed);
     await moveStart();
     save();
 
-    const question = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
-    expect(update).not.toHaveBeenCalled();
-    fireEvent.click(within(question).getByRole("button", { name: "확인" }));
-
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("dialog", { name: "서비스 기간 확인" })).not.toBeInTheDocument();
     expect(update.mock.calls[0][0].dto).toEqual(expect.objectContaining({
       startDate: "2026-11-03",
       endDate: "2026-11-18",
@@ -230,7 +226,59 @@ describe("mobile client page end-date slide", () => {
       expectedEndDate: "2026-11-17",
       allowBusinessDayMismatch: true,
     }));
+    expect(jest.mocked(clientsApi.previewEndDateChange)).not.toHaveBeenCalled();
+    expect(update.mock.calls[0][0].dto).not.toHaveProperty("endDateChange");
     expect(screen.queryByText(calendarChangedMessage)).not.toBeInTheDocument();
+  });
+
+  it("still asks 서비스 기간 확인 when a typed end date changes the service-day count", async () => {
+    await openEdit(delayed);
+    await moveStart();
+    editDate("endDate", "2026-11-19");
+    save();
+
+    expect(await screen.findByRole("dialog", { name: "서비스 기간 확인" })).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("still asks when the duration changed", async () => {
+    await openEdit(delayed);
+    await moveStart();
+    await chooseFiveDays();
+    await waitFor(() => expect(endDate()).toHaveValue("2026-11-09"));
+    // Recreate the same 12 service days so only the duration guard can make this ask.
+    editDate("endDate", "2026-11-18");
+    save();
+
+    expect(await screen.findByRole("dialog", { name: "서비스 기간 확인" })).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("still asks when Saturday service changes the service-day count", async () => {
+    await openEdit(delayed);
+    await moveStart();
+    toggleSaturday();
+    // Keep the same dates even if the Saturday switch auto-recalculates the end.
+    editDate("endDate", "2026-11-18");
+    expect(endDate()).toHaveValue("2026-11-18");
+    save();
+
+    expect(await screen.findByRole("dialog", { name: "서비스 기간 확인" })).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("asks as before when the calendar cannot count the period", async () => {
+    // The save calendar can count the new period (12 days), but not the stored year.
+    const calendar = createKrBusinessDayCalendar([], { supportedYears: [2027] });
+    refreshForSave.mockResolvedValue({ ok: true, calendar, changed: false });
+    await openEdit(delayed);
+    editDate("startDate", "2027-11-01");
+    editDate("endDate", "2027-11-16");
+    expect(endDate()).toHaveValue("2027-11-16");
+    save();
+
+    expect(await screen.findByRole("dialog", { name: "서비스 기간 확인" })).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
   });
 
   it("T3 slides a hand-typed end date on the next start edit", async () => {
@@ -352,16 +400,5 @@ describe("mobile client page end-date slide", () => {
     toggleSaturday();
 
     expect(endDate()).toHaveValue("2026-11-13");
-  });
-
-  it("F4 slides the service period written by the edit-mode contract prefill", async () => {
-    const eDocId = "pending-contract-document";
-    const refreshView = await openEdit(makeClient({ startDate: "", endDate: "", eDocId }));
-    mockLatePrefill = { startDate: delayed.startDate, endDate: delayed.endDate };
-    mockEditingContractDocument = { id: eDocId };
-    refreshView();
-
-    await waitFor(() => expect(endDate()).toHaveValue("2026-11-17"));
-    await moveStart();
   });
 });

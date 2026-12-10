@@ -17,12 +17,15 @@
 #   COMPLETE_TIMEOUT_SECONDS    seconds to wait for the run to finish (default 7200)
 #   GH_BIN                      `gh` binary to invoke (default "gh"; override in tests)
 #   REQUIRED_JOB_NAME           optional; exact name of a job that must have
-#                                concluded "success" in every run found. A run
-#                                whose conclusion is "success" because that job
-#                                was skipped did not patch the database the
-#                                backend uses (BJJ-484), so a skipped, missing or
-#                                failed required job fails the gate. Unset or
-#                                empty keeps the run-level check only.
+#                                concluded "success" in every same-commit run
+#                                found, or in a newer run that repairs a failed
+#                                patch. When no run is expected, check prior
+#                                branch runs from newest to oldest, waiting
+#                                for unfinished runs and skipping successful
+#                                runs with a missing or skipped target job.
+#                                Unset or empty keeps the run-level check only.
+#                                Backend CI supplies the dev job on preview and
+#                                the production job on main.
 
 set -euo pipefail
 
@@ -31,7 +34,7 @@ readonly POLL_SECONDS="${POLL_SECONDS:-30}"
 readonly APPEAR_TIMEOUT_SECONDS="${APPEAR_TIMEOUT_SECONDS:-600}"
 readonly COMPLETE_TIMEOUT_SECONDS="${COMPLETE_TIMEOUT_SECONDS:-7200}"
 readonly REQUIRED_JOB_NAME="${REQUIRED_JOB_NAME:-}"
-readonly JOBS_LOOKUP_ATTEMPTS=5
+readonly LOOKUP_ATTEMPTS=5
 
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 : "${HEAD_SHA:?HEAD_SHA is required}"
@@ -70,7 +73,8 @@ determine_expected() {
         return
     fi
 
-    if grep -Eq '^backend/prisma/|^\.github/workflows/database-patches\.yml$' <<<"$changed_files"; then
+    # Keep these paths in sync with the Database Patches push trigger.
+    if grep -Eq '^backend/prisma/|^backend/scripts/replay-service-record-patch\.sh$|^\.github/workflows/database-patches\.yml$' <<<"$changed_files"; then
         echo yes
     else
         echo no
@@ -102,23 +106,35 @@ refresh_run_status() {
         --jq '"\(.status) \(.conclusion // "-")"'
 }
 
-# Prints one line "<job name><TAB><conclusion>" per job of run $1 ("-" when a
-# job has no conclusion yet). Retries a transient API failure, spaced by
-# POLL_SECONDS, and returns non-zero only after JOBS_LOOKUP_ATTEMPTS failures.
-lookup_jobs() {
-    local id="$1"
+# Retry transient API failures, with the same delay as the run polls.
+lookup_api_with_retries() {
     local attempt out
-    for ((attempt = 1; attempt <= JOBS_LOOKUP_ATTEMPTS; attempt++)); do
-        if out="$("$GH_BIN" api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" \
-            --jq '.jobs[] | "\(.name)\t\(.conclusion // "-")"' 2>/dev/null)"; then
+    for ((attempt = 1; attempt <= LOOKUP_ATTEMPTS; attempt++)); do
+        if out="$("$GH_BIN" api "$@" 2>/dev/null)"; then
             printf '%s' "$out"
             return 0
         fi
-        if [[ "$attempt" -lt "$JOBS_LOOKUP_ATTEMPTS" ]]; then
+        if [[ "$attempt" -lt "$LOOKUP_ATTEMPTS" ]]; then
             sleep "$POLL_SECONDS"
         fi
     done
     return 1
+}
+
+# Prints one line "<job name><TAB><conclusion>" per job of run $1.
+lookup_jobs() {
+    local id="$1"
+    lookup_api_with_retries "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" \
+        --jq '.jobs[] | "\(.name)\t\(.conclusion // "-")"'
+}
+
+patch_recovery_steps() {
+    local recovery="Re-run this Database Patches run"
+    case "$REF_NAME" in
+        main) recovery+=" or dispatch Database Patches on main with target=production" ;;
+        preview) recovery+=" or dispatch Database Patches on preview with target=dev" ;;
+    esac
+    printf '%s. After the patch succeeds, re-run the failed jobs of the Backend CI workflow or push again.' "$recovery"
 }
 
 # Exits 1 unless run $1 has a job named REQUIRED_JOB_NAME that concluded
@@ -129,7 +145,7 @@ require_job_succeeded() {
     local jobs name conclusion observed="missing"
 
     if ! jobs="$(lookup_jobs "$id")"; then
-        error "could not read jobs of run $id ($(run_url "$id")) after $JOBS_LOOKUP_ATTEMPTS attempts; cannot confirm job '$REQUIRED_JOB_NAME' succeeded. Re-run the failed jobs of the Backend CI workflow."
+        error "could not read jobs of run $id ($(run_url "$id")) after $LOOKUP_ATTEMPTS attempts; cannot confirm job '$REQUIRED_JOB_NAME' succeeded. Re-run the failed jobs of the Backend CI workflow."
         exit 1
     fi
 
@@ -141,12 +157,114 @@ require_job_succeeded() {
         observed="$conclusion"
     done <<<"$jobs"
 
-    error "Database Patches run $id ($(run_url "$id")): job '$REQUIRED_JOB_NAME' is $observed, not success. The run did not patch the database this backend uses; fix or re-dispatch Database Patches for the target database, then re-run the failed jobs of the Backend CI workflow."
+    if check_recovery_patch_job "$id"; then
+        return
+    fi
+
+    error "Database Patches run $id ($(run_url "$id")): job '$REQUIRED_JOB_NAME' is $observed, not success. The run did not patch the database this backend uses. $(patch_recovery_steps)"
     exit 1
 }
 
-# Polls until every run in $1 (lines "<id> <status> <conclusion>") reaches
-# status "completed", then exits 0 if all concluded "success", else exits 1.
+lookup_branch_runs() {
+    lookup_api_with_retries "repos/$GITHUB_REPOSITORY/actions/workflows/database-patches.yml/runs" \
+        --method GET -f "branch=$REF_NAME" -f "created=$1" -f per_page=100 --paginate \
+        --jq '.workflow_runs[] | "\(.created_at) \(.id) \(.head_sha) \(.event) \(.status) \(.conclusion // "-")"'
+}
+
+# Print the first relevant run ID and job conclusion. With a failed run's
+# timestamp, look for a verified success strictly after that run was created.
+find_patch_job() {
+    local runs="$1" failed_at="${2:-}"
+    local created_at id head_sha event run_status run_conclusion completed_run
+    local jobs name conclusion job_conclusion
+
+    while read -r created_at id head_sha event run_status run_conclusion; do
+        [[ -n "$id" ]] || continue
+        if [[ -n "$failed_at" ]]; then
+            [[ "$created_at" > "$failed_at" ]] || continue
+        elif [[ "$event" == push && "$head_sha" == "$HEAD_SHA" ]]; then
+            continue
+        fi
+        if [[ "$run_status" != completed ]]; then
+            completed_run="$(wait_for_runs_to_complete "$id")" || return 1
+            read -r _ _ run_conclusion <<<"$completed_run"
+        fi
+
+        if ! jobs="$(lookup_jobs "$id")"; then
+            [[ -z "$failed_at" ]] || continue
+            printf '%s unreadable\n' "$id"
+            return
+        fi
+
+        job_conclusion=missing
+        while IFS=$'\t' read -r name conclusion; do
+            [[ "$name" == "$REQUIRED_JOB_NAME" ]] || continue
+            job_conclusion="$conclusion"
+            [[ "$job_conclusion" == skipped ]] || break
+        done <<<"$jobs"
+
+        [[ -z "$failed_at" || "$job_conclusion" == success ]] || continue
+        if [[ "$job_conclusion" == missing || "$job_conclusion" == skipped ]]; then
+            [[ "$run_conclusion" == success ]] && continue
+            job_conclusion+=" (run concluded $run_conclusion)"
+        fi
+
+        printf '%s %s\n' "$id" "$job_conclusion"
+        return
+    done <<<"$(LC_ALL=C sort -k1,1r -k2,2nr <<<"$runs")"
+    return 0
+}
+
+# On a push without patch-trigger changes, a previous patch job failure can
+# still leave the schema behind the commit being deployed.
+check_previous_patch_job() {
+    local lookup_started_at="$1"
+    local runs result id job_conclusion
+
+    if ! runs="$(lookup_branch_runs "<$lookup_started_at")"; then
+        warning "could not list Database Patches runs on $REF_NAME after $LOOKUP_ATTEMPTS attempts. Proceeding without confirmation."
+        return
+    fi
+
+    result="$(find_patch_job "$runs")" || exit 1
+    read -r id job_conclusion <<<"$result"
+    case "$job_conclusion" in
+        "")
+            warning "No Database Patches run on $REF_NAME had a non-skipped job '$REQUIRED_JOB_NAME'. Proceeding without confirmation."
+            ;;
+        unreadable)
+            warning "could not read jobs of previous Database Patches run $id ($(run_url "$id")) after $LOOKUP_ATTEMPTS attempts. Proceeding without confirmation."
+            ;;
+        success)
+            echo "Previous Database Patches run $id confirmed '$REQUIRED_JOB_NAME' succeeded."
+            ;;
+        *)
+            error "Previous Database Patches run $id ($(run_url "$id")): job '$REQUIRED_JOB_NAME' is $job_conclusion. $(patch_recovery_steps)"
+            exit 1
+            ;;
+    esac
+}
+
+# A rerun keeps its original creation time. Use that time to distinguish
+# a repair from a successful patch that preceded the failed push.
+check_recovery_patch_job() {
+    local failed_id="$1"
+    local failed_at runs result id job_conclusion
+
+    [[ -n "$REQUIRED_JOB_NAME" ]] || return 1
+    failed_at="$(lookup_api_with_retries "repos/$GITHUB_REPOSITORY/actions/runs/$failed_id" \
+        --jq '.created_at // empty')" || return 1
+    [[ -n "$failed_at" ]] || return 1
+    runs="$(lookup_branch_runs ">$failed_at")" || return 1
+    result="$(find_patch_job "$runs" "$failed_at")" || return 1
+    read -r id job_conclusion <<<"$result"
+    [[ "$job_conclusion" == success ]] || return 1
+
+    echo "Database Patches run $id ($(run_url "$id")) cleared run $failed_id: job '$REQUIRED_JOB_NAME' succeeded."
+}
+
+# Polls the run IDs (first field of each line in $1). Prints the completed
+# runs as "<id> <status> <conclusion>" lines, or exits 1 on timeout.
 wait_for_runs_to_complete() {
     local runs_output="$1"
     local -a ids=()
@@ -190,26 +308,34 @@ wait_for_runs_to_complete() {
             exit 1
         fi
 
-        echo "Waiting for Database Patches run(s) to complete: ${urls[*]}"
-        sleep "$POLL_SECONDS"
+        echo "Waiting for Database Patches run(s) to complete: ${urls[*]}" >&2
+        sleep "$POLL_SECONDS" || exit 1
         elapsed=$(( elapsed + (POLL_SECONDS > 0 ? POLL_SECONDS : 1) ))
     done
 
-    local -a failed=()
-    for entry in "${final_statuses[@]}"; do
-        read -r id status conclusion <<<"$entry"
-        if [[ "$conclusion" != success ]]; then
-            failed+=("$entry")
-        fi
-    done
+    printf '%s\n' "${final_statuses[@]}"
+}
 
-    if [[ "${#failed[@]}" -gt 0 ]]; then
-        for entry in "${failed[@]}"; do
-            read -r id status conclusion <<<"$entry"
-            error "Database Patches run $id concluded $conclusion; fix or approve the Database Patches run, then re-run the failed jobs of the Backend CI workflow."
-        done
-        exit 1
-    fi
+require_runs_succeeded() {
+    local completed_runs="$1"
+    local id conclusion failed=false
+    local -a ids=()
+
+    while read -r id _ conclusion; do
+        [[ -n "$id" ]] || continue
+        if [[ "$conclusion" == success ]]; then
+            ids+=("$id")
+        elif ! check_recovery_patch_job "$id"; then
+            if [[ -n "$REQUIRED_JOB_NAME" ]]; then
+                error "Database Patches run $id concluded $conclusion ($(run_url "$id")). $(patch_recovery_steps)"
+            else
+                error "Database Patches run $id concluded $conclusion; fix or approve the Database Patches run, then re-run the failed jobs of the Backend CI workflow."
+            fi
+            failed=true
+        fi
+    done <<<"$completed_runs"
+
+    [[ "$failed" == false ]] || exit 1
 
     if [[ -n "$REQUIRED_JOB_NAME" ]]; then
         for id in "${ids[@]}"; do
@@ -217,19 +343,23 @@ wait_for_runs_to_complete() {
         done
     fi
 
-    echo "Database Patches run(s) succeeded for $HEAD_SHA."
+    echo "Database Patches run(s) succeeded or were repaired for $HEAD_SHA."
 }
 
 main() {
     local expected
     expected="$(determine_expected)"
 
-    local runs_output
+    local runs_output lookup_started_at
+    lookup_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     runs_output="$(lookup_runs)"
 
     if [[ -z "$runs_output" ]]; then
         if [[ "$expected" == no ]]; then
-            echo "No Database Patches run for $HEAD_SHA (no prisma changes); proceeding."
+            if [[ -n "$REQUIRED_JOB_NAME" ]]; then
+                check_previous_patch_job "$lookup_started_at"
+            fi
+            echo "No Database Patches run for $HEAD_SHA (no patch trigger paths changed); proceeding."
             exit 0
         fi
 
@@ -246,12 +376,14 @@ main() {
                 exit 0
             fi
 
-            error "A Database Patches run is required for $HEAD_SHA (backend/prisma changes detected) but none appeared within ${APPEAR_TIMEOUT_SECONDS}s."
+            error "A Database Patches run is required for $HEAD_SHA (patch trigger paths changed) but none appeared within ${APPEAR_TIMEOUT_SECONDS}s."
             exit 1
         fi
     fi
 
-    wait_for_runs_to_complete "$runs_output"
+    local completed_runs
+    completed_runs="$(wait_for_runs_to_complete "$runs_output")" || exit 1
+    require_runs_succeeded "$completed_runs"
 }
 
 main "$@"

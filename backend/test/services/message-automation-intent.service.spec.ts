@@ -11,18 +11,24 @@ import { MessageTriggerTemplateKey } from "domain/constants/message-trigger-cata
 import { createAgentAutomationTaskCommitReference } from "application/agent/agent-automation-storage.schema";
 import { createSchedulerLeaseMock } from "../utils/mocks/scheduler-lease.mock";
 import { isEntityChangeHintsSuppressed } from "infrastructure/database/entity-change-suppression";
+import { captureBackendError } from "infrastructure/observability/service-record-sentry";
+import { ClientAutomationSourceChangedError } from "application/services/message-trigger.service";
+import { Logger } from "@nestjs/common";
 
 jest.mock("infrastructure/observability/service-record-sentry", () => ({
     captureBackendError: jest.fn(),
 }));
 
 describe("MessageAutomationIntentService", () => {
+    const clientPayload = { templateVariables: { intentKind: "client", includePast: "true", suppressGreeting: "false" } };
     const setup = (schedulerLease: ReturnType<typeof createSchedulerLeaseMock> = createSchedulerLeaseMock()) => {
         const prisma = {
             $queryRaw: jest.fn().mockResolvedValue([{
                 id: "intent-1",
                 scheduled_for: new Date("2026-08-20T01:02:03.000Z"),
                 updated_at: new Date("2026-08-20T01:02:04.000Z"),
+                payload: clientPayload,
+                claim_token: "claim-token-1",
             }]),
             branch: {
                 findUnique: jest.fn().mockResolvedValue({
@@ -97,6 +103,7 @@ describe("MessageAutomationIntentService", () => {
             expect.objectContaining({
                 // Branch-pinned so the tenant extension accepts it under enforce.
                 where: expect.objectContaining({ branchId: "branch-1" }),
+                update: expect.objectContaining({ claimToken: null, attempts: 0, nextAttemptAt: intentAt }),
                 create: expect.objectContaining({
                     branchId: "branch-1",
                     clientId: 31,
@@ -378,7 +385,24 @@ describe("MessageAutomationIntentService", () => {
     });
 
     it("does not provision branch defaults when fulfilling a task-origin intent", async () => {
-        const { service, triggerService } = setup();
+        const { service, prisma, triggerService } = setup();
+        const taskAutomationReference = createAgentAutomationTaskCommitReference({
+            actionId: "70000000-0000-4000-8000-000000000004",
+            taskId: "70000000-0000-4000-8000-000000000005",
+            taskRevision: 1,
+            authorities: [{ id: "70000000-0000-4000-8000-000000000001", recordDigest: "a".repeat(64), scopeDigest: "b".repeat(64) }],
+            coverages: [],
+        });
+        prisma.$queryRaw.mockResolvedValue([{
+            id: "intent-1",
+            scheduled_for: new Date("2026-08-20T01:02:03.000Z"),
+            updated_at: new Date("2026-08-20T01:02:04.000Z"),
+            payload: {
+                templateVariables: { ...clientPayload.templateVariables, taskOrigin: "true" },
+                taskAutomationReference,
+            },
+            claim_token: "claim-token-1",
+        }]);
 
         await expect(service.fulfillClientIntent({
             branchId: "branch-1",
@@ -386,6 +410,7 @@ describe("MessageAutomationIntentService", () => {
             includePast: true,
             suppressGreeting: false,
             taskOrigin: true,
+            taskAutomationReference,
         })).resolves.toBe(true);
 
         expect(triggerService.ensureDefaultRulesForBranch).not.toHaveBeenCalled();
@@ -394,7 +419,7 @@ describe("MessageAutomationIntentService", () => {
             31,
             true,
             false,
-            expect.objectContaining({ preserveExisting: true }),
+            expect.objectContaining({ preserveExisting: true, taskAutomationReference }),
         );
     });
 
@@ -435,10 +460,16 @@ describe("MessageAutomationIntentService", () => {
             .mockResolvedValueOnce([{
                 id: "intent-1",
                 scheduled_for: revokedClaimAt,
+                updated_at: revokedClaimAt,
+                payload: clientPayload,
+                claim_token: "claim-token-1",
             }])
             .mockResolvedValueOnce([{
                 id: "intent-1",
                 scheduled_for: restoredClaimAt,
+                updated_at: restoredClaimAt,
+                payload: clientPayload,
+                claim_token: "claim-token-2",
             }]);
         prisma.branch.findUnique
             .mockResolvedValueOnce({ smsSenderApprovalStatus: "pending" })
@@ -491,6 +522,40 @@ describe("MessageAutomationIntentService", () => {
         expect(prisma.message_trigger_job.deleteMany).not.toHaveBeenCalled();
     });
 
+    it.each([
+        [new ClientAutomationSourceChangedError(), false],
+        [new Error("sync unavailable"), true],
+    ] as const)("warns on a retry failure and reports it only if unexpected (%s)", async (error, report) => {
+        const { service, prisma, triggerService } = setup();
+        const payload = { templateVariables: { intentKind: "client", includePast: "false", suppressGreeting: "false" } };
+        const scheduledFor = new Date("2026-08-20T01:02:03.000Z");
+        prisma.message_trigger_job.findMany.mockResolvedValue([{
+            id: "intent-1", branchId: "branch-1", clientId: 31, employeeScheduleId: null,
+            scheduledFor, updatedAt: scheduledFor, payload,
+        }]);
+        prisma.$queryRaw.mockResolvedValue([{
+            id: "intent-1", scheduled_for: scheduledFor, payload, claim_token: "claim-token-1",
+        }]);
+        triggerService.syncClientRulesForClient.mockRejectedValueOnce(error);
+        const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+        jest.mocked(captureBackendError).mockClear();
+        try {
+            await expect(service.reconcilePendingIntents()).resolves.toBe(0);
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining(error.message));
+            expect(captureBackendError).toHaveBeenCalledTimes(report ? 1 : 0);
+            if (report) expect(captureBackendError).toHaveBeenCalledWith(error, {
+                handled: true, operation: "message-automation-intent:retry",
+            });
+            expect(prisma.message_trigger_job.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+                where: expect.objectContaining({ id: "intent-1", claimToken: "claim-token-1" }),
+                data: { nextAttemptAt: expect.any(Date) },
+            }));
+            expect(prisma.message_trigger_job.deleteMany).not.toHaveBeenCalled();
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
     it("rebases a client intent delayed beyond 24 hours to its first approved claim", async () => {
         jest.useFakeTimers().setSystemTime(new Date("2026-08-22T01:02:03.000Z"));
         try {
@@ -500,6 +565,9 @@ describe("MessageAutomationIntentService", () => {
             prisma.$queryRaw.mockResolvedValue([{
                 id: "intent-1",
                 scheduled_for: firstApprovedClaimAt,
+                updated_at: firstApprovedClaimAt,
+                payload: clientPayload,
+                claim_token: "claim-token-1",
             }]);
 
             await service.persistClientIntent(transaction as never, {
@@ -582,6 +650,9 @@ describe("MessageAutomationIntentService", () => {
             .mockResolvedValueOnce([{
                 id: "intent-1",
                 scheduled_for: new Date("2026-08-20T01:02:03.000Z"),
+                updated_at: new Date("2026-08-20T01:02:04.000Z"),
+                payload: clientPayload,
+                claim_token: "claim-token-1",
             }])
             .mockResolvedValueOnce([]);
         const params = {
@@ -901,6 +972,8 @@ describe("MessageAutomationIntentService", () => {
                 id: "client-intent",
                 scheduled_for: new Date("2026-08-20T01:02:03.000Z"),
                 updated_at: new Date("2026-08-20T01:02:04.000Z"),
+                payload: { templateVariables: { ...clientPayload.templateVariables, suppressGreeting: "true" } },
+                claim_token: "claim-token-1",
             }])
             .mockResolvedValueOnce([{
                 id: "schedule-intent",
@@ -1246,6 +1319,7 @@ describe("MessageAutomationIntentService", () => {
         await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
         const before = structuredClone([...rows.values()]);
         await write("c1"); // Immutable upsert cannot replace that lease or payload.
+        expect(writer.message_trigger_job.upsert).toHaveBeenLastCalledWith(expect.objectContaining({ update: {} }));
         expect([...rows.values()]).toEqual(before);
         resolve();
         if (outcome === "failure") await expect(consuming).rejects.toThrow("write conflict");

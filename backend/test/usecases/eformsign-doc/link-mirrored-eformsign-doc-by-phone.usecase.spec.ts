@@ -158,6 +158,9 @@ describe("LinkMirroredEformsignDocByPhoneUsecase", () => {
             $queryRaw: jest.fn().mockResolvedValue([{
                 id: "automation-intent-1",
                 scheduled_for: new Date("2026-07-21T00:02:00.000Z"),
+                updated_at: new Date("2026-07-21T00:02:00.000Z"),
+                payload: { templateVariables: { intentKind: "client", includePast: "true", suppressGreeting: "true" } },
+                claim_token: "claim-token-1",
             }]),
             client: {
                 findUnique: jest.fn().mockResolvedValue({ name: "김고객" }),

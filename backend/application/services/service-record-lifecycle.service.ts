@@ -2,6 +2,7 @@ import type { StartDateChangeMode } from "@babyjamjam/shared/types/start-date-ch
 import { ConflictException, Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 
+import { GROUP_RECORD_LINK_PREFIX } from "application/policies/baby-record-provenance.policy";
 import {
     EFORMSIGN_TOMBSTONE_STATUS,
     EFORMSIGN_TOMBSTONE_STATUSES,
@@ -39,6 +40,7 @@ import {
 } from "application/policies/service-record-write-lock.policy";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import { resolveServiceRecordCaseTarget } from "./service-record-case-target";
+import { recordLinkHash, recordLinkPhone } from "./service-record-link-group-source";
 import { normalizeEformsignStatusCode } from "domain/utils/eformsign-status-code";
 
 export const SERVICE_RECORD_CASE_STATUS = {
@@ -363,8 +365,9 @@ export class ServiceRecordLifecycleService {
         clientId: number,
         tx?: Prisma.TransactionClient,
         calendar?: KrBusinessDayCalendar,
+        alreadyBoundCaseId?: string,
     ): Promise<ServiceRecordCaseRecord[]> {
-        return this.ensureCases(clientId, tx, calendar, false);
+        return this.ensureCases(clientId, tx, calendar, false, undefined, alreadyBoundCaseId);
     }
 
     private async ensureCases(
@@ -373,13 +376,15 @@ export class ServiceRecordLifecycleService {
         calendar: KrBusinessDayCalendar | undefined,
         single: boolean,
         scheduleTarget?: { id: number; clientId: number; branchId: string | null },
+        alreadyBoundCaseId?: string,
     ): Promise<ServiceRecordCaseRecord[]> {
         if (!tx && typeof this.prisma.$transaction === "function") {
             const resolved = calendar ?? await this.resolveCalendarBeforeTransaction(clientId);
             return this.prisma.$transaction((transaction) =>
-                this.ensureForClientInTransaction(clientId, transaction, resolved, single, scheduleTarget));
+                this.ensureForClientInTransaction(clientId, transaction, resolved, single, scheduleTarget, undefined, alreadyBoundCaseId));
         }
-        return this.ensureForClientInTransaction(clientId, tx, calendar, single, scheduleTarget, tx && !calendar ? callPath() : undefined);
+        return this.ensureForClientInTransaction(clientId, tx, calendar, single, scheduleTarget,
+            tx && !calendar ? callPath() : undefined, alreadyBoundCaseId);
     }
 
     /**
@@ -443,6 +448,7 @@ export class ServiceRecordLifecycleService {
         single: boolean,
         scheduleTarget?: { id: number; clientId: number; branchId: string | null },
         caller?: string,
+        alreadyBoundCaseId?: string,
     ): Promise<ServiceRecordCaseRecord[]> {
         const db = tx ?? this.prisma;
         const loadClient = () => db.client.findUnique({ where: { id: clientId }, select: lifecycleClientSelect });
@@ -468,7 +474,8 @@ export class ServiceRecordLifecycleService {
         if (!client.startDate) return [];
         const existing = await db.service_record_case.findMany({ where: scope, orderBy: { id: "asc" } });
         const babies = client.fetalConfirmation === "CONFIRMED"
-            ? await db.client_baby.findMany({ where: { ...scope, active: true }, select: { id: true }, orderBy: { ordinal: "asc" } })
+            ? await db.client_baby.findMany({ where: { ...scope, active: true },
+                select: { id: true, createdAt: true, legacyBackfilled: true }, orderBy: { ordinal: "asc" } })
             : [];
         const unbound = existing.find(({ babyId }) => babyId === null);
         // Legacy consumers may only act on an unambiguous household.
@@ -486,8 +493,11 @@ export class ServiceRecordLifecycleService {
         if (babies.length === 0 && existing.some(({ babyId }) => babyId !== null)) return [];
 
         const targets = unbound || babies.length === 0
-            ? [{ babyId: null, existing: unbound }]
-            : babies.map(({ id }) => ({ babyId: id, existing: existing.find(({ babyId }) => babyId === id) }));
+            ? [{ babyId: null, existing: unbound, firstAllocationAt: undefined }]
+            : babies.map(baby => ({
+                babyId: baby.id, existing: existing.find(({ babyId }) => babyId === baby.id),
+                firstAllocationAt: babies.length > 1 && !baby.legacyBackfilled ? baby.createdAt : undefined,
+            }));
         let calendar = passedCalendar;
         const resolveCalendar = async () => {
             if (!calendar) {
@@ -515,6 +525,12 @@ export class ServiceRecordLifecycleService {
         const canCreateBabyArtifacts = !!tx && !isPreBooking && !unbound;
         const records: ServiceRecordCaseRecord[] = [];
         for (const target of targets) {
+            if (alreadyBoundCaseId && target.existing?.id === alreadyBoundCaseId) {
+                // First allocation has proved the original owner and period.
+                // Its signed record and credential expiry are preserved as-is.
+                records.push(target.existing);
+                continue;
+            }
             if (!target.existing && (isPreBooking || (target.babyId !== null && !canCreateBabyArtifacts))) continue;
             const ownedSchedules = schedules.flatMap((schedule) => {
                 if (target.babyId === null) return [{ schedule, employee: schedule.primaryEmployee }];
@@ -551,6 +567,7 @@ export class ServiceRecordLifecycleService {
         resolveCalendar: () => Promise<KrBusinessDayCalendar>;
         legacyArtifacts: boolean;
         canCreateBabyArtifacts: boolean;
+        firstAllocationAt?: Date;
     }): Promise<ServiceRecordCaseRecord> {
         const { branchId, clientId, babyId, existing, client, ownedSchedules, resolveCalendar, legacyArtifacts } = params;
         if (existing && (IMMUTABLE_FINALIZATION_STATUSES.has(existing.status)
@@ -656,8 +673,37 @@ export class ServiceRecordLifecycleService {
         }
         if (client.endDate) {
             const tokenExpiresAt = getServiceRecordTokenExpiresAt(client.endDate);
+            const { firstAllocationAt } = params;
+            const expiryCandidates: Prisma.service_record_tokenWhereInput[] | undefined = firstAllocationAt ? [
+                { createdAt: { gte: firstAllocationAt } },
+                { linkTokenHash: { startsWith: GROUP_RECORD_LINK_PREFIX } },
+            ] : undefined;
+            // The retained scalar link keeps its original expiry until the bound case end date moves later.
+            if (expiryCandidates && firstAllocationAt && babyId && existing?.endDate
+                && client.endDate > existing.endDate && !terminated && !existing.finalizedAt) {
+                const currentSchedule = schedules.filter(({ replaced, terminatedAt }) => !replaced && !terminatedAt)
+                    .sort((left, right) => right.id - left.id)[0];
+                const owner = currentSchedule && await db.service_record_baby_assignment.findFirst({
+                    where: {
+                        branchId, clientId, babyId, scheduleId: currentSchedule.id,
+                        activeOwner: true, endedAt: null, teamSlot: { active: true },
+                        employee: { branchId, deletedAt: null },
+                    },
+                    select: { employeeId: true, employee: { select: { phone: true } } },
+                });
+                const phone = recordLinkPhone(owner?.employee.phone);
+                if (currentSchedule && owner && phone) {
+                    expiryCandidates.push({
+                        scheduleId: currentSchedule.id, employeeId: owner.employeeId, expectedPhoneHash: recordLinkHash(phone),
+                        createdAt: { lt: firstAllocationAt }, expiresAt: { gt: new Date() },
+                    });
+                }
+            }
             await db.service_record_token.updateMany({
-                where: { ...caseScope, active: true, revokedAt: null, expiresAt: { lt: tokenExpiresAt } },
+                where: {
+                    ...caseScope, active: true, revokedAt: null, expiresAt: { lt: tokenExpiresAt },
+                    ...(expiryCandidates ? { OR: expiryCandidates } : {}),
+                },
                 data: { expiresAt: tokenExpiresAt },
             });
         }
@@ -737,7 +783,11 @@ export class ServiceRecordLifecycleService {
             recordedSessionCount: records.reduce((total, record) => total + record.days.length, 0),
         };
         const decisions = records.flatMap((record) => {
-            const decision = this.validateCasePeriodChange(record, { ...params, today, householdFinalized, startDateLock });
+            // Finalized sessions constrain the period even when a legacy row lacks its lock bit.
+            const periodRecord = DATE_EDITABLE_FINALIZED_STATUSES.has(record.status)
+                ? { ...record, days: record.days.map((day) => ({ ...day, locked: true })) }
+                : record;
+            const decision = this.validateCasePeriodChange(periodRecord, { ...params, today, householdFinalized, startDateLock });
             return decision ? [{ caseId: record.id, ...decision }] : [];
         });
         const first = decisions[0];
@@ -794,8 +844,22 @@ export class ServiceRecordLifecycleService {
         if (params.endDate === null && record.days.length > 0) {
             throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_END_DATE_REQUIRED"));
         }
-        // An end date before a submitted session keeps that session. It shows as out of the
-        // period on the service-record tab, where it can be kept or the period fitted to it.
+        if (
+            params.endDate !== undefined
+            && params.endDate !== null
+            && isoDate(params.endDate) !== isoDate(record.endDate)
+            && decision?.mode !== "RESTART"
+            && record.days.some((day) => {
+                // MOVE가 재배치하는 회차는 기존 날짜로 종료일을 제한하지 않는다.
+                if (decision?.mode === "MOVE" && record.requiredSessionCount !== null && record.requiredSessionCount > 0) {
+                    const sessionIndex = day.caseSessionIndex ?? day.sessionIndex;
+                    if (sessionIndex != null && sessionIndex <= record.requiredSessionCount) return false;
+                }
+                return day.locked && isoDate(day.serviceDate)! > isoDate(params.endDate)!;
+            })
+        ) {
+            throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION"));
+        }
         if (params.duration === null && record.days.length > 0) {
             throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_DURATION_REQUIRED"));
         }
@@ -809,317 +873,6 @@ export class ServiceRecordLifecycleService {
             throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_DURATION_CANNOT_DECREASE"));
         }
         return decision;
-    }
-
-    async syncEndDateFromContract(params: {
-        branchId: string;
-        clientId: number;
-        endDate: Date;
-    }): Promise<void> {
-        // Saved computation: resolve the branch calendar before the transaction opens.
-        const calendar = await this.holidayCalendar.forBranch(params.branchId, { fresh: true });
-        await this.prisma.$transaction(async (tx) => {
-            await this.syncEndDateFromContractInTransaction(params, tx, calendar);
-        });
-    }
-
-    /**
-     * Synchronize a contract-derived end date only while the completed
-     * document remains the current contract for the locked client/revision.
-     * A delayed legacy callback may still update its own document row, but it
-     * must not roll back a client whose service-record revision is pending or
-     * current.
-     */
-    async syncEndDateFromCurrentContract(params: {
-        branchId: string;
-        clientId: number;
-        endDate: Date;
-        documentId: string;
-    }): Promise<boolean> {
-        const calendar = await this.holidayCalendar.forBranch(params.branchId, { fresh: true });
-        return this.prisma.$transaction(async (tx) => {
-            // Legacy unit-test doubles do not model the complete lock surface.
-            // Production Prisma transactions always do; retain their historical
-            // direct seam while routing real writes through the fence below.
-            if (!this.hasCompleteServiceRecordWriteLockSurface(tx)) {
-                await this.syncEndDateFromContractInTransaction(params, tx, calendar);
-                return true;
-            }
-
-            const discoveredDocument = typeof tx.eformsign_doc?.findFirst === "function"
-                ? await tx.eformsign_doc.findFirst({
-                    where: {
-                        documentId: params.documentId,
-                        branchId: params.branchId,
-                    },
-                    select: {
-                        id: true,
-                    },
-                })
-                : null;
-            const lockedWriteSet = await this.lockClientOwnedWriteSet(tx, {
-                branchId: params.branchId,
-                clientId: params.clientId,
-                documentRowId: discoveredDocument?.id,
-            });
-            if (!lockedWriteSet) return false;
-
-            const currentDocuments = await tx.$queryRaw<Array<{
-                id: number;
-                clientId: number | null;
-                branchId: string | null;
-                serviceRecordCaseId: string | null;
-                revisionId: string | null;
-            }>>(Prisma.sql`
-                SELECT id,
-                       client_id AS "clientId",
-                       branch_id AS "branchId",
-                       service_record_case_id AS "serviceRecordCaseId",
-                       revision_id AS "revisionId"
-                FROM eformsign_doc
-                WHERE document_id = ${params.documentId}
-                  AND branch_id = ${params.branchId}::uuid
-                  AND permanent_purge_requested_at IS NULL
-                  AND voided_at IS NULL
-                  AND status_type NOT IN ('047', '049', '099')
-                FOR UPDATE
-            `);
-            const currentDocument = currentDocuments[0];
-            if (
-                !currentDocument
-                || currentDocument.clientId !== params.clientId
-                || currentDocument.branchId !== params.branchId
-                || (
-                    currentDocument.serviceRecordCaseId !== null
-                    && !lockedWriteSet.caseIds.includes(currentDocument.serviceRecordCaseId)
-                )
-            ) {
-                return false;
-            }
-
-            if (!await this.isCurrentContractWriteTarget(tx, {
-                branchId: params.branchId,
-                clientId: params.clientId,
-                documentId: params.documentId,
-                currentDocument,
-                caseIds: lockedWriteSet.caseIds,
-            })) return false;
-
-            await this.syncEndDateFromContractInTransaction(params, tx, calendar);
-            return true;
-        });
-    }
-
-    async syncEndDateFromMirroredContract(params: {
-        branchId: string;
-        clientId: number;
-        endDate: Date;
-        documentId: string;
-        detailSourceUpdatedDate: Date;
-        detailSyncedAt: Date;
-    }): Promise<boolean> {
-        const calendar = await this.holidayCalendar.forBranch(params.branchId, { fresh: true });
-        return await this.prisma.$transaction(async (tx) => {
-            const completeLockSurface = this.hasCompleteServiceRecordWriteLockSurface(tx);
-            const discoveredDocument = completeLockSurface
-                && typeof tx.eformsign_doc?.findFirst === "function"
-                ? await tx.eformsign_doc.findFirst({
-                    where: {
-                        documentId: params.documentId,
-                        branchId: params.branchId,
-                    },
-                    select: {
-                        id: true,
-                        clientId: true,
-                        branchId: true,
-                        serviceRecordCaseId: true,
-                    },
-                })
-                : null;
-            const lockedWriteSet = completeLockSurface
-                ? await this.lockClientOwnedWriteSet(tx, {
-                    branchId: params.branchId,
-                    clientId: params.clientId,
-                    documentRowId: discoveredDocument?.id,
-                })
-                : null;
-            if (completeLockSurface && !lockedWriteSet) return false;
-            const current = await tx.$queryRaw<Array<{
-                id: number;
-                clientId?: number | null;
-                branchId?: string | null;
-                serviceRecordCaseId?: string | null;
-                revisionId?: string | null;
-            }>>(Prisma.sql`
-                SELECT id,
-                       client_id AS "clientId",
-                       branch_id AS "branchId",
-                       service_record_case_id AS "serviceRecordCaseId",
-                       revision_id AS "revisionId"
-                FROM eformsign_doc
-                WHERE document_id = ${params.documentId}
-                  AND branch_id = ${params.branchId}::uuid
-                  AND detail_source_updated_date = ${params.detailSourceUpdatedDate}
-                  AND detail_synced_at = ${params.detailSyncedAt}
-                  AND sync_status = 'ready'
-                  AND permanent_purge_requested_at IS NULL
-                  AND voided_at IS NULL
-                  AND EXISTS (
-                      SELECT 1
-                      FROM eformsign_doc_file AS document_file
-                      WHERE document_file.eformsign_doc_id = eformsign_doc.id
-                        AND document_file.file_type = 'document'
-                        AND document_file.source_updated_date
-                          = eformsign_doc.detail_source_updated_date
-                  )
-                  AND EXISTS (
-                      SELECT 1
-                      FROM eformsign_doc_file AS audit_trail_file
-                      WHERE audit_trail_file.eformsign_doc_id = eformsign_doc.id
-                        AND audit_trail_file.file_type = 'audit_trail'
-                        AND audit_trail_file.source_updated_date
-                          = eformsign_doc.detail_source_updated_date
-                  )
-                FOR UPDATE
-            `);
-            const currentDocument = current[0];
-            if (current.length !== 1 || !currentDocument) {
-                return false;
-            }
-            if (
-                completeLockSurface
-                && (
-                    currentDocument.clientId !== params.clientId
-                    || currentDocument.branchId !== params.branchId
-                    || (
-                        currentDocument.serviceRecordCaseId != null
-                        && !lockedWriteSet?.caseIds.includes(currentDocument.serviceRecordCaseId)
-                    )
-                )
-            ) {
-                return false;
-            }
-
-            if (
-                completeLockSurface
-                && !await this.isCurrentContractWriteTarget(tx, {
-                    branchId: params.branchId,
-                    clientId: params.clientId,
-                    documentId: params.documentId,
-                    currentDocument: {
-                        id: currentDocument.id,
-                        clientId: currentDocument.clientId ?? null,
-                        branchId: currentDocument.branchId ?? null,
-                        serviceRecordCaseId: currentDocument.serviceRecordCaseId ?? null,
-                        revisionId: currentDocument.revisionId ?? null,
-                    },
-                    caseIds: lockedWriteSet?.caseIds ?? [],
-                })
-            ) return false;
-
-            await this.syncEndDateFromContractInTransaction(params, tx, calendar);
-            return true;
-        });
-    }
-
-    /**
-     * Validate the mirrored contract's live pointer and revision identity after
-     * the common client/case/document lock set has been acquired. A mirror may
-     * still be fully ready while it is an older document, so mirror generation
-     * freshness alone is not sufficient to authorize a client or period write.
-     */
-    private async isCurrentContractWriteTarget(
-        tx: Prisma.TransactionClient,
-        params: {
-            branchId: string;
-            clientId: number;
-            documentId: string;
-            currentDocument: {
-                id: number;
-                clientId: number | null;
-                branchId: string | null;
-                serviceRecordCaseId: string | null;
-                revisionId: string | null;
-            };
-            caseIds: string[];
-        },
-    ): Promise<boolean> {
-        const clients = await tx.$queryRaw<Array<{
-            id: number;
-            eDocId: string | null;
-            branchId: string | null;
-        }>>(Prisma.sql`
-            SELECT id,
-                   e_doc_id AS "eDocId",
-                   branch_id AS "branchId"
-            FROM client
-            WHERE id = ${params.clientId}
-              AND branch_id = ${params.branchId}::uuid
-            FOR UPDATE
-        `);
-        if (
-            clients.length !== 1
-            || clients[0]?.id !== params.clientId
-            || clients[0].branchId !== params.branchId
-            || clients[0].eDocId !== params.documentId
-        ) return false;
-
-        const revisionCases = await tx.$queryRaw<Array<{
-            id: string;
-            branchId: string;
-            clientId: number | null;
-            currentRevisionId: string | null;
-            currentUsableRevisionId: string | null;
-            currentUsableDocumentVersion: number | null;
-        }>>(Prisma.sql`
-            SELECT id,
-                   branch_id AS "branchId",
-                   client_id AS "clientId",
-                   current_revision_id AS "currentRevisionId",
-                   current_usable_revision_id AS "currentUsableRevisionId",
-                   current_usable_document_version AS "currentUsableDocumentVersion"
-            FROM service_record_case
-            WHERE branch_id = ${params.branchId}::uuid
-              AND client_id = ${params.clientId}
-              ${params.currentDocument.serviceRecordCaseId
-                ? Prisma.sql`AND id = ${params.currentDocument.serviceRecordCaseId}::uuid`
-                : Prisma.empty}
-            FOR UPDATE
-        `);
-        if (params.caseIds.length > 1) {
-            // Maternal contracts are household-wide. A document carrying a
-            // case/revision is never allowed to drive a sibling period write.
-            return params.currentDocument.serviceRecordCaseId === null
-                && params.currentDocument.revisionId === null
-                && revisionCases.length === params.caseIds.length
-                && revisionCases.every((record) => record.currentRevisionId === null
-                    && record.currentUsableRevisionId === null && record.currentUsableDocumentVersion === null);
-        }
-        const ownerCase = revisionCases[0];
-        if (ownerCase) {
-            if (
-                ownerCase.branchId !== params.branchId
-                || ownerCase.clientId !== params.clientId
-                || (
-                    params.currentDocument.serviceRecordCaseId !== null
-                    && ownerCase.id !== params.currentDocument.serviceRecordCaseId
-                )
-                || (
-                    params.caseIds.length !== 1
-                    || ownerCase.id !== params.caseIds[0]
-                )
-            ) return false;
-            if (params.currentDocument.revisionId === null) {
-                return ownerCase.currentRevisionId === null
-                    && ownerCase.currentUsableRevisionId === null
-                    && ownerCase.currentUsableDocumentVersion === null;
-            }
-            return ownerCase.id === params.currentDocument.serviceRecordCaseId
-                && ownerCase.currentRevisionId === params.currentDocument.revisionId;
-        }
-        return params.currentDocument.revisionId === null
-            && params.currentDocument.serviceRecordCaseId === null
-            && params.caseIds.length === 0;
     }
 
     async findSnapshotChunkBranchForDocument(documentId: string): Promise<string | null> {
@@ -1613,97 +1366,6 @@ export class ServiceRecordLifecycleService {
             throw new ConflictException({ code: "SERVICE_RECORD_REVISION_POINTER_PROMOTION_STALE" });
         }
         return completed.count === 1;
-    }
-
-    private async syncEndDateFromContractInTransaction(
-        params: {
-            branchId: string;
-            clientId: number;
-            endDate: Date;
-        },
-        tx: Prisma.TransactionClient,
-        calendar: KrBusinessDayCalendar,
-    ): Promise<void> {
-        if (this.hasCompleteServiceRecordWriteLockSurface(tx)) {
-            const locked = await this.lockClientOwnedWriteSet(tx, {
-                branchId: params.branchId,
-                clientId: params.clientId,
-            });
-            if (!locked) {
-                throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
-            }
-        }
-        await this.validatePeriodChange({
-            branchId: params.branchId,
-            clientId: params.clientId,
-            endDate: params.endDate,
-        }, tx);
-
-        // A few legacy unit-test transaction doubles
-        // do not expose findUnique; those retain the historical
-        // end-date-only update shape.
-        let duration: number | null | undefined;
-        // The calendar handed on to `ensureForClient` carries the locked
-        // client's service-day policy (it re-applies the policy itself).
-        let clientCalendar = calendar;
-        if (typeof tx.client.findUnique === "function") {
-            const currentClient = await tx.client.findUnique({
-                where: { id: params.clientId },
-                select: {
-                    startDate: true,
-                    duration: true,
-                    allowSaturdayService: true,
-                    allowSundayService: true,
-                    allowHolidayService: true,
-                },
-            });
-            const cases = await tx.service_record_case.findMany({
-                where: { branchId: params.branchId, clientId: params.clientId },
-                select: { id: true },
-                take: 1,
-            });
-            clientCalendar = withClientServiceDays(calendar, currentClient);
-            // A null client duration on a case that already has persisted
-            // service-record state is legacy evidence, not permission to
-            // backfill the nominal voucher from a later period edit. Keep it
-            // visible for preview/repair instead of changing billing facts.
-            // The no-case path retains the historical initialization needed
-            // when a contract completes a client period for the first time.
-            if (currentClient && currentClient.duration === null && cases.length === 0) {
-                if (!currentClient.startDate) {
-                    duration = null;
-                } else {
-                    const derived = deriveInitialSessionCount({
-                        startDate: currentClient.startDate,
-                        endDate: params.endDate,
-                        calendar: clientCalendar,
-                    });
-                    if (derived === null) {
-                        throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
-                    }
-                    duration = derived;
-                }
-            }
-        }
-
-        const updated = await tx.client.updateMany({
-            where: {
-                id: params.clientId,
-                OR: [
-                    { branchId: params.branchId },
-                    { branchId: null },
-                ],
-            },
-            data: {
-                endDate: params.endDate,
-                ...(duration === undefined ? {} : { duration }),
-            },
-        });
-        if (updated.count !== 1) {
-            throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
-        }
-
-        await this.ensureAllForClient(params.clientId, tx, clientCalendar);
     }
 
     private hasCompleteServiceRecordWriteLockSurface(

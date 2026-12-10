@@ -125,6 +125,7 @@ function world(options: {
     const service = new ServiceRecordStartDateChangeService(fence as never);
     const apply = (mode: StartDateChangeMode, start = newDates[0]!, actorUserId?: string) => service.applyInTransaction(tx as never, {
         branchId, clientId, decision: { mode, previousStartDate: date(oldDates[0]!), recordedSessionCount: days.length },
+        datePolicy: "slide",
         newStartDate: date(start), actorUserId, calendar: KR_BUILTIN_CALENDAR,
         previousServiceDays: { ...weekdaysOnly, allowSaturdayService: options.previousSaturday ?? false },
     });
@@ -145,6 +146,128 @@ function setOldSessionDates(w: ReturnType<typeof world>, dates: string[]): void 
 describe("ServiceRecordStartDateChangeService", () => {
     beforeEach(() => jest.clearAllMocks());
 
+    it("validates corrected periods before any schedule or client write", async () => {
+        const w = world({ count: 0 });
+        const failure = new Error("corrected schedule overlap");
+        const validateCorrectedPeriods = jest.fn().mockRejectedValue(failure);
+        const previousStartDate = w.record.startDate;
+
+        await expect(w.service.applyInTransaction(w.tx as never, {
+            branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
+            datePolicy: "consecutive", previousServiceDays: weekdaysOnly,
+            decision: { mode: "CONFIRM_STARTED", previousStartDate, recordedSessionCount: 0 },
+            validateCorrectedPeriods,
+        })).rejects.toBe(failure);
+
+        expect(validateCorrectedPeriods).toHaveBeenCalledTimes(1);
+        expect(validateCorrectedPeriods).toHaveBeenCalledWith([
+            { scheduleId: 11, startDate: date(newDates[0]!), endDate: date(newDates[0]!) },
+            { scheduleId: 12, startDate: date(newDates[1]!), endDate: date(newDates[2]!) },
+        ]);
+        expect(w.tx.client.updateMany).not.toHaveBeenCalled();
+        expect(w.tx.employee_schedule.updateMany).not.toHaveBeenCalled();
+        expect(w.fence.appendScheduleWriteFence).not.toHaveBeenCalled();
+    });
+
+    it("awaits the validator before allocationSave.beforePeriodWrite", async () => {
+        const w = world({ count: 0 });
+        let validated = false;
+        const validateCorrectedPeriods = jest.fn(async () => {
+            await Promise.resolve();
+            validated = true;
+        });
+        const beforePeriodWrite = jest.fn(async () => {
+            expect(validated).toBe(true);
+        });
+
+        await w.service.applyInTransaction(w.tx as never, {
+            branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
+            datePolicy: "consecutive", previousServiceDays: weekdaysOnly,
+            decision: { mode: "CONFIRM_STARTED", previousStartDate: w.record.startDate, recordedSessionCount: 0 },
+            validateCorrectedPeriods,
+            allocationSave: { clientPeriod: w.client, beforePeriodWrite, collectReevaluationSchedules: jest.fn() },
+        });
+
+        expect(validateCorrectedPeriods.mock.invocationCallOrder[0])
+            .toBeLessThan(beforePeriodWrite.mock.invocationCallOrder[0]!);
+    });
+
+    it("passes the merged period to the validator when two household cases share one schedule", async () => {
+        const w = world({ count: 0 });
+        const siblingCaseId = "33333333-3333-4333-8333-333333333333";
+        const siblingAssignment = { ...w.assignments[0]!, id: "sibling-a2", serviceRecordCaseId: siblingCaseId };
+        w.assignments.push(siblingAssignment);
+        w.records.push({
+            ...w.record, id: siblingCaseId, requiredSessionCount: 2,
+            plannedSessions: oldVector().slice(1).map((entry, index) => ({
+                ...entry, sessionIndex: index + 1, assignmentId: siblingAssignment.id,
+            })),
+        });
+        const validateCorrectedPeriods = jest.fn().mockResolvedValue(undefined);
+        const sharedPeriod = { startDate: date(newDates[0]!), endDate: date(newDates[2]!) };
+
+        await w.service.applyInTransaction(w.tx as never, {
+            branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
+            datePolicy: "consecutive", previousServiceDays: weekdaysOnly,
+            decision: {
+                mode: "CONFIRM_STARTED", previousStartDate: w.record.startDate, recordedSessionCount: 0,
+                cases: w.records.map(({ id, startDate }) => ({ caseId: id, previousStartDate: startDate, recordedSessionCount: 0 })),
+            },
+            validateCorrectedPeriods,
+        });
+
+        expect(validateCorrectedPeriods).toHaveBeenCalledTimes(1);
+        expect(validateCorrectedPeriods).toHaveBeenCalledWith([
+            { scheduleId: 11, startDate: date(newDates[0]!), endDate: date(newDates[0]!) },
+            { scheduleId: 12, ...sharedPeriod },
+        ]);
+        expect(w.tx.employee_schedule.updateMany).toHaveBeenCalledWith({
+            where: { id: 12, branchId, clientId }, data: sharedPeriod,
+        });
+    });
+
+    it("slides the existing gaps without a validator", async () => {
+        const w = world({ count: 0 });
+
+        await w.apply("CONFIRM_STARTED");
+
+        expect(w.tx.client.updateMany).toHaveBeenCalledWith({
+            where: { id: clientId, branchId }, data: { endDate: date(slidDates[2]!) },
+        });
+        expect(w.tx.employee_schedule.updateMany.mock.calls).toEqual([
+            [{ where: { id: 11, branchId, clientId }, data: { startDate: date(newDates[0]!), endDate: date(newDates[0]!) } }],
+            [{ where: { id: 12, branchId, clientId }, data: { startDate: date(slidDates[1]!), endDate: date(slidDates[2]!) } }],
+        ]);
+    });
+
+    it("keeps rest gaps on a start-date edit even when a validator is passed", async () => {
+        const w = world();
+        const validateCorrectedPeriods = jest.fn().mockResolvedValue(undefined);
+
+        await w.service.applyInTransaction(w.tx as never, {
+            branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
+            datePolicy: "slide", previousServiceDays: weekdaysOnly,
+            decision: { mode: "MOVE", previousStartDate: w.record.startDate, recordedSessionCount: w.days.length },
+            validateCorrectedPeriods,
+        });
+
+        expect(w.days.map((day) => day.serviceDate)).toEqual(slidDates.map(date));
+        expect(validateCorrectedPeriods).toHaveBeenCalledTimes(1);
+    });
+
+    it("re-dates on consecutive business days for an end-date SLIDE", async () => {
+        const w = world({ count: 0 });
+
+        await w.service.applyInTransaction(w.tx as never, {
+            branchId, clientId, newStartDate: date("2026-12-18"), calendar: KR_BUILTIN_CALENDAR,
+            datePolicy: "consecutive", previousServiceDays: weekdaysOnly,
+            decision: { mode: "CONFIRM_STARTED", previousStartDate: w.record.startDate, recordedSessionCount: 0 },
+        });
+
+        expect(w.record.plannedSessions?.map((entry) => entry.serviceDate))
+            .toEqual(["2026-12-18", "2026-12-21", "2026-12-22"]);
+    });
+
     it("refuses to move any case when a confirmed sibling is missing", async () => {
         const w = world();
         const missingCaseId = "33333333-3333-4333-8333-333333333333";
@@ -152,7 +275,7 @@ describe("ServiceRecordStartDateChangeService", () => {
 
         await expect(w.service.applyInTransaction(w.tx as never, {
             branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
-            previousServiceDays: weekdaysOnly,
+            datePolicy: "slide", previousServiceDays: weekdaysOnly,
             decision: {
                 mode: "MOVE", previousStartDate, recordedSessionCount: w.days.length,
                 cases: [
@@ -190,7 +313,7 @@ describe("ServiceRecordStartDateChangeService", () => {
 
         const result = await w.service.applyInTransaction(w.tx as never, {
             branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
-            previousServiceDays: weekdaysOnly,
+            datePolicy: "slide", previousServiceDays: weekdaysOnly,
             decision: {
                 mode: "CONFIRM_STARTED", previousStartDate: w.record.startDate, recordedSessionCount: 0,
                 cases: w.records.map(({ id, startDate }) => ({ caseId: id, previousStartDate: startDate, recordedSessionCount: 0 })),
@@ -359,7 +482,7 @@ describe("ServiceRecordStartDateChangeService", () => {
 
         await expect(w.service.applyInTransaction(w.tx as never, {
             branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
-            previousServiceDays: weekdaysOnly,
+            datePolicy: "slide", previousServiceDays: weekdaysOnly,
             decision: { mode: "MOVE", previousStartDate: null, recordedSessionCount: w.days.length },
         })).resolves.toEqual({ restoreRequiredSessionCount: 3 });
 
@@ -385,7 +508,7 @@ describe("ServiceRecordStartDateChangeService", () => {
 
         await expect(w.service.applyInTransaction(w.tx as never, {
             branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
-            previousServiceDays: weekdaysOnly,
+            datePolicy: "slide", previousServiceDays: weekdaysOnly,
             decision: {
                 mode: "MOVE", previousStartDate: w.record.startDate, recordedSessionCount: w.days.length,
                 cases: w.records.map(({ id, startDate }) => ({ caseId: id, previousStartDate: startDate, recordedSessionCount: 3 })),
@@ -413,7 +536,8 @@ describe("ServiceRecordStartDateChangeService", () => {
         };
 
         await expect(w.service.applyInTransaction(w.tx as never, {
-            branchId, clientId, newStartDate: date(newDates[0]!), calendar, previousServiceDays: weekdaysOnly,
+            branchId, clientId, newStartDate: date(newDates[0]!), calendar,
+            datePolicy: "slide", previousServiceDays: weekdaysOnly,
             decision: { mode: "MOVE", previousStartDate: w.record.startDate, recordedSessionCount: w.days.length },
         })).resolves.toEqual({ restoreRequiredSessionCount: 3 });
 

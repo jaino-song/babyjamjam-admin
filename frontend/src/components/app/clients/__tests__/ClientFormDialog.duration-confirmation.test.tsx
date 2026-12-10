@@ -52,6 +52,7 @@ jest.mock("@/components/app/employees/EmployeeFormDialog", () => ({
 jest.mock("@/lib/api/client", () => ({
   api: {
     get: jest.fn(),
+    post: jest.fn(),
   },
 }));
 
@@ -135,6 +136,7 @@ describe("client duration confirmation", () => {
   });
 
   it("requires confirmation in the edit panel too and prevents duplicate confirmed submissions", async () => {
+    jest.mocked(api.post).mockResolvedValue({ data: { kind: "NONE" } });
     let finish!: (value: { id: number }) => void;
     mockUpdateClient.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     const client: Client = {

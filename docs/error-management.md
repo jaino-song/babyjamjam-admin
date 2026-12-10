@@ -112,6 +112,14 @@ EM-CAT 코드 정렬 검토(2026-09-14): EM-CAT-01은 코드가 카탈로그에 
 
 `ACCESS_DENIED`
 
+### receipt-template-unavailable
+
+`RECEIPT_TEMPLATE_UNAVAILABLE`
+
+### message-sender-not-approved
+
+`MESSAGE_SENDER_NOT_APPROVED`
+
 ### resource-not-found
 
 `RESOURCE_NOT_FOUND`
@@ -260,6 +268,22 @@ EM-CAT 코드 정렬 검토(2026-09-14): EM-CAT-01은 코드가 카탈로그에 
 
 `SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION`
 
+### client-end-date-change-stale
+
+`CLIENT_END_DATE_CHANGE_STALE`
+
+### client-end-date-change-decision-required
+
+`CLIENT_END_DATE_CHANGE_DECISION_REQUIRED`
+
+### client-end-date-not-service-day
+
+`CLIENT_END_DATE_NOT_SERVICE_DAY`
+
+### client-end-date-session-count-mismatch
+
+`CLIENT_END_DATE_SESSION_COUNT_MISMATCH`
+
 ### service-record-end-date-required
 
 `SERVICE_RECORD_END_DATE_REQUIRED`
@@ -407,6 +431,10 @@ EM-CAT 코드 정렬 검토(2026-09-14): EM-CAT-01은 코드가 카탈로그에 
 ### holiday-override-exists
 
 `HOLIDAY_OVERRIDE_EXISTS`
+
+## 2026-12-07 계약 없는 본인부담금 영수증 거절 코드 등록
+
+`POST /receipt-links/standalone`에서 재사용할 발송 요청이 없고 지점 양식을 사용할 수 없으면 `RECEIPT_TEMPLATE_UNAVAILABLE`을 반환한다. 사전 발신번호 승인 확인에서 거절되면 `MESSAGE_SENDER_NOT_APPROVED`를 반환한다. 두 코드 모두 HTTP 403을 유지한다. 지점이 없거나 비활성인 경우와 트랜잭션에서 발행 지점을 재확인하지 못한 경우에는 `ACCESS_DENIED`를 유지한다. 발신번호 승인 서비스의 다른 호출에는 영향이 없다. HTTP 400의 `MISSING_RECEIPT_FIELDS`와 `INVALID_RECEIVED_DATE`는 공유 카탈로그에 등록하지 않으며, 확인할 항목을 안내하는 한국어 `detail`에 고객 정보의 실제 값은 넣지 않는다. 잘못된 고객·요청 ID이거나 검증에서 거절됐지만 안내할 고객 항목이 없으면 `MISSING_RECEIPT_FIELDS` 코드만 반환한다. 양식 등록 절차는 [운영 가이드](standalone-receipt-template-provisioning.md)를 참고한다.
 
 ## 2026-09-17 auth 계정 상태·재설정 링크 코드 등록 (BJJ-319 phase 6d2)
 

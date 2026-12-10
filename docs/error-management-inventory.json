@@ -126,9 +126,9 @@
     "status": "verified",
     "source": "packages/shared/tsconfig.backend-runtime.json",
     "generated": "backend/vendor/shared-agent",
-    "product_sha": "bafbad3101dca104ae071ed9862878aab6f03dc8",
+    "product_sha": "4193c753e938d3bf60a80133481f80727ca68e7d",
     "command": "pnpm --filter ./packages/shared exec tsc -p tsconfig.backend-runtime.json --outDir <temporary-directory>",
-    "comparison": "Vendor regenerated for the contract-guard codes (CLIENT_ASSIGNMENT_REQUIRED, DOCUMENT_PROVIDER_MISMATCH, CLIENT_SERVICE_TERMINATED); local pnpm file: copy refreshed and byte-identical to the committed vendor at the reviewed SHA. Vendor export surface otherwise matches source.",
+    "comparison": "Vendor regenerated for the standalone receipt refusal codes (RECEIPT_TEMPLATE_UNAVAILABLE and MESSAGE_SENDER_NOT_APPROVED) with build:backend-runtime. Only errors/problem-details.js and errors/problem-details.d.ts changed. The refreshed offline pnpm file: copy is byte-identical to the committed vendor at product_sha.",
     "mismatches": []
   },
   "status": "inventory-complete; spec-mapped-em-v1",
@@ -3329,14 +3329,6 @@
       "root": "backend/application/",
       "kind": "runtime",
       "candidate_count": 4,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.01"
-    },
-    {
-      "path": "backend/application/usecases/eformsign-doc/sync-client-end-date.usecase.ts",
-      "root": "backend/application/",
-      "kind": "runtime",
-      "candidate_count": 10,
       "review_status": "reviewed",
       "discovery_task_id": "1.1.01"
     },
@@ -10557,14 +10549,6 @@
       "discovery_task_id": "1.1.07"
     },
     {
-      "path": "backend/test/usecases/eformsign-doc/sync-client-end-date.usecase.spec.ts",
-      "root": "backend/test/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.07"
-    },
-    {
       "path": "backend/test/usecases/eformsign-doc/update-eformsign-doc-status.usecase.spec.ts",
       "root": "backend/test/",
       "kind": "test",
@@ -17493,22 +17477,6 @@
       "discovery_task_id": "1.1.08"
     },
     {
-      "path": "frontend/src/lib/dashboard/client-due.test.ts",
-      "root": "frontend/src/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.08"
-    },
-    {
-      "path": "frontend/src/lib/dashboard/client-due.ts",
-      "root": "frontend/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.08"
-    },
-    {
       "path": "frontend/src/lib/dashboard/client-groups.test.ts",
       "root": "frontend/src/",
       "kind": "test",
@@ -18973,23 +18941,7 @@
       "discovery_task_id": "1.1.10"
     },
     {
-      "path": "mobile/src/app/(shell)/dashboard/__tests__/dashboard-due.test.ts",
-      "root": "mobile/src/",
-      "kind": "test",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
       "path": "mobile/src/app/(shell)/dashboard/dashboard-badges.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.10"
-    },
-    {
-      "path": "mobile/src/app/(shell)/dashboard/dashboard-due.ts",
       "root": "mobile/src/",
       "kind": "runtime",
       "candidate_count": 0,
@@ -23613,14 +23565,6 @@
       "discovery_task_id": "1.1.10"
     },
     {
-      "path": "mobile/src/hooks/useDashboardAnalytics.ts",
-      "root": "mobile/src/",
-      "kind": "runtime",
-      "candidate_count": 2,
-      "review_status": "reviewed",
-      "discovery_task_id": "1.1.10"
-    },
-    {
       "path": "mobile/src/hooks/useEformsign.ts",
       "root": "mobile/src/",
       "kind": "runtime",
@@ -24857,14 +24801,6 @@
       "root": "mobile/tests/",
       "kind": "test",
       "candidate_count": 0,
-      "review_status": "unverified",
-      "discovery_task_id": "1.1.11"
-    },
-    {
-      "path": "mobile/tests/dashboard-activities-animation.spec.ts",
-      "root": "mobile/tests/",
-      "kind": "test",
-      "candidate_count": 1,
       "review_status": "unverified",
       "discovery_task_id": "1.1.11"
     },
@@ -37886,93 +37822,6 @@
       "review_task": "1.1-batch-b",
       "spec_mapping_status": "mapped-em-v1",
       "spec_mapping_note": "mapper internal invariants; classify source errors, preserve cause"
-    },
-    {
-      "id": "owner-e06db83c3931",
-      "path": "backend/application/usecases/eformsign-doc/sync-client-end-date.usecase.ts",
-      "root": "backend/application/",
-      "classification": "no-direct-error-boundary",
-      "reason": "Logs and returns undefined; plain Errors only under throwOnError.",
-      "seams": [
-        {
-          "line": 15,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 46,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 51,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 74,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 91,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 104,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 112,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 124,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 138,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 143,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.01",
-      "spec_ids": [
-        "EM-ARCH-03",
-        "EM-ARCH-05",
-        "EM-OBS-01"
-      ],
-      "public_codes": [],
-      "outcome_evidence": null,
-      "consumer_paths": [
-        "webhook/mirror completion reconciliation"
-      ],
-      "test_evidence": [
-        "backend/test/usecases/eformsign-doc/sync-client-end-date.usecase.spec.ts"
-      ],
-      "followup_task": null,
-      "review_task": "1.1-batch-b",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "logs and returns undefined; do not mask failure, structured logging"
     },
     {
       "id": "owner-a8c5e53dd20c",
@@ -71393,42 +71242,6 @@
       "spec_mapping_note": "Query hooks reject invalid shapes and propagate errors; display at reviewed normalizeApiError boundaries."
     },
     {
-      "id": "owner-2af38b42df37",
-      "path": "mobile/src/hooks/useDashboardAnalytics.ts",
-      "root": "mobile/src/",
-      "classification": "no-direct-error-boundary",
-      "reason": "Throws plain English Errors (L23, L28); the dashboard analytics page authors its own copy, so no user-facing message is authored here.",
-      "seams": [
-        {
-          "line": 23,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 28,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        }
-      ],
-      "discovery_task_id": "1.1.10",
-      "spec_ids": [
-        "EM-FE-01",
-        "EM-FE-02"
-      ],
-      "public_codes": [],
-      "outcome_evidence": "No user-facing error behavior in this file.",
-      "consumer_paths": [
-        "mobile/src/components/app/root/contracts-prefetch-coordinator.tsx"
-      ],
-      "test_evidence": [],
-      "followup_task": null,
-      "review_task": "1.1-batch-d",
-      "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "Throws plain English Errors; page authors its own copy so normalization belongs at client."
-    },
-    {
       "id": "owner-13dcf7a38dc9",
       "path": "mobile/src/hooks/useEformsign.ts",
       "root": "mobile/src/",
@@ -75023,6 +74836,192 @@
       "spec_mapping_note": "Registered codes only"
     },
     {
+      "id": "owner-2e217c8b7b40",
+      "path": "backend/application/services/client-end-date-change.service.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "Added by the client end-date rules work on this branch and discovered unclassified by the raw-error intake gate. Fully on-contract: every throw is a registered problem body. Stale preview or missing case source via writeTargetChanged() -> ConflictException(codeOnlyProblemBody SERVICE_RECORD_WRITE_TARGET_CHANGED) 409; no client facts for the caller branch -> NotFoundException(codeOnlyProblemBody RESOURCE_NOT_FOUND) 404; a supplied expected end date differs from the stored end date -> ConflictException(codeOnlyProblemBody SERVICE_RECORD_WRITE_TARGET_CHANGED) 409; an open case source is missing when loaded -> ConflictException(codeOnlyProblemBody SERVICE_RECORD_WRITE_TARGET_CHANGED) 409. The codes are registered in packages/shared/src/errors/problem-details.ts.",
+      "seams": [
+        {
+          "line": 1,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 29,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "client-end-date-rules-intake",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-CORE-01",
+        "EM-ARCH-01"
+      ],
+      "public_codes": [],
+      "outcome_evidence": null,
+      "consumer_paths": [
+        "HTTP client.controller (previewEndDateChange)",
+        "HTTP client.controller (update) via ClientService and ServiceRecordEndDateChangeService"
+      ],
+      "test_evidence": [
+        "backend/test/services/client-end-date-change.service.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Registered codes only"
+    },
+    {
+      "id": "owner-6aa2764f9620",
+      "path": "backend/application/services/service-record-end-date-change.service.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "Added by the client end-date rules work on this branch and discovered unclassified by the raw-error intake gate. Fully on-contract: every throw is a registered problem body. Stale decision or changed trim state via staleDecision() -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; the confirmed request is not an end-date-only change -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; the recalculated kind or decision key differs from the submitted decision -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; TRIM classification has no trim plan -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; non-TRIM classification has no session count -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; SLIDE classification has no slide plan -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; a slide case has no loaded source -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; a trim case is missing, requires migration review, has a usable revision or document version, or has a changed session count -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; trimming a case with a current revision without an actor -> ConflictException(codeOnlyProblemBody REQUEST_CONFLICT) 409; a locked day is above the proposed trimmed session count -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; the stored planned vector is unreadable -> ConflictException(codeOnlyProblemBody SERVICE_RECORD_PLANNED_DATE_UNAVAILABLE) 409; appending the trim revision is blocked -> ConflictException(codeOnlyProblemBody CLIENT_END_DATE_CHANGE_STALE) 409; appending the trim revision reports an unreadable result -> ConflictException(codeOnlyProblemBody REQUEST_CONFLICT) 409. The codes are registered in packages/shared/src/errors/problem-details.ts.",
+      "seams": [
+        {
+          "line": 3,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 111,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 113,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 117,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 128,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 172,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 176,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 183,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 217,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 218,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "client-end-date-rules-intake",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-CORE-01",
+        "EM-ARCH-01"
+      ],
+      "public_codes": [],
+      "outcome_evidence": null,
+      "consumer_paths": [
+        "HTTP client.controller (update) via ClientService"
+      ],
+      "test_evidence": [
+        "backend/test/services/service-record-end-date-change.service.spec.ts",
+        "backend/test/services/client.service.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Registered codes only"
+    },
+    {
       "id": "owner-202b8665a89c",
       "path": "backend/application/usecases/service-record/service-record-edit-agent-capabilities.provider.ts",
       "root": "backend/application/",
@@ -76223,7 +76222,7 @@
       "path": "backend/application/services/standalone-receipt-issue.service.ts",
       "root": "backend/application/",
       "classification": "approved-exception",
-      "reason": "Boundary-specific compatibility per docs/error-management.md (호환성 경계) and the signed-in receipt request/response contract in backend/application/services/standalone-receipt-issue.service.ts and packages/shared/src/client/standalone-receipt.ts (covered by frontend/src/app/api/receipt-links/standalone/route.test.ts and mobile/src/app/api/receipt-links/standalone/route.test.ts). The standalone receipt admission contract uses fixed, code-only bodies for MISSING_RECEIPT_FIELDS (400, L42), INVALID_RECEIVED_DATE (400, L100) and REQUEST_ID_CONFLICT (409, L145 and L152). These three status/code pairs are explicitly recognized by readStandaloneReceiptRefusal in both app routes and use the unregistered 4xx compatibility path in mapHttpProblem. ACCESS_DENIED (403, L106) and RESOURCE_NOT_FOUND (404, L107) use codeOnlyProblemBody and are registered in the shared catalog.",
+      "reason": "Boundary-specific compatibility per docs/error-management.md (호환성 경계) and the signed-in receipt request/response contract. Unregistered MISSING_RECEIPT_FIELDS (400, L42) and INVALID_RECEIVED_DATE (400, L134) carry a top-level Korean detail for actionable refusals. Invalid client or request IDs (L140) and snapshot refusals with no failing customer field (L215) stay code-only. REQUEST_ID_CONFLICT (409, L187 and L194) stays code-only. These three codes are explicitly recognized by readStandaloneReceiptRefusal and use the unregistered 4xx path in mapHttpProblem. Registered 403 refusals use MESSAGE_SENDER_NOT_APPROVED for the initial sender approval ForbiddenException (L155), RECEIPT_TEMPLATE_UNAVAILABLE for unavailable artwork without a replay binding (L166), and ACCESS_DENIED for a missing or inactive branch (L150) or failed issuer recheck (L175). Client visibility refusals use registered RESOURCE_NOT_FOUND (404, L144).",
       "seams": [
         {
           "line": 2,
@@ -76244,93 +76243,56 @@
           ]
         },
         {
-          "line": 65,
+          "line": 54,
           "kinds": [
             "catch_boundary"
           ]
         },
         {
-          "line": 66,
+          "line": 95,
           "kinds": [
-            "throw_or_reject"
+            "catch_boundary"
           ]
         },
         {
-          "line": 100,
+          "line": 134,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 103,
+          "line": 140,
           "kinds": [
             "throw_or_reject"
           ]
         },
         {
-          "line": 106,
+          "line": 143,
           "kinds": [
             "raw_http_exception"
           ]
         },
         {
-          "line": 107,
+          "line": 144,
           "kinds": [
             "raw_http_exception"
           ]
         },
         {
-          "line": 113,
+          "line": 150,
           "kinds": [
             "throw_or_reject"
           ]
         },
         {
-          "line": 115,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 121,
+          "line": 153,
           "kinds": [
             "catch_boundary"
           ]
         },
         {
-          "line": 122,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 124,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 133,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 139,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 145,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 152,
+          "line": 154,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
@@ -76339,11 +76301,93 @@
         {
           "line": 155,
           "kinds": [
+            "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 160,
+          "line": 157,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 163,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 164,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 166,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 175,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 181,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 187,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 194,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 197,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 199,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 202,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 214,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 215,
           "kinds": [
             "throw_or_reject"
           ]
@@ -76363,10 +76407,12 @@
         "MISSING_RECEIPT_FIELDS",
         "INVALID_RECEIVED_DATE",
         "ACCESS_DENIED",
+        "MESSAGE_SENDER_NOT_APPROVED",
+        "RECEIPT_TEMPLATE_UNAVAILABLE",
         "RESOURCE_NOT_FOUND",
         "REQUEST_ID_CONFLICT"
       ],
-      "outcome_evidence": "An invalid date rejects before template lookup or transaction entry. Input and snapshot refusals precede job insertion. The template-unavailable error is handled as catalog ACCESS_DENIED if a replay binding is absent. Unexpected loader errors are rethrown to the HTTP error boundary. The real-DB tests check matching replay returns the same job, changed date or accessible client returns 409 without rewriting the client dates, and a foreign client returns 404. Both route tests assert the three boundary-specific status/code pairs are preserved and upstream diagnostics are excluded from the transport-failure response.",
+      "outcome_evidence": "Input and snapshot refusals precede birthday hashing and all writes. Service tests pin the exact 400 bodies, including ordered field labels without customer values, termination and issuer-name precedence, invalid IDs and the code-only validator fallback. The initial approval check maps only ForbiddenException to MESSAGE_SENDER_NOT_APPROVED and propagates other errors unchanged. Unavailable artwork returns RECEIPT_TEMPLATE_UNAVAILABLE only if no replay binding is found; a binding allows replay without artwork, and unexpected loader errors propagate. A missing or inactive branch and the in-transaction issuer recheck still refuse with ACCESS_DENIED. The controller spec checks the top-level code and Korean detail for unregistered 400s and the code and Korean message for registered 403s through the production filter. Shared tests pin the unchanged copy and generic fallback; both apps' route and hook specs check propagation and display. The real-DB tests check that matching replay returns the same job, changed date or accessible client returns 409 without rewriting the client dates, and a foreign client returns 404.",
       "consumer_paths": [
         "backend/interface/controllers/receipt-link-admin.controller.ts (ReceiptLinkAdminController.standalone, POST /receipt-links/standalone)",
         "frontend/src/app/api/receipt-links/standalone/route.ts",
@@ -76375,14 +76421,18 @@
       ],
       "test_evidence": [
         "backend/test/services/standalone-receipt-issue.service.spec.ts",
+        "backend/test/services/receipt-link-admin.controller.spec.ts",
         "backend/test/prisma/standalone-receipt-issue.real-db.spec.ts",
+        "packages/shared/src/client/standalone-receipt.test.ts",
         "frontend/src/app/api/receipt-links/standalone/route.test.ts",
-        "mobile/src/app/api/receipt-links/standalone/route.test.ts"
+        "mobile/src/app/api/receipt-links/standalone/route.test.ts",
+        "frontend/src/features/clients/hooks/use-send-client-receipt.test.tsx",
+        "mobile/src/hooks/__tests__/use-send-client-receipt.test.tsx"
       ],
       "followup_task": null,
       "review_task": null,
       "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "The compatibility exception covers only MISSING_RECEIPT_FIELDS, INVALID_RECEIVED_DATE and REQUEST_ID_CONFLICT. ACCESS_DENIED and RESOURCE_NOT_FOUND use the shared catalog. Provider and storage diagnostics are outside the exception."
+      "spec_mapping_note": "The compatibility exception covers only MISSING_RECEIPT_FIELDS, INVALID_RECEIVED_DATE and REQUEST_ID_CONFLICT. The two 400 codes can carry a Korean detail naming what to fix, with no record values; the invalid-ID and validator fallback bodies remain code-only. The shared catalog covers initial sender refusal (MESSAGE_SENDER_NOT_APPROVED), unavailable artwork without replay (RECEIPT_TEMPLATE_UNAVAILABLE), missing or inactive branch and failed transactional issuer recheck (ACCESS_DENIED), and client lookup refusals (RESOURCE_NOT_FOUND). Provider and storage diagnostics are not public."
     },
     {
       "id": "owner-950efdfe40d2",

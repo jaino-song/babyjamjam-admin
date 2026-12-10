@@ -2,6 +2,7 @@ import type { ComponentProps } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createProblemDetails } from "@babyjamjam/shared";
 
+import { clientsApi } from "@/features/clients/api/clients.api";
 import { useCreateClient, useUpdateClient } from "@/hooks/useClients";
 import { useOutOfPocketPriceInfos, useVoucherPriceInfos } from "@/hooks/useVoucherData";
 import { useLocale } from "@/providers/LocaleProvider";
@@ -10,6 +11,11 @@ import { useClientDialogStore } from "@/stores/client-dialog-store";
 import { ClientFormDialog } from "../ClientFormDialog";
 
 jest.mock("@/hooks/useBusinessDayCalendar");
+jest.mock("@/features/clients/api/clients.api", () => {
+    const a = jest.requireActual("@/features/clients/api/clients.api");
+    return { ...a, clientsApi: { ...a.clientsApi, previewEndDateChange: jest.fn() } };
+});
+
 jest.mock("@/hooks/useClients", () => ({
     useCreateClient: jest.fn(),
     useUpdateClient: jest.fn(),
@@ -92,6 +98,19 @@ const calledDto = () => updateMutateAsync.mock.calls[0]?.[0]?.dto;
 describe("mobile ClientFormDialog edit saves do not write back a stale snapshot", () => {
     beforeEach(() => {
         jest.clearAllMocks();
+        (clientsApi.previewEndDateChange as jest.Mock).mockResolvedValue({
+            data: {
+                kind: "NONE",
+                decisionKey: null,
+                period: {
+                    before: { startDate: "2026-11-02", endDate: "2026-11-13" },
+                    after: { startDate: "2026-11-02", endDate: "2026-11-16" },
+                },
+                sessionCount: null,
+                refusal: null,
+                preview: null,
+            },
+        });
         (useLocale as jest.Mock).mockReturnValue("ko");
         (useClientDialogStore as unknown as jest.Mock).mockImplementation(
             (selector: (state: { prefillName: string; clearPrefillName: jest.Mock }) => unknown) =>

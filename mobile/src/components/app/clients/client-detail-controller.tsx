@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 
 import { clientQueryKeys, fetchClient, useClient, useDeleteClient } from "@/hooks/useClients";
+import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import { useIssueContract } from "@/hooks/useIssueContract";
 import { useClientMessageHistory } from "@/hooks/useClientMessageHistory";
 import { useLocale } from "@/providers/LocaleProvider";
@@ -191,6 +192,7 @@ export function useClientDetailController({
     void queryClient.invalidateQueries({ queryKey: ["eformsign-docs", "document", detailClient?.eDocId] });
     retryDetail();
     void queryClient.invalidateQueries({ queryKey: clientQueryKeys.lists() });
+    void queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
     void queryClient.invalidateQueries({ queryKey: ["eformsign-documents"] });
   }, [detailClient?.eDocId, queryClient, retryDetail]);
 
@@ -210,6 +212,7 @@ export function useClientDetailController({
     setDetailRefreshError(false);
     queryClient.setQueryData(clientQueryKeys.detail(updatedClient.id), updatedClient);
     void queryClient.invalidateQueries({ queryKey: clientQueryKeys.lists() });
+    void queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
     void queryClient.invalidateQueries({ queryKey: clientQueryKeys.detail(updatedClient.id) });
     onClientUpdatedRef.current?.(updatedClient);
   }, [queryClient]);

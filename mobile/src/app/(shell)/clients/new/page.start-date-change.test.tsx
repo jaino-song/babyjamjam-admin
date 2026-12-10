@@ -5,6 +5,7 @@ import { CLIENT_END_DATE_CHANGED_MESSAGE } from "@/components/app/clients/client
 
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
+import { clientsApi } from "@/features/clients/api/clients.api";
 import { api } from "@/lib/api/client";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import type { Client } from "@/lib/client/types";
@@ -18,8 +19,6 @@ const mockUpdateClient = jest.fn();
 const mockPush = jest.fn();
 let mockSearchParams = new URLSearchParams();
 let mockEditingClient: Client | undefined;
-let mockEditingContractDocument: object | undefined;
-let mockLatePrefill: Record<string, unknown> = {};
 let mockEmployees: Array<{
   id: number;
   name: string;
@@ -31,15 +30,40 @@ const defaultCalendarHook = mockedCalendarHook.getMockImplementation();
 const mockOutOfPocketPrices = [{ id: 1, duration: 10, fullPrice: "1" }];
 const mockEmptyPrices: never[] = [];
 
+jest.mock("@/hooks/useGetAuthUser", () => ({
+  useGetAuthUser: () => ({
+    data: { id: "staff", branchId: "branch-1", role: "staff", branchRole: "staff" },
+    status: "success",
+    fetchStatus: "idle",
+    refetch: jest.fn(),
+  }),
+}));
 jest.mock("@/hooks/useBusinessDayCalendar");
+jest.mock("@/features/clients/api/clients.api", () => ({
+  ...jest.requireActual("@/features/clients/api/clients.api"),
+  clientsApi: {
+    previewEndDateChange: jest.fn(async (_clientId: number, { endDate, expectedEndDate }: {
+      endDate: string;
+      expectedEndDate: string | null;
+    }) => ({
+      data: {
+        kind: "NONE",
+        period: {
+          before: { startDate: initialForm.startDate, endDate: expectedEndDate },
+          after: { startDate: initialForm.startDate, endDate },
+        },
+        decisionKey: null,
+        sessionCount: null,
+        refusal: null,
+        preview: null,
+      },
+    })),
+  },
+}));
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush }),
   useSearchParams: () => mockSearchParams,
-}));
-
-jest.mock("@tanstack/react-query", () => ({
-  useQuery: () => ({ data: mockEditingContractDocument }),
 }));
 
 jest.mock("@/hooks/useClients", () => ({
@@ -89,14 +113,6 @@ jest.mock("@/hooks/use-navigation-pending", () => ({
 
 jest.mock("@/lib/api/client", () => ({
   api: { get: jest.fn() },
-}));
-
-jest.mock("@/services/api", () => ({
-  eformsignApi: { getDocument: jest.fn() },
-}));
-
-jest.mock("@/lib/eformsign/client-prefill", () => ({
-  buildClientEditPrefillFromEformsignDocument: () => mockLatePrefill,
 }));
 
 const initialForm = {
@@ -231,10 +247,9 @@ describe("mobile edit page start-date confirmation", () => {
     mockCreateClient.mockReset().mockResolvedValue({ id: 1 });
     mockUpdateClient.mockReset().mockResolvedValue({ id: 7 });
     mockPush.mockReset();
+    jest.mocked(clientsApi.previewEndDateChange).mockClear();
     mockSearchParams = new URLSearchParams();
     mockEditingClient = undefined;
-    mockEditingContractDocument = undefined;
-    mockLatePrefill = {};
     mockEmployees = [];
     act(() => useClientDialogStore.getState().reset());
     useClientWizardStore.getState().reset();
@@ -290,6 +305,9 @@ describe("mobile edit page start-date confirmation", () => {
       await openEdit(bothCompleted);
       editEndDateAndSave("2026-11-15");
       const dialog = await screen.findByRole("dialog", { name: documentTitle });
+      expect(clientsApi.previewEndDateChange).toHaveBeenCalledWith(7, {
+        endDate: "2026-11-15", expectedEndDate: initialForm.endDate,
+      });
       const copy = "계약서와 제공기록지 전자문서가 완료된 상태여서 전자문서는 변경할 수 없어요. 그래도 수정할까요?";
       expect(dialog).toHaveAccessibleDescription(copy);
       fireEvent.click(within(dialog).getByRole("button", { name: "취소" }));
@@ -327,15 +345,14 @@ describe("mobile edit page start-date confirmation", () => {
     expect(mockUpdateClient).not.toHaveBeenCalled();
   });
 
-  it("saves a completed contract's prefilled address without asking, then asks about an admin edit", async () => {
-    mockEditingContractDocument = {};
-    mockLatePrefill = { address: "계약서 주소" };
-    await openEdit({ address: null, eDocId: "test-contract", documentStatus: "completed" });
+  it("saves without asking when a completed contract's fields are unchanged, then asks about an admin edit", async () => {
+    const savedAddress = "저장된 주소";
+    await openEdit({ address: savedAddress, eDocId: "test-contract", documentStatus: "completed" });
 
-    expect(useClientWizardStore.getState().address).toBe("계약서 주소");
+    expect(useClientWizardStore.getState().address).toBe(savedAddress);
     fireEvent.click(button("저장"));
     await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(1));
-    expect(mockUpdateClient).toHaveBeenCalledWith({ id: 7, dto: { address: "계약서 주소" } });
+    expect(mockUpdateClient).toHaveBeenCalledWith({ id: 7, dto: {} });
     expect(screen.queryByRole("dialog", { name: "확인이 필요해요" })).not.toBeInTheDocument();
 
     act(() => useClientWizardStore.getState().setCurrentStep(0));
@@ -343,7 +360,7 @@ describe("mobile edit page start-date confirmation", () => {
     act(() => useClientWizardStore.getState().setCurrentStep(2));
     fireEvent.click(button("저장"));
     const confirmation = await screen.findByRole("dialog", { name: "확인이 필요해요" });
-    expect(within(confirmation).getByText("계약서 주소", { selector: "del" })).toBeInTheDocument();
+    expect(within(confirmation).getByText(savedAddress, { selector: "del" })).toBeInTheDocument();
     expect(within(confirmation).getByText("수정 주소", { selector: "strong" })).toBeInTheDocument();
     expect(mockUpdateClient).toHaveBeenCalledTimes(1);
   });
@@ -383,6 +400,30 @@ describe("mobile edit page start-date confirmation", () => {
     await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/clients?id=7"));
     expect(mockUpdateClient.mock.calls[1][0]).toEqual({ id: 7, dto: { ...mockUpdateClient.mock.calls[0][0].dto, startDateChangeMode: "CONFIRM_STARTED" } });
     expectNoConfirmation();
+  });
+
+  it("asks about a running service when the period question was skipped", async () => {
+    mockUpdateClient.mockRejectedValueOnce(lockedError({ serviceStarted: true, recordedSessionCount: 0 }));
+    await openEdit({ endDate: "2026-11-17" });
+    fireEvent.change(field("startDate"), { target: { value: "2026-11-03" } });
+    fireEvent.click(button("저장"));
+
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalled());
+    const firstRequest = mockUpdateClient.mock.calls[0][0];
+    expect(firstRequest.dto).toMatchObject({
+      startDate: "2026-11-03", endDate: "2026-11-18", allowBusinessDayMismatch: true,
+    });
+    expect(firstRequest.dto).not.toHaveProperty("startDateChangeMode");
+    expect(screen.queryByRole("dialog", { name: "서비스 기간 확인" })).not.toBeInTheDocument();
+    const started = await screen.findByRole("dialog", { name: startedTitle });
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(started).getByRole("button", { name: "진행" }));
+
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/clients?id=7"));
+    expect(mockUpdateClient).toHaveBeenCalledTimes(2);
+    expect(mockUpdateClient).toHaveBeenLastCalledWith({
+      id: 7, dto: { ...firstRequest.dto, startDateChangeMode: "CONFIRM_STARTED" },
+    });
   });
 
   it("automatically confirms a running service after the period question", async () => {

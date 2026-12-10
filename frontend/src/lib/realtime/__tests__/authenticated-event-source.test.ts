@@ -1,6 +1,12 @@
 import axios from "axios";
 import type { AxiosError, AxiosRequestConfig } from "axios";
 
+import { refreshAppAuthSession } from "@/lib/api/client";
+import {
+    advanceAppAuthRefreshGeneration,
+    getAppAuthRefreshGeneration,
+} from "@/lib/auth/app-auth-refresh-generation";
+
 import {
     AuthSessionEndedError,
     TransientStreamError,
@@ -64,6 +70,11 @@ function unauthorizedRequestError(config: AxiosRequestConfig): AxiosError {
 
 const refreshRejection = (status: number) => ({ response: { status, data: {} } });
 
+async function staleUnauthorizedProbe(): Promise<{ status: number }> {
+    advanceAppAuthRefreshGeneration();
+    return { status: 401 };
+}
+
 describe("openAuthenticatedEventSource", () => {
     let fetchMock: jest.Mock;
     const originalFetch = globalThis.fetch;
@@ -119,6 +130,73 @@ describe("openAuthenticatedEventSource", () => {
         });
         expect(fetchMock).toHaveBeenCalledTimes(2);
         expect(FakeEventSource.instances).toHaveLength(1);
+    });
+
+    it("re-probes without rotating when the generation advances during the first probe", async () => {
+        const sentAt = getAppAuthRefreshGeneration();
+        fetchMock.mockImplementationOnce(staleUnauthorizedProbe);
+        probeResults(200);
+
+        const source = await openAuthenticatedEventSource(ENDPOINT);
+
+        expect(mockAxios.__mockApi.barePost).not.toHaveBeenCalled();
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(source).toBe(FakeEventSource.instances[0]);
+        expect(getAppAuthRefreshGeneration()).toBe(sentAt + 1);
+    });
+
+    it("does not rotate again when a real client refresh completes during the first probe", async () => {
+        const sentAt = getAppAuthRefreshGeneration();
+        fetchMock.mockImplementationOnce(async () => {
+            await refreshAppAuthSession();
+            return { status: 401 };
+        });
+        probeResults(200);
+
+        const source = await openAuthenticatedEventSource(ENDPOINT);
+
+        expect(mockAxios.__mockApi.barePost).toHaveBeenCalledTimes(1);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(source).toBe(FakeEventSource.instances[0]);
+        expect(getAppAuthRefreshGeneration()).toBe(sentAt + 1);
+    });
+
+    it("rotates once and advances the shared generation when the 401 probe is current", async () => {
+        const sentAt = getAppAuthRefreshGeneration();
+        probeResults(401, 200);
+
+        const source = await openAuthenticatedEventSource(ENDPOINT);
+
+        expect(mockAxios.__mockApi.barePost).toHaveBeenCalledTimes(1);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(source).toBe(FakeEventSource.instances[0]);
+        expect(getAppAuthRefreshGeneration()).toBe(sentAt + 1);
+    });
+
+    it("rotates once and opens the stream when the stale probe retry is still 401", async () => {
+        const sentAt = getAppAuthRefreshGeneration();
+        fetchMock.mockImplementationOnce(staleUnauthorizedProbe);
+        probeResults(401, 200);
+
+        const source = await openAuthenticatedEventSource(ENDPOINT);
+
+        expect(mockAxios.__mockApi.barePost).toHaveBeenCalledTimes(1);
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+        expect(source).toBe(FakeEventSource.instances[0]);
+        expect(getAppAuthRefreshGeneration()).toBe(sentAt + 2);
+    });
+
+    it("ends the session when the stale probe is still 401 after the safety-net refresh", async () => {
+        const sentAt = getAppAuthRefreshGeneration();
+        fetchMock.mockImplementationOnce(staleUnauthorizedProbe);
+        probeResults(401, 401);
+
+        await expect(openAuthenticatedEventSource(ENDPOINT)).rejects.toBeInstanceOf(AuthSessionEndedError);
+
+        expect(mockAxios.__mockApi.barePost).toHaveBeenCalledTimes(1);
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+        expect(FakeEventSource.instances).toHaveLength(0);
+        expect(getAppAuthRefreshGeneration()).toBe(sentAt + 2);
     });
 
     it("three streams and an axios request hitting 401 at once share one refresh", async () => {
@@ -191,7 +269,27 @@ describe("openAuthenticatedEventSource", () => {
 
         await expect(openAuthenticatedEventSource(ENDPOINT)).rejects.toBeInstanceOf(AuthSessionEndedError);
         expect(mockAxios.__mockApi.barePost).toHaveBeenCalledTimes(1);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
         expect(FakeEventSource.instances).toHaveLength(0);
+    });
+
+    it.each([
+        { label: "401", rejection: refreshRejection(401), errorType: AuthSessionEndedError },
+        { label: "403", rejection: refreshRejection(403), errorType: AuthSessionEndedError },
+        { label: "502", rejection: refreshRejection(502), errorType: TransientStreamError },
+        { label: "a network error", rejection: new Error("Network Error"), errorType: TransientStreamError },
+    ])("maps $label from the safety-net refresh to $errorType.name", async ({ rejection, errorType }) => {
+        const sentAt = getAppAuthRefreshGeneration();
+        fetchMock.mockImplementationOnce(staleUnauthorizedProbe);
+        probeResults(401);
+        mockAxios.__mockApi.barePost.mockRejectedValue(rejection);
+
+        await expect(openAuthenticatedEventSource(ENDPOINT)).rejects.toBeInstanceOf(errorType);
+
+        expect(mockAxios.__mockApi.barePost).toHaveBeenCalledTimes(1);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(FakeEventSource.instances).toHaveLength(0);
+        expect(getAppAuthRefreshGeneration()).toBe(sentAt + 1);
     });
 
     it.each([
