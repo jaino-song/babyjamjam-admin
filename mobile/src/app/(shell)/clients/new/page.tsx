@@ -1254,6 +1254,7 @@ export default function NewClientPage() {
     submitted?: ClientAllocationWrite,
     firstAllocationToken?: FirstAllocationSaveToken,
     confirmedDocumentChanges = false,
+    confirmedDurationMismatch = false,
   ): Promise<NormalizedApiError | null> => {
     const responseData = (err as { response?: { data?: unknown } } | null)?.response?.data;
     if (
@@ -1316,7 +1317,7 @@ export default function NewClientPage() {
     ) {
       if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return null;
       setErrorState(null);
-      const otherConfirmationShown = updateDto.allowBusinessDayMismatch === true || confirmedDocumentChanges;
+      const otherConfirmationShown = confirmedDurationMismatch || confirmedDocumentChanges;
       const step = getStartDateChangeStep(lock, editingClient?.endDate, { otherConfirmationShown });
       if (step === null) {
         await retryStartDateChange("CONFIRM_STARTED", { id: editingClientId, dto: updateDto, firstAllocationToken });
@@ -1573,6 +1574,7 @@ export default function NewClientPage() {
     let endDateGuardSent = false;
     let updateDto: UpdateClientDto | undefined;
     let confirmedDocumentChanges = false;
+    let confirmedDurationMismatch = false;
     let appliedDecision: EndDateDecision | undefined;
     let requestedPreview = false;
     const capturedKey = formSessionKey;
@@ -1679,7 +1681,8 @@ export default function NewClientPage() {
       // differs from its business days (a delayed client) needs no confirmation to save an address.
       const hasMismatch = periodMismatch && !appliedDecision
         && (!editBaseline || hasServicePeriodChange(editBaseline, currentForm));
-      if (hasMismatch && confirmedPeriod !== periodKey &&
+      confirmedDurationMismatch = hasMismatch && confirmedPeriod === periodKey;
+      if (hasMismatch && !confirmedDurationMismatch &&
         !matchesStoredServiceDayCount(fresh.calendar, storedBaseline, chosenDuration, businessDays)) {
         setPendingDocumentConfirmation(null);
         setPendingDurationConfirmation(periodKey);
@@ -1822,7 +1825,7 @@ export default function NewClientPage() {
       }
       await handleMutationError(
         err, endDateGuardSent, !firstAllocationToken.optsOut, capturedKey, updateDto, confirmedPeriod,
-        submittedAllocation, firstAllocationToken, confirmedDocumentChanges,
+        submittedAllocation, firstAllocationToken, confirmedDocumentChanges, confirmedDurationMismatch,
       );
     } finally {
       endSave(firstAllocationToken);

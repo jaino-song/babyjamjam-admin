@@ -701,6 +701,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         endDateGuardSent: boolean,
         updateDto?: UpdateClientDto,
         confirmedDocumentChanges = false,
+        confirmedDurationMismatch = false,
     ): Promise<void> => {
         const normalized = normalizeApiError(error, {
             locale: locale === "en" ? "en-US" : "ko-KR",
@@ -720,7 +721,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             && normalized.problem?.code === "SERVICE_RECORD_START_DATE_LOCKED"
             && lock
         ) {
-            const otherConfirmationShown = updateDto.allowBusinessDayMismatch === true || confirmedDocumentChanges;
+            const otherConfirmationShown = confirmedDurationMismatch || confirmedDocumentChanges;
             const step = getStartDateChangeStep(lock, client.endDate, { otherConfirmationShown });
             if (step === null) {
                 await retryStartDateChange("CONFIRM_STARTED", { id: client.id, dto: updateDto });
@@ -886,6 +887,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         let appliedDecision: EndDateDecision | undefined;
         const isCurrent = () => session === formSessionRef.current && liveDraftSignatureRef.current === draftSignature;
         let confirmedDocumentChanges = false;
+        let confirmedDurationMismatch = false;
         submissionInFlightRef.current = true;
         try {
             setIsRefreshingCalendar(true);
@@ -958,7 +960,8 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                 formData.startDate, formData.endDate, formData.duration, serviceCalendar,
             );
             const hasMismatch = !appliedDecision && periodMismatch && (!baseline || hasServicePeriodChange(baseline, formData));
-            if (hasMismatch && confirmedPeriod !== periodKey &&
+            confirmedDurationMismatch = hasMismatch && confirmedPeriod === periodKey;
+            if (hasMismatch && !confirmedDurationMismatch &&
                 !matchesStoredServiceDayCount(fresh.calendar, storedBaseline, formData.duration, businessDays)) {
                 setPendingDocumentConfirmation(null);
                 setPendingDurationConfirmation(periodKey);
@@ -1030,7 +1033,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                 await handleEndDatePreviewResult(result, draftSignature);
                 return;
             }
-            await handleMutationError(error, endDateGuardSent, updateDto, confirmedDocumentChanges);
+            await handleMutationError(error, endDateGuardSent, updateDto, confirmedDocumentChanges, confirmedDurationMismatch);
         } finally {
             if (session === formSessionRef.current) {
                 submissionInFlightRef.current = false;

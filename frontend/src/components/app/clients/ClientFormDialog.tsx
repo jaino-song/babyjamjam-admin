@@ -2372,7 +2372,8 @@ function ClientFormContent({
                 && formData.duration !== businessDays;
             // A new mismatch needs confirmation bound to the exact dates and duration.
             const periodKey = JSON.stringify([normalizedStartDate, normalizedEndDate, formData.duration]);
-            if (hasDurationMismatch && confirmedPeriod !== periodKey &&
+            const confirmedDurationMismatch = hasDurationMismatch && confirmedPeriod === periodKey;
+            if (hasDurationMismatch && !confirmedDurationMismatch &&
                 !matchesStoredServiceDayCount(fresh.calendar, isEditMode && client ? baseline : null, formData.duration, businessDays)) {
                 setPendingDurationConfirmation(periodKey);
                 return;
@@ -2423,7 +2424,7 @@ function ClientFormContent({
                     return;
                 }
                 setPendingRecordDocumentChange(null);
-                const otherConfirmationShown = hasDurationMismatch
+                const otherConfirmationShown = confirmedDurationMismatch
                     || contractInfoChanges.length > 0 || recordDocumentChanges.length > 0;
                 // Send only what the user changed since the form was opened. The backend moves the
                 // end date by itself (a delayed session extends it), so a full snapshot would roll

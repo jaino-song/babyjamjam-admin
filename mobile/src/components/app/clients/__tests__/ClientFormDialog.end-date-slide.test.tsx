@@ -1,7 +1,8 @@
 import { clientsApi } from "@/features/clients/api/clients.api";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import type { ComponentProps } from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createProblemDetails } from "@babyjamjam/shared";
 
 import { useCreateClient, useUpdateClient } from "@/hooks/useClients";
 import { useOutOfPocketPriceInfos, useVoucherPriceInfos } from "@/hooks/useVoucherData";
@@ -136,6 +137,49 @@ describe("mobile client dialog end-date slide", () => {
     expect(jest.mocked(clientsApi.previewEndDateChange)).not.toHaveBeenCalled();
     expect(update.mock.calls[0][0].dto).not.toHaveProperty("endDateChange");
     expect(screen.queryByText(calendarChangedMessage)).not.toBeInTheDocument();
+  });
+
+  it("asks about a running service when the period question was skipped", async () => {
+    jest.useFakeTimers({
+      now: new Date("2026-11-05T12:00:00+09:00"),
+      doNotFake: [
+        "nextTick", "setImmediate", "clearImmediate", "setInterval", "clearInterval", "setTimeout", "clearTimeout",
+        "queueMicrotask", "requestAnimationFrame", "cancelAnimationFrame", "requestIdleCallback", "cancelIdleCallback",
+        "hrtime", "performance",
+      ],
+    });
+    try {
+      update.mockRejectedValueOnce({
+        response: {
+          status: 409,
+          data: {
+            ...createProblemDetails({ code: "SERVICE_RECORD_START_DATE_LOCKED", requestId: "req-start-date-lock" }),
+            startDateLock: { serviceStarted: true, recordedSessionCount: 0 },
+          },
+        },
+      });
+      await openEdit(delayed);
+      await moveStart();
+      save();
+
+      await waitFor(() => expect(update).toHaveBeenCalled());
+      const firstRequest = update.mock.calls[0][0];
+      expect(firstRequest.dto).toMatchObject({
+        startDate: "2026-11-03", endDate: "2026-11-18", allowBusinessDayMismatch: true,
+      });
+      expect(firstRequest.dto).not.toHaveProperty("startDateChangeMode");
+      expect(screen.queryByRole("dialog", { name: "서비스 기간 확인" })).not.toBeInTheDocument();
+      const started = await screen.findByRole("dialog", { name: "서비스 시작 후 변경" });
+      expect(update).toHaveBeenCalledTimes(1);
+      fireEvent.click(within(started).getByRole("button", { name: "진행" }));
+
+      await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+      expect(update).toHaveBeenLastCalledWith({
+        id: delayed.id, dto: { ...firstRequest.dto, startDateChangeMode: "CONFIRM_STARTED" },
+      });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("still asks 서비스 기간 확인 when a typed end date changes the service-day count", async () => {

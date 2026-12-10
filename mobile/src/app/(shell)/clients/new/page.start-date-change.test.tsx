@@ -402,6 +402,30 @@ describe("mobile edit page start-date confirmation", () => {
     expectNoConfirmation();
   });
 
+  it("asks about a running service when the period question was skipped", async () => {
+    mockUpdateClient.mockRejectedValueOnce(lockedError({ serviceStarted: true, recordedSessionCount: 0 }));
+    await openEdit({ endDate: "2026-11-17" });
+    fireEvent.change(field("startDate"), { target: { value: "2026-11-03" } });
+    fireEvent.click(button("저장"));
+
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalled());
+    const firstRequest = mockUpdateClient.mock.calls[0][0];
+    expect(firstRequest.dto).toMatchObject({
+      startDate: "2026-11-03", endDate: "2026-11-18", allowBusinessDayMismatch: true,
+    });
+    expect(firstRequest.dto).not.toHaveProperty("startDateChangeMode");
+    expect(screen.queryByRole("dialog", { name: "서비스 기간 확인" })).not.toBeInTheDocument();
+    const started = await screen.findByRole("dialog", { name: startedTitle });
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(started).getByRole("button", { name: "진행" }));
+
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/clients?id=7"));
+    expect(mockUpdateClient).toHaveBeenCalledTimes(2);
+    expect(mockUpdateClient).toHaveBeenLastCalledWith({
+      id: 7, dto: { ...firstRequest.dto, startDateChangeMode: "CONFIRM_STARTED" },
+    });
+  });
+
   it("automatically confirms a running service after the period question", async () => {
     mockUpdateClient.mockRejectedValueOnce(lockedError({ serviceStarted: true, recordedSessionCount: 0 }));
     await openEdit();
