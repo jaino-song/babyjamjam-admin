@@ -2997,6 +2997,7 @@ export class ClientService {
                 ? await this.serviceRecordStartDateChangeService?.applyInTransaction(transaction, {
                     ...scope,
                     decision: startDateChangeDecision,
+                    datePolicy: resolved?.kind === "SLIDE" ? "consecutive" : "slide",
                     newStartDate: startDateUpdate ?? null,
                     actorUserId: params.actorUserId,
                     calendar,

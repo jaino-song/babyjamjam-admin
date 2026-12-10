@@ -125,6 +125,7 @@ function world(options: {
     const service = new ServiceRecordStartDateChangeService(fence as never);
     const apply = (mode: StartDateChangeMode, start = newDates[0]!, actorUserId?: string) => service.applyInTransaction(tx as never, {
         branchId, clientId, decision: { mode, previousStartDate: date(oldDates[0]!), recordedSessionCount: days.length },
+        datePolicy: "slide",
         newStartDate: date(start), actorUserId, calendar: KR_BUILTIN_CALENDAR,
         previousServiceDays: { ...weekdaysOnly, allowSaturdayService: options.previousSaturday ?? false },
     });
@@ -153,7 +154,7 @@ describe("ServiceRecordStartDateChangeService", () => {
 
         await expect(w.service.applyInTransaction(w.tx as never, {
             branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
-            previousServiceDays: weekdaysOnly,
+            datePolicy: "consecutive", previousServiceDays: weekdaysOnly,
             decision: { mode: "CONFIRM_STARTED", previousStartDate, recordedSessionCount: 0 },
             validateCorrectedPeriods,
         })).rejects.toBe(failure);
@@ -181,7 +182,7 @@ describe("ServiceRecordStartDateChangeService", () => {
 
         await w.service.applyInTransaction(w.tx as never, {
             branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
-            previousServiceDays: weekdaysOnly,
+            datePolicy: "consecutive", previousServiceDays: weekdaysOnly,
             decision: { mode: "CONFIRM_STARTED", previousStartDate: w.record.startDate, recordedSessionCount: 0 },
             validateCorrectedPeriods,
             allocationSave: { clientPeriod: w.client, beforePeriodWrite, collectReevaluationSchedules: jest.fn() },
@@ -207,7 +208,7 @@ describe("ServiceRecordStartDateChangeService", () => {
 
         await w.service.applyInTransaction(w.tx as never, {
             branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
-            previousServiceDays: weekdaysOnly,
+            datePolicy: "consecutive", previousServiceDays: weekdaysOnly,
             decision: {
                 mode: "CONFIRM_STARTED", previousStartDate: w.record.startDate, recordedSessionCount: 0,
                 cases: w.records.map(({ id, startDate }) => ({ caseId: id, previousStartDate: startDate, recordedSessionCount: 0 })),
@@ -225,7 +226,7 @@ describe("ServiceRecordStartDateChangeService", () => {
         });
     });
 
-    it("slides the existing gaps without the end-date-only validator", async () => {
+    it("slides the existing gaps without a validator", async () => {
         const w = world({ count: 0 });
 
         await w.apply("CONFIRM_STARTED");
@@ -239,6 +240,34 @@ describe("ServiceRecordStartDateChangeService", () => {
         ]);
     });
 
+    it("keeps rest gaps on a start-date edit even when a validator is passed", async () => {
+        const w = world();
+        const validateCorrectedPeriods = jest.fn().mockResolvedValue(undefined);
+
+        await w.service.applyInTransaction(w.tx as never, {
+            branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
+            datePolicy: "slide", previousServiceDays: weekdaysOnly,
+            decision: { mode: "MOVE", previousStartDate: w.record.startDate, recordedSessionCount: w.days.length },
+            validateCorrectedPeriods,
+        });
+
+        expect(w.days.map((day) => day.serviceDate)).toEqual(slidDates.map(date));
+        expect(validateCorrectedPeriods).toHaveBeenCalledTimes(1);
+    });
+
+    it("re-dates on consecutive business days for an end-date SLIDE", async () => {
+        const w = world({ count: 0 });
+
+        await w.service.applyInTransaction(w.tx as never, {
+            branchId, clientId, newStartDate: date("2026-12-18"), calendar: KR_BUILTIN_CALENDAR,
+            datePolicy: "consecutive", previousServiceDays: weekdaysOnly,
+            decision: { mode: "CONFIRM_STARTED", previousStartDate: w.record.startDate, recordedSessionCount: 0 },
+        });
+
+        expect(w.record.plannedSessions?.map((entry) => entry.serviceDate))
+            .toEqual(["2026-12-18", "2026-12-21", "2026-12-22"]);
+    });
+
     it("refuses to move any case when a confirmed sibling is missing", async () => {
         const w = world();
         const missingCaseId = "33333333-3333-4333-8333-333333333333";
@@ -246,7 +275,7 @@ describe("ServiceRecordStartDateChangeService", () => {
 
         await expect(w.service.applyInTransaction(w.tx as never, {
             branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
-            previousServiceDays: weekdaysOnly,
+            datePolicy: "slide", previousServiceDays: weekdaysOnly,
             decision: {
                 mode: "MOVE", previousStartDate, recordedSessionCount: w.days.length,
                 cases: [
@@ -284,7 +313,7 @@ describe("ServiceRecordStartDateChangeService", () => {
 
         const result = await w.service.applyInTransaction(w.tx as never, {
             branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
-            previousServiceDays: weekdaysOnly,
+            datePolicy: "slide", previousServiceDays: weekdaysOnly,
             decision: {
                 mode: "CONFIRM_STARTED", previousStartDate: w.record.startDate, recordedSessionCount: 0,
                 cases: w.records.map(({ id, startDate }) => ({ caseId: id, previousStartDate: startDate, recordedSessionCount: 0 })),
@@ -453,7 +482,7 @@ describe("ServiceRecordStartDateChangeService", () => {
 
         await expect(w.service.applyInTransaction(w.tx as never, {
             branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
-            previousServiceDays: weekdaysOnly,
+            datePolicy: "slide", previousServiceDays: weekdaysOnly,
             decision: { mode: "MOVE", previousStartDate: null, recordedSessionCount: w.days.length },
         })).resolves.toEqual({ restoreRequiredSessionCount: 3 });
 
@@ -479,7 +508,7 @@ describe("ServiceRecordStartDateChangeService", () => {
 
         await expect(w.service.applyInTransaction(w.tx as never, {
             branchId, clientId, newStartDate: date(newDates[0]!), calendar: KR_BUILTIN_CALENDAR,
-            previousServiceDays: weekdaysOnly,
+            datePolicy: "slide", previousServiceDays: weekdaysOnly,
             decision: {
                 mode: "MOVE", previousStartDate: w.record.startDate, recordedSessionCount: w.days.length,
                 cases: w.records.map(({ id, startDate }) => ({ caseId: id, previousStartDate: startDate, recordedSessionCount: 3 })),
@@ -507,7 +536,8 @@ describe("ServiceRecordStartDateChangeService", () => {
         };
 
         await expect(w.service.applyInTransaction(w.tx as never, {
-            branchId, clientId, newStartDate: date(newDates[0]!), calendar, previousServiceDays: weekdaysOnly,
+            branchId, clientId, newStartDate: date(newDates[0]!), calendar,
+            datePolicy: "slide", previousServiceDays: weekdaysOnly,
             decision: { mode: "MOVE", previousStartDate: w.record.startDate, recordedSessionCount: w.days.length },
         })).resolves.toEqual({ restoreRequiredSessionCount: 3 });
 

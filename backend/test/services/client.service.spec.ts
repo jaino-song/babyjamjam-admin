@@ -790,7 +790,7 @@ describe("ClientService", () => {
                 }), prismaService);
                 expect(w.startChange.applyInTransaction).toHaveBeenCalledWith(prismaService, {
                     branchId, clientId: 1, decision: w.decision, newStartDate: new Date("2026-12-21T00:00:00Z"),
-                    actorUserId: "actor-id", calendar: expect.anything(),
+                    datePolicy: "slide", actorUserId: "actor-id", calendar: expect.anything(),
                     previousServiceDays: {
                         allowSaturdayService: false, allowSundayService: false, allowHolidayService: false,
                     },
@@ -5184,7 +5184,7 @@ describe("ClientService", () => {
 
                 expect(serviceRecordLifecycleService.validatePeriodChange).not.toHaveBeenCalled();
                 expect(applyInTransaction).toHaveBeenCalledWith(prismaService, expect.objectContaining({
-                    branchId, clientId: 1, newStartDate: slideStart, decision: startDateChangeDecision,
+                    branchId, clientId: 1, newStartDate: slideStart, decision: startDateChangeDecision, datePolicy: "consecutive",
                 }));
                 expect(prismaService.client.updateMany).toHaveBeenCalledWith({
                     where: { id: 1, branchId },
