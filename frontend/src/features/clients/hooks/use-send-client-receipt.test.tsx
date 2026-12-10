@@ -217,7 +217,7 @@ it("uses a different request UUID when changing the date after a lost response",
   await act(async () => result.current.dialog?.submit()); // Resolve the earlier unknown request as well.
 });
 
-it.each<[number, string, string?]>([
+it.each<[number, string, string?, ("detail" | "code-only")?]>([
   [400, "INVALID_RECEIVED_DATE"],
   [400, "MISSING_RECEIPT_FIELDS"],
   [403, "ACCESS_DENIED"],
@@ -225,9 +225,15 @@ it.each<[number, string, string?]>([
   [403, "MESSAGE_SENDER_NOT_APPROVED", "문자 발신번호 승인이 끝나지 않아 보낼 수 없어요. 설정에서 승인 상태를 확인해 주세요."],
   [404, "RESOURCE_NOT_FOUND"],
   [409, "REQUEST_ID_CONFLICT"],
-])("shows the %s %s refusal without marking it accepted", async (status, code, message = undefined) => {
-  const detail = message ?? "영수증 발송 정보를 확인해 주세요.";
-  mockFetch.mockResolvedValueOnce(reply(status, message === undefined ? { code, detail } : { code, message }));
+  [400, "MISSING_RECEIPT_FIELDS", "영수증에 필요한 고객 정보가 비어 있거나 올바르지 않아요. 확인할 항목: 생년월일, 총 서비스 금액, 본인부담금", "detail"],
+  [400, "INVALID_RECEIVED_DATE", "본인부담금 납부일이 올바른 날짜인지 확인해 주세요.", "detail"],
+  [400, "MISSING_RECEIPT_FIELDS", "영수증 발송 요청을 접수하지 못했어요.", "code-only"],
+])("shows the %s %s refusal without marking it accepted", async (status, code, text = undefined, bodyKind = undefined) => {
+  const detail = text ?? "영수증 발송 정보를 확인해 주세요.";
+  const body = bodyKind === "code-only"
+    ? { code }
+    : bodyKind === "detail" || text === undefined ? { code, detail } : { code, message: text };
+  mockFetch.mockResolvedValueOnce(reply(status, body));
   const { result } = setup(B);
 
   await act(async () => result.current.dialog?.submit());
