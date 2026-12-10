@@ -8,6 +8,7 @@ import {
   TWO_BUTTON_MODAL_BUTTON,
   TWO_BUTTON_MODAL_HEADER,
   TWO_BUTTON_MODAL_HIDDEN_TITLE,
+  TWO_BUTTON_MODAL_LEFT_BUTTON,
   TWO_BUTTON_MODAL_QUESTION,
   TWO_BUTTON_MODAL_SURFACE,
 } from "@/components/app/ui/two-button-modal-look";
@@ -105,7 +106,7 @@ export function MessageSenderApprovalModal({
               </Button>
             ) : (
               <>
-                <Button type="button" variant="neutral" className={TWO_BUTTON_MODAL_BUTTON} onClick={onCancel}>
+                <Button type="button" variant="neutral" className={cn(TWO_BUTTON_MODAL_BUTTON, TWO_BUTTON_MODAL_LEFT_BUTTON)} onClick={onCancel}>
                   취소
                 </Button>
                 <Button type="button" variant="default" className={TWO_BUTTON_MODAL_BUTTON} onClick={onRequest}>

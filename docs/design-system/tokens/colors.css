@@ -28,6 +28,7 @@
   --dark: hsl(214 40% 18%);               /* headings, values (was --v3-dark) */
   --text: hsl(214 25% 28%);               /* body (was --v3-text) */
   --text-muted: hsl(214 10% 55%);         /* labels, captions (was --v3-text-muted) */
+  --text-secondary: hsl(214 12% 42%);   /* two-button window left button (was --v3-text-secondary) */
   --muted: hsl(210 20% 96%);
   --muted-foreground: hsl(215 16% 47%);
 

@@ -10,6 +10,7 @@ import * as modalLook from "@/components/app/ui/two-button-modal-look";
 import { ActionRow } from "@/components/ui/action-row";
 import { Button } from "@/components/ui/button";
 import { MobileDetailActions, type DetailAction } from "@/components/app/mobile-redesign/detail-sheet";
+import { cn } from "@/lib/utils";
 
 const source = ts.createSourceFile("page.tsx", readFileSync(require.resolve("./page"), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 
@@ -42,14 +43,26 @@ function findSurface(component: string) {
 
 const finalize = findSurface("mobile_contracts_finalize-dialog");
 
-it.each([false, true])("shares the finalize modal look and uses only a Spinner while busy=%s", (busy) => {
-  const handleFinalizeSubmit = jest.fn();
-  const closeFinalizeDialog = jest.fn();
+function renderFinalizeDialog(busy: boolean, handleFinalizeSubmit = jest.fn(), closeFinalizeDialog = jest.fn()) {
   render(evaluate<React.ReactElement>(finalize, {
-    isFinalizeSubmitting: busy, handleFinalizeSubmit, closeFinalizeDialog,
+    cn, isFinalizeSubmitting: busy, handleFinalizeSubmit, closeFinalizeDialog,
     CONTRACT_FINALIZE_END_DATE_INPUT_ID: "mobile_contracts_finalize-dialog_end-date",
     finalizeEndDateInput: "261130", finalizeErrorHint: null, setFinalizeEndDateInput: jest.fn(),
   }));
+}
+
+it("the left button uses the secondary text colour", () => {
+  renderFinalizeDialog(false);
+
+  const cancel = screen.getByRole("button", { name: "취소" });
+  expect(cancel).toHaveClass("text-v3-text-secondary");
+  expect(cancel).not.toHaveClass("text-v3-text-muted");
+});
+
+it.each([false, true])("shares the finalize modal look and uses only a Spinner while busy=%s", (busy) => {
+  const handleFinalizeSubmit = jest.fn();
+  const closeFinalizeDialog = jest.fn();
+  renderFinalizeDialog(busy, handleFinalizeSubmit, closeFinalizeDialog);
   const question = screen.getByText("계약을 완료 처리하기 전에 서비스 종료일을 확인해주세요.");
   expect(question).toHaveClass("text-balance", "py-5");
   expect(question.parentElement).toHaveClass("max-w-[340px]", "min-h-[180px]");

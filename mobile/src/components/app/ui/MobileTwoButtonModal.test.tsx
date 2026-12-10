@@ -127,7 +127,8 @@ describe("MobileTwoButtonModal", () => {
 
     const cancel = screen.getByRole("button", { name: "취소" });
     expect(cancel).toHaveAttribute("data-variant", "neutral");
-    expect(cancel).toHaveClass("border", "border-v3-border", "bg-white", "text-v3-text-muted", "shadow-none", "hover:bg-v3-dim-white", "hover:text-v3-dark");
+    expect(cancel).toHaveClass("border", "border-v3-border", "bg-white", "text-v3-text-secondary", "shadow-none", "hover:bg-v3-dim-white", "hover:text-v3-dark");
+    expect(cancel).not.toHaveClass("text-v3-text-muted");
     const confirm = screen.getByRole("button", { name: "완료" });
     expect(confirm).toHaveAttribute("data-variant", confirmVariant ?? "destructive");
     expect(confirm).toHaveClass(confirmVariant === "default" ? "bg-primary" : "bg-destructive");
@@ -202,5 +203,53 @@ describe("MobileTwoButtonModal", () => {
     cancel.click();
     expect(onCancel).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "모두 옮기기" })).toBeEnabled();
+  });
+
+  const choiceProps = {
+    "data-component": "mobile_tests_two-button-modal_choice",
+    open: true,
+    title: "제공기록지 회차 처리",
+    description: "회차를 옮길까요?",
+    cancelLabel: "처음부터 시작",
+    confirmLabel: "모두 옮기기",
+  };
+  const createActions = () => ({ onOpenChange: jest.fn(), onCancel: jest.fn(), onConfirm: jest.fn() });
+
+  it("the left button uses the secondary text colour and keeps the neutral look", () => {
+    render(<MobileTwoButtonModal {...choiceProps} {...createActions()} />);
+
+    const left = screen.getByRole("button", { name: choiceProps.cancelLabel });
+    expect(left).toHaveClass("text-v3-text-secondary", "bg-white", "hover:text-v3-dark");
+    expect(left).not.toHaveClass("text-v3-text-muted");
+  });
+
+  it("a disabled left choice keeps the secondary colour and the disabled dimming", () => {
+    render(<MobileTwoButtonModal {...choiceProps} {...createActions()} cancelDisabled />);
+
+    const left = screen.getByRole("button", { name: choiceProps.cancelLabel });
+    expect(left).toBeDisabled();
+    expect(left).toHaveClass("text-v3-text-secondary", "disabled:opacity-50");
+  });
+
+  it("the right button keeps its variant look", () => {
+    const actions = createActions();
+    const { rerender } = render(<MobileTwoButtonModal {...choiceProps} {...actions} confirmVariant="default" />);
+
+    const primary = screen.getByRole("button", { name: choiceProps.confirmLabel });
+    expect(primary).toHaveClass("bg-primary");
+    expect(primary).not.toHaveClass("text-v3-text-secondary");
+
+    rerender(<MobileTwoButtonModal {...choiceProps} {...actions} confirmVariant="destructive" />);
+
+    const destructive = screen.getByRole("button", { name: choiceProps.confirmLabel });
+    expect(destructive).toHaveClass("bg-destructive");
+    expect(destructive).not.toHaveClass("text-v3-text-secondary");
+  });
+
+  it("rejects outline as a right-button variant at type-check time", () => {
+    expect(() => {
+      // @ts-expect-error the right button only takes default or destructive
+      render(<MobileTwoButtonModal {...choiceProps} {...createActions()} confirmVariant="outline" />);
+    }).not.toThrow();
   });
 });

@@ -340,9 +340,12 @@ describe("mobile client wizard edit saves do not write back a stale snapshot", (
       await waitFor(() => expect(useClientWizardStore.getState().fullPrice).toBe("1000000"));
 
       save();
+      await screen.findByRole("dialog", { name: "서비스 기간 확인" });
+      fireEvent.click(screen.getByRole("button", { name: "확인" }));
 
       await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(1));
       expect(calledDto()).toEqual(expect.objectContaining({ fullPrice: "1000000", actualPrice: "1000000" }));
+      expect(calledDto()).toHaveProperty("endDate", "2026-11-16");
     });
 
     it("sends a stored client's changed price without touching the period", async () => {
