@@ -96,7 +96,8 @@ import {
     describeLinkConfirmDifferences,
     linkConfirmationsQueryKey,
 } from "@/components/app/clients/contract-link-confirm";
-import { CalendarClock, Users } from "lucide-react";
+import { SERVICE_RECORD_OVERDUE_NOTICE } from "@/components/app/clients/service-record-overdue";
+import { CalendarClock, TriangleAlert, Users } from "lucide-react";
 
 const SOURCE_COMPONENT = "ClientDetailPanel";
 
@@ -1625,6 +1626,9 @@ function ClientDetailPanelBody({
                     </>
                 }
                 subtitle={getClientDetailSubtitle(client)}
+                headerNotice={client.serviceRecordOverdue === true
+                    ? { tone: "warning", icon: <TriangleAlert aria-hidden="true" />, content: SERVICE_RECORD_OVERDUE_NOTICE }
+                    : null}
                 trailing={confirmButton || trailing ? <>{confirmButton}{trailing}</> : undefined}
                 tabs={
                     <DetailTabs

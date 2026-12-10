@@ -58,8 +58,10 @@ import { canCreateNewContractDocument } from "@/components/app/contracts/Contrac
 import { ServiceRecordMissingStatMini } from "@/components/app/clients/ServiceRecordMissingStatMini";
 import { ClientDetailPanel, type ClientDetailTabKey } from "@/components/app/clients/ClientDetailPanel";
 import { getClientDisplayLabel } from "@/components/app/clients/client-display";
+import { SERVICE_RECORD_OVERDUE_LABEL } from "@/components/app/clients/service-record-overdue";
 import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
 import { PeriodMismatchIndicator } from "@/components/app/ui/period-mismatch-indicator";
+import { WarningTriangleIcon } from "@/components/app/ui/warning-triangle-icon";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { StaleDataNotice } from "@/components/app/ui/StaleDataNotice";
 import { AutomationStatusNotice } from "@/components/app/ui/automation-status-notice";
@@ -916,6 +918,11 @@ export default function ClientsPage() {
 	                                                }
                                                     status={client.servicePeriodMismatch === true ? (
                                                         <PeriodMismatchIndicator data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_status_period-mismatch-warning" />
+                                                    ) : client.serviceRecordOverdue === true ? (
+                                                        <WarningTriangleIcon
+                                                            data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_status_record-overdue-warning"
+                                                            label={SERVICE_RECORD_OVERDUE_LABEL}
+                                                        />
                                                     ) : firstClientBadge ? (
                                                         <div className="flex items-center gap-[calc(4px*var(--glint-ui-scale,1))]">
                                                             <StatusBadge

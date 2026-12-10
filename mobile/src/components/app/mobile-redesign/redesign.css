@@ -1883,6 +1883,24 @@ body.mobile-all-route .menu-row {
   min-height: 28px;
   align-items: center;
 }
+.client-detail-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: hsl(var(--status-warning-fg));
+}
+.client-detail-notice > svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.client-detail-notice-text {
+  min-width: 0;
+}
 .client-detail-subtitle {
   font-size: 0.72rem;
   color: hsl(var(--v3-text-muted));

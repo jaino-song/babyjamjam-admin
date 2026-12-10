@@ -810,6 +810,7 @@ export class ServiceRecordLinkService implements OnModuleInit {
                 || schedule.client?.serviceStatus === "completed"
                 || schedule.client?.serviceStatus === "terminated"
                 || getServiceRecordServiceEndedAt(schedule.endDate).getTime() <= Date.now()
+                || (schedule.client.endDate && getServiceRecordServiceEndedAt(schedule.client.endDate).getTime() <= Date.now())
             ) {
                 return { scheduledFor, employeeId: employee.id, jobEnqueued: false, jobId: null };
             }

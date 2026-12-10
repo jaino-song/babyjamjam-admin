@@ -68,6 +68,7 @@ describe("ClientController (Integration)", () => {
         badges: [],
         actionRequired: null,
         servicePeriodMismatch: false,
+        serviceRecordOverdue: false,
     });
 
     beforeEach(async () => {

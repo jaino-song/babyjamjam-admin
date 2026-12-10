@@ -154,17 +154,17 @@
     },
     "frontend/src/app/(protected)/clients/page.tsx": {
       "ui-architecture/no-page-local-components": [
-        "136:10-136:33|pageLocalComponent"
+        "138:10-138:33|pageLocalComponent"
       ],
       "ui-architecture/no-visual-tailwind-in-pages": [
-        "1026:69-1026:97|visualTailwindInPage",
-        "823:39-827:30|visualTailwindInPage",
-        "885:198-885:360|visualTailwindInPage",
-        "886:78-886:180|visualTailwindInPage",
-        "889:78-889:174|visualTailwindInPage",
-        "890:78-890:213|visualTailwindInPage",
-        "892:74-892:182|visualTailwindInPage",
-        "932:79-932:166|visualTailwindInPage"
+        "1033:69-1033:97|visualTailwindInPage",
+        "825:39-829:30|visualTailwindInPage",
+        "887:198-887:360|visualTailwindInPage",
+        "888:78-888:180|visualTailwindInPage",
+        "891:78-891:174|visualTailwindInPage",
+        "892:78-892:213|visualTailwindInPage",
+        "894:74-894:182|visualTailwindInPage",
+        "939:79-939:166|visualTailwindInPage"
       ]
     },
     "frontend/src/app/(protected)/consultations/page.tsx": {
