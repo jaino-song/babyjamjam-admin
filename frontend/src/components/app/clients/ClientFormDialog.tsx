@@ -706,7 +706,7 @@ function ClientFormContent({
     const fields = useFieldInputStates<ClientInputField>();
     const resetFieldStates = fields.reset;
     const [error, setError] = useState<ClientFormErrorState | null>(null);
-    const [hasEndDateServerError, setHasEndDateServerError] = useState(false);
+    const [endDateServerError, setEndDateServerError] = useState<string | null>(null);
     // Fields whose server error the user already edited away; set again by each new error.
     const [editedServerErrorFields, setEditedServerErrorFields] = useState<ClientFormField[]>([]);
     const [pendingDurationConfirmation, setPendingDurationConfirmation] = useState<string | null>(null);
@@ -852,11 +852,11 @@ function ClientFormContent({
     }, [activeStep, fieldFocusTargetRef, surface]);
 
     useEffect(() => {
-        if (!hasEndDateServerError) return;
+        if (!endDateServerError) return;
 
         // Scroll after the message renders and any pending panel focus is applied.
         document.getElementById(fieldMessageId("endDate"))?.scrollIntoView?.({ block: "nearest" });
-    }, [hasEndDateServerError, fieldMessageId]);
+    }, [endDateServerError, fieldMessageId]);
 
     // Track if prices were manually edited
     const [pricesManuallyEdited, setPricesManuallyEdited] = useState(false);
@@ -1328,7 +1328,7 @@ function ClientFormContent({
                 setLegacyRecordChoice(null);
                 setEditedServerErrorFields([]);
                 setError(null);
-                setHasEndDateServerError(false);
+                setEndDateServerError(null);
                 resetFieldStates();
                 pendingFieldFocusRef.current = null;
                 setPendingDurationConfirmation(null);
@@ -1654,7 +1654,7 @@ function ClientFormContent({
             const held = holdServicePeriod(formData.startDate ?? "", value, serviceDays);
             if (held) heldServicePeriodRef.current = held;
             setIsEndDateUnsupported(false);
-            setHasEndDateServerError(false);
+            setEndDateServerError(null);
         }
         fields.onChange(field, inputValueOf(field), value);
         handleChange(field, value);
@@ -1732,8 +1732,8 @@ function ClientFormContent({
     const inputFieldMessages = Object.fromEntries(
         CLIENT_INPUT_FIELDS.map((field) => [
             field,
-            field === "endDate" && hasEndDateServerError
-                ? { tone: "error", text: t(locale, "clients.form.error-end-date-before-submitted-record") }
+            field === "endDate" && endDateServerError
+                ? { tone: "error", text: endDateServerError }
                 : (isClientFormField(field) ? serverFieldMessages[field] : undefined) ?? resolveInputFieldMessage(field),
         ]),
     ) as Record<ClientInputField, FieldMessageView | null>;
@@ -1747,7 +1747,7 @@ function ClientFormContent({
         dataComponent: string,
         placement: "above" | "underneath" = "above",
     ) => {
-        const messagePlacement = field === "endDate" && hasEndDateServerError ? "underneath" : "above";
+        const messagePlacement = field === "endDate" && endDateServerError ? "underneath" : "above";
         if (placement !== messagePlacement) return null;
         const message = inputFieldMessages[field];
         return message ? (
@@ -2027,7 +2027,7 @@ function ClientFormContent({
         });
 
         if (normalized.status === 409 && normalized.problem?.code === "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION") {
-            setHasEndDateServerError(true);
+            setEndDateServerError(normalized.problem.title);
             focusField("endDate");
             return;
         }
@@ -2190,7 +2190,7 @@ function ClientFormContent({
             || (wantsAllocation && !canEditAllocation)
             || !canWriteInSession(session)) return;
         clearFormError();
-        setHasEndDateServerError(false);
+        setEndDateServerError(null);
 
         if (isLegacyNoopEdit && client) {
             submissionInFlightRef.current = true;
@@ -2354,7 +2354,7 @@ function ClientFormContent({
                 setPendingDurationConfirmation(null);
                 if (answer.kind === "REFUSED" && !answer.preview) {
                     if (answer.refusal?.code === "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION") {
-                        setHasEndDateServerError(true);
+                        setEndDateServerError(answer.refusal.title);
                         focusField("endDate");
                     } else if (answer.refusal) setErrorAndScroll(`${answer.refusal.title}. ${answer.refusal.detail}`);
                     else setErrorAndScroll(normalizeApiError(null, { operation: "read" }).message);
@@ -3718,7 +3718,7 @@ function ClientFormContent({
             size="review"
             layout="question"
             onCloseAutoFocus={(event) => {
-                if (!hasEndDateServerError) return;
+                if (!endDateServerError) return;
                 event.preventDefault();
                 endDateInputRef.current?.focus();
             }}
@@ -3915,7 +3915,7 @@ function ClientFormContent({
             open={open && !isBranchBlockingSubmit && pendingStartDateChange?.step === "started"}
             onOpenChange={(isOpen) => { if (!isOpen) setPendingStartDateChange(null); }}
             onCloseAutoFocus={(event) => {
-                if (!hasEndDateServerError) return;
+                if (!endDateServerError) return;
                 event.preventDefault();
                 endDateInputRef.current?.focus();
             }}
@@ -3941,7 +3941,7 @@ function ClientFormContent({
             open={open && !isBranchBlockingSubmit && pendingStartDateChange?.step === "records"}
             onOpenChange={(isOpen) => { if (!isOpen) setPendingStartDateChange(null); }}
             onCloseAutoFocus={(event) => {
-                if (!hasEndDateServerError) return;
+                if (!endDateServerError) return;
                 event.preventDefault();
                 endDateInputRef.current?.focus();
             }}

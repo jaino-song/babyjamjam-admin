@@ -220,6 +220,14 @@ describe("ClientEndDateChangeModal", () => {
         expect(onDismiss).not.toHaveBeenCalled();
     });
 
+    it("uses the secondary text colour on the left button", () => {
+        show(trim);
+
+        const cancel = screen.getByRole("button", { name: "취소" });
+        expect(cancel.nextElementSibling).toBe(screen.getByRole("button", { name: "수정 확정" }));
+        expect(cancel).toHaveClass("text-v3-text-secondary");
+    });
+
     it("uses the default confirm style", () => {
         show(trim);
 

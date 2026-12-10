@@ -525,7 +525,7 @@ export function ServiceRecordEditPreviewDialog({
                 <div data-component={`${dataComponent}_actions`} data-slot="actions"
                     className="flex shrink-0 gap-[calc(8px*var(--glint-ui-scale,1))] border-t border-v3-border px-[calc(16px*var(--glint-ui-scale,1))] pt-[calc(16px*var(--glint-ui-scale,1))] pb-[calc(16px*var(--glint-ui-scale,1)+env(safe-area-inset-bottom))] [&>*]:flex-1">
                     <Button type="button" variant="outline" data-component={`${dataComponent}_actions_close`} disabled={closeDisabled}
-                        className="h-[calc(46px*var(--glint-ui-scale,1))] rounded-full text-v3-primary text-[length:calc(16px*var(--glint-ui-scale,1))] leading-[calc(24px*var(--glint-ui-scale,1))]" onClick={() => onOpenChange(false)}>닫기</Button>
+                        className="h-[calc(46px*var(--glint-ui-scale,1))] rounded-full text-v3-text-secondary text-[length:calc(16px*var(--glint-ui-scale,1))] leading-[calc(24px*var(--glint-ui-scale,1))]" onClick={() => onOpenChange(false)}>닫기</Button>
                     {loading || (preview && !hasBlockingReasons && onConfirm) ? (
                         <Button type="button" variant="positive" data-component={`${dataComponent}_actions_confirm`}
                             className="h-[calc(46px*var(--glint-ui-scale,1))] rounded-full text-[length:calc(16px*var(--glint-ui-scale,1))] leading-[calc(24px*var(--glint-ui-scale,1))]"

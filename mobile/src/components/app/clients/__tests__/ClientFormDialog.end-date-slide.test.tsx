@@ -1,3 +1,4 @@
+import { clientsApi } from "@/features/clients/api/clients.api";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import type { ComponentProps } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -12,6 +13,10 @@ import { CALENDAR_CHANGED_FOR_SAVE_MESSAGE } from "@/hooks/calendar-save-message
 import { ClientFormDialog } from "../ClientFormDialog";
 
 jest.mock("@/hooks/useBusinessDayCalendar");
+jest.mock("@/features/clients/api/clients.api", () => ({
+  ...jest.requireActual("@/features/clients/api/clients.api"),
+  clientsApi: { previewEndDateChange: jest.fn() },
+}));
 jest.mock("@/hooks/useClients", () => ({ useCreateClient: jest.fn(), useUpdateClient: jest.fn() }));
 jest.mock("@/hooks/useVoucherData", () => ({ useOutOfPocketPriceInfos: jest.fn(), useVoucherPriceInfos: jest.fn() }));
 jest.mock("@/providers/LocaleProvider", () => ({ useLocale: jest.fn() }));
@@ -114,7 +119,7 @@ describe("mobile client dialog end-date slide", () => {
     await moveStart();
   });
 
-  it("T2 confirms the slid period and submits it exactly once", async () => {
+  it("a start-date slide does not ask for an end-date preview", async () => {
     await openEdit(delayed);
     await moveStart();
     save();
@@ -131,6 +136,8 @@ describe("mobile client dialog end-date slide", () => {
       expectedEndDate: "2026-11-17",
       allowBusinessDayMismatch: true,
     }));
+    expect(jest.mocked(clientsApi.previewEndDateChange)).not.toHaveBeenCalled();
+    expect(update.mock.calls[0][0].dto).not.toHaveProperty("endDateChange");
     expect(screen.queryByText(calendarChangedMessage)).not.toBeInTheDocument();
   });
 

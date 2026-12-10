@@ -51,6 +51,7 @@ jest.mock("@/components/app/employees/EmployeeFormDialog", () => ({
 jest.mock("@/lib/api/client", () => ({
   api: {
     get: jest.fn(),
+    post: jest.fn(),
   },
 }));
 
@@ -113,6 +114,9 @@ describe("ClientFormDialog confirmation before changing a completed contract's f
     HTMLElement.prototype.scrollTo = jest.fn();
     mockApiGet.mockReset();
     mockApiGet.mockResolvedValue({ data: { exists: false } });
+    jest.mocked(api.post).mockReset().mockResolvedValue({ data: {
+      kind: "NONE", decisionKey: null, sessionCount: null, refusal: null, preview: null,
+    } });
     mockUpdateClient.mockReset();
     mockUpdateClient.mockResolvedValue(contractedClient);
   });

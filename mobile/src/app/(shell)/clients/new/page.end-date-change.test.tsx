@@ -283,7 +283,7 @@ describe("mobile client end-date change", () => {
     });
   });
 
-  it("asks for the preview and opens the modal", async () => {
+  it("an end-date-only edit still opens the 서비스 기간 변경 window", async () => {
     await openEdit();
     await save();
 
@@ -342,7 +342,35 @@ describe("mobile client end-date change", () => {
     });
   });
 
-  it("shows a refusal and saves nothing", async () => {
+  it.each([
+    ["TRIM", after.endDate, "2026.04.03 ~ 2026.04.28"],
+    ["EXTEND", "2026-05-06", "2026.04.03 ~ 2026.05.06"],
+  ] as const)("shows the server period and saves a finalized-only %s decision", async (kind, endDate, displayedPeriod) => {
+    const period = { before, after: { ...before, endDate } };
+    const record = trim.preview!;
+    const decision: ClientEndDateChangePreview = {
+      ...none, kind, decisionKey: "finalized-decision", period,
+      preview: {
+        ...record, after: record.before, period, removedSessionIndexes: undefined, sessionCount: undefined,
+      },
+    };
+    preview.mockResolvedValue(answer(decision));
+    await openEdit();
+    fireEvent.change(field("endDate"), { target: { value: endDate } });
+    await save();
+
+    const modal = await dialog("수정 내용 확인");
+    expect(within(modal).getByText("2026.04.03 ~ 2026.04.30")).toBeVisible();
+    expect(within(modal).getByText(displayedPeriod)).toBeVisible();
+    expect(within(modal).queryByText(/삭제|회차 수/)).not.toBeInTheDocument();
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    await click(within(modal).getByRole("button", { name: "수정 확정" }));
+
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(1));
+    expect(mockUpdateClient.mock.calls[0][0].dto).toMatchObject({ endDate, endDateChange: { kind, decisionKey: decision.decisionKey } });
+  });
+
+  it("shows the refusal to end before a finalized session and saves nothing", async () => {
     preview.mockResolvedValue(answer(refused));
     await openEdit();
     await save();

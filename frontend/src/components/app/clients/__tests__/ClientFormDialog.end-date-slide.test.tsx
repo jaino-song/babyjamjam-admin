@@ -49,6 +49,7 @@ jest.mock("@/components/app/employees/EmployeeFormDialog", () => ({
 jest.mock("@/lib/api/client", () => ({
   api: {
     get: jest.fn(),
+    post: jest.fn(),
   },
 }));
 
@@ -104,6 +105,7 @@ const moveStart = async (expected = "2026-11-18") => {
 describe("web client dialog end-date slide", () => {
   beforeEach(() => {
     HTMLElement.prototype.scrollTo = jest.fn();
+    jest.mocked(api.post).mockReset();
     mockApiGet.mockReset().mockResolvedValue({ data: { exists: false } });
     mockCreateClient.mockReset();
     update.mockReset().mockResolvedValue(normal);
@@ -120,7 +122,7 @@ describe("web client dialog end-date slide", () => {
     await moveStart();
   });
 
-  it("T2 confirms the slid period and submits it exactly once", async () => {
+  it("a start-date slide does not ask for an end-date preview", async () => {
     await openEdit(delayed);
     await moveStart();
     save();
@@ -137,6 +139,8 @@ describe("web client dialog end-date slide", () => {
       expectedEndDate: "2026-11-17",
       allowBusinessDayMismatch: true,
     }));
+    expect(jest.mocked(api.post)).not.toHaveBeenCalled();
+    expect(update.mock.calls[0][0].dto).not.toHaveProperty("endDateChange");
     expect(screen.queryByText(calendarChangedMessage)).not.toBeInTheDocument();
   });
 

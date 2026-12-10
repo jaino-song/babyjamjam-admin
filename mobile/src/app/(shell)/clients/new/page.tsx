@@ -424,7 +424,8 @@ export default function NewClientPage() {
   const autoEndDateRef = useRef<string | null>(null);
   const heldServicePeriodRef = useRef<HeldServicePeriod | null>(null);
   const autoDayCountRef = useRef<number | null>(null);
-  const [isRefreshingCalendar, setIsRefreshingCalendar] = useState(false);
+  const [isSaveInProgress, setIsSaveInProgress] = useState(false);
+  const [isRefreshingEndDateDecision, setIsRefreshingEndDateDecision] = useState(false);
   const [calendarSaveFailed, setCalendarSaveFailed] = useState(false);
   const [calendarSaveMessage, setCalendarSaveMessage] = useState<string | null>(null);
   // The auto calculation reached a year the branch calendar does not cover. The end date is
@@ -510,6 +511,7 @@ export default function NewClientPage() {
     serviceDaysKey: string;
   } | null>(null);
   const submissionInFlightRef = useRef(false);
+  const leavingFormRef = useRef(false);
   const errorSummaryRef = useRef<HTMLDivElement>(null);
 
   const phoneDigits = useMemo(() => store.phone.replace(/\D/g, ""), [store.phone]);
@@ -562,7 +564,9 @@ export default function NewClientPage() {
     heldServicePeriodRef.current = null;
     autoDayCountRef.current = null;
     submissionInFlightRef.current = false;
-    setIsRefreshingCalendar(false);
+    leavingFormRef.current = false;
+    setIsSaveInProgress(false);
+    setIsRefreshingEndDateDecision(false);
     setPendingDurationConfirmation(null);
     setPendingDocumentConfirmation(null);
     closeUnavailableEmployeeConfirmation();
@@ -605,8 +609,6 @@ export default function NewClientPage() {
     hasUserEditedServicePeriodRef.current = false;
     serviceDaysEditedRef.current = false;
     previousServicePeriodRef.current = null;
-    heldServicePeriodRef.current = null;
-    autoDayCountRef.current = null;
     setPendingDurationConfirmation(null);
     dismiss();
     reset();
@@ -1516,7 +1518,7 @@ export default function NewClientPage() {
     confirmedRecordKey?: string,
     decision?: EndDateDecision & { draftSignature: string },
   ) => {
-    if (submissionInFlightRef.current || hasUnknownMutationOutcome
+    if (submissionInFlightRef.current || leavingFormRef.current || hasUnknownMutationOutcome
       || startDateConfirmation || startDateRetryInFlightRef.current
       || hasStaleAllocation || isLoadingEditForm) return;
     setAllocationSaveMessage(null);
@@ -1573,13 +1575,17 @@ export default function NewClientPage() {
     let requestedPreview = false;
     const capturedKey = formSessionKey;
     const capturedDraft = decision?.draftSignature ?? getDraftSignature();
-    const isCurrent = () => getDraftSignature() === capturedDraft;
+    const isFormCurrent = () => mountedRef.current && !leavingFormRef.current
+      && lastInitializedFormKeyRef.current === capturedKey;
+    const isCurrent = () => isFormCurrent() && getDraftSignature() === capturedDraft;
 
     try {
-      setIsRefreshingCalendar(true);
+      // A pending end-date decision can be abandoned while its calendar is checked.
+      // Save still owns the submission slot, so another press cannot start a write.
+      if (decision) setIsRefreshingEndDateDecision(true);
+      else setIsSaveInProgress(true);
       const fresh = await refreshForSave();
-      if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
-      setIsRefreshingCalendar(false);
+      if (!isFormCurrent()) return;
       if (firstAllocationToken.saveKey !== null && !isSaveCurrent(firstAllocationToken)) return;
       if (decision && !isCurrent()) return;
       setCalendarSaveFailed(!fresh.ok);
@@ -1617,6 +1623,8 @@ export default function NewClientPage() {
         return;
       }
       setCalendarSaveMessage(null);
+      setIsRefreshingEndDateDecision(false);
+      setIsSaveInProgress(true);
       const currentForm = getClientUpdateForm(store, chosenDuration);
       const storedBaseline = editingClientId !== null ? editBaselineRef.current : null;
       // Until staff touch a price or anything the price table is looked up by, the prices the form filled in
@@ -1655,8 +1663,10 @@ export default function NewClientPage() {
             locale,
             isCurrent,
           });
+          if (!isFormCurrent()) return;
           // A replacement preview must not resume a confirmed save without its decision, even for NONE.
           if (!await handleEndDatePreviewResult(result, capturedKey, capturedDraft, capturedPreviewError) || decision) return;
+          if (!isCurrent()) return;
         }
       }
       if (decision && !appliedDecision && !requestedPreview) return;
@@ -1781,11 +1791,11 @@ export default function NewClientPage() {
       startNavigation();
       router.push(clientsReturnHref);
     } catch (err: unknown) {
-      if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
+      if (!isFormCurrent()) return;
       if (editingClientId !== null && appliedDecision && normalizeApiError(err).problem?.code === "CLIENT_END_DATE_CHANGE_STALE") {
-        if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
         markStale(appliedDecision.decisionKey, err);
         const capturedPreviewError = endDatePreviewErrorRef.current;
+        setIsSaveInProgress(false);
         const result = await request({
           clientId: editingClientId,
           endDate: appliedDecision.endDate,
@@ -1793,6 +1803,7 @@ export default function NewClientPage() {
           locale,
           isCurrent,
         });
+        if (!isFormCurrent()) return;
         await handleEndDatePreviewResult(result, capturedKey, capturedDraft, capturedPreviewError);
         return;
       }
@@ -1813,7 +1824,8 @@ export default function NewClientPage() {
     } finally {
       endSave(firstAllocationToken);
       if (mountedRef.current && lastInitializedFormKeyRef.current === capturedKey) {
-        setIsRefreshingCalendar(false);
+        setIsSaveInProgress(false);
+        setIsRefreshingEndDateDecision(false);
         submissionInFlightRef.current = false;
       }
     }
@@ -1837,7 +1849,8 @@ export default function NewClientPage() {
   });
   const isBookingUnconfirmed = !isEditMode || editingClient?.bookingConfirmedAt == null;
   const clientsReturnHref = editingClientId !== null ? `/clients?id=${editingClientId}` : "/clients";
-  const isSaving = createClient.isPending || updateClient.isPending || isNavigationPending || isRetryingStartDate || isChecking || isBusy || isRefreshingCalendar;
+  const isSaving = createClient.isPending || updateClient.isPending || isNavigationPending || isRetryingStartDate || isBusy || isSaveInProgress;
+  const isSaveButtonBusy = isSaving || isChecking || isRefreshingEndDateDecision;
   const saveProblemMessage = errorState?.message ?? allocationSaveMessage;
   const structuredErrors = useMemo(
     () => presentClientWizardErrors(errorState?.problem?.errors ?? [], locale, failedAllocation)
@@ -1940,7 +1953,9 @@ export default function NewClientPage() {
   };
 
   const goBackToClients = () => {
-    if (isSaving) return;
+    if (isSaving || leavingFormRef.current) return;
+    leavingFormRef.current = true;
+    dismiss();
     router.push(clientsReturnHref);
   };
 
@@ -1958,7 +1973,7 @@ export default function NewClientPage() {
     handleStepChange(activeStep + 1);
   };
 
-  const isPrimaryDisabled = isSaving || isLoadingEditForm || hasUnknownMutationOutcome
+  const isPrimaryDisabled = isSaveButtonBusy || isLoadingEditForm || hasUnknownMutationOutcome
     || (isLastStep && (hasStaleAllocation || !calendarReady || endDateUnsupported));
   const fetalTypeMessage = allocationMessage("fetalType")
     ?? (resolvedDraft.minimumCount === undefined ? allocationMessage("babyCount") : null);
@@ -2601,12 +2616,12 @@ export default function NewClientPage() {
               <button
                 type="button"
                 onClick={handleNext}
-                disabled={isSaving || isPrimaryDisabled}
-                aria-busy={isSaving || undefined}
-                data-loading={isSaving ? "" : undefined}
-                className={cn(isSaving && "relative", styles.wizardButton, styles.primaryButton)}
+                disabled={isPrimaryDisabled}
+                aria-busy={isSaveButtonBusy || undefined}
+                data-loading={isSaveButtonBusy ? "" : undefined}
+                className={cn(isSaveButtonBusy && "relative", styles.wizardButton, styles.primaryButton)}
               >
-                <ButtonLoadingContent loading={isSaving} loadingLabel={isEditMode ? "저장 중" : "등록 중"}>
+                <ButtonLoadingContent loading={isSaveButtonBusy} loadingLabel={isEditMode ? "저장 중" : "등록 중"}>
                   {isLastStep ? (isEditMode ? "저장" : "등록") : "다음"}
                 </ButtonLoadingContent>
               </button>

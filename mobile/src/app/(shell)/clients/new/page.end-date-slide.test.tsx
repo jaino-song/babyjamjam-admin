@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { clientsApi } from "@/features/clients/api/clients.api";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { CALENDAR_CHANGED_FOR_SAVE_MESSAGE } from "@/hooks/calendar-save-message";
 import { createKrBusinessDayCalendar, KR_BUILTIN_CALENDAR } from "@/lib/date/business-days";
@@ -18,18 +19,25 @@ const mockVoucherPricesForYear = jest.fn();
 const mockVoucherYears = [2026, 2027];
 let mockSearchParams = new URLSearchParams();
 let mockEditingClient: Client | undefined;
-let mockEditingContractDocument: { id: string } | undefined;
-let mockLatePrefill: Partial<Client>;
 
 jest.mock("@/hooks/useBusinessDayCalendar");
+jest.mock("@/hooks/useGetAuthUser", () => ({
+  useGetAuthUser: () => ({
+    data: { id: "staff", branchId: "branch-1", role: "staff", branchRole: "staff" },
+    status: "success",
+    fetchStatus: "idle",
+    refetch: jest.fn(),
+  }),
+}));
+jest.mock("@/features/clients/api/clients.api", () => ({
+  ...jest.requireActual("@/features/clients/api/clients.api"),
+  clientsApi: { previewEndDateChange: jest.fn() },
+}));
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush }),
+  usePathname: () => "/clients/new",
   useSearchParams: () => mockSearchParams,
-}));
-
-jest.mock("@tanstack/react-query", () => ({
-  useQuery: () => ({ data: mockEditingContractDocument }),
 }));
 
 jest.mock("@/hooks/useClients", () => ({
@@ -71,14 +79,6 @@ jest.mock("@/hooks/use-navigation-pending", () => ({
 
 jest.mock("@/lib/api/client", () => ({
   api: { get: jest.fn().mockResolvedValue({ data: { exists: false } }) },
-}));
-
-jest.mock("@/services/api", () => ({
-  eformsignApi: { getDocument: jest.fn() },
-}));
-
-jest.mock("@/lib/eformsign/client-prefill", () => ({
-  buildClientEditPrefillFromEformsignDocument: () => mockLatePrefill,
 }));
 
 const field = (id: string) => document.getElementById(id) as HTMLInputElement;
@@ -197,11 +197,10 @@ async function openVoucherEdit() {
 describe("mobile client page end-date slide", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(clientsApi.previewEndDateChange).mockReset();
     mockUpdateClient.mockReset().mockResolvedValue({ id: 7 });
     mockSearchParams = new URLSearchParams();
     mockEditingClient = undefined;
-    mockEditingContractDocument = undefined;
-    mockLatePrefill = {};
     mockVoucherPricesForYear.mockReset().mockReturnValue({ data: mockEmptyPrices, isLoading: false, isError: false });
     act(() => useClientWizardStore.getState().reset());
     ready = true;
@@ -213,7 +212,7 @@ describe("mobile client page end-date slide", () => {
     await moveStart();
   });
 
-  it("T2 confirms the slid period and submits it exactly once", async () => {
+  it("a start-date slide does not ask for an end-date preview", async () => {
     await openEdit(delayed);
     await moveStart();
     save();
@@ -230,6 +229,8 @@ describe("mobile client page end-date slide", () => {
       expectedEndDate: "2026-11-17",
       allowBusinessDayMismatch: true,
     }));
+    expect(jest.mocked(clientsApi.previewEndDateChange)).not.toHaveBeenCalled();
+    expect(update.mock.calls[0][0].dto).not.toHaveProperty("endDateChange");
     expect(screen.queryByText(calendarChangedMessage)).not.toBeInTheDocument();
   });
 
@@ -352,16 +353,5 @@ describe("mobile client page end-date slide", () => {
     toggleSaturday();
 
     expect(endDate()).toHaveValue("2026-11-13");
-  });
-
-  it("F4 slides the service period written by the edit-mode contract prefill", async () => {
-    const eDocId = "pending-contract-document";
-    const refreshView = await openEdit(makeClient({ startDate: "", endDate: "", eDocId }));
-    mockLatePrefill = { startDate: delayed.startDate, endDate: delayed.endDate };
-    mockEditingContractDocument = { id: eDocId };
-    refreshView();
-
-    await waitFor(() => expect(endDate()).toHaveValue("2026-11-17"));
-    await moveStart();
   });
 });

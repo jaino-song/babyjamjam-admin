@@ -660,25 +660,33 @@ describe("defensive body hold independently of the render period gate", () => {
   });
 });
 
-it("keeps keyless controls enabled during calendar refresh and saves the values at the press", async () => {
+it("locks keyless save controls through refresh and PATCH without submitting twice", async () => {
   const fresh = deferred<typeof calendar>();
+  const patch = deferred<unknown>();
   refreshForSave.mockReturnValueOnce(fresh.promise);
+  mockUpdateClient.mockReturnValueOnce(patch.promise);
   await open({ bookingConfirmedAt: null, serviceStatus: "pre_booking" });
   next();
   const editAddress = (address: string) => act(() => useClientWizardStore.getState().setField("address", address));
   editAddress("인천시 연수구");
   save();
-  expect(button("저장")).toBeEnabled();
-  expect(button("이전")).toBeEnabled();
-  expect(button("고객 목록으로 돌아가기")).toBeEnabled();
-  expect(button("고객 정보 수정 닫기")).toBeEnabled();
-  editAddress("인천시 서구");
-  expect(button("저장")).toBeEnabled();
-  expect(button("이전")).toBeEnabled();
-  expect(button("고객 목록으로 돌아가기")).toBeEnabled();
-  expect(button("고객 정보 수정 닫기")).toBeEnabled();
+  expect(button("저장 중")).toBeDisabled();
+  expect(button("이전")).toBeDisabled();
+  expect(button("고객 목록으로 돌아가기")).toBeDisabled();
+  expect(button("고객 정보 수정 닫기")).toBeDisabled();
+  click("저장 중");
+  expect(refreshForSave).toHaveBeenCalledTimes(1);
   await act(async () => fresh.resolve(calendar));
   expect(await saved()).toHaveProperty("address", "인천시 연수구");
+  expect(button("저장 중")).toBeDisabled();
+  expect(button("이전")).toBeDisabled();
+  expect(button("고객 목록으로 돌아가기")).toBeDisabled();
+  expect(button("고객 정보 수정 닫기")).toBeDisabled();
+  await act(async () => patch.resolve({ id: clientId }));
+  expect(button("저장")).toBeEnabled();
+  expect(button("이전")).toBeEnabled();
+  expect(button("고객 목록으로 돌아가기")).toBeEnabled();
+  expect(button("고객 정보 수정 닫기")).toBeEnabled();
   expect(mockRecheck).not.toHaveBeenCalled();
   expect(recordGets()).toEqual([]);
 });
@@ -940,6 +948,15 @@ it("S10 falls back to the period hold after a service-day edit", async () => {
 });
 
 describe("R8 start-date retries of a remembered bound save", () => {
+  beforeEach(() => {
+    // The started question is shown only while the saved service is running.
+    jest.useFakeTimers({
+      now: new Date("2026-11-05T12:00:00+09:00"),
+      doNotFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "queueMicrotask", "setImmediate", "clearImmediate", "nextTick"],
+    });
+  });
+  afterEach(() => jest.useRealTimers());
+
   async function openConfirmation() {
     rejectStartDateLock(true);
     const wizard = await openBound();

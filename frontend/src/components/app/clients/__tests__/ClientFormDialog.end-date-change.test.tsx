@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { createProblemDetails, type ProblemError, type ProblemOutcome } from "@babyjamjam/shared";
+import { createProblemDetails, PROBLEM_CATALOG, type ProblemError, type ProblemOutcome } from "@babyjamjam/shared";
 import type {
   ClientEndDateChangePreview,
   ServiceRecordEditPreviewView,
@@ -240,7 +240,7 @@ describe("ClientFormDialog end-date change", () => {
     mockOverview.mockReset();
   });
 
-  it("asks for the preview and shows the slide window", async () => {
+  it("an end-date-only edit still opens the 서비스 기간 변경 window", async () => {
     await openForm();
     changeEnd();
     save();
@@ -337,30 +337,33 @@ describe("ClientFormDialog end-date change", () => {
     }));
   });
 
-  it("shows only the period for an extend", async () => {
+  it.each([
+    ["TRIM", newEndDate, "2026.04.03 ~ 2026.04.28"],
+    ["EXTEND", extendedEnd, "2026.04.03 ~ 2026.05.06"],
+  ] as const)("shows the server period and saves a finalized-only %s decision", async (kind, endDate, displayedPeriod) => {
     mockPost.mockResolvedValue({ data: {
-      ...trim, kind: "EXTEND", decisionKey: "extend-1",
-      period: { before, after: { startDate: before.startDate, endDate: extendedEnd } },
-      preview: recordPreview(extendedEnd),
+      ...trim, kind, decisionKey: "finalized-decision",
+      period: { before, after: { startDate: before.startDate, endDate } },
+      preview: recordPreview(endDate),
     } });
     await openForm();
-    changeEnd(extendedEnd);
+    changeEnd(endDate);
     save();
 
     const modal = await findPreview();
     expect(within(modal).getByText("2026.04.03 ~ 2026.04.30")).toBeVisible();
-    expect(within(modal).getByText("2026.04.03 ~ 2026.05.06")).toBeVisible();
-    expect(within(modal).queryByText("삭제")).not.toBeInTheDocument();
+    expect(within(modal).getByText(displayedPeriod)).toBeVisible();
+    expect(within(modal).queryByText(/삭제/)).not.toBeInTheDocument();
     expect(within(modal).queryByText("회차 수")).not.toBeInTheDocument();
 
     clickIn(modal, "수정 확정");
     await waitFor(() => expect(mockPatch).toHaveBeenCalledTimes(1));
     expect(mockPatch).toHaveBeenCalledWith("/clients/2", expect.objectContaining({
-      endDate: extendedEnd, endDateChange: { kind: "EXTEND", decisionKey: "extend-1" },
+      endDate, endDateChange: { kind, decisionKey: "finalized-decision" },
     }));
   });
 
-  it("shows the submitted-session refusal on the end-date field and saves nothing", async () => {
+  it("shows the refusal to end before a finalized session on the end-date field and saves nothing", async () => {
     mockPost.mockResolvedValue({ data: refused });
     await openForm();
     changeEnd();
@@ -376,6 +379,17 @@ describe("ClientFormDialog end-date change", () => {
     expect(screen.queryByRole("dialog", { name: slideTitle })).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: previewTitle })).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: durationTitle })).not.toBeInTheDocument();
+    expect(mockPatch).not.toHaveBeenCalled();
+  });
+
+  it("uses the server's refusal title on the end-date field", async () => {
+    mockPost.mockResolvedValue({ data: { ...refused, refusal: { ...refusal, title: refusal.detail } } });
+    await openForm();
+    changeEnd();
+    save();
+
+    expect(await screen.findByText(refusal.detail)).toBeVisible();
+    expect(screen.getByLabelText("종료일")).toHaveAccessibleDescription(refusal.detail);
     expect(mockPatch).not.toHaveBeenCalled();
   });
 
@@ -585,6 +599,21 @@ describe("ClientFormDialog end-date change", () => {
     fireEvent.blur(endDateInput);
 
     expect(screen.getByText("종료일은 시작일 이후여야 해요")).not.toHaveClass("scroll-mb-3");
+  });
+
+  it("shows the catalog refusal for a FINALIZING case and saves nothing", async () => {
+    const { title, detail } = PROBLEM_CATALOG.SERVICE_RECORD_FINALIZED;
+    mockPost.mockResolvedValue({ data: {
+      ...refused,
+      refusal: { code: "SERVICE_RECORD_FINALIZED", title: title["ko-KR"], detail: detail["ko-KR"] },
+    } });
+    await openForm();
+    changeEnd();
+    save();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(detail["ko-KR"]);
+    expect(screen.queryByRole("dialog", { name: previewTitle })).not.toBeInTheDocument();
+    expect(mockPatch).not.toHaveBeenCalled();
   });
 
   it("shows other refusals in the summary", async () => {

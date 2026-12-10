@@ -826,11 +826,16 @@ describe("ClientServiceRecords period mismatch", () => {
         expect(screen.getAllByText("기간 밖")).toHaveLength(1);
     });
 
-    // Any distance counts: an end date moved before a submitted session can leave it far out.
-    it.each(["2026-10-26", "2026-11-24", "2026-10-25", "2026-11-25", "2026-12-31"])("counts a session any distance outside the period: %s", (date) => {
+    it.each(["2026-10-26", "2026-11-24"])("includes the seven-day boundary %s", (date) => {
         renderComponent(overview([session(1, date)]));
         expect(screen.getByText(title)).toBeInTheDocument();
         expect(screen.getByText("기간 밖")).toBeInTheDocument();
+    });
+
+    it("does not flag a session 8 days outside the period in the client records view", () => {
+        renderComponent(overview([session(1, "2026-11-25")]));
+        expect(screen.queryByText(title)).not.toBeInTheDocument();
+        expect(screen.queryByText("기간 밖")).not.toBeInTheDocument();
     });
 
     it("asks about the latest late date and lists sessions in index order", () => {
@@ -899,7 +904,7 @@ describe("ClientServiceRecords period mismatch", () => {
         expect(screen.queryByRole("button", { name: "유지" })).not.toBeInTheDocument();
     });
 
-    it.each(["2026-11-02", "2026-11-10", "2026-11-17"])("has no alert or badge for %s", (date) => {
+    it.each(["2026-11-02", "2026-11-10", "2026-11-17", "2026-10-25", "2026-11-25", "2026-12-31"])("has no alert or badge for %s", (date) => {
         renderComponent(overview([session(1, date)]));
         expect(screen.queryByText(title)).not.toBeInTheDocument();
         expect(screen.queryByText("기간 밖")).not.toBeInTheDocument();

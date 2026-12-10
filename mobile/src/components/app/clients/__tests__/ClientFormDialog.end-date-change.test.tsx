@@ -17,6 +17,8 @@ jest.mock("@/features/clients/api/clients.api", () => {
     return { ...a, clientsApi: { ...a.clientsApi, previewEndDateChange: jest.fn() } };
 });
 
+jest.mock("@/hooks/useBusinessDayCalendar");
+
 jest.mock("@/hooks/useClients", () => ({
     useCreateClient: jest.fn(),
     useUpdateClient: jest.fn(),
@@ -151,8 +153,12 @@ function holdPreview() {
     };
 }
 
-async function renderEdit() {
-    const props = { open: true, client, onClose: jest.fn() };
+// A NONE preview still uses the #995 mismatch guard. Match the edited period in
+// tests that isolate NONE, rather than confirming a mismatch unrelated to the test.
+const clientMatchingEndEdit = { ...client, duration: 18 };
+
+async function renderEdit(editingClient = client) {
+    const props = { open: true, client: editingClient, onClose: jest.fn() };
     const view = render(<ClientFormDialog {...props} />);
     await waitFor(() => expect(input("endDate")).toHaveValue(before.endDate));
     fireEvent.change(input("endDate"), { target: { value: after.endDate } });
@@ -195,7 +201,7 @@ describe("ClientFormDialog end-date changes", () => {
         updateMutateAsync.mockReset().mockResolvedValue({ id: client.id });
     });
 
-    it("asks for the preview and opens the modal", async () => {
+    it("an end-date-only edit still opens the 서비스 기간 변경 window", async () => {
         await renderEdit();
         save();
 
@@ -245,7 +251,35 @@ describe("ClientFormDialog end-date changes", () => {
         expect(calledDto().endDateChange).toEqual({ kind: "TRIM", decisionKey: trim.decisionKey });
     });
 
-    it("shows a refusal and saves nothing", async () => {
+    it.each([
+        ["TRIM", after.endDate, "2026.04.03 ~ 2026.04.28"],
+        ["EXTEND", "2026-05-06", "2026.04.03 ~ 2026.05.06"],
+    ] as const)("shows the server period and saves a finalized-only %s decision", async (kind, endDate, displayedPeriod) => {
+        const period = { before, after: { ...before, endDate } };
+        const record = trim.preview!;
+        const decision: ClientEndDateChangePreview = {
+            ...none, kind, decisionKey: "finalized-decision", period,
+            preview: {
+                ...record, after: record.before, period, removedSessionIndexes: undefined, sessionCount: undefined,
+            },
+        };
+        preview.mockResolvedValue({ data: decision });
+        await renderEdit();
+        fireEvent.change(input("endDate"), { target: { value: endDate } });
+        save();
+
+        const modal = await screen.findByRole("dialog", { name: "수정 내용 확인" });
+        expect(within(modal).getByText("2026.04.03 ~ 2026.04.30")).toBeVisible();
+        expect(within(modal).getByText(displayedPeriod)).toBeVisible();
+        expect(within(modal).queryByText(/삭제|회차 수/)).not.toBeInTheDocument();
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+        fireEvent.click(within(modal).getByRole("button", { name: "수정 확정" }));
+
+        await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
+        expect(calledDto()).toMatchObject({ endDate, endDateChange: { kind, decisionKey: decision.decisionKey } });
+    });
+
+    it("shows the refusal to end before a finalized session and saves nothing", async () => {
         const title = "제출된 회차의 날짜보다 이전으로 수정할 수 없어요";
         preview.mockResolvedValue({
             data: {
@@ -268,7 +302,7 @@ describe("ClientFormDialog end-date changes", () => {
 
     it("saves as before when nothing needs deciding", async () => {
         preview.mockResolvedValue({ data: none });
-        await renderEdit();
+        await renderEdit(clientMatchingEndEdit);
         save();
 
         await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
@@ -277,8 +311,9 @@ describe("ClientFormDialog end-date changes", () => {
     });
 
     it("does not ask when the start changes too", async () => {
-        await renderEdit();
+        await renderEdit(clientMatchingEndEdit);
         fireEvent.change(input("startDate"), { target: { value: "2026-04-01" } });
+        await waitFor(() => expect(input("endDate")).toHaveValue("2026-04-24"));
         save();
 
         await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
@@ -376,7 +411,7 @@ describe("ClientFormDialog end-date changes", () => {
         expect(saveButton).toBeDisabled();
         expect(saveButton).toHaveAttribute("aria-busy", "true");
         fireEvent.click(saveButton);
-        expect(preview).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
         expect(updateMutateAsync).not.toHaveBeenCalled();
 
         await act(async () => { resolvePreview({ data: slide }); });
@@ -386,8 +421,8 @@ describe("ClientFormDialog end-date changes", () => {
     it("T1 discards NONE after an address edit and previews the updated draft on the next save", async () => {
         const held = holdPreview();
         preview.mockReturnValueOnce(held.response).mockResolvedValueOnce({ data: none });
-        const { props } = await renderEdit();
-        save();
+        const { props } = await renderEdit(clientMatchingEndEdit);
+        await act(async () => { save(); });
         expect(preview).toHaveBeenCalledTimes(1);
 
         const address = "인천시 서구";
@@ -411,7 +446,7 @@ describe("ClientFormDialog end-date changes", () => {
         const held = holdPreview();
         preview.mockReturnValueOnce(held.response);
         await renderEdit();
-        save();
+        await act(async () => { save(); });
         expect(preview).toHaveBeenCalledWith(client.id, previewBody);
 
         fireEvent.change(input("endDate"), { target: { value: "2026-04-27" } });
@@ -425,7 +460,7 @@ describe("ClientFormDialog end-date changes", () => {
         const held = holdPreview();
         preview.mockReturnValueOnce(held.response);
         await renderEdit();
-        save();
+        await act(async () => { save(); });
         expect(preview).toHaveBeenCalledTimes(1);
 
         const title = "제출된 회차의 날짜보다 이전으로 수정할 수 없어요";
@@ -449,7 +484,7 @@ describe("ClientFormDialog end-date changes", () => {
         const held = holdPreview();
         preview.mockReturnValueOnce(held.response);
         await renderEdit();
-        save();
+        await act(async () => { save(); });
         expect(preview).toHaveBeenCalledTimes(1);
 
         fireEvent.change(input("address"), { target: { value: "인천시 서구" } });
@@ -499,8 +534,8 @@ describe("ClientFormDialog end-date changes", () => {
     it.each([false, true])("T6 saves after a held NONE with the same form values (restored address: %s)", async (restoreAddress) => {
         const held = holdPreview();
         preview.mockReturnValueOnce(held.response);
-        await renderEdit();
-        save();
+        await renderEdit(clientMatchingEndEdit);
+        await act(async () => { save(); });
         expect(preview).toHaveBeenCalledTimes(1);
 
         if (restoreAddress) {
@@ -519,7 +554,7 @@ describe("ClientFormDialog end-date changes", () => {
         let resolvePreview!: (response: PreviewResponse) => void;
         preview.mockReturnValueOnce(new Promise((resolve) => { resolvePreview = resolve; }));
         const { rerender, props } = await renderEdit();
-        save();
+        await act(async () => { save(); });
         expect(preview).toHaveBeenCalledWith(client.id, previewBody);
         expect(updateMutateAsync).not.toHaveBeenCalled();
 
@@ -569,7 +604,7 @@ describe("ClientFormDialog end-date changes", () => {
     it("T9 discards NONE after a price edit and previews the updated draft on the next save", async () => {
         const held = holdPreview();
         preview.mockReturnValueOnce(held.response).mockResolvedValueOnce({ data: none });
-        const { props } = await renderEdit();
+        const { props } = await renderEdit(clientMatchingEndEdit);
         save();
         await waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
 

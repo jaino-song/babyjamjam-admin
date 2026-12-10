@@ -1713,10 +1713,9 @@ describe("ClientServiceRecordsTab", () => {
             ["2026-08-20", 1, false, false],
             ["2026-08-03", 1, true, false],
             ["2026-08-27", 1, true, false],
-            // Any distance counts: an end date moved before a submitted session can leave it far out.
-            ["2026-08-02", 1, true, false],
-            ["2026-08-28", 1, true, false],
-            ["2026-07-01", 1, true, false],
+            ["2026-08-02", 1, false, true],
+            ["2026-08-28", 1, false, true],
+            ["2026-07-01", 1, false, true],
             ["2026-08-15", 7, false, true],
         ])("partitions %s index %s (badge=%s legacy=%s)", (date, index, badge, legacy) => {
             const { container } = render(tab(overviewFor([session(index, date)])));
@@ -1726,6 +1725,13 @@ describe("ClientServiceRecordsTab", () => {
             expect(within(main as HTMLElement).queryByText("기간 밖") !== null).toBe(badge);
             expect(screen.queryByText(title) !== null).toBe(badge);
             expect(legacy ? outside : main).toHaveTextContent(`${index}회차 · ${date.replaceAll("-", ".")}`);
+        });
+
+        it("does not flag a session 8 days outside the period in the client records view", () => {
+            render(tab(overviewFor([session(1, "2026-08-28")])));
+            expect(screen.queryByText(title)).not.toBeInTheDocument();
+            expect(screen.queryByText("기간 밖")).not.toBeInTheDocument();
+            expect(screen.getByText(/1회차 · 2026.08.28/)).toBeInTheDocument();
         });
 
         it.each([

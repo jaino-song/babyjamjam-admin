@@ -2084,7 +2084,13 @@ function useIsThresholdReached(threshold: number | null): boolean {
     return isThresholdReached;
 }
 
-// Called only for case sessions already partitioned into the configured N.
+function shiftDatePart(value: string, days: number): string {
+    const date = new Date(`${value}T00:00:00.000Z`);
+    date.setUTCDate(date.getUTCDate() + days);
+    return date.toISOString().slice(0, 10);
+}
+
+// Called only for case sessions already partitioned into the configured ±7-day window.
 function isPeriodMismatch(session: ServiceRecordSession, start: string | null, end: string | null): boolean {
     const date = datePartOf(session.serviceDate);
     const first = datePartOf(start);
@@ -2129,10 +2135,16 @@ function partitionSessionsByPeriod(
 
     const activeSessions: ServiceRecordSession[] = [];
     const outsideSessions: ServiceRecordSession[] = [];
+    const windowStart = shiftDatePart(startDatePart, -7);
+    const windowEnd = shiftDatePart(endDatePart, 7);
     for (const session of sessions) {
-        // Any distance from the period counts as one of the N: an end date moved before a submitted
-        // session leaves it further out than a provider may pick, marked 기간 밖 with its actions.
-        if (datePartOf(session.serviceDate) && session.sessionIndex <= configuredSessions) {
+        const serviceDate = datePartOf(session.serviceDate);
+        const isWithinDates = Boolean(
+            serviceDate
+            && serviceDate >= windowStart
+            && serviceDate <= windowEnd,
+        );
+        if (isWithinDates && session.sessionIndex <= configuredSessions) {
             activeSessions.push(session);
         } else {
             outsideSessions.push(session);
