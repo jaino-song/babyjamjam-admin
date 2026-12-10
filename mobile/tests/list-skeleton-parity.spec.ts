@@ -1,5 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 
+import { installDashboardDueFixture, type DashboardDueRow } from "./helpers/dashboard-due-fixture";
+
 // Pins the list-skeleton no-reflow contract for the surfaces whose skeletons
 // used to change size when the data landed. Rows are measured only after
 // finite entrance animations settle; the pulsing skeleton animation is
@@ -409,10 +411,10 @@ test.describe("list skeleton parity", () => {
 
   test("dashboard rows keep their footprint", async ({ page }) => {
     test.setTimeout(180_000);
+    await page.clock.setFixedTime(new Date("2026-06-10T03:00:00Z"));
     let releaseClients: () => void = () => {};
     const clientsReady = new Promise<void>((resolve) => (releaseClients = resolve));
 
-    const day = 24 * 60 * 60 * 1000;
     const baseClient = {
       createdAt: null,
       updatedAt: null,
@@ -435,52 +437,43 @@ test.describe("list skeleton parity", () => {
       areaId: "Seogu",
       hasSigned: false,
       documentStatus: null,
+      bookingConfirmedAt: "2026-06-09T03:00:00Z",
     };
-    const clients = [
+    const clients: DashboardDueRow[] = [
       {
         ...baseClient,
         id: 1,
-        name: "조치고객",
-        actionRequired: true,
-        serviceStatus: null,
-        startDate: null,
+        name: "오늘시작고객",
+        serviceStatus: "waiting",
+        startDate: "2026-06-10",
         endDate: null,
+        due: { group: "starting", date: "2026-06-10", businessDaysLeft: 0 },
       },
       {
         ...baseClient,
         id: 2,
         name: "시작고객",
-        actionRequired: false,
-        serviceStatus: null,
-        startDate: new Date(Date.now() + 3 * day).toISOString(),
+        serviceStatus: "waiting",
+        startDate: "2026-06-15",
         endDate: null,
+        due: { group: "starting", date: "2026-06-15", businessDaysLeft: 3 },
       },
       {
         ...baseClient,
         id: 3,
         name: "종료고객",
-        actionRequired: false,
         serviceStatus: "active",
         startDate: null,
-        endDate: new Date(Date.now() + 14 * day).toISOString(),
+        endDate: "2026-06-11",
+        due: { group: "ending", date: "2026-06-11", businessDaysLeft: 1 },
       },
     ];
 
     await mockAuthUser(page);
-    await page.route(
-      (url) => url.pathname === "/api/clients/analytics",
-      async (route) => {
-        await route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ activeClients: 0, upcomingThisMonth: 0, contractsPendingSignature: 0, contractsNotSent: 0 }),
-        });
-      },
-    );
+    await installDashboardDueFixture(page, { asOf: "2026-06-10", pages: [clients], waitFor: clientsReady });
     await page.route(
       (url) => url.pathname === "/api/clients",
       async (route) => {
-        await clientsReady;
         await route.fulfill({
           status: 200,
           contentType: "application/json",

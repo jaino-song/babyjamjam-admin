@@ -7,14 +7,14 @@ import { manualMessageTriggerJobPredicate } from "application/utils/message-trig
 import { ordinaryAutomationJobSql } from "application/utils/message-automation-record-sql";
 import { CLIENT_DATE_AUTOMATION_CHANGED_REASON } from "domain/constants/message-automation-intent";
 import {
-    AUTOMATION_CONSENT_CANCEL_REASON, expiredPendingJobCancelReason,
+    AUTOMATION_CONSENT_CANCEL_REASON, CLIENT_RECIPIENT_PHONE_CHANGED_REASON, expiredPendingJobCancelReason,
     MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON, MISSING_CATCH_UP_PREDECESSOR_CANCEL_REASON,
 } from "domain/constants/message-automation-policy";
 import { RECEIPT_RECOVERY_PREFIX, RECEIPT_RECOVERY_REASONS } from "domain/constants/receipt-job-recovery";
 import { OCCURRENCE_ALREADY_ACCEPTED } from "domain/entities/message-occurrence";
 
 const ordinaryRematerializationReasons = [
-    "Client data changed", CLIENT_DATE_AUTOMATION_CHANGED_REASON, "Rule updated", "규칙 재생성", "Rule deactivated",
+    "Client data changed", CLIENT_DATE_AUTOMATION_CHANGED_REASON, CLIENT_RECIPIENT_PHONE_CHANGED_REASON, "Rule updated", "규칙 재생성", "Rule deactivated",
     MESSAGE_AUTOMATION_PARENT_DISABLED_REASON, TARGET_CLIENT_STATUS_MISMATCH_REASON, AUTOMATION_CONSENT_CANCEL_REASON,
     QUIET_HOURS_CANCEL_REASON, ...(["branch", "rule", "recipient"] as const).map(smsAutomationSafeguardReason),
     ...Array.from({ length: 720 }, (_, i) => expiredPendingJobCancelReason(i + 1)),

@@ -111,6 +111,10 @@ describe("mobile redesign list skeletons", () => {
     const meta = container.querySelector(".list-meta");
     const right = container.querySelector<HTMLElement>(".list-right");
 
+    const name = container.querySelector('[data-slot="list-name-text"]');
+    expect(name).toHaveTextContent("가나안덕");
+    expect(name).toHaveAttribute("data-component", "mobile_tests_client-like-row_root_name");
+    expect(name?.parentElement).toHaveClass("list-name");
     expect(badgeGroup).toBeInTheDocument();
     expect(right).toContainElement(badgeGroup);
     expect(meta).toHaveTextContent("서비스 종료 5 영업일 남음");

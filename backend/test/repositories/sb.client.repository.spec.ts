@@ -1300,6 +1300,60 @@ describe("SbClientRepository", () => {
         });
     });
 
+    describe("findByIds", () => {
+        it("loads and maps only the requested non-deleted clients of the branch", async () => {
+            const row = createClientRow({ id: 4, branchId, allowSaturdayService: true });
+            clientModel.findMany.mockResolvedValue([row]);
+            clientModel.count.mockResolvedValue(1);
+            await repository.findAllPaginated(branchId, 1, 10);
+            const { select } = clientModel.findMany.mock.calls[0][0];
+            clientModel.findMany.mockClear();
+
+            const result = await repository.findByIds(branchId, [4, 6]);
+
+            expect(clientModel.findMany).toHaveBeenCalledWith({
+                where: { branchId, deletedAt: null, id: { in: [4, 6] } },
+                select,
+            });
+            expect(result).toHaveLength(1);
+            expect(result[0]).toBeInstanceOf(ClientEntity);
+            expect(result[0]).toMatchObject({ id: 4, branchId, allowSaturdayService: true });
+        });
+
+        it("returns no clients and skips the query for an empty id list", async () => {
+            await expect(repository.findByIds(branchId, [])).resolves.toEqual([]);
+            expect(clientModel.findMany).not.toHaveBeenCalled();
+        });
+    });
+
+    describe("findDashboardDueCandidates", () => {
+        it("selects only due rule fields and includes Korean today in both date bounds", async () => {
+            clientModel.findMany.mockResolvedValue([]);
+            const now = new Date("2026-12-01T15:30:00.000Z");
+            const today = new Date("2026-12-02T00:00:00.000Z");
+
+            await repository.findDashboardDueCandidates(branchId, now);
+
+            expect(clientModel.findMany).toHaveBeenCalledWith({
+                where: {
+                    branchId,
+                    deletedAt: null,
+                    OR: [{ startDate: { gte: today } }, { endDate: { gte: today } }],
+                },
+                select: {
+                    id: true,
+                    startDate: true,
+                    endDate: true,
+                    serviceStatus: true,
+                    bookingConfirmedAt: true,
+                    allowSaturdayService: true,
+                    allowSundayService: true,
+                    allowHolidayService: true,
+                },
+            });
+        });
+    });
+
     describe("findStartingWithinDays result mapping", () => {
         it("should return mapped ClientEntity array", async () => {
             clientModel.findMany.mockResolvedValue([

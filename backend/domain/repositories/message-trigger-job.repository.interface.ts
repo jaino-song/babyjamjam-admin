@@ -5,7 +5,14 @@ import type { Prisma } from "@prisma/client";
 import type { MessageTriggerRecipientType } from "domain/constants/message-trigger-catalog";
 import type { ClientHistoryScope, MessageHistoryPageQuery } from "domain/repositories/message-log.repository.interface";
 
+export type MessageTriggerJobCancellationException = Pick<MessageTriggerJobEntity, "id" | "recipientPhone" | "scheduledFor"> & {
+    payload: MessageTriggerJobEntity["payload"] | Prisma.JsonValue;
+};
+
 export interface MessageTriggerJobCancellationScope {
+    exceptUnchangedJobs?: MessageTriggerJobCancellationException[];
+    /** Report the UPDATE's returned IDs instead of its affected-row count. */
+    reportCanceledJobIds?: boolean;
     preserveReceiptRecoveryChild?: boolean;
     clientId?: number;
     employeeScheduleId?: number;
@@ -132,6 +139,10 @@ export interface IMessageTriggerJobRepository {
     createManualSmsJob(job: MessageTriggerJobEntity, existingMessageLogId: number, transaction: Prisma.TransactionClient): Promise<MessageTriggerJobEntity>;
     findDueQuietQueueJobs(eligibility: MessageDispatchBranchEligibility[], now: Date, limit?: number): Promise<MessageDispatchSelectedJob[]>;
     findQuietHeldJobs(branchId: string, transaction?: Prisma.TransactionClient): Promise<MessageQuietHeldJob[]>;
+    findQuietHeldClientJobs(branchId: string, clientId: number, ruleIds: string[]): Promise<MessageTriggerJobEntity[]>;
+    lockClaimedQuietJob(job: MessageTriggerJobEntity, transaction: Prisma.TransactionClient):
+        Promise<(Pick<MessageTriggerJobEntity, "scheduledFor" | "nextAttemptAt"> & { payload: Prisma.JsonValue }) | null>;
+    updateClaimedRecipe(job: MessageTriggerJobEntity, transaction: Prisma.TransactionClient): Promise<boolean>;
     readQuietHold(job: MessageTriggerJobEntity, transaction?: Prisma.TransactionClient): Promise<MessageQuietHold | null>;
     transitionQuietHold(job: MessageTriggerJobEntity, logId: number, acceptanceKey: string, fingerprint: string,
         decision: Exclude<MessageQuietHoursDecision, { action: "ALLOW" }>, revision: string,
@@ -333,7 +344,7 @@ export interface IMessageTriggerJobRepository {
         reason: string,
         scope?: MessageTriggerJobCancellationScope,
         transaction?: Prisma.TransactionClient,
-    ): Promise<number | null>;
+    ): Promise<number | string[] | null>;
     upsertPending(job: MessageTriggerJobEntity): Promise<MessageTriggerJobEntity>;
     /**
      * Atomically replace every `pending` job of the replacement's rule and

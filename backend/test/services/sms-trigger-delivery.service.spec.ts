@@ -1,11 +1,21 @@
+import { buildClientMessageRecipe } from "application/services/message-trigger-recipes";
+import { ReceiptLinkDeliveryEnricher } from "application/services/receipt-link-delivery-enricher.service";
+import type { IssueReceiptLinkParams } from "application/services/receipt-link-issue.service";
+import { SmsTriggerPayloadEnricherRegistry } from "application/services/sms-trigger-payload-enricher.registry";
+import { MessageTriggerRuleEntity } from "domain/entities/message-trigger-rule.entity";
+import { ReceiptLinkTokenService } from "application/services/receipt-link-token.service";
 import { buildSmsProviderAcceptanceKey, SmsProviderAcceptanceService } from "application/services/sms-provider-acceptance.service";
 import { messageQuietHoldVariables, parseMessageQuietHold } from "domain/message-policy-evaluator";
 import { SystemSettingService } from "application/services/system-setting.service";
 import { createLegacyAutomationDeliveryGate } from "../fixtures/legacy-automation-delivery-gate";
 import { Prisma } from "@prisma/client";
+import { ConfigService } from "@nestjs/config";
+import { AligoApiClient } from "infrastructure/api/aligo-api.client";
+import { SendAligoSmsUsecase } from "application/usecases/aligo";
 import { AligoService } from "application/services/aligo.service";
 import {
     SMS_DELIVERY_CONFIG_VERSION,
+    SMS_DELIVERY_SNAPSHOT_VARIABLE,
     SMS_TEMPLATE_DELIVERY,
     SmsTriggerDeliveryService,
 } from "application/services/sms-trigger-delivery.service";
@@ -16,6 +26,8 @@ import {
 } from "domain/constants/system-template-registry";
 import {
     MESSAGE_TRIGGER_TEMPLATE_CATALOG,
+    MessageTriggerEventType,
+    MessageTriggerOffsetType,
     MessageTriggerRecipientType,
     MessageTriggerTemplateKey,
 } from "domain/constants/message-trigger-catalog";
@@ -99,6 +111,167 @@ describe("dispatch through a prepared occurrence hold", () => {
         delete variables[SMS_OCCURRENCE_HOLD_FIELD];
         await expect(f.dispatch()).rejects.toThrow("Quiet hold metadata is missing");
         expect(f.aligo.sendSms).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])("rebinds a service-end notice and verifies the deterministic receipt fingerprint (document changed=%s)", async changedDocument => {
+        const f = memoryQueue("{{name}} 산모님 영수증 {{receiptUrl}}");
+        const rule = new MessageTriggerRuleEntity("rule-end-notice", f.branchId, "End notice", true,
+            MessageTriggerEventType.SERVICE_END, MessageTriggerOffsetType.IMMEDIATE, 0, MessageTriggerRecipientType.CLIENT,
+            MessageTriggerTemplateKey.SERVICE_END_NOTICE, night, night);
+        f.tables["message_trigger_rule"]!.push({ ...rule, deletedAt: null });
+        const client = {
+            id: 7, name: "이전 합성 고객", phone: "01000000011", endDate: night, startDate: null,
+            type: null, serviceEndNoticeSentAt: null,
+        };
+        const row = f.tables["client"]![0]!;
+        Object.assign(row, client);
+        jest.spyOn(f.core, "readClientAutomationSource").mockResolvedValue(client);
+
+        const generation = { documentId: 42, sourceUpdatedDate: night, sha256: "a".repeat(64) };
+        const tokenService = new ReceiptLinkTokenService({
+            createOrRefreshContractLink: async (input: { expiresAt: Date }) => ({ id: "fixture-token", expiresAt: input.expiresAt }),
+        } as never, new ConfigService({ RECEIPT_LINK_HASH_SALT: "synthetic-unit-test-salt" }));
+        const issuedUrls: string[] = [];
+        const issue = jest.fn(async ({ onPrepared, branchId, clientId, jobId }: IssueReceiptLinkParams) => {
+            onPrepared?.({ ...generation });
+            const token = await tokenService.issue({ branchId, clientId, jobId, eformsignDocId: generation.documentId,
+                birthday: "20000101", storagePath: "fixture.jpg", contentSha256: generation.sha256, byteSize: 10, source: "auto_trigger" });
+            const url = `https://receipt.test/receipt/${token.linkToken}`;
+            issuedUrls.push(url);
+            return { url };
+        });
+        const checkRecovery = jest.fn().mockResolvedValue({ kind: "ready", documentId: generation.documentId });
+        const activeToken = jest.fn(async () => ({ eformsignDocId: generation.documentId }));
+        const registry = new SmsTriggerPayloadEnricherRegistry();
+        new ReceiptLinkDeliveryEnricher(registry, { issue, checkRecovery } as never,
+            undefined, undefined, { findActiveContractForDelivery: activeToken } as never).onModuleInit();
+        Object.assign(f.sms, { enricherRegistry: registry });
+        Object.assign(f.core, {
+            ruleRepository: { findByIdIncludingGlobal: jest.fn().mockResolvedValue(rule) },
+            receiptRetrySettings: { readMemberEpoch: jest.fn().mockResolvedValue(null) },
+            smsDelivery: f.sms,
+        });
+
+        const raw = f.db.$queryRaw.getMockImplementation()!;
+        (f.db.$queryRaw as jest.Mock<Promise<unknown[]>, [Prisma.Sql]>).mockImplementation(async sql => {
+            if (sql.sql.includes("AS approved") && sql.sql.includes("FROM branch")) return [{ approved: true }];
+            if (sql.sql.includes('FROM "client"') && sql.sql.includes("FOR UPDATE")) return [{ id: client.id }];
+            return raw(sql);
+        });
+
+        const recipe = buildClientMessageRecipe(rule, client, night)!;
+        const job = await f.jobs.create(MessageTriggerJobEntity.create({ ...recipe, branchId: f.branchId }));
+        Object.assign(f.tables["message_trigger_job"]![0]!, { originalJobId: null, canceledByUser: false });
+        const dispatch = () => f.core.dispatchPendingJobNow(job.id, { expectedBranchId: f.branchId });
+        expect(await dispatch()).toMatchObject({ status: "pending", nextAttemptAt: release });
+        expect(f.aligo.sendSms).not.toHaveBeenCalled();
+        const held = f.tables["message_log"]![0]!;
+        const key = held["providerAcceptanceKey"];
+        const fingerprint = held["providerAcceptanceFingerprint"];
+        expect(held).toMatchObject({ providerAcceptanceState: "prepared", providerCallStartedAt: null, triggerJobId: job.id });
+
+        if (changedDocument) generation.documentId += 1;
+        client.phone = "01000000022";
+        client.name = "현재 합성 고객";
+        Object.assign(row, client);
+        f.configuration.quietHours.enabled = false;
+        f.configure(f.configuration);
+        jest.setSystemTime(release);
+
+        const url = issuedUrls[0]!;
+        const prepare = f.sms.prepareJob.bind(f.sms);
+        const freshPreparation = jest.spyOn(f.sms, "prepareJob").mockImplementationOnce(async job => {
+            expect(job.payload).toHaveProperty("buttonUrl", url);
+            expect(job.payload.templateVariables).toHaveProperty("receiptUrl", url);
+            expect(job.payload.templateVariables).not.toHaveProperty(SMS_DELIVERY_SNAPSHOT_VARIABLE);
+            expect(f.tables["message_log"]).toEqual([expect.objectContaining({ id: held["id"], triggerJobId: job.id,
+                receiver: client.phone, messageBody: `${client.name} 산모님 영수증 ${url}`, status: "pending",
+                providerAcceptanceState: "prepared", providerAcceptanceKey: key })]);
+            expect(parseMessageQuietHold(f.tables["message_log"]![0]!["variables"])?.releaseAt).toEqual(release);
+            return prepare(job);
+        });
+
+        const outcome = await dispatch();
+
+        expect(freshPreparation).toHaveBeenCalledTimes(1);
+        expect(issue).toHaveBeenCalledTimes(2);
+        expect(issue).toHaveBeenLastCalledWith(expect.objectContaining({ jobId: job.id, observeRecovery: true, existingUrl: url }));
+        expect(f.tables["message_log"]).toHaveLength(1);
+        expect(f.tables["message_log"]![0]!["providerAcceptanceFingerprint"]).not.toBe(fingerprint);
+        if (changedDocument) {
+            expect(issuedUrls[1]).not.toBe(url);
+            expect(outcome).toMatchObject({ status: "failed", cancelReason: "SMS provider acceptance fingerprint mismatch" });
+            expect(f.aligo.sendSms).not.toHaveBeenCalled();
+            expect(f.tables["message_log"]![0]).toMatchObject({ id: held["id"], providerAcceptanceState: "prepared", providerCallStartedAt: null });
+        } else {
+            expect(issuedUrls[1]).toBe(url);
+            expect(outcome).toMatchObject({ status: "sent", recipientPhone: client.phone });
+            expect(f.aligo.sendSms).toHaveBeenCalledTimes(1);
+            expect(f.aligo.sendSms).toHaveBeenCalledWith(expect.objectContaining({ receiver: client.phone,
+                message: `${client.name} 산모님 영수증 ${url}` }));
+            expect(checkRecovery).toHaveBeenCalledTimes(2);
+            expect(checkRecovery).toHaveBeenLastCalledWith(f.branchId, client.id, generation.documentId, f.db, generation);
+            expect(activeToken).toHaveBeenCalledTimes(2);
+            expect(f.tables["message_log"]![0]).toMatchObject({ id: held["id"], status: "sent", triggerJobId: job.id,
+                receiver: client.phone, providerAcceptanceState: "accepted", providerAcceptanceKey: key });
+        }
+    });
+
+    it.each(["phone", "name", "held again"])("reuses the original draft at release after a %s change", async change => {
+        const f = memoryQueue("안내 {{name}}");
+        const rule = new MessageTriggerRuleEntity("rule-quiet-recipient", f.branchId, "Greeting", true,
+            MessageTriggerEventType.CLIENT_CREATED, MessageTriggerOffsetType.IMMEDIATE, 0, MessageTriggerRecipientType.CLIENT,
+            MessageTriggerTemplateKey.CLIENT_GREETING, night, night);
+        f.tables["message_trigger_rule"]!.push({ ...rule, deletedAt: null });
+        const client = { id: 7, name: "이전 이름", phone: "01000000011", createdAt: night, type: null,
+            startDate: null, endDate: null, serviceEndNoticeSentAt: null };
+        Object.assign(f.tables["client"]![0]!, client);
+        jest.spyOn(f.core, "readClientAutomationSource").mockResolvedValue(client);
+        Object.assign(f.core, { ruleRepository: { findByIdIncludingGlobal: async () => rule }, smsDelivery: f.sms });
+        const job = await f.jobs.create(MessageTriggerJobEntity.create({
+            ...buildClientMessageRecipe(rule, client, night)!, branchId: f.branchId,
+        }));
+        const dispatch = () => f.core.dispatchPendingJobNow(job.id, { expectedBranchId: f.branchId });
+        expect(await dispatch()).toMatchObject({ status: "pending", nextAttemptAt: release });
+        const held = structuredClone(f.tables["message_log"]![0]!);
+        const fingerprint = held["providerAcceptanceFingerprint"];
+        const key = held["providerAcceptanceKey"];
+        if (change === "name") client.name = "현재 이름";
+        else client.phone = "01000000022";
+        Object.assign(f.tables["client"]![0]!, client);
+        f.configuration.quietHours.enabled = change === "held again";
+        if (change === "held again") f.configuration.quietHours.end = "09:00";
+        f.configure(f.configuration);
+        jest.setSystemTime(release);
+        const expectedBody = `안내 ${client.name}`;
+        const prepare = f.sms.prepareJob.bind(f.sms);
+        const freshPreparation = jest.spyOn(f.sms, "prepareJob").mockImplementationOnce(async candidate => {
+            expect(candidate.quietHold).toEqual(parseMessageQuietHold(held["variables"]));
+            expect(candidate.payload.templateVariables).not.toHaveProperty(SMS_DELIVERY_SNAPSHOT_VARIABLE);
+            expect(f.tables["message_log"]).toEqual([expect.objectContaining({
+                id: held["id"], triggerJobId: job.id, receiver: client.phone, recipientPhone: client.phone,
+                recipientName: client.name, messageBody: expectedBody, status: "pending", providerAcceptanceState: "prepared",
+                providerAcceptanceKey: key, providerCallStartedAt: null,
+                variables: expect.objectContaining(messageQuietHoldVariables(candidate.quietHold!)),
+            })]);
+            expect(f.tables["message_log"]![0]!["providerAcceptanceFingerprint"]).not.toBe(fingerprint);
+            return prepare(candidate);
+        });
+        if (change === "held again") {
+            const nextRelease = new Date(release.getTime() + 3_600_000);
+            expect(await dispatch()).toMatchObject({ status: "pending", attempts: 0, nextAttemptAt: nextRelease });
+            expect(f.aligo.sendSms).not.toHaveBeenCalled();
+            expect(f.tables["message_log"]).toEqual([expect.objectContaining({ id: held["id"], status: "pending",
+                providerAcceptanceState: "prepared", providerCallStartedAt: null, receiver: client.phone, messageBody: expectedBody })]);
+            expect(parseMessageQuietHold(f.tables["message_log"]![0]!["variables"])).toMatchObject({ releaseAt: nextRelease,
+                originalScheduledFor: night });
+            jest.setSystemTime(nextRelease);
+        }
+        expect(await dispatch()).toMatchObject({ status: "sent", recipientPhone: client.phone });
+        expect(freshPreparation).toHaveBeenCalledTimes(change === "held again" ? 2 : 1);
+        expect(f.aligo.sendSms.mock.calls).toEqual([[expect.objectContaining({ receiver: client.phone, message: expectedBody })]]);
+        expect(f.tables["message_log"]).toEqual([expect.objectContaining({ id: held["id"], triggerJobId: job.id,
+            status: "sent", providerAcceptanceState: "accepted", providerAcceptanceKey: key })]);
     });
 
     it("keeps quiet expiry anchored to the quiet release when occurrence admission is held", async () => {
@@ -357,7 +530,7 @@ describe("SmsTriggerDeliveryService", () => {
         expect(snapshot.title).toBe("서비스 안내");
         expect(snapshot.deliveryType).toBe("LMS");
         expect(snapshot.estimatedCost).toBe("LMS 요금제 기준");
-        expect(snapshot.templateVersion).toContain("2026-08-04T00:00:00.000Z");
+        expect(snapshot.templateVersion).toBe("template-service-info:2026-08-04T00:00:00.000Z");
         expect(snapshot.templateHash).toHaveLength(64);
         expect(snapshot.configHash).toHaveLength(64);
 
@@ -1012,6 +1185,38 @@ https://mobile.test/service-record/efl_token`;
             new Date("2026-07-02T00:00:00.000Z"),
         );
 
+    it("keeps a staged service-record default valid across reads until its content changes", async () => {
+        const firstReadAt = new Date("2026-07-03T06:00:00.000Z");
+        const nextReadAt = new Date("2026-07-03T06:01:00.000Z");
+        const defaultTemplate = { id: "", content: serviceRecordLinkTemplate };
+        const getByKeyForBranch = jest.fn()
+            .mockResolvedValueOnce({ ...defaultTemplate, createdAt: firstReadAt, updatedAt: firstReadAt })
+            .mockResolvedValue({ ...defaultTemplate, createdAt: nextReadAt, updatedAt: nextReadAt });
+        const service = buildService({
+            aligoService: { sendSms: jest.fn() },
+            logRepository: { save: jest.fn() },
+            systemTemplateService: { getByKeyForBranch },
+        });
+        const job = createServiceRecordJob();
+
+        const snapshot = await service.resolveDeliverySnapshot(job);
+        job.payload.templateVariables["__smsDeliverySnapshot"] = service.serializeSnapshot(snapshot);
+
+        await expect(service.resolveCanonicalDeliverySnapshot(job)).resolves.toEqual(snapshot);
+        await expect(service.resolveDeliverySnapshot(job)).resolves.toEqual(snapshot);
+
+        getByKeyForBranch.mockResolvedValue({
+            ...defaultTemplate,
+            content: `${serviceRecordLinkTemplate}\n안내 문구 수정`,
+            createdAt: nextReadAt,
+            updatedAt: nextReadAt,
+        });
+        const edited = await service.resolveCanonicalDeliverySnapshot(job);
+        expect(edited.templateVersion).not.toBe(snapshot.templateVersion);
+        expect(edited.snapshotHash).not.toBe(snapshot.snapshotHash);
+        await expect(service.resolveDeliverySnapshot(job)).rejects.toThrow("template or provider configuration changed");
+    });
+
     it("renders the editable service-record system template and records it in SMS history", async () => {
         const aligoService = {
             sendSms: jest.fn().mockResolvedValue({
@@ -1242,6 +1447,48 @@ https://mobile.test/service-record/efl_token`;
 
             expect((logRepository.save.mock.calls[0]?.[0] as MessageLogEntity).nextRetryAt).toBeInstanceOf(Date);
         });
+    });
+
+    it.each([
+        { configured: true, error: "Blocked by staging recipient allowlist: SMS recipient ***2222" },
+        { configured: false, error: "Aligo SMS integration is not configured." },
+    ])("persists a settled pre-HTTP failure when configured=$configured", async ({ configured, error }) => {
+        const env = { ...process.env };
+        delete env["OUTBOUND_ALLOWLIST_REQUIRED"];
+        delete env["SMS_RECIPIENT_ALLOWLIST"];
+        if (configured) env["SMS_RECIPIENT_ALLOWLIST"] = "01000000001";
+        const envMock = jest.replaceProperty(process, "env", env);
+        const fetchMock = jest.spyOn(global, "fetch").mockRejectedValue(new Error("unexpected provider call"));
+        try {
+            const values: Record<string, string> = configured
+                ? { ALIGO_API_KEY: "test-key", ALIGO_USER_ID: "test-user" }
+                : {};
+            const config = { get: (name: string) => values[name] } as ConfigService;
+            const aligoService = new AligoService(new SendAligoSmsUsecase(new AligoApiClient(config)));
+            const logRepository = {
+                save: jest.fn().mockImplementation(async (log: MessageLogEntity) => log),
+                update: jest.fn().mockImplementation(async (log: MessageLogEntity) => log),
+            };
+            const service = buildService({
+                aligoService,
+                systemTemplateService: { getByKeyForBranch: jest.fn().mockResolvedValue({ content: serviceRecordLinkTemplate }) },
+                logRepository,
+            });
+            const job = createServiceRecordJob();
+
+            await expect(service.sendJob(job)).rejects.toThrow(error);
+            expect(fetchMock).not.toHaveBeenCalled();
+            expect(logRepository.update).toHaveBeenCalledTimes(1);
+            expect(logRepository.update).toHaveBeenCalledWith(expect.objectContaining({
+                status: "failed", providerAcceptanceState: "rejected", nextRetryAt: null,
+                errorMessage: error, attempts: 1,
+                variables: expect.objectContaining({ retrySafety: "permanent-provider-rejected" }),
+            }));
+            expect(job.payload.templateVariables["retrySafety"]).toBe("permanent-provider-rejected");
+        } finally {
+            fetchMock.mockRestore();
+            envMock.restore();
+        }
     });
 
     it.each([

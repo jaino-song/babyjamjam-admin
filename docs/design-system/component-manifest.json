@@ -64,7 +64,8 @@
           "APP_CONTENT_BODY_CARD_CLASS_NAME",
           "APP_CONTENT_BODY_CARD_OUTLINED_CLASS_NAME",
           "APP_SURFACE_CARD_CLASS_NAME",
-          "AppContentCard"
+          "AppContentCard",
+          "AppContentCardHead"
         ]
       },
       {
@@ -735,7 +736,8 @@
           "ad-hoc field error text"
         ],
         "requiredFor": [
-          "field hint, error and status messages in a field's label row (FormField labelAccessory)"
+          "field hint, error and status messages in a field's label row (FormField labelAccessory)",
+          "a field message that must be readable in full: placement=\"underneath\", rendered after the control inside FormField (owner decision 2026-12-07; first use: the end-date refusal of the client edit form)"
         ]
       },
       {
@@ -1762,6 +1764,19 @@
         ]
       },
       {
+        "name": "ServiceRecordFormDialog",
+        "layer": "organism",
+        "import": "@/components/app/service-record/ServiceRecordFormDialog",
+        "file": "frontend/src/components/app/service-record/ServiceRecordFormDialog.tsx",
+        "exports": [
+          "ServiceRecordFormDialog",
+          "ServiceRecordFormDialogProps"
+        ],
+        "requiredFor": [
+          "service-record admin form preview and PDF download"
+        ]
+      },
+      {
         "name": "EmployeeDirectoryManager",
         "layer": "organism",
         "import": "@/components/app/employees/EmployeeDirectoryManager",
@@ -2031,6 +2046,14 @@
         "replaces": [
           "message page-local statistics and section navigation layout"
         ]
+      },
+      {
+        "name": "PeriodMismatchIndicator",
+        "layer": "molecule",
+        "import": "@/components/app/ui/period-mismatch-indicator",
+        "file": "frontend/src/components/app/ui/period-mismatch-indicator.tsx",
+        "exports": ["PeriodMismatchIndicator"],
+        "requiredFor": ["service-period mismatch marker in client list rows"]
       }
     ],
     "mobile": [
@@ -2955,6 +2978,22 @@
         ]
       },
       {
+        "name": "ServiceRecordFormViewer",
+        "layer": "organism",
+        "import": "@/components/app/service-record/ServiceRecordFormViewer",
+        "file": "mobile/src/components/app/service-record/ServiceRecordFormViewer.tsx",
+        "exports": [
+          "ServiceRecordFormViewer",
+          "ServiceRecordFormViewerProps"
+        ],
+        "replaces": [
+          "hand-built service-record form previews"
+        ],
+        "requiredFor": [
+          "mobile filled service-record form viewing and PDF download"
+        ]
+      },
+      {
         "name": "EmployeeScheduleScreen",
         "layer": "organism",
         "import": "@/components/app/employees/employee-schedule-screen",
@@ -2981,6 +3020,32 @@
         ],
         "requiredFor": [
           "mobile employee detail presentation and role-aware actions"
+        ]
+      },
+      {
+        "name": "ClientBabyRecordOwnerControl",
+        "layer": "molecule",
+        "import": "@/components/app/clients/ClientBabyRecordOwnerControl",
+        "file": "mobile/src/components/app/clients/ClientBabyRecordOwnerControl.tsx",
+        "exports": [
+          "ClientBabyRecordOwnerControl"
+        ],
+        "replaces": [
+          "page-local select or locked input for a baby record owner"
+        ]
+      },
+      {
+        "name": "ClientLegacyRecordField",
+        "layer": "molecule",
+        "import": "@/components/app/clients/ClientLegacyRecordField",
+        "file": "mobile/src/components/app/clients/ClientLegacyRecordField.tsx",
+        "exports": [
+          "ClientLegacyRecordField",
+          "ClientLegacyRecordFieldProps",
+          "FirstAllocationView"
+        ],
+        "replaces": [
+          "page-local legacy record selection and status notices for a first baby allocation"
         ]
       },
       {
@@ -3143,6 +3208,18 @@
         ],
         "replaces": [
           "message-template dropdown with authoritative server groups and separated user/custom sections"
+        ]
+      },
+      {
+        "name": "PeriodMismatchIndicator",
+        "layer": "molecule",
+        "import": "@/components/app/ui/period-mismatch-indicator",
+        "file": "mobile/src/components/app/ui/period-mismatch-indicator.tsx",
+        "exports": [
+          "PeriodMismatchIndicator"
+        ],
+        "requiredFor": [
+          "service-period mismatch marker in client list rows"
         ]
       }
     ]

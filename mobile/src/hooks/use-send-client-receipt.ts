@@ -13,6 +13,7 @@ import { formatIsoDateInput } from "@babyjamjam/shared/utils/date-input";
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
 import { useToast } from "@/hooks/use-toast";
 import { clientQueryKeys, fetchClient } from "@/hooks/useClients";
+import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
 
 function getActiveBranchId(): string | null {
   return typeof document === "undefined" ? null : parse(document.cookie).selected_branch_id || null;
@@ -109,6 +110,7 @@ export function useSendClientReceipt(clientId: number) {
       if (sameBranch) {
         void queryClient.invalidateQueries({ queryKey: clientQueryKeys.detail(clientId), exact: true });
         void queryClient.invalidateQueries({ queryKey: clientQueryKeys.lists() });
+        void queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
         void queryClient.invalidateQueries({ queryKey: clientQueryKeys.all, exact: true });
         void queryClient.invalidateQueries({ queryKey: messageTriggerKeys.upcoming() });
         void queryClient.invalidateQueries({ queryKey: ["messages", "logs", "client", clientId] });

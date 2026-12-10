@@ -3,6 +3,7 @@ import {
     Body,
     Controller,
     Get,
+    Headers,
     HttpCode,
     HttpStatus,
     MessageEvent,
@@ -319,9 +320,12 @@ export class AdminServiceRecordController {
         @CurrentTenant() tenant: VerifiedTenantPrincipal,
         @Param("draftId") draftId: string,
         @Body() body: PreviewServiceRecordEditDraftDto,
+        @Headers("x-service-record-household") householdHeader?: string | string[],
         @Query(new AdminServiceRecordNoQueryPipe()) _query?: Record<string, never>,
     ) {
-        return this.adminServiceRecordEditService.previewDraft(tenant.branchId, draftId, tenant.userId, body);
+        return this.adminServiceRecordEditService.previewDraft(tenant.branchId, draftId, tenant.userId, body, {
+            householdDisplay: householdHeader === "supported",
+        });
     }
 
     @Post("drafts/:draftId/confirm")
@@ -330,9 +334,12 @@ export class AdminServiceRecordController {
         @CurrentTenant() tenant: VerifiedTenantPrincipal,
         @Param("draftId") draftId: string,
         @Body() body: ConfirmServiceRecordEditDraftDto,
+        @Headers("x-service-record-household") householdHeader?: string | string[],
         @Query(new AdminServiceRecordNoQueryPipe()) _query?: Record<string, never>,
     ) {
-        return this.adminServiceRecordEditService.confirmDraft(tenant.branchId, draftId, tenant.userId, body);
+        return this.adminServiceRecordEditService.confirmDraft(tenant.branchId, draftId, tenant.userId, body, {
+            householdDisplay: householdHeader === "supported",
+        });
     }
 
     @Get("schedules/:scheduleId/link-targets")

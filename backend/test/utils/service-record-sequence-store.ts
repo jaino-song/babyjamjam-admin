@@ -12,7 +12,8 @@
  *  - there is no `$queryRaw` / `$executeRaw`;
  *  - an unsupported `where` / `data` / `select` / `include` / `orderBy` shape, a column it does
  *    not know, a nested relation write, a write to a table it does not model and a `$transaction`
- *    option other than `isolationLevel` all THROW, so a silent no-op can never make a test pass.
+ *    option other than `isolationLevel`, `maxWait` or `timeout` all THROW, so a silent no-op can never make a test pass.
+ *    The timing options must be finite positive numbers and are otherwise ignored.
  *    Every request is validated BEFORE any row is matched, so a bad shape throws whether it matches
  *    one row, many or none (a lazy check would let `updateMany` on an empty match accept a column
  *    that does not exist);
@@ -433,7 +434,12 @@ export class SequenceStore {
     ): Promise<T> {
         if (typeof callback !== "function") fail("only the interactive $transaction(callback) form is supported");
         for (const key of Object.keys(options ?? {})) {
-            if (key !== "isolationLevel") fail(`unsupported $transaction option "${key}"`);
+            if (key === "isolationLevel") continue;
+            if (key !== "maxWait" && key !== "timeout") fail(`unsupported $transaction option "${key}"`);
+            const value = options?.[key];
+            if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+                fail(`unsupported $transaction option value for "${key}"`);
+            }
         }
         if (this.inTransaction) fail("nested $transaction");
         const before = clone(this.tables);

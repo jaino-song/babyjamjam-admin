@@ -31,6 +31,14 @@ const defaultCalendarHook = mockedCalendarHook.getMockImplementation();
 const mockOutOfPocketPrices = [{ id: 1, duration: 10, fullPrice: "1" }];
 const mockEmptyPrices: never[] = [];
 
+jest.mock("@/hooks/useGetAuthUser", () => ({
+  useGetAuthUser: () => ({
+    data: { id: "staff", branchId: "branch-1", role: "staff", branchRole: "staff" },
+    status: "success",
+    fetchStatus: "idle",
+    refetch: jest.fn(),
+  }),
+}));
 jest.mock("@/hooks/useBusinessDayCalendar");
 
 jest.mock("next/navigation", () => ({

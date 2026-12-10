@@ -1,3 +1,5 @@
+import type { ClientEndDateChangeDecision } from "@babyjamjam/shared/types/service-record";
+
 // Employee summary for client responses
 export interface EmployeeSummary {
     id: number;
@@ -89,6 +91,7 @@ export interface Client {
     serviceRecordFinalized?: boolean;
     /** 제공기록지 전자문서가 완료됐어요. 이름·시작일·종료일을 고쳐도 그 문서는 바뀌지 않아요. */
     serviceRecordCompleted?: boolean;
+    servicePeriodMismatch?: boolean;
     fetalType?: FetalType | null;
     fetalConfirmation?: FetalTypeConfirmation | null;
     babyCount?: number | null;
@@ -203,9 +206,14 @@ interface UpdateClientFields {
     expectedEndDate?: string | null;
 }
 
-export type UpdateClientDto = UpdateClientFields & (
-    | LegacyClientProviders
-    | (AllocationProviders & { expectedAllocationVersion: string })
+export interface LegacyRecordBinding {
+    caseId: string;
+    babyOrdinal: number;
+}
+
+export type UpdateClientDto = UpdateClientFields & { endDateChange?: ClientEndDateChangeDecision } & (
+    | (LegacyClientProviders & { legacyRecordBinding?: never })
+    | (AllocationProviders & { expectedAllocationVersion: string; legacyRecordBinding?: LegacyRecordBinding })
 );
 
 // DTO for terminating service

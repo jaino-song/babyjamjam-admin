@@ -259,6 +259,7 @@ describe("problem details public contract", () => {
             "MESSAGE_SEND_REJECTED",
             "MESSAGE_SEND_ALREADY_REQUESTED",
             "MESSAGE_REQUEST_KEY_CONFLICT",
+            "MESSAGE_RESEND_DELIVERY_UNCONFIRMED",
         ];
         for (const code of smsCodes) {
             const problem = createProblemDetails({ code, requestId: REQUEST_ID });
@@ -276,6 +277,8 @@ describe("catalog coverage", () => {
         "VALIDATION_FAILED",
         "AUTH_REQUIRED",
         "ACCESS_DENIED",
+        "RECEIPT_TEMPLATE_UNAVAILABLE",
+        "MESSAGE_SENDER_NOT_APPROVED",
         "RESOURCE_NOT_FOUND",
         "REQUEST_CONFLICT",
         "METHOD_NOT_ALLOWED",
@@ -294,6 +297,7 @@ describe("catalog coverage", () => {
         "MESSAGE_SEND_REJECTED",
         "MESSAGE_SEND_ALREADY_REQUESTED",
         "MESSAGE_REQUEST_KEY_CONFLICT",
+        "MESSAGE_RESEND_DELIVERY_UNCONFIRMED",
         "CLIENT_SERVICE_PERIOD_INVALID",
         "CLIENT_SERVICE_PERIOD_UNCOMPUTABLE",
         "CLIENT_DURATION_OUT_OF_RANGE",
@@ -316,6 +320,10 @@ describe("catalog coverage", () => {
         "SERVICE_RECORD_FINALIZED",
         "SERVICE_RECORD_START_DATE_LOCKED",
         "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION",
+        "CLIENT_END_DATE_CHANGE_STALE",
+        "CLIENT_END_DATE_CHANGE_DECISION_REQUIRED",
+        "CLIENT_END_DATE_NOT_SERVICE_DAY",
+        "CLIENT_END_DATE_SESSION_COUNT_MISMATCH",
         "SERVICE_RECORD_END_DATE_REQUIRED",
         "SERVICE_RECORD_DURATION_REQUIRED",
         "SERVICE_RECORD_DURATION_CANNOT_DECREASE",
@@ -360,6 +368,27 @@ describe("catalog coverage", () => {
         expect(entry.title["en-US"]).toEqual(expect.any(String));
         expect(entry.detail["ko-KR"]).toMatch(/요\.$/);
         expect(entry.detail["en-US"]).toEqual(expect.any(String));
+    });
+
+    it("names the submitted-session limit and retires the old Korean title", () => {
+        expect(PROBLEM_CATALOG.SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION.title["ko-KR"])
+            .toBe("제출된 회차의 날짜보다 이전으로 수정할 수 없어요");
+        expect(Object.values(PROBLEM_CATALOG).map(({ title }) => title["ko-KR"]))
+            .not.toContain("종료일을 앞당길 수 없어요");
+    });
+
+    it("allows the last submitted session's date in both refusal details", () => {
+        expect(PROBLEM_CATALOG.SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION.detail).toEqual({
+            "ko-KR": "종료일은 마지막으로 제출된 회차 날짜이거나 그 이후여야 해요.",
+            "en-US": "The end date must be on or after the date of the last submitted session.",
+        });
+    });
+
+    it("round-trips the re-addressing conflict at status 409", () => {
+        const code = "MESSAGE_RESEND_DELIVERY_UNCONFIRMED";
+        const problem = createProblemDetails({ code, requestId: REQUEST_ID });
+        expect(problem).toMatchObject({ code, status: 409 });
+        expect(parseProblemDetails(problem, 409)).toEqual(problem);
     });
 
     const CLIENT_STATUS_400_CODES: Array<[ProblemCode, string]> = [
@@ -482,6 +511,10 @@ describe("catalog coverage", () => {
         ["SERVICE_RECORD_FINALIZED", "service-record-finalized"],
         ["SERVICE_RECORD_START_DATE_LOCKED", "service-record-start-date-locked"],
         ["SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION", "service-record-end-date-before-locked-session"],
+        ["CLIENT_END_DATE_CHANGE_STALE", "client-end-date-change-stale"],
+        ["CLIENT_END_DATE_CHANGE_DECISION_REQUIRED", "client-end-date-change-decision-required"],
+        ["CLIENT_END_DATE_NOT_SERVICE_DAY", "client-end-date-not-service-day"],
+        ["CLIENT_END_DATE_SESSION_COUNT_MISMATCH", "client-end-date-session-count-mismatch"],
         ["SERVICE_RECORD_END_DATE_REQUIRED", "service-record-end-date-required"],
         ["SERVICE_RECORD_DURATION_REQUIRED", "service-record-duration-required"],
         ["SERVICE_RECORD_DURATION_CANNOT_DECREASE", "service-record-duration-cannot-decrease"],

@@ -1,8 +1,11 @@
 import { hasAllocationInput } from "application/services/client-allocation.service";
-import { BadRequestException, Body, Controller, Delete, Get, Header, Param, ParseIntPipe, Query, Patch, Post, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Header, HttpCode, Optional, Param, ParseIntPipe, Query, Patch, Post, UseGuards } from "@nestjs/common";
+import type { ClientEndDateChangePreview } from "@babyjamjam/shared/types/service-record";
+import { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
 import { ClientService } from "application/services/client.service";
 import {
     CLIENT_LIST_TAB_VALUES,
+    ClientEndDateChangePreviewDto,
     CreateClientDto,
     CreateClientWithEmployeeActivationDto,
     UpdateClientDto,
@@ -11,9 +14,9 @@ import {
 } from "interface/dto/client.dto";
 import type { ClientListTab } from "interface/dto/client.dto";
 import { JwtGuard } from "infrastructure/auth/jwt.guard";
-import { CurrentTenant, TenantGuard } from "infrastructure/tenant";
+import { CurrentTenant, TenantGuard, type VerifiedTenantPrincipal } from "infrastructure/tenant";
 import { parseInteger } from "interface/parse-integer";
-import { problemBody } from "application/utils/problem-bodies";
+import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
 
 function parseClientListTab(value: string | undefined): ClientListTab {
     if (value === undefined || value === "") return "all";
@@ -31,7 +34,10 @@ function parseClientListTab(value: string | undefined): ClientListTab {
 @Controller("clients")
 @UseGuards(JwtGuard, TenantGuard)
 export class ClientController {
-    constructor(private readonly clientService: ClientService) {}
+    constructor(
+        private readonly clientService: ClientService,
+        @Optional() private readonly endDateChange?: ClientEndDateChangeService,
+    ) {}
 
     @Post()
     create(@CurrentTenant() tenant: { branchId?: string }, @Body() dto: CreateClientDto) {
@@ -152,6 +158,18 @@ export class ClientController {
         );
     }
 
+    @Get("dashboard-due")
+    getDashboardDue(
+        @CurrentTenant() tenant: { branchId?: string },
+        @Query("page") page?: string,
+        @Query("limit") limit?: string,
+    ) {
+        return this.clientService.getDashboardDue(tenant.branchId ?? "", {
+            page: parseInteger(page, "page", { defaultValue: 1, min: 1 }),
+            limit: parseInteger(limit, "limit", { defaultValue: 50, min: 1, max: 100 }),
+        });
+    }
+
     @Get("alerts")
     getActionRequiredAlerts(
         @CurrentTenant() tenant: { branchId?: string },
@@ -179,13 +197,25 @@ export class ClientController {
         return this.clientService.findById(tenant.branchId ?? "", id);
     }
 
+    @Post(":id/end-date-change/preview")
+    @HttpCode(200)
+    previewEndDateChange(
+        @CurrentTenant() tenant: { branchId?: string },
+        @Param("id", ParseIntPipe) id: number,
+        @Body() dto: ClientEndDateChangePreviewDto,
+    ): Promise<ClientEndDateChangePreview> {
+        if (!this.endDateChange) throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+        return this.endDateChange.preview(tenant.branchId ?? "", id, dto);
+    }
+
     @Patch(":id")
     update(
-        @CurrentTenant() tenant: { branchId?: string; userId?: string },
+        @CurrentTenant() tenant: Partial<VerifiedTenantPrincipal>,
         @Param("id", ParseIntPipe) id: number,
-        @Body() dto: UpdateClientDto
+        @Body() dto: UpdateClientDto,
     ) {
-        return this.clientService.update(tenant.branchId ?? "", id, {
+        const binding = dto.legacyRecordBinding;
+        const params = {
             name: dto.name,
             primaryEmployeeId: dto.primaryEmployeeId,
             secondaryEmployeeId: dto.secondaryEmployeeId,
@@ -213,6 +243,8 @@ export class ClientController {
             allowHolidayService: dto.allowHolidayService,
             areaId: dto.areaId,
             expectedEndDate: dto.expectedEndDate,
+            endDateChange: dto.endDateChange,
+            requireEndDateDecision: true,
             ...(hasAllocationInput(dto) ? {
                 fetalType: dto.fetalType,
                 babyCount: dto.babyCount,
@@ -222,6 +254,17 @@ export class ClientController {
                 expectedAllocationVersion: dto.expectedAllocationVersion,
             } : {}),
             smsAutomationEnabled: dto.smsAutomationEnabled,
+        };
+        if (!binding) return this.clientService.update(tenant.branchId ?? "", id, params);
+
+        const { branchId, userId, globalRole, branchRole } = tenant;
+        if (!branchId || !userId || !globalRole || !branchRole
+            || !(globalRole === "owner" || branchRole === "admin" || branchRole === "manager")) {
+            throw new ForbiddenException(codeOnlyProblemBody("ACCESS_DENIED"));
+        }
+        return this.clientService.update(branchId, id, params, undefined, {
+            selection: binding,
+            actor: { userId, globalRole, branchRole },
         });
     }
 

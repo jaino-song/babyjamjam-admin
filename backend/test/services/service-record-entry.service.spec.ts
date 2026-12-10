@@ -1,8 +1,11 @@
 import { checkWriteArgs } from "infrastructure/database/tenant-isolation.extension";
-import { BadRequestException, ConflictException } from "@nestjs/common";
+import { BadRequestException, ConflictException, Logger } from "@nestjs/common";
+import { Prisma } from "@prisma/client";
 import { validate } from "class-validator";
 
 import { ServiceRecordEntryService } from "application/services/service-record-entry.service";
+import type { MessageTriggerService } from "application/services/message-trigger.service";
+import type { ServiceRecordPeriodMismatchService } from "application/services/service-record-period-mismatch.service";
 import {
     SERVICE_RECORD_CASE_STATUS,
     ServiceRecordLifecycleService,
@@ -2262,6 +2265,358 @@ describe("caregiver-selected service dates", () => {
             expect(h.lifecycle.recompute).not.toHaveBeenCalled();
         },
     );
+});
+
+describe("ServiceRecordEntryService automatic end-date fit", () => {
+    const lastSession = 5;
+    const clientId = 100;
+    const oldEndDate = "2026-07-30";
+    const newEndDate = "2026-07-31";
+    const keptAt = new Date("2026-07-30T15:00:00Z");
+
+    function setup(options: {
+        clientId?: number | null;
+        existing?: ReturnType<typeof createDay>;
+        inject?: "fit-only" | "messages-only";
+        transactionRecord?: ReturnType<typeof createRecord>;
+        days?: ReturnType<typeof createDay>[];
+    } = {}) {
+        const calendar = branchHolidayCalendar();
+        const h = createHarness({
+            transactionRecord: options.transactionRecord ?? createRecord({ endDate: new Date(oldEndDate) }),
+            schedule: {
+                id: context.scheduleId, clientId: options.clientId === undefined ? clientId : options.clientId,
+                branchId: BRANCH_ID, primaryEmployeeId: context.employeeId, secondaryEmployeeId: null,
+                replaced: false, primaryEmployee: { name: "제공자" },
+            },
+            days: options.days ?? ["2026-07-24", "2026-07-27", "2026-07-28", "2026-07-29"].map((serviceDate, index) =>
+                createDay({ id: `day-${index + 1}`, caseSessionIndex: index + 1, serviceDate: new Date(serviceDate) })),
+            existing: options.existing,
+            holidayCalendar: calendar,
+        });
+        const fitInTransaction = jest.fn().mockResolvedValue({
+            startDate: "2026-07-01", endDate: newEndDate, changed: true, scheduleIds: [10, 11],
+        });
+        const messages = {
+            syncEmployeeAssignmentRulesForSchedule: jest.fn().mockResolvedValue(undefined),
+            syncClientRulesForClient: jest.fn().mockResolvedValue(undefined),
+        };
+        const service = new ServiceRecordEntryService(
+            h.prisma as unknown as PrismaService,
+            h.tokenService as unknown as ServiceRecordTokenService,
+            h.lifecycle as unknown as ServiceRecordLifecycleService,
+            calendar,
+            options.inject === "messages-only" ? undefined : { fitInTransaction } as unknown as ServiceRecordPeriodMismatchService,
+            options.inject === "fit-only" ? undefined : messages as unknown as MessageTriggerService,
+        );
+        return { ...h, automaticService: service, fitInTransaction, messages, calendar };
+    }
+
+    function lockedLastSession(serviceDate: string, periodMismatchKeptAt: Date | null = keptAt) {
+        return createDay({ id: "day-5", caseSessionIndex: lastSession, serviceDate: new Date(serviceDate), periodMismatchKeptAt });
+    }
+
+    let log: jest.SpyInstance;
+    let warn: jest.SpyInstance;
+    let error: jest.SpyInstance;
+    beforeEach(() => {
+        log = jest.spyOn(Logger.prototype, "log").mockImplementation(() => undefined);
+        warn = jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+        error = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    it("fits the late last submit in a separate transaction and syncs rules after that commits", async () => {
+        const h = setup();
+        const fitTx = { ...h.transactionClient };
+        let submitCommitted = false;
+        let fitCommitted = false;
+        h.prisma.$transaction
+            .mockImplementationOnce(async (callback) => {
+                const result = await callback(h.transactionClient);
+                submitCommitted = true;
+                return result;
+            })
+            .mockImplementationOnce(async (callback) => {
+                expect(submitCommitted).toBe(true);
+                const result = await callback(fitTx);
+                fitCommitted = true;
+                return result;
+            });
+        h.messages.syncEmployeeAssignmentRulesForSchedule.mockImplementation(async () => {
+            expect(fitCommitted).toBe(true);
+        });
+        h.messages.syncClientRulesForClient.mockImplementation(async () => {
+            expect(fitCommitted).toBe(true);
+        });
+
+        await expect(h.automaticService.upsertSession(context, lastSession, createDto({ serviceDate: newEndDate }), true))
+            .resolves.toMatchObject({ sessionIndex: lastSession, serviceDate: new Date(newEndDate), locked: true, clientSignature: SIGNATURE });
+
+        expect(h.prisma.$transaction).toHaveBeenCalledTimes(2);
+        expect(h.prisma.$transaction).toHaveBeenNthCalledWith(2, expect.any(Function), { maxWait: 5_000, timeout: 20_000 });
+        expect(h.fitInTransaction).toHaveBeenCalledTimes(1);
+        const calendar = await (h.calendar.forBranch as jest.Mock).mock.results[0]!.value;
+        expect(h.fitInTransaction).toHaveBeenCalledWith(fitTx, { branchId: BRANCH_ID, clientId, caseId: CASE_ID, calendar }, { extendEndOnly: true });
+        expect(h.fitInTransaction.mock.calls[0]![0]).toBe(fitTx);
+        expect(h.fitInTransaction.mock.calls[0]![1].calendar).toBe(calendar);
+        expect(h.messages.syncEmployeeAssignmentRulesForSchedule.mock.calls).toEqual([[BRANCH_ID, 10, true], [BRANCH_ID, 11, true]]);
+        expect(h.messages.syncClientRulesForClient.mock.calls).toEqual([[BRANCH_ID, clientId, false]]);
+        expect(h.messages.syncEmployeeAssignmentRulesForSchedule.mock.invocationCallOrder[1])
+            .toBeLessThan(h.messages.syncClientRulesForClient.mock.invocationCallOrder[0]!);
+        expect(log.mock.calls.filter(([entry]) => typeof entry === "object")).toEqual([[
+            { caseId: CASE_ID, oldEndDate, newEndDate },
+        ]]);
+        expect(warn).not.toHaveBeenCalled();
+        expect(error).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { edit: "date", existingDate: oldEndDate, notes: undefined, existingKeptAt: keptAt },
+        { edit: "content", existingDate: newEndDate, notes: "updated", existingKeptAt: null },
+    ])("attempts the fit after a locked $edit edit on an after-end date", async ({ existingDate, notes, existingKeptAt }) => {
+        const h = setup({ existing: lockedLastSession(existingDate, existingKeptAt) });
+        await expect(h.automaticService.upsertSession(context, lastSession, createDto({ serviceDate: newEndDate, notes }), true))
+            .resolves.toMatchObject({ serviceDate: new Date(newEndDate), periodMismatchKeptAt: null });
+        expect(h.prisma.$transaction).toHaveBeenCalledTimes(2);
+        expect(h.fitInTransaction).toHaveBeenCalledTimes(1);
+        expect(h.upsert.mock.invocationCallOrder[0]).toBeLessThan(h.fitInTransaction.mock.invocationCallOrder[0]!);
+    });
+
+    it("preserves the keep decision on a content-only edit to a late session", async () => {
+        const h = setup({ existing: lockedLastSession(newEndDate) });
+        h.fitInTransaction.mockResolvedValue({ startDate: "2026-07-01", endDate: oldEndDate, changed: false, scheduleIds: [] });
+        await expect(h.automaticService.upsertSession(context, lastSession, createDto({ serviceDate: newEndDate, notes: "updated" }), true))
+            .resolves.toMatchObject({ serviceDate: new Date(newEndDate), periodMismatchKeptAt: keptAt });
+        expect(h.prisma.$transaction).toHaveBeenCalledTimes(2);
+        expect(h.fitInTransaction).toHaveBeenCalledTimes(1);
+        expect(h.messages.syncEmployeeAssignmentRulesForSchedule).not.toHaveBeenCalled();
+        expect(h.messages.syncClientRulesForClient).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { reason: "a late draft", serviceDate: newEndDate, lock: false },
+        { reason: "a submit on the end date", serviceDate: oldEndDate, lock: true },
+        { reason: "an unchanged locked edit", serviceDate: newEndDate, lock: true, existing: lockedLastSession(newEndDate) },
+        { reason: "a schedule without a client", serviceDate: newEndDate, lock: true, clientId: null },
+        { reason: "no injected services", serviceDate: newEndDate, lock: true, useFourArguments: true },
+        { reason: "only the fit service injected", serviceDate: newEndDate, lock: true, inject: "fit-only" },
+        { reason: "only the message service injected", serviceDate: newEndDate, lock: true, inject: "messages-only" },
+    ] as const)("does not attempt the fit for $reason", async (scenario) => {
+        const h = setup({
+            clientId: "clientId" in scenario ? scenario.clientId : undefined,
+            existing: "existing" in scenario ? scenario.existing : undefined,
+            inject: "inject" in scenario ? scenario.inject : undefined,
+        });
+        const service = "useFourArguments" in scenario ? h.service : h.automaticService;
+        await expect(service.upsertSession(context, lastSession, createDto({ serviceDate: scenario.serviceDate }), scenario.lock))
+            .resolves.toMatchObject({ serviceDate: new Date(scenario.serviceDate), locked: scenario.lock });
+        expect(h.prisma.$transaction).toHaveBeenCalledTimes(1);
+        expect(h.fitInTransaction).not.toHaveBeenCalled();
+        expect(h.messages.syncClientRulesForClient).not.toHaveBeenCalled();
+    });
+
+    describe("realigned plans", () => {
+        const dates = [
+            "2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27", "2026-11-30",
+            "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07",
+        ];
+        const submittedIndex = 3;
+        const shortenedEnd = "2026-12-07";
+        const realignedEnd = "2026-12-16";
+        const writtenDay = (serviceDate: string, index: number) => createDay({
+            id: `day-${index}`, caseSessionIndex: index, sessionIndex: index, serviceDate: new Date(serviceDate),
+        });
+        function planSetup(endDate: string, plannedSessions: ReturnType<typeof caregiverVector> | null, existing?: ReturnType<typeof createDay>) {
+            const h = setup({
+                transactionRecord: createRecord({
+                    startDate: new Date(dates[0]!), endDate: new Date(endDate), requiredSessionCount: dates.length, plannedSessions,
+                }),
+                days: dates.slice(0, submittedIndex - 1).map((serviceDate, index) => writtenDay(serviceDate, index + 1)),
+                existing,
+            });
+            h.fitInTransaction.mockResolvedValue({ startDate: dates[0], endDate: realignedEnd, changed: true, scheduleIds: [10] });
+            return h;
+        }
+
+        it.each([
+            { endDate: shortenedEnd, expectedTransactions: 2 },
+            { endDate: realignedEnd, expectedTransactions: 1 },
+        ])("opens $expectedTransactions transaction(s) when a submit realigns the plan to December 16 and the stored end is $endDate", async ({ endDate, expectedTransactions }) => {
+            const h = planSetup(endDate, caregiverVector(dates));
+
+            await expect(h.automaticService.upsertSession(context, submittedIndex, createDto({ serviceDate: shortenedEnd }), true))
+                .resolves.toMatchObject({ serviceDate: new Date(shortenedEnd), locked: true });
+
+            const planWrite = h.transactionClient.service_record_case.update;
+            expect(planWrite).toHaveBeenCalledWith({
+                where: { id: CASE_ID, branchId: BRANCH_ID },
+                data: expect.objectContaining({ plannedSessions: expect.arrayContaining([
+                    expect.objectContaining({ sessionIndex: dates.length, serviceDate: realignedEnd }),
+                ]) }),
+            });
+            expect(h.prisma.$transaction).toHaveBeenCalledTimes(expectedTransactions);
+            if (expectedTransactions === 2) {
+                expect(h.fitInTransaction).toHaveBeenCalledWith(h.transactionClient,
+                    { branchId: BRANCH_ID, clientId, caseId: CASE_ID, calendar: expect.anything() }, { extendEndOnly: true });
+                expect(planWrite.mock.invocationCallOrder[0]).toBeLessThan(h.fitInTransaction.mock.invocationCallOrder[0]!);
+            } else {
+                expect(h.fitInTransaction).not.toHaveBeenCalled();
+            }
+        });
+
+        it.each([
+            { reason: "a submit on its planned date", hasPlan: true, contentEdit: false },
+            { reason: "a content-only edit", hasPlan: true, contentEdit: true },
+            { reason: "a submit without a stored plan", hasPlan: false, contentEdit: false },
+        ])("does not fit an in-period date for $reason", async ({ hasPlan, contentEdit }) => {
+            const serviceDate = dates[submittedIndex - 1]!;
+            const plan = hasPlan ? caregiverVector([...dates.slice(0, -1), realignedEnd]) : null;
+            const h = planSetup(shortenedEnd, plan, contentEdit ? writtenDay(serviceDate, submittedIndex) : undefined);
+            const notes = contentEdit ? "updated" : undefined;
+
+            await expect(h.automaticService.upsertSession(context, submittedIndex, createDto({ serviceDate, notes }), true))
+                .resolves.toMatchObject({ serviceDate: new Date(serviceDate), locked: true, notes: notes ?? null });
+
+            expect(h.transactionClient.service_record_case.update).not.toHaveBeenCalled();
+            expect(h.prisma.$transaction).toHaveBeenCalledTimes(1);
+            expect(h.fitInTransaction).not.toHaveBeenCalled();
+        });
+    });
+
+    it.each([newEndDate, oldEndDate])("skips rule syncs when changed is false (result end date %s)", async (endDate) => {
+        const h = setup();
+        h.fitInTransaction.mockResolvedValue({ startDate: "2026-07-01", endDate, changed: false, scheduleIds: [] });
+        await expect(h.automaticService.upsertSession(context, lastSession, createDto({ serviceDate: newEndDate }), true))
+            .resolves.toMatchObject({ locked: true });
+        expect(h.fitInTransaction).toHaveBeenCalledTimes(1);
+        expect(h.messages.syncEmployeeAssignmentRulesForSchedule).not.toHaveBeenCalled();
+        expect(h.messages.syncClientRulesForClient).not.toHaveBeenCalled();
+        expect(log.mock.calls.filter(([entry]) => typeof entry === "object"))
+            .toEqual(endDate === oldEndDate ? [] : [[{ caseId: CASE_ID, oldEndDate, newEndDate }]]);
+    });
+
+    const failureWithoutPrototype = () => Object.assign(Object.create(null), { code: "secret detail" });
+
+    it.each([
+        {
+            kind: "a Prisma error",
+            failure: () => new Prisma.PrismaClientKnownRequestError("secret detail", { code: "P2028", clientVersion: "test" }),
+            errorName: "PrismaClientKnownRequestError",
+            errorCode: "P2028",
+        },
+        { kind: "a plain Error", failure: () => new Error("secret detail"), errorName: "Error", errorCode: null },
+        {
+            kind: "an Error with an inherited string code",
+            failure: () => {
+                const prototype = Object.create(Error.prototype, { code: { value: "secret detail" } });
+                return Object.setPrototypeOf(new Error("secret detail"), prototype);
+            },
+            errorName: "Error",
+            errorCode: null,
+        },
+        {
+            kind: "an Error with an own numeric code",
+            failure: () => Object.assign(new Error("secret detail"), { code: 42 }),
+            errorName: "Error",
+            errorCode: null,
+        },
+        { kind: "a string", failure: () => "secret detail", errorName: "non-error", errorCode: null },
+        { kind: "an object without a prototype", failure: failureWithoutPrototype, errorName: "non-error", errorCode: null },
+        {
+            kind: "a revoked proxy",
+            failure: () => {
+                const { proxy, revoke } = Proxy.revocable({}, {});
+                revoke();
+                return proxy;
+            },
+            errorName: "non-error",
+            errorCode: null,
+        },
+    ])("keeps the saved session when fit fails with $kind", async ({ failure, errorName, errorCode }) => {
+        const h = setup();
+        h.fitInTransaction.mockRejectedValue(failure());
+        await expect(h.automaticService.upsertSession(context, lastSession, createDto({ serviceDate: newEndDate }), true))
+            .resolves.toMatchObject({ sessionIndex: lastSession, serviceDate: new Date(newEndDate), locked: true, clientSignature: SIGNATURE });
+        expect(h.prisma.$transaction).toHaveBeenCalledTimes(2);
+        expect(h.fitInTransaction).toHaveBeenCalledTimes(1);
+        expect(h.messages.syncEmployeeAssignmentRulesForSchedule).not.toHaveBeenCalled();
+        expect(h.messages.syncClientRulesForClient).not.toHaveBeenCalled();
+        expect(error.mock.calls).toEqual([[{ message: "Caregiver period fit failed", caseId: CASE_ID, errorName, errorCode }]]);
+        expect(warn).not.toHaveBeenCalled();
+        expect(JSON.stringify([log.mock.calls, warn.mock.calls, error.mock.calls])).not.toContain("secret detail");
+    });
+
+    it("keeps the saved session and logs one warning when the fit is refused", async () => {
+        const h = setup();
+        h.fitInTransaction.mockRejectedValue(new ConflictException("secret detail"));
+        await expect(h.automaticService.upsertSession(context, lastSession, createDto({ serviceDate: newEndDate }), true))
+            .resolves.toMatchObject({ sessionIndex: lastSession, serviceDate: new Date(newEndDate), locked: true, clientSignature: SIGNATURE });
+        expect(h.prisma.$transaction).toHaveBeenCalledTimes(2);
+        expect(h.fitInTransaction).toHaveBeenCalledTimes(1);
+        expect(h.messages.syncEmployeeAssignmentRulesForSchedule).not.toHaveBeenCalled();
+        expect(h.messages.syncClientRulesForClient).not.toHaveBeenCalled();
+        expect(warn.mock.calls).toEqual([[
+            { message: "Caregiver period fit refused", caseId: CASE_ID, status: 409, errorName: "ConflictException", errorCode: null },
+        ]]);
+        expect(error).not.toHaveBeenCalled();
+        expect(JSON.stringify([log.mock.calls, warn.mock.calls, error.mock.calls])).not.toContain("secret detail");
+    });
+
+    describe.each([
+        {
+            kind: "schedule",
+            method: "syncEmployeeAssignmentRulesForSchedule",
+            details: { message: "Failed to resync assignment trigger rules after caregiver period fit", scheduleId: 10 },
+        },
+        {
+            kind: "client",
+            method: "syncClientRulesForClient",
+            details: { message: "Failed to resync client trigger rules after caregiver period fit" },
+        },
+    ] as const)("$kind rule sync", ({ method, details }) => {
+        it.each([
+            {
+                kind: "a Prisma error",
+                failure: () => new Prisma.PrismaClientKnownRequestError("secret detail", { code: "P2034", clientVersion: "test" }),
+                errorName: "PrismaClientKnownRequestError",
+                errorCode: "P2034",
+            },
+            { kind: "a plain Error", failure: () => new Error("secret detail"), errorName: "Error", errorCode: null },
+            { kind: "an object without a prototype", failure: failureWithoutPrototype, errorName: "non-error", errorCode: null },
+        ])("keeps the saved session when sync fails with $kind", async ({ failure, errorName, errorCode }) => {
+            const h = setup();
+            h.messages[method].mockRejectedValueOnce(failure());
+            await expect(h.automaticService.upsertSession(context, lastSession, createDto({ serviceDate: newEndDate }), true))
+                .resolves.toMatchObject({ sessionIndex: lastSession, serviceDate: new Date(newEndDate), locked: true, clientSignature: SIGNATURE });
+            expect(h.messages.syncEmployeeAssignmentRulesForSchedule.mock.calls).toEqual([[BRANCH_ID, 10, true], [BRANCH_ID, 11, true]]);
+            expect(h.messages.syncClientRulesForClient.mock.calls).toEqual([[BRANCH_ID, clientId, false]]);
+            expect(error.mock.calls).toEqual([[{ ...details, caseId: CASE_ID, errorName, errorCode }]]);
+            expect(warn).not.toHaveBeenCalled();
+            expect(JSON.stringify([log.mock.calls, warn.mock.calls, error.mock.calls])).not.toContain("secret detail");
+        });
+    });
+
+    it("does not attempt the fit when the session transaction refuses the date", async () => {
+        const h = setup();
+        await expect(h.automaticService.upsertSession(context, lastSession, createDto({ serviceDate: "2026-08-10" }), true))
+            .rejects.toMatchObject({ response: { serviceDateReason: "OUT_OF_RANGE" } });
+        expect(h.prisma.$transaction).toHaveBeenCalledTimes(1);
+        expect(h.fitInTransaction).not.toHaveBeenCalled();
+    });
+
+    it("does not attempt the fit when the session transaction fails to commit", async () => {
+        const h = setup();
+        const failure = new Error("commit failed");
+        h.prisma.$transaction.mockImplementationOnce(async (callback) => {
+            await callback(h.transactionClient);
+            throw failure;
+        });
+        await expect(h.automaticService.upsertSession(context, lastSession, createDto({ serviceDate: newEndDate }), true)).rejects.toBe(failure);
+        expect(h.upsert).toHaveBeenCalledTimes(1);
+        expect(h.prisma.$transaction).toHaveBeenCalledTimes(1);
+        expect(h.fitInTransaction).not.toHaveBeenCalled();
+    });
 });
 
 describe("caregiver deleteSession", () => {

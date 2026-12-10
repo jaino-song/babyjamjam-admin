@@ -9,6 +9,7 @@ import {
 
 import { api } from "@/lib/api/client";
 import { clientQueryKeys } from "@/hooks/useClients";
+import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import type {
     CallCategory,
     CallRecordDetail,
@@ -189,6 +190,7 @@ export function useConfirmDraft(id: string) {
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: callInboxKeys.all });
             queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
+            queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
         },
     });
 }

@@ -7,6 +7,8 @@ import {
     ClientWithInitialSchedule,
     ClientListSummary,
     ClientListTab,
+    type DashboardDueCandidate,
+    getClientCalendarDayRange,
     getEffectiveClientServiceStatus,
     getClientListDateRanges,
     IClientRepository,
@@ -85,6 +87,27 @@ export class MockClientRepository implements IClientRepository {
 
     async findAll(_branchid: string): Promise<ClientEntity[]> {
         return Array.from(this.clients.values());
+    }
+
+    async findByIds(branchid: string, ids: number[]): Promise<ClientEntity[]> {
+        return Array.from(this.clients.values()).filter((client) =>
+            client.branchId === branchid && ids.includes(client.id),
+        );
+    }
+
+    async findDashboardDueCandidates(branchid: string, now: Date): Promise<DashboardDueCandidate[]> {
+        const { dayStart } = getClientCalendarDayRange(now);
+        return Array.from(this.clients.values())
+            .filter((client) => client.branchId === branchid
+                && ((client.startDate !== null && client.startDate >= dayStart)
+                    || (client.endDate !== null && client.endDate >= dayStart)))
+            .map(({
+                id, startDate, endDate, serviceStatus, bookingConfirmedAt,
+                allowSaturdayService, allowSundayService, allowHolidayService,
+            }) => ({
+                id, startDate, endDate, serviceStatus, bookingConfirmedAt,
+                allowSaturdayService, allowSundayService, allowHolidayService,
+            }));
     }
 
     async findAllPaginated(

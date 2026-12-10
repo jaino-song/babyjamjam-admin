@@ -27,7 +27,7 @@ import { MessageTriggerRecipientType } from "domain/constants/message-trigger-ca
 import { isCaregiverTriggerTemplate } from "domain/constants/message-trigger-catalog";
 import { CaregiverTemplateResolverService } from "./caregiver-template-resolver.service";
 import { isCaregiverSystemTemplateKey } from "domain/constants/system-template-registry";
-import { Prisma } from "@prisma/client";
+import { Prisma, type message_log } from "@prisma/client";
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { createHash } from "node:crypto";
 import { SystemSettingService } from "./system-setting.service";
@@ -70,7 +70,11 @@ import {
 } from "./sms-provider-acceptance.service";
 import { SmsTriggerDeliverySkipError, SmsTriggerPayloadEnricherRegistry } from "./sms-trigger-payload-enricher.registry";
 import { buildAutomationRetrySealVariables } from "./automation-retry-seal";
-import { classifySmsProviderOutcome, classifySmsProviderRejection, countSmsRecipients } from "./sms-provider-outcome.service";
+import { classifySmsProviderOutcome, classifySmsProviderRejection, countSmsRecipients, isSmsPreSendError } from "./sms-provider-outcome.service";
+
+type QuietDraft = Pick<message_log, "id" | "branchId" | "triggerJobId" | "provider" | "status" | "attempts" | "nextRetryAt"
+    | "providerAcceptanceState" | "providerCallStartedAt" | "providerAcceptedAt" | "aligoMid" | "providerAcceptanceKey"
+    | "providerAcceptanceFingerprint" | "updatedAt" | "variables">;
 
 type ManualSourceCancellation = { valid: false; reason: "Manual sender changed" | "Manual recipient changed"; canceledAt: Date };
 type ManualSourceValidation = { valid: true } | ManualSourceCancellation;
@@ -122,7 +126,7 @@ interface ResolvedSmsTemplate {
     requiredVariableKeys: string[];
 }
 
-class MissingSmsTemplateVariablesError extends Error {
+export class MissingSmsTemplateVariablesError extends Error {
     constructor(readonly variableKeys: string[]) {
         super(`SMS template is missing required values: ${variableKeys.join(", ")}`);
         this.name = "MissingSmsTemplateVariablesError";
@@ -335,29 +339,68 @@ export class SmsTriggerDeliveryService {
             where: { branchId: job.branchId, triggerJobId: job.id, provider: "aligo_sms" }, orderBy: { id: "asc" },
         });
         if (!logs.length) return;
-        const log = logs[0]!;
+        const draft = this.proveQuietDraft(job, logs);
+        if (!draft || previous.attempts !== job.attempts
+            || !previous.nextAttemptAt || previous.nextAttemptAt < draft.hold.releaseAt
+            || job.nextAttemptAt?.getTime() !== previous.nextAttemptAt.getTime()
+            || (previous.payload.existingMessageLogId !== undefined && previous.payload.existingMessageLogId !== draft.log.id)
+            || (job.payload.existingMessageLogId !== undefined && job.payload.existingMessageLogId !== draft.log.id)) return refuse();
+
+        if (!await this.rewriteQuietDraft(job, draft, transaction)) return refuse();
+        job.quietHold = draft.hold;
+    }
+
+    /** The caller has already locked this processing job and owns the rollback boundary. */
+    async refreshClaimedQuietAttempt(
+        job: MessageTriggerJobEntity,
+        storedPayload: Prisma.JsonValue,
+        transaction: Prisma.TransactionClient,
+        writeRecipe: () => Promise<MessageTriggerJobEntity | null>,
+    ): Promise<"rebound" | "protected" | "lost"> {
+        const logs = await transaction.$queryRaw<QuietDraft[]>(Prisma.sql`
+            SELECT id, branch_id AS "branchId", trigger_job_id AS "triggerJobId", provider, status, attempts,
+                next_retry_at AS "nextRetryAt", variables, updated_at AS "updatedAt",
+                provider_acceptance_state AS "providerAcceptanceState", provider_acceptance_key AS "providerAcceptanceKey",
+                provider_acceptance_fingerprint AS "providerAcceptanceFingerprint",
+                provider_call_started_at AS "providerCallStartedAt", provider_accepted_at AS "providerAcceptedAt", aligo_mid AS "aligoMid"
+            FROM message_log WHERE branch_id = ${job.branchId}::uuid AND trigger_job_id = ${job.id}
+              AND provider = 'aligo_sms' ORDER BY id FOR UPDATE
+        `);
+        // Waiting for the draft lock may have exhausted this claim's lease.
+        if (!job.processingDeadlineAt || job.processingDeadlineAt.getTime() <= Date.now()) return "lost";
+
+        const draft = this.proveQuietDraft(job, logs);
+        if (!draft || !job.quietHold || draft.hold.releaseAt.getTime() !== job.quietHold.releaseAt.getTime()
+            || draft.hold.policyRevision !== job.quietHold.policyRevision
+            || (storedPayload && typeof storedPayload === "object" && "existingMessageLogId" in storedPayload
+                && storedPayload["existingMessageLogId"] !== draft.log.id)) return "protected";
+
+        const rebound = await writeRecipe();
+        return rebound && await this.rewriteQuietDraft(rebound, draft, transaction) ? "rebound" : "lost";
+    }
+
+    private proveQuietDraft(job: MessageTriggerJobEntity, logs: QuietDraft[]): { log: QuietDraft; hold: MessageQuietHold } | null {
+        const [log] = logs;
+        if (logs.length !== 1 || !log) return null;
         const hold = parseMessageQuietHold(log.variables);
         const variables = log.variables && typeof log.variables === "object" && !Array.isArray(log.variables) ? log.variables : {};
-        // Same strict association proof as automatic quiet-link replacement. Anything
-        // sent, started, uncertain, unbound, or carrying a provider-log retry is
-        // not a mutable draft. Trigger preparation can defer before any provider
-        // call, so its retry count may be nonzero but must be preserved exactly.
-        if (logs.length !== 1 || !hold || log.branchId !== job.branchId || log.triggerJobId !== job.id
-            || log.provider !== "aligo_sms" || previous.attempts !== job.attempts
-            || !previous.nextAttemptAt || previous.nextAttemptAt < hold.releaseAt
-            || job.nextAttemptAt?.getTime() !== previous.nextAttemptAt.getTime()
-            || hold.originalScheduledFor.getTime() !== previous.scheduledFor.getTime()
-            || (previous.payload.existingMessageLogId !== undefined && previous.payload.existingMessageLogId !== log.id)
-            || (job.payload.existingMessageLogId !== undefined && job.payload.existingMessageLogId !== log.id)
+        // Trigger preparation may have deferred, but the provider draft must never have started or retried.
+        if (!hold || log.branchId !== job.branchId || log.triggerJobId !== job.id || log.provider !== "aligo_sms"
+            || hold.originalScheduledFor.getTime() !== job.scheduledFor.getTime()
             || log.status !== "pending" || log.attempts !== 0 || log.nextRetryAt !== null
             || log.providerAcceptanceState !== "prepared" || log.providerCallStartedAt !== null
             || log.providerAcceptedAt !== null || log.aligoMid !== null
             || log.providerAcceptanceKey !== buildSmsProviderAcceptanceKey("automation", `${job.branchId}:${job.id}`)
             || !log.providerAcceptanceFingerprint?.trim()
-            || ["partial", "uncertain", "delivered", "manual-provider-rejected"].includes(String(variables["retrySafety"] ?? ""))) return refuse();
+            || ["partial", "uncertain", "delivered", "manual-provider-rejected"].includes(String(variables["retrySafety"] ?? ""))) return null;
+        return { log, hold };
+    }
+
+    private async rewriteQuietDraft(job: MessageTriggerJobEntity, { log, hold }: { log: QuietDraft; hold: MessageQuietHold },
+        transaction: Prisma.TransactionClient): Promise<boolean> {
         this.assertDeliveryJob(job);
         const config = SMS_TEMPLATE_DELIVERY[job.templateKey as MessageTriggerTemplateKey];
-        if (!config) return refuse();
+        if (!config) return false;
         const snapshot = await this.resolveCanonicalDeliverySnapshot(job, transaction);
         const refreshed = this.buildSmsLog({ job, config, snapshot, receiver: snapshot.receiver, status: "pending",
             aligoMid: null, errorMessage: null, msgType: snapshot.requestedDeliveryType,
@@ -373,8 +416,7 @@ export class SmsTriggerDeliveryService {
                 templateKey: refreshed.templateKey, providerAcceptanceFingerprint: refreshed.providerAcceptanceFingerprint,
                 variables: { ...refreshed.variables, ...messageQuietHoldVariables(hold) } },
         });
-        if (changed.count !== 1) return refuse();
-        job.quietHold = hold;
+        return changed.count === 1;
     }
 
     async hasAcceptedOccurrence(job: MessageTriggerJobEntity, transaction?: Prisma.TransactionClient): Promise<boolean> {
@@ -1134,6 +1176,21 @@ export class SmsTriggerDeliveryService {
             await this.persistAttempt(attempt);
             return isAccepted;
         } catch (error) {
+            if (isSmsPreSendError(error) && attempt.providerAcceptanceState === "started") {
+                const now = new Date();
+                attempt.status = "failed";
+                attempt.providerAcceptanceState = "rejected";
+                attempt.providerAcceptedAt = null;
+                attempt.errorMessage = error.message;
+                attempt.attempts += 1;
+                attempt.lastAttemptAt = now;
+                attempt.nextRetryAt = null;
+                attempt.updatedAt = now;
+                attempt.variables = { ...attempt.variables, retrySafety: "permanent-provider-rejected" };
+                job.payload.templateVariables["retrySafety"] = "permanent-provider-rejected";
+                await this.persistAttempt(attempt);
+                throw error;
+            }
             job.payload.templateVariables["retrySafety"] = "uncertain";
             const errorMessage = snapshot.standaloneLink ? "Standalone receipt delivery outcome unavailable"
                 : recordGroup ? "제공기록지 링크 문자 발송 결과를 확인할 수 없습니다" : this.formatErrorMessage(error);
@@ -1388,10 +1445,11 @@ export class SmsTriggerDeliveryService {
         try {
             const template = transaction ? await this.systemTemplateService.getByKeyForBranch(branchId, systemTemplateKey, transaction)
                 : await this.systemTemplateService.getByKeyForBranch(branchId, systemTemplateKey);
-            const content = template.content;
+            const { id, content, updatedAt } = template;
             const hash = this.hash(content);
-            const updatedAt = template.updatedAt instanceof Date && !Number.isNaN(template.updatedAt.getTime())
-                ? template.updatedAt.toISOString()
+            // Registry defaults get fresh timestamps on each read.
+            const versionSuffix = id && updatedAt instanceof Date && !Number.isNaN(updatedAt.getTime())
+                ? updatedAt.toISOString()
                 : `content:${hash}`;
             const requiredVariableKeys = new Set<string>([
                 ...SYSTEM_TEMPLATE_REGISTRY[systemTemplateKey].requiredVariables
@@ -1406,7 +1464,7 @@ export class SmsTriggerDeliveryService {
             ]);
             return {
                 content,
-                version: `${template.id || systemTemplateKey}:${updatedAt}`,
+                version: `${id || systemTemplateKey}:${versionSuffix}`,
                 hash,
                 requiredVariableKeys: [...requiredVariableKeys],
             };

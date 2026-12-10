@@ -154,16 +154,16 @@
     },
     "frontend/src/app/(protected)/clients/page.tsx": {
       "ui-architecture/no-page-local-components": [
-        "136:10-136:33|pageLocalComponent"
+        "137:10-137:33|pageLocalComponent"
       ],
       "ui-architecture/no-visual-tailwind-in-pages": [
-        "1012:69-1012:97|visualTailwindInPage",
-        "823:39-827:30|visualTailwindInPage",
-        "885:198-885:360|visualTailwindInPage",
-        "886:78-886:180|visualTailwindInPage",
-        "889:78-889:174|visualTailwindInPage",
-        "890:78-890:213|visualTailwindInPage",
-        "892:74-892:182|visualTailwindInPage"
+        "1014:69-1014:97|visualTailwindInPage",
+        "824:39-828:30|visualTailwindInPage",
+        "886:198-886:360|visualTailwindInPage",
+        "887:78-887:180|visualTailwindInPage",
+        "890:78-890:174|visualTailwindInPage",
+        "891:78-891:213|visualTailwindInPage",
+        "893:74-893:182|visualTailwindInPage"
       ]
     },
     "frontend/src/app/(protected)/consultations/page.tsx": {
@@ -208,7 +208,7 @@
     },
     "frontend/src/app/(protected)/dashboard/page.tsx": {
       "ui-architecture/no-visual-tailwind-in-pages": [
-        "312:47-312:75|visualTailwindInPage"
+        "260:47-260:75|visualTailwindInPage"
       ]
     },
     "frontend/src/app/(protected)/messages/page.tsx": {
@@ -770,14 +770,14 @@
     },
     "mobile/src/app/(shell)/clients/new/page.tsx": {
       "ui-architecture/no-page-local-components": [
-        "142:10-142:15|pageLocalComponent"
+        "192:10-192:15|pageLocalComponent"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "1609:13-1615:14|rawUiElement",
-        "1621:13-1627:14|rawUiElement",
-        "2003:25-2015:26|rawUiElement",
-        "2104:15-2109:16|rawUiElement",
-        "2112:15-2119:16|rawUiElement"
+        "1982:13-1988:14|rawUiElement",
+        "1994:13-2000:14|rawUiElement",
+        "2492:25-2504:26|rawUiElement",
+        "2593:15-2598:16|rawUiElement",
+        "2601:15-2608:16|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/consultations/page.tsx": {
@@ -787,27 +787,27 @@
     },
     "mobile/src/app/(shell)/contracts/new/page.tsx": {
       "ui-architecture/no-raw-ui-in-pages": [
-        "1639:13-1645:14|rawUiElement",
-        "1649:13-1655:14|rawUiElement",
-        "1778:23-1795:25|rawUiElement",
-        "1802:23-1818:25|rawUiElement",
-        "1825:23-1840:25|rawUiElement",
-        "1847:23-1854:25|rawUiElement",
-        "1866:25-1875:26|rawUiElement",
-        "1911:23-1920:25|rawUiElement",
-        "1967:27-1976:29|rawUiElement",
-        "1993:27-1998:28|rawUiElement",
-        "2013:27-2019:28|rawUiElement",
-        "2041:25-2048:26|rawUiElement",
-        "2072:25-2080:27|rawUiElement",
-        "2091:25-2099:27|rawUiElement",
-        "2110:25-2118:27|rawUiElement",
-        "2147:23-2163:25|rawUiElement",
-        "2172:23-2192:25|rawUiElement",
-        "2207:23-2223:25|rawUiElement",
-        "2266:15-2272:16|rawUiElement",
-        "2275:15-2283:16|rawUiElement",
-        "2386:13-2392:14|rawUiElement"
+        "1642:13-1648:14|rawUiElement",
+        "1652:13-1658:14|rawUiElement",
+        "1781:23-1798:25|rawUiElement",
+        "1805:23-1821:25|rawUiElement",
+        "1828:23-1843:25|rawUiElement",
+        "1850:23-1857:25|rawUiElement",
+        "1869:25-1878:26|rawUiElement",
+        "1914:23-1923:25|rawUiElement",
+        "1970:27-1979:29|rawUiElement",
+        "1996:27-2001:28|rawUiElement",
+        "2016:27-2022:28|rawUiElement",
+        "2044:25-2051:26|rawUiElement",
+        "2075:25-2083:27|rawUiElement",
+        "2094:25-2102:27|rawUiElement",
+        "2113:25-2121:27|rawUiElement",
+        "2150:23-2166:25|rawUiElement",
+        "2175:23-2195:25|rawUiElement",
+        "2210:23-2226:25|rawUiElement",
+        "2269:15-2275:16|rawUiElement",
+        "2278:15-2286:16|rawUiElement",
+        "2389:13-2395:14|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/contracts/page.tsx": {

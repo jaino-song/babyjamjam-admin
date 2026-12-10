@@ -5,6 +5,7 @@ import { Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import request from "supertest";
 
+import { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import { resolveServiceRecordCaseTarget } from "application/services/service-record-case-target";
 import { ServiceRecordLinkService } from "application/services/service-record-link.service";
 import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
@@ -153,6 +154,21 @@ describeE2E("baby case lifecycle with the staged PostgreSQL keys", () => {
     }
 
     const book = (clientId: number) => http().patch(`/clients/${clientId}/confirm-booking`).send({});
+
+    async function saveEndDate(clientId: number, endDate: string) {
+        const stored = await db.client.findUniqueOrThrow({
+            where: { id: clientId, branchId }, select: { endDate: true },
+        });
+        const path = `/clients/${clientId}`;
+        const { body: { kind, decisionKey } } = await http().post(`${path}/end-date-change/preview`).send({
+            endDate, expectedEndDate: stored.endDate?.toISOString().slice(0, 10) ?? null,
+        }).expect(200);
+        if (kind === "NONE") return http().patch(path).send({ endDate }).expect(200);
+        expect(kind).not.toBe("REFUSED");
+        expect(decisionKey).toMatch(/^[a-f0-9]{64}$/);
+        return http().patch(path).send({ endDate, endDateChange: { kind, decisionKey } }).expect(200);
+    }
+
     const getCases = (clientId: number) => db.$queryRaw<CaseRow[]>`
         SELECT c.id AS "caseId", c.baby_id AS "babyId", c.start_date AS "startDate",
             c.end_date AS "endDate", c.status
@@ -369,8 +385,9 @@ describeE2E("baby case lifecycle with the staged PostgreSQL keys", () => {
         const days = await addDays(client.id);
         const records = await getCases(client.id);
         const before = await getAssignments(client.id);
-        const endDate = dateAt(28);
-        await http().patch(`/clients/${client.id}`).send({ endDate }).expect(200);
+        const calendar = await app.get(HolidayCalendarService).forBranch(branchId);
+        const endDate = calendar.calcEndDateBusinessDays(dateAt(28), 1);
+        await saveEndDate(client.id, endDate);
         expect(await getDays(client.id)).toEqual(days);
         expect(await getCases(client.id)).toEqual(records.map((record) => ({ ...record, endDate: new Date(endDate) })));
         expect(await getAssignments(client.id)).toEqual(before.map((assignment) => ({ ...assignment, endDate: new Date(endDate) })));

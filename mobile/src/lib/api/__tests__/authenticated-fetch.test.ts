@@ -147,6 +147,59 @@ describe("authenticatedFetch", () => {
         ]));
     });
 
+    it("uses one app session refresh generation for staggered fetch 401s", async () => {
+        const unauthorized = new Response(null, { status: 401 });
+        const refreshed = new Response(null, { status: 204 });
+        const firstReplay = Response.json({ clients: [] });
+        const secondReplay = Response.json({ notifications: [] });
+        let releaseLate401: (() => void) | undefined;
+        const late401 = new Promise<Response>((resolve) => {
+            releaseLate401 = () => resolve(unauthorized);
+        });
+        const fetchMock = jest.spyOn(global, "fetch")
+            .mockResolvedValueOnce(unauthorized)
+            .mockReturnValueOnce(late401)
+            .mockResolvedValueOnce(refreshed)
+            .mockResolvedValueOnce(firstReplay)
+            .mockImplementation(async (input) => input === "/api/auth/refresh" ? refreshed : secondReplay);
+
+        const first = authenticatedFetch("/api/clients");
+        const second = authenticatedFetch("/api/notifications");
+        const firstResponse = await first;
+        releaseLate401?.();
+
+        expect(firstResponse).toBe(firstReplay);
+        await expect(second).resolves.toBe(secondReplay);
+        expect(fetchMock.mock.calls.map(([input, init]) => [input, init?.method])).toEqual([
+            ["/api/clients", undefined],
+            ["/api/notifications", undefined],
+            ["/api/auth/refresh", "POST"],
+            ["/api/clients", undefined],
+            ["/api/notifications", undefined],
+        ]);
+    });
+
+    it("starts another app session refresh generation for a fetch sent after refresh", async () => {
+        const unauthorized = new Response(null, { status: 401 });
+        const refreshed = new Response(null, { status: 204 });
+        const firstReplay = Response.json({ clients: [] });
+        const secondReplay = Response.json({ notifications: [] });
+        const fetchMock = jest.spyOn(global, "fetch")
+            .mockImplementation(async () => { throw new Error("Unexpected fetch"); })
+            .mockResolvedValueOnce(unauthorized)
+            .mockResolvedValueOnce(refreshed)
+            .mockResolvedValueOnce(firstReplay)
+            .mockResolvedValueOnce(unauthorized)
+            .mockResolvedValueOnce(refreshed)
+            .mockResolvedValueOnce(secondReplay);
+
+        await expect(authenticatedFetch("/api/clients")).resolves.toBe(firstReplay);
+        await expect(authenticatedFetch("/api/notifications")).resolves.toBe(secondReplay);
+
+        expect(fetchMock.mock.calls.filter(([input]) => input === "/api/auth/refresh")
+            .map(([, init]) => init?.method)).toEqual(["POST", "POST"]);
+    });
+
     it("preserves the request abort signal when retrying a streaming response", async () => {
         const controller = new AbortController();
         const fetchMock = jest.spyOn(global, "fetch")

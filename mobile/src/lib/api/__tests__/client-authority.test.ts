@@ -10,6 +10,7 @@ jest.mock("@/lib/auth/invalidate-auth-user", () => ({
 }));
 jest.mock("@/lib/auth/session-refresh", () => ({
     refreshApplicationSession: jest.fn(),
+    getApplicationSessionRefreshGeneration: jest.fn(() => 0),
 }));
 jest.mock("@/lib/observability/capture-service-record-error", () => ({
     captureServiceRecordError: jest.fn(),

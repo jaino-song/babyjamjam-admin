@@ -2,7 +2,7 @@
 
 import { Fragment, useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, useSyncExternalStore, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryState } from "@tanstack/react-query";
 import {
     FETAL_TYPE_LABELS,
     findOutOfPocketPriceInfo,
@@ -18,6 +18,11 @@ import {
 import { isValidBirthdayIsoDate, normalizeBirthdayIsoDate } from "@babyjamjam/shared/utils/birthday";
 import { SERVICE_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION } from "@babyjamjam/shared/utils/contract-info-changes";
 import { getStartDateChangeStep, type StartDateChangeStep } from "@babyjamjam/shared/utils/start-date-change-step";
+import {
+    isClientEndDateChangeDecisionKind,
+    type ClientEndDateChangeDecision,
+    type ClientEndDateChangePreview,
+} from "@babyjamjam/shared/types/service-record";
 import {
     isRealIsoDate,
     resolveFieldMessage,
@@ -35,15 +40,22 @@ import {
     useVoucherPriceInfos,
     useVoucherYears,
 } from "@/hooks/useVoucherData";
-import type { ClientAllocationWrite, ClientFormData, UpdateClientDto } from "@/features/clients/types";
+import type { ClientAllocationWrite, ClientFormData, LegacyRecordBinding, UpdateClientDto } from "@/features/clients/types";
+import { clientsApi } from "@/features/clients/api/clients.api";
+import type { ClientRegistrationScope } from "@/features/clients/api/registration-scope";
 import { getActiveBranchId, useActiveBranchId } from "@/features/system-templates/branch-context";
 import type { AuthUser } from "@/hooks/useGetAuthUser";
 import { AUTH_USER_QUERY_KEY } from "@/lib/auth/query-keys";
+import { canManageBranch } from "@/lib/auth/branch-role-policy";
 import { readServiceRecordScheduleCode } from "@/features/service-records/types/admin-edit";
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
+import { serviceRecordKeys } from "@/features/service-records/hooks/keys";
 import { buildClientUpdatePayload, hasServicePeriodChange, splitEmployeeChangeFromStartDateChange } from "./client-update-payload";
+import { isEndDateOnlyChange } from "./end-date-change";
+import { endDatePreviewDraftSignature } from "./end-date-preview-draft";
+import { readFirstAllocationRecord } from "./first-allocation-record";
 import {
-    babyField, CLIENT_PROVIDER_FIELDS, CLIENT_PROVIDER_SLOTS, MAX_CLIENT_BABY_COUNT, clientProviderLabel,
+    babyField, CLIENT_PROVIDER_FIELDS, CLIENT_PROVIDER_SLOTS, MAX_CLIENT_BABY_COUNT, clientProviderLabel, clientRecordRankLabel,
     getSavedClientBabyRows, openClientBabyDraft, resolveClientBabyDraft,
     type ClientBabyField, type ClientProviderField, type ClientProviderIds,
 } from "./client-baby-allocation";
@@ -97,6 +109,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { LoadingState } from "@/components/app/ui/LoadingState";
 import { FormDialogShell } from "@/components/app/ui/FormDialogShell";
 import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
+import { ServiceRecordEditPreviewDialog } from "@/components/app/service-record/ServiceRecordEditPreviewDialog";
 import { FieldMessageText } from "@/components/app/ui/field-message";
 import {
     FormField,
@@ -158,6 +171,8 @@ const FINALIZED_SERVICE_RECORD_STATUSES = new Set<string>(["FINALIZATION_FAILED"
 const OUT_OF_POCKET_PRICE_ERROR = "자부담 요금을 불러오지 못했어요";
 const CLIENT_END_DATE_CHANGED_MESSAGE =
     "그동안 서비스 종료일이 바뀌어 저장하지 않았어요. 창을 닫고 다시 열어 최신 정보로 수정해 주세요.";
+const CLIENT_END_DATE_WITH_CAREGIVER_MESSAGE =
+    "종료일 변경과 제공인력 변경은 따로 저장해 주세요.";
 
 const PANEL_STEP_CONTENT_CLASS_NAME =
     "grid w-full grid-cols-1 gap-[calc(16px*var(--glint-ui-scale,1))] pb-[calc(24px*var(--glint-ui-scale,1))] md:grid-cols-2";
@@ -186,7 +201,7 @@ const PROVIDER_STEP = 2;
 const CLIENT_FORM_LAST_STEP_INDEX = CLIENT_FORM_STEPPER_STEPS.length - 1;
 
 type ClientFormField = "name" | "phone" | "serviceStatus" | "type" | "voucherIssuanceYear"
-    | "fetalType" | "babyCount" | ClientProviderField | ClientBabyField;
+    | "fetalType" | "babyCount" | "legacy-record-baby" | ClientProviderField | ClientBabyField;
 
 /** Text inputs that show their validation message in the label-row slot. */
 type ClientInputField =
@@ -240,6 +255,7 @@ interface ClientFormErrorState {
 interface ClientFormSession {
     open: boolean;
     clientId: number | null;
+    selectedBranchId: string | null;
     branchId: string | null;
     userId: string | null;
     branchChanged: boolean;
@@ -248,6 +264,16 @@ interface ClientFormSession {
 function normalizedBranchId(branchId: string | null | undefined): string | null {
     return branchId?.trim() || null;
 }
+
+function isSettledAuth(auth: QueryState<AuthUser | null> | undefined): boolean {
+    return auth?.status === "success" && auth.fetchStatus === "idle" && !auth.isInvalidated;
+}
+
+function firstAllocationManagerRole(user: AuthUser | null | undefined): string | null {
+    return user && canManageBranch(user) ? JSON.stringify([user.role, user.branchRole]) : null;
+}
+
+const LEGACY_RECORD_OPT_OUT = "leave-unlinked";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null;
@@ -297,7 +323,8 @@ const isUnstructuredLegacyClientError = (
 };
 
 const CLIENT_FORM_FIELDS: readonly ClientFormField[] = [
-    "name", "phone", "serviceStatus", "type", "voucherIssuanceYear", "fetalType", "babyCount", ...CLIENT_PROVIDER_FIELDS,
+    "name", "phone", "serviceStatus", "type", "voucherIssuanceYear", "fetalType", "babyCount",
+    "legacy-record-baby", ...CLIENT_PROVIDER_FIELDS,
 ];
 const SERVICE_STATUS_SAVE_ERROR = "이 상태로는 저장할 수 없습니다. 예약 상태는 [예약 확정]으로만 바꿀 수 있습니다.";
 const BOOKING_STATUS_GUIDANCE = "대기·진행·완료는 고객 상세의 [예약 확정]으로 바뀝니다.";
@@ -338,6 +365,8 @@ const fieldForProblemError = (problemError: ProblemError, submitted?: ClientAllo
             return "fetalType";
         case "/babyCount":
             return "babyCount";
+        case "/legacyRecordBinding":
+            return "legacy-record-baby";
         default:
             return undefined;
     }
@@ -359,6 +388,7 @@ const PANEL_STEP_OF_FIELD: Record<Exclude<ClientFocusField, ClientBabyField>, nu
     secondaryEmployeeId: PROVIDER_STEP,
     "provider-2": PROVIDER_STEP,
     "provider-3": PROVIDER_STEP,
+    "legacy-record-baby": PROVIDER_STEP,
     startDate: 3,
     endDate: 3,
     serviceStatus: 3,
@@ -567,12 +597,25 @@ function ClientFormContent({
     const locale = useLocale();
     const isEditMode = !!client;
     const queryClient = useQueryClient();
-    const activeBranchId = normalizedBranchId(useActiveBranchId());
+    const selectedBranchId = normalizedBranchId(useActiveBranchId());
     // The directory and calendar already load the authenticated branch. Observe
     // that authority without starting a second request or trusting the cookie alone.
     const readAuth = useCallback(() => queryClient.getQueryState<AuthUser | null>(AUTH_USER_QUERY_KEY), [queryClient]);
-    const subscribeToAuth = useCallback((onChange: () => void) => queryClient.getQueryCache().subscribe(onChange), [queryClient]);
+    const managerAuthority = useRef({ role: firstAllocationManagerRole(readAuth()?.data), revision: 0 });
+    const subscribeToAuth = useCallback((onChange: () => void) => queryClient.getQueryCache().subscribe((event) => {
+        if (event.query.queryKey[0] !== AUTH_USER_QUERY_KEY[0]) return;
+        const role = firstAllocationManagerRole(readAuth()?.data);
+        if (role !== managerAuthority.current.role) {
+            managerAuthority.current = { role, revision: managerAuthority.current.revision + 1 };
+        }
+        onChange();
+    }), [queryClient, readAuth]);
     const auth = useSyncExternalStore(subscribeToAuth, readAuth, () => undefined);
+    const authBranchId = normalizedBranchId(auth?.data?.branchId);
+    const isAutomaticBranch = !isEditMode && selectedBranchId === null;
+    const authReady = isSettledAuth(auth);
+    const automaticBranchId = authReady && auth?.data?.id ? authBranchId : null;
+    const activeBranchId = isAutomaticBranch ? automaticBranchId : selectedBranchId;
     const prefillRef = useRef(prefill);
     const appliedPrefillRef = useRef(prefill);
     useEffect(() => {
@@ -621,7 +664,11 @@ function ClientFormContent({
     const [pendingBabyRetirement, setPendingBabyRetirement] = useState<string | null>(null);
     const confirmedBabyRetirementRef = useRef<string | null>(null);
     const [isCheckingStartDate, setIsCheckingStartDate] = useState(false);
+    const [isSavingFirstAllocation, setIsSavingFirstAllocation] = useState(false);
+    const [legacyRecordChoice, setLegacyRecordChoice] = useState<{ key: string; ordinal: number } | null>(null);
+    const [legacyRecordOptOut, setLegacyRecordOptOut] = useState<{ draft: object; selected: boolean } | null>(null);
     const formId = `clients-form-${surface}`;
+    const fieldMessageId = useCallback((field: ClientInputField) => `${formId}-${field}-helper`, [formId]);
 
     const {
         phoneDigits,
@@ -659,6 +706,7 @@ function ClientFormContent({
     const fields = useFieldInputStates<ClientInputField>();
     const resetFieldStates = fields.reset;
     const [error, setError] = useState<ClientFormErrorState | null>(null);
+    const [hasEndDateServerError, setHasEndDateServerError] = useState(false);
     // Fields whose server error the user already edited away; set again by each new error.
     const [editedServerErrorFields, setEditedServerErrorFields] = useState<ClientFormField[]>([]);
     const [pendingDurationConfirmation, setPendingDurationConfirmation] = useState<string | null>(null);
@@ -666,6 +714,7 @@ function ClientFormContent({
     // It remembers the period confirmation already given so confirming does not ask for it again.
     const [pendingContractInfoChange, setPendingContractInfoChange] = useState<{
         confirmedPeriod?: string;
+        confirmedEndDateChange?: { endDate: string; decision: ClientEndDateChangeDecision; draftSignature: string };
         key: string;
         rows: ContractInfoChangeRow[];
         /** Set when the service-record document is completed too: one question covers both. */
@@ -675,12 +724,19 @@ function ClientFormContent({
     // completed, a save that changes them asks this on its own, remembering the period answer.
     const [pendingRecordDocumentChange, setPendingRecordDocumentChange] = useState<{
         confirmedPeriod?: string;
+        confirmedEndDateChange?: { endDate: string; decision: ClientEndDateChangeDecision; draftSignature: string };
         contractInfoChangeKey?: string;
         key: string;
+    } | null>(null);
+    const [pendingEndDateChange, setPendingEndDateChange] = useState<{
+        endDate: string;
+        answer: ClientEndDateChangePreview;
+        draftSignature: string;
     } | null>(null);
     const [pendingStartDateChange, setPendingStartDateChange] = useState<{
         id: number;
         dto: UpdateClientDto;
+        firstAllocationKey: string | null;
         lock: StartDateLock;
         step: StartDateChangeStep;
     } | null>(null);
@@ -700,12 +756,12 @@ function ClientFormContent({
     const fourthEmployeeTriggerRef = useRef<HTMLButtonElement>(null);
     const providerTriggerRefs = [primaryEmployeeTriggerRef, secondaryEmployeeTriggerRef, thirdEmployeeTriggerRef, fourthEmployeeTriggerRef] as const;
     const pendingFieldFocusRef = useRef<ClientFocusField | null>(null);
-    const [isEmployeeDialogOpen, setIsEmployeeDialogOpen] = useState(false);
-    const [employeeDialogTarget, setEmployeeDialogTarget] = useState<"primary" | "secondary" | null>(null);
+    const [employeeDialogTarget, setEmployeeDialogTarget] = useState<ProviderSlot | null>(null);
     const contentRef = useRef<HTMLDivElement>(null);
     const formSessionRef = useRef<ClientFormSession>({
         open: false,
         clientId: null,
+        selectedBranchId: null,
         branchId: null,
         userId: null,
         branchChanged: false,
@@ -776,7 +832,9 @@ function ClientFormContent({
 
     const focusField = useCallback((field: ClientFocusField) => {
         const fieldStep = clientFieldStep(field);
-        if (surface === "panel" && activeStep !== fieldStep) {
+        // The panel may have left the contract step while the date save was in flight.
+        const needsStepChange = field === "endDate" ? endDateInputRef.current === null : activeStep !== fieldStep;
+        if (surface === "panel" && needsStepChange) {
             pendingFieldFocusRef.current = field;
             setActiveStep(fieldStep);
             return;
@@ -792,6 +850,13 @@ function ClientFormContent({
         pendingFieldFocusRef.current = null;
         fieldFocusTargetRef(field).current?.focus();
     }, [activeStep, fieldFocusTargetRef, surface]);
+
+    useEffect(() => {
+        if (!hasEndDateServerError) return;
+
+        // Scroll after the message renders and any pending panel focus is applied.
+        document.getElementById(fieldMessageId("endDate"))?.scrollIntoView?.({ block: "nearest" });
+    }, [hasEndDateServerError, fieldMessageId]);
 
     // Track if prices were manually edited
     const [pricesManuallyEdited, setPricesManuallyEdited] = useState(false);
@@ -1136,11 +1201,15 @@ function ClientFormContent({
         }
         const sessionClientId = client?.id ?? null;
         if (formSessionRef.current.open && formSessionRef.current.clientId === sessionClientId) return;
-        const branchId = normalizedBranchId(getActiveBranchId());
+        const selectedBranchId = normalizedBranchId(getActiveBranchId());
         const user = readAuth()?.data;
+        const userBranchId = normalizedBranchId(user?.branchId);
+        const isAutomaticRegistration = sessionClientId === null && selectedBranchId === null;
+        // Keep the cached identity across revalidation. Save still requires settled auth.
+        const branchId = isAutomaticRegistration && user?.id ? userBranchId : selectedBranchId;
         formSessionRef.current = {
-            open: true, clientId: sessionClientId, branchId,
-            userId: branchId && normalizedBranchId(user?.branchId) === branchId ? user?.id ?? null : null,
+            open: true, clientId: sessionClientId, selectedBranchId, branchId,
+            userId: isAutomaticRegistration || (branchId !== null && userBranchId === branchId) ? user?.id ?? null : null,
             branchChanged: false,
         };
         if (open) {
@@ -1255,13 +1324,17 @@ function ClientFormContent({
                 setPendingBabyRetirement(null);
                 confirmedBabyRetirementRef.current = null;
                 setIsCheckingStartDate(false);
+                setIsSavingFirstAllocation(false);
+                setLegacyRecordChoice(null);
                 setEditedServerErrorFields([]);
                 setError(null);
+                setHasEndDateServerError(false);
                 resetFieldStates();
                 pendingFieldFocusRef.current = null;
                 setPendingDurationConfirmation(null);
                 setPendingContractInfoChange(null);
                 setPendingRecordDocumentChange(null);
+                setPendingEndDateChange(null);
                 setPendingStartDateChange(null);
             });
         }
@@ -1270,14 +1343,20 @@ function ClientFormContent({
     useLayoutEffect(() => {
         const session = formSessionRef.current;
         if (!session.open) return;
-        if (normalizedBranchId(getActiveBranchId()) !== session.branchId) session.branchChanged = true;
+        if (normalizedBranchId(getActiveBranchId()) !== session.selectedBranchId) session.branchChanged = true;
+        // Only a registration opened without a cached identity can bind later.
+        if (!session.branchChanged && session.clientId === null && session.selectedBranchId === null
+            && session.branchId === null && session.userId === null && automaticBranchId) {
+            session.branchId = automaticBranchId;
+            session.userId = auth?.data?.id ?? null;
+        }
         if (auth?.status !== "success") return;
         if (session.userId && (auth.data?.id !== session.userId || normalizedBranchId(auth.data?.branchId) !== session.branchId)) {
             session.branchChanged = true;
         } else if (session.branchId && normalizedBranchId(auth.data?.branchId) === session.branchId) {
             session.userId = auth.data?.id ?? null;
         }
-    }, [activeBranchId, auth, client?.id, open]);
+    }, [selectedBranchId, automaticBranchId, auth, client?.id, open]);
 
     // The contract candidate request can finish after the dialog has opened.
     // Apply that first late result while the create form is still untouched.
@@ -1381,11 +1460,13 @@ function ClientFormContent({
     });
     const allocationRules = allocationDraft.rules;
     const session = formSessionRef.current;
-    const authBranchId = normalizedBranchId(auth?.data?.branchId);
-    const branchChanged = session.open && (session.branchChanged || activeBranchId !== session.branchId
+    const branchChanged = session.open && (session.branchChanged || selectedBranchId !== session.selectedBranchId
         || (session.userId !== null && auth?.status === "success"
             && (auth.data?.id !== session.userId || authBranchId !== session.branchId)));
     const canEditAllocation = Boolean(activeBranchId && !branchChanged && (!auth || authBranchId === activeBranchId));
+    const registrationScope = isAutomaticBranch && canEditAllocation && activeBranchId && auth?.data?.id
+        ? { branchId: activeBranchId, userId: auth.data.id } : undefined;
+    const isProviderSearchBlocked = branchChanged || (isAutomaticBranch && !registrationScope);
     const hasSavedAllocation = allocationSnapshot?.fetalConfirmation === "CONFIRMED";
     const savedAllocation = hasSavedAllocation ? allocationSnapshot : null;
     const readOnlyAllocation = canEditAllocation ? null : savedAllocation;
@@ -1405,6 +1486,96 @@ function ClientFormContent({
     const areVoucherControlsLocked = Boolean(readOnlyAllocation) || branchChanged;
 
     const babyCopy = (key: string) => t(locale, `clients.form.baby-record.${key}`);
+
+    const firstAllocationClientId = open && client && initializedEditClientId === client.id
+        && allocationSnapshot?.bookingConfirmedAt && allocationSnapshot.serviceStatus === "active"
+        && !hasSavedAllocation && shouldWriteAllocation
+        && allocationDraft.allocation.status === "resolved" && allocationDraft.allocation.babyCount > 1
+        ? client.id : null;
+    const managerRole = firstAllocationManagerRole(auth?.data);
+    const managerRevision = managerAuthority.current.revision;
+    const hasCurrentManagerAuthority = () => managerRevision === managerAuthority.current.revision &&
+        firstAllocationManagerRole(readAuth()?.data) === managerRole;
+    const recordCheckClientId = managerRole === null ? null : firstAllocationClientId;
+    const firstAllocationRecord = useQuery({
+        queryKey: [...serviceRecordKeys.clientOverview(recordCheckClientId, undefined, activeBranchId),
+            "first-allocation", session.userId, managerRole, managerRevision],
+        enabled: recordCheckClientId !== null && authReady && Boolean(session.userId),
+        staleTime: 0,
+        retry: false,
+        queryFn: ({ signal }) => {
+            if (recordCheckClientId === null) throw new Error("No service record to check");
+            return readFirstAllocationRecord(recordCheckClientId, () => {
+                if (signal.aborted || !canWriteInSession(session) || !hasCurrentManagerAuthority()) {
+                    throw new Error("Client edit scope changed");
+                }
+            }, signal);
+        },
+    });
+    const checkedRecord = recordCheckClientId === null ? null : firstAllocationRecord.data;
+    const legacyRecord = checkedRecord?.currentPrimary ? checkedRecord : null;
+    const openingForm = formDataBaselineRef.current;
+    const legacySecondaryChanged = Boolean(legacyRecord && providerIds[1] !== openingForm.secondaryEmployeeId);
+    const legacyPeriodChanged = Boolean(legacyRecord && (
+        hasServicePeriodChange(openingForm, formData) || formData.serviceStatus !== openingForm.serviceStatus ||
+        formData.allowSaturdayService !== openingForm.allowSaturdayService ||
+        formData.allowSundayService !== openingForm.allowSundayService ||
+        formData.allowHolidayService !== openingForm.allowHolidayService
+    ));
+    const legacyRecordOptions = legacyRecord?.currentPrimary?.employeeId === providerIds[0]
+        && !legacySecondaryChanged
+        ? allocationDraft.rows.flatMap((row, index) => row.providerSlot === 0 && row.employeeId === providerIds[0]
+            ? [{ value: String(row.ordinal), label: `${clientRecordRankLabel(index + 1, locale)} · ${clientProviderLabel(0, locale)}` }]
+            : [])
+        : [];
+    const firstAllocationDraftKey = firstAllocationClientId === null ? null : JSON.stringify([
+        firstAllocationClientId, activeBranchId, session.userId, managerRole, managerRevision, allocationSnapshot?.allocationVersion,
+        formData.type, legacyPeriodChanged, checkedRecord ?? null, allocationDraft.payload,
+    ]);
+    // Discard consent as soon as its record or allocation changes, even if the
+    // operator subsequently restores the previous values.
+    if (legacyRecordChoice && legacyRecordChoice.key !== firstAllocationDraftKey) setLegacyRecordChoice(null);
+    const boundBabyOrdinal = legacyRecordChoice?.key === firstAllocationDraftKey &&
+        legacyRecordOptions.some(({ value }) => value === String(legacyRecordChoice.ordinal))
+        ? legacyRecordChoice.ordinal : undefined;
+
+    const isFirstAllocationRecordLoading = !authReady || firstAllocationRecord.isPending || firstAllocationRecord.isFetching;
+    const isFirstAllocationRecordUnavailable = firstAllocationRecord.isError || firstAllocationRecord.isPaused ||
+        firstAllocationRecord.isPlaceholderData;
+    const hasLegacyRecordChoice = Boolean(legacyRecord && legacyRecordOptions.length > 0);
+    const canOfferLegacyOptOut = recordCheckClientId !== null && authReady && Boolean(session.userId) &&
+        boundBabyOrdinal !== undefined && !isFirstAllocationRecordUnavailable && !legacyPeriodChanged &&
+        client?.allocationVersion === allocationSnapshot?.allocationVersion;
+    const legacyOptOutDraft = useMemo(() => canOfferLegacyOptOut
+        ? { session, firstAllocationDraftKey, formData, babyDraft, boundBabyOrdinal } : null,
+    [canOfferLegacyOptOut, session, firstAllocationDraftKey, formData, babyDraft, boundBabyOrdinal]);
+    // Use the draft identity so a late rejection cannot authorize an edited and then restored draft.
+    const canOptOut = legacyRecordOptOut !== null && legacyRecordOptOut.draft === legacyOptOutDraft;
+    if (legacyRecordOptOut && !canOptOut) setLegacyRecordOptOut(null);
+    const optsOut = canOptOut && legacyRecordOptOut.selected;
+    const legacyRecordBinding: LegacyRecordBinding | undefined = !optsOut && legacyRecord && boundBabyOrdinal !== undefined
+        ? { caseId: legacyRecord.caseId, babyOrdinal: boundBabyOrdinal }
+        : undefined;
+    const firstAllocationSaveKey = firstAllocationDraftKey === null
+        ? null : `${firstAllocationDraftKey}:${optsOut ? LEGACY_RECORD_OPT_OUT : legacyRecordBinding?.babyOrdinal ?? ""}`;
+    const firstAllocationSaveKeyRef = useRef(firstAllocationSaveKey);
+    const legacyOptOutDraftRef = useRef(legacyOptOutDraft);
+    useLayoutEffect(() => {
+        firstAllocationSaveKeyRef.current = firstAllocationSaveKey;
+        legacyOptOutDraftRef.current = legacyOptOutDraft;
+    }, [firstAllocationSaveKey, legacyOptOutDraft]);
+
+    const endDateDraftSignature = endDatePreviewDraftSignature({
+        formData, babyDraft, voucherYear, boundBabyOrdinal, optsOut,
+    });
+    const endDateDraftSignatureRef = useRef(endDateDraftSignature);
+    useLayoutEffect(() => {
+        endDateDraftSignatureRef.current = endDateDraftSignature;
+    }, [endDateDraftSignature]);
+
+    const firstAllocationNeedsAttention = recordCheckClientId !== null &&
+        (isFirstAllocationRecordLoading || isFirstAllocationRecordUnavailable || (legacyRecord && !legacyRecordBinding && !optsOut));
+    const showLegacyRecordLoading = isFirstAllocationRecordLoading && (!hasLegacyRecordChoice || !isSavingFirstAllocation);
 
     const getAllocationProblem = (): { field: ClientFormField; text: string } | undefined => {
         if (!shouldWriteAllocation) return;
@@ -1483,6 +1654,7 @@ function ClientFormContent({
             const held = holdServicePeriod(formData.startDate ?? "", value, serviceDays);
             if (held) heldServicePeriodRef.current = held;
             setIsEndDateUnsupported(false);
+            setHasEndDateServerError(false);
         }
         fields.onChange(field, inputValueOf(field), value);
         handleChange(field, value);
@@ -1540,6 +1712,10 @@ function ClientFormContent({
             serverFieldMessages[field] = { tone: "error", text: field === "serviceStatus" && isEditMode ? SERVICE_STATUS_SAVE_ERROR : fieldError.detail };
         }
     }
+    const legacyRecordDescription = [
+        serverFieldMessages["legacy-record-baby"] && `${formId}-legacy-record-error`,
+        canOptOut && `${formId}-legacy-record-opt-out`,
+    ].filter(Boolean).join(" ") || undefined;
     const allocationFieldMessage = (field: ClientFormField): FieldMessageView | null =>
         serverFieldMessages[field] ?? (allocationValidated && allocationProblem?.field === field
             ? { tone: "error", text: allocationProblem.text } : null);
@@ -1547,6 +1723,8 @@ function ClientFormContent({
         && (!isEditMode || hasSavedAllocation || wantsAllocation);
     const summaryErrorEntries = formErrorEntries.filter(({ field }) =>
         field === undefined
+        || (field === "legacy-record-baby" && (recordCheckClientId === null || !hasLegacyRecordChoice ||
+            isFirstAllocationRecordUnavailable || showLegacyRecordLoading))
         || (field.startsWith("baby-") && (!showsRecordOwners || !allocationDraft.rows.some((row) => row.field === field)))
         || (!formData.voucherClient && (field === "type" || field === "voucherIssuanceYear" || field === "fetalType" || field === "babyCount")),
     );
@@ -1554,23 +1732,31 @@ function ClientFormContent({
     const inputFieldMessages = Object.fromEntries(
         CLIENT_INPUT_FIELDS.map((field) => [
             field,
-            (isClientFormField(field) ? serverFieldMessages[field] : undefined) ?? resolveInputFieldMessage(field),
+            field === "endDate" && hasEndDateServerError
+                ? { tone: "error", text: t(locale, "clients.form.error-end-date-before-submitted-record") }
+                : (isClientFormField(field) ? serverFieldMessages[field] : undefined) ?? resolveInputFieldMessage(field),
         ]),
     ) as Record<ClientInputField, FieldMessageView | null>;
 
     const getFirstProblemField = (candidates: readonly ClientInputField[]): ClientInputField | undefined =>
         candidates.find((field) => resolveInputFieldMessage(field, true)?.tone === "error");
 
-    const fieldMessageId = (field: ClientInputField) => `clients-form-${surface}-${field}-helper`;
-
-    /** The label-row slot content for a field, or null while it has nothing to say. */
-    const renderFieldMessage = (field: ClientInputField, dataComponent: string) => {
+    /** The field message for this placement, or null when it belongs elsewhere or is absent. */
+    const renderFieldMessage = (
+        field: ClientInputField,
+        dataComponent: string,
+        placement: "above" | "underneath" = "above",
+    ) => {
+        const messagePlacement = field === "endDate" && hasEndDateServerError ? "underneath" : "above";
+        if (placement !== messagePlacement) return null;
         const message = inputFieldMessages[field];
         return message ? (
             <FieldMessageText
                 id={fieldMessageId(field)}
                 data-component={dataComponent}
                 tone={message.tone}
+                placement={placement}
+                className={placement === "underneath" ? "scroll-mb-3" : undefined}
             >
                 {message.text}
             </FieldMessageText>
@@ -1642,14 +1828,6 @@ function ClientFormContent({
 
     const renderProviderFields = (sectionBase: string) => (
         <>
-            {canEditAllocation && allocationRules && (
-                <div data-component={`${sectionBase}_voucher-summary`} className="col-span-full">
-                    <span className="text-sm font-semibold text-v3-text-muted">
-                        {[formData.type, allocationDraft.option?.label, babyCopy("capacity").replace("{count}", String(providerCapacity))]
-                            .filter(Boolean).join(" · ")}
-                    </span>
-                </div>
-            )}
             {CLIENT_PROVIDER_SLOTS.map((slot) => {
                 const field = CLIENT_PROVIDER_FIELDS[slot];
                 const fieldBase = `${sectionBase}_provider-${slot}`;
@@ -1657,13 +1835,13 @@ function ClientFormContent({
                 const message = allocationFieldMessage(field);
                 const historicalEmployee = slot === 0 || slot === 1 ? historicalStaff?.[slot] : undefined;
                 const savedExtraProvider = slot >= 2 ? readOnlyAllocation?.providers?.find((provider) => provider.slot === slot) : undefined;
-                const manualTarget = !formData.voucherClient && (slot === 0 || slot === 1)
-                    ? slot === 0 ? "primary" : "secondary" : null;
-                return slot < providerCapacity && !historicalEmployee && (!readOnlyAllocation || slot < 2) ? (
+                if (slot >= Math.max(2, providerCapacity) && !savedExtraProvider && message === null) return null;
+                return !isProviderSearchBlocked && slot < providerCapacity && !historicalEmployee && (!readOnlyAllocation || slot < 2) ? (
                     <EmployeeAutocomplete
                         key={slot}
                         data-component={fieldBase}
                         refreshOnMount
+                        registrationScope={registrationScope}
                         value={providerIds[slot]}
                         onChange={(id) => changeProvider(slot, id)}
                         label={label}
@@ -1671,8 +1849,8 @@ function ClientFormContent({
                             const id = providerIds[other];
                             return other !== slot && other < providerCapacity && id !== null ? [id] : [];
                         })}
-                        allowManualEntry={manualTarget !== null}
-                        onManualEntry={manualTarget ? () => openEmployeeDialog(manualTarget) : undefined}
+                        allowManualEntry
+                        onManualEntry={() => setEmployeeDialogTarget(slot)}
                         error={message !== null}
                         helperText={message?.text}
                         triggerButtonRef={providerTriggerRefs[slot]}
@@ -1694,6 +1872,7 @@ function ClientFormContent({
             })}
             {(showsRecordOwners || readOnlyAllocation?.babies?.length) ? (
                     <ClientBabyRecordOwners
+                        registrationScope={registrationScope}
                         base={`${sectionBase}_records`}
                         idPrefix={formId}
                         locale={locale}
@@ -1704,6 +1883,79 @@ function ClientFormContent({
                         onChange={readOnlyAllocation ? undefined : changeRecordOwner}
                     />
                 ) : null}
+            {recordCheckClientId !== null && (isFirstAllocationRecordLoading || isFirstAllocationRecordUnavailable || checkedRecord) && (
+                <div className="col-span-full"
+                    id={showLegacyRecordLoading && !isFirstAllocationRecordUnavailable ? `${formId}-legacy-record-baby` : undefined}
+                    tabIndex={showLegacyRecordLoading && !isFirstAllocationRecordUnavailable ? -1 : undefined}
+                    aria-label={showLegacyRecordLoading && !isFirstAllocationRecordUnavailable ? babyCopy("legacy-loading") : undefined}
+                    data-component={`${sectionBase}_legacy-record`} data-slot="legacy-record">
+                    {isFirstAllocationRecordUnavailable ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                            <FormHelperText role="status" data-component={`${sectionBase}_legacy-record_read-error`}>
+                                {babyCopy("legacy-read-failed")}
+                            </FormHelperText>
+                            <Button type="button" size="sm" variant="outline" disabled={isSubmitting}
+                                id={`${formId}-legacy-record-baby`} loading={firstAllocationRecord.isFetching}
+                                data-component={`${sectionBase}_legacy-record_retry`}
+                                onClick={() => void firstAllocationRecord.refetch()}>
+                                {babyCopy("legacy-retry")}
+                            </Button>
+                        </div>
+                    ) : showLegacyRecordLoading ? (
+                        <LoadingState inline size="sm" label={babyCopy("legacy-loading")}
+                            data-component={`${sectionBase}_legacy-record_loading`} />
+                    ) : !legacyRecord ? (
+                        <FormHelperText role="status" data-component={`${sectionBase}_legacy-record_unlinked`}>
+                            {babyCopy("legacy-unlinked")}
+                        </FormHelperText>
+                    ) : legacyRecordOptions.length === 0 ? (
+                        <FormHelperText id={`${formId}-legacy-record-baby`} tabIndex={-1}
+                            role="status" tone="error" data-component={`${sectionBase}_legacy-record_owner-required`}>
+                            {babyCopy(legacySecondaryChanged ? "legacy-secondary-unchanged" : "legacy-primary-required")}
+                        </FormHelperText>
+                    ) : (
+                        <FormField data-component={`${sectionBase}_legacy-record_baby`}
+                            htmlFor={`${formId}-legacy-record-baby`} label={babyCopy("legacy-baby-label")}>
+                            <FormNativeSelect data-component={`${sectionBase}_legacy-record_baby_control`}
+                                id={`${formId}-legacy-record-baby`}
+                                aria-required="true"
+                                aria-invalid={serverFieldMessages["legacy-record-baby"] ? true : undefined}
+                                aria-describedby={legacyRecordDescription}
+                                disabled={isSubmitting || isFirstAllocationRecordLoading}
+                                value={optsOut ? LEGACY_RECORD_OPT_OUT : String(legacyRecordBinding?.babyOrdinal ?? "")}
+                                options={canOptOut ? [...legacyRecordOptions, {
+                                    value: LEGACY_RECORD_OPT_OUT, label: babyCopy("legacy-opt-out"),
+                                }] : legacyRecordOptions}
+                                placeholder={babyCopy("legacy-select-baby")}
+                                onValueChange={(value) => {
+                                    if (!firstAllocationDraftKey || submissionInFlightRef.current) return;
+                                    if (value === LEGACY_RECORD_OPT_OUT) {
+                                        if (!canOptOut || isFirstAllocationRecordLoading || !canWriteInSession(session) ||
+                                            !hasCurrentManagerAuthority()) return;
+                                        setLegacyRecordOptOut({ ...legacyRecordOptOut, selected: true });
+                                    } else {
+                                        if (!legacyRecordOptions.some((option) => option.value === value)) return;
+                                        setLegacyRecordChoice({ key: firstAllocationDraftKey, ordinal: Number(value) });
+                                        if (optsOut) setLegacyRecordOptOut({ ...legacyRecordOptOut, selected: false });
+                                    }
+                                    clearServerField("legacy-record-baby");
+                                }} />
+                            {serverFieldMessages["legacy-record-baby"] && (
+                                <FormHelperText id={`${formId}-legacy-record-error`} tone="error"
+                                    data-component={`${sectionBase}_legacy-record_baby_error`}>
+                                    {serverFieldMessages["legacy-record-baby"].text}
+                                </FormHelperText>
+                            )}
+                            {canOptOut && (
+                                <FormHelperText id={`${formId}-legacy-record-opt-out`}
+                                    data-component={`${sectionBase}_legacy-record_baby_opt-out-guidance`}>
+                                    {babyCopy("legacy-opt-out-guidance")}
+                                </FormHelperText>
+                            )}
+                        </FormField>
+                    )}
+                </div>
+            )}
         </>
     );
 
@@ -1732,27 +1984,9 @@ function ClientFormContent({
         };
     };
 
-    const openEmployeeDialog = (target: "primary" | "secondary") => {
-        setEmployeeDialogTarget(target);
-        setIsEmployeeDialogOpen(true);
-    };
-
-    const handleEmployeeDialogClose = () => {
-        setIsEmployeeDialogOpen(false);
-        setEmployeeDialogTarget(null);
-    };
-
     const handleEmployeeCreated = (newEmployee: Employee) => {
         setHasUserEditedSinceOpen(true);
-        setFormData(prev => {
-            if (employeeDialogTarget === "primary") {
-                return { ...prev, primaryEmployeeId: newEmployee.id };
-            }
-            if (employeeDialogTarget === "secondary") {
-                return { ...prev, secondaryEmployeeId: newEmployee.id };
-            }
-            return prev;
-        });
+        if (employeeDialogTarget !== null) changeProvider(employeeDialogTarget, newEmployee.id);
     };
 
     // Handle manual price changes
@@ -1782,11 +2016,21 @@ function ClientFormContent({
         setTimeout(scrollToTop, 0);
     };
 
-    const setMutationError = (cause: unknown, options: { endDateGuardSent?: boolean; allocation?: ClientAllocationWrite } = {}) => {
+    const setMutationError = (cause: unknown, options: {
+        endDateGuardSent?: boolean;
+        allocation?: ClientAllocationWrite;
+        rejectedBindingDraft?: object;
+    } = {}) => {
         const normalized = normalizeApiError(cause, {
             locale: locale === "en" ? "en-US" : "ko-KR",
             operation: "mutation",
         });
+
+        if (normalized.status === 409 && normalized.problem?.code === "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION") {
+            setHasEndDateServerError(true);
+            focusField("endDate");
+            return;
+        }
 
         // The save carried the end date this form was opened with and the backend found it moved.
         if (
@@ -1796,6 +2040,20 @@ function ClientFormContent({
         ) {
             setError({
                 message: CLIENT_END_DATE_CHANGED_MESSAGE,
+                fieldErrors: [],
+                requestId: normalized.problem.requestId,
+                outcome: normalized.outcome,
+            });
+            return;
+        }
+
+        if (
+            normalized.status === 409
+            && normalized.problem?.code === "REQUEST_CONFLICT"
+            && normalized.problem.errors?.some(({ pointer }) => pointer === "/endDateChange")
+        ) {
+            setError({
+                message: CLIENT_END_DATE_WITH_CAREGIVER_MESSAGE,
                 fieldErrors: [],
                 requestId: normalized.problem.requestId,
                 outcome: normalized.outcome,
@@ -1828,6 +2086,12 @@ function ClientFormContent({
         const fieldErrors = normalized.problem?.errors ?? [];
         const isStaleAllocation = normalized.status === 409 &&
             fieldErrors.some(({ pointer }) => pointer === "/expectedAllocationVersion");
+        if (options.rejectedBindingDraft && normalized.problem?.status === 409 && !isStaleAllocation &&
+            !normalized.canceled && normalized.outcome !== "UNKNOWN" && normalized.outcome !== "PARTIALLY_APPLIED" &&
+            normalized.recovery?.action !== "CHECK_STATUS" &&
+            fieldErrors.some(({ pointer }) => pointer === "/legacyRecordBinding")) {
+            setLegacyRecordOptOut({ draft: options.rejectedBindingDraft, selected: false });
+        }
         const mappedFields = fieldErrors
             .map((fieldError) => fieldForProblemError(fieldError, options.allocation))
             .filter((field): field is ClientFormField => field !== undefined);
@@ -1849,11 +2113,18 @@ function ClientFormContent({
         if (!error) return;
 
         const timer = setTimeout(() => {
+            if (error.fieldErrors.some((fieldError) => fieldForProblemError(fieldError) === "legacy-record-baby")) {
+                const choice = fieldFocusTargetRef("legacy-record-baby").current;
+                if (choice) {
+                    choice.focus();
+                    return;
+                }
+            }
             summaryRef.current?.focus({ preventScroll: true });
             scrollToTop();
         }, 0);
         return () => clearTimeout(timer);
-    }, [error]);
+    }, [error, fieldFocusTargetRef]);
 
     const handleStepChange = (nextStep: number) => {
         setActiveStep(nextStep);
@@ -1864,35 +2135,62 @@ function ClientFormContent({
     // 종료일을 계산하지 못한 채(지원하지 않는 연도)로도 저장하지 않아요. 직접 입력하거나 기간을 바꾸면 풀려요.
     const isCalendarBlockingSubmit = (!isCalendarReady || isEndDateUnsupported) && !isLegacyNoopEdit;
 
-    const isCurrentSession = (session: ClientFormSession) => {
+    function isCurrentSession(session: ClientFormSession): session is ClientFormSession & ClientRegistrationScope {
         if (!session.open || session !== formSessionRef.current || !session.branchId || session.branchChanged) return false;
-        if (session.branchId !== normalizedBranchId(getActiveBranchId())) {
+        if (session.selectedBranchId !== normalizedBranchId(getActiveBranchId())) {
             session.branchChanged = true;
             return false;
         }
-        const user = readAuth()?.data;
-        return Boolean(session.userId) && user?.id === session.userId
-            && normalizedBranchId(user?.branchId) === session.branchId;
-    };
-
-    const canWriteInSession = (session: ClientFormSession) => {
-        if (!isCurrentSession(session)) return false;
         const current = readAuth();
-        return current?.status === "success" && current.fetchStatus === "idle"
-            && !current.isInvalidated;
+        const user = current?.data;
+        if (current?.status === "success" && session.userId
+            && (user?.id !== session.userId || normalizedBranchId(user?.branchId) !== session.branchId)) {
+            session.branchChanged = true;
+        }
+        return !session.branchChanged && Boolean(session.userId) && user?.id === session.userId
+            && normalizedBranchId(user?.branchId) === session.branchId;
+    }
+
+    function canWriteInSession(session: ClientFormSession): session is ClientFormSession & ClientRegistrationScope {
+        return isCurrentSession(session) && isSettledAuth(readAuth());
+    }
+
+    const isFirstAllocationSaveCurrent = (expectedKey: string, session: ClientFormSession) =>
+        canWriteInSession(session) && expectedKey === firstAllocationSaveKey &&
+        expectedKey === firstAllocationSaveKeyRef.current && hasCurrentManagerAuthority() &&
+        (!optsOut || legacyOptOutDraft === legacyOptOutDraftRef.current);
+
+    const recheckFirstAllocation = async (expectedKey: string, session: ClientFormSession) => {
+        if (isFirstAllocationSaveCurrent(expectedKey, session)) {
+            if (managerRole === null) return true;
+            const result = await firstAllocationRecord.refetch();
+            if (result.isSuccess && !result.isPaused && !result.isPlaceholderData &&
+                isFirstAllocationSaveCurrent(expectedKey, session) &&
+                JSON.stringify(result.data) === JSON.stringify(checkedRecord ?? null)) return true;
+        }
+        if (!isCurrentSession(session) || !hasCurrentManagerAuthority()) return false;
+        setLegacyRecordChoice(null);
+        setLegacyRecordOptOut(null);
+        setErrorAndScroll(babyCopy("legacy-changed"));
+        focusField("legacy-record-baby");
+        return false;
     };
 
     const handleSubmit = async (
         confirmedPeriod?: string,
         confirmedContractInfoChangeKey?: string,
         confirmedRecordDocumentChangeKey?: string,
+        confirmedEndDateChange?: { endDate: string; decision: ClientEndDateChangeDecision; draftSignature: string },
     ) => {
+        // Match the draft used to build the PATCH, even if the calendar refresh waits.
+        const submittedDraftSignature = endDateDraftSignature;
         const session = formSessionRef.current;
         if (submissionInFlightRef.current || error?.outcome === "UNKNOWN" || isCalendarBlockingSubmit
             || (isEditMode && initializedEditClientId !== client?.id)
             || (wantsAllocation && !canEditAllocation)
             || !canWriteInSession(session)) return;
         clearFormError();
+        setHasEndDateServerError(false);
 
         if (isLegacyNoopEdit && client) {
             submissionInFlightRef.current = true;
@@ -1932,6 +2230,14 @@ function ClientFormContent({
             setErrorAndScroll(babyCopy("stale"));
             return;
         }
+        if (legacyPeriodChanged && !isFirstAllocationRecordLoading && !isFirstAllocationRecordUnavailable) {
+            setErrorAndScroll(babyCopy("legacy-period-unchanged"));
+            return;
+        }
+        if (firstAllocationNeedsAttention) {
+            focusField("legacy-record-baby");
+            return;
+        }
         if (allocation && allocationDraft.retiringBabies.length > 0) {
             const retirementKey = JSON.stringify([formData.type, allocation.fetalType, allocation.babyCount]);
             if (confirmedBabyRetirementRef.current !== retirementKey) {
@@ -1960,8 +2266,12 @@ function ClientFormContent({
         let endDateGuardSent = false;
         try {
             submissionInFlightRef.current = true;
+            // A new bound attempt needs its own definite rejection before offering the choice again.
+            if (canOptOut && !optsOut) setLegacyRecordOptOut(null);
+            if (firstAllocationSaveKey !== null) setIsSavingFirstAllocation(true);
             const fresh = await refreshForSave();
             if (!canWriteInSession(session)) return;
+            if (firstAllocationSaveKey !== null && !isFirstAllocationSaveCurrent(firstAllocationSaveKey, session)) return;
             setCalendarRefreshFailed(!fresh.ok);
             if (!fresh.ok) return;
             const freshServiceCalendar = fresh.calendar.withServiceDays(serviceDays);
@@ -1986,6 +2296,7 @@ function ClientFormContent({
                 setPendingDurationConfirmation(null);
                 setPendingContractInfoChange(null);
                 setPendingRecordDocumentChange(null);
+                setPendingEndDateChange(null);
                 setErrorAndScroll(t(locale, "common.calendar-changed-before-save"));
                 return;
             }
@@ -2001,7 +2312,60 @@ function ClientFormContent({
             // say, an address.
             const writesServicePeriod = !(isEditMode && client)
                 || hasServicePeriodChange(formDataBaselineRef.current, formData);
-            const hasDurationMismatch = writesServicePeriod
+            const baseline = getEffectiveBaseline();
+            const allocationVersion = allocationSnapshot?.allocationVersion;
+            const needsEndDatePreview = isEditMode && client
+                && isEndDateOnlyChange(baseline, formData) && !(allocation && allocationVersion);
+            const endDateChange = needsEndDatePreview && confirmedEndDateChange?.endDate === normalizedEndDate
+                && confirmedEndDateChange.draftSignature === submittedDraftSignature
+                ? confirmedEndDateChange.decision : undefined;
+            const requestEndDatePreview = async (id: number, stale?: {
+                cause: unknown;
+                decisionKey: string;
+            }): Promise<boolean> => {
+                setIsCheckingStartDate(true);
+                let answer: ClientEndDateChangePreview;
+                try {
+                    ({ data: answer } = await clientsApi.previewEndDateChange(id, {
+                        endDate: normalizedEndDate,
+                        expectedEndDate: baseline.endDate || null,
+                    }));
+                } catch (cause: unknown) {
+                    if (!isCurrentSession(session)) return false;
+                    if (endDateDraftSignatureRef.current !== submittedDraftSignature) return false;
+                    setPendingDurationConfirmation(null);
+                    const normalized = normalizeApiError(cause, { operation: "read" });
+                    if (normalized.problem?.code === "SERVICE_RECORD_WRITE_TARGET_CHANGED") {
+                        setMutationError(cause, { endDateGuardSent: true });
+                    } else {
+                        setErrorAndScroll(normalized.message);
+                    }
+                    return false;
+                } finally {
+                    if (session === formSessionRef.current) setIsCheckingStartDate(false);
+                }
+                if (!canWriteInSession(session)) return false;
+                if (endDateDraftSignatureRef.current !== submittedDraftSignature) return false;
+                if (stale && (answer.kind === "NONE" || answer.decisionKey === stale.decisionKey)) {
+                    setMutationError(stale.cause, { endDateGuardSent: true });
+                    return false;
+                }
+                if (answer.kind === "NONE") return true;
+                setPendingDurationConfirmation(null);
+                if (answer.kind === "REFUSED" && !answer.preview) {
+                    if (answer.refusal?.code === "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION") {
+                        setHasEndDateServerError(true);
+                        focusField("endDate");
+                    } else if (answer.refusal) setErrorAndScroll(`${answer.refusal.title}. ${answer.refusal.detail}`);
+                    else setErrorAndScroll(normalizeApiError(null, { operation: "read" }).message);
+                } else {
+                    setPendingEndDateChange({ endDate: normalizedEndDate, answer, draftSignature: submittedDraftSignature });
+                }
+                return false;
+            };
+            if (needsEndDatePreview && !endDateChange && !(await requestEndDatePreview(client.id))) return;
+
+            const hasDurationMismatch = !endDateChange && writesServicePeriod
                 && businessDays !== null
                 && Number.isSafeInteger(formData.duration)
                 && (formData.duration ?? 0) > 0
@@ -2018,6 +2382,7 @@ function ClientFormContent({
                 ? { allowBusinessDayMismatch: true }
                 : {};
             setPendingDurationConfirmation(null);
+            setPendingEndDateChange(null);
 
             if (isEditMode && client) {
                 // A completed contract or service-record document can no longer change, so saving one
@@ -2039,6 +2404,7 @@ function ClientFormContent({
                 if (contractInfoChanges.length > 0 && confirmedContractInfoChangeKey !== contractInfoChangeKey) {
                     setPendingContractInfoChange({
                         confirmedPeriod,
+                        confirmedEndDateChange,
                         key: contractInfoChangeKey,
                         rows: contractInfoChanges,
                         recordDocument: asksRecordDocument
@@ -2051,6 +2417,7 @@ function ClientFormContent({
                 if (asksRecordDocument) {
                     setPendingRecordDocumentChange({
                         confirmedPeriod,
+                        confirmedEndDateChange,
                         contractInfoChangeKey: confirmedContractInfoChangeKey,
                         key: recordDocumentChangeKey,
                     });
@@ -2063,13 +2430,17 @@ function ClientFormContent({
                 // end date by itself (a delayed session extends it), so a full snapshot would roll
                 // that back. A save that touches the service period carries the end date this form
                 // was opened with, and the backend refuses it if the end date moved since.
-                const allocationVersion = allocationSnapshot?.allocationVersion;
                 const updateDto = buildClientUpdatePayload({
-                    baseline: getEffectiveBaseline(),
+                    baseline,
                     current: formData,
                     allowBusinessDayMismatch: confirmedDurationMismatch,
-                    allocation: allocation && allocationVersion ? { ...allocation, expectedAllocationVersion: allocationVersion } : undefined,
+                    allocation: allocation && allocationVersion ? {
+                        ...allocation,
+                        expectedAllocationVersion: allocationVersion,
+                        ...(legacyRecordBinding ? { legacyRecordBinding } : {}),
+                    } : undefined,
                 });
+                if (endDateChange) updateDto.endDateChange = endDateChange;
                 endDateGuardSent = updateDto.expectedEndDate !== undefined;
                 if (updateDto.providers !== undefined && client.bookingConfirmedAt &&
                     updateDto.startDate !== undefined && updateDto.startDate !== normalizeDateForDisplayState(client.startDate)) {
@@ -2096,29 +2467,42 @@ function ClientFormContent({
                         };
                         const step = getStartDateChangeStep(lock, normalizeDateForDisplayState(client.endDate), { otherConfirmationShown });
                         if (step) {
-                            setPendingStartDateChange({ id: client.id, dto: updateDto, lock, step });
+                            setPendingStartDateChange({ id: client.id, dto: updateDto, firstAllocationKey: firstAllocationSaveKey, lock, step });
                             return;
                         }
                         if (lock.serviceStarted) {
                             // The server still needs the started mode when there is no question to show.
-                            await retryStartDateChangeCore(client.id, updateDto, "CONFIRM_STARTED", session);
+                            await retryStartDateChangeCore(client.id, updateDto, "CONFIRM_STARTED", session, firstAllocationSaveKey);
                             return;
                         }
                     }
                 }
+                if (firstAllocationSaveKey !== null &&
+                    (!(await recheckFirstAllocation(firstAllocationSaveKey, session)) ||
+                        !isFirstAllocationSaveCurrent(firstAllocationSaveKey, session))) return;
                 let updatedClient: Client;
                 try {
                     updatedClient = await updateClient.mutateAsync({ id: client.id, dto: updateDto });
                 } catch (cause: unknown) {
                     if (!isCurrentSession(session)) return;
-                    const lock = getStartDateLock(cause);
-                    if (!lock) throw cause;
-                    const step = getStartDateChangeStep(lock, normalizeDateForDisplayState(client.endDate), { otherConfirmationShown });
-                    if (step === null) {
-                        await retryStartDateChangeCore(client.id, updateDto, "CONFIRM_STARTED", session);
+                    if (endDateChange && normalizeApiError(cause).problem?.code === "CLIENT_END_DATE_CHANGE_STALE") {
+                        await requestEndDatePreview(client.id, { cause, decisionKey: endDateChange.decisionKey });
                         return;
                     }
-                    setPendingStartDateChange({ id: client.id, dto: updateDto, lock, step });
+                    const lock = optsOut ? null : getStartDateLock(cause);
+                    if (!lock) {
+                        const rejectedBindingDraft = updateDto.legacyRecordBinding && legacyOptOutDraft && firstAllocationSaveKey !== null &&
+                            isFirstAllocationSaveCurrent(firstAllocationSaveKey, session) &&
+                            legacyOptOutDraft === legacyOptOutDraftRef.current ? legacyOptOutDraft : undefined;
+                        setMutationError(cause, { endDateGuardSent, allocation, rejectedBindingDraft });
+                        return;
+                    }
+                    const step = getStartDateChangeStep(lock, normalizeDateForDisplayState(client.endDate), { otherConfirmationShown });
+                    if (step === null) {
+                        await retryStartDateChangeCore(client.id, updateDto, "CONFIRM_STARTED", session, firstAllocationSaveKey);
+                        return;
+                    }
+                    setPendingStartDateChange({ id: client.id, dto: updateDto, firstAllocationKey: firstAllocationSaveKey, lock, step });
                     return;
                 }
                 if (!isCurrentSession(session)) return;
@@ -2154,7 +2538,10 @@ function ClientFormContent({
                     smsAutomationEnabled: formData.applyMessageAutomation,
                     areaId: formData.areaId || null,
                 };
-                const newClient = await createClient.mutateAsync(createDto);
+                const { branchId, userId } = session;
+                const newClient = await createClient.mutateAsync(session.selectedBranchId === null
+                    ? { dto: createDto, registrationScope: { branchId, userId } }
+                    : createDto);
                 if (!isCurrentSession(session)) return;
                 onSuccess?.(newClient);
             }
@@ -2163,6 +2550,8 @@ function ClientFormContent({
         } catch (error: unknown) {
             if (isCurrentSession(session)) setMutationError(error, { endDateGuardSent, allocation });
         } finally {
+            if (optsOut) setLegacyRecordOptOut((current) => current?.draft === legacyOptOutDraft ? null : current);
+            if (session === formSessionRef.current && firstAllocationSaveKey !== null) setIsSavingFirstAllocation(false);
             submissionInFlightRef.current = false;
         }
     };
@@ -2172,8 +2561,15 @@ function ClientFormContent({
         rememberedDto: UpdateClientDto,
         startDateChangeMode: StartDateChangeMode,
         session: typeof formSessionRef.current,
+        firstAllocationKey: string | null,
     ) => {
         if (!canWriteInSession(session)) return;
+        if (firstAllocationKey !== null &&
+            (!(await recheckFirstAllocation(firstAllocationKey, session)) ||
+                !isFirstAllocationSaveCurrent(firstAllocationKey, session))) {
+            if (isCurrentSession(session)) setPendingStartDateChange(null);
+            return;
+        }
         const { startDateDto, employeeDto } = splitEmployeeChangeFromStartDateChange(rememberedDto);
         try {
             let updatedClient = await updateClient.mutateAsync({
@@ -2224,14 +2620,19 @@ function ClientFormContent({
         const session = formSessionRef.current;
         if (!session.open || !pendingStartDateChange || submissionInFlightRef.current) return;
         submissionInFlightRef.current = true;
+        if (pendingStartDateChange.firstAllocationKey !== null) setIsSavingFirstAllocation(true);
         try {
-            await retryStartDateChangeCore(pendingStartDateChange.id, pendingStartDateChange.dto, startDateChangeMode, session);
+            await retryStartDateChangeCore(
+                pendingStartDateChange.id, pendingStartDateChange.dto, startDateChangeMode, session,
+                pendingStartDateChange.firstAllocationKey,
+            );
         } finally {
+            if (session === formSessionRef.current && pendingStartDateChange.firstAllocationKey !== null) setIsSavingFirstAllocation(false);
             submissionInFlightRef.current = false;
         }
     };
 
-    const isSubmitting = createClient.isPending || updateClient.isPending || isCheckingStartDate;
+    const isSubmitting = createClient.isPending || updateClient.isPending || isCheckingStartDate || isSavingFirstAllocation;
 
     const requiredFieldProgressText = `필수 항목 4개 중 ${
         [
@@ -2247,7 +2648,7 @@ function ClientFormContent({
     // stale edit form or a phone check that has not finished block them.
     const isAwaitingEditInit = Boolean(isEditMode && client && initializedEditClientId !== client.id);
     const isBranchBlockingSubmit = branchChanged || !activeBranchId || authBranchId !== activeBranchId || !auth?.data?.id
-        || auth?.status !== "success" || auth.fetchStatus !== "idle" || auth.isInvalidated;
+        || !authReady;
     const isPanelActionBlocked = isSubmitting
         || isUnknownOutcome
         || isAwaitingEditInit
@@ -2278,6 +2679,10 @@ function ClientFormContent({
                 focusField(allocationProblem.field);
                 return;
             }
+            if (activeStep === PROVIDER_STEP && firstAllocationNeedsAttention) {
+                focusField("legacy-record-baby");
+                return;
+            }
         }
         handleStepChange(activeStep + 1);
     };
@@ -2290,6 +2695,7 @@ function ClientFormContent({
         setPendingDurationConfirmation(null);
         setPendingContractInfoChange(null);
         setPendingRecordDocumentChange(null);
+        setPendingEndDateChange(null);
         setPendingStartDateChange(null);
         setPendingBabyRetirement(null);
         if (searchParams.get("openClientForm") === "1") {
@@ -2566,6 +2972,7 @@ function ClientFormContent({
             >
                 <TogglePill
                     data-component={`${base}_field-voucher-client`}
+                    className="justify-self-center"
                     disabled={areVoucherControlsLocked}
                     value={formData.voucherClient}
                     onValueChange={handleVoucherClientChange}
@@ -2785,6 +3192,7 @@ function ClientFormContent({
                             onChange={(e) => handleInputChange("endDate", formatIsoDateInput(e.target.value))}
                             {...getInputFieldProps("endDate")}
                         />
+                        {renderFieldMessage("endDate", `${base}_contract-grid_field-end-date_helper`, "underneath")}
                     </FormField>
                     {calendarLoadNotice ? <div className="lg:col-span-3">{calendarLoadNotice}</div> : null}
                 </FormGrid>
@@ -2801,6 +3209,7 @@ function ClientFormContent({
                 )}>
                     <FormSwitchRow
                         data-component={`${base}_field-care-center`}
+                        size="control"
                         title={t(locale, "clients.form.care-center")}
                         checked={formData.careCenter === true}
                         onToggle={() => handleChange("careCenter", !formData.careCenter)}
@@ -2808,6 +3217,7 @@ function ClientFormContent({
                     />
                     <FormSwitchRow
                         data-component={`${base}_field-breast-pump`}
+                        size="control"
                         title={t(locale, "clients.form.breast-pump")}
                         checked={formData.breastPump}
                         onToggle={() => handleChange("breastPump", !formData.breastPump)}
@@ -2815,6 +3225,7 @@ function ClientFormContent({
                     />
                     <FormSwitchRow
                         data-component={`${base}_section-flags-body_field-message-automation`}
+                        size="control"
                         title={t(locale, "clients.form.message-automation")}
                         checked={smsAutomationChecked}
                         onToggle={toggleSmsAutomation}
@@ -2822,6 +3233,7 @@ function ClientFormContent({
                     />
                     <FormSwitchGroupRow
                         data-component={`${base}_field-service-days`}
+                        size="control"
                         className="lg:col-span-3"
                         optionsClassName="lg:grid-cols-3"
                         title={t(locale, "clients.form.service-days")}
@@ -3176,6 +3588,7 @@ function ClientFormContent({
                     maxLength={10}
                     {...getInputFieldProps("endDate")}
                 />
+                {renderFieldMessage("endDate", `${base}_end-date-input_helper`, "underneath")}
             </FormField>
             {calendarLoadNotice ? <div className={PANEL_FULL_FIELD_CLASS_NAME}>{calendarLoadNotice}</div> : null}
 
@@ -3304,6 +3717,11 @@ function ClientFormContent({
             onOpenChange={(isOpen) => { if (!isOpen) setPendingDurationConfirmation(null); }}
             size="review"
             layout="question"
+            onCloseAutoFocus={(event) => {
+                if (!hasEndDateServerError) return;
+                event.preventDefault();
+                endDateInputRef.current?.focus();
+            }}
             title="서비스 기간 확인"
             description="평일 기준으로 서비스 기간이 맞지 않아요. 그래도 저장할까요?"
             cancelLabel="취소"
@@ -3343,6 +3761,7 @@ function ClientFormContent({
                         pendingContractInfoChange.confirmedPeriod,
                         pendingContractInfoChange.key,
                         pendingContractInfoChange.recordDocument?.key,
+                        pendingContractInfoChange.confirmedEndDateChange,
                     );
                 }
             }}
@@ -3363,6 +3782,71 @@ function ClientFormContent({
                 </ContractInfoChangeListGroup>
             ) : null}
         </TwoButtonModal>
+    );
+
+    const closeEndDateChange = (isOpen: boolean) => {
+        if (!isOpen) setPendingEndDateChange(null);
+    };
+    const confirmEndDateChange = () => {
+        if (!pendingEndDateChange) return;
+        const { endDate, answer: { kind, decisionKey }, draftSignature } = pendingEndDateChange;
+        if (!isClientEndDateChangeDecisionKind(kind) || decisionKey === null) return;
+        setPendingEndDateChange(null);
+        if (endDateDraftSignature !== draftSignature) return;
+        void handleSubmit(undefined, undefined, undefined, { endDate, decision: { kind, decisionKey }, draftSignature });
+    };
+    const answer = pendingEndDateChange?.answer;
+    const slide = answer?.kind === "SLIDE" ? answer : null;
+    const slideBase = `${base}_end-date-change-slide`;
+    const endDateChangeSlideDialog = (
+        <TwoButtonModal
+            open={open && !isBranchBlockingSubmit && slide !== null}
+            onOpenChange={closeEndDateChange}
+            data-component={slideBase}
+            titleDataComponent={`${slideBase}_header_title`}
+            descriptionDataComponent={`${slideBase}_header_description`}
+            cancelButtonDataComponent={`${slideBase}_footer_cancel`}
+            approvalButtonDataComponent={`${slideBase}_footer_approve`}
+            layer="nested"
+            size="detail"
+            title="서비스 기간 변경"
+            isDescriptionVisuallyHidden={false}
+            description={slide && `${slide.sessionCount}일 제공일을 유지한 채 시작일도 변경할까요?`}
+            approvalLabel="수정"
+            approvalDisabled={isSubmitting || isUnknownOutcome}
+            onApprove={confirmEndDateChange}
+        >
+            {slide && (
+                <dl data-component={`${slideBase}_body_dates`} data-slot="dates" className="grid gap-1">
+                    {([
+                        { slot: "start-date", label: "시작일", field: "startDate" },
+                        { slot: "end-date", label: "종료일", field: "endDate" },
+                    ] as const).map(({ slot, label, field }) => {
+                        const rowBase = `${slideBase}_body_dates_${slot}`;
+                        return (
+                            <div key={slot} data-component={rowBase} data-slot={slot} className="flex justify-between gap-4">
+                                <dt data-component={`${rowBase}_label`} data-slot="label">{label}</dt>
+                                <dd data-component={`${rowBase}_value`} data-slot="value">
+                                    <span data-component={`${rowBase}_value_before`} data-slot="before">{slide.period.before[field]?.replaceAll("-", ".") ?? "—"}</span>
+                                    {" → "}
+                                    <span data-component={`${rowBase}_value_after`} data-slot="after">{slide.period.after[field]?.replaceAll("-", ".") ?? "—"}</span>
+                                </dd>
+                            </div>
+                        );
+                    })}
+                </dl>
+            )}
+        </TwoButtonModal>
+    );
+    const endDateChangePreviewDialog = (
+        <ServiceRecordEditPreviewDialog
+            open={open && !isBranchBlockingSubmit && Boolean(answer && !slide)}
+            onOpenChange={closeEndDateChange}
+            data-component={`${base}_end-date-change-preview`}
+            preview={answer?.preview ?? null}
+            confirmBusy={isSubmitting}
+            onConfirm={answer?.kind === "TRIM" || answer?.kind === "EXTEND" ? confirmEndDateChange : undefined}
+        />
     );
 
     const retirementBase = `${base}_baby-retirement-confirmation`;
@@ -3418,6 +3902,7 @@ function ClientFormContent({
                         pendingRecordDocumentChange.confirmedPeriod,
                         pendingRecordDocumentChange.contractInfoChangeKey,
                         pendingRecordDocumentChange.key,
+                        pendingRecordDocumentChange.confirmedEndDateChange,
                     );
                 }
             }}
@@ -3429,6 +3914,11 @@ function ClientFormContent({
             data-component={`${base}_start-date-started-confirmation`}
             open={open && !isBranchBlockingSubmit && pendingStartDateChange?.step === "started"}
             onOpenChange={(isOpen) => { if (!isOpen) setPendingStartDateChange(null); }}
+            onCloseAutoFocus={(event) => {
+                if (!hasEndDateServerError) return;
+                event.preventDefault();
+                endDateInputRef.current?.focus();
+            }}
             size="review"
             layout="question"
             title={START_DATE_STARTED_TITLE}
@@ -3450,6 +3940,11 @@ function ClientFormContent({
             data-component={`${base}_start-date-records-confirmation`}
             open={open && !isBranchBlockingSubmit && pendingStartDateChange?.step === "records"}
             onOpenChange={(isOpen) => { if (!isOpen) setPendingStartDateChange(null); }}
+            onCloseAutoFocus={(event) => {
+                if (!hasEndDateServerError) return;
+                event.preventDefault();
+                endDateInputRef.current?.focus();
+            }}
             size="review"
             layout="question"
             title={START_DATE_RECORDS_TITLE}
@@ -3469,8 +3964,8 @@ function ClientFormContent({
     const panelFooter = panelFormActions;
     const employeeRegistrationDialog = (
         <EmployeeFormDialog
-            open={isEmployeeDialogOpen}
-            onClose={handleEmployeeDialogClose}
+            open={employeeDialogTarget !== null}
+            onClose={() => setEmployeeDialogTarget(null)}
             onSuccess={handleEmployeeCreated}
         />
     );
@@ -3494,6 +3989,8 @@ function ClientFormContent({
                 {panelLayout}
                 {employeeRegistrationDialog}
                 {durationConfirmationDialog}
+                {endDateChangeSlideDialog}
+                {endDateChangePreviewDialog}
                 {babyRetirementDialog}
                 {contractInfoChangeConfirmationDialog}
                 {recordDocumentChangeConfirmationDialog}
@@ -3522,6 +4019,8 @@ function ClientFormContent({
             </Dialog>
             {employeeRegistrationDialog}
             {durationConfirmationDialog}
+            {endDateChangeSlideDialog}
+            {endDateChangePreviewDialog}
             {babyRetirementDialog}
             {contractInfoChangeConfirmationDialog}
             {recordDocumentChangeConfirmationDialog}

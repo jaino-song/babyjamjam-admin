@@ -482,6 +482,42 @@ describe("owner record JSON confirmation", () => {
         expect(h.emit).toHaveBeenCalledWith({ branchId: BRANCH, clientId: CLIENT, caseId: CASE, caseVersion: 8 });
     });
 
+    it("an owner-JSON content edit on a record of a shared household confirms without a household part", async () => {
+        const h = harness();
+        const req = await h.request([edit()]);
+        h.db.cases.push({ ...h.db.cases[0]!, id: OTHER_CASE, babyId: null, days: [] });
+        const buildConfirmPlan = jest.spyOn(AdminServiceRecordEditService.prototype as unknown as {
+            buildConfirmPlan(args: { source: { sharedHousehold?: boolean } }): object;
+        }, "buildConfirmPlan");
+        try {
+            await expect(h.editor.confirmOwnerRecordJson(principal, target, req))
+                .resolves.toMatchObject({ status: "confirmed", caseId: CASE, caseVersion: 8 });
+            expect(buildConfirmPlan).toHaveBeenCalledTimes(1);
+            expect(buildConfirmPlan).toHaveBeenCalledWith(expect.objectContaining({
+                source: expect.objectContaining({ sharedHousehold: true }),
+            }));
+            expect(buildConfirmPlan.mock.results[0]?.value).not.toHaveProperty("household");
+            expect(h.db.cases[0]?.days[0]?.notes).toBe("corrected");
+        } finally {
+            buildConfirmPlan.mockRestore();
+        }
+    });
+
+    it("an owner-JSON request whose serviceDate differs from the stored slot on a shared-household record is refused and writes nothing", async () => {
+        const h = harness();
+        const req = await h.request([{ ...fill(2), serviceDate: "2026-09-08" }]);
+        h.db.cases.push({ ...h.db.cases[0]!, id: OTHER_CASE, babyId: null, days: [] });
+        const before = structuredClone(h.db);
+
+        await expect(h.editor.confirmOwnerRecordJson(principal, target, req)).rejects.toBeInstanceOf(ConflictException);
+        expect(h.db).toEqual(before);
+        expect(h.caseWrite).not.toHaveBeenCalled();
+        expect(h.dayWrite).not.toHaveBeenCalled();
+        expect(h.dayInsert).not.toHaveBeenCalled();
+        expect(h.periodWrite).not.toHaveBeenCalled();
+        expect(h.emit).not.toHaveBeenCalled();
+    });
+
     it.each([edit(), fill(), fill(3)])("commits a single $op at index $sessionIndex", async (operation) => {
         const h = harness();
         const req = await h.request([operation]);

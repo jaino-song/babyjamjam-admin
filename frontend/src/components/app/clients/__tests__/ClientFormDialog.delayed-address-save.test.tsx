@@ -50,6 +50,7 @@ jest.mock("@/components/app/employees/EmployeeFormDialog", () => ({
 jest.mock("@/lib/api/client", () => ({
   api: {
     get: jest.fn(),
+    post: jest.fn(),
   },
 }));
 
@@ -118,6 +119,7 @@ describe("ClientFormDialog duration confirmation on an edit of a delayed client"
   });
 
   it("still asks about the service period when the period is edited", async () => {
+    jest.mocked(api.post).mockResolvedValue({ data: { kind: "NONE" } });
     await openForm();
 
     fireEvent.change(screen.getByLabelText("종료일"), { target: { value: "2026-11-18" } });

@@ -667,13 +667,8 @@ export class EformsignDocumentMirrorService {
                 documentId,
                 detail: state.detailPayload,
                 ...(linkOptions ? { options: linkOptions } : {}),
-                ...(options.strictCompletionReconciliation
-                    ? {
-                        throwOnCompletionReconciliationError: true,
-                        ...(options.deferServiceRecordLifecycle
-                            ? { deferServiceRecordLifecycle: true }
-                            : {}),
-                    }
+                ...(options.strictCompletionReconciliation && options.deferServiceRecordLifecycle
+                    ? { deferServiceRecordLifecycle: true }
                     : {}),
             })
             : this.linkDocumentByPhoneUsecase.execute(

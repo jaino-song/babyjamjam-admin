@@ -63,7 +63,7 @@ error-management.md 「호환성 경계」(L18-24)가 기준이다: 기존 respo
 
 - dev 호스팅은 없다(배포 규칙 §1-3). dev 병합 후 검증 환경은 preview다. preview/main push는 각각 Vercel 빌드와 Lightsail 배포를 자동 실행하므로, main push 자체가 production 배포 행위다 — 승인 기록이 push보다 먼저다.
 - main push는 Vercel production과 Lightsail 배포를 같은 커밋에서 진행하므로(배포 규칙 §1), 서버→클라이언트 순서 제어가 필요하면 Vercel Ignored Build Step과 배포 잡 상태를 [외부] 사실로 확인한다: ____
-- **DB 마이그레이션 가정: 없다.** 이 오류 처리 전환은 스키마 변경을 도입하지 않았다(7.1의 `retrySafety` fence는 기존 `message_log` `variables` JSON 필드를 사용). 다만 후보 이력에 dev 유입 branch-snapshot 마이그레이션 커밋(`99ab404d0`, `bc93f221f`)이 존재하므로, 승격 시 DB 패치 잡(`apply-preview`/`apply-production`) 필요 여부는 배포 규칙 §3 절차로 별도 확인한다 — 이는 이 절차가 새로 만드는 요구가 아니라 기존 규칙이다.
+- **DB 마이그레이션 가정: 없다.** 이 오류 처리 전환은 스키마 변경을 도입하지 않았다(7.1의 `retrySafety` fence는 기존 `message_log` `variables` JSON 필드를 사용). 후보 이력에 dev 유입 branch-snapshot 마이그레이션 커밋(`99ab404d0`, `bc93f221f`)이 있으므로, 승격 시 Preview의 `apply-dev`와 프로덕션의 `apply-production` 필요 여부는 기존 배포 규칙 §3에 따라 확인한다.
 
 ## 4. 롤백
 

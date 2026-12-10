@@ -3,6 +3,7 @@
 import { useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Check, ChevronsUpDown, UserPlus, X, Play } from "lucide-react";
 import { useEmployees, Employee } from "@/hooks/useEmployees";
+import type { ClientRegistrationScope } from "@/features/clients/api/registration-scope";
 import { useLocale } from "@/providers/LocaleProvider";
 import { t } from "@/lib/i18n/translations";
 import { useEmployeeDialogStore } from "@/stores/employee-dialog-store";
@@ -67,6 +68,7 @@ interface EmployeeAutocompleteProps {
     searchMode?: "all" | "phone";
     /** Refresh the shared list when a form opens, even if its cache is still fresh. */
     refreshOnMount?: boolean;
+    registrationScope?: ClientRegistrationScope;
 }
 
 export function EmployeeAutocomplete({
@@ -91,19 +93,21 @@ export function EmployeeAutocomplete({
     displayValueMode = "name",
     searchMode = "all",
     refreshOnMount = false,
+    registrationScope,
     "data-testid": dataTestId,
 }: EmployeeAutocompleteProps) {
     const locale = useLocale();
     const helperIdBase = useId();
     const { data: employees, isLoading, refetch } = useEmployees({
         refetchOnMount: refreshOnMount ? "always" : true,
+        registrationScope,
     });
     const setPrefillName = useEmployeeDialogStore((state) => state.setPrefillName);
-    const clearPrefillName = useEmployeeDialogStore((state) => state.clearPrefillName);
 
     const [isOpen, setIsOpen] = useState(false);
     const [isRegistrationDialogOpen, setIsRegistrationDialogOpen] = useState(false);
     const [inputValue, setInputValue] = useState("");
+    const typedSearchRef = useRef<string | undefined>(undefined);
     const internalTriggerRef = useRef<HTMLButtonElement>(null);
     const triggerRef = triggerButtonRef ?? internalTriggerRef;
     const popoverSideOffset = -44 * (
@@ -154,6 +158,7 @@ export function EmployeeAutocomplete({
         // 제공인력 목록 캐시는 창(탭)마다 따로 유지되어, 다른 창에서 등록한 인력이 반영되지 않는다.
         // 드롭다운을 여는 시점이 곧 최신 목록이 필요한 시점이므로 그때 다시 불러온다.
         if (open) {
+            typedSearchRef.current = undefined;
             void refetch();
         }
         if (open && !selectedEmployee) {
@@ -169,6 +174,7 @@ export function EmployeeAutocomplete({
         const nextValue = displayValueMode === "phone"
             ? formatKoreanPhoneNumber(value)
             : value;
+        typedSearchRef.current = nextValue;
         setInputValue(nextValue);
         if (allowManualInput && !selectedEmployee) {
             onManualInputChange?.(nextValue);
@@ -189,6 +195,7 @@ export function EmployeeAutocomplete({
         onChange(null, null);
         onManualInputChange?.("");
         setInputValue("");
+        typedSearchRef.current = undefined;
     };
 
     const handleClear = (e: React.MouseEvent) => {
@@ -206,11 +213,12 @@ export function EmployeeAutocomplete({
     };
 
     const handleManualEntry = () => {
-        setPrefillName(commandInputValue);
+        const registrationName = selectedEmployee ? "" : (typedSearchRef.current?.trim() ?? manualDisplayValue);
+        setPrefillName(registrationName);
         setIsOpen(false);
         setTimeout(() => {
             if (onManualEntry) {
-                onManualEntry(commandInputValue);
+                onManualEntry(registrationName);
                 return;
             }
 
@@ -220,7 +228,6 @@ export function EmployeeAutocomplete({
 
     const handleRegistrationDialogClose = () => {
         setIsRegistrationDialogOpen(false);
-        clearPrefillName();
     };
 
     const handleRegistrationSuccess = (employee: Employee) => {

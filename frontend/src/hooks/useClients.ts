@@ -2,8 +2,11 @@
 
 import { useInfiniteQuery, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api/client";
+import { registrationScopeHeaders, type ClientRegistrationScope } from "@/features/clients/api/registration-scope";
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
 import { serviceRecordKeys } from "@/features/service-records/hooks/keys";
+import { clientMutationKeys } from "@/hooks/dashboard-due-keys";
+import { acknowledgeDashboardDueEdit, confirmClientDeleted, invalidateDashboardAfterClientWrite } from "@/hooks/dashboard-due-mutations";
 import { employeeQueryKeys } from "@/hooks/useEmployees";
 import {
     removeById,
@@ -163,8 +166,10 @@ export function useCreateClient() {
     const queryClient = useQueryClient();
 
     return useMutation({
-        mutationFn: async (dto: CreateClientDto) => {
-            const { data } = await api.post("/clients", dto);
+        mutationFn: async (input: CreateClientDto | { dto: CreateClientDto; registrationScope: ClientRegistrationScope }) => {
+            const { data } = "registrationScope" in input
+                ? await api.post("/clients", input.dto, { headers: registrationScopeHeaders(input.registrationScope) })
+                : await api.post("/clients", input);
             return data as Client;
         },
         onSuccess: async () => {
@@ -179,12 +184,15 @@ export function useCreateClient() {
 export function useUpdateClient() {
     const queryClient = useQueryClient();
 
-    return useMutation({
+    const mutation = useMutation({
+        mutationKey: clientMutationKeys.update(),
         mutationFn: async ({ id, dto }: { id: number; dto: UpdateClientDto }) => {
             const { data } = await api.patch(`/clients/${id}`, dto);
             return data as Client;
         },
         onSuccess: async (updatedClient, variables) => {
+            const sources = acknowledgeDashboardDueEdit(queryClient, variables);
+            invalidateDashboardAfterClientWrite(queryClient, sources);
             queryClient.setQueriesData(
                 { queryKey: clientQueryKeys.all },
                 (currentData) => updateClientCacheData(currentData, updatedClient)
@@ -199,6 +207,14 @@ export function useUpdateClient() {
             }
         },
     });
+
+    function mutate(...[variables, options]: Parameters<typeof mutation.mutate>) {
+        mutation.mutate({ ...variables }, options);
+    }
+    function mutateAsync(...[variables, options]: Parameters<typeof mutation.mutateAsync>) {
+        return mutation.mutateAsync({ ...variables }, options);
+    }
+    return { ...mutation, mutate, mutateAsync };
 }
 
 // Removes a client from one paginated page, adjusting the count only when the
@@ -260,6 +276,7 @@ export function useDeleteClient() {
     const queryClient = useQueryClient();
 
     return useMutation<void, Error, number, { previous: QuerySnapshot }>({
+        mutationKey: clientMutationKeys.delete(),
         mutationFn: async (id: number) => {
             await api.delete(`/clients/${id}`);
         },
@@ -279,7 +296,11 @@ export function useDeleteClient() {
         onError: (_error, _id, context) => {
             if (context?.previous) restoreQueries(queryClient, context.previous);
         },
+        onSuccess: (_data, id) => {
+            confirmClientDeleted(queryClient, id);
+        },
         onSettled: async () => {
+            invalidateDashboardAfterClientWrite(queryClient);
             // Invalidate all client queries (lists + details) using prefix match
             await queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
             // Backend client deletion also cancels that client's pending jobs.

@@ -3,7 +3,7 @@ import { Cron } from "@nestjs/schedule";
 import { captureBackendError } from "infrastructure/observability/service-record-sentry";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { computeServiceStatus } from "domain/value-objects/service-status.vo";
-import { MessageTriggerService } from "./message-trigger.service";
+import { ClientAutomationSourceChangedError, MessageTriggerService } from "./message-trigger.service";
 import { MessageAutomationIntentService } from "./message-automation-intent.service";
 import { SchedulerExecutionGuard } from "./scheduler-execution.guard";
 import { SchedulerLeaseService } from "./scheduler-lease.service";
@@ -199,6 +199,10 @@ export class ClientDueDateSchedulerService {
             }
             await this.triggerService!.syncClientRulesForClient(branchId, clientId, false);
         } catch (error) {
+            if (error instanceof ClientAutomationSourceChangedError) {
+                this.logger.warn(`[Client Due Date] ${error.message}`);
+                return;
+            }
             try {
                 captureBackendError(error instanceof Error ? error : new Error("Client due date scheduler sync rules failed"), {
                     handled: true,

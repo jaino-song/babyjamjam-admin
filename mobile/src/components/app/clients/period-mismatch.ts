@@ -1,5 +1,7 @@
 import type { ServiceRecordAssignment, ServiceRecordCase, ServiceRecordSession } from "@babyjamjam/shared/types/service-record";
 
+export const PERIOD_MISMATCH_WARNING_TITLE = "서비스 기간 밖에 기록된 회차가 있어요";
+
 // Temporary app-local extension until the parallel backend/shared type lands.
 export type PeriodMismatchSession = ServiceRecordSession & { periodMismatchKeptAt?: string | null };
 
@@ -34,10 +36,19 @@ export function outOfPeriodSessions(
     }).sort((a, b) => a.sessionIndex - b.sessionIndex);
 }
 
-export function periodMismatchQuestion(sessions: PeriodMismatchSession[], startDate: string, endDate: string): string {
+export function periodMismatchQuestion(
+    sessions: PeriodMismatchSession[],
+    startDate: string,
+    endDate: string,
+    plannedEndDate?: string | null,
+): string {
     const dates = sessions.map((session) => session.serviceDate.slice(0, 10)).sort();
     const early = dates.find((date) => date < startDate.slice(0, 10));
-    const late = dates.filter((date) => date > endDate.slice(0, 10)).at(-1);
+    const storedEnd = endDate.slice(0, 10);
+    const latestLate = dates.filter((date) => date > storedEnd).at(-1);
+    const late = typeof plannedEndDate === "string" && plannedEndDate > storedEnd && (!latestLate || plannedEndDate > latestLate)
+        ? plannedEndDate
+        : latestLate;
     const target = (date: string) => `${displayPeriodDate(date)}${dateDirectionParticle(date)}`;
     if (early && late) return `고객 정보의 서비스 시작일을 ${target(early)}, 종료일을 ${target(late)} 바꿀까요?`;
     if (early) return `고객 정보의 서비스 시작일을 ${target(early)} 바꿀까요?`;

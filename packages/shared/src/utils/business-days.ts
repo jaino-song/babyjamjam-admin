@@ -462,6 +462,20 @@ export function calcEndDateBusinessDays(startISO: string, numberOfBusinessDays: 
     return KR_BUILTIN_CALENDAR.calcEndDateBusinessDays(startISO, numberOfBusinessDays);
 }
 
+/** The start date such that `numberOfBusinessDays` service days of `calendar` end exactly on `endISO`. */
+export function calcStartDateBusinessDays(
+    calendar: Pick<KrBusinessDayCalendar, "isBusinessDay" | "shiftBusinessDays" | "calcEndDateBusinessDays">,
+    endISO: string,
+    numberOfBusinessDays: number,
+): string {
+    if (typeof endISO !== "string" || !parseIsoDate(endISO)) return "";
+    if (!Number.isInteger(numberOfBusinessDays) || numberOfBusinessDays < 1) return "";
+    if (!calendar.isBusinessDay(endISO)) return "";
+
+    const startISO = calendar.shiftBusinessDays(endISO, -(numberOfBusinessDays - 1));
+    return calendar.calcEndDateBusinessDays(startISO, numberOfBusinessDays) === endISO ? startISO : "";
+}
+
 export function nextBusinessDayKr(iso: string): string {
     return KR_BUILTIN_CALENDAR.nextBusinessDay(iso);
 }

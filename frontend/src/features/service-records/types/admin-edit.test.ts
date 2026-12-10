@@ -39,3 +39,33 @@ describe("schedule error session indexes", () => {
         }))).toBe("일정을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.");
     });
 });
+
+describe("schedule error household record references", () => {
+    const code = "HOUSEHOLD_SIBLING_BLOCKED";
+
+    it.each([
+        { caseId: "case-2", babyName: "둘째아기" },
+        { caseId: "x".repeat(64), babyName: null },
+    ])("keeps the public fields of a valid record reference %j", (record) => {
+        const upstreamRecord = { ...record, privateField: "do not leak" };
+        const body = { blockingReasons: [{ code, record: upstreamRecord }] };
+        const reasons = new AdminServiceRecordEditApiError(409, body).blockingReasons;
+
+        expect(reasons).toEqual([{ code, record }]);
+        expect(reasons[0].record).not.toBe(upstreamRecord);
+    });
+
+    it.each([
+        null,
+        [],
+        { caseId: 2, babyName: null },
+        { caseId: "", babyName: "둘째아기" },
+        { caseId: "x".repeat(65), babyName: null },
+        { caseId: "case-2" },
+        { caseId: "case-2", babyName: 2 },
+    ].map((record) => ({ record })))("drops a malformed record $record without dropping its reason", ({ record }) => {
+        const body = { blockingReasons: [{ code, record }] };
+
+        expect(new AdminServiceRecordEditApiError(409, body).blockingReasons).toEqual([{ code }]);
+    });
+});

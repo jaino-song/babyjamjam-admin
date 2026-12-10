@@ -18,6 +18,7 @@ class ApplicationSessionRefreshError extends Error {
 }
 
 let refreshPromise: Promise<void> | null = null;
+let refreshGeneration = 0;
 let isRedirectingToLogin = false;
 
 function retryAfterMilliseconds(response: Response): number {
@@ -58,16 +59,26 @@ async function performApplicationSessionRefresh(): Promise<void> {
     throw new ApplicationSessionRefreshError(response.status, body?.code);
 }
 
-export function refreshApplicationSession(): Promise<void> {
-    if (!refreshPromise) {
-        refreshPromise = performApplicationSessionRefresh()
-            .catch(async (error) => {
-                await redirectToLoginOnce();
-                throw error;
-            })
-            .finally(() => {
-                refreshPromise = null;
-            });
+export function getApplicationSessionRefreshGeneration(): number {
+    return refreshGeneration;
+}
+
+export function refreshApplicationSession(sentAtGeneration?: number): Promise<void> {
+    if (refreshPromise) return refreshPromise;
+    if (sentAtGeneration !== undefined && sentAtGeneration !== refreshGeneration) {
+        return Promise.resolve();
     }
+
+    refreshPromise = performApplicationSessionRefresh()
+        .then(() => {
+            refreshGeneration += 1;
+        })
+        .catch(async (error) => {
+            await redirectToLoginOnce();
+            throw error;
+        })
+        .finally(() => {
+            refreshPromise = null;
+        });
     return refreshPromise;
 }

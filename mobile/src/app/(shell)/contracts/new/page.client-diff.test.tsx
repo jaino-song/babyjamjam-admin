@@ -481,6 +481,7 @@ describe("mobile contract form - confirm before writing form edits back to the c
       dto: expect.objectContaining({ phone: "010-9999-0000", startDate: STORED_START, endDate: STORED_END }),
     }));
     expect(mockUpdateClient.mock.invocationCallOrder[0]).toBeLessThan(mockDispatchHeadless.mock.invocationCallOrder[0] ?? 0);
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ["dashboard", "due"] });
   });
 
   it("sends the end date the client was loaded with as expectedEndDate so a moved end date is refused, not overwritten", async () => {
@@ -1413,6 +1414,7 @@ describe("mobile contract form - an identity-matched client goes through the sam
     expect(mockUpdateClient).toHaveBeenCalledTimes(1);
     expect(getUpdateDto()).toEqual(expect.objectContaining({ expectedEndDate: STORED_END }));
     expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ["clients"] });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ["dashboard", "due"] });
     expect(mockDispatchHeadless).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.getByRole("button", { name: "계약서 생성" })).not.toBeDisabled());
 

@@ -3,6 +3,7 @@ import type {
     ServiceRecordEditSignatureMetadata,
     ServiceRecordEditConfirmDocumentStatus,
     ServiceRecordEditConfirmResponse,
+    ServiceRecordEditHouseholdRecordRef,
     ServiceRecordRevisionDispatchContext,
     ServiceRecordRevisionDocumentOperation,
     ServiceRecordRevisionDocumentStatus,
@@ -379,11 +380,34 @@ export interface AppendServiceRecordRevisionInput {
     snapshotReference?: string | null;
 }
 
+/**
+ * Why a household record takes no part in a household-wide confirm.
+ * `superseded_by_unbound`: the fit syncs the household's unbound record instead of this one.
+ */
+export type ServiceRecordEditHouseholdExclusionReason = "finalized" | "migration_review" | "inactive_baby" | "superseded_by_unbound";
+
+export interface ServiceRecordEditHouseholdParticipant {
+    source: ServiceRecordEditSource;
+    revisionFactsSource?: ServiceRecordEditRevisionFactsSource;
+}
+
+/** The other records of the edited record's household, read with the same readers as `source`. */
+export interface ServiceRecordEditHouseholdSnapshot {
+    /** False when the edited record itself is excluded; the confirm then plans as a single record. */
+    editedParticipates: boolean;
+    soleRecord?: true;
+    /** Every other participating record, in case id order. */
+    participants: ServiceRecordEditHouseholdParticipant[];
+    nonParticipants: Array<ServiceRecordEditHouseholdRecordRef & { reason: ServiceRecordEditHouseholdExclusionReason }>;
+}
+
 export interface ServiceRecordEditConfirmSnapshot {
     draft: ServiceRecordEditDraft;
     source: ServiceRecordEditSource;
     /** Private locked document/token evidence for revision operation planning. */
     revisionFactsSource?: ServiceRecordEditRevisionFactsSource;
+    /** Absent for a single-record client and on the owner-JSON path. */
+    household?: ServiceRecordEditHouseholdSnapshot;
 }
 
 export interface ServiceRecordEditConfirmSessionUpdate {
@@ -467,6 +491,54 @@ export interface ServiceRecordEditConfirmOperationPlan {
     mirrorGeneration?: string | null;
 }
 
+/** The per-record part of a confirm plan, applied to one sibling. Period and assignment dates come from the household plan. */
+export type ServiceRecordEditConfirmCasePlan = Pick<
+    ServiceRecordEditConfirmPlan,
+    | "caseId" | "formVersion" | "requiredSessionCount" | "plannedSessions" | "sessions" | "newSessions"
+    | "revision" | "dispatchContext" | "documentStatus" | "documentJob" | "contractOperation" | "receiptOperation"
+>;
+
+export interface ServiceRecordEditConfirmHouseholdSchedule {
+    scheduleId: number;
+    startDate: string;
+    endDate: string;
+    /** False when the schedule already holds these dates; listed anyway so automation is re-evaluated. */
+    datesChanged: boolean;
+}
+
+export interface ServiceRecordEditConfirmHouseholdAssignment {
+    assignmentId: string;
+    scheduleId: number;
+    startDate: string;
+    endDate: string;
+    datesChanged: boolean;
+}
+
+export interface ServiceRecordEditConfirmHouseholdParticipant {
+    caseId: string;
+    fingerprint: string;
+    startDate: string;
+    endDate: string;
+    /** ISO instant; absent keeps the stored deadline. */
+    finalizationDueAt?: string;
+    assignments: ServiceRecordEditConfirmHouseholdAssignment[];
+    /** A sibling's derived vector, stored because its start moves and it has no stored plan. */
+    materializedPlannedSessions?: ServiceRecordEditJsonValue;
+    /** Session, revision and document writes of a sibling whose sessions move. */
+    casePlan?: ServiceRecordEditConfirmCasePlan;
+}
+
+/** The only writer of client, schedule and assignment dates when present. */
+export interface ServiceRecordEditConfirmHouseholdPlan {
+    startDate: string;
+    endDate: string;
+    /** False when the client row already holds this period. */
+    clientDatesChanged: boolean;
+    schedules: ServiceRecordEditConfirmHouseholdSchedule[];
+    /** Every participating record, the edited one included; its period equals the plan's `startDate`/`endDate`. */
+    participants: ServiceRecordEditConfirmHouseholdParticipant[];
+}
+
 /**
  * A fully server-derived write plan. The repository computes no business
  * values from user input; it only applies this plan after taking the common
@@ -519,7 +591,24 @@ export interface ServiceRecordEditConfirmPlan {
      * kind uses, and a `no_changes` plan without it writes no token.
      */
     tokenExpiryMode?: "raise_only";
+    /** Set only when the household part fires. */
+    household?: ServiceRecordEditConfirmHouseholdPlan;
 }
+
+export const SERVICE_RECORD_EDIT_CONFIRM_STAGES = [
+    "draft-found",
+    "source-loaded",
+    "source-locked",
+    "draft-locked",
+    "source-reloaded",
+    "facts-loaded",
+    "plan-prepared",
+    "rows-written",
+    "documents-prepared",
+    "finished",
+] as const;
+
+export type ServiceRecordEditConfirmStage = (typeof SERVICE_RECORD_EDIT_CONFIRM_STAGES)[number];
 
 export interface ServiceRecordEditConfirmInput {
     branchId: string;
@@ -534,6 +623,7 @@ export interface ServiceRecordEditConfirmInput {
      * when capturing receipt facts. Omitted means none are configured.
      */
     serviceRecordTemplateIds?: readonly string[];
+    onStage?: (stage: ServiceRecordEditConfirmStage) => void;
     prepare: (snapshot: ServiceRecordEditConfirmSnapshot) =>
         | ServiceRecordEditConfirmPlan
         | Promise<ServiceRecordEditConfirmPlan>;
@@ -566,6 +656,22 @@ export interface ServiceRecordOwnerJsonConfirmInput {
 
 export interface ServiceRecordEditTransactionContext {
     readonly tx: Prisma.TransactionClient;
+}
+
+export interface ClientEndDateChangeFacts {
+    client: {
+        startDate: string | null;
+        endDate: string | null;
+        duration: number | null;
+        allowSaturdayService: boolean;
+        allowSundayService: boolean;
+        allowHolidayService: boolean;
+        fetalConfirmation: string | null;
+    };
+    liveSchedule: { scheduleId: number; startDate: string; endDate: string } | null;
+    cases: Array<{ caseId: string; status: string; babyId: string | null; documentsBlockTrim: boolean; submittedDates: string[] }>;
+    babies: Array<{ id: string; active: boolean }>;
+    hasArchivedSubmission: boolean;
 }
 
 export interface IServiceRecordEditRepository {
@@ -604,18 +710,38 @@ export interface IServiceRecordEditRepository {
     loadDraftWithSource(
         branchId: string,
         draftId: string,
-    ): Promise<{ draft: ServiceRecordEditDraft; source: ServiceRecordEditSource } | null>;
+    ): Promise<{ draft: ServiceRecordEditDraft; source: ServiceRecordEditSource; household?: ServiceRecordEditHouseholdSnapshot } | null>;
     /** Capture the branch-owned case, client, sessions, and assignments atomically. */
     loadSource(
         branchId: string,
         target: { clientId?: number; caseId?: string; writable?: boolean },
     ): Promise<ServiceRecordEditSource | null>;
+    loadSourceInTransaction(
+        tx: Prisma.TransactionClient,
+        branchId: string,
+        target: { clientId?: number; caseId?: string; writable?: boolean },
+    ): Promise<ServiceRecordEditSource | null>;
+    loadClientEndDateChangeFacts(
+        tx: Prisma.TransactionClient | null,
+        branchId: string,
+        clientId: number,
+    ): Promise<ClientEndDateChangeFacts | null>;
     /** Compare-and-swap a draft's changes and increment its version. */
     updateDraft(input: UpdateServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft>;
     /** Compare-and-swap the active draft to a terminal discarded state. */
     discardDraft(input: DiscardServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft>;
     /** Append an immutable revision, allocating the next case-local number under a row lock. */
     appendRevision(input: AppendServiceRecordRevisionInput): Promise<ServiceRecordRevision>;
+    appendEndDateTrimRevisionInTransaction(tx: Prisma.TransactionClient, input: {
+        branchId: string;
+        clientId: number;
+        serviceRecordCaseId: string;
+        expectedRevisionId: string;
+        requiredSessionCount: number;
+        actorUserId: string;
+        endDate: string;
+        previousEndDate: string | null;
+    }): Promise<{ status: "appended"; revisionId: string; revisionNumber: number } | { status: "blocked" } | { status: "unreadable" }>;
     /** Read branch/client-scoped revision history and safe operation summaries. */
     /** Includes the advisory regeneration blocker for the current INITIAL generation. */
     listRevisionHistory(branchId: string, clientId: number, caseId?: string): Promise<ServiceRecordRevisionHistoryResponse | null>;
