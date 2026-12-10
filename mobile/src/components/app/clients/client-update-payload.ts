@@ -1,4 +1,4 @@
-import type { ClientAllocationWrite, ServiceStatus, UpdateClientDto } from "@/lib/client/types";
+import type { ClientAllocationWrite, LegacyRecordBinding, ServiceStatus, UpdateClientDto } from "@/lib/client/types";
 
 /**
  * What the mobile client edit forms send to `PATCH /clients/:id`.
@@ -110,7 +110,7 @@ export interface BuildClientUpdatePayloadInput {
     current: ClientUpdateFormFields;
     /** Set after the user confirmed a service period whose length differs from its business days. */
     allowBusinessDayMismatch?: boolean;
-    allocation?: ClientAllocationWrite & { expectedAllocationVersion: string };
+    allocation?: ClientAllocationWrite & { expectedAllocationVersion: string; legacyRecordBinding?: LegacyRecordBinding };
 }
 
 export function buildClientUpdatePayload({
@@ -141,8 +141,13 @@ export function buildClientUpdatePayload({
     if (!allocation) return payload as UpdateClientDto;
 
     // The backend rejects either legacy key even with a null value. Copy only allocation fields.
-    const { fetalType, babyCount, providers, voucherIssuanceYear, babyAssignments, expectedAllocationVersion } = allocation;
-    return { ...payload, fetalType, babyCount, providers, voucherIssuanceYear, babyAssignments, expectedAllocationVersion };
+    const {
+        fetalType, babyCount, providers, voucherIssuanceYear, babyAssignments, expectedAllocationVersion, legacyRecordBinding,
+    } = allocation;
+    return {
+        ...payload, fetalType, babyCount, providers, voucherIssuanceYear, babyAssignments, expectedAllocationVersion,
+        ...(legacyRecordBinding ? { legacyRecordBinding } : {}),
+    };
 }
 
 /** Splits a remembered start-date-change body: the backend refuses a start change and a caregiver change in one request. */

@@ -2974,6 +2974,20 @@
         ]
       },
       {
+        "name": "ClientLegacyRecordField",
+        "layer": "molecule",
+        "import": "@/components/app/clients/ClientLegacyRecordField",
+        "file": "mobile/src/components/app/clients/ClientLegacyRecordField.tsx",
+        "exports": [
+          "ClientLegacyRecordField",
+          "ClientLegacyRecordFieldProps",
+          "FirstAllocationView"
+        ],
+        "replaces": [
+          "page-local legacy record selection and status notices for a first baby allocation"
+        ]
+      },
+      {
         "name": "useClientDetailController",
         "layer": "hook",
         "import": "@/components/app/clients/client-detail-controller",
