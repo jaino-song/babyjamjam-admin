@@ -55,7 +55,8 @@ describe("ApprovalTwoButtonModal", () => {
     expect(actions).not.toHaveClass("grid-cols-[minmax(0,1fr)_minmax(0,2fr)]");
     expect(screen.getAllByRole("button")).toEqual([cancel, approve]);
     expect(cancel).toHaveAttribute("data-variant", "neutral");
-    expect(cancel).toHaveClass("border-v3-border", "bg-white", "text-v3-text-muted");
+    expect(cancel).toHaveClass("border-v3-border", "bg-white", "text-v3-text-secondary");
+    expect(cancel).not.toHaveClass("text-v3-text-muted");
     expect(approve).toHaveAttribute("data-variant", buttonVariant);
     expect(approve).toHaveClass(background);
     for (const button of [cancel, approve]) {
@@ -118,5 +119,28 @@ describe("ApprovalTwoButtonModal", () => {
     type HasButtonRatio = "buttonRatio" extends keyof React.ComponentProps<typeof ApprovalTwoButtonModal> ? true : false;
     const hasButtonRatio: HasButtonRatio = false;
     expect(hasButtonRatio).toBe(false);
+  });
+
+  it("the left button uses the secondary text colour and keeps the neutral look", () => {
+    render(<ApprovalTwoButtonModal {...props} onOpenChange={jest.fn()} onApprove={jest.fn()} />);
+
+    const left = screen.getByRole("button", { name: "취소" });
+    expect(left).toHaveClass("text-v3-text-secondary", "bg-white", "hover:text-v3-dark");
+    expect(left).not.toHaveClass("text-v3-text-muted");
+  });
+
+  it("the right button keeps its variant look", () => {
+    const actions = { onOpenChange: jest.fn(), onApprove: jest.fn() };
+    const { rerender } = render(<ApprovalTwoButtonModal {...props} {...actions} approvalVariant="positive" />);
+
+    const positive = screen.getByRole("button", { name: props.approvalLabel });
+    expect(positive).toHaveClass("bg-primary");
+    expect(positive).not.toHaveClass("text-v3-text-secondary");
+
+    rerender(<ApprovalTwoButtonModal {...props} {...actions} approvalVariant="destructive" />);
+
+    const destructive = screen.getByRole("button", { name: props.approvalLabel });
+    expect(destructive).toHaveClass("bg-destructive");
+    expect(destructive).not.toHaveClass("text-v3-text-secondary");
   });
 });

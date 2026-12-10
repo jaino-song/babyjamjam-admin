@@ -4,7 +4,7 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 import type { ReactNode } from "react";
 
 import { ActionRow } from "@/components/ui/action-row";
-import { Button, type ButtonProps } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 import {
@@ -25,7 +25,7 @@ interface MobileTwoButtonModalProps {
   description?: string;
   cancelLabel: string;
   confirmLabel: string;
-  confirmVariant?: ButtonProps["variant"];
+  confirmVariant?: "default" | "destructive";
   actionOrder?: "cancel-confirm";
   loading?: boolean;
   loadingLabel?: string;
@@ -77,7 +77,7 @@ export function MobileTwoButtonModal({
       variant="neutral"
       onClick={onCancel}
       disabled={loading || cancelDisabled}
-      className={TWO_BUTTON_MODAL_BUTTON}
+      className={cn(TWO_BUTTON_MODAL_BUTTON, "text-v3-text-secondary")}
     >
       {cancelLabel}
     </Button>

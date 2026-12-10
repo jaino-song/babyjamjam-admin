@@ -110,7 +110,7 @@ export function ApprovalTwoButtonModal({
             <Button
               type="button"
               variant="neutral"
-              className={TWO_BUTTON_MODAL_BUTTON}
+              className={cn(TWO_BUTTON_MODAL_BUTTON, "text-v3-text-secondary")}
               data-component={sub("cancel")}
               disabled={isPending}
               onClick={() => handleOpenChange(false)}
