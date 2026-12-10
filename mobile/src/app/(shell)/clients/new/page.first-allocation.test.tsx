@@ -660,7 +660,7 @@ describe("defensive body hold independently of the render period gate", () => {
   });
 });
 
-it("locks keyless save controls through refresh and PATCH without submitting twice", async () => {
+it("locks keyless controls during the save-time calendar refresh and saves the values at the press", async () => {
   const fresh = deferred<typeof calendar>();
   const patch = deferred<unknown>();
   refreshForSave.mockReturnValueOnce(fresh.promise);
@@ -676,6 +676,7 @@ it("locks keyless save controls through refresh and PATCH without submitting twi
   expect(button("고객 정보 수정 닫기")).toBeDisabled();
   click("저장 중");
   expect(refreshForSave).toHaveBeenCalledTimes(1);
+  editAddress("인천시 서구");
   await act(async () => fresh.resolve(calendar));
   expect(await saved()).toHaveProperty("address", "인천시 연수구");
   expect(button("저장 중")).toBeDisabled();

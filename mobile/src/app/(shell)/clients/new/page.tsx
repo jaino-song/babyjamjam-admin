@@ -609,6 +609,8 @@ export default function NewClientPage() {
     hasUserEditedServicePeriodRef.current = false;
     serviceDaysEditedRef.current = false;
     previousServicePeriodRef.current = null;
+    heldServicePeriodRef.current = null;
+    autoDayCountRef.current = null;
     setPendingDurationConfirmation(null);
     dismiss();
     reset();
