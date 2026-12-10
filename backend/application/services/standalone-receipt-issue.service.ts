@@ -15,7 +15,7 @@ import { PhoneNumber } from "domain/value-objects/phone-number.vo";
 import { normalizeKoreanWon } from "domain/value-objects/money.vo";
 import { MESSAGE_AUTOMATION_DATABASE, type MessageAutomationDatabase } from "domain/repositories/message-automation-database.repository.interface";
 import {
-    isStandaloneReceiptDate, STANDALONE_RECEIPT_MAX_KRW, validateStandaloneReceiptSnapshot,
+    isStandaloneReceiptCustomerName, isStandaloneReceiptDate, STANDALONE_RECEIPT_MAX_KRW, validateStandaloneReceiptSnapshot,
 } from "infrastructure/pdf/standalone-receipt-renderer";
 import {
     StandaloneReceiptTemplateLoader, StandaloneReceiptTemplateUnavailableError,
@@ -38,8 +38,8 @@ const clientFields = {
 } satisfies Prisma.clientSelect;
 type ReceiptClient = Prisma.clientGetPayload<{ select: typeof clientFields }>;
 
-function missingFields() {
-    return new BadRequestException({ code: "MISSING_RECEIPT_FIELDS" });
+function missingFields(detail?: string) {
+    return new BadRequestException({ code: "MISSING_RECEIPT_FIELDS", ...(detail === undefined ? {} : { detail }) });
 }
 
 function amount(value: string | null): number {
@@ -48,23 +48,57 @@ function amount(value: string | null): number {
     return Number(normalized);
 }
 
-function snapshot(client: ReceiptClient, receivedDate: string, at: Date): StandaloneReceiptSnapshot {
+function serviceDate(date: Date | null): string {
     try {
-        const receipt = {
-            customerName: client.name,
-            serviceStartDate: client.startDate?.toISOString().slice(0, 10) ?? "",
-            endDate: client.endDate?.toISOString().slice(0, 10) ?? "",
-            receivedDate,
-            issueDate: isoDateInKorea(at),
-            fullPrice: amount(client.fullPrice),
-            grant: amount(client.grant),
-            actualPrice: amount(client.actualPrice),
-        };
-        validateStandaloneReceiptSnapshot(receipt);
-        return receipt;
+        return date?.toISOString().slice(0, 10) ?? "";
     } catch {
-        throw missingFields();
+        return "";
     }
+}
+
+function snapshot(client: ReceiptClient, receivedDate: string, at: Date): StandaloneReceiptSnapshot {
+    const receipt = {
+        customerName: client.name,
+        serviceStartDate: serviceDate(client.startDate),
+        endDate: serviceDate(client.endDate),
+        receivedDate,
+        issueDate: isoDateInKorea(at),
+        fullPrice: amount(client.fullPrice),
+        grant: amount(client.grant),
+        actualPrice: amount(client.actualPrice),
+    };
+    validateStandaloneReceiptSnapshot(receipt);
+    return receipt;
+}
+
+function missingClientFields(client: ReceiptClient, birthday: string | null, phone: string | null) {
+    const labels: string[] = [];
+    if (!isStandaloneReceiptCustomerName(client.name)) labels.push("이름");
+    if (!birthday) labels.push("생년월일");
+    if (!phone) labels.push("연락처");
+
+    const start = serviceDate(client.startDate);
+    const end = serviceDate(client.endDate);
+    const validStart = isStandaloneReceiptDate(start);
+    const validEnd = isStandaloneReceiptDate(end);
+    if (!validStart) labels.push("시작일");
+    if (!validEnd) labels.push("종료일");
+    if (validStart && validEnd && start > end) labels.push("서비스 기간");
+
+    for (const [label, value] of [
+        ["총 서비스 금액", client.fullPrice],
+        ["정부지원금", client.grant],
+        ["본인부담금", client.actualPrice],
+    ] as const) {
+        try {
+            amount(value);
+        } catch {
+            labels.push(label);
+        }
+    }
+    return missingFields(labels.length > 0
+        ? `영수증에 필요한 고객 정보가 비어 있거나 올바르지 않아요. 확인할 항목: ${labels.join(", ")}`
+        : undefined);
 }
 
 function receiptBirthday(value: string | null, at: Date): string | null {
@@ -97,7 +131,10 @@ export class StandaloneReceiptIssueService {
 
     async issue(input: StandaloneReceiptInput): Promise<{ jobId: string; queued: true }> {
         if (!isStandaloneReceiptDate(input.copaymentReceivedDate)) {
-            throw new BadRequestException({ code: "INVALID_RECEIVED_DATE" });
+            throw new BadRequestException({
+                code: "INVALID_RECEIVED_DATE",
+                detail: "본인부담금 납부일이 올바른 날짜인지 확인해 주세요.",
+            });
         }
         if (!Number.isSafeInteger(input.clientId) || input.clientId < 1 || input.clientId > 2_147_483_647
             || typeof input.requestId !== "string" || !isUUID(input.requestId)) throw missingFields();
@@ -158,14 +195,26 @@ export class StandaloneReceiptIssueService {
 
             const client = await tx.client.findFirst({ where: clientWhere, select: clientFields });
             if (!client) throw notFound();
-            const at = new Date();
-            const birthday = receiptBirthday(client.birthday, at);
-            const phone = normalizePhone(client.phone);
-            if (!birthday || !phone || !PhoneNumber.create(phone) || !issuer.name.trim() || client.serviceStatus === "terminated") {
-                throw missingFields();
+            if (client.serviceStatus === "terminated") {
+                throw missingFields("서비스가 중단된 고객에게는 영수증을 보낼 수 없어요.");
+            }
+            if (!issuer.name.trim()) {
+                throw missingFields("지점 이름이 비어 있어 영수증을 만들 수 없어요. 지점 정보를 확인해 주세요.");
             }
 
-            const receipt = snapshot(client, copaymentReceivedDate, at);
+            const at = new Date();
+            const birthday = receiptBirthday(client.birthday, at);
+            const normalizedPhone = normalizePhone(client.phone);
+            const phone = normalizedPhone && PhoneNumber.create(normalizedPhone) ? normalizedPhone : null;
+            if (!birthday || !phone) throw missingClientFields(client, birthday, phone);
+
+            let receipt: StandaloneReceiptSnapshot;
+            try {
+                receipt = snapshot(client, copaymentReceivedDate, at);
+            } catch {
+                throw missingClientFields(client, birthday, phone);
+            }
+
             const jobId = randomUUID();
             const request: StandaloneReceiptRequest = {
                 version: 1, requestId, jobId, branchId, clientId, receipt, recipientPhone: phone,

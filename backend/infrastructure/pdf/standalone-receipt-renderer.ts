@@ -158,11 +158,15 @@ function dateDigits(date: string): readonly [string, string, string] {
     return [date.slice(2, 4), date.slice(5, 7), date.slice(8, 10)];
 }
 
+export function isStandaloneReceiptCustomerName(customerName: unknown): customerName is string {
+    return !(typeof customerName !== "string" || customerName.length === 0 || customerName.length > MAX_NAME_LENGTH
+        || customerName.trim() !== customerName || customerName.normalize("NFC") !== customerName
+        || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(customerName));
+}
+
 function prepareFields(snapshot: StandaloneReceiptSnapshot) {
     const { customerName, serviceStartDate, endDate, receivedDate, issueDate } = snapshot;
-    if (typeof customerName !== "string" || customerName.length === 0 || customerName.length > MAX_NAME_LENGTH
-        || customerName.trim() !== customerName || customerName.normalize("NFC") !== customerName
-        || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(customerName)) {
+    if (!isStandaloneReceiptCustomerName(customerName)) {
         throw new RangeError("Invalid standalone receipt customerName");
     }
     validateDate(serviceStartDate, "serviceStartDate");

@@ -76222,7 +76222,7 @@
       "path": "backend/application/services/standalone-receipt-issue.service.ts",
       "root": "backend/application/",
       "classification": "approved-exception",
-      "reason": "Boundary-specific compatibility per docs/error-management.md (호환성 경계) and the signed-in receipt request/response contract. Fixed, code-only MISSING_RECEIPT_FIELDS (400, L42), INVALID_RECEIVED_DATE (400, L100) and REQUEST_ID_CONFLICT (409, L150 and L157) are explicitly recognized by readStandaloneReceiptRefusal and use the unregistered 4xx path in mapHttpProblem. Registered 403 refusals use MESSAGE_SENDER_NOT_APPROVED for the initial sender approval ForbiddenException (L118), RECEIPT_TEMPLATE_UNAVAILABLE for unavailable artwork without a replay binding (L129), and ACCESS_DENIED for a missing or inactive branch (L113) or failed issuer recheck (L138). Client visibility refusals use registered RESOURCE_NOT_FOUND (404, L107).",
+      "reason": "Boundary-specific compatibility per docs/error-management.md (호환성 경계) and the signed-in receipt request/response contract. Unregistered MISSING_RECEIPT_FIELDS (400, L42) and INVALID_RECEIVED_DATE (400, L134) carry a top-level Korean detail for actionable refusals. Invalid client or request IDs (L140) and snapshot refusals with no failing customer field (L215) stay code-only. REQUEST_ID_CONFLICT (409, L187 and L194) stays code-only. These three codes are explicitly recognized by readStandaloneReceiptRefusal and use the unregistered 4xx path in mapHttpProblem. Registered 403 refusals use MESSAGE_SENDER_NOT_APPROVED for the initial sender approval ForbiddenException (L155), RECEIPT_TEMPLATE_UNAVAILABLE for unavailable artwork without a replay binding (L166), and ACCESS_DENIED for a missing or inactive branch (L150) or failed issuer recheck (L175). Client visibility refusals use registered RESOURCE_NOT_FOUND (404, L144).",
       "seams": [
         {
           "line": 2,
@@ -76243,107 +76243,63 @@
           ]
         },
         {
-          "line": 65,
+          "line": 54,
           "kinds": [
             "catch_boundary"
           ]
         },
         {
-          "line": 66,
+          "line": 95,
           "kinds": [
-            "throw_or_reject"
+            "catch_boundary"
           ]
         },
         {
-          "line": 100,
+          "line": 134,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 103,
+          "line": 140,
           "kinds": [
             "throw_or_reject"
           ]
         },
         {
-          "line": 106,
+          "line": 143,
           "kinds": [
             "raw_http_exception"
-          ]
-        },
-        {
-          "line": 107,
-          "kinds": [
-            "raw_http_exception"
-          ]
-        },
-        {
-          "line": 113,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 116,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 117,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 118,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 120,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 126,
-          "kinds": [
-            "catch_boundary"
-          ]
-        },
-        {
-          "line": 127,
-          "kinds": [
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 129,
-          "kinds": [
-            "raw_http_exception",
-            "throw_or_reject"
-          ]
-        },
-        {
-          "line": 138,
-          "kinds": [
-            "throw_or_reject"
           ]
         },
         {
           "line": 144,
           "kinds": [
-            "throw_or_reject"
+            "raw_http_exception"
           ]
         },
         {
           "line": 150,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 153,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 154,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 155,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
@@ -76352,18 +76308,86 @@
         {
           "line": 157,
           "kinds": [
-            "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 160,
+          "line": 163,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 164,
           "kinds": [
             "throw_or_reject"
           ]
         },
         {
-          "line": 165,
+          "line": 166,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 175,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 181,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 187,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 194,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 197,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 199,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 202,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 214,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 215,
           "kinds": [
             "throw_or_reject"
           ]
@@ -76388,7 +76412,7 @@
         "RESOURCE_NOT_FOUND",
         "REQUEST_ID_CONFLICT"
       ],
-      "outcome_evidence": "Input and snapshot refusals precede job insertion. The initial approval check maps only ForbiddenException to MESSAGE_SENDER_NOT_APPROVED and propagates other errors unchanged. Unavailable artwork returns RECEIPT_TEMPLATE_UNAVAILABLE only if no replay binding is found; a binding allows replay without artwork, and unexpected loader errors propagate. A missing or inactive branch and the in-transaction issuer recheck still refuse with ACCESS_DENIED. The controller spec checks 403, top-level code and Korean message through the production filter; both apps' route and hook specs check propagation and display. The real-DB tests check that matching replay returns the same job, changed date or accessible client returns 409 without rewriting the client dates, and a foreign client returns 404.",
+      "outcome_evidence": "Input and snapshot refusals precede birthday hashing and all writes. Service tests pin the exact 400 bodies, including ordered field labels without customer values, termination and issuer-name precedence, invalid IDs and the code-only validator fallback. The initial approval check maps only ForbiddenException to MESSAGE_SENDER_NOT_APPROVED and propagates other errors unchanged. Unavailable artwork returns RECEIPT_TEMPLATE_UNAVAILABLE only if no replay binding is found; a binding allows replay without artwork, and unexpected loader errors propagate. A missing or inactive branch and the in-transaction issuer recheck still refuse with ACCESS_DENIED. The controller spec checks the top-level code and Korean detail for unregistered 400s and the code and Korean message for registered 403s through the production filter. Shared tests pin the unchanged copy and generic fallback; both apps' route and hook specs check propagation and display. The real-DB tests check that matching replay returns the same job, changed date or accessible client returns 409 without rewriting the client dates, and a foreign client returns 404.",
       "consumer_paths": [
         "backend/interface/controllers/receipt-link-admin.controller.ts (ReceiptLinkAdminController.standalone, POST /receipt-links/standalone)",
         "frontend/src/app/api/receipt-links/standalone/route.ts",
@@ -76399,6 +76423,7 @@
         "backend/test/services/standalone-receipt-issue.service.spec.ts",
         "backend/test/services/receipt-link-admin.controller.spec.ts",
         "backend/test/prisma/standalone-receipt-issue.real-db.spec.ts",
+        "packages/shared/src/client/standalone-receipt.test.ts",
         "frontend/src/app/api/receipt-links/standalone/route.test.ts",
         "mobile/src/app/api/receipt-links/standalone/route.test.ts",
         "frontend/src/features/clients/hooks/use-send-client-receipt.test.tsx",
@@ -76407,7 +76432,7 @@
       "followup_task": null,
       "review_task": null,
       "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "The compatibility exception covers only MISSING_RECEIPT_FIELDS, INVALID_RECEIVED_DATE and REQUEST_ID_CONFLICT. The shared catalog covers initial sender refusal (MESSAGE_SENDER_NOT_APPROVED), unavailable artwork without replay (RECEIPT_TEMPLATE_UNAVAILABLE), missing or inactive branch and failed transactional issuer recheck (ACCESS_DENIED), and client lookup refusals (RESOURCE_NOT_FOUND). Provider and storage diagnostics are not public."
+      "spec_mapping_note": "The compatibility exception covers only MISSING_RECEIPT_FIELDS, INVALID_RECEIVED_DATE and REQUEST_ID_CONFLICT. The two 400 codes can carry a Korean detail naming what to fix, with no record values; the invalid-ID and validator fallback bodies remain code-only. The shared catalog covers initial sender refusal (MESSAGE_SENDER_NOT_APPROVED), unavailable artwork without replay (RECEIPT_TEMPLATE_UNAVAILABLE), missing or inactive branch and failed transactional issuer recheck (ACCESS_DENIED), and client lookup refusals (RESOURCE_NOT_FOUND). Provider and storage diagnostics are not public."
     },
     {
       "id": "owner-950efdfe40d2",
