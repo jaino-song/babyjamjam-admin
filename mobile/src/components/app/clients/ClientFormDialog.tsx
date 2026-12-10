@@ -29,7 +29,7 @@ import {
     hasServicePeriodChange,
 } from "./client-update-payload";
 import { calendarYearsForDates, getServiceDateDurationCheck } from "./duration-mismatch";
-import { holdServicePeriod, slideServicePeriodEnd, type HeldServicePeriod } from "./service-period-slide";
+import { holdServicePeriod, matchesStoredServiceDayCount, slideServicePeriodEnd, type HeldServicePeriod } from "./service-period-slide";
 import { ClientDocumentConfirmation, ClientServicePeriodConfirmation, useClientDocumentConfirmation } from "./client-save-confirmations";
 import { getDocumentConfirmationForSave } from "./contract-info-changes";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
@@ -954,17 +954,18 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                 }
             }
             if (decision && !appliedDecision) return;
-            const { hasMismatch: periodMismatch, periodKey } = getServiceDateDurationCheck(
+            const { hasMismatch: periodMismatch, periodKey, businessDays } = getServiceDateDurationCheck(
                 formData.startDate, formData.endDate, formData.duration, serviceCalendar,
             );
             const hasMismatch = !appliedDecision && periodMismatch && (!baseline || hasServicePeriodChange(baseline, formData));
-            if (hasMismatch && confirmedPeriod !== periodKey) {
+            if (hasMismatch && confirmedPeriod !== periodKey &&
+                !matchesStoredServiceDayCount(fresh.calendar, storedBaseline, formData.duration, businessDays)) {
                 setPendingDocumentConfirmation(null);
                 setPendingDurationConfirmation(periodKey);
                 return;
             }
             setPendingDurationConfirmation(null);
-            const allowBusinessDayMismatch = hasMismatch && confirmedPeriod === periodKey;
+            const allowBusinessDayMismatch = hasMismatch;
 
             if (client && baseline) {
                 const documentConfirmation = getDocumentConfirmationForSave(

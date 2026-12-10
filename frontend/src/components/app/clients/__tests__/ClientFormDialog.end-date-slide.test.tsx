@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { render } from "@/test-utils/render-client-form";
 
 import { api } from "@/lib/api/client";
@@ -122,16 +122,13 @@ describe("web client dialog end-date slide", () => {
     await moveStart();
   });
 
-  it("a start-date slide does not ask for an end-date preview", async () => {
+  it("saves a slid rest-day period without asking 서비스 기간 확인", async () => {
     await openEdit(delayed);
     await moveStart();
     save();
 
-    const question = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
-    expect(update).not.toHaveBeenCalled();
-    fireEvent.click(within(question).getByRole("button", { name: "확인" }));
-
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("dialog", { name: "서비스 기간 확인" })).not.toBeInTheDocument();
     expect(update.mock.calls[0][0].dto).toEqual(expect.objectContaining({
       startDate: "2026-11-03",
       endDate: "2026-11-18",
@@ -142,6 +139,56 @@ describe("web client dialog end-date slide", () => {
     expect(jest.mocked(api.post)).not.toHaveBeenCalled();
     expect(update.mock.calls[0][0].dto).not.toHaveProperty("endDateChange");
     expect(screen.queryByText(calendarChangedMessage)).not.toBeInTheDocument();
+  });
+
+  it("still asks 서비스 기간 확인 when a typed end date changes the service-day count", async () => {
+    await openEdit(delayed);
+    await moveStart();
+    editDate("endDate", "2026-11-19");
+    save();
+
+    expect(await screen.findByRole("dialog", { name: "서비스 기간 확인" })).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("still asks when the duration changed", async () => {
+    await openEdit(delayed);
+    await moveStart();
+    await chooseFiveDays();
+    await waitFor(() => expect(endDate()).toHaveValue("2026-11-09"));
+    // Recreate the same 12 service days so only the duration guard can make this ask.
+    editDate("endDate", "2026-11-18");
+    save();
+
+    expect(await screen.findByRole("dialog", { name: "서비스 기간 확인" })).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("still asks when Saturday service changes the service-day count", async () => {
+    await openEdit(delayed);
+    await moveStart();
+    await toggleSaturday();
+    // Keep the same dates even if the Saturday switch auto-recalculates the end.
+    editDate("endDate", "2026-11-18");
+    expect(endDate()).toHaveValue("2026-11-18");
+    save();
+
+    expect(await screen.findByRole("dialog", { name: "서비스 기간 확인" })).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("asks as before when the calendar cannot count the period", async () => {
+    // The save calendar can count the new period (12 days), but not the stored year.
+    const calendar = createKrBusinessDayCalendar([], { supportedYears: [2027] });
+    refreshForSave.mockResolvedValue({ ok: true, calendar, changed: false });
+    await openEdit(delayed);
+    editDate("startDate", "2027-11-01");
+    editDate("endDate", "2027-11-16");
+    expect(endDate()).toHaveValue("2027-11-16");
+    save();
+
+    expect(await screen.findByRole("dialog", { name: "서비스 기간 확인" })).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
   });
 
   it("T3 slides a hand-typed end date on the next start edit", async () => {

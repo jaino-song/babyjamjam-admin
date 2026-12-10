@@ -31,7 +31,7 @@ import {
 import { useCreateClient, useUpdateClient } from "@/hooks/useClients";
 import { useClientPhoneDuplicateCheck } from "@/hooks/useClientPhoneDuplicateCheck";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
-import { holdServicePeriod, slideServicePeriodEnd, type HeldServicePeriod } from "./service-period-slide";
+import { holdServicePeriod, matchesStoredServiceDayCount, slideServicePeriodEnd, type HeldServicePeriod } from "./service-period-slide";
 import { CalendarLoadNotice } from "@/components/app/holidays/CalendarLoadNotice";
 import { useFieldInputStates } from "@/hooks/useFieldInputStates";
 import {
@@ -2370,15 +2370,14 @@ function ClientFormContent({
                 && Number.isSafeInteger(formData.duration)
                 && (formData.duration ?? 0) > 0
                 && formData.duration !== businessDays;
-            // Bind confirmation to these exact values. A changed period or a new
-            // save must be confirmed again; prefill never carries consent.
+            // A new mismatch needs confirmation bound to the exact dates and duration.
             const periodKey = JSON.stringify([normalizedStartDate, normalizedEndDate, formData.duration]);
-            if (hasDurationMismatch && confirmedPeriod !== periodKey) {
+            if (hasDurationMismatch && confirmedPeriod !== periodKey &&
+                !matchesStoredServiceDayCount(fresh.calendar, isEditMode && client ? baseline : null, formData.duration, businessDays)) {
                 setPendingDurationConfirmation(periodKey);
                 return;
             }
-            const confirmedDurationMismatch = hasDurationMismatch && confirmedPeriod === periodKey;
-            const durationConfirmation = confirmedDurationMismatch
+            const durationConfirmation = hasDurationMismatch
                 ? { allowBusinessDayMismatch: true }
                 : {};
             setPendingDurationConfirmation(null);
@@ -2424,7 +2423,7 @@ function ClientFormContent({
                     return;
                 }
                 setPendingRecordDocumentChange(null);
-                const otherConfirmationShown = confirmedDurationMismatch
+                const otherConfirmationShown = hasDurationMismatch
                     || contractInfoChanges.length > 0 || recordDocumentChanges.length > 0;
                 // Send only what the user changed since the form was opened. The backend moves the
                 // end date by itself (a delayed session extends it), so a full snapshot would roll
@@ -2433,7 +2432,7 @@ function ClientFormContent({
                 const updateDto = buildClientUpdatePayload({
                     baseline,
                     current: formData,
-                    allowBusinessDayMismatch: confirmedDurationMismatch,
+                    allowBusinessDayMismatch: hasDurationMismatch,
                     allocation: allocation && allocationVersion ? {
                         ...allocation,
                         expectedAllocationVersion: allocationVersion,

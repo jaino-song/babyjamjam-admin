@@ -29,14 +29,41 @@ export function slideServicePeriodEnd(input: {
   const { heldCalendar, calendar, held, nextStartDate } = input;
   if (!held || !isIsoDate(held.startDate) || !isIsoDate(held.endDate) || !isIsoDate(nextStartDate)) return null;
 
-  let days: number | null;
-  try {
-    days = heldCalendar.countBusinessDays(held.startDate, held.endDate);
-  } catch {
-    return null;
-  }
+  const days = countHeldServiceDays(heldCalendar, held);
   if (days === null || days < 1) return null;
 
   const endDate = calendar.calcEndDateBusinessDays(nextStartDate, days);
   return endDate ? { endDate, days } : null;
+}
+
+function countHeldServiceDays(calendar: KrBusinessDayCalendar, held: ServicePeriod): number | null {
+  try {
+    return calendar.countBusinessDays(held.startDate, held.endDate);
+  } catch {
+    return null;
+  }
+}
+
+export function matchesStoredServiceDayCount(
+  calendar: KrBusinessDayCalendar,
+  stored: {
+    startDate?: string | null;
+    endDate?: string | null;
+    duration?: number | null;
+    allowSaturdayService?: boolean | null;
+    allowSundayService?: boolean | null;
+    allowHolidayService?: boolean | null;
+  } | null,
+  duration: number | null | undefined,
+  businessDays: number | null,
+): boolean {
+  if (!stored || stored.duration !== duration || businessDays === null) return false;
+
+  // Unlike the slide draft, the opening baseline retains the stored dates and choices.
+  const held = holdServicePeriod(stored.startDate ?? "", stored.endDate ?? "", {
+    saturday: stored.allowSaturdayService ?? false,
+    sunday: stored.allowSundayService ?? false,
+    holiday: stored.allowHolidayService ?? false,
+  });
+  return held !== null && countHeldServiceDays(calendar.withServiceDays(held.serviceDays), held) === businessDays;
 }

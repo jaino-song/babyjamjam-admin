@@ -351,8 +351,8 @@ describe("mobile client wizard field messages", () => {
           preview: null,
         },
       });
-      // 2026-12-01 .. 2026-12-18 is 13 business days, not the stored 99.
-      await openStoredPeriodEdit(editingVoucherClient(99, "2026-12-19"));
+      // Removing December 19 changes the count only if Saturdays are service days.
+      await openStoredPeriodEdit({ ...editingVoucherClient(99, "2026-12-19"), allowSaturdayService: true });
       fireEvent.change(field("endDate"), { target: { value: "2026-12-18" } });
 
       fireEvent.click(screen.getByRole("button", { name: "저장" }));

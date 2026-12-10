@@ -129,7 +129,7 @@ import {
 } from "@/lib/validations/field-message";
 import { resolveVoucherLookupYear } from "./voucher-year";
 import { calendarYearsForDates, getServiceDateDurationCheck } from "@/components/app/clients/duration-mismatch";
-import { holdServicePeriod, slideServicePeriodEnd, type HeldServicePeriod } from "@/components/app/clients/service-period-slide";
+import { holdServicePeriod, matchesStoredServiceDayCount, slideServicePeriodEnd, type HeldServicePeriod } from "@/components/app/clients/service-period-slide";
 import {
   CLIENT_WIZARD_ERROR_SUMMARY_ID,
   getClientWizardFieldId,
@@ -1670,20 +1670,21 @@ export default function NewClientPage() {
         }
       }
       if (decision && !appliedDecision && !requestedPreview) return;
-      const { hasMismatch: periodMismatch, periodKey } = getServiceDateDurationCheck(
+      const { hasMismatch: periodMismatch, periodKey, businessDays } = getServiceDateDurationCheck(
         isoOrNull(store.startDate), isoOrNull(store.endDate), chosenDuration, freshServiceCalendar,
       );
       // An edit that leaves the service period alone sends no period field, so a period whose length
       // differs from its business days (a delayed client) needs no confirmation to save an address.
       const hasMismatch = periodMismatch && !appliedDecision
         && (!editBaseline || hasServicePeriodChange(editBaseline, currentForm));
-      if (hasMismatch && confirmedPeriod !== periodKey) {
+      if (hasMismatch && confirmedPeriod !== periodKey &&
+        !matchesStoredServiceDayCount(fresh.calendar, storedBaseline, chosenDuration, businessDays)) {
         setPendingDocumentConfirmation(null);
         setPendingDurationConfirmation(periodKey);
         return;
       }
       setPendingDurationConfirmation(null);
-      const durationConfirmation = hasMismatch && confirmedPeriod === periodKey
+      const durationConfirmation = hasMismatch
         ? { allowBusinessDayMismatch: true } : {};
       if (editingClient && editBaseline) {
         const documentConfirmation = getDocumentConfirmationForSave(
@@ -1739,7 +1740,7 @@ export default function NewClientPage() {
               : !historicalStaff?.[1] && providerCapacity === 1 && !hasSavedAllocation ? null
                 : editBaseline.secondaryEmployeeId,
           },
-          allowBusinessDayMismatch: hasMismatch && confirmedPeriod === periodKey,
+          allowBusinessDayMismatch: hasMismatch,
           allocation,
         });
         if (appliedDecision) {
