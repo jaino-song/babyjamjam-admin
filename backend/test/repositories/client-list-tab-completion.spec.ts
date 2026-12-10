@@ -123,6 +123,17 @@ describe("clientListTabWhere record completion", () => {
         );
     });
 
+    it.each([
+        ["11-30", "completed"],
+        ["12-01", "active"],
+    ] as const)("puts a client ending %s with an open case only in the %s tab by default", (end, expected) => {
+        const row = clientRow([open], end);
+        const matched = (["active", "completed"] as const).filter((tab) =>
+            matchesWhere(row, clientListTabWhere(tab, BRANCH, todayStart)));
+
+        expect(matched).toEqual([expected]);
+    });
+
     it("uses the end date when an ended client's only open case belongs to another branch", () => {
         const row = clientRow([{ ...open, branchId: OTHER_BRANCH }], "12-08");
 

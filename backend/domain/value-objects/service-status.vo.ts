@@ -139,8 +139,8 @@ export function isManualStatus(status: string | null): boolean {
 
 export type ClientRecordCompletion = "none" | "incomplete" | "complete";
 
-/** Rule-start date D of the record-completion rule; null = the rule applies to every client. */
-export const SERVICE_RECORD_COMPLETION_RULE_START_DATE: ClientCalendarDate | null = null;
+/** 기록지 완료 규칙 시작일 D(운영자 결정 2026-12-10). 종료일이 D보다 이른 고객은 날짜 기준 상태를 유지한다. */
+export const SERVICE_RECORD_COMPLETION_RULE_START_DATE: ClientCalendarDate | null = "2026-12-01";
 
 export interface ClientServiceStateFacts {
     serviceStatus: string | null;
