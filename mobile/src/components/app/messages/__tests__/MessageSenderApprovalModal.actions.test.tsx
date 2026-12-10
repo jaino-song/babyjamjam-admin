@@ -19,6 +19,22 @@ beforeEach(() => {
 
 afterEach(() => globalFocusStyle.remove());
 
+it("the left button uses the secondary text colour", () => {
+  render(
+    <MessageSenderApprovalModal
+      open
+      needsRequestPermission={false}
+      onOpenChange={jest.fn()}
+      onCancel={jest.fn()}
+      onRequest={jest.fn()}
+    />,
+  );
+
+  const cancel = screen.getByRole("button", { name: "취소" });
+  expect(cancel).toHaveClass("text-v3-text-secondary");
+  expect(cancel).not.toHaveClass("text-v3-text-muted");
+});
+
 it("puts neutral cancel before request in equal columns with one visible paragraph", () => {
   const onCancel = jest.fn();
   const onRequest = jest.fn();

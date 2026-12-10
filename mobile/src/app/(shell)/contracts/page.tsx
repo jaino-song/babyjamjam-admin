@@ -1,8 +1,5 @@
 "use client";
 
-import { MESSAGE_HISTORY_STATUS_LABELS, normalizeApiError, resolveProblemPresentation } from "@babyjamjam/shared";
-
-
 import type { ComponentType, ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -30,6 +27,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 
+import { MESSAGE_HISTORY_STATUS_LABELS, normalizeApiError, resolveProblemPresentation } from "@babyjamjam/shared";
+import { cn } from "@/lib/utils";
 import { ActionRow } from "@/components/ui/action-row";
 import { useEformsignAuth } from "@/hooks/useEformsignAuth";
 import { useEformsignDocumentEvents } from "@/hooks/useEformsignDocumentEvents";
@@ -94,6 +93,7 @@ import {
   TWO_BUTTON_MODAL_ACTIONS,
   TWO_BUTTON_MODAL_BUTTON,
   TWO_BUTTON_MODAL_HIDDEN_TITLE,
+  TWO_BUTTON_MODAL_LEFT_BUTTON,
   TWO_BUTTON_MODAL_QUESTION,
   TWO_BUTTON_MODAL_SURFACE,
 } from "@/components/app/ui/two-button-modal-look";
@@ -3247,7 +3247,7 @@ export default function ContractsPage() {
               <Button
                 type="button"
                 variant="neutral"
-                className={TWO_BUTTON_MODAL_BUTTON}
+                className={cn(TWO_BUTTON_MODAL_BUTTON, TWO_BUTTON_MODAL_LEFT_BUTTON)}
                 data-component="mobile_contracts_finalize-dialog_cancel"
                 onClick={closeFinalizeDialog}
                 disabled={isFinalizeSubmitting}

@@ -2,6 +2,23 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { ReceiptSendConfirmDialog } from "../ReceiptSendConfirmDialog";
 
 describe("ReceiptSendConfirmDialog", () => {
+  it("the left button uses the secondary text colour", () => {
+    render(
+      <ReceiptSendConfirmDialog
+        open
+        customerName="김산모"
+        isPending={false}
+        onConfirm={jest.fn()}
+        onOpenChange={jest.fn()}
+        dataComponent="desktop_contracts"
+      />,
+    );
+
+    const cancel = screen.getByRole("button", { name: "취소" });
+    expect(cancel).toHaveClass("text-v3-text-secondary");
+    expect(cancel).not.toHaveClass("text-v3-text-muted");
+  });
+
   it("renders the customer name in the confirmation copy", () => {
     render(
       <ReceiptSendConfirmDialog

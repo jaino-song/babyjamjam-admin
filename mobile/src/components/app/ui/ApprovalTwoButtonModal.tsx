@@ -12,6 +12,7 @@ import {
   TWO_BUTTON_MODAL_BUTTON,
   TWO_BUTTON_MODAL_HEADER,
   TWO_BUTTON_MODAL_HIDDEN_TITLE,
+  TWO_BUTTON_MODAL_LEFT_BUTTON,
   TWO_BUTTON_MODAL_QUESTION,
   TWO_BUTTON_MODAL_SURFACE,
 } from "./two-button-modal-look";
@@ -110,7 +111,7 @@ export function ApprovalTwoButtonModal({
             <Button
               type="button"
               variant="neutral"
-              className={cn(TWO_BUTTON_MODAL_BUTTON, "text-v3-text-secondary")}
+              className={cn(TWO_BUTTON_MODAL_BUTTON, TWO_BUTTON_MODAL_LEFT_BUTTON)}
               data-component={sub("cancel")}
               disabled={isPending}
               onClick={() => handleOpenChange(false)}
