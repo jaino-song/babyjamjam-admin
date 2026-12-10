@@ -244,20 +244,24 @@ describe("mobile client wizard mutation error presentation", () => {
     {
       label: "PARTIALLY_APPLIED problem",
       cause: () => ({ response: { status: 500, data: createProblemDetails({ code: "INTERNAL_ERROR", requestId: "request-bjj-319-partial", outcome: "PARTIALLY_APPLIED" }) } }),
+      showGuidance: true,
     },
     {
       label: "UNKNOWN problem",
       cause: () => ({ response: { status: 500, data: createProblemDetails({ code: "INTERNAL_ERROR", requestId: "request-bjj-319-unknown", outcome: "UNKNOWN" }) } }),
+      showGuidance: true,
     },
     {
       label: "malformed response",
       cause: () => ({ response: { status: 502, data: "<html>gateway failure</html>" } }),
+      showGuidance: false,
     },
     {
       label: "no response",
       cause: () => new Error("local callback failed after sending"),
+      showGuidance: false,
     },
-  ])("blocks repeated %s mutation after input and step changes", async ({ cause }) => {
+  ])("blocks repeated $label mutation after input and step changes", async ({ cause, showGuidance }) => {
     mockCreateClient.mockRejectedValueOnce(cause());
     renderCreate();
 
@@ -265,7 +269,11 @@ describe("mobile client wizard mutation error presentation", () => {
     await screen.findByRole("alert");
     const registerButton = screen.getByRole("button", { name: "등록" });
     await waitFor(() => expect(registerButton).toBeDisabled());
-    expect(screen.getByText("다시 실행하기 전에 작업 상태를 확인해 주세요.")).toBeInTheDocument();
+    const message = showGuidance
+      ? "요청을 처리하는 중 예상하지 못한 문제가 발생했어요."
+      : "에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.";
+    expect(screen.getAllByText(message)).toHaveLength(1);
+    expect(screen.queryAllByText("다시 실행하기 전에 작업 상태를 확인해 주세요.")).toHaveLength(showGuidance ? 1 : 0);
 
     fireEvent.click(screen.getByRole("button", { name: "이전" }));
     fireEvent.click(screen.getByRole("button", { name: "이전" }));

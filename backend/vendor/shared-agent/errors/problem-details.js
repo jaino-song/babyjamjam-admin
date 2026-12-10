@@ -171,8 +171,8 @@ const READ_FAILURE_MESSAGES = Object.freeze({
     "en-US": "We couldn’t load the requested information.",
 });
 const MUTATION_FAILURE_MESSAGES = Object.freeze({
-    "ko-KR": "변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.",
-    "en-US": "We can’t confirm whether the changes were applied, so check the operation status before trying again.",
+    "ko-KR": "에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.",
+    "en-US": "Something went wrong and the request wasn't completed. Please check and try again.",
 });
 const READ_CANCELED_MESSAGES = Object.freeze({
     "ko-KR": "조회 요청을 취소했어요.",

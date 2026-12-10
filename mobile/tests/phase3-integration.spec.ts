@@ -424,13 +424,13 @@ test.describe("Phase 3.1 functional integration matrix", () => {
 
     const legacyConflictSummary = await submitAndReadErrorSummary();
     await expect(legacyConflictSummary).toContainText(
-      "변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.",
+      "에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.",
     );
     await expect(
       legacyConflictSummary.locator(
         selector("mobile_clients-new_screen_root_error-summary_status-guidance"),
       ),
-    ).toContainText("다시 실행하기 전에 작업 상태를 확인해 주세요.");
+    ).toHaveCount(0);
     await expect(legacyConflictSummary).not.toContainText("P2002");
     await expect(legacyConflictSummary).not.toContainText("duplicate phone number");
     await expect(legacyConflictSummary).not.toContainText("PrismaClientKnownRequestError");
@@ -456,7 +456,7 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     responseMode = "unsafe";
     const unsafeSummary = await submitAndReadErrorSummary();
     await expect(unsafeSummary).toContainText(
-      "변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.",
+      "에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.",
     );
     await expect(unsafeSummary).not.toContainText("PrismaClientKnownRequestError");
     await expect(unsafeSummary).not.toContainText("SELECT");
