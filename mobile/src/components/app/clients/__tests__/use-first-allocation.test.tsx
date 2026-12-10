@@ -515,6 +515,17 @@ describe("useFirstAllocation", () => {
         expect(get).toHaveBeenCalledTimes(5);
     });
 
+    it("returns changed and clears consent when only the primary schedule changes on recheck", async () => {
+        const hook = await offered();
+        const token = begin(hook);
+        const moved = { ...record, legacyLinkAssignment: { ...primary, scheduleId: primary.scheduleId + 1 } };
+        route({ [overview]: response(moved), [editor]: response(moved) });
+
+        expect(await recheck(hook, token)).toBe("changed");
+        expect(view(hook)).toMatchObject({ kind: "choice", value: "", canOptOut: false });
+        expect(hook.result.current.isSaveCurrent(token)).toBe(false);
+    });
+
     it.each(["network rejection", "malformed result"])("publishes failure and forgets consent across retry after %s", async (failure) => {
         const hook = await offered();
         const token = begin(hook);
