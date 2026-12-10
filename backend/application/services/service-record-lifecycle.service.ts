@@ -783,7 +783,11 @@ export class ServiceRecordLifecycleService {
             recordedSessionCount: records.reduce((total, record) => total + record.days.length, 0),
         };
         const decisions = records.flatMap((record) => {
-            const decision = this.validateCasePeriodChange(record, { ...params, today, householdFinalized, startDateLock });
+            // Finalized sessions constrain the period even when a legacy row lacks its lock bit.
+            const periodRecord = DATE_EDITABLE_FINALIZED_STATUSES.has(record.status)
+                ? { ...record, days: record.days.map((day) => ({ ...day, locked: true })) }
+                : record;
+            const decision = this.validateCasePeriodChange(periodRecord, { ...params, today, householdFinalized, startDateLock });
             return decision ? [{ caseId: record.id, ...decision }] : [];
         });
         const first = decisions[0];
@@ -840,8 +844,22 @@ export class ServiceRecordLifecycleService {
         if (params.endDate === null && record.days.length > 0) {
             throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_END_DATE_REQUIRED"));
         }
-        // An end date before a submitted session keeps that session. It shows as out of the
-        // period on the service-record tab, where it can be kept or the period fitted to it.
+        if (
+            params.endDate !== undefined
+            && params.endDate !== null
+            && isoDate(params.endDate) !== isoDate(record.endDate)
+            && decision?.mode !== "RESTART"
+            && record.days.some((day) => {
+                // MOVE가 재배치하는 회차는 기존 날짜로 종료일을 제한하지 않는다.
+                if (decision?.mode === "MOVE" && record.requiredSessionCount !== null && record.requiredSessionCount > 0) {
+                    const sessionIndex = day.caseSessionIndex ?? day.sessionIndex;
+                    if (sessionIndex != null && sessionIndex <= record.requiredSessionCount) return false;
+                }
+                return day.locked && isoDate(day.serviceDate)! > isoDate(params.endDate)!;
+            })
+        ) {
+            throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION"));
+        }
         if (params.duration === null && record.days.length > 0) {
             throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_DURATION_REQUIRED"));
         }

@@ -669,7 +669,15 @@ export interface ClientEndDateChangeFacts {
         fetalConfirmation: string | null;
     };
     liveSchedule: { scheduleId: number; startDate: string; endDate: string } | null;
-    cases: Array<{ caseId: string; status: string; babyId: string | null; documentsBlockTrim: boolean; submittedDates: string[] }>;
+    cases: Array<{
+        caseId: string;
+        status: string;
+        version: number;
+        babyId: string | null;
+        documentsBlockTrim: boolean;
+        submittedDates: string[];
+        sessionDates: string[];
+    }>;
     babies: Array<{ id: string; active: boolean }>;
     hasArchivedSubmission: boolean;
 }

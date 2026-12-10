@@ -14,9 +14,9 @@ const dates = ["2026-04-03", "2026-04-06", "2026-04-07", "2026-04-08"];
 const startDate = "2026-04-03";
 const endDate = "2026-04-08";
 const trimDate = "2026-04-07";
-const primary = { caseId: "z-primary", status: "IN_PROGRESS", babyId: "first", documentsBlockTrim: false, submittedDates: [startDate] };
-const sibling = { caseId: "a-sibling", status: "IN_PROGRESS", babyId: "second", documentsBlockTrim: false, submittedDates: [] };
-const retired = { caseId: "retired", status: "IN_PROGRESS", babyId: "retired-baby", documentsBlockTrim: false, submittedDates: ["2026-04-08"] };
+const primary = { caseId: "z-primary", status: "IN_PROGRESS", version: 3, babyId: "first", documentsBlockTrim: false, submittedDates: [startDate], sessionDates: [startDate] };
+const sibling = { caseId: "a-sibling", status: "IN_PROGRESS", version: 3, babyId: "second", documentsBlockTrim: false, submittedDates: [], sessionDates: [] };
+const retired = { caseId: "retired", status: "IN_PROGRESS", version: 3, babyId: "retired-baby", documentsBlockTrim: false, submittedDates: ["2026-04-08"], sessionDates: ["2026-04-08"] };
 const storedClient: ClientEndDateChangeFacts["client"] = {
     startDate, endDate, duration: 4, fetalConfirmation: "CONFIRMED",
     allowSaturdayService: false, allowSundayService: false, allowHolidayService: false,
@@ -253,14 +253,34 @@ describe("ClientEndDateChangeService", () => {
         expect(preview).toMatchObject({ kind: "EXTEND", period: { after: { startDate, endDate: "2026-04-09" } } });
     });
 
-    it.each([retired, primary])("counts immutable cases even when retired ($caseId)", async (record) => {
-        const { service, repository } = harness({ cases: [{ ...record, status: "DOCUMENTS_CREATED" }] });
-        const entry = PROBLEM_CATALOG.SERVICE_RECORD_FINALIZED;
+    it.each([retired, primary])("counts finalized session dates even when retired ($caseId)", async (record) => {
+        const finalized = { ...record, status: "DOCUMENTS_CREATED", submittedDates: [], sessionDates: [endDate] };
+        const { service, repository } = harness({ cases: [finalized] });
+        const entry = PROBLEM_CATALOG.SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION;
         expect(await service.preview(branchId, clientId, { endDate: trimDate })).toMatchObject({
             kind: "REFUSED", decisionKey: null, preview: null,
-            refusal: { code: "SERVICE_RECORD_FINALIZED", title: entry.title["ko-KR"], detail: entry.detail["ko-KR"] },
+            refusal: { code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION", title: entry.title["ko-KR"], detail: entry.detail["ko-KR"] },
         });
         expect(repository.loadSource).not.toHaveBeenCalled();
+    });
+
+    it("shows the period change for a client whose only case is finalized", async () => {
+        const finalized = { ...retired, status: "DOCUMENTS_CREATED", sessionDates: dates };
+        const { service } = harness({ cases: [finalized] }, [fixture(finalized.caseId, {
+            caseLifecycle: { ...fixture(finalized.caseId).caseLifecycle, status: finalized.status },
+        })]);
+        const requestedEndDate = "2026-04-09";
+
+        const result = await service.preview(branchId, clientId, { endDate: requestedEndDate });
+
+        expect(result).toMatchObject({
+            kind: "EXTEND",
+            preview: {
+                period: { before: { startDate, endDate }, after: { startDate, endDate: requestedEndDate } },
+                contentChanges: { headerChanged: false, changedSessionIndexes: [] },
+            },
+        });
+        expect(result.preview?.after).toEqual(result.preview?.before);
     });
 
     it("shows every projection blocker in rank order for a blocked trim", async () => {

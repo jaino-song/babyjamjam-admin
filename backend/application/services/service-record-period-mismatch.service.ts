@@ -37,6 +37,8 @@ interface PeriodParams {
     calendar: KrBusinessDayCalendar;
 }
 
+type PeriodActor = "admin" | "provider";
+
 interface PeriodFitResult {
     startDate: string | null;
     endDate: string | null;
@@ -116,7 +118,11 @@ export class ServiceRecordPeriodMismatchService {
         @Optional() private readonly agentAutomationRecordStore?: AgentAutomationRecordStoreService,
     ) {}
 
-    private async loadLocked(tx: Prisma.TransactionClient, params: PeriodParams, options?: { extendEndOnly: boolean; householdLock: boolean }) {
+    private async loadLocked(
+        tx: Prisma.TransactionClient,
+        params: PeriodParams,
+        { actor, extendEndOnly = false, householdLock = false }: { actor: PeriodActor; extendEndOnly?: boolean; householdLock?: boolean },
+    ) {
         const { branchId, clientId } = params;
         const scope = { branchId, clientId, caseId: params.caseId };
         const selected = await resolveAdminServiceRecordTarget(tx, scope, "write");
@@ -130,7 +136,7 @@ export class ServiceRecordPeriodMismatchService {
         // Shared order: client -> employees -> cases -> schedules/assignments/days.
         // Re-read the full target set after waiting for the lock, before any write.
         await lockServiceRecordWriteSet(tx, {
-            branchId, clientId, ...(options?.householdLock ? {} : { caseId: discovered.id }),
+            branchId, clientId, ...(householdLock ? {} : { caseId: discovered.id }),
             scheduleIds: schedules.map((schedule) => schedule.id),
             expectedScheduleIds: schedules.map((schedule) => schedule.id),
             employeeIds: schedules.flatMap((schedule) => [schedule.primaryEmployeeId, schedule.secondaryEmployeeId]),
@@ -141,9 +147,9 @@ export class ServiceRecordPeriodMismatchService {
         if (!record || record.id !== discovered.id || current.kind !== "resolved" || current.caseId !== discovered.id || !client) {
             throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
         }
-        // A finalized case keeps or fits its out-of-period sessions like any other. Only the few
-        // seconds of document generation wait.
-        if (IMMUTABLE_FINALIZATION_STATUSES.has(record.status) && !DATE_EDITABLE_FINALIZED_STATUSES.has(record.status)) {
+        // Staff may correct finalized periods, but provider submission cannot reopen them.
+        if (IMMUTABLE_FINALIZATION_STATUSES.has(record.status)
+            && (actor !== "admin" || !DATE_EDITABLE_FINALIZED_STATUSES.has(record.status))) {
             throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_FINALIZED"));
         }
         const currentSchedules = await tx.employee_schedule.findMany({ where, orderBy: { id: "asc" } });
@@ -154,12 +160,12 @@ export class ServiceRecordPeriodMismatchService {
             where: { branchId, serviceRecordCaseId: record.id, locked: true },
             orderBy: { caseSessionIndex: "asc" },
         });
-        const outOfPeriod = days.filter((day) => isOutOfPeriodDay(day, record, total, options?.extendEndOnly));
+        const outOfPeriod = days.filter((day) => isOutOfPeriodDay(day, record, total, extendEndOnly));
         return { record, client, schedules: currentSchedules, outOfPeriod, calendar, total };
     }
 
     async keepInTransaction(tx: Prisma.TransactionClient, params: PeriodParams & { sessionIndexes: number[] }): Promise<{ keptSessionIndexes: number[] }> {
-        const { record, outOfPeriod } = await this.loadLocked(tx, params);
+        const { record, outOfPeriod } = await this.loadLocked(tx, params, { actor: "admin" });
         const indexes = params.sessionIndexes;
         if (!Array.isArray(indexes) || indexes.length === 0 || new Set(indexes).size !== indexes.length
             || indexes.some((index) => !Number.isInteger(index) || index < 1
@@ -207,11 +213,11 @@ export class ServiceRecordPeriodMismatchService {
     async fitInTransaction(
         tx: Prisma.TransactionClient,
         params: PeriodParams,
-        { extendEndOnly = false }: { extendEndOnly?: boolean } = {},
+        { actor, extendEndOnly = false }: { actor: PeriodActor; extendEndOnly?: boolean },
     ): Promise<PeriodFitResult> {
         const { branchId, clientId } = params;
         const { record, client, schedules, outOfPeriod, calendar, total } = await this.loadLocked(tx, params, {
-            extendEndOnly, householdLock: true,
+            actor, extendEndOnly, householdLock: true,
         });
         const unchanged = { startDate: isoDate(record.startDate), endDate: isoDate(record.endDate), changed: false, scheduleIds: [] as number[] };
         if (!unchanged.endDate || (!extendEndOnly && !unchanged.startDate)) return unchanged;

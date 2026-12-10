@@ -4,7 +4,7 @@ import {
     DATE_EDITABLE_FINALIZED_STATUSES,
     IMMUTABLE_FINALIZATION_STATUSES,
 } from "application/services/service-record-lifecycle.service";
-import { ServiceRecordPeriodMismatchService } from "application/services/service-record-period-mismatch.service";
+import { isOutOfPeriodDay, ServiceRecordPeriodMismatchService } from "application/services/service-record-period-mismatch.service";
 import {
     persistClientMessageAutomationIntent,
     persistScheduleMessageAutomationIntent,
@@ -150,7 +150,7 @@ function world(days = [day(1, "2026-11-06")]) {
     const service = new ServiceRecordPeriodMismatchService(lifecycle as never, fence as never);
     const params = { branchId, clientId, calendar: KR_BUILTIN_CALENDAR };
     const keep = (sessionIndexes = [1], branch = branchId) => service.keepInTransaction(tx as never, { ...params, branchId: branch, sessionIndexes });
-    const fit = (branch = branchId) => service.fitInTransaction(tx as never, { ...params, branchId: branch });
+    const fit = (branch = branchId) => service.fitInTransaction(tx as never, { ...params, branchId: branch }, { actor: "admin" });
     const triggers = {
         syncEmployeeAssignmentRulesForSchedule: jest.fn().mockImplementation(async () => { order.push("syncSchedule"); }),
         syncClientRulesForClient: jest.fn().mockImplementation(async () => { order.push("syncClient"); }),
@@ -229,9 +229,19 @@ describe("ServiceRecordPeriodMismatchService", () => {
         await expect(w.keep([3])).resolves.toEqual({ keptSessionIndexes: [3] });
     });
 
-    // An end date moved before submitted sessions can leave them further out than a provider may pick.
-    it.each(["2026-11-02", "2026-11-20", "2026-11-01", "2026-12-21"])("counts a session any distance outside the period: %s", async (iso) => {
-        await expect(world([day(1, iso)]).keep()).resolves.toEqual({ keptSessionIndexes: [1] });
+    it.each(["2026-11-02", "2026-11-20"])("flags a session 7 days outside the period: %s", async (iso) => {
+        const row = day(1, iso);
+        const w = world([row]);
+        expect(isOutOfPeriodDay(row, w.record, 5)).toBe(true);
+        await expect(w.keep()).resolves.toEqual({ keptSessionIndexes: [1] });
+    });
+
+    it.each(["2026-11-01", "2026-11-21", "2026-12-21"])("does not flag a session 8 or more days outside the period: %s", async (iso) => {
+        const row = day(1, iso);
+        const w = world([row]);
+        expect(isOutOfPeriodDay(row, w.record, 5)).toBe(false);
+        await expect(w.keep()).rejects.toMatchObject({ response: { code: "VALIDATION_FAILED" } });
+        noWrites(w);
     });
 
     it.each(["keep", "fit"] as const)("returns 404 for another branch or missing case on %s", async (method) => {
@@ -270,15 +280,25 @@ describe("ServiceRecordPeriodMismatchService", () => {
         noWrites(w);
     });
 
-    it.each([...DATE_EDITABLE_FINALIZED_STATUSES])("keeps and fits out-of-period sessions on a %s case", async (status) => {
+    it.each([...IMMUTABLE_FINALIZATION_STATUSES])("still refuses a provider fit on an immutable %s case", async (status) => {
+        const w = world([day(5, "2026-11-16")]);
+        w.record.status = status;
+        await expect(w.service.fitInTransaction(w.tx as never, {
+            branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR,
+        }, { actor: "provider", extendEndOnly: true }))
+            .rejects.toMatchObject({ response: { code: "SERVICE_RECORD_FINALIZED" } });
+        noWrites(w);
+    });
+
+    it.each([...DATE_EDITABLE_FINALIZED_STATUSES])("lets an admin keep or fit the period of a %s case", async (status) => {
         const kept = world();
         kept.record.status = status;
-        await expect(kept.keep()).resolves.toEqual({ keptSessionIndexes: [1] });
+        await expect(kept.admin.keepPeriodMismatch(branchId, clientId, [1])).resolves.toEqual({ keptSessionIndexes: [1] });
         expect(kept.record.status).toBe(status);
 
         const fitted = world();
         fitted.record.status = status;
-        await expect(fitted.fit()).resolves.toMatchObject({ startDate: "2026-11-06", endDate: "2026-11-13", changed: true });
+        await expect(fitted.admin.fitPeriodMismatch(branchId, clientId)).resolves.toEqual({ startDate: "2026-11-06", endDate: "2026-11-13" });
         expect(fitted.client).toMatchObject({ startDate: date("2026-11-06"), endDate: date("2026-11-13") });
         expect(fitted.record).toMatchObject({
             status, startDate: date("2026-11-06"), endDate: date("2026-11-13"), requiredSessionCount: 5,
@@ -441,7 +461,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
         const fit = (w: ReturnType<typeof world>, extendEndOnly: boolean) => w.service.fitInTransaction(
             w.tx as never,
             { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR },
-            extendEndOnly ? { extendEndOnly: true } : undefined,
+            { actor: extendEndOnly ? "provider" : "admin", extendEndOnly },
         );
 
         it.each([true, false])("fits a single case with both mismatches (extendEndOnly=%s)", async (extendEndOnly) => {
@@ -513,7 +533,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
 
     describe("planned end candidates", () => {
         const fit = (w: ReturnType<typeof world>, extendEndOnly = false) => w.service.fitInTransaction(
-            w.tx as never, { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR }, { extendEndOnly },
+            w.tx as never, { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR }, { actor: extendEndOnly ? "provider" : "admin", extendEndOnly },
         );
         const lateDate = "2026-11-16";
         const unchanged = { startDate: "2026-11-09", endDate: "2026-11-13", changed: false, scheduleIds: [] };
@@ -609,7 +629,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
 
     describe("household period fit", () => {
         const fit = (w: ReturnType<typeof world>, extendEndOnly = false) => w.service.fitInTransaction(
-            w.tx as never, { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR }, { extendEndOnly },
+            w.tx as never, { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR }, { actor: extendEndOnly ? "provider" : "admin", extendEndOnly },
         );
         const expectPeriod = (w: ReturnType<typeof world>, startDate: string, endDate: string) => {
             const period = { startDate: date(startDate), endDate: date(endDate) };

@@ -265,7 +265,7 @@ describe("ServiceRecordLifecycleService", () => {
         });
 
         it("asks a household with a finalized sibling to move every case", async () => {
-            const { service, record } = setup(3);
+            const { record } = setup(3);
             const sibling = { ...record, status: SERVICE_RECORD_CASE_STATUS.COMPLETED };
             const db = { service_record_case: { findMany: jest.fn(async () => [record, sibling]) } };
             const household = new ServiceRecordLifecycleService(db as unknown as PrismaService, createHolidayCalendarStub());
@@ -322,31 +322,41 @@ describe("ServiceRecordLifecycleService", () => {
             { requiredSessionCount: 10, caseSessionIndex: null, sessionIndex: null },
             { requiredSessionCount: 0, caseSessionIndex: 1, sessionIndex: 1 },
             { requiredSessionCount: null, caseSessionIndex: 1, sessionIndex: 1 },
-        ])("keeps locked rows MOVE will not re-date as out-of-period sessions: %j", async ({ requiredSessionCount, caseSessionIndex, sessionIndex }) => {
+        ])("refuses to leave locked rows past the end when MOVE will not re-date them: %j", async ({ requiredSessionCount, caseSessionIndex, sessionIndex }) => {
             const { service, record } = setup(3, SERVICE_RECORD_CASE_STATUS.IN_PROGRESS, requiredSessionCount);
             record.days = record.days.map((day, index) => index === 0 ? { ...day, caseSessionIndex, sessionIndex } : day);
             const params = { ...change, endDate: date("2026-07-02") };
             await expect(service.validatePeriodChange({ ...params, startDateChangeMode: "MOVE" }))
-                .resolves.toEqual({ mode: "MOVE", previousStartDate: record.startDate, recordedSessionCount: 3 });
+                .rejects.toMatchObject({ response: { code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION" } });
             await expect(service.validatePeriodChange({ ...params, startDateChangeMode: "RESTART" }))
                 .resolves.toEqual({ mode: "RESTART", previousStartDate: record.startDate, recordedSessionCount: 3 });
         });
 
-        it.each([undefined, "MOVE", "RESTART", "CONFIRM_STARTED"] as const)("allows an end date before a locked session with an unchanged start and mode %s", async (mode) => {
+        it.each([undefined, "MOVE", "RESTART", "CONFIRM_STARTED"] as const)("refuses an end date before a locked session with an unchanged start and mode %s", async (mode) => {
             const { service, record } = setup(3);
             await expect(service.validatePeriodChange({
                 ...change, startDate: record.startDate, endDate: date("2026-07-02"), startDateChangeMode: mode,
-            })).resolves.toBeNull();
+            })).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION" } });
         });
 
-        it("allows an end date before a finalized case's locked session and keeps its N", async () => {
+        it.each([true, false])("refuses an end date before a finalized case's last session (locked=%s) and keeps its N", async (locked) => {
             const { service, record } = setup(3, SERVICE_RECORD_CASE_STATUS.COMPLETED);
+            record.days = record.days.map((day) => ({ ...day, locked }));
             await expect(service.validatePeriodChange({
                 ...change, startDate: record.startDate, endDate: date("2026-07-02"),
-            })).resolves.toBeNull();
+            })).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION" } });
             await expect(service.validatePeriodChange({
                 ...change, startDate: record.startDate, endDate: date("2026-07-02"), duration: 11,
             })).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_FINALIZED" } });
+        });
+
+        it("refuses an end date before a submitted session on a non-finalized case", async () => {
+            // MOVE cannot exempt a locked row outside the re-dateable vector.
+            const { service, record } = setup(1);
+            record.days[0]!.caseSessionIndex = 11;
+            await expect(service.validatePeriodChange({
+                ...change, endDate: date("2026-07-02"), startDateChangeMode: "MOVE",
+            })).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION" } });
         });
 
         it("allows a completed case end-date edit without a duration and refuses changing 10 sessions to 12", async () => {
@@ -374,12 +384,12 @@ describe("ServiceRecordLifecycleService", () => {
             })).resolves.toBeNull();
         });
 
-        it("allows a changed end date that remains before a kept locked session", async () => {
+        it("refuses a changed end date that remains before a kept locked session", async () => {
             const { service, record } = setup(3);
             record.days.push({ serviceDate: date("2026-07-23"), locked: true, caseSessionIndex: 4, sessionIndex: 4 });
             await expect(service.validatePeriodChange({
                 clientId: 1, startDate: record.startDate, endDate: date("2026-07-21"), now: change.now,
-            })).resolves.toBeNull();
+            })).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION" } });
         });
 
         it("allows changing the end date to the kept locked session date", async () => {
@@ -1394,7 +1404,7 @@ describe("ServiceRecordLifecycleService", () => {
         })).resolves.toBeNull();
     });
 
-    it("allows shortening the period before a locked service day", async () => {
+    it("refuses shortening the period before a locked service day", async () => {
         const prisma = {
             service_record_case: {
                 findMany: jest.fn().mockResolvedValue([{ babyId: null,
@@ -1415,7 +1425,8 @@ describe("ServiceRecordLifecycleService", () => {
         };
         const service = new ServiceRecordLifecycleService(prisma as unknown as PrismaService, createHolidayCalendarStub());
 
-        await expect(service.validatePeriodChange({ clientId: 1, endDate: date("2026-07-11") })).resolves.toBeNull();
+        await expect(service.validatePeriodChange({ clientId: 1, endDate: date("2026-07-11") }))
+            .rejects.toMatchObject({ response: { code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION" } });
     });
 
     it("does not allow clearing or reducing the contracted session count after recording starts", async () => {

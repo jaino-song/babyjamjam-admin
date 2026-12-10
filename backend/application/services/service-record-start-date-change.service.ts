@@ -32,6 +32,7 @@ interface StartDateChangeParams {
     actorUserId?: string | null;
     calendar: KrBusinessDayCalendar;
     previousServiceDays: ServiceDayFlags;
+    /** Only the end-date-only SLIDE supplies this and replans from its computed start. */
     validateCorrectedPeriods?: (periods: readonly CorrectedSchedulePeriod[]) => Promise<void>;
     /** The allocation save validates the corrected schedule and publishes its final membership. */
     allocationSave?: {
@@ -218,7 +219,7 @@ export class ServiceRecordStartDateChangeService {
             return { dates, caseEnd, originalDates, dayDates };
         };
         const previousStart = record.startDate ?? decision.previousStartDate;
-        const slid = !restart && previousStart ? trySlide(toIsoDate(previousStart)) : null;
+        const slid = !restart && !params.validateCorrectedPeriods && previousStart ? trySlide(toIsoDate(previousStart)) : null;
         const dates = slid?.dates
             ?? Array.from({ length: total ?? 0 }, (_, index) => calendar.calcEndDateBusinessDays(start, index + 1));
         const lastDate = dates[dates.length - 1];

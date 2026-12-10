@@ -200,7 +200,7 @@ export class AdminServiceRecordService {
         try {
             const result = await this.prisma.$transaction((tx) => this.periodMismatchService!.fitInTransaction(tx, {
                 branchId, clientId, caseId, calendar,
-            }), PERIOD_MISMATCH_FIT_TRANSACTION_OPTIONS);
+            }, { actor: "admin" }), PERIOD_MISMATCH_FIT_TRANSACTION_OPTIONS);
             if (result.changed) committed = { scheduleIds: result.scheduleIds };
             return { startDate: result.startDate, endDate: result.endDate };
         } finally {

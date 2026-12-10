@@ -225,17 +225,17 @@ describe("ServiceRecordStartDateChangeService", () => {
         });
     });
 
-    it("writes without validation when no callback is given", async () => {
+    it("slides the existing gaps without the end-date-only validator", async () => {
         const w = world({ count: 0 });
 
         await w.apply("CONFIRM_STARTED");
 
         expect(w.tx.client.updateMany).toHaveBeenCalledWith({
-            where: { id: clientId, branchId }, data: { endDate: date(newDates[2]!) },
+            where: { id: clientId, branchId }, data: { endDate: date(slidDates[2]!) },
         });
         expect(w.tx.employee_schedule.updateMany.mock.calls).toEqual([
             [{ where: { id: 11, branchId, clientId }, data: { startDate: date(newDates[0]!), endDate: date(newDates[0]!) } }],
-            [{ where: { id: 12, branchId, clientId }, data: { startDate: date(newDates[1]!), endDate: date(newDates[2]!) } }],
+            [{ where: { id: 12, branchId, clientId }, data: { startDate: date(slidDates[1]!), endDate: date(slidDates[2]!) } }],
         ]);
     });
 

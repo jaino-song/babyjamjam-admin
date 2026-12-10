@@ -2334,12 +2334,12 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 where: { ...scope, client: { branchId, deletedAt: null } },
                 orderBy: [{ createdAt: "asc" }, { id: "asc" }],
                 select: {
-                    id: true, status: true, babyId: true,
+                    id: true, status: true, version: true, babyId: true,
                     currentRevisionId: true, currentUsableRevisionId: true, currentUsableDocumentVersion: true,
                     days: {
-                        where: { branchId, locked: true },
+                        where: { branchId },
                         orderBy: { serviceDate: "asc" },
-                        select: { serviceDate: true },
+                        select: { serviceDate: true, locked: true },
                     },
                 },
             }),
@@ -2377,13 +2377,14 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 startDate: liveSchedule.startDate.toISOString().slice(0, 10),
                 endDate: liveSchedule.endDate.toISOString().slice(0, 10),
             } : null,
-            cases: await Promise.all(cases.map(async ({ id, status, babyId, days, currentRevisionId, currentUsableRevisionId, currentUsableDocumentVersion }) => ({
-                caseId: id, status, babyId,
+            cases: await Promise.all(cases.map(async ({ id, status, version, babyId, days, currentRevisionId, currentUsableRevisionId, currentUsableDocumentVersion }) => ({
+                caseId: id, status, version, babyId,
                 documentsBlockTrim: currentUsableRevisionId !== null || currentUsableDocumentVersion !== null
                     || (currentRevisionId !== null && (await lockBlockingRevisionDocumentStates(
                         db, { ...scope, serviceRecordCaseId: id }, { lock: false },
                     )).length > 0),
-                submittedDates: days.flatMap(({ serviceDate }) => dateOnly(serviceDate) ?? []),
+                submittedDates: days.flatMap(({ serviceDate, locked }) => locked ? dateOnly(serviceDate) ?? [] : []),
+                sessionDates: days.flatMap(({ serviceDate }) => dateOnly(serviceDate) ?? []),
             }))),
             babies,
             hasArchivedSubmission,

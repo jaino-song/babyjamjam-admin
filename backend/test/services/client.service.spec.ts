@@ -4,7 +4,9 @@ import { validate } from "class-validator";
 import { ClientController } from "interface/controllers/client.controller";
 import { CreateClientDto, UpdateClientDto } from "interface/dto/client.dto";
 import { ServiceRecordStartDateChangeService } from "application/services/service-record-start-date-change.service";
-import type { ServiceRecordEndDateChangeService } from "application/services/service-record-end-date-change.service";
+import { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
+import { ServiceRecordEndDateChangeService } from "application/services/service-record-end-date-change.service";
+import type { ClientEndDateChangeFacts, IServiceRecordEditRepository } from "domain/repositories/service-record-edit.repository.interface";
 import {
     CLIENT_LIVE_SCHEDULE_ORDER,
     clientLiveScheduleWhere,
@@ -433,7 +435,7 @@ describe("ClientService", () => {
         branchLock?: { runExclusive: jest.Mock };
         startDateChange?: { applyInTransaction: jest.Mock };
         clientNoteService?: ClientNoteService;
-    } = {}, endDateChange?: { resolveInTransaction: jest.Mock; applyTrimInTransaction?: jest.Mock }) => new ClientService(
+    } = {}, endDateChange?: ServiceRecordEndDateChangeService | { resolveInTransaction: jest.Mock; applyTrimInTransaction?: jest.Mock }) => new ClientService(
         createClientUsecase as unknown as CreateClientUsecase,
         findClientByIdUsecase as unknown as FindClientByIdUsecase,
         listClientsUsecase as unknown as ListClientsUsecase,
@@ -5076,6 +5078,105 @@ describe("ClientService", () => {
                 resolveInTransaction = jest.fn().mockResolvedValue(slideResult);
                 applyInTransaction = jest.fn().mockResolvedValue({ restoreRequiredSessionCount: null });
                 withEndDateChange = createServiceWith({ startDateChange: { applyInTransaction } }, { resolveInTransaction });
+            });
+
+            describe("finalized end-date decisions", () => {
+                function finalizedSave() {
+                    const facts: ClientEndDateChangeFacts = {
+                        client: {
+                            startDate: "2026-04-03", endDate: "2026-04-30", duration: 20, fetalConfirmation: null,
+                            allowSaturdayService: false, allowSundayService: false, allowHolidayService: false,
+                        },
+                        liveSchedule: null,
+                        cases: [{
+                            caseId, status: "DOCUMENTS_CREATED", version: 7, babyId: null, documentsBlockTrim: true,
+                            submittedDates: ["2026-04-30"], sessionDates: ["2026-04-30"],
+                        }],
+                        babies: [],
+                        hasArchivedSubmission: false,
+                    };
+                    const loadSource = jest.fn().mockResolvedValue(null);
+                    const repository = {
+                        loadClientEndDateChangeFacts: jest.fn(async () => facts),
+                        loadSource,
+                        loadSourceInTransaction: loadSource,
+                    } as unknown as IServiceRecordEditRepository;
+                    const classifier = new ClientEndDateChangeService(holidayCalendar, repository);
+                    const endDateChange = new ServiceRecordEndDateChangeService(classifier, repository);
+                    const save = createServiceWith({ startDateChange: { applyInTransaction } }, endDateChange);
+                    const lifecycle = new ServiceRecordLifecycleService(prismaService as unknown as PrismaService, holidayCalendar);
+                    serviceRecordLifecycleService.validatePeriodChange.mockImplementation(lifecycle.validatePeriodChange.bind(lifecycle));
+                    serviceRecordLifecycleService.syncFinalizedPeriods.mockImplementation(lifecycle.syncFinalizedPeriods.bind(lifecycle));
+
+                    const storedClient = { ...client, branchId, fetalConfirmation: null };
+                    prismaService.client.updateMany.mockImplementation(async ({ data }) => {
+                        if (data.endDate !== undefined) storedClient.endDate = data.endDate;
+                        return { count: 1 };
+                    });
+                    Object.assign(prismaService.client, { findFirst: jest.fn(async () => storedClient) });
+                    Object.assign(prismaService, { service_record_token: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) } });
+                    const record = {
+                        id: caseId, status: "DOCUMENTS_CREATED", startDate: storedStart, endDate: storedEnd,
+                        requiredSessionCount: 20, assignments: [],
+                        days: [{ serviceDate: storedEnd, locked: true, caseSessionIndex: 20, sessionIndex: 20 }],
+                    };
+                    prismaService.service_record_case.findMany.mockResolvedValue([record]);
+                    prismaService.$queryRaw.mockImplementation(async (query: Prisma.Sql) =>
+                        query.sql.includes('FROM "service_record_case"') ? [{ id: record.id }] : [{ id: 1 }]);
+                    const classify = (endDate: string) => classifier.classify(null, loadSource, { branchId, clientId: 1, endDate });
+                    return { facts, classify, save };
+                }
+
+                it("allows an admin end-date extension on a finalized client and moves the finalized case end", async () => {
+                    const { classify, save } = finalizedSave();
+                    const { classification } = await classify(longEnd);
+                    expect(classification).toMatchObject({ kind: "EXTEND", decisionKey: expect.any(String) });
+
+                    await save.update(branchId, 1, {
+                        endDate: longEnd, endDateChange: { kind: "EXTEND", decisionKey: classification.decisionKey! },
+                    });
+
+                    expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+                        where: { branchId, id: 1 }, data: expect.objectContaining({ startDate: undefined, endDate: new Date(longEnd) }),
+                    });
+                    expect(prismaService.service_record_case.update).toHaveBeenCalledTimes(1);
+                    expect(prismaService.service_record_case.update).toHaveBeenCalledWith({
+                        where: { id: caseId, branchId },
+                        data: {
+                            startDate: storedStart, endDate: new Date(longEnd), finalizationDueAt: expect.any(Date),
+                            version: { increment: 1 },
+                        },
+                    });
+                    expect(prismaService.service_record_day.updateMany).not.toHaveBeenCalled();
+                    expect(applyInTransaction).not.toHaveBeenCalled();
+                });
+
+                it("refuses an end date before a finalized session with SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION and writes nothing", async () => {
+                    const { save } = finalizedSave();
+
+                    await expect(save.update(branchId, 1, { endDate: shortEnd, requireEndDateDecision: true }))
+                        .rejects.toMatchObject({ response: { code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION" } });
+
+                    expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                    expect(serviceRecordLifecycleService.syncFinalizedPeriods).not.toHaveBeenCalled();
+                    expectNoDateWrites();
+                });
+
+                it.each([
+                    { version: 8 }, { status: "COMPLETED" }, { caseId: "replacement-case" },
+                ])("makes the save stale when a finalized case changes after the preview (%j)", async (change) => {
+                    const { facts, classify, save } = finalizedSave();
+                    const { classification } = await classify(longEnd);
+                    expect(classification).toMatchObject({ kind: "EXTEND", decisionKey: expect.any(String) });
+                    Object.assign(facts.cases[0]!, change);
+
+                    await expect(save.update(branchId, 1, {
+                        endDate: longEnd, endDateChange: { kind: "EXTEND", decisionKey: classification.decisionKey! },
+                    })).rejects.toMatchObject({ response: { code: "CLIENT_END_DATE_CHANGE_STALE" } });
+
+                    expect(prismaService.client.updateMany).not.toHaveBeenCalled();
+                    expectNoDateWrites();
+                });
             });
 
             it("writes a slide through the start-date change service", async () => {

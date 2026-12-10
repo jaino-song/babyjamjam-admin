@@ -788,7 +788,7 @@ export class ServiceRecordEntryService {
             if (toIso(serviceDate) <= oldEndDate && (realignedPlanEnd === null || realignedPlanEnd <= oldEndDate)) return;
             // The submit is already committed. Fit takes the full write set in a new transaction.
             const result = await this.prisma.$transaction(
-                (tx) => periodMismatchService.fitInTransaction(tx, params, { extendEndOnly: true }),
+                (tx) => periodMismatchService.fitInTransaction(tx, params, { actor: "provider", extendEndOnly: true }),
                 PERIOD_MISMATCH_FIT_TRANSACTION_OPTIONS,
             );
             if (result.endDate !== oldEndDate) {

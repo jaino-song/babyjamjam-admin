@@ -2357,7 +2357,7 @@ describe("ServiceRecordEntryService automatic end-date fit", () => {
         expect(h.prisma.$transaction).toHaveBeenNthCalledWith(2, expect.any(Function), { maxWait: 5_000, timeout: 20_000 });
         expect(h.fitInTransaction).toHaveBeenCalledTimes(1);
         const calendar = await (h.calendar.forBranch as jest.Mock).mock.results[0]!.value;
-        expect(h.fitInTransaction).toHaveBeenCalledWith(fitTx, { branchId: BRANCH_ID, clientId, caseId: CASE_ID, calendar }, { extendEndOnly: true });
+        expect(h.fitInTransaction).toHaveBeenCalledWith(fitTx, { branchId: BRANCH_ID, clientId, caseId: CASE_ID, calendar }, { actor: "provider", extendEndOnly: true });
         expect(h.fitInTransaction.mock.calls[0]![0]).toBe(fitTx);
         expect(h.fitInTransaction.mock.calls[0]![1].calendar).toBe(calendar);
         expect(h.messages.syncEmployeeAssignmentRulesForSchedule.mock.calls).toEqual([[BRANCH_ID, 10, true], [BRANCH_ID, 11, true]]);
@@ -2458,7 +2458,7 @@ describe("ServiceRecordEntryService automatic end-date fit", () => {
             expect(h.prisma.$transaction).toHaveBeenCalledTimes(expectedTransactions);
             if (expectedTransactions === 2) {
                 expect(h.fitInTransaction).toHaveBeenCalledWith(h.transactionClient,
-                    { branchId: BRANCH_ID, clientId, caseId: CASE_ID, calendar: expect.anything() }, { extendEndOnly: true });
+                    { branchId: BRANCH_ID, clientId, caseId: CASE_ID, calendar: expect.anything() }, { actor: "provider", extendEndOnly: true });
                 expect(planWrite.mock.invocationCallOrder[0]).toBeLessThan(h.fitInTransaction.mock.invocationCallOrder[0]!);
             } else {
                 expect(h.fitInTransaction).not.toHaveBeenCalled();
