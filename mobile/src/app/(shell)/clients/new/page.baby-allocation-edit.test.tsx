@@ -31,6 +31,14 @@ const mockEmpty: never[] = [];
 let mockUseVoucherPriceQuery: boolean;
 let mockUseRealProviderPicker: boolean;
 
+jest.mock("@/hooks/useGetAuthUser", () => ({
+  useGetAuthUser: () => ({
+    data: { id: "staff", branchId: "branch-1", role: "staff", branchRole: "staff" },
+    status: "success",
+    fetchStatus: "idle",
+    refetch: jest.fn(),
+  }),
+}));
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush }),
   useSearchParams: () => mockSearchParams,
@@ -867,14 +875,18 @@ it("L8 keeps the secondary when a catalog refetch drops admission on the last st
   expect(await saved()).not.toHaveProperty("secondaryEmployeeId");
 });
 
-it("blocks the first multi-baby allocation on a booked active client and sends nothing", async () => {
+it("a non-manager saves the first multi-baby allocation without a binding and without a record-check read", async () => {
   await open(unconfirmed({ serviceStatus: "active", bookingConfirmedAt: "2026-10-01" }));
   go(1);
   choose(fetalType(), "TWINS");
+  choose(provider(1), "15");
   go(2);
   save();
-  expect(await screen.findByText("이미 서비스 중인 고객의 아기별 기록지 배정은 PC 화면에서 해 주세요.")).toBeVisible();
-  expect(mockUpdateClient).not.toHaveBeenCalled();
+  const body = await saved();
+  expect(body).toMatchObject({ fetalType: "TWINS", babyCount: 2, expectedAllocationVersion: "opening-version" });
+  expect(body).not.toHaveProperty("legacyRecordBinding");
+  expect(screen.queryByText("이미 서비스 중인 고객의 아기별 기록지 배정은 PC 화면에서 해 주세요.")).not.toBeInTheDocument();
+  expect(jest.mocked(api.get).mock.calls.some(([url]) => url.startsWith("/admin/service-records/client/"))).toBe(false);
 });
 
 it.each([

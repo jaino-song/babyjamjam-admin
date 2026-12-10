@@ -11,7 +11,7 @@ import type { NormalizedApiError } from "@babyjamjam/shared/errors/problem-detai
 import type { ClientEndDateChangeDecision } from "@babyjamjam/shared/types/service-record";
 
 
-import { useState, useMemo, useEffect, useRef, useCallback, type ReactNode } from "react";
+import { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ChevronLeft, X } from "lucide-react";
 import {
@@ -61,6 +61,16 @@ import {
   resolveClientBabyDraft,
   type ClientBabyDraft,
 } from "@/components/app/clients/client-baby-allocation";
+import { ClientLegacyRecordField } from "@/components/app/clients/ClientLegacyRecordField";
+import {
+  hasLegacyLinkPeriodChange,
+  isDefiniteLegacyBindingRejection,
+  LEGACY_PERIOD_UNCHANGED_MESSAGE,
+  LEGACY_RECORD_CHANGED_MESSAGE,
+  LEGACY_RECORD_FIELD_ID,
+  LEGACY_RECORD_VALIDATION_MESSAGE,
+} from "@/components/app/clients/first-allocation-gate";
+import { useFirstAllocation, type FirstAllocationSaveToken } from "@/components/app/clients/use-first-allocation";
 import { ClientEndDateChangeModal } from "@/components/app/clients/ClientEndDateChangeModal";
 import { isEndDateOnlyChange } from "@/components/app/clients/end-date-change";
 import { useClientEndDateChange } from "@/components/app/clients/use-client-end-date-change";
@@ -125,7 +135,6 @@ const PHONE_DUPLICATE_CHECK_RETRY_DELAY_MS = 1000;
 // Backend `scheduleCode` on a 409 when a service-day change cannot be re-laid automatically.
 const MANUAL_SCHEDULE_REQUIRED_CODE = "REALIGNMENT_REQUIRES_MANUAL_SCHEDULE";
 const PHONE_DUPLICATE_CHECK_FAILED_MESSAGE = "문제가 발생했어요. 새로고침 해주세요.";
-const FIRST_MULTI_BABY_ALLOCATION_MESSAGE = "이미 서비스 중인 고객의 아기별 기록지 배정은 PC 화면에서 해 주세요.";
 const BABY_RETIREMENT_MODAL_BASE = "mobile_clients-new_screen_root_baby-retirement-confirmation";
 
 const WIZARD_STEPS = [
@@ -218,6 +227,7 @@ function Field({
 interface StartDateConfirmation {
   id: number;
   dto: UpdateClientDto;
+  firstAllocationToken?: FirstAllocationSaveToken;
   lock: NonNullable<NonNullable<NormalizedApiError["problem"]>["startDateLock"]>;
   step: "started" | "records";
 }
@@ -264,6 +274,38 @@ function getDraftSignature() {
   ));
 }
 
+// What an update would write, shared by the record-link gate and the save.
+function getClientUpdateForm(
+  store: ReturnType<typeof useClientWizardStore.getState>,
+  chosenDuration: ClientUpdateFormFields["duration"],
+): ClientUpdateFormFields {
+  return {
+    name: store.name,
+    birthday: store.birthday || null,
+    dueDate: isoOrNull(store.dueDate) ?? "",
+    birthDate: isoOrNull(store.birthDate) ?? "",
+    address: store.address || null,
+    phone: store.phone || null,
+    primaryEmployeeId: store.primaryEmployeeId,
+    secondaryEmployeeId: store.secondaryEmployeeId,
+    type: store.type,
+    duration: chosenDuration,
+    fullPrice: store.fullPrice,
+    grant: store.grant,
+    actualPrice: store.actualPrice,
+    startDate: isoOrNull(store.startDate) ?? "",
+    endDate: isoOrNull(store.endDate) ?? "",
+    careCenter: store.careCenter,
+    voucherClient: store.voucherClient,
+    breastPump: store.breastPump,
+    allowSaturdayService: store.allowSaturdayService,
+    allowSundayService: store.allowSundayService,
+    allowHolidayService: store.allowHolidayService,
+    serviceStatus: store.serviceStatus || null,
+    areaId: store.areaId,
+  };
+}
+
 const findVoucherPriceByAmounts = (
   voucherPrices: readonly VoucherPriceInfo[],
   amounts: { fullPrice?: string; grant?: string; actualPrice?: string },
@@ -297,6 +339,10 @@ export default function NewClientPage() {
     isFetching: isFetchingClient,
     refetch: refetchClient,
   } = useClient(editingClientId ?? 0, { freshOnMount: true });
+  const fetchedClientRef = useRef(fetchedClient);
+  useLayoutEffect(() => {
+    fetchedClientRef.current = fetchedClient;
+  }, [fetchedClient]);
   // Do not replace the opening snapshot when the query refetches under an open draft.
   const [openedClient, setOpenedClient] = useState<Client>();
   const editingClient = openedClient?.id === editingClientId ? openedClient : undefined;
@@ -444,6 +490,7 @@ export default function NewClientPage() {
   // The client as the edit form was opened on it. An edit sends only what differs from it, so a field the
   // backend changed meanwhile (the end date, on a session delay) is not written back. Cleared with the form.
   const editBaselineRef = useRef<ClientUpdateFormFields | null>(null);
+  const [openingEditBaseline, setOpeningEditBaseline] = useState<ClientUpdateFormFields | null>(null);
   const babyDraftBaselineRef = useRef<ClientBabyDraft | null>(null);
   // The prices the form filled in from its price table while staff had touched nothing, so the table's own
   // fill on open is not mistaken for an edit. `editBaselineRef` keeps the STORED prices untouched.
@@ -498,6 +545,7 @@ export default function NewClientPage() {
     hasUserEditedServicePeriodRef.current = false;
     serviceDaysEditedRef.current = false;
     editBaselineRef.current = null;
+    setOpeningEditBaseline(null);
     babyDraftBaselineRef.current = null;
     setOpenedClient(undefined);
     openingTablePricesRef.current = null;
@@ -601,9 +649,9 @@ export default function NewClientPage() {
     hasUserEditedServicePeriodRef.current = false;
     serviceDaysEditedRef.current = false;
     previousServicePeriodRef.current = null;
-    editBaselineRef.current = {
+    const baseline: ClientUpdateFormFields = {
       name: editingClient.name,
-      // Normalized exactly like `currentForm` in handleComplete, so an untouched field compares equal.
+      // Normalized exactly like getClientUpdateForm, so an untouched field compares equal.
       birthday: (normalizeBirthdayIsoDate(editingClient.birthday) ?? editingClient.birthday ?? "") || null,
       dueDate: normalizeIsoDate(editingClient.dueDate),
       birthDate: normalizeIsoDate(editingClient.birthDate),
@@ -627,6 +675,9 @@ export default function NewClientPage() {
       serviceStatus: editingClient.serviceStatus ?? "pre_booking",
       areaId: editingClient.areaId ?? "",
     };
+
+    editBaselineRef.current = baseline;
+    setOpeningEditBaseline(baseline);
 
     setField("name", editingClient.name);
     setField("birthday", normalizeBirthdayIsoDate(editingClient.birthday) ?? editingClient.birthday ?? "");
@@ -834,6 +885,24 @@ export default function NewClientPage() {
   // change clears it, so it can never be a stale leftover.
   const storedDuration = store.duration != null && store.duration > 0 ? store.duration : null;
   const chosenDuration = effectiveDuration ?? storedDuration;
+  const { gate, select, retry, beginSave, isSaveCurrent, recheck, offerOptOut, endSave, isBusy } = useFirstAllocation({
+    isFirstAllocation: isFirstMultiBabyAllocation({
+      isEditMode,
+      client: allocationSnapshot,
+      shouldWriteAllocation,
+      allocation: resolvedDraft.allocation,
+    }),
+    clientId: editingClientId,
+    allocationVersion,
+    voucherType: store.type,
+    providerIds,
+    openingSecondaryProviderId: openingEditBaseline?.secondaryEmployeeId ?? null,
+    periodChanged: openingEditBaseline !== null
+      && hasLegacyLinkPeriodChange(openingEditBaseline, getClientUpdateForm(store, chosenDuration)),
+    rows: resolvedDraft.rows,
+    allocationPayload: resolvedDraft.payload,
+    draftSignature: getDraftSignature(),
+  });
   // The prices of the picked voucher type failed to load (no period can be picked).
   const isVoucherPriceUnavailable = store.voucherClient && Boolean(store.type) && isVoucherPriceError;
 
@@ -1130,6 +1199,7 @@ export default function NewClientPage() {
     updateDto?: UpdateClientDto,
     confirmedPeriod?: string,
     submitted?: ClientAllocationWrite,
+    firstAllocationToken?: FirstAllocationSaveToken,
   ): Promise<NormalizedApiError | null> => {
     const responseData = (err as { response?: { data?: unknown } } | null)?.response?.data;
     if (
@@ -1192,11 +1262,12 @@ export default function NewClientPage() {
       if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return null;
       setErrorState(null);
       if (!lock.serviceStarted && lock.recordedSessionCount === 0) {
-        await retryStartDateChange("CONFIRM_STARTED", { id: editingClientId, dto: updateDto });
+        await retryStartDateChange("CONFIRM_STARTED", { id: editingClientId, dto: updateDto, firstAllocationToken });
       } else {
         setStartDateConfirmation({
           id: editingClientId,
           dto: updateDto,
+          firstAllocationToken,
           lock,
           step: lock.serviceStarted ? "started" : "records",
         });
@@ -1260,9 +1331,16 @@ export default function NewClientPage() {
     return true;
   };
 
+  const holdChangedFirstAllocation = () => {
+    setPendingDurationConfirmation(null);
+    setErrorState(null);
+    setAllocationSaveMessage(LEGACY_RECORD_CHANGED_MESSAGE);
+    setCurrentStep(1);
+  };
+
   const retryStartDateChange = async (
     startDateChangeMode: NonNullable<UpdateClientDto["startDateChangeMode"]>,
-    request?: { id: number; dto: UpdateClientDto },
+    request?: Pick<StartDateConfirmation, "id" | "dto" | "firstAllocationToken">,
   ) => {
     const remembered = request ?? startDateConfirmation;
     const capturedKey = formSessionKey;
@@ -1270,12 +1348,27 @@ export default function NewClientPage() {
       || !mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
     startDateRetryInFlightRef.current = true;
     setIsRetryingStartDate(true);
+    const token = remembered.firstAllocationToken;
+    const busy = token?.saveKey != null ? beginSave() : undefined;
     try {
       const { startDateDto, employeeDto } = splitEmployeeChangeFromStartDateChange(remembered.dto);
       const retryDto: UpdateClientDto = { ...startDateDto, startDateChangeMode };
       if (rejectOversizedAllocationBody(retryDto)) {
         setStartDateConfirmation(null);
         return;
+      }
+      if (token?.saveKey != null) {
+        const outcome = await recheck(token);
+        if (outcome === "stale") {
+          setStartDateConfirmation(null);
+          return;
+        }
+        if (outcome === "changed") {
+          setStartDateConfirmation(null);
+          holdChangedFirstAllocation();
+          return;
+        }
+        if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey || !isSaveCurrent(token)) return;
       }
       await updateClient.mutateAsync({
         id: remembered.id,
@@ -1316,6 +1409,7 @@ export default function NewClientPage() {
       const submitted = remembered.dto.providers === undefined ? undefined : remembered.dto;
       await handleMutationError(err, remembered.dto.expectedEndDate !== undefined, false, capturedKey, undefined, undefined, submitted);
     } finally {
+      if (busy) endSave(busy);
       startDateRetryInFlightRef.current = false;
       setIsRetryingStartDate(false);
     }
@@ -1399,15 +1493,16 @@ export default function NewClientPage() {
       setAllocationSaveMessage(CLIENT_ALLOCATION_STALE_MESSAGE);
       return;
     }
-    if (isFirstMultiBabyAllocation({
-      isEditMode,
-      client: allocationSnapshot,
-      shouldWriteAllocation,
-      allocation: resolvedDraft.allocation,
-    })) {
+    if (gate.hold === "attention") {
+      setPendingDurationConfirmation(null);
+      if (gate.view.kind === "choice") setValidatedAllocationField(LEGACY_RECORD_FIELD_ID);
+      focusWizardField(LEGACY_RECORD_FIELD_ID);
+      return;
+    }
+    if (gate.hold === "period") {
       setPendingDurationConfirmation(null);
       setErrorState(null);
-      setAllocationSaveMessage(FIRST_MULTI_BABY_ALLOCATION_MESSAGE);
+      setAllocationSaveMessage(LEGACY_PERIOD_UNCHANGED_MESSAGE);
       return;
     }
     if (submittedAllocation && retirementKey !== null && confirmedBabyRetirementRef.current !== retirementKey) {
@@ -1416,6 +1511,11 @@ export default function NewClientPage() {
       return;
     }
     submissionInFlightRef.current = true;
+    if (gate.view.kind === "choice" && gate.view.canOptOut && !gate.optsOut && gate.binding) {
+      select("");
+      select(String(gate.binding.babyOrdinal));
+    }
+    const firstAllocationToken = beginSave();
     let endDateGuardSent = false;
     let updateDto: UpdateClientDto | undefined;
     let appliedDecision: EndDateDecision | undefined;
@@ -1427,6 +1527,7 @@ export default function NewClientPage() {
     try {
       const fresh = await refreshForSave();
       if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
+      if (firstAllocationToken.saveKey !== null && !isSaveCurrent(firstAllocationToken)) return;
       if (decision && !isCurrent()) return;
       setCalendarSaveFailed(!fresh.ok);
       if (!fresh.ok) {
@@ -1457,32 +1558,7 @@ export default function NewClientPage() {
         return;
       }
       setCalendarSaveMessage(null);
-      // What this save would write, as the update body sees the form.
-      const currentForm: ClientUpdateFormFields = {
-        name: store.name,
-        birthday: store.birthday || null,
-        dueDate: isoOrNull(store.dueDate) ?? "",
-        birthDate: isoOrNull(store.birthDate) ?? "",
-        address: store.address || null,
-        phone: store.phone || null,
-        primaryEmployeeId: store.primaryEmployeeId,
-        secondaryEmployeeId: store.secondaryEmployeeId,
-        type: store.type,
-        duration: chosenDuration,
-        fullPrice: store.fullPrice,
-        grant: store.grant,
-        actualPrice: store.actualPrice,
-        startDate: isoOrNull(store.startDate) ?? "",
-        endDate: isoOrNull(store.endDate) ?? "",
-        careCenter: store.careCenter,
-        voucherClient: store.voucherClient,
-        breastPump: store.breastPump,
-        allowSaturdayService: store.allowSaturdayService,
-        allowSundayService: store.allowSundayService,
-        allowHolidayService: store.allowHolidayService,
-        serviceStatus: store.serviceStatus || null,
-        areaId: store.areaId,
-      };
+      const currentForm = getClientUpdateForm(store, chosenDuration);
       const storedBaseline = editingClientId !== null ? editBaselineRef.current : null;
       // Until staff touch a price or anything the price table is looked up by, the prices the form filled in
       // from its table are the form catching up on open, not an edit: the saved client is not being
@@ -1498,7 +1574,11 @@ export default function NewClientPage() {
         return;
       }
       const allocation = submittedAllocation && allocationVersion
-        ? { ...submittedAllocation, expectedAllocationVersion: allocationVersion }
+        ? {
+            ...submittedAllocation,
+            expectedAllocationVersion: allocationVersion,
+            ...(gate.binding ? { legacyRecordBinding: gate.binding } : {}),
+          }
         : undefined;
       const endDate = currentForm.endDate;
       if (editingClientId !== null && editBaseline && endDate && !allocation && isEndDateOnlyChange(editBaseline, currentForm)) {
@@ -1585,7 +1665,27 @@ export default function NewClientPage() {
           updateDto.endDateChange = { kind, decisionKey };
         }
         endDateGuardSent = updateDto.expectedEndDate !== undefined;
+        if (updateDto.legacyRecordBinding !== undefined && (
+          updateDto.startDate !== undefined || updateDto.endDate !== undefined || updateDto.duration !== undefined
+          || updateDto.serviceStatus !== undefined || updateDto.allowSaturdayService !== undefined
+          || updateDto.allowSundayService !== undefined || updateDto.allowHolidayService !== undefined
+        )) {
+          setPendingDurationConfirmation(null);
+          setErrorState(null);
+          setAllocationSaveMessage(LEGACY_PERIOD_UNCHANGED_MESSAGE);
+          return;
+        }
         if (rejectOversizedAllocationBody(updateDto)) return;
+        if (firstAllocationToken.saveKey !== null) {
+          const outcome = await recheck(firstAllocationToken);
+          if (outcome === "stale") return;
+          if (outcome === "changed") {
+            holdChangedFirstAllocation();
+            return;
+          }
+          if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey
+            || !isSaveCurrent(firstAllocationToken) || !isCurrent() || decision !== undefined) return;
+        }
         await updateClient.mutateAsync({ id: editingClientId, dto: updateDto });
       } else {
         const voucherType = store.voucherClient ? store.type || null : null;
@@ -1623,8 +1723,22 @@ export default function NewClientPage() {
         await handleEndDatePreviewResult(result, capturedKey, capturedDraft, capturedPreviewError);
         return;
       }
-      await handleMutationError(err, endDateGuardSent, true, capturedKey, updateDto, confirmedPeriod, submittedAllocation);
+      const latestClient = fetchedClientRef.current;
+      if (firstAllocationToken.saveKey !== null && !firstAllocationToken.optsOut
+        && mountedRef.current && lastInitializedFormKeyRef.current === capturedKey
+        && (latestClient?.id !== editingClientId || latestClient?.allocationVersion === allocationVersion)
+        && isDefiniteLegacyBindingRejection(normalizeApiError(err, {
+          locale: locale === "en" ? "en-US" : "ko-KR",
+          operation: "mutation",
+        }))) {
+        offerOptOut(firstAllocationToken);
+      }
+      await handleMutationError(
+        err, endDateGuardSent, !firstAllocationToken.optsOut, capturedKey, updateDto, confirmedPeriod,
+        submittedAllocation, firstAllocationToken,
+      );
     } finally {
+      endSave(firstAllocationToken);
       submissionInFlightRef.current = false;
     }
   };
@@ -1647,7 +1761,7 @@ export default function NewClientPage() {
   });
   const isBookingUnconfirmed = !isEditMode || editingClient?.bookingConfirmedAt == null;
   const clientsReturnHref = editingClientId !== null ? `/clients?id=${editingClientId}` : "/clients";
-  const isSaving = createClient.isPending || updateClient.isPending || isNavigationPending || isRetryingStartDate || isChecking;
+  const isSaving = createClient.isPending || updateClient.isPending || isNavigationPending || isRetryingStartDate || isChecking || isBusy;
   const saveProblemMessage = errorState?.message ?? allocationSaveMessage;
   const structuredErrors = useMemo(
     () => presentClientWizardErrors(errorState?.problem?.errors ?? [], locale, failedAllocation)
@@ -2209,6 +2323,25 @@ export default function NewClientPage() {
                           </Field>
                         );
                       })}
+                      <ClientLegacyRecordField
+                        id={LEGACY_RECORD_FIELD_ID}
+                        dataComponent="mobile_clients-new_screen_root_page_wizard_form-scroll_record-owner-card_legacy-record-field"
+                        view={gate.view}
+                        errorMessage={allocationMessage(LEGACY_RECORD_FIELD_ID)?.text
+                          ?? (validatedAllocationField === LEGACY_RECORD_FIELD_ID
+                            && gate.view.kind === "choice" && gate.view.value === ""
+                            ? LEGACY_RECORD_VALIDATION_MESSAGE : undefined)}
+                        disabled={isSaving}
+                        onSelect={(value) => {
+                          if (submissionInFlightRef.current) return;
+                          clearAllocationFields(LEGACY_RECORD_FIELD_ID);
+                          select(value);
+                        }}
+                        onRetry={() => {
+                          if (submissionInFlightRef.current) return;
+                          retry();
+                        }}
+                      />
                     </div>
                   ) : null}
 

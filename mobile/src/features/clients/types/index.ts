@@ -182,10 +182,21 @@ interface UpdateClientFields {
     endDateChange?: ClientEndDateChangeDecision;
 }
 
+export interface LegacyRecordBinding {
+    caseId: string;
+    babyOrdinal: number;
+}
+
 export type UpdateClientAllocationDto =
     Omit<UpdateClientFields, "voucherClient" | "type"> &
-    AllocationProviders & { expectedAllocationVersion: string; voucherClient?: true; type?: string };
-export type UpdateClientDto = (UpdateClientFields & LegacyClientProviders) | UpdateClientAllocationDto;
+    AllocationProviders & {
+        expectedAllocationVersion: string;
+        voucherClient?: true;
+        type?: string;
+        legacyRecordBinding?: LegacyRecordBinding;
+    };
+export type UpdateClientDto =
+    (UpdateClientFields & LegacyClientProviders & { legacyRecordBinding?: never }) | UpdateClientAllocationDto;
 
 // DTO for terminating service
 export interface TerminateServiceDto {

@@ -15,6 +15,8 @@ export const allocationCreate: CreateClientDto = { ...createFields, ...allocatio
 export const singleFieldPatch: UpdateClientDto = { address: "테스트 주소" };
 export const allocationPatch: UpdateClientDto = { ...versionedAllocation };
 export const allocationPatchWithType: UpdateClientDto = { ...versionedAllocation, type: "A가1형" };
+const legacyRecordBinding = { caseId: "18c2f310-a2db-4b42-a681-3f6f26969880", babyOrdinal: 1 };
+export const allocationPatchWithBinding: UpdateClientDto = { ...versionedAllocation, legacyRecordBinding };
 
 const legacyCreateWithCount = { ...legacyCreate, babyCount: 1 };
 // @ts-expect-error A legacy body cannot carry an allocation field even through a variable.
@@ -27,6 +29,9 @@ export const outOfPocketAllocationCreate: CreateClientDto = { ...allocationCreat
 export const mixedAllocationCreate: CreateClientDto = { ...allocationCreate, primaryEmployeeId: null };
 // @ts-expect-error A legacy PATCH cannot send a version without an allocation.
 export const versionOnlyPatch: UpdateClientDto = { expectedAllocationVersion: "opening-version" };
+const legacyPatchWithBinding = { name: "테스트 고객", primaryEmployeeId: 11, legacyRecordBinding };
+// @ts-expect-error A legacy PATCH cannot carry a binding, even through a variable.
+export const invalidLegacyPatchWithBinding: UpdateClientDto = legacyPatchWithBinding;
 // @ts-expect-error An allocation PATCH cannot switch the client to out-of-pocket.
 export const outOfPocketAllocationPatch: UpdateClientDto = { ...versionedAllocation, voucherClient: false };
 // @ts-expect-error A create must send a voucher type with the allocation.
