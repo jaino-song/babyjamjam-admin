@@ -191,7 +191,7 @@ export function TwoButtonModal({
             type="button"
             variant="neutral"
             size="sm"
-            className="w-1/2"
+            className="w-1/2 text-v3-text-secondary"
             data-component={cancelButtonDataComponent ?? sub("cancel")}
             disabled={isPending || cancelDisabled}
             onClick={() => (onCancel ? onCancel() : handleOpenChange(false))}

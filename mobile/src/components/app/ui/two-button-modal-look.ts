@@ -6,3 +6,4 @@ export const TWO_BUTTON_MODAL_QUESTION =
 export const TWO_BUTTON_MODAL_HIDDEN_TITLE = "sr-only";
 export const TWO_BUTTON_MODAL_ACTIONS = "mt-2 grid grid-cols-2 gap-2";
 export const TWO_BUTTON_MODAL_BUTTON = "min-w-0";
+export const TWO_BUTTON_MODAL_LEFT_BUTTON = "text-v3-text-secondary";

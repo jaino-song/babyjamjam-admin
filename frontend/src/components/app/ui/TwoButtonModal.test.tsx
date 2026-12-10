@@ -278,4 +278,45 @@ describe("TwoButtonModal", () => {
     );
     expect(description.textContent).toBe("계약서 전자문서가 완료된 상태여서 전자문서는 변경할 수 없어요. 그래도 수정할까요?");
   });
+
+  const choiceProps = {
+    open: true,
+    title: "제공기록지 회차 처리",
+    description: "회차를 옮길까요?",
+    cancelLabel: "처음부터 시작",
+    approvalLabel: "모두 옮기기",
+  };
+
+  it("the left button uses the secondary text colour and keeps the neutral look", () => {
+    render(<TwoButtonModal {...choiceProps} onOpenChange={jest.fn()} onApprove={jest.fn()} />);
+
+    const left = screen.getByRole("button", { name: choiceProps.cancelLabel });
+    expect(left).toHaveClass("text-v3-text-secondary", "bg-white", "hover:text-v3-dark");
+    expect(left).not.toHaveClass("text-v3-text-muted");
+  });
+
+  it("a disabled left choice keeps the secondary colour and the disabled dimming", () => {
+    render(
+      <TwoButtonModal {...choiceProps} cancelDisabled onOpenChange={jest.fn()} onCancel={jest.fn()} onApprove={jest.fn()} />,
+    );
+
+    const left = screen.getByRole("button", { name: choiceProps.cancelLabel });
+    expect(left).toBeDisabled();
+    expect(left).toHaveClass("text-v3-text-secondary", "disabled:opacity-50");
+  });
+
+  it("the right button keeps its variant look", () => {
+    const actions = { onOpenChange: jest.fn(), onApprove: jest.fn() };
+    const { rerender } = render(<TwoButtonModal {...choiceProps} {...actions} approvalVariant="positive" />);
+
+    const positive = screen.getByRole("button", { name: choiceProps.approvalLabel });
+    expect(positive).toHaveClass("bg-[hsl(214,100%,34%)]");
+    expect(positive).not.toHaveClass("text-v3-text-secondary");
+
+    rerender(<TwoButtonModal {...choiceProps} {...actions} approvalVariant="destructive" />);
+
+    const destructive = screen.getByRole("button", { name: choiceProps.approvalLabel });
+    expect(destructive).toHaveClass("bg-v3-burgundy");
+    expect(destructive).not.toHaveClass("text-v3-text-secondary");
+  });
 });
