@@ -80,6 +80,9 @@ describe("readFirstAllocationRecord", () => {
 
     it.each([
         ["mother approval is false", { ...signedDay, hasMomApproval: false }],
+        ["mother approval is false and both signature fields are null", {
+            ...signedDay, hasMomApproval: false, clientSignedAt: null, clientSignature: null,
+        }],
         ["signature is empty", { ...signedDay, clientSignature: "" }],
         ["signed timestamp is empty", { ...signedDay, clientSignedAt: "" }],
     ])("returns null for a single locked but unsigned day when %s", async (_label, session) => {
@@ -98,6 +101,25 @@ describe("readFirstAllocationRecord", () => {
             await expect(read()).rejects.toThrow("Missing service record signature status");
         },
     );
+
+    it.each([
+        ["an object signature", { ...signedDay, clientSignature: {} }],
+        ["a numeric signed timestamp", { ...signedDay, clientSignedAt: 123 }],
+    ])("rejects a locked day with %s", async (_label, session) => {
+        respond(inProgress, fixture("IN_PROGRESS", [session]));
+
+        await expect(read()).rejects.toThrow("Missing service record signature status");
+    });
+
+    it("ignores an unlocked signed day alongside a locked unsigned day", async () => {
+        const editor = fixture("IN_PROGRESS", [
+            { ...signedDay, hasMomApproval: false, clientSignedAt: null, clientSignature: null },
+            { ...signedDay, locked: false },
+        ]);
+        respond(inProgress, { ...editor, cases: [{ ...summary, submittedSessions: 1 }] });
+
+        await expect(read()).resolves.toBeNull();
+    });
 
     it.each([
         ["more locked days than submitted sessions", fixture("IN_PROGRESS", [signedDay, signedDay]), 1],
@@ -125,6 +147,12 @@ describe("readFirstAllocationRecord", () => {
         ["finalizationStartedAt set", { finalizationStartedAt: finalizedAt }],
     ])("rejects an editor record with %s", async (_label, change) => {
         respond(inProgress, { ...inProgress, record: { ...inProgress.record, ...change } });
+
+        await expect(read()).rejects.toThrow(/^Service record changed$/);
+    });
+
+    it("rejects a non-binding editor record status even when its summary agrees", async () => {
+        respond(inProgress, fixture("FINALIZED"));
 
         await expect(read()).rejects.toThrow(/^Service record changed$/);
     });

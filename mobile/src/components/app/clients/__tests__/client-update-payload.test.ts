@@ -305,4 +305,11 @@ describe("mobile client update payload: legacy record binding", () => {
             expect(result).toStrictEqual(allocation);
         }
     });
+
+    it("omits the legacy record binding key when null", () => {
+        const input = { ...allocation, legacyRecordBinding: null } as unknown as typeof allocation;
+        const result = buildClientUpdatePayload({ baseline: stored, current: stored, allocation: input });
+
+        expect(result).not.toHaveProperty("legacyRecordBinding");
+    });
 });

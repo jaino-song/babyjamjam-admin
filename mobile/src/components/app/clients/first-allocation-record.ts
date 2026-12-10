@@ -105,7 +105,9 @@ export async function readFirstAllocationRecord(
     const signedSessions = record.sessions.flatMap((value: unknown) => {
         const session = object(value);
         if (typeof session?.locked !== "boolean" || (session.locked &&
-            (typeof session.hasMomApproval !== "boolean" || !("clientSignedAt" in session) || !("clientSignature" in session)))) {
+            (typeof session.hasMomApproval !== "boolean" || !("clientSignedAt" in session) || !("clientSignature" in session) ||
+                (session.clientSignedAt !== null && typeof session.clientSignedAt !== "string") ||
+                (session.clientSignature !== null && typeof session.clientSignature !== "string")))) {
             throw new Error("Missing service record signature status");
         }
         if (session.locked) lockedSessions += 1;
