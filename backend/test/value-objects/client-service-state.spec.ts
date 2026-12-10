@@ -60,7 +60,7 @@ describe("resolveClientServiceState", () => {
         });
     });
 
-    it("defaults to the exported null rule-start date", () => {
+    it("defaults to the exported rule-start date", () => {
         const facts = {
             serviceStatus: "active",
             startDate: day("11-10"),
@@ -68,9 +68,24 @@ describe("resolveClientServiceState", () => {
             bookingConfirmedAt: day("11-01"),
         };
 
-        expect(SERVICE_RECORD_COMPLETION_RULE_START_DATE).toBeNull();
+        expect(SERVICE_RECORD_COMPLETION_RULE_START_DATE).toBe("2026-12-01");
         expect(resolveClientServiceState(facts, "incomplete", NOON)).toEqual(
             resolveClientServiceState(facts, "incomplete", NOON, SERVICE_RECORD_COMPLETION_RULE_START_DATE),
         );
+    });
+
+    it.each([
+        ["11-30", "completed", false],
+        ["12-01", "active", true],
+    ] as const)("resolves open records ending %s to %s with the default rule start", (end, status, serviceRecordOverdue) => {
+        const facts = {
+            serviceStatus: "active",
+            startDate: day("11-10"),
+            endDate: day(end),
+            bookingConfirmedAt: day("11-01"),
+        };
+        const now = new Date("2026-12-10T03:00:00.000Z");
+
+        expect(resolveClientServiceState(facts, "incomplete", now)).toEqual({ status, serviceRecordOverdue });
     });
 });
