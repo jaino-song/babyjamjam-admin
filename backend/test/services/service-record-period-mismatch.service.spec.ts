@@ -3,6 +3,7 @@ import { AdminServiceRecordService } from "application/services/admin-service-re
 import {
     DATE_EDITABLE_FINALIZED_STATUSES,
     IMMUTABLE_FINALIZATION_STATUSES,
+    ServiceRecordLifecycleService,
 } from "application/services/service-record-lifecycle.service";
 import { isOutOfPeriodDay, ServiceRecordPeriodMismatchService } from "application/services/service-record-period-mismatch.service";
 import {
@@ -46,6 +47,7 @@ function world(days = [day(1, "2026-11-06")]) {
     const record = {
         id: caseId, branchId, clientId, babyId: null as string | null, status: "IN_PROGRESS", requiredSessionCount: 5 as number | null,
         startDate: date("2026-11-09") as Date | null, endDate: date("2026-11-13") as Date | null,
+        finalizationDueAt: new Date("2026-11-13T11:00:00.000Z"), version: 3, assignments: [],
         plannedSessions: null as Prisma.JsonValue | null, currentRevisionId: null,
         currentUsableRevisionId: null, currentUsableDocumentVersion: null,
     };
@@ -95,7 +97,9 @@ function world(days = [day(1, "2026-11-06")]) {
                 order.push("case");
                 const target = records.find((row) => whereMatches(where, row));
                 if (!target) throw new Error("Unknown case in fixture");
-                Object.assign(target, data);
+                const { version, ...fields } = data;
+                Object.assign(target, fields);
+                if (version) target.version += version.increment;
                 return clone(target);
             }),
         },
@@ -134,7 +138,7 @@ function world(days = [day(1, "2026-11-06")]) {
     const lifecycle = {
         ensureForClient: jest.fn(async () => {
             order.push("ensure");
-            return recap(record);
+            return IMMUTABLE_FINALIZATION_STATUSES.has(record.status) ? clone(record) : recap(record);
         }),
         ensureAllForClient: jest.fn(async () => {
             order.push("ensureAll");
@@ -306,6 +310,25 @@ describe("ServiceRecordPeriodMismatchService", () => {
         // Lifecycle sync skips a finalized case, so its assignments follow the widened schedule here.
         expect(fitted.lifecycle.syncFinalizedPeriods).toHaveBeenCalledWith(clientId, fitted.tx, branchId);
         expect(fitted.order.indexOf("ensure")).toBeLessThan(fitted.order.indexOf("syncFinalized"));
+    });
+
+    it("recomputes finalizationDueAt and bumps version when an admin fits a non-household DOCUMENTS_CREATED case", async () => {
+        const w = world([day(5, "2026-11-16")]);
+        w.record.status = "DOCUMENTS_CREATED";
+        const { startDate, endDate, version } = w.record;
+        const lifecycle = new ServiceRecordLifecycleService(w.prisma as never, w.holidayCalendar);
+        const periodsSeenBySync: Array<{ startDate: Date | null; endDate: Date | null }> = [];
+        w.lifecycle.syncFinalizedPeriods.mockImplementationOnce(async () => {
+            periodsSeenBySync.push({ startDate: w.record.startDate, endDate: w.record.endDate });
+            await lifecycle.syncFinalizedPeriods(clientId, w.tx as never, branchId);
+        });
+
+        await expect(w.admin.fitPeriodMismatch(branchId, clientId)).resolves.toEqual({ startDate: "2026-11-09", endDate: "2026-11-16" });
+
+        expect(periodsSeenBySync).toEqual([{ startDate, endDate }]);
+        expect(w.record).toMatchObject({
+            endDate: date("2026-11-16"), finalizationDueAt: new Date("2026-11-16T11:00:00.000Z"), version: version + 1,
+        });
     });
 
     it("does not run the finalized sync for a case that is still open", async () => {
@@ -834,6 +857,18 @@ describe("ServiceRecordPeriodMismatchService", () => {
             expect(w.lifecycle.ensureForClient).not.toHaveBeenCalled();
             expect(w.tx.service_record_case.update).toHaveBeenCalledWith({
                 where: { id: caseId, branchId }, data: expect.objectContaining({ requiredSessionCount: 5, version: { increment: 1 } }),
+            });
+        });
+
+        it("updates the deadline and version directly when household lifecycle skips a finalized target", async () => {
+            const w = household([day(5, "2026-11-16")]);
+            w.record.status = "DOCUMENTS_CREATED";
+            const { version } = w.record;
+
+            await expect(fit(w)).resolves.toMatchObject({ endDate: "2026-11-16", changed: true });
+
+            expect(w.record).toMatchObject({
+                endDate: date("2026-11-16"), finalizationDueAt: new Date("2026-11-16T11:00:00.000Z"), version: version + 1,
             });
         });
     });

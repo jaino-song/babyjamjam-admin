@@ -328,6 +328,10 @@ export class ServiceRecordPeriodMismatchService {
             if (syncedTarget?.requiredSessionCount !== total) {
                 await this.lifecycleService.recompute(record.id, tx, calendar, { preserveVersion: true });
             }
+            // The household fallback already writes the finalized target's due date and version.
+            if (DATE_EDITABLE_FINALIZED_STATUSES.has(record.status)) {
+                await this.lifecycleService.syncFinalizedPeriods(clientId, tx, branchId);
+            }
         } else {
             const syncedRecord = await this.lifecycleService.ensureForClient(clientId, tx, calendar);
             if (syncedRecord && syncedRecord.requiredSessionCount !== total) {
@@ -336,14 +340,14 @@ export class ServiceRecordPeriodMismatchService {
                 });
                 if (!extendEndOnly) await this.lifecycleService.recompute(record.id, tx, calendar);
             }
+            // Compare the old case period with the new client dates to update the due date and version.
+            if (DATE_EDITABLE_FINALIZED_STATUSES.has(record.status)) {
+                await this.lifecycleService.syncFinalizedPeriods(clientId, tx, branchId);
+            }
             await tx.service_record_case.update({
                 where: { id: record.id, branchId }, data: { startDate: newStart, endDate: newEnd },
             });
             if (extendEndOnly) await this.lifecycleService.recompute(record.id, tx, calendar);
-        }
-        // Lifecycle sync leaves a finalized case alone, so its assignments follow the schedules here.
-        if (DATE_EDITABLE_FINALIZED_STATUSES.has(record.status)) {
-            await this.lifecycleService.syncFinalizedPeriods(clientId, tx, branchId);
         }
         await refreshTokenExpiry(tx, branchId, record.id, newEnd, { raiseOnly: true });
         await persistReevaluationIntents(tx, { branchId, clientId, scheduleIds, intentAt: new Date() });
