@@ -7591,6 +7591,7 @@ describe("ClientService", () => {
             const repositoryPrisma = {
                 client: { findMany: jest.fn(findManyFrom(clients)) },
                 eformsign_doc: { findMany: jest.fn(findManyFrom(docs)) },
+                service_record_case: prismaService.service_record_case,
                 $queryRawUnsafe: jest.fn().mockResolvedValue([{ exists: true }]),
             };
             const realRepository = new SbClientRepository(repositoryPrisma as unknown as PrismaService);

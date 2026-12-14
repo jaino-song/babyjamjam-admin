@@ -8,6 +8,7 @@ import { DEFAULT_MESSAGE_AUTOMATION_PAST_TRIGGER_CONFIG, type MessageAutomationP
 import { isRuleActiveForBranch } from "domain/utils/message-trigger-rule-activation";
 import { MESSAGE_AUTOMATION_DATABASE, type MessageAutomationDatabase } from "domain/repositories/message-automation-database.repository.interface";
 import { hasColumn, hasTable } from "infrastructure/database/schema-capabilities";
+import { loadClientRecordCompletion } from "infrastructure/database/utils/client-record-completion.loader";
 import { MessageSenderApprovalService } from "./message-sender-approval.service";
 import { SystemSettingService } from "./system-setting.service";
 import { MessageAutomationActivationService } from "./message-automation-activation.service";
@@ -122,7 +123,7 @@ export class ClientAutomationSourceReader {
     /** Dedicated caregiver facts; legacy source shapes and fingerprint inputs remain unchanged. */
     async readCaregiverSource(branchId: string, clientId: number, transaction?: Prisma.TransactionClient) {
         const database = transaction ?? this.prisma;
-        const [client, branch, schedules] = await Promise.all([
+        const [client, branch, schedules, completion] = await Promise.all([
             database.client.findFirst({ where: { id: clientId, branchId }, select: {
                 id: true, branchId: true, name: true, phone: true, createdAt: true, deletedAt: true,
                 serviceStatus: true, startDate: true, endDate: true, bookingConfirmedAt: true,
@@ -134,8 +135,9 @@ export class ClientAutomationSourceReader {
                     primaryEmployee: { select: { id: true, branchId: true, name: true, phone: true, deletedAt: true, smsAutomationEnabled: true } },
                     secondaryEmployee: { select: { id: true, branchId: true, name: true, phone: true, deletedAt: true, smsAutomationEnabled: true } },
                 }, orderBy: { id: "asc" }, take: 501 }),
+            loadClientRecordCompletion(database, branchId, [clientId]),
         ]);
-        return { client, branch, schedules };
+        return { client, branch, schedules, recordCompletion: completion.get(clientId) ?? "none" };
     }
 
     /** Normal client writes permit branch-owned and global areas; preview uses the same scope. */

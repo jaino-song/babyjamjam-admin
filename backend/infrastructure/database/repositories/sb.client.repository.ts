@@ -19,7 +19,6 @@ import {
     getClientCalendarDayRange,
     getClientDateWindow,
     getClientListDateRanges,
-    getEffectiveClientServiceStatus,
     getKstDayInstantRange,
 } from "domain/repositories/client.repository.interface";
 import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
@@ -1098,6 +1097,7 @@ export class SbClientRepository implements IClientRepository {
                     gte: start,
                     lt: endExclusive,
                 },
+                AND: [clientListTabWhere(SERVICE_STATUS.ACTIVE, branchid, start)],
             },
             select,
         });
@@ -1214,19 +1214,14 @@ export class SbClientRepository implements IClientRepository {
             clients.map((client) => client.id),
         );
 
+        const completion = await loadClientRecordCompletion(this.prismaService, branchid, clients.map(({ id }) => id));
         const skippedClientIds: number[] = [];
         const needingSend = clients.filter((client) =>
             isContractSendRequired(
                 {
                     clientId: client.id,
                     now,
-                    serviceStatus: getEffectiveClientServiceStatus(
-                        client.serviceStatus ?? null,
-                        client.startDate ?? null,
-                        client.endDate ?? null,
-                        client.bookingConfirmedAt,
-                        now,
-                    ),
+                    serviceStatus: resolveClientServiceState(client, completion.get(client.id) ?? "none", now).status,
                     startDate: client.startDate ?? null,
                     endDate: client.endDate ?? null,
                     hasActiveContractDocument: isActiveContractSignal(latestContracts.get(client.id)),

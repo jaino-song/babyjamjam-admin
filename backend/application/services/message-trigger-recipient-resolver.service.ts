@@ -6,7 +6,7 @@ import type { MessageTriggerRuleEntity } from "domain/entities/message-trigger-r
 import type { CaregiverSourceSnapshot } from "domain/entities/message-trigger-job.entity";
 import type { AgentAutomationEffect } from "domain/entities/agent-automation-consent";
 import { MESSAGE_TRIGGER_RULE_REPOSITORY, type IMessageTriggerRuleRepository } from "domain/repositories/message-trigger-rule.repository.interface";
-import { computeServiceStatus } from "domain/value-objects/service-status.vo";
+import { resolveClientServiceState } from "domain/value-objects/service-status.vo";
 import { agentBindingHash } from "domain/repositories/agent-linked-action.types";
 import { normalizePhone } from "application/utils/normalize-phone";
 import { ClientAutomationSourceReader } from "./client-automation-source.reader";
@@ -63,6 +63,7 @@ export class MessageTriggerRecipientResolverService {
             const client = { ...source.client, ...(options?.clientOverride ? {
                 name: options.clientOverride.name, startDate: options.clientOverride.startDate, endDate: options.clientOverride.endDate,
             } : {}) };
+            const status = resolveClientServiceState(client, source.recordCompletion, now).status;
             const selected = source.schedules.filter((schedule) => options?.employeeScheduleId === undefined || schedule.id === options.employeeScheduleId);
             if (options?.employeeScheduleId !== undefined && !selected.length) return { complete: false,
                 recipients: caregiverRules.map((rule) => empty(rule, "schedule_unavailable", "unavailable")) };
@@ -88,7 +89,6 @@ export class MessageTriggerRecipientResolverService {
                         && caregiverRules.some((other) => other.groupId === rule.groupId && other.recipientType === MessageTriggerRecipientType.PRIMARY_EMPLOYEE)) {
                         row.reason = "동일 제공인력 중복 제외"; recipients.push(row); continue;
                     }
-                    const status = computeServiceStatus(client.serviceStatus, client.startDate, client.endDate, client.bookingConfirmedAt, now);
                     if (client.deletedAt || !client.createdAt || status === "terminated" || status === "pre_booking"
                         || employee.deletedAt || employee.smsAutomationEnabled !== true || employee.branchId !== branchId || !employee.name.trim()) {
                         row.reason = "자격 미충족"; recipients.push(row); continue;

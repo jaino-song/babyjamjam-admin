@@ -11,7 +11,7 @@ import { getServiceRecordFinalizationDueAt } from "domain/constants/service-reco
 import { type KrBusinessDayCalendar, UnsupportedKoreanHolidayYearError } from "domain/utils/business-days";
 import { withClientServiceDays } from "domain/utils/client-service-days";
 import { serviceRecordSessionCount } from "domain/utils/service-record-session-count";
-import { computeServiceStatus } from "domain/value-objects/service-status.vo";
+import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
 import {
     DATE_EDITABLE_FINALIZED_STATUSES,
     IMMUTABLE_FINALIZATION_STATUSES,
@@ -295,8 +295,12 @@ export class ServiceRecordPeriodMismatchService {
             data: {
                 ...(setClientStart ? { startDate: newStart } : {}),
                 endDate: newClientEnd,
-                serviceStatus: computeServiceStatus(client.serviceStatus, setClientStart ? newStart : client.startDate,
-                    newClientEnd, client.bookingConfirmedAt),
+                serviceStatus: await loadClientServiceStatus(tx, branchId, clientId, {
+                    serviceStatus: client.serviceStatus,
+                    startDate: setClientStart ? newStart : client.startDate,
+                    endDate: newClientEnd,
+                    bookingConfirmedAt: client.bookingConfirmedAt,
+                }),
             },
         });
         // Let lifecycle compare the old case periods with the new client dates before restoring N.

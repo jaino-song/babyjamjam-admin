@@ -45,21 +45,15 @@ export function clientRecordCompletionTabWhere(
     const countable = countableServiceRecordCaseWhere();
     const branchCountable = { ...countable, branchId };
     const openCountable = { branchId, AND: [countable, openServiceRecordCaseWhere()] };
-    const noCase = { serviceRecordCases: { none: branchCountable } };
-    const byDates = { endDate: tab === "active" ? { gte: todayStart } : { lt: todayStart } };
-    const byRecords = tab === "active"
-        ? { serviceRecordCases: { some: openCountable } }
-        : { AND: [{ serviceRecordCases: { some: branchCountable } }, { serviceRecordCases: { none: openCountable } }] };
-
-    if (ruleStartDate === null) {
-        return { OR: [byRecords, { AND: [noCase, byDates] }] };
-    }
-
-    const ruleStart = new Date(`${ruleStartDate}T00:00:00.000Z`);
-    return {
-        OR: [
-            { AND: [{ endDate: { gte: ruleStart } }, byRecords] },
-            { AND: [byDates, { OR: [noCase, { endDate: { lt: ruleStart } }] }] },
+    const completedByRecords: Prisma.clientWhereInput = {
+        ...(ruleStartDate === null ? {} : { endDate: { gte: new Date(`${ruleStartDate}T00:00:00.000Z`) } }),
+        AND: [
+            { serviceRecordCases: { some: branchCountable } },
+            { serviceRecordCases: { none: openCountable } },
         ],
     };
+
+    return tab === "active"
+        ? { endDate: { gte: todayStart }, NOT: completedByRecords }
+        : { OR: [{ endDate: { lt: todayStart } }, completedByRecords] };
 }

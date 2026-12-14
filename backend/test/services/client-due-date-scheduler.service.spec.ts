@@ -13,6 +13,7 @@ jest.mock("infrastructure/observability/service-record-sentry", () => ({
 
 describe("ClientDueDateSchedulerService", () => {
     const createMockPrismaService = () => ({
+        service_record_case: { findMany: jest.fn().mockResolvedValue([]) },
         client: {
             findMany: jest.fn().mockResolvedValue([]),
             updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -38,6 +39,22 @@ describe("ClientDueDateSchedulerService", () => {
 
     afterEach(() => {
         jest.clearAllMocks();
+    });
+
+    it("keeps a completed status when copying a start date for a client with submitted records", async () => {
+        const today = new Date("2026-12-09");
+        const snapshot = { serviceStatus: "completed", endDate: new Date("2026-12-20"), bookingConfirmedAt: new Date("2026-12-01") };
+        prismaService.client.findMany.mockResolvedValue([{ id: 7, branchId: "branch-1", dueDate: today, ...snapshot }]);
+        prismaService.service_record_case.findMany.mockResolvedValue([
+            { clientId: 7, completedAt: today, status: "READY_TO_FINALIZE" },
+        ]);
+
+        await expect(service.copyUpcomingDueDatesToStartDates(today)).resolves.toBe(1);
+
+        expect(prismaService.client.updateMany).toHaveBeenCalledWith({
+            where: { id: 7, dueDate: today, startDate: null, ...snapshot },
+            data: { startDate: today, serviceStatus: "completed" },
+        });
     });
 
     describe.each([false, true])("status recomputation (transactional=%s)", (transactional) => {

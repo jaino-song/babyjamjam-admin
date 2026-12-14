@@ -1072,11 +1072,7 @@ export class SmsRetryService {
         }
         // A job with no client is not subject to the target-status gate.
         if (rulePolicy.targetClientStatus === "all" || !sourceLog.branchId || rulePolicy.clientId === null) return null;
-        const client = await transaction.client.findFirst({
-            where: { id: rulePolicy.clientId, branchId: sourceLog.branchId },
-            select: { serviceStatus: true, startDate: true, endDate: true, bookingConfirmedAt: true },
-        });
-        if (targetClientStatusAllowsSend(rulePolicy.targetClientStatus, client)) return null;
+        if (await targetClientStatusAllowsSend(transaction, rulePolicy.targetClientStatus, sourceLog.branchId, rulePolicy.clientId)) return null;
         sourceLog.markRetrySuperseded(TARGET_CLIENT_STATUS_MISMATCH_REASON);
         await this.logRepository.update(sourceLog, transaction);
         return sourceLog;

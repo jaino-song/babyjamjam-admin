@@ -1,7 +1,14 @@
 import type { Prisma } from "@prisma/client";
 
 import { completionOfCountableCases, countableServiceRecordCaseWhere } from "domain/repositories/client-record-completion";
-import type { ClientRecordCompletion } from "domain/value-objects/service-status.vo";
+import {
+    clientRecordCompletionRuleApplies,
+    resolveClientServiceState,
+    SERVICE_STATUS,
+    type ClientRecordCompletion,
+    type ClientServiceStateFacts,
+    type ServiceStatusType,
+} from "domain/value-objects/service-status.vo";
 
 export type ClientRecordCompletionDb = Pick<Prisma.TransactionClient, "service_record_case">;
 
@@ -36,4 +43,21 @@ export async function loadClientRecordCompletion(
         completionByClientId.set(clientId, completionOfCountableCases(cases));
     }
     return completionByClientId;
+}
+
+/** For callers that only need the status, cases can change an in-period client's result. */
+export async function loadClientServiceStatus(
+    db: ClientRecordCompletionDb,
+    branchId: string | null,
+    clientId: number,
+    facts: ClientServiceStateFacts,
+    now = new Date(),
+): Promise<ServiceStatusType> {
+    const status = resolveClientServiceState(facts, "none", now).status;
+    if (!branchId || status !== SERVICE_STATUS.ACTIVE || !clientRecordCompletionRuleApplies(facts.endDate)) {
+        return status;
+    }
+
+    const completion = (await loadClientRecordCompletion(db, branchId, [clientId])).get(clientId) ?? "none";
+    return resolveClientServiceState(facts, completion, now).status;
 }

@@ -84,6 +84,7 @@ import {
     CLIENT_REPOSITORY,
     ClientListSummary,
     ClientListTab,
+    clientListTabWhere,
     getClientListDateRanges,
     getEffectiveClientServiceStatus,
     IClientRepository,
@@ -98,9 +99,8 @@ import {
     type DashboardDueInfo,
 } from "domain/utils/dashboard-due-window";
 import { PrismaService } from "infrastructure/database/prisma.service";
-import { loadClientRecordCompletion } from "infrastructure/database/utils/client-record-completion.loader";
+import { loadClientRecordCompletion, loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
 import {
-    computeServiceStatus,
     isAutomaticServiceStatusTransitionAllowed,
     resolveClientServiceState,
     SERVICE_STATUS,
@@ -1901,6 +1901,7 @@ export class ClientService {
     }
 
     async findByFilter(branchid: string, filter: string): Promise<ClientWithEmployees[]> {
+        const now = new Date();
         let clients: ClientEntity[];
 
         switch (filter) {
@@ -1913,7 +1914,8 @@ export class ClientService {
             case 'ending-soon':
                 clients = await this.clientRepository.findEndingWithinDays(
                     branchid,
-                    FILTER_DAYS_THRESHOLD
+                    FILTER_DAYS_THRESHOLD,
+                    now,
                 );
                 break;
             case 'incomplete-contracts':
@@ -1934,7 +1936,7 @@ export class ClientService {
                 clients = [];
         }
 
-        return this.attachEmployeesToClients(clients, branchid);
+        return this.attachEmployeesToClients(clients, branchid, { now });
     }
 
     private async loadClientServiceRecordStatus(clientIds: number[]) {
@@ -2667,14 +2669,13 @@ export class ClientService {
                 suppliedServiceStatus: params.serviceStatus,
             });
             const lockedHasDateUpdate = params.startDate !== undefined || params.endDate !== undefined;
-            const savedServiceStatus = lockedHasDateUpdate
-                ? computeServiceStatus(
-                    validatedServiceStatus ?? currentClient.serviceStatus ?? null,
-                    lockedMergedServicePeriod.startDate,
-                    lockedMergedServicePeriod.endDate,
-                    currentClient.bookingConfirmedAt ?? null,
-                )
-                : validatedServiceStatus;
+            const savedServiceStatus = lockedHasDateUpdate || validatedServiceStatus !== undefined
+                ? await loadClientServiceStatus(transaction, branchid, id, {
+                    ...lockedMergedServicePeriod,
+                    serviceStatus: validatedServiceStatus ?? currentClient.serviceStatus ?? null,
+                    bookingConfirmedAt: currentClient.bookingConfirmedAt,
+                })
+                : undefined;
             const lockedDerivedDuration = deriveClientDuration(
                 lockedMergedServicePeriod.startDate,
                 lockedMergedServicePeriod.endDate,
@@ -2713,14 +2714,10 @@ export class ClientService {
                     : undefined;
             if (legacyRecordBinding) {
                 const completion = (await loadClientRecordCompletion(transaction, branchid, [currentClient.id])).get(currentClient.id) ?? "none";
+                const serviceState = resolveClientServiceState(currentClient, completion);
                 if (
                     lockedClient?.branchId !== branchid
-                    || resolveClientServiceState({
-                        serviceStatus: currentClient.serviceStatus ?? null,
-                        startDate: currentClient.startDate,
-                        endDate: currentClient.endDate,
-                        bookingConfirmedAt: currentClient.bookingConfirmedAt,
-                    }, completion).status !== SERVICE_STATUS.ACTIVE
+                    || (serviceState.status !== SERVICE_STATUS.ACTIVE && !serviceState.serviceRecordOverdue)
                     || (savedServiceStatus !== undefined && savedServiceStatus !== currentClient.serviceStatus)
                     || (startDateUpdate !== undefined && startDateUpdate?.getTime() !== currentClient.startDate?.getTime())
                     || (endDateUpdate !== undefined && endDateUpdate?.getTime() !== currentClient.endDate?.getTime())
@@ -3595,12 +3592,9 @@ export class ClientService {
             if (lockedClient.serviceStatus !== SERVICE_STATUS.REPLACEMENT_REQUESTED) {
                 throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
             }
-            const computedStatus = computeServiceStatus(
-                null,
-                lockedClient.startDate,
-                lockedClient.endDate,
-                lockedClient.bookingConfirmedAt,
-            );
+            const computedStatus = await loadClientServiceStatus(transaction, branchid, clientId, {
+                ...lockedClient, serviceStatus: null,
+            });
             const updated = await this.updateClientUsecase.execute(branchid, clientId, {
                 serviceStatus: computedStatus,
             }, transaction, calendar);
@@ -3703,7 +3697,10 @@ export class ClientService {
                 where: { id: clientId, branchId: branchid },
                 data: {
                     bookingConfirmedAt: now,
-                    serviceStatus: computeServiceStatus(null, lockedClient.startDate, lockedClient.endDate, now, now),
+                    serviceStatus: await loadClientServiceStatus(transaction, branchid, clientId, {
+                        startDate: lockedClient.startDate, endDate: lockedClient.endDate,
+                        serviceStatus: null, bookingConfirmedAt: now,
+                    }, now),
                 },
             });
             if (updateResult.count === 0) {
@@ -4011,13 +4008,12 @@ export class ClientService {
                 OR: [
                     { serviceStatus: SERVICE_STATUS.REPLACEMENT_REQUESTED },
                     {
-                        OR: [
-                            { serviceStatus: null },
-                            { serviceStatus: { notIn: [SERVICE_STATUS.COMPLETED, SERVICE_STATUS.TERMINATED, SERVICE_STATUS.REPLACEMENT_REQUESTED] } },
-                        ],
-                        bookingConfirmedAt: { not: null },
                         startDate: startDateBound,
-                        AND: [{ OR: [{ endDate: null }, { endDate: { gte: todayStart } }] }],
+                        endDate: { gte: todayStart },
+                        OR: [
+                            clientListTabWhere(SERVICE_STATUS.WAITING, branchid, todayStart),
+                            clientListTabWhere(SERVICE_STATUS.ACTIVE, branchid, todayStart),
+                        ],
                     },
                 ],
             },

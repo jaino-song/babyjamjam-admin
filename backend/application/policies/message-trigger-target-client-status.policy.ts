@@ -1,10 +1,11 @@
+import type { Prisma } from "@prisma/client";
 import {
     DEFAULT_MESSAGE_TRIGGER_RETRY_ON_FAILURE,
     DEFAULT_MESSAGE_TRIGGER_TARGET_CLIENT_STATUS,
     isMessageTriggerTargetClientStatus,
     type MessageTriggerTargetClientStatus,
 } from "domain/constants/message-trigger-catalog";
-import { getEffectiveClientServiceStatus } from "domain/repositories/client.repository.interface";
+import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
 
 /**
  * 규칙 메시지-04. The greppable tokens carried by the cancel / supersede reason
@@ -18,14 +19,6 @@ export const TARGET_CLIENT_STATUS_MISMATCH_REASON =
     `${TARGET_CLIENT_STATUS_MISMATCH_TOKEN}: 규칙의 대상 고객 상태와 고객의 현재 상태가 달라 발송하지 않았습니다`;
 export const RULE_RETRY_DISABLED_REASON =
     `${RULE_RETRY_DISABLED_TOKEN}: 규칙의 실패 시 재전송이 꺼져 있어 자동 재전송하지 않았습니다`;
-
-/** The columns of a client that decide its effective service status. */
-export interface ClientStatusFacts {
-    serviceStatus: string | null;
-    startDate: Date | null;
-    endDate: Date | null;
-    bookingConfirmedAt: Date | null;
-}
 
 /** The two routine settings read at dispatch time. */
 export interface RuleSendPolicy {
@@ -60,16 +53,17 @@ export function ruleSendPolicyFrom(
  * to equal it; a client that can no longer be read cannot be verified and is
  * skipped.
  */
-export function targetClientStatusAllowsSend(
+export async function targetClientStatusAllowsSend(
+    db: Pick<Prisma.TransactionClient, "client" | "service_record_case">,
     target: MessageTriggerTargetClientStatus,
-    client: ClientStatusFacts | null | undefined,
-): boolean {
+    branchId: string,
+    clientId: number,
+): Promise<boolean> {
     if (target === "all") return true;
+    const client = await db.client.findFirst({
+        where: { id: clientId, branchId, deletedAt: null },
+        select: { serviceStatus: true, startDate: true, endDate: true, bookingConfirmedAt: true },
+    });
     if (!client) return false;
-    return getEffectiveClientServiceStatus(
-        client.serviceStatus,
-        client.startDate,
-        client.endDate,
-        client.bookingConfirmedAt,
-    ) === target;
+    return await loadClientServiceStatus(db, branchId, clientId, client) === target;
 }

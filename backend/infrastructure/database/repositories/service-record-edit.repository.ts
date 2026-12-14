@@ -85,7 +85,7 @@ import { sha256CanonicalJson } from "application/services/eformsign-document-job
 import { selectCurrentContractDocument } from "application/utils/current-contract-document";
 import { codeOnlyProblemBody } from "application/utils/problem-bodies";
 import { readServiceRecordCutoff } from "application/services/service-record-cutoff";
-import { computeServiceStatus } from "domain/value-objects/service-status.vo";
+import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
 import {
     persistClientDateMessageAutomationIntent,
     persistScheduleMessageAutomationIntent,
@@ -4354,7 +4354,9 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                         data: {
                             startDate,
                             endDate,
-                            serviceStatus: computeServiceStatus(client.serviceStatus, startDate, endDate, client.bookingConfirmedAt),
+                            serviceStatus: await loadClientServiceStatus(tx, input.branchId, source.client.id, {
+                                ...client, startDate, endDate,
+                            }, now),
                         },
                     });
                     if (written.count !== 1) throw new ServiceRecordEditConflictError();

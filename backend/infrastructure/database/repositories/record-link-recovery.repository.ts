@@ -19,6 +19,7 @@ import {
 } from "domain/constants/service-record-link-message";
 import { getEffectiveClientServiceStatus } from "domain/repositories/client.repository.interface";
 import { SERVICE_STATUS, type ServiceStatusType } from "domain/value-objects/service-status.vo";
+import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
 
 export const RECORD_LINK_RECOVERY_REASON = "record_link_pre_booking";
 export const RECORD_LINK_RECOVERY_PREFIX = "record-retry:";
@@ -300,11 +301,12 @@ export async function fenceRecordLinkAttempt(
     if (!recordLinkAssignmentMatches(schedule, job.branchId, row.clientId, now)) {
         return cancel(SERVICE_RECORD_LINK_ENDED_REASON);
     }
-    if (!row.originalJobId && schedule.client.endDate && getServiceRecordServiceEndedAt(schedule.client.endDate) <= now) {
+    const status = await loadClientServiceStatus(tx, job.branchId, row.clientId, schedule.client, now);
+    if (!row.originalJobId && (status === SERVICE_STATUS.COMPLETED || status === SERVICE_STATUS.TERMINATED
+        || (schedule.client.endDate && getServiceRecordServiceEndedAt(schedule.client.endDate) <= now))) {
         return cancel(SERVICE_RECORD_LINK_ENDED_REASON);
     }
     if (!await allowsLegacyServiceRecordLink(tx, schedule)) return cancel(RECORD_LINK_RECOVERY_REFUSED);
-    const status = recordLinkClientStatus(schedule.client, now);
     if (!row.originalJobId) {
         const reason = await findRecordLinkTerminalSibling(tx, schedule, row.id);
         if (reason) return cancel(reason);

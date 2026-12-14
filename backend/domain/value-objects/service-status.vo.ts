@@ -149,6 +149,13 @@ export interface ClientServiceStateFacts {
     bookingConfirmedAt: Date | null;
 }
 
+export function clientRecordCompletionRuleApplies(
+    endDate: Date | null,
+    ruleStartDate: ClientCalendarDate | null = SERVICE_RECORD_COMPLETION_RULE_START_DATE,
+): boolean {
+    return endDate !== null && (ruleStartDate === null || clientCalendarDate(endDate) >= ruleStartDate);
+}
+
 export function resolveClientServiceState(
     facts: ClientServiceStateFacts,
     completion: ClientRecordCompletion,
@@ -161,7 +168,7 @@ export function resolveClientServiceState(
         return { status: byDates, serviceRecordOverdue: false };
     }
 
-    if (completion === "none" || (ruleStartDate !== null && endDate !== null && clientCalendarDate(endDate) < ruleStartDate)) {
+    if (completion === "none" || !clientRecordCompletionRuleApplies(endDate, ruleStartDate)) {
         return { status: byDates, serviceRecordOverdue: false };
     }
 
@@ -169,5 +176,5 @@ export function resolveClientServiceState(
         return { status: SERVICE_STATUS.COMPLETED, serviceRecordOverdue: false };
     }
 
-    return { status: SERVICE_STATUS.ACTIVE, serviceRecordOverdue: byDates === SERVICE_STATUS.COMPLETED };
+    return { status: byDates, serviceRecordOverdue: byDates === SERVICE_STATUS.COMPLETED };
 }

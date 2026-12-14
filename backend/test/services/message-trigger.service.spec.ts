@@ -581,6 +581,7 @@ describe("MessageTriggerService", () => {
             client: {
                 findFirst: jest.fn().mockResolvedValue(null),
             },
+            service_record_case: { findMany: jest.fn().mockResolvedValue([]) },
             $transaction: jest.fn().mockImplementation(
                 async (operation: (transaction: DispatchTransaction) => Promise<unknown>) => operation(transaction),
             ),
@@ -5983,6 +5984,38 @@ describe("MessageTriggerService", () => {
             }
         });
 
+        it.each([
+            ["open after end", "2026-12-08", null, "canceled"],
+            ["open before end", "2026-12-20", null, "sent"],
+            ["submitted before end", "2026-12-20", new Date("2026-12-08"), "canceled"],
+        ] as const)("applies the active target to a client with records %s", async (_scenario, end, completedAt, expected) => {
+            jest.useFakeTimers({ now: new Date("2026-12-09T03:00:00Z") });
+            try {
+                const dispatcher = createDispatchService();
+                const job = createJob({ ruleId: "rule-target" });
+                dispatcher.ruleRepository.findByIdIncludingGlobal.mockResolvedValue(
+                    createRule({ id: "rule-target", targetClientStatus: "active" }),
+                );
+                dispatcher.prisma.client.findFirst.mockResolvedValue({
+                    ...clientFacts("active"), serviceStatus: "active", endDate: new Date(end),
+                });
+                dispatcher.prisma.service_record_case.findMany.mockResolvedValue([{ clientId: job.clientId, completedAt, status: "IN_PROGRESS" }]);
+                dispatcher.jobRepository.consumeDispatchSlotsAndFindDueJobs.mockResolvedValue([job]);
+
+                await dispatcher.service.dispatchDueJobs();
+
+                expect(job.status).toBe(expected);
+                expect(dispatcher.deliveryService.sendJob).toHaveBeenCalledTimes(expected === "sent" ? 1 : 0);
+                if (end === "2026-12-20") {
+                    expect(dispatcher.prisma.service_record_case.findMany).toHaveBeenCalledWith(expect.objectContaining({
+                        where: expect.objectContaining({ branchId, clientId: { in: [job.clientId] } }),
+                    }));
+                }
+            } finally {
+                jest.useRealTimers();
+            }
+        });
+
         it("counts an unconfirmed client WITH dates as pre_booking, whatever the stored column says", async () => {
             const facts = { serviceStatus: "waiting", bookingConfirmedAt: null, startDate: kstDay(3), endDate: kstDay(20),
                 phone: "010-1234-5678" };
@@ -6005,7 +6038,7 @@ describe("MessageTriggerService", () => {
             expect(job.status).toBe("sent");
             expect(dispatcher.ruleRepository.findByIdIncludingGlobal).toHaveBeenCalledWith(branchId, "rule-target");
             expect(dispatcher.prisma.client.findFirst).toHaveBeenCalledWith({
-                where: { id: 1, branchId },
+                where: { id: 1, branchId, deletedAt: null },
                 select: { serviceStatus: true, startDate: true, endDate: true, bookingConfirmedAt: true },
             });
         });
@@ -10465,6 +10498,7 @@ async function deferredCaregiverIntentFixture(clientFuture = false, coverageOnly
     const db = { $queryRaw: jest.fn(async (query: Prisma.Sql): Promise<unknown[]> => lockCandidateJobStatuses(query, rows)),
         $queryRawUnsafe: jest.fn(async () => [{ exists: true }]), $executeRaw: jest.fn(async () => 1),
         $transaction: async <T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> => work(db as never),
+        service_record_case: { findMany: jest.fn().mockResolvedValue([]) },
         message_log: { findMany: jest.fn().mockResolvedValue([]) },
         client: { findFirst: jest.fn(async () => client) }, branch: { findUnique: jest.fn(async () => ({ id: branchId, name: "합성 지점", systemTemplateSnapshot: null, smsSenderApprovalStatus: "approved" })) },
         employee_schedule: { findMany: jest.fn(async () => [schedule]), findFirst: jest.fn(async () => schedule) },
@@ -10942,7 +10976,7 @@ describe("service-record date reconciliation", () => {
             $queryRaw: raw,
             $executeRaw: jest.fn(async () => { events.push("branch-locked"); return 1; }),
             $transaction: async <T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> => work(db as never),
-            service_record_case: { findUnique: jest.fn(async () => null) },
+            service_record_case: { findUnique: jest.fn(async () => null), findMany: jest.fn().mockResolvedValue([]) },
             message_trigger_rule: { findUnique: jest.fn(async () => ({ id: MESSAGE_AUTOMATION_INTENT_RULE_ID })) },
             branch: { findUnique: jest.fn(async () => ({ smsSenderApprovalStatus: "approved" })) },
         });

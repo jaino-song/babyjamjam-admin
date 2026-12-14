@@ -11,6 +11,7 @@ import { serviceRecordScheduleBlockerSql } from "infrastructure/database/reposit
 import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
 import { ordinaryAutomationJobSql } from "application/utils/message-automation-record-sql";
 import { getEffectiveClientServiceStatus } from "domain/repositories/client.repository.interface";
+import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
 import {
     SERVICE_RECORD_LINK_RESCHEDULED_REASON,
     SERVICE_RECORD_LINK_ENDED_REASON,
@@ -157,7 +158,7 @@ export class ServiceRecordLinkService implements OnModuleInit {
             select: { serviceStatus: true, startDate: true, endDate: true, bookingConfirmedAt: true },
         });
         if (!client) return;
-        const after = recordLinkClientStatus(client, now);
+        const after = await loadClientServiceStatus(tx, branchId, clientId, client, now);
         if (after === SERVICE_STATUS.PRE_BOOKING) return;
         const schedules = await tx.employee_schedule.findMany({
             where: { branchId, clientId, replaced: false, terminatedAt: null },
@@ -232,7 +233,7 @@ export class ServiceRecordLinkService implements OnModuleInit {
             if (!original.clientId || !recordLinkAssignmentMatches(schedule, candidate.branch_id, original.clientId, now)
                 || !await allowsLegacyServiceRecordLink(tx, schedule)
                 || !matchesRecordLinkOccurrence(original.payload, schedule)
-                || !permitsRecordLinkRecovery(recordLinkClientStatus(schedule.client, now))
+                || !permitsRecordLinkRecovery(await loadClientServiceStatus(tx, candidate.branch_id, original.clientId, schedule.client, now))
                 || !(await hasApprovedRecordLinkSender(tx, candidate.branch_id))
                 || (await readRecordLinkEpoch(tx, candidate.branch_id))?.getTime() !== original.recoveryEpoch.getTime()) {
                 await terminal();
@@ -799,18 +800,15 @@ export class ServiceRecordLinkService implements OnModuleInit {
         }
         if (!options.isManualSend) {
             // 종료일은 KST 자정까지 유효하므로 종료일 당일의 늦은 등록도 발송한다.
+            const now = new Date();
+            const status = await loadClientServiceStatus(this.prisma, schedule.branchId, schedule.clientId, schedule.client, now);
             if (
                 schedule.terminatedAt
-                || getEffectiveClientServiceStatus(
-                    schedule.client.serviceStatus,
-                    schedule.client.startDate,
-                    schedule.client.endDate,
-                    schedule.client.bookingConfirmedAt,
-                ) === "pre_booking"
-                || schedule.client?.serviceStatus === "completed"
-                || schedule.client?.serviceStatus === "terminated"
-                || getServiceRecordServiceEndedAt(schedule.endDate).getTime() <= Date.now()
-                || (schedule.client.endDate && getServiceRecordServiceEndedAt(schedule.client.endDate).getTime() <= Date.now())
+                || status === "pre_booking"
+                || status === "completed"
+                || status === "terminated"
+                || getServiceRecordServiceEndedAt(schedule.endDate) <= now
+                || (schedule.client.endDate && getServiceRecordServiceEndedAt(schedule.client.endDate) <= now)
             ) {
                 return { scheduledFor, employeeId: employee.id, jobEnqueued: false, jobId: null };
             }

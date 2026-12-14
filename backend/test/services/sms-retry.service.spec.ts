@@ -1535,6 +1535,7 @@ describe("SmsRetryService", () => {
                     id: source.triggerJobId, branchId: source.branchId, dedupeKey: "job-rule-policy", payload: {},
                 }) },
                 client: { findFirst: clientFindFirst },
+                service_record_case: { findMany: jest.fn().mockResolvedValue([]) },
             };
             const activation = {
                 runAutomaticRetryIfEnabled: jest.fn().mockImplementation(async (
@@ -1678,6 +1679,23 @@ describe("SmsRetryService", () => {
                 expect(result?.status).toBe("sent");
                 expect(aligoService.sendSms).toHaveBeenCalledTimes(1);
             }
+        });
+
+        it("supersedes an active-only retry when the client has submitted every case before the end date", async () => {
+            const { source, transaction } = harness(
+                { targetClientStatus: "active", retryOnFailure: true, clientId: 7 },
+                { serviceStatus: "active", startDate: new Date("2026-01-01"),
+                    endDate: new Date("2099-06-30"), bookingConfirmedAt: new Date("2026-01-01") },
+            );
+            transaction.service_record_case.findMany.mockResolvedValue([
+                { clientId: 7, completedAt: new Date("2026-01-02"), status: "READY_TO_FINALIZE" },
+            ]);
+
+            await expect(service.retry(source, "automatic")).resolves.toBe(source);
+
+            expect(source.errorMessage).toContain("target_client_status_mismatch");
+            expect(logRepository.startRetryAttempt).not.toHaveBeenCalled();
+            expect(aligoService.sendSms).not.toHaveBeenCalled();
         });
 
         it("does not apply the status gate to a job with no client", async () => {

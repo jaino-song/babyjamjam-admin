@@ -112,6 +112,7 @@ import { isManualMessageTriggerJob, isManualMessageTriggerRule } from "domain/co
 import { AGENT_AUTOMATION_JOB_SEAL_PAYLOAD_KEY, isReservedAutomationJob } from "domain/constants/agent-automation-storage";
 import { SERVICE_RECORD_LINK_ENDED_REASON, SERVICE_RECORD_LINK_PRE_BOOKING_REASON, SERVICE_RECORD_LINK_RULE_ID, getServiceRecordServiceEndedAt } from "domain/constants/service-record-link-message";
 import { getEffectiveClientServiceStatus } from "domain/repositories/client.repository.interface";
+import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
 import {
     MESSAGE_TRIGGER_JOB_REPOSITORY,
     IMessageTriggerJobRepository,
@@ -2364,12 +2365,8 @@ export class MessageTriggerService {
         if (!client) return null;
         const recipe = buildClientMessageRecipe(rule, client, parent.scheduledFor);
         if (!recipe) return null;
-        const statusFacts = rule.targetClientStatus === "all" ? null : await tx.client.findFirst({
-            where: { id: clientId, branchId, deletedAt: null },
-            select: { serviceStatus: true, startDate: true, endDate: true, bookingConfirmedAt: true },
-        });
         return { job: MessageTriggerJobEntity.create({ ...recipe, branchId }),
-            targetMatches: targetClientStatusAllowsSend(rule.targetClientStatus, statusFacts) };
+            targetMatches: await targetClientStatusAllowsSend(tx, rule.targetClientStatus, branchId, clientId) };
     }
 
     private async lockReceiptRule(tx: Prisma.TransactionClient, branchId: string, ruleId: string) {
@@ -4761,7 +4758,12 @@ export class MessageTriggerService {
                 await this.persistTriggerJobStatus(job, "persist ended service record link job");
                 return true;
             }
-            if (getServiceRecordServiceEndedAt(schedule.endDate).getTime() <= Date.now()) {
+            const now = new Date();
+            const status = schedule.client && job.branchId && job.clientId !== null
+                ? await loadClientServiceStatus(this.prisma, job.branchId, job.clientId, schedule.client, now)
+                : null;
+            if (status === "completed" || status === "terminated" || getServiceRecordServiceEndedAt(schedule.endDate) <= now
+                || (schedule.client?.endDate && getServiceRecordServiceEndedAt(schedule.client.endDate) <= now)) {
                 job.cancel(SERVICE_RECORD_LINK_ENDED_REASON);
                 await this.persistTriggerJobStatus(job, "persist ended service record link job");
                 return true;
@@ -5206,12 +5208,7 @@ export class MessageTriggerService {
         // branch-scoped findById cannot be used here.
         const rule = await this.ruleRepository.findByIdIncludingGlobal(job.branchId, job.ruleId);
         const { targetClientStatus } = ruleSendPolicyFrom(rule);
-        if (targetClientStatus === "all") return false;
-        const client = await this.prisma.client.findFirst({
-            where: { id: job.clientId, branchId: job.branchId },
-            select: { serviceStatus: true, startDate: true, endDate: true, bookingConfirmedAt: true },
-        });
-        if (targetClientStatusAllowsSend(targetClientStatus, client)) return false;
+        if (await targetClientStatusAllowsSend(this.prisma, targetClientStatus, job.branchId, job.clientId)) return false;
         job.cancel(TARGET_CLIENT_STATUS_MISMATCH_REASON);
         await this.persistTriggerJobStatus(job, "persist target client status skipped job");
         return true;
