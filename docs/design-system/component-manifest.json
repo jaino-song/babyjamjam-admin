@@ -2054,6 +2054,14 @@
         "file": "frontend/src/components/app/ui/period-mismatch-indicator.tsx",
         "exports": ["PeriodMismatchIndicator"],
         "requiredFor": ["service-period mismatch marker in client list rows"]
+      },
+      {
+        "name": "WarningTriangleIcon",
+        "layer": "molecule",
+        "import": "@/components/app/ui/warning-triangle-icon",
+        "file": "frontend/src/components/app/ui/warning-triangle-icon.tsx",
+        "exports": ["WarningTriangleIcon"],
+        "requiredFor": ["caution symbol shown in place of a status badge in list rows"]
       }
     ],
     "mobile": [
@@ -3220,6 +3228,18 @@
         ],
         "requiredFor": [
           "service-period mismatch marker in client list rows"
+        ]
+      },
+      {
+        "name": "WarningTriangleIcon",
+        "layer": "molecule",
+        "import": "@/components/app/ui/warning-triangle-icon",
+        "file": "mobile/src/components/app/ui/warning-triangle-icon.tsx",
+        "exports": [
+          "WarningTriangleIcon"
+        ],
+        "requiredFor": [
+          "caution symbol shown in place of a status badge in list rows"
         ]
       }
     ]

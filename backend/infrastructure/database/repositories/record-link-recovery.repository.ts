@@ -300,6 +300,9 @@ export async function fenceRecordLinkAttempt(
     if (!recordLinkAssignmentMatches(schedule, job.branchId, row.clientId, now)) {
         return cancel(SERVICE_RECORD_LINK_ENDED_REASON);
     }
+    if (!row.originalJobId && schedule.client.endDate && getServiceRecordServiceEndedAt(schedule.client.endDate) <= now) {
+        return cancel(SERVICE_RECORD_LINK_ENDED_REASON);
+    }
     if (!await allowsLegacyServiceRecordLink(tx, schedule)) return cancel(RECORD_LINK_RECOVERY_REFUSED);
     const status = recordLinkClientStatus(schedule.client, now);
     if (!row.originalJobId) {

@@ -92,6 +92,8 @@ export interface Client {
     /** 제공기록지 전자문서가 완료됐어요. 이름·시작일·종료일을 고쳐도 그 문서는 바뀌지 않아요. */
     serviceRecordCompleted?: boolean;
     servicePeriodMismatch?: boolean;
+    /** 종료일이 지났는데 제공기록지가 모두 제출되지 않았어요. */
+    serviceRecordOverdue?: boolean;
     fetalType?: FetalType | null;
     fetalConfirmation?: FetalTypeConfirmation | null;
     babyCount?: number | null;

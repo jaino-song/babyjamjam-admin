@@ -154,16 +154,16 @@
     },
     "frontend/src/app/(protected)/clients/page.tsx": {
       "ui-architecture/no-page-local-components": [
-        "137:10-137:33|pageLocalComponent"
+        "139:10-139:33|pageLocalComponent"
       ],
       "ui-architecture/no-visual-tailwind-in-pages": [
-        "1014:69-1014:97|visualTailwindInPage",
-        "824:39-828:30|visualTailwindInPage",
-        "886:198-886:360|visualTailwindInPage",
-        "887:78-887:180|visualTailwindInPage",
-        "890:78-890:174|visualTailwindInPage",
-        "891:78-891:213|visualTailwindInPage",
-        "893:74-893:182|visualTailwindInPage"
+        "1021:69-1021:97|visualTailwindInPage",
+        "826:39-830:30|visualTailwindInPage",
+        "888:198-888:360|visualTailwindInPage",
+        "889:78-889:180|visualTailwindInPage",
+        "892:78-892:174|visualTailwindInPage",
+        "893:78-893:213|visualTailwindInPage",
+        "895:74-895:182|visualTailwindInPage"
       ]
     },
     "frontend/src/app/(protected)/consultations/page.tsx": {
@@ -770,14 +770,14 @@
     },
     "mobile/src/app/(shell)/clients/new/page.tsx": {
       "ui-architecture/no-page-local-components": [
-        "192:10-192:15|pageLocalComponent"
+        "193:10-193:15|pageLocalComponent"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "2003:13-2009:14|rawUiElement",
-        "2015:13-2021:14|rawUiElement",
-        "2513:25-2525:26|rawUiElement",
-        "2614:15-2619:16|rawUiElement",
-        "2622:15-2629:16|rawUiElement"
+        "2004:13-2010:14|rawUiElement",
+        "2016:13-2022:14|rawUiElement",
+        "2514:25-2526:26|rawUiElement",
+        "2615:15-2620:16|rawUiElement",
+        "2623:15-2630:16|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/consultations/page.tsx": {
@@ -865,11 +865,11 @@
     },
     "mobile/src/app/(shell)/messages/new/page.tsx": {
       "ui-architecture/no-page-local-components": [
-        "914:10-914:24|pageLocalComponent"
+        "915:10-915:24|pageLocalComponent"
       ],
       "ui-architecture/no-raw-ui-in-pages": [
-        "2358:27-2364:28|rawUiElement",
-        "2641:23-2646:24|rawUiElement"
+        "2359:27-2365:28|rawUiElement",
+        "2642:23-2647:24|rawUiElement"
       ]
     },
     "mobile/src/app/(shell)/messages/system-templates/[templateKey]/page.tsx": {

@@ -64,16 +64,16 @@ const client: Client = {
   eDocId: null, hasSigned: true, documentStatus: "completed",
 };
 
-function renderPanel(badges: ClientBadge[]) {
+function renderPanel(badges: ClientBadge[], serviceRecordOverdue?: boolean) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(<QueryClientProvider client={queryClient}>
-    <ClientDetailPanel client={{ ...client, badges }} trailing={null} />
+    <ClientDetailPanel client={{ ...client, badges, serviceRecordOverdue }} trailing={null} />
   </QueryClientProvider>);
 }
 
 describe("ClientDetailPanel contract info mismatch", () => {
-  it("shows the 정보 불일치 pill first and the notice under the subtitle", () => {
-    renderPanel([serviceBadge, mismatchBadge]);
+  it("shows the 정보 불일치 pill first and only the mismatch notice when also overdue", () => {
+    renderPanel([serviceBadge, mismatchBadge], true);
 
     const badgeRow = screen.getByTestId("detail-badges");
     const pill = within(badgeRow).getByText("정보 불일치");
@@ -85,6 +85,7 @@ describe("ClientDetailPanel contract info mismatch", () => {
     const notice = screen.getByRole("status");
     expect(notice).toHaveAttribute("data-tone", "warning");
     expect(notice).toHaveTextContent("계약서가 완료된 상태라 변경된 정보를 반영하지 못했어요. 계약서는 따로 확인해 주세요.");
+    expect(screen.queryByText(/제공기록지가 완료되지 않았습니다/)).not.toBeInTheDocument();
   });
 
   it("keeps the avatar on the service-status tone", () => {

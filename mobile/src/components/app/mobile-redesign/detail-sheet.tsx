@@ -458,6 +458,8 @@ export function MobileDetailPage({
   );
 }
 
+export type MobileDetailHeaderNotice = { icon?: ReactNode; content: ReactNode };
+
 export function MobileDetailHeader({
   "data-component": dataComponent,
   avatar,
@@ -467,6 +469,7 @@ export function MobileDetailHeader({
   titleClassName,
   titleStyle,
   badges,
+  notice,
   menu,
   className,
 }: {
@@ -479,6 +482,7 @@ export function MobileDetailHeader({
   titleClassName?: string;
   titleStyle?: CSSProperties;
   badges?: DetailHeaderBadge[];
+  notice?: MobileDetailHeaderNotice | null;
   menu?: ReactNode;
   className?: string;
 }) {
@@ -514,6 +518,18 @@ export function MobileDetailHeader({
               </span>
             ))}
           </div>
+        ) : null}
+        {notice ? (
+          <p
+            className="client-detail-notice"
+            data-component={`${dataComponent}_title-group_notice`}
+            data-slot="client-detail-notice"
+            data-tone="warning"
+            role="status"
+          >
+            {notice.icon}
+            <span className="client-detail-notice-text" data-slot="client-detail-notice-text">{notice.content}</span>
+          </p>
         ) : null}
       </div>
       {menu}

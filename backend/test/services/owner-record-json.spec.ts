@@ -142,6 +142,10 @@ function harness() {
             const work = queue.then(async () => {
                 const working = structuredClone(db);
                 const tx = {
+                    system_setting: { findUnique: async ({ where: { key } }: { where: { key: string } }) => {
+                        if (key !== "service_record_in_house_cutoff_at") throw new Error("Unexpected system setting read");
+                        return null;
+                    } },
                     $executeRaw: jest.fn(async ({ sql }: Prisma.Sql) => {
                         if (sql.includes("pg_advisory_xact_lock")) trace.push("idempotency-lock");
                         return 1;

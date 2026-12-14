@@ -22,6 +22,10 @@ const branchId = "11111111-1111-4111-8111-111111111111";
 const caseId = "22222222-2222-4222-8222-222222222222";
 const draftId = "33333333-3333-4333-8333-333333333333";
 const actorId = "44444444-4444-4444-8444-444444444444";
+const system_setting = { findUnique: async ({ where: { key } }: { where: { key: string } }) => {
+    if (key !== "service_record_in_house_cutoff_at") throw new Error("Unexpected system setting read");
+    return null;
+} };
 
 function draftRow(overrides: Record<string, unknown> = {}) {
     return {
@@ -86,7 +90,7 @@ const sqlTextWithValues = (value: unknown): string => {
 
 function transactionalPrisma<T extends Record<string, unknown>>(transactionClient: T) {
     return {
-        $transaction: jest.fn(async (callback: (client: T) => Promise<unknown>) => callback(transactionClient)),
+        $transaction: jest.fn(async (callback: (client: T) => Promise<unknown>) => callback(Object.assign(transactionClient, { system_setting }))),
     };
 }
 
@@ -2247,6 +2251,7 @@ describe("ServiceRecordEditRepository household confirmation locks", () => {
         const tokenWrites = jest.fn().mockResolvedValue({ count: 1 });
         const executeRaw = jest.fn().mockResolvedValue(1);
         const tx = {
+            system_setting,
             ...automationDelegates(),
             $queryRaw: jest.fn<Promise<unknown[]>, [unknown]>(async (sql) => (
                 sqlText(sql).includes("WHERE id = ::uuid") ? [{ id: caseId }] : []
