@@ -4,7 +4,9 @@ import {
     SERVICE_RECORD_CASE_STATUS,
     ServiceRecordLifecycleService,
 } from "application/services/service-record-lifecycle.service";
+import { isServiceRecordAccessTokenUsable } from "application/services/service-record-token.service";
 import { CreateAndSendServiceRecordSnapshotUsecase } from "application/usecases/eformsign-doc/create-and-send-service-record-snapshot.usecase";
+import { getServiceRecordFinalizationDueAt } from "domain/constants/service-record-link-message";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
 
@@ -79,11 +81,154 @@ function setup(options: {
         lifecycle as unknown as ServiceRecordLifecycleService,
         snapshot as unknown as CreateAndSendServiceRecordSnapshotUsecase, createHolidayCalendarStub(),
     );
-    return { service, prisma: prismaWithTransaction, lifecycle, snapshot };
+    return { service, prisma: prismaWithTransaction, lifecycle, snapshot, candidate };
 }
 
 const NOT_TOMBSTONED = { OR: [{ clientId: null }, { client: { is: { deletedAt: null } } }] };
 const NOT_RETIRED = { OR: [{ babyId: null }, { baby: { is: { active: true } } }] };
+
+function setupClientCompletion(endDate = new Date("2026-12-11"), completedAt = new Date("2026-12-14T15:00:00+09:00")) {
+    const fixture = setup();
+    const { prisma, candidate } = fixture;
+    const firstCase = {
+        ...candidate,
+        clientId: 11,
+        client: { endDate, deletedAt: null },
+        completedAt,
+        finalizationDueAt: getServiceRecordFinalizationDueAt(endDate),
+        currentRevisionId: null,
+    };
+    const readLatch = jest.fn().mockResolvedValue(null);
+    const findOpenSibling = jest.fn().mockResolvedValue(null);
+    let candidates = [firstCase];
+    const token = {
+        active: true,
+        revokedAt: null,
+        verifiedAt: completedAt,
+        lockedAt: null,
+        failedAttempts: 0,
+        expiresAt: new Date("2026-12-15T00:00:00+09:00"),
+    };
+    Object.assign(prisma, { admin_audit_event: { findFirst: readLatch } });
+    Object.assign(prisma.service_record_case, {
+        findUnique: jest.fn(async ({ where }: { where: { id: string } }) =>
+            candidates.find(record => record.id === where.id) ?? null),
+        findFirst: findOpenSibling,
+    });
+    prisma.service_record_case.findMany.mockReset().mockImplementation(async ({ where, cursor, take }) => {
+        if (!where.snapshotChunks) return [];
+        const offset = cursor ? candidates.findIndex(({ id }) => id === cursor.id) + 1 : 0;
+        return candidates.slice(offset, offset + take);
+    });
+    prisma.service_record_token.updateMany.mockImplementation(async ({ where, data }) => {
+        if (where.serviceRecordCaseId === firstCase.id) Object.assign(token, data);
+        return { count: 1 };
+    });
+    return {
+        ...fixture,
+        firstCase,
+        readLatch,
+        findOpenSibling,
+        token,
+        setCandidates: (records: typeof candidates) => { candidates = records; },
+    };
+}
+
+describe("automatic finalization after client completion", () => {
+    it("preserves caregiver access through the completion day and revokes it at the next KST midnight", async () => {
+        const { service, prisma, firstCase, readLatch, token, snapshot } = setupClientCompletion();
+        readLatch.mockResolvedValue({
+            createdAt: firstCase.completedAt,
+            afterPayload: { completedAt: firstCase.completedAt.toISOString() },
+        });
+
+        for (const time of ["2026-12-14T20:00:00+09:00", "2026-12-14T23:59:59.999+09:00"]) {
+            const now = new Date(time);
+            expect(firstCase.finalizationDueAt.getTime()).toBeLessThan(now.getTime());
+            await expect(service.processDueCases(now)).resolves.toBe(0);
+            expect(prisma.$transaction).not.toHaveBeenCalled();
+            expect(prisma.service_record_token.updateMany).not.toHaveBeenCalled();
+            expect(isServiceRecordAccessTokenUsable(token, now.getTime())).toBe(true);
+            expect(snapshot.executeCase).not.toHaveBeenCalled();
+        }
+
+        const midnight = new Date("2026-12-15T00:00:00+09:00");
+        expect(isServiceRecordAccessTokenUsable(token, midnight.getTime())).toBe(false);
+        await expect(service.processDueCases(midnight)).resolves.toBe(1);
+        expect(snapshot.executeCase).toHaveBeenCalledTimes(1);
+        expect(token).toMatchObject({ active: false, revokedAt: expect.any(Date) });
+    });
+
+    it("waits for an open twin and uses the last completion instant for both cases", async () => {
+        const { service, prisma, firstCase, readLatch, findOpenSibling, snapshot, setCandidates } = setupClientCompletion();
+        findOpenSibling.mockResolvedValueOnce({ id: "case-2" });
+        await expect(service.processDueCases(new Date("2026-12-16T09:00:00+09:00"))).resolves.toBe(0);
+        expect(findOpenSibling).toHaveBeenCalledWith({
+            where: {
+                branchId: firstCase.branchId, clientId: firstCase.clientId, id: { not: firstCase.id },
+                AND: [
+                    { status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] }, ...NOT_RETIRED },
+                    { completedAt: null, status: { notIn: ["FINALIZING", "FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"] } },
+                ],
+            },
+            select: { id: true },
+        });
+        const completedAt = new Date("2026-12-16T15:00:00+09:00");
+        setCandidates([firstCase, { ...firstCase, id: "case-2", completedAt }]);
+        readLatch.mockResolvedValue({ createdAt: completedAt, afterPayload: { completedAt: completedAt.toISOString() } });
+
+        await expect(service.processDueCases(new Date("2026-12-16T23:59:59+09:00"))).resolves.toBe(0);
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+        await expect(service.processDueCases(new Date("2026-12-17T00:00:00+09:00"))).resolves.toBe(2);
+        expect(snapshot.executeCase).toHaveBeenNthCalledWith(1, firstCase.branchId, firstCase.id, workerPrincipal);
+        expect(snapshot.executeCase).toHaveBeenNthCalledWith(2, firstCase.branchId, "case-2", workerPrincipal);
+    });
+
+    it("finalizes a backfilled client on the next tick using the stored completion instant", async () => {
+        const { service, readLatch, token } = setupClientCompletion(new Date("2026-11-28"));
+        const backfilledAt = new Date("2026-12-18T11:00:00+09:00");
+        readLatch.mockResolvedValue({
+            createdAt: backfilledAt,
+            afterPayload: { completedAt: "2026-12-14T06:00:00.000Z" },
+        });
+
+        await expect(service.processDueCases(new Date("2026-12-18T11:01:00+09:00"))).resolves.toBe(1);
+        expect(token.active).toBe(false);
+    });
+
+    it("keeps immediate finalization for an unlatched client whose original end date predates the rule", async () => {
+        const { service, findOpenSibling, token } = setupClientCompletion(new Date("2026-11-30"));
+        await expect(service.processDueCases(new Date("2026-12-14T15:01:00+09:00"))).resolves.toBe(1);
+        expect(findOpenSibling).not.toHaveBeenCalled();
+        expect(token.active).toBe(false);
+    });
+
+    it("rechecks the deadline when a client completes between selection and claiming", async () => {
+        const { service, prisma, firstCase, readLatch, snapshot } = setupClientCompletion();
+        readLatch.mockResolvedValueOnce(null).mockResolvedValueOnce({
+            createdAt: firstCase.completedAt,
+            afterPayload: { completedAt: firstCase.completedAt.toISOString() },
+        });
+
+        await expect(service.processDueCases(new Date("2026-12-14T20:00:00+09:00"))).resolves.toBe(0);
+        expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+        expect(prisma.service_record_case.updateMany).toHaveBeenCalledTimes(1); // stale-claim recovery only
+        expect(snapshot.executeCase).not.toHaveBeenCalled();
+    });
+
+    it("scans past deferred cases when the first page fills before any case is due", async () => {
+        const { service, firstCase, readLatch, snapshot, setCandidates } = setupClientCompletion();
+        setCandidates([firstCase, { ...firstCase, id: "case-2", clientId: 12 }]);
+        readLatch.mockImplementation(async ({ where: { targetId } }) => targetId === "11" ? {
+            createdAt: firstCase.completedAt,
+            afterPayload: { completedAt: firstCase.completedAt.toISOString() },
+        } : null);
+
+        await expect(service.processDueCases(new Date("2026-12-14T20:00:00+09:00"), 1)).resolves.toBe(1);
+        expect(snapshot.executeCase).toHaveBeenCalledTimes(1);
+        expect(snapshot.executeCase).toHaveBeenCalledWith(firstCase.branchId, "case-2", workerPrincipal);
+    });
+});
 
 describe("ServiceRecordFinalizationService", () => {
     beforeEach(() => {

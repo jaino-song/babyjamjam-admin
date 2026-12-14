@@ -64,8 +64,6 @@ spec:
               value: "preview"
             - name: EFORMSIGN_RECONCILE_ALLOW_UNLOCKED
               value: "false"
-            - name: SERVICE_RECORD_AUTO_FINALIZE_ENABLED
-              value: "false"
             - name: CLIENT_TOMBSTONE_DELETE_ENABLED
               value: "true"
             - name: PREVIEW_FRONTEND_URL

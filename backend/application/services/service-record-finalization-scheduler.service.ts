@@ -1,5 +1,4 @@
 import { Injectable, Logger } from "@nestjs/common";
-import { ConfigService } from "@nestjs/config";
 import { Cron } from "@nestjs/schedule";
 import {
     isTransientPrismaConnectivityError,
@@ -26,7 +25,6 @@ export class ServiceRecordFinalizationSchedulerService {
     });
 
     constructor(
-        private readonly configService: ConfigService,
         private readonly finalizationService: ServiceRecordFinalizationService,
         private readonly schedulerLease: SchedulerLeaseService,
     ) {}
@@ -46,7 +44,6 @@ export class ServiceRecordFinalizationSchedulerService {
             } catch (error) {
                 this.reportFailure(error, "Completion backfill");
             }
-            if (this.configService.get<string>("SERVICE_RECORD_AUTO_FINALIZE_ENABLED") !== "true") return;
             const count = await this.finalizationService.processDueCases();
             if (count > 0) {
                 this.logger.log(`[Service Record Finalization] Finalized ${count} service records`);

@@ -1679,7 +1679,7 @@ export class ServiceRecordLifecycleService {
         }
     }
 
-    /** Runs from the leased finalization scheduler, including while auto-finalization is disabled. */
+    /** Runs before due-case processing in the leased finalization scheduler. */
     async backfillCompletedClients(now = new Date(), limit = 100): Promise<number> {
         const ruleStart = SERVICE_RECORD_COMPLETION_RULE_START_DATE;
         const eligibleCase = Prisma.sql`record.status NOT IN (${Prisma.join(REVIEW_SERVICE_RECORD_CASE_STATUSES)})

@@ -137,7 +137,6 @@ Deploy the production image with scheduled work disabled:
 
 ```env
 SCHEDULERS_ENABLED=false
-SERVICE_RECORD_AUTO_FINALIZE_ENABLED=false
 ```
 
 - [ ] Configure production-equivalent environment variables.
