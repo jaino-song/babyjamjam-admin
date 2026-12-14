@@ -127,6 +127,10 @@ describe("ServiceRecordFinalizationService revised claim and the branch calendar
         currentExtra: Record<string, unknown> = {},
     ) {
         const tx = {
+            system_setting: { findUnique: async ({ where: { key } }: { where: { key: string } }) => {
+                if (key !== "service_record_in_house_cutoff_at") throw new Error("Unexpected system setting read");
+                return null;
+            } },
             service_record_case: {
                 findUnique: jest.fn(async (args: { where: Record<string, unknown>; select?: Record<string, unknown> }) => {
                     if (args.select && "branch" in args.select) return { ...record, branch: { name: record.branchName } };

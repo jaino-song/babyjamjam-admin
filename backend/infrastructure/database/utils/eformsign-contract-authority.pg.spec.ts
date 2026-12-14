@@ -30,7 +30,7 @@ import { INITIAL_PROVIDER_SETTLE_MS, initialFinalizationJobSql, initialFinalizat
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { Prisma, PrismaClient } from "@prisma/client";
-import { ConflictException, Logger } from "@nestjs/common";
+import { ConflictException } from "@nestjs/common";
 import { classifyRecovery } from "domain/entities/eformsign-document-job.entity";
 import { ClientEntity } from "domain/entities/client.entity";
 import type { PrismaService } from "infrastructure/database/prisma.service";
@@ -2811,7 +2811,7 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
         const cutoff = new Date("2026-12-14T03:00:00.000Z");
         const legacyTimestamp = new Date(cutoff.getTime() - 1);
         const referenceDate = new Date("2026-12-15T03:00:00.000Z");
-        const calendar = { forBranch: async () => KR_BUILTIN_CALENDAR } as HolidayCalendarService;
+        const calendar = { forBranch: async () => KR_BUILTIN_CALENDAR } as unknown as HolidayCalendarService;
         const config = {
             get: (key: string) => key === "EFORMSIGN_SERVICE_RECORD_TEMPLATE_ID" ? "synthetic-template" : undefined,
         } as never;
@@ -3186,7 +3186,8 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
         it("[cutoff] logs an invalid cutoff and claims nothing until the row is absent", async () => {
             const fixture = await cutoffCase({ clientId: clients[0]!, createdAt: cutoff });
             const runtime = cutoffRuntime();
-            const log = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+            const { logger } = runtime.finalizer as unknown as { logger: { error: (message: string) => void } };
+            const log = jest.spyOn(logger, "error").mockImplementation(() => undefined);
             try {
                 const before = await fixture.read();
                 await insertCutoff("invalid");

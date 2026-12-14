@@ -105,7 +105,12 @@ function seedStore(options: SeedOptions): SequenceStore {
         A: { assignmentId: A_ID, scheduleId: SCHEDULE_A, employeeId: EMPLOYEE_A, name: "가상관리사갑" },
         B: { assignmentId: B_ID, scheduleId: SCHEDULE_B, employeeId: EMPLOYEE_B, name: "가상관리사을" },
     } as const;
-    const store = new SequenceStore();
+    const store = Object.assign(new SequenceStore(), {
+        system_setting: { findUnique: async ({ where: { key } }: { where: { key: string } }) => {
+            if (key !== "service_record_in_house_cutoff_at") throw new Error("Unexpected system setting read");
+            return null;
+        } },
+    });
     store.insert("branch", { id: BRANCH_ID, name: "테스트 지점" });
     store.insert("employee", { id: EMPLOYEE_A, branchId: BRANCH_ID, name: "가상관리사갑", phone: "01000000031" });
     store.insert("employee", { id: EMPLOYEE_B, branchId: BRANCH_ID, name: "가상관리사을", phone: "01000000032" });
