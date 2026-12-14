@@ -26,7 +26,7 @@
       "test_files": 34,
       "runtime_files": 301,
       "candidate_owner_files": 150,
-      "candidate_seams": 1612,
+      "candidate_seams": 1616,
       "discovery_task_id": "1.1.01",
       "semantic_review_status": "reviewed-batch-b"
     },
@@ -2640,7 +2640,7 @@
       "path": "backend/application/services/service-record-finalization-scheduler.service.ts",
       "root": "backend/application/",
       "kind": "runtime",
-      "candidate_count": 2,
+      "candidate_count": 4,
       "review_status": "reviewed",
       "discovery_task_id": "1.1.01"
     },
@@ -2656,7 +2656,7 @@
       "path": "backend/application/services/service-record-lifecycle.service.ts",
       "root": "backend/application/",
       "kind": "runtime",
-      "candidate_count": 24,
+      "candidate_count": 26,
       "review_status": "reviewed",
       "discovery_task_id": "1.1.01"
     },
@@ -33345,16 +33345,28 @@
       "path": "backend/application/services/service-record-finalization-scheduler.service.ts",
       "root": "backend/application/",
       "classification": "no-direct-error-boundary",
-      "reason": "Cron; captureServiceRecordError + logs L51-63.",
+      "reason": "Cron captures run failures and enters cooldown on transient database connectivity errors. Other backfill failures still allow due-case processing.",
       "seams": [
         {
-          "line": 34,
+          "line": 29,
           "kinds": [
             "job_boundary"
           ]
         },
         {
-          "line": 51,
+          "line": 41,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 49,
           "kinds": [
             "catch_boundary"
           ]
@@ -33689,6 +33701,18 @@
             "raw_http_exception",
             "throw_or_reject"
           ]
+        },
+        {
+          "line": 1730,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 1731,
+          "kinds": [
+            "throw_or_reject"
+          ]
         }
       ],
       "discovery_task_id": "1.1.01",
@@ -33705,6 +33729,7 @@
       ],
       "test_evidence": [
         "backend/test/services/service-record-lifecycle.service.spec.ts",
+        "backend/test/services/service-record-client-completion.service.spec.ts",
         "backend/test/e2e/bjj249-service-record-snapshot.live.e2e.spec.ts",
         "backend/test/e2e/service-record-confirm-finalization.e2e.spec.ts",
         "backend/test/e2e/service-record-confirm-provider-context.e2e.spec.ts",
@@ -33718,7 +33743,7 @@
       "followup_task": null,
       "review_task": "1.1-batch-b",
       "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "non-catalog codes plus raw Conflict in domain; register codes, drop HTTP deps, state clarity"
+      "spec_mapping_note": "Non-catalog codes plus raw Conflict in domain; register codes, drop HTTP deps, state clarity. Completion backfill logs failed client transactions by ID and lets later ticks retry; connectivity errors propagate to the scheduler cooldown."
     },
     {
       "id": "owner-ae671bbe03fb",

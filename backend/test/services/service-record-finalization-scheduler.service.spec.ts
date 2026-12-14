@@ -46,4 +46,20 @@ describe("ServiceRecordFinalizationSchedulerService", () => {
         expect(finalizationService.backfillCompletedClients).toHaveBeenCalledTimes(1);
         expect(finalizationService.processDueCases).toHaveBeenCalledTimes(1);
     });
+
+    it("stops the tick and enters cooldown when the backfill loses database connectivity", async () => {
+        const finalizationService = createFinalizationService();
+        finalizationService.backfillCompletedClients.mockRejectedValueOnce(
+            Object.assign(new Error("Database unavailable"), { code: "P1001" }),
+        );
+        const service = new ServiceRecordFinalizationSchedulerService(
+            finalizationService as never, createSchedulerLeaseMock(true),
+        );
+
+        await service.finalizeDueServiceRecords();
+        await service.finalizeDueServiceRecords();
+
+        expect(finalizationService.backfillCompletedClients).toHaveBeenCalledTimes(1);
+        expect(finalizationService.processDueCases).not.toHaveBeenCalled();
+    });
 });

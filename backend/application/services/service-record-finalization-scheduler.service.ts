@@ -1,9 +1,6 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { Cron } from "@nestjs/schedule";
-import {
-    isTransientPrismaConnectivityError,
-    summarizePrismaError,
-} from "infrastructure/database/prisma-error.utils";
+import { isTransientPrismaConnectivityError } from "infrastructure/database/prisma-error.utils";
 import { captureServiceRecordError } from "infrastructure/observability/service-record-sentry";
 import { SchedulerExecutionGuard } from "./scheduler-execution.guard";
 import { SchedulerLeaseService } from "./scheduler-lease.service";
@@ -42,6 +39,7 @@ export class ServiceRecordFinalizationSchedulerService {
             try {
                 await this.finalizationService.backfillCompletedClients();
             } catch (error) {
+                if (isTransientPrismaConnectivityError(error)) throw error;
                 this.reportFailure(error, "Completion backfill");
             }
             const count = await this.finalizationService.processDueCases();
@@ -58,7 +56,7 @@ export class ServiceRecordFinalizationSchedulerService {
     private reportFailure(error: unknown, phase: "Completion backfill" | "Run"): void {
         captureServiceRecordError(error, { operation: "auto-finalize", handled: true });
         if (isTransientPrismaConnectivityError(error)) {
-            this.executionGuard.enterCooldown(summarizePrismaError(error));
+            this.executionGuard.enterCooldown("Transient Prisma connectivity error");
             return;
         }
         this.logger.error(

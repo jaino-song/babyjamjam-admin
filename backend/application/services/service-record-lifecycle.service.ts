@@ -42,6 +42,7 @@ import { UnsupportedKoreanHolidayYearError, type KrBusinessDayCalendar } from "d
 import { withClientServiceDays } from "domain/utils/client-service-days";
 import { serviceRecordSessionCount } from "domain/utils/service-record-session-count";
 import { codeOnlyProblemBody, codeOnlyProblemException } from "application/utils/problem-bodies";
+import { isTransientPrismaConnectivityError } from "infrastructure/database/prisma-error.utils";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { INITIAL_PROVIDER_SETTLE_MS } from "infrastructure/database/utils/service-record-initial-recovery-sql";
 import {
@@ -1719,18 +1720,29 @@ export class ServiceRecordLifecycleService {
                 ORDER BY client.id LIMIT ${limit}
             `);
             for (const scope of clients) {
-                if (await this.prisma.$transaction(async (tx) => {
-                    await lockMessageAutomationBranch(tx, scope.branchId);
-                    await lockServiceRecordWriteSet(tx, scope);
-                    return applyClientServiceRecordCompletion(tx, scope, now, this.automationRecords, { backfill: true });
-                })) {
-                    applied++;
-                    await this.dispatchCompletionMessages(scope.branchId, scope.clientId);
-                    if (applied === limit) return applied;
+                let completed: boolean;
+                try {
+                    completed = await this.prisma.$transaction(async (tx) => {
+                        await lockMessageAutomationBranch(tx, scope.branchId);
+                        await lockServiceRecordWriteSet(tx, scope);
+                        return applyClientServiceRecordCompletion(tx, scope, now, this.automationRecords, { backfill: true });
+                    });
+                } catch (error) {
+                    if (isTransientPrismaConnectivityError(error)) throw error;
+                    this.logger.error({
+                        event: "service_record_completion_backfill_failed",
+                        branchId: scope.branchId,
+                        clientId: scope.clientId,
+                    });
+                    continue;
                 }
+                if (!completed) continue;
+                applied++;
+                await this.dispatchCompletionMessages(scope.branchId, scope.clientId);
+                if (applied === limit) return applied;
             }
             if (clients.length < limit) break;
-            // A candidate can fail the exact day-count check or change under the write lock.
+            // Advance past skipped candidates. Unlatched clients remain eligible on the next tick.
             afterId = clients.at(-1)!.clientId;
         }
         return applied;

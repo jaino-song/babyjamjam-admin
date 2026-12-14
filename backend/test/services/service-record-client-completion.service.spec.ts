@@ -16,14 +16,15 @@ const at = (day: string) => new Date(`${day}T00:00:00Z`);
 const now = new Date("2026-12-11T15:05:00Z");
 const expiry = new Date("2026-12-12T15:00:00Z");
 
-function setup({ end = "2026-12-18", session = "2026-12-10", twins = false, priorCompletion = false } = {}) {
+function setup({ end = "2026-12-18", session = "2026-12-10", twins = false, priorCompletion = false } = {}, id = clientId) {
+    const scope = { branchId, clientId: id };
     const originalEnd = at(end);
     const schedule = {
         id: 40, ...scope, primaryEmployeeId: 20, secondaryEmployeeId: null, startDate: at("2026-11-20"),
         endDate: originalEnd, replaced: false, terminatedAt: null, primaryEmployee: { id: 20, name: "QA", phone: null },
     };
     const client = {
-        id: clientId, branchId, deletedAt: null, startDate: schedule.startDate, endDate: originalEnd, duration: 12,
+        id, branchId, deletedAt: null, startDate: schedule.startDate, endDate: originalEnd, duration: 12,
         fullPrice: "100000", bookingConfirmedAt: at("2026-11-01"), serviceStatus: "active", fetalConfirmation: null,
         employeeSchedules: [schedule],
     };
@@ -52,11 +53,11 @@ function setup({ end = "2026-12-18", session = "2026-12-10", twins = false, prio
         // Backfill discovery and write-set locks use distinct tagged SQL statements.
         $queryRaw: jest.fn(async (sql: Prisma.Sql) => sql.strings.join("?").includes("FROM client\n")
             ? [scope]
-            : [{ id: clientId }]),
+            : [{ id }]),
         $executeRaw: jest.fn(),
         admin_audit_event: {
             findFirst: jest.fn(async () => latch),
-            findMany: jest.fn(async () => latch ? [{ targetId: String(clientId) }] : []),
+            findMany: jest.fn(async () => latch ? [{ targetId: String(id) }] : []),
             create: jest.fn(async ({ data }) => { latch = data; }),
         },
         client: {
@@ -346,6 +347,51 @@ describe("client service-record completion", () => {
         expect(f.tx.admin_audit_event.create).toHaveBeenCalledTimes(1);
         expect(f.tx.admin_audit_event.create).toHaveBeenCalledWith({ data: expect.objectContaining({ createdAt: backfillAt }) });
         expect(f.messages.reconcileServiceRecordDateRules).toHaveBeenCalledTimes(1);
+    });
+
+    it("backfills the next client after a completion write conflict and retries the failed client later", async () => {
+        const failed = setup({ end: "2026-12-10", priorCompletion: true }, 16);
+        const valid = setup({ priorCompletion: true });
+        const failedScope = { branchId, clientId: failed.client.id };
+        valid.prisma.$queryRaw.mockResolvedValueOnce([failedScope, scope]).mockResolvedValueOnce([failedScope]);
+        valid.prisma.$transaction.mockImplementationOnce(async (work) => work(failed.tx));
+        failed.tx.client.updateMany.mockResolvedValueOnce({ count: 0 });
+        const log = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+
+        try {
+            await expect(valid.service.backfillCompletedClients(now)).resolves.toBe(1);
+
+            expect(failed.client.serviceStatus).toBe("active");
+            expect(failed.tx.admin_audit_event.create).not.toHaveBeenCalled();
+            expect(valid.client.serviceStatus).toBe("completed");
+            expect(valid.tx.admin_audit_event.create).toHaveBeenCalledWith({
+                data: expect.objectContaining({ targetId: String(clientId) }),
+            });
+            expect(valid.messages.reconcileServiceRecordDateRules).toHaveBeenCalledTimes(1);
+            expect(valid.messages.reconcileServiceRecordDateRules).toHaveBeenCalledWith(branchId, clientId,
+                expect.objectContaining({ recordCompletion: true }));
+            expect(log.mock.calls).toEqual([[{ event: "service_record_completion_backfill_failed", ...failedScope }]]);
+
+            valid.prisma.$transaction.mockImplementationOnce(async (work) => work(failed.tx));
+            await expect(valid.service.backfillCompletedClients(now)).resolves.toBe(1);
+            expect(failed.tx.admin_audit_event.create).toHaveBeenCalledWith({
+                data: expect.objectContaining({ targetId: String(failed.client.id) }),
+            });
+        } finally {
+            log.mockRestore();
+        }
+    });
+
+    it("aborts the backfill when the transaction cannot connect to the database", async () => {
+        const f = setup({ priorCompletion: true });
+        const error = new Prisma.PrismaClientKnownRequestError("Database unavailable", {
+            code: "P1001", clientVersion: "test",
+        });
+        f.prisma.$queryRaw.mockResolvedValueOnce([{ branchId, clientId: 16 }, scope]);
+        f.prisma.$transaction.mockRejectedValueOnce(error);
+
+        await expect(f.service.backfillCompletedClients(now)).rejects.toBe(error);
+        expect(f.prisma.$transaction).toHaveBeenCalledTimes(1);
     });
 
     it("pages past more rejected clients than the batch size to reach a valid completion", async () => {
