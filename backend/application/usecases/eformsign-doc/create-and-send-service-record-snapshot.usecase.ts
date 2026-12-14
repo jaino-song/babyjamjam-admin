@@ -35,6 +35,8 @@ import {
     EformsignProviderPrincipal,
 } from "application/services/eformsign-credential-boundary.service";
 import { sha256CanonicalJson } from "application/services/eformsign-document-job.service";
+import { readServiceRecordCutoff } from "application/services/service-record-cutoff";
+import { codeOnlyProblemException } from "application/utils/problem-bodies";
 import type { ServiceRecordRevisionGenerationInput } from "domain/entities/eformsign-document-job.entity";
 import {
     assertEformsignTemplateCanBeCreated,
@@ -232,6 +234,16 @@ export class CreateAndSendServiceRecordSnapshotUsecase {
         serviceRecordCaseId: string,
         principal: EformsignProviderPrincipal,
     ): Promise<{ documentIds: string[]; documentId: string; chunkCount: number }> {
+        const cutoff = await readServiceRecordCutoff(this.prisma);
+        if (cutoff) {
+            const registration = await this.prisma.service_record_case.findUnique({
+                where: { id: serviceRecordCaseId, branchId: branchid },
+                select: { createdAt: true },
+            });
+            if (registration && registration.createdAt >= cutoff) {
+                throw codeOnlyProblemException("SERVICE_RECORD_IN_HOUSE");
+            }
+        }
         const tiers = this.getConfiguredTiers();
         const tierNumbers = tiers.map((t) => t.tier);
         const templateIdByTier = new Map(tiers.map((t) => [t.tier, t.templateId]));

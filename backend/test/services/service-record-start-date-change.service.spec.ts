@@ -524,7 +524,12 @@ describe("ServiceRecordStartDateChangeService", () => {
             client: w.client, finalizationAttempts: 0, nextAttemptAt: null,
             momName: "Mom", momBirth: "900101", babyName: "Baby", babyBirth: "261201", deliveryType: "natural", babyWeight: "3.2",
         };
-        const tx = { service_record_case: {
+        const tx = {
+            system_setting: { findUnique: async ({ where: { key } }: { where: { key: string } }) => {
+                if (key !== "service_record_in_house_cutoff_at") throw new Error("Unexpected system setting read");
+                return null;
+            } },
+            service_record_case: {
             findUnique: jest.fn(async (args: { select?: { branch?: unknown } }) => args.select?.branch ? { ...source, branch: { name: "Branch" } } : source),
             updateMany: jest.fn(),
         } };
@@ -559,6 +564,10 @@ describe("ServiceRecordStartDateChangeService", () => {
             momName: "Mom", momBirth: "900101", babyName: "Baby", babyBirth: "261201", deliveryType: "natural", babyWeight: "3.2",
         };
         const tx = {
+            system_setting: { findUnique: async ({ where: { key } }: { where: { key: string } }) => {
+                if (key !== "service_record_in_house_cutoff_at") throw new Error("Unexpected system setting read");
+                return null;
+            } },
             // This isolated tx has no persisted job storage.
             eformsign_document_job: { findMany: jest.fn().mockResolvedValue([]) },
             service_record_case: {

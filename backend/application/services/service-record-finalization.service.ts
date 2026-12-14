@@ -39,6 +39,7 @@ import {
 } from "domain/repositories/service-record-edit.repository.interface";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import type { KrBusinessDayCalendar } from "domain/utils/business-days";
+import { readServiceRecordCutoff } from "./service-record-cutoff";
 
 const CASE_BATCH_SIZE = 10;
 const MAX_RETRY_DELAY_MS = 6 * 60 * 60 * 1000;
@@ -447,8 +448,17 @@ export class ServiceRecordFinalizationService {
         await this.recoverStaleFinalizations(referenceDate);
         await this.completeReviewedCases(limit * 5);
         await this.promoteEligibleCases(referenceDate, limit * 5);
+        let cutoff: Date | null;
+        try {
+            cutoff = await readServiceRecordCutoff(this.prisma);
+        } catch (error) {
+            this.logger.error("Service record finalization could not read the in-house cutoff");
+            captureServiceRecordError(error, { operation: "auto-finalize", handled: true });
+            return 0;
+        }
         const candidates = await this.prisma.service_record_case.findMany({
             where: {
+                ...(cutoff ? { createdAt: { lt: cutoff } } : {}),
                 snapshotChunks: { none: { status: "MANUAL_REVIEW" } },
                 AND: [CLIENT_NOT_TOMBSTONED, CASE_BABY_NOT_RETIRED],
                 OR: [
@@ -674,6 +684,15 @@ export class ServiceRecordFinalizationService {
                 if (typeof tx.$queryRaw === "function" && !locked) {
                     return { claimed: false, attempts: 0 };
                 }
+            }
+
+            const cutoff = await readServiceRecordCutoff(tx);
+            if (cutoff) {
+                const registration = await tx.service_record_case.findUniqueOrThrow({
+                    where: { id: caseId },
+                    select: { createdAt: true },
+                });
+                if (registration.createdAt >= cutoff) return { claimed: false, attempts: 0 };
             }
 
             const current = await caseDelegate.findUnique({

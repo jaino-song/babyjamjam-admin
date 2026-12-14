@@ -5692,6 +5692,10 @@ describe("AdminServiceRecordEditService resume replan", () => {
                 const tokenUpdate = jest.fn().mockResolvedValue({ count: 1 });
                 const draftUpdate = jest.fn().mockResolvedValue({ count: 1 });
                 const tx = {
+                    system_setting: { findUnique: async ({ where: { key } }: { where: { key: string } }) => {
+                        if (key !== "service_record_in_house_cutoff_at") throw new Error("Unexpected system setting read");
+                        return null;
+                    } },
                     $queryRaw: jest.fn().mockResolvedValue([]),
                     service_record_edit_draft: {
                         findFirst: jest.fn().mockResolvedValue(activeDraft),

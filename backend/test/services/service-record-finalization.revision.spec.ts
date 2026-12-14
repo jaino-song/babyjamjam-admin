@@ -127,6 +127,10 @@ describe("ServiceRecordFinalizationService revised claim and the branch calendar
         currentExtra: Record<string, unknown> = {},
     ) {
         const tx = {
+            system_setting: { findUnique: async ({ where: { key } }: { where: { key: string } }) => {
+                if (key !== "service_record_in_house_cutoff_at") throw new Error("Unexpected system setting read");
+                return null;
+            } },
             service_record_case: {
                 findUnique: jest.fn(async (args: { where: Record<string, unknown>; select?: Record<string, unknown> }) => {
                     if (args.select && "branch" in args.select) return { ...record, branch: { name: record.branchName } };
@@ -718,6 +722,10 @@ it("releases a pre-deploy INITIAL after rejection and freezes one INITIAL for th
     const day = "2026-09-07";
     let revision: (Prisma.service_record_revisionUncheckedCreateInput & { id: string }) | null = null;
     const tx = {
+        system_setting: { findUnique: async ({ where: { key } }: { where: { key: string } }) => {
+            if (key !== "service_record_in_house_cutoff_at") throw new Error("Unexpected system setting read");
+            return null;
+        } },
         $queryRaw: jest.fn(async ({ text }: Prisma.Sql) => {
             if (text.includes('FROM "service_record_revision_document_state"')) return [oldState];
             if (text.includes('FROM "service_record_snapshot_chunk"')) return [
@@ -822,9 +830,14 @@ describe("cancelled INITIAL generation scheduler replay", () => {
                 ? { ...record, branch: { name: record.branchName } } : record),
         };
         const findMany = jest.fn(async () => [f.job]);
-        const tx = { ...f.tx, service_record_case: caseDelegate,
+        const tx = { ...f.tx,
+            system_setting: { findUnique: async ({ where: { key } }: { where: { key: string } }) => {
+                if (key !== "service_record_in_house_cutoff_at") throw new Error("Unexpected system setting read");
+                return null;
+            } },
+            service_record_case: caseDelegate,
             eformsign_document_job: { ...f.tx.eformsign_document_job, findMany } };
-        const prisma = { service_record_case: caseDelegate,
+        const prisma = { service_record_case: caseDelegate, system_setting: tx.system_setting,
             $transaction: jest.fn(async (callback: (client: typeof tx) => Promise<unknown>) => callback(tx)) };
         const jobs = { findByRequestKeyInTransaction: jest.fn(async () => f.job), enqueueInTransaction: jest.fn() };
         const edit = { createRevisionDocumentStateInTransaction: jest.fn(async () => ({ ...f.state })),

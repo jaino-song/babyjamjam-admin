@@ -44,6 +44,15 @@ describe("problem details public contract", () => {
         expect(parseProblemDetails({ ...problem, startDateLock }, 409)).toEqual(problem);
     });
 
+    it("registers the in-house service record problem as Gone", () => {
+        const problem = createProblemDetails({ code: "SERVICE_RECORD_IN_HOUSE", requestId: REQUEST_ID });
+        expect(problem).toMatchObject({
+            status: 410,
+            type: "https://github.com/jaino-song/babyjamjam-admin/blob/main/docs/error-management.md#service-record-in-house",
+        });
+        expect(parseProblemDetails(problem, 410)).toEqual(problem);
+    });
+
     it("ignores an inherited start-date lock extension", () => {
         const problem = createProblemDetails({ code: "SERVICE_RECORD_START_DATE_LOCKED", requestId: REQUEST_ID });
         const payload = Object.assign(Object.create({ startDateLock: { serviceStarted: true, recordedSessionCount: 3 } }), problem);
