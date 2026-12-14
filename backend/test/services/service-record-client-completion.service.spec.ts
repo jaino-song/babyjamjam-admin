@@ -1,4 +1,4 @@
-import { Logger } from "@nestjs/common";
+import { ConflictException, Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { EMPLOYEE_SCHEDULE_OVERLAP_CODE } from "application/policies/employee-schedule-invariants.policy";
 import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
@@ -296,6 +296,43 @@ describe("client service-record completion", () => {
         expect(f.messages.reconcileServiceRecordDateRules).toHaveBeenCalledWith(branchId, clientId, {
             startDate: false, endDate: true, scheduleIds: [], recordCompletion: true,
         });
+    });
+
+    it("rejects root recompute when the client end date changes before the completion write", async () => {
+        const f = setup();
+        const originalEnd = f.client.endDate;
+        f.tx.client.updateMany.mockImplementationOnce(async () => {
+            f.client.endDate = at("2026-12-22");
+            return { count: 0 };
+        });
+
+        const recompute = f.service.recompute(f.first.id);
+
+        await expect(recompute).rejects.toBeInstanceOf(ConflictException);
+        await expect(recompute).rejects.toMatchObject({
+            status: 409,
+            response: { code: "SERVICE_RECORD_WRITE_TARGET_CHANGED" },
+        });
+        expect(f.prisma.$transaction).toHaveBeenCalledTimes(1);
+        expect(f.tx.client.updateMany).toHaveBeenCalledTimes(1);
+        expect(f.tx.client.updateMany).toHaveBeenCalledWith({
+            where: { id: clientId, branchId, deletedAt: null, endDate: originalEnd, serviceStatus: "active" },
+            data: { endDate: at("2026-12-10"), serviceStatus: "completed" },
+        });
+
+        // The case recompute and schedule period write precede the client write in the transaction.
+        const [clientWrite] = f.tx.client.updateMany.mock.invocationCallOrder;
+        expect(f.tx.employee_schedule.updateMany).toHaveBeenCalledTimes(1);
+        expect(f.tx.employee_schedule.updateMany.mock.invocationCallOrder[0]).toBeLessThan(clientWrite!);
+        expect(f.tx.service_record_case.update).toHaveBeenCalledTimes(1);
+        expect(f.tx.service_record_case.update.mock.invocationCallOrder[0]).toBeLessThan(clientWrite!);
+        expect(f.tx.service_record_case.updateMany).not.toHaveBeenCalled();
+        expect(f.tx.service_record_assignment.updateMany).not.toHaveBeenCalled();
+        expect(f.tx.service_record_token.updateMany).not.toHaveBeenCalled();
+        expect(f.tx.admin_audit_event.create).not.toHaveBeenCalled();
+        expect(f.tx.message_trigger_job.updateMany).not.toHaveBeenCalled();
+        expect(f.tx.message_trigger_job.upsert).not.toHaveBeenCalled();
+        expect(f.messages.reconcileServiceRecordDateRules).not.toHaveBeenCalled();
     });
 
     it("backfills once using the existing completion instant and dispatches at backfill time", async () => {
