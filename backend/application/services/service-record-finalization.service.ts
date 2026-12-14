@@ -1,5 +1,5 @@
 import { ConflictException, Inject, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 
 import {
@@ -38,10 +38,13 @@ import {
     type ServiceRecordRevisionDocumentState,
 } from "domain/repositories/service-record-edit.repository.interface";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
+import { getServiceRecordKstDay } from "domain/constants/service-record-link-message";
 import type { KrBusinessDayCalendar } from "domain/utils/business-days";
 import { readServiceRecordCutoff } from "./service-record-cutoff";
 
 const CASE_BATCH_SIZE = 10;
+const IN_HOUSE_QUIET_PERIOD_MS = 10 * 60 * 1000;
+const IN_HOUSE_RETRY_DELAY_MS = 60 * 60 * 1000;
 const MAX_RETRY_DELAY_MS = 6 * 60 * 60 * 1000;
 const FINALIZATION_STALE_MS = 20 * 60 * 1000;
 const COMPLETED_DOCUMENT_STATUS_TYPES = ["003", "012", "022", "032", "050", "062", "072", "092"];
@@ -62,6 +65,8 @@ const CASE_BABY_NOT_RETIRED: Prisma.service_record_caseWhereInput = {
 const CLIENT_TOMBSTONED: Prisma.service_record_caseWhereInput = {
     client: { is: { deletedAt: { not: null } } },
 };
+
+type InHouseCase = { id: string; branchId: string; clientId: number | null };
 
 type FinalizationDaySnapshot = {
     id: string;
@@ -448,6 +453,7 @@ export class ServiceRecordFinalizationService {
         await this.recoverStaleFinalizations(referenceDate);
         await this.completeReviewedCases(limit * 5);
         await this.promoteEligibleCases(referenceDate, limit * 5);
+        await this.closeInHouseCases(referenceDate);
         let cutoff: Date | null;
         try {
             cutoff = await readServiceRecordCutoff(this.prisma);
@@ -1423,6 +1429,127 @@ export class ServiceRecordFinalizationService {
         for (const candidate of candidates) {
             await this.lifecycleService.recompute(candidate.id);
         }
+    }
+
+    private async closeInHouseCases(now: Date): Promise<number> {
+        let cutoff: Date | null;
+        try {
+            cutoff = await readServiceRecordCutoff(this.prisma);
+        } catch (error) {
+            this.logger.error("Service record in-house close could not read the cutoff");
+            captureServiceRecordError(error, { operation: "auto-finalize", handled: true });
+            return 0;
+        }
+        if (cutoff === null) return 0;
+
+        const candidates = await this.findInHouseCloseCandidates(this.prisma, cutoff, now);
+        let closed = 0;
+        for (const { id, branchId, clientId } of candidates) {
+            try {
+                const calendar = await this.holidayCalendar.forBranch(branchId, { fresh: true });
+                const didClose = await this.prisma.$transaction(async (tx) => {
+                    if (clientId !== null) {
+                        await lockServiceRecordWriteSet(tx, { branchId, clientId, caseId: id });
+                    } else if (!await lockServiceRecordCaseForWrite(tx, branchId, id)) {
+                        throw new Error("Service record in-house close could not lock the case");
+                    }
+
+                    const lockedCutoff = await readServiceRecordCutoff(tx);
+                    if (lockedCutoff === null) return false;
+                    const target = { id, branchId, clientId };
+                    if (!(await this.findInHouseCloseCandidates(tx, lockedCutoff, now, target)).length) return false;
+
+                    await this.lifecycleService.recompute(id, tx, calendar, { preserveVersion: true });
+                    if (!(await this.findInHouseCloseCandidates(tx, lockedCutoff, now, target)).length) return false;
+
+                    const updated = await tx.service_record_case.updateMany({
+                        where: { id, status: SERVICE_RECORD_CASE_STATUS.READY_TO_FINALIZE },
+                        data: {
+                            status: SERVICE_RECORD_CASE_STATUS.COMPLETED,
+                            finalizedAt: now,
+                            documentsCompletedAt: now,
+                            nextAttemptAt: null,
+                            lastError: null,
+                            version: { increment: 1 },
+                        },
+                    });
+                    if (updated.count !== 1) throw new Error("Service record in-house close lost its ready case");
+                    await tx.service_record_token.updateMany({
+                        where: { serviceRecordCaseId: id, active: true },
+                        data: { active: false, revokedAt: now },
+                    });
+                    return true;
+                });
+                if (didClose) closed += 1;
+            } catch (error) {
+                this.logger.error({ message: "Service record in-house close failed", caseId: id });
+                captureServiceRecordError(error, { operation: "auto-finalize", handled: true, caseId: id });
+                try {
+                    await this.prisma.service_record_case.updateMany({
+                        where: {
+                            id,
+                            status: SERVICE_RECORD_CASE_STATUS.READY_TO_FINALIZE,
+                            OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }],
+                        },
+                        data: { nextAttemptAt: new Date(now.getTime() + IN_HOUSE_RETRY_DELAY_MS) },
+                    });
+                } catch (backoffError) {
+                    this.logger.error({ message: "Service record in-house close backoff failed", caseId: id });
+                    captureServiceRecordError(backoffError, { operation: "auto-finalize", handled: true, caseId: id });
+                }
+            }
+        }
+        return closed;
+    }
+
+    private findInHouseCloseCandidates(tx: Prisma.TransactionClient, cutoff: Date, now: Date, target?: InHouseCase) {
+        const { kstDate, kstDayStart } = getServiceRecordKstDay(now);
+        const today = kstDate.toISOString().slice(0, 10);
+        const quietSince = new Date(now.getTime() - IN_HOUSE_QUIET_PERIOD_MS);
+        // The quiet period correlates each candidate with its branch's cases for
+        // the same client, or with just its own days when it has no client.
+        return tx.$queryRaw<InHouseCase[]>(Prisma.sql`
+            SELECT record.id, record.branch_id AS "branchId", record.client_id AS "clientId"
+            FROM service_record_case record
+            WHERE record.created_at >= ${cutoff}
+              AND record.status = ${SERVICE_RECORD_CASE_STATUS.READY_TO_FINALIZE}
+              AND record.completed_at IS NOT NULL
+              AND record.end_date < ${today}::date
+              AND record.completed_at < ${kstDayStart}
+              AND NOT EXISTS (
+                  SELECT 1 FROM service_record_day day
+                  WHERE day.service_record_case_id = record.id
+                    AND day.locked = TRUE
+                    AND day.period_mismatch_kept_at IS NULL
+                    AND day.service_date >= ${today}::date
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM service_record_case household_case
+                  JOIN service_record_day day ON day.service_record_case_id = household_case.id
+                  WHERE day.updated_at > ${quietSince}
+                    AND (
+                        household_case.id = record.id
+                        OR (household_case.branch_id = record.branch_id AND household_case.client_id = record.client_id)
+                    )
+              )
+              AND (record.client_id IS NULL OR EXISTS (
+                  SELECT 1 FROM client WHERE client.id = record.client_id AND client.deleted_at IS NULL
+              ))
+              AND (record.baby_id IS NULL OR EXISTS (
+                  SELECT 1 FROM client_baby baby
+                  WHERE baby.id = record.baby_id AND baby.branch_id = record.branch_id
+                    AND baby.client_id = record.client_id AND baby.active = TRUE
+              ))
+              AND (record.next_attempt_at IS NULL OR record.next_attempt_at <= ${now})
+              ${target ? Prisma.sql`
+                  AND record.id = ${target.id}::uuid
+                  AND record.branch_id = ${target.branchId}::uuid
+                  AND record.client_id IS NOT DISTINCT FROM ${target.clientId}::integer
+              ` : Prisma.empty}
+            ORDER BY record.next_attempt_at ASC NULLS FIRST, record.completed_at ASC, record.id ASC
+            LIMIT ${CASE_BATCH_SIZE}
+        `);
     }
 
     private async recordFailure(
