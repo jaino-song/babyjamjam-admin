@@ -3212,10 +3212,10 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
                 await seedCloseCutoff();
                 const fixture = await readyCase({ createdAt: closeCutoff });
                 await pinCompleted(fixture, new Date("2099-12-20T18:00:00+09:00"));
-                const active = await issueToken(fixture);
                 const old = await issueToken(fixture);
                 const revokedAt = new Date("2099-12-19T00:00:00+09:00");
                 await db.service_record_token.update({ where: { id: old.token.id }, data: { active: false, revokedAt } });
+                const active = await issueToken(fixture);
                 await db.service_record_case.update({
                     where: { id: fixture.record.id }, data: { lastError: "Synthetic prior failure", nextAttemptAt: day20 },
                 });
@@ -3679,7 +3679,13 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
                 expect(await tokens.resolveLink(link.token.linkTokenHash)).toMatchObject({ id: link.token.id });
                 const context = await tokens.resolveAccess(link.accessToken);
                 expect(context).toMatchObject({ serviceRecordCaseId: fixture.record.id });
-                const save = () => entry.upsertSession(context!, 1, { serviceDate: "2099-12-20", paymentConfirmed: true }, true);
+                const save = () => entry.upsertSession(context!, 1, {
+                    serviceDate: "2099-12-20",
+                    answers: {},
+                    paymentConfirmed: true,
+                    momApproval: "approved",
+                    clientSignature: "synthetic",
+                }, true);
                 await expect(save()).resolves.toMatchObject({ locked: true, sessionIndex: 1 });
                 await runtime.finalizer.processDueCases(tick21);
                 await expectStatuses([fixture], "COMPLETED");
