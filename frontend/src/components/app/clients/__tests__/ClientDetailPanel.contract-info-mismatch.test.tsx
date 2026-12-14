@@ -72,6 +72,21 @@ function renderPanel(badges: ClientBadge[], serviceRecordOverdue?: boolean) {
 }
 
 describe("ClientDetailPanel contract info mismatch", () => {
+  it("shows the 정보 불일치 pill first and the mismatch notice without overdue service records", () => {
+    renderPanel([serviceBadge, mismatchBadge]);
+
+    const badgeRow = screen.getByTestId("detail-badges");
+    const pill = within(badgeRow).getByText("정보 불일치");
+    expect(pill).toHaveAttribute("data-slot", "status-badge");
+    expect(pill.querySelector("svg")).not.toBeNull();
+    expect(badgeRow.firstElementChild).toBe(pill);
+    expect(within(badgeRow).getByTestId("status-badge")).toHaveTextContent("진행중");
+
+    const notice = screen.getByRole("status");
+    expect(notice).toHaveAttribute("data-tone", "warning");
+    expect(notice.textContent).toBe("계약서가 완료된 상태라 변경된 정보를 반영하지 못했어요. 계약서는 따로 확인해 주세요.");
+  });
+
   it("shows the 정보 불일치 pill first and only the mismatch notice when also overdue", () => {
     renderPanel([serviceBadge, mismatchBadge], true);
 
