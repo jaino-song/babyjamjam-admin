@@ -326,6 +326,7 @@ function fixture() {
         primaryEmployee: employee(11, "합성 주", "01000000011"), secondaryEmployee: employee(12, "합성 보조", "01000000012") };
     const branch = { id: branchId, name: "합성 지점", systemTemplateSnapshot: null as unknown };
     const database = { client: { findFirst: jest.fn(async () => client) }, branch: { findUnique: jest.fn(async () => branch) },
+        service_record_case: { findMany: jest.fn(async () => []) },
         employee_schedule: { findMany: jest.fn(async () => [schedule]) }, system_template: { findUnique: jest.fn(() => { throw new Error("global fallback forbidden"); }) } };
     const source = new ClientAutomationSourceReader(database as never, {} as never, {} as never, {} as never);
     const templates = new CaregiverTemplateResolverService(database as never);

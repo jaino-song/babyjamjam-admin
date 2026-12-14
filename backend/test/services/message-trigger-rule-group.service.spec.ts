@@ -647,6 +647,7 @@ describe("RULE-2 actual core/template service/repository absence boundary", () =
             branch: { findUnique: jest.fn(async () => ({ id: branch, name: "합성 지점", systemTemplateSnapshot: snapshot })),
                 update: jest.fn(async ({ data }: { data: { systemTemplateSnapshot: unknown } }) => { snapshot = data.systemTemplateSnapshot; }) },
             client: { findFirst: jest.fn(async () => client) }, employee_schedule: { findMany: jest.fn(async () => [schedule]) },
+            service_record_case: { findMany: jest.fn(async () => []) },
             system_template: { findMany: jest.fn(async () => [{ id: "global-caregiver", templateKey: "CAREGIVER_SERVICE_START_NOTICE", content: "GLOBAL MUST NOT LEAK", customVariables: [], createdAt: at, updatedAt: at }]),
                 findUnique: jest.fn(async () => null) },
         });
