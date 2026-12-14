@@ -4,7 +4,8 @@ import { allowsLegacyServiceRecordLink } from "./service-record-legacy-link-targ
 import { hasReconciledLegacyLinkRetry, readLegacyLinkOccurrence } from "./service-record-legacy-link-occurrence";
 import { hasConflictingUnboundCaseHistory } from "./service-record-token.service";
 import { resolveServiceRecordCaseTarget } from "./service-record-case-target";
-import { hasApprovedRecordLinkSender, lockRecordLinkSchedule } from "infrastructure/database/repositories/record-link-recovery.repository";
+import { hasApprovedRecordLinkSender, lockRecordLinkSchedule, permitsRecordLinkRecovery } from "infrastructure/database/repositories/record-link-recovery.repository";
+import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
 import { RECEIPT_RECOVERY_PREFIX } from "domain/constants/receipt-job-recovery";
 import { MessageTriggerService } from "./message-trigger.service";
 import { SmsTriggerDeliverySkipError } from "./sms-trigger-payload-enricher.registry";
@@ -67,6 +68,7 @@ import { isCaregiverTriggerTemplate, MessageTriggerRecipientType, MessageTrigger
 import { AGENT_AUTOMATION_JOB_SEAL_PAYLOAD_KEY } from "domain/constants/agent-automation-storage";
 import { agentBindingHash } from "domain/repositories/agent-linked-action.types";
 import { getEffectiveClientServiceStatus } from "domain/repositories/client.repository.interface";
+import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
 import { SERVICE_RECORD_LINK_PRE_BOOKING_REASON, SERVICE_RECORD_LINK_RESCHEDULED_REASON, SERVICE_RECORD_LINK_RULE_ID, SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY } from "domain/constants/service-record-link-message";
 import { MESSAGE_TRIGGER_JOB_REPOSITORY, IMessageTriggerJobRepository } from "domain/repositories/message-trigger-job.repository.interface";
 import { isManualMessageTriggerJob } from "domain/constants/message-trigger-job-ownership";
@@ -668,9 +670,10 @@ export class SmsRetryService {
         const latest = await tx.employee_schedule.findFirst({
             where: { ...scope, replaced: false, terminatedAt: null }, orderBy: { id: "desc" }, select: { id: true },
         });
-        if (!schedule || latest?.id !== scheduleId || schedule.client.serviceStatus === "terminated"
-            || getEffectiveClientServiceStatus(schedule.client.serviceStatus, schedule.client.startDate, schedule.client.endDate,
-                schedule.client.bookingConfirmedAt) === "pre_booking"
+        if (!schedule || latest?.id !== scheduleId) return false;
+        const status = await loadClientServiceStatus(tx, branchId, clientId, schedule.client);
+        if (status === SERVICE_STATUS.TERMINATED || status === SERVICE_STATUS.PRE_BOOKING || status === SERVICE_STATUS.COMPLETED
+            || (job?.originalJobId && !permitsRecordLinkRecovery(status))
             || !await allowsLegacyServiceRecordLink(tx, schedule)
             || (invocation === "automatic" && !schedule.primaryEmployee.smsAutomationEnabled)) return false;
         try {

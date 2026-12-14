@@ -2984,6 +2984,28 @@ describe("ServiceRecordEditRepository household confirmation locks", () => {
         },
     );
 
+    it("writes completed with the new client period when all records are submitted", async () => {
+        const { tx, source, householdPlan, confirmHousehold } = householdWritesFixture();
+        householdPlan.endDate = "2026-12-20";
+        const completedAt = new Date("2026-09-06T03:00:00Z");
+        tx.service_record_case.findMany.mockImplementation(async (query: Prisma.service_record_caseFindManyArgs) =>
+            query.select?.completedAt
+                ? caseRows.map(() => ({ clientId: source.client.id, completedAt, status: "IN_PROGRESS" }))
+                : caseRows,
+        );
+        jest.useFakeTimers({ now: new Date("2026-12-09T03:00:00Z") });
+        try {
+            await confirmHousehold();
+        } finally {
+            jest.useRealTimers();
+        }
+
+        expect(tx.client.updateMany).toHaveBeenCalledWith({
+            where: { id: source.client.id, branchId },
+            data: { ...dbPeriod("2026-09-01", "2026-12-20"), serviceStatus: "completed" },
+        });
+    });
+
     it("writes the sibling's period, deadline and version under its snapshot version", async () => {
         const { tx, source, sibling, siblingPlan, confirmHousehold } = householdWritesFixture();
         await confirmHousehold();

@@ -38,12 +38,13 @@ describe("SmsRetryService record-link sender approval prechecks", () => {
     const caseId = "test-record-case";
     const senderApproved = jest.mocked(hasApprovedRecordLinkSender);
 
-    function setup(kind: "grouped" | "legacy") {
+    function setup(kind: "grouped" | "legacy", completedAt: Date | null = null) {
         const grouped = kind === "grouped";
         const job = { id: "job-1", recipientEmployeeId: employeeId, dedupeKey: "record-link-test", status: "failed" };
+        const clientId = 7;
         const source = MessageLogEntity.create({
             branchId, provider: "aligo_sms", templateKey: SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY,
-            triggerJobId: grouped ? job.id : undefined, receiver, clientId: 7, messageBody: message,
+            triggerJobId: grouped ? job.id : undefined, receiver, clientId, messageBody: message,
             providerAcceptanceState: "rejected", variables: { scheduleId: String(scheduleId) },
         });
         source.status = "failed";
@@ -51,8 +52,8 @@ describe("SmsRetryService record-link sender approval prechecks", () => {
             id: scheduleId, incarnationId: "legacy-incarnation", primaryEmployeeId: employeeId,
             primaryEmployee: { phone: receiver, smsAutomationEnabled: true },
             client: {
-                serviceStatus: "active", startDate: new Date("2020-01-01"), endDate: new Date("2099-12-31"),
-                bookingConfirmedAt: new Date("2020-01-01"),
+                serviceStatus: "active", startDate: new Date("2026-12-01"), endDate: new Date("2026-12-20"),
+                bookingConfirmedAt: new Date("2026-11-30"),
             },
         };
         const tx = {
@@ -68,7 +69,7 @@ describe("SmsRetryService record-link sender approval prechecks", () => {
             }]) },
             client: { findFirst: jest.fn().mockResolvedValue({ fetalConfirmation: null }) },
             service_record_case: {
-                findMany: jest.fn().mockResolvedValue([{ id: caseId, babyId: null }]),
+                findMany: jest.fn().mockResolvedValue([{ id: caseId, babyId: null, clientId, completedAt, status: "IN_PROGRESS" }]),
                 findFirst: jest.fn().mockResolvedValue({ id: caseId }),
             },
             client_baby: { findMany: jest.fn().mockResolvedValue([]) },
@@ -87,12 +88,14 @@ describe("SmsRetryService record-link sender approval prechecks", () => {
     }
 
     beforeEach(() => {
+        jest.useFakeTimers().setSystemTime(new Date("2026-12-09T03:00:00Z"));
         jest.resetAllMocks();
         jest.mocked(resolveRecordLinkGroup).mockResolvedValue({ employeeId, links: [], householdBabyCount: 1, variables: {} });
         jest.mocked(allowsLegacyServiceRecordLink).mockResolvedValue(true);
         jest.mocked(lockServiceRecordWriteSet).mockResolvedValue({ scheduleIds: [scheduleId], employeeIds: [employeeId] });
         jest.mocked(lockRecordLinkSchedule).mockResolvedValue(undefined);
     });
+    afterEach(() => jest.useRealTimers());
 
     describe.each(["grouped", "legacy"] as const)("%s record-link retry", kind => {
         const prerequisite = kind === "grouped"
@@ -147,6 +150,25 @@ describe("SmsRetryService record-link sender approval prechecks", () => {
             expect(senderApproved).toHaveBeenCalledWith(transaction, branchId);
             expect(readAfterApproval).toHaveBeenCalledTimes(1);
         });
+    });
+
+    it("blocks a legacy retry when all records are submitted before the client end date", async () => {
+        const { check, readAfterApproval } = setup("legacy", new Date("2026-12-08T03:00:00Z"));
+        senderApproved.mockResolvedValueOnce(true);
+
+        await expect(check()).resolves.toBe(false);
+
+        expect(senderApproved).not.toHaveBeenCalled();
+        expect(readAfterApproval).not.toHaveBeenCalled();
+    });
+
+    it("allows a legacy retry when the client end date is in the future and a record is still open", async () => {
+        const { check, readAfterApproval } = setup("legacy");
+        senderApproved.mockResolvedValueOnce(true);
+
+        await expect(check()).resolves.toBe(true);
+
+        expect(readAfterApproval).toHaveBeenCalledTimes(1);
     });
 
     it("propagates the original grouped canonical delivery snapshot error after sender approval", async () => {

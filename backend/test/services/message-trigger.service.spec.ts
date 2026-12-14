@@ -6195,6 +6195,38 @@ describe("MessageTriggerService", () => {
         expect(dispatcher.deliveryService.sendJob).not.toHaveBeenCalled();
     });
 
+    it("cancels a pending automatic link at dispatch when all records are submitted", async () => {
+        const now = new Date("2026-12-09T03:00:00Z");
+        const endDate = new Date("2026-12-20");
+        jest.useFakeTimers({ now });
+        try {
+            const { service, prisma, jobRepository, deliveryService } = createDispatchService();
+            const job = createJob({
+                ruleId: SERVICE_RECORD_LINK_RULE_ID, employeeScheduleId: 10,
+                recipientType: MessageTriggerRecipientType.PRIMARY_EMPLOYEE,
+                templateKey: MessageTriggerTemplateKey.SERVICE_RECORD_LINK,
+                dedupeKey: "system:service_record_link:schedule:10:primary",
+            });
+            jobRepository.consumeDispatchSlotsAndFindDueJobs.mockResolvedValue([job]);
+            prisma.employee_schedule.findFirst.mockResolvedValue({
+                endDate, replaced: false, terminatedAt: null,
+                client: {
+                    endDate, serviceStatus: "active", startDate: new Date("2026-12-01"),
+                    bookingConfirmedAt: new Date("2026-11-30"),
+                },
+            });
+            prisma.service_record_case.findMany.mockResolvedValue([{ clientId: job.clientId, completedAt: now, status: "IN_PROGRESS" }]);
+
+            await service.dispatchDueJobs();
+
+            expect(job).toMatchObject({ status: "canceled", cancelReason: SERVICE_RECORD_LINK_ENDED_REASON });
+            expect(jobRepository.update).toHaveBeenCalledWith(job);
+            expect(deliveryService.sendJob).not.toHaveBeenCalled();
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
     it.each(["manual", "retry"])("does not apply automatic schedule/expiry cancels to a %s link", async (kind) => {
         const dispatcher = createDispatchService();
         const job = createJob({ ruleId: "system:service_record_link", employeeScheduleId: 10,

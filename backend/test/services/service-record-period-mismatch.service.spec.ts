@@ -49,7 +49,7 @@ function world(days = [day(1, "2026-11-06")]) {
         startDate: date("2026-11-09") as Date | null, endDate: date("2026-11-13") as Date | null,
         finalizationDueAt: new Date("2026-11-13T11:00:00.000Z"), version: 3, assignments: [],
         plannedSessions: null as Prisma.JsonValue | null, currentRevisionId: null,
-        currentUsableRevisionId: null, currentUsableDocumentVersion: null,
+        currentUsableRevisionId: null, currentUsableDocumentVersion: null, completedAt: null as Date | null,
     };
     const records = [record];
     const babies: Array<{ id: string; ordinal: number; active: boolean; branchId: string; clientId: number }> = [];
@@ -68,6 +68,7 @@ function world(days = [day(1, "2026-11-06")]) {
         Object.entries(where).every(([key, value]) => {
             if (key === "OR" && Array.isArray(value)) return value.some((condition) => whereMatches(condition, row));
             if (value && typeof value === "object" && "in" in value) return (value.in as unknown[]).includes(row[key]);
+            if (value && typeof value === "object" && "notIn" in value) return !(value.notIn as unknown[]).includes(row[key]);
             if (value && typeof value === "object" && "lt" in value) {
                 return row[key] instanceof Date && (row[key] as Date).getTime() < (value.lt as Date).getTime();
             }
@@ -196,6 +197,26 @@ const noWrites = (w: ReturnType<typeof world>) => {
 
 describe("ServiceRecordPeriodMismatchService", () => {
     beforeEach(() => jest.clearAllMocks());
+
+    it("writes completed when fitting the period after all records are submitted", async () => {
+        const completedAt = new Date("2026-12-08T03:00:00Z");
+        const w = world([day(1, "2026-12-08")]);
+        const originalPeriod = { startDate: date("2026-12-09"), endDate: date("2026-12-20") };
+        Object.assign(w.record, originalPeriod, { completedAt, requiredSessionCount: 1 });
+        Object.assign(w.client, originalPeriod, { serviceStatus: "active" });
+        Object.assign(w.schedules[0]!, originalPeriod);
+        jest.useFakeTimers({ now: new Date("2026-12-10T03:00:00Z") });
+        try {
+            await expect(w.fit()).resolves.toMatchObject({ changed: true, startDate: "2026-12-08", endDate: "2026-12-20" });
+        } finally {
+            jest.useRealTimers();
+        }
+
+        expect(w.tx.client.updateMany).toHaveBeenCalledWith({
+            where: { id: clientId, branchId },
+            data: { startDate: date("2026-12-08"), endDate: date("2026-12-20"), serviceStatus: "completed" },
+        });
+    });
 
     it("keeps overview indexes, scopes the write and preserves the first timestamp on retry", async () => {
         const w = world();
