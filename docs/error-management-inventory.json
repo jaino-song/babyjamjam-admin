@@ -76768,6 +76768,67 @@
       "review_task": null,
       "spec_mapping_status": "mapped-em-v1",
       "spec_mapping_note": "Catalog bodies carry NOT_APPLIED with recovery action NONE and retry mode NEVER. The HTTP mapper preserves the renderer's bounded reason extension."
+    },
+    {
+      "id": "owner-af715a221fb9",
+      "path": "backend/application/services/service-record-client-completion.service.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "The intake pattern matches the NestJS ConflictException import, the schedule-overlap check, and a conflict using the sanctioned codeOnlyProblemBody helper. The client completion write uses the registered SERVICE_RECORD_WRITE_TARGET_CHANGED (409) code when its guarded update does not affect exactly one row.",
+      "seams": [
+        {
+          "line": 2,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "service-record-client-completion-error-ownership",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-API-01",
+        "EM-STATE-01"
+      ],
+      "public_codes": [
+        "SERVICE_RECORD_WRITE_TARGET_CHANGED"
+      ],
+      "outcome_evidence": "A write-target conflict aborts the caller's transaction and rolls back the completion writes, matching the NOT_APPLIED outcome. A recognized EMPLOYEE_SCHEDULE_OVERLAP skips the conflicting schedule and still allows client completion.",
+      "consumer_paths": [
+        "backend/application/services/service-record-lifecycle.service.ts (interactive completion and scheduler backfill)"
+      ],
+      "test_evidence": [
+        "backend/test/services/service-record-client-completion.service.spec.ts",
+        "packages/shared/src/errors/problem-details.test.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "The completion conflict uses the catalog body with recovery action NONE and retry mode NEVER. The completion spec covers overlap handling, and the catalog spec checks the conflict code and 409 status."
     }
   ]
 }
