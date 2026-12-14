@@ -2824,19 +2824,15 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
             for (const revision of await db.service_record_revision.findMany({ where: scope })) retainRevision(revision);
             await db.message_trigger_job.deleteMany({ where: scope });
             await db.service_record_day_archive.deleteMany({ where: scope });
-            const babyCases = { ...scope, babyId: { not: null } };
-            await db.service_record_revision_document_state.deleteMany({ where: { serviceRecordCase: babyCases } });
-            await db.service_record_case.updateMany({ where: babyCases, data: { babyId: null, clientId: null } });
-            await db.client_baby.deleteMany({ where: scope });
         });
 
-        async function addSchedule(clientId: number, startDate: Date, endDate: Date) {
+        async function addSchedule(clientId: number, startDate: Date, endDate: Date, connection: Prisma.TransactionClient = db) {
             const branchId = branches[0]!;
-            const employee = await db.employee.create({
+            const employee = await connection.employee.create({
                 data: { branchId, name: "Synthetic PG provider", phone: data.caretaker1Contact, workArea: [], grade: "synthetic" },
             });
-            employees.push(employee.id);
-            return db.employee_schedule.create({ data: {
+            if (connection === db) employees.push(employee.id);
+            return connection.employee_schedule.create({ data: {
                 branchId, clientId, primaryEmployeeId: employee.id, workAddress: "synthetic", startDate, endDate, replaced: false,
             } });
         }
@@ -2850,22 +2846,22 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
             schedule?: Awaited<ReturnType<typeof addSchedule>>;
             status?: string;
             due?: Date;
-        }) {
+        }, connection: Prisma.TransactionClient = db) {
             const { clientId, createdAt, babyId, revised, dates = ["2026-09-01"], status = "READY_TO_FINALIZE" } = input;
             const branchId = branches[0]!;
             const startDate = new Date(dates[0]!);
             const endDate = new Date(dates[dates.length - 1]!);
-            const schedule = input.schedule ?? await addSchedule(clientId, startDate, endDate);
-            await db.client.update({ where: { id: clientId }, data: {
+            const schedule = input.schedule ?? await addSchedule(clientId, startDate, endDate, connection);
+            await connection.client.update({ where: { id: clientId }, data: {
                 startDate, endDate, duration: dates.length, serviceStatus: "active",
             } });
-            const record = await db.service_record_case.create({ data: {
+            const record = await connection.service_record_case.create({ data: {
                 branchId, clientId, babyId, createdAt, status, requiredSessionCount: dates.length,
                 startDate, endDate, finalizationDueAt: input.due ?? new Date("2026-10-01"),
                 momName: "Synthetic", momBirth: "1990-01-01", babyName: "Synthetic baby",
                 babyBirth: "2026-01-01", deliveryType: "synthetic", babyWeight: "3.2",
             } });
-            const assignment = await db.service_record_assignment.create({ data: {
+            const assignment = await connection.service_record_assignment.create({ data: {
                 branchId, serviceRecordCaseId: record.id, scheduleId: schedule.id,
                 employeeId: schedule.primaryEmployeeId, employeeNameSnapshot: "Synthetic PG provider", startDate, endDate,
             } });
@@ -2881,16 +2877,16 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
                 answers: { checked: true }, paymentConfirmed: true, momApproval: "approved", clientSignature: "synthetic",
                 clientSignedAt: serviceDate, submittedAt: serviceDate, locked: true,
             });
-            await db.service_record_day.createMany({ data: dates.map((date, index) => approvedDay(new Date(date), index + 1)) });
-            const revision = revised ? await db.service_record_revision.create({ data: {
+            await connection.service_record_day.createMany({ data: dates.map((date, index) => approvedDay(new Date(date), index + 1)) });
+            const revision = revised ? await connection.service_record_revision.create({ data: {
                 branchId, serviceRecordCaseId: record.id, revisionNumber: 1, confirmedByUserId: users[0]!,
                 payload: { plannedSessions }, plannedSessions, provenance: {}, formVersionAtConfirm: record.formVersion,
             } }) : null;
             if (revision) retainRevision(revision);
-            await db.service_record_case.update({ where: { id: record.id }, data: { plannedSessions, currentRevisionId: revision?.id } });
+            await connection.service_record_case.update({ where: { id: record.id }, data: { plannedSessions, currentRevisionId: revision?.id } });
             return {
                 record, revision, approvedDay,
-                read: () => db.service_record_case.findUniqueOrThrow({ where: { id: record.id } }),
+                read: () => connection.service_record_case.findUniqueOrThrow({ where: { id: record.id } }),
             };
         }
 
@@ -2919,18 +2915,26 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
             return { finalizer, renderer, provider, repo, lifecycle };
         }
 
-        function editor(connection = db) {
+        function editor(connection: PrismaClient | (Prisma.TransactionClient & {
+            $transaction: <T>(run: (tx: Prisma.TransactionClient) => Promise<T>) => Promise<T>;
+        }) = db) {
             return new AdminServiceRecordEditService(
                 new ServiceRecordEditRepository(connection as unknown as PrismaService), calendar, undefined, config,
             );
         }
 
-        const recordStates = ({ record }: CutoffCase) => db.service_record_revision_document_state.findMany({
-            where: { serviceRecordCaseId: record.id, operation: "record_snapshot" },
-        });
-        const recordJobs = ({ record }: CutoffCase) => db.eformsign_document_job.findMany({
-            where: { branchId: record.branchId, payload: { path: ["context", "serviceRecordCaseId"], equals: record.id } },
-        });
+        function recordQueries(connection: Prisma.TransactionClient) {
+            return {
+                recordStates: ({ record }: CutoffCase) => connection.service_record_revision_document_state.findMany({
+                    where: { serviceRecordCaseId: record.id, operation: "record_snapshot" },
+                }),
+                recordJobs: ({ record }: CutoffCase) => connection.eformsign_document_job.findMany({
+                    where: { branchId: record.branchId, payload: { path: ["context", "serviceRecordCaseId"], equals: record.id } },
+                }),
+            };
+        }
+        const recordStates = (fixture: CutoffCase) => recordQueries(db).recordStates(fixture);
+        const recordJobs = (fixture: CutoffCase) => recordQueries(db).recordJobs(fixture);
         const chunksFor = ({ record }: CutoffCase) => db.service_record_snapshot_chunk.findMany({ where: { serviceRecordCaseId: record.id } });
 
         async function dispatchFrozen(runtime: ReturnType<typeof cutoffRuntime>, fixture: CutoffCase) {
@@ -2952,10 +2956,18 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
 
         async function insertCutoffDuringCaseLock<T>(caseId: string, action: () => Promise<T>): Promise<T> {
             const [connection] = await b.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+            return insertCutoffDuringLock(connection!.pid, async tx => {
+                await tx.$queryRaw`SELECT id FROM service_record_case WHERE id = ${caseId}::uuid FOR UPDATE`;
+            }, action);
+        }
+
+        async function insertCutoffDuringLock<T>(
+            pid: number, lock: (tx: Prisma.TransactionClient) => Promise<void>, action: () => Promise<T>,
+        ): Promise<T> {
             const locked = deferred<void>();
             const release = deferred<void>();
             const holder = transaction(a, async tx => {
-                await tx.$queryRaw`SELECT id FROM service_record_case WHERE id = ${caseId}::uuid FOR UPDATE`;
+                await lock(tx);
                 locked.resolve();
                 await bounded(release.promise, 9000);
             });
@@ -2965,7 +2977,7 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
                 await bounded(locked.promise, 5000);
                 acting = action();
                 void acting.catch(() => undefined);
-                await lockObserved(connection!.pid);
+                await lockObserved(pid);
                 await insertCutoff();
             } finally {
                 release.resolve();
@@ -3060,17 +3072,24 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
             expect(runtime.provider.createDocument).toHaveBeenCalledTimes(1);
         });
 
-        async function prepareConfirm(fixture: CutoffCase, changes = { header: { momName: "EditedSyntheticMother" } } as
-            NonNullable<Parameters<AdminServiceRecordEditService["startDraft"]>[3]>["changes"]) {
+        async function prepareConfirm(
+            fixture: CutoffCase, admin = editor(),
+            dateMove?: Parameters<AdminServiceRecordEditService["updateDraft"]>[3]["dateMove"],
+        ) {
             const { branchId, id: caseId, clientId } = fixture.record;
             const actor = users[0]!;
-            const admin = editor();
+            const changes = dateMove ? {} : { header: { momName: "EditedSyntheticMother" } };
             const { draft } = await admin.startDraft(branchId, clientId!, actor, { changes }, caseId);
             expect(draft).not.toBeNull();
-            const preview = await admin.previewDraft(branchId, draft!.id, actor, { expectedDraftVersion: draft!.draftVersion });
+            let expectedDraftVersion = draft!.draftVersion;
+            if (dateMove) {
+                const updated = await admin.updateDraft(branchId, draft!.id, actor, { expectedDraftVersion, changes: {}, dateMove });
+                expectedDraftVersion = updated.draft!.draftVersion;
+            }
+            const preview = await admin.previewDraft(branchId, draft!.id, actor, { expectedDraftVersion });
             expect(preview.blockingReasons).toEqual([]);
-            const request = { expectedDraftVersion: draft!.draftVersion, previewId: preview.previewId, idempotencyKey: randomUUID() };
-            return { draft: draft!, confirm: (service = admin) => service.confirmDraft(branchId, draft!.id, actor, request) };
+            const request = { expectedDraftVersion, previewId: preview.previewId, idempotencyKey: randomUUID() };
+            return { draft: draft!, confirm: () => admin.confirmDraft(branchId, draft!.id, actor, request) };
         }
 
         const auxiliaryOperations = ({ record }: CutoffCase) => db.service_record_revision_document_state.findMany({
@@ -3100,32 +3119,54 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
         });
 
         it.each(["legacy", "new"])("[cutoff] classifies each household target after confirm locks (%s main)", async mainClass => {
-            const branchId = branches[0]!;
-            const clientId = clients[0]!;
-            const dates = ["2026-09-01", "2026-09-02", "2026-09-03"];
-            const schedule = await addSchedule(clientId, new Date(dates[0]!), new Date(dates[2]!));
-            await db.client.update({
-                where: { id: clientId },
-                data: { fetalType: "TWINS", fetalConfirmation: "CONFIRMED" },
-            });
-            const first = await db.client_baby.create({ data: { branchId, clientId, ordinal: 1 } });
-            const second = await db.client_baby.create({ data: { branchId, clientId, ordinal: 2 } });
-            const legacy = await cutoffCase({ clientId, createdAt: legacyTimestamp, babyId: first.id, dates, schedule });
-            const current = await cutoffCase({ clientId, createdAt: cutoff, babyId: second.id, dates, schedule });
-            const [main, sibling] = mainClass === "legacy" ? [legacy, current] : [current, legacy];
-            const prepared = await prepareConfirm(main, { sessions: [{ sessionIndex: 3, serviceDate: "2026-09-04" }] });
-            const result = await insertCutoffDuringCaseLock(main.record.id, () => prepared.confirm(editor(b)));
-            const work = "capability_unverified", skipped = "not_required";
-            expect(result).toMatchObject({
-                status: "confirmed",
-                caseId: main.record.id,
-                documentStatus: mainClass === "legacy" ? work : skipped,
-                siblings: [{ caseId: sibling.record.id, revisionId: expect.any(String), documentStatus: mainClass === "legacy" ? skipped : work }],
-            });
-            expect(await recordStates(legacy)).toHaveLength(1);
-            expect(await recordJobs(legacy)).toHaveLength(1);
-            expect(await recordStates(current)).toEqual([]);
-            expect(await recordJobs(current)).toEqual([]);
+            // Match baby-record-case-keys.real-db.spec.ts: confirmed twins share one
+            // schedule, and rolling back keeps the immutable babies and history isolated.
+            const rollback = new Error("Roll back synthetic household fixtures");
+            await expect(transaction(b, async tx => {
+                const branchId = branches[0]!;
+                const { id: clientId } = await tx.client.create({
+                    data: {
+                        branchId, name: "QA-Case family", voucherClient: false, type: "B",
+                        fetalType: "TWINS", fetalConfirmation: "CONFIRMED",
+                    },
+                    select: { id: true },
+                });
+                const scope = { branchId, clientId };
+                const dates = ["2026-09-01", "2026-09-02", "2026-09-03"];
+                const schedule = await addSchedule(clientId, new Date(dates[0]!), new Date(dates[2]!), tx);
+                const createBaby = (ordinal: number) => tx.client_baby.create({
+                    data: { ...scope, ordinal, active: true }, select: { id: true },
+                });
+                const first = await createBaby(1);
+                const second = await createBaby(2);
+                const legacy = await cutoffCase({ clientId, createdAt: legacyTimestamp, babyId: first.id, dates, schedule }, tx);
+                const current = await cutoffCase({ clientId, createdAt: cutoff, babyId: second.id, dates, schedule }, tx);
+                const [main, sibling] = mainClass === "legacy" ? [legacy, current] : [current, legacy];
+                const admin = editor({
+                    ...tx,
+                    $transaction: <T>(run: (client: Prisma.TransactionClient) => Promise<T>) => run(tx),
+                });
+                const prepared = await prepareConfirm(main, admin, { sessionIndex: 3, toDate: "2026-09-04" });
+                const [connection] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+                const result = await insertCutoffDuringLock(connection!.pid, async holder => {
+                    // The fixture rows are private to tx. Block confirm's revision
+                    // SELECT FOR UPDATE while allowing ordinary reads on that table.
+                    await holder.$executeRaw`LOCK TABLE service_record_revision IN EXCLUSIVE MODE`;
+                }, () => prepared.confirm());
+                const { recordStates, recordJobs } = recordQueries(tx);
+                const work = "capability_unverified", skipped = "not_required";
+                expect(result).toMatchObject({
+                    status: "confirmed",
+                    caseId: main.record.id,
+                    documentStatus: mainClass === "legacy" ? work : skipped,
+                    siblings: [{ caseId: sibling.record.id, revisionId: expect.any(String), documentStatus: mainClass === "legacy" ? skipped : work }],
+                });
+                expect(await recordStates(legacy)).toHaveLength(1);
+                expect(await recordJobs(legacy)).toHaveLength(1);
+                expect(await recordStates(current)).toEqual([]);
+                expect(await recordJobs(current)).toEqual([]);
+                throw rollback;
+            })).rejects.toBe(rollback);
         });
 
         it("[cutoff] preserves legacy draft snapshot bytes and the public draft response", async () => {
