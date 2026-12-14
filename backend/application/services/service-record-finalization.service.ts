@@ -1442,7 +1442,14 @@ export class ServiceRecordFinalizationService {
         }
         if (cutoff === null) return 0;
 
-        const candidates = await this.findInHouseCloseCandidates(this.prisma, cutoff, now);
+        let candidates: InHouseCase[];
+        try {
+            candidates = await this.findInHouseCloseCandidates(this.prisma, cutoff, now);
+        } catch (error) {
+            this.logger.error("Service record in-house close could not read candidates");
+            captureServiceRecordError(error, { operation: "auto-finalize", handled: true });
+            return 0;
+        }
         let closed = 0;
         for (const { id, branchId, clientId } of candidates) {
             try {
