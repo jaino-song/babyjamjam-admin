@@ -3060,7 +3060,7 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
             expect(runtime.provider.createDocument).toHaveBeenCalledTimes(1);
         });
 
-        async function prepareConfirm(fixture: CutoffCase, changes = { header: { momName: "Edited synthetic mother" } } as
+        async function prepareConfirm(fixture: CutoffCase, changes = { header: { momName: "EditedSyntheticMother" } } as
             NonNullable<Parameters<AdminServiceRecordEditService["startDraft"]>[3]>["changes"]) {
             const { branchId, id: caseId, clientId } = fixture.record;
             const actor = users[0]!;
@@ -3104,7 +3104,10 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
             const clientId = clients[0]!;
             const dates = ["2026-09-01", "2026-09-02", "2026-09-03"];
             const schedule = await addSchedule(clientId, new Date(dates[0]!), new Date(dates[2]!));
-            await db.client.update({ where: { id: clientId }, data: { fetalConfirmation: "CONFIRMED" } });
+            await db.client.update({
+                where: { id: clientId },
+                data: { fetalType: "TWINS", fetalConfirmation: "CONFIRMED" },
+            });
             const first = await db.client_baby.create({ data: { branchId, clientId, ordinal: 1 } });
             const second = await db.client_baby.create({ data: { branchId, clientId, ordinal: 2 } });
             const legacy = await cutoffCase({ clientId, createdAt: legacyTimestamp, babyId: first.id, dates, schedule });
