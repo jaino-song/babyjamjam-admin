@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { Injectable } from "@nestjs/common";
 import { MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import { MessageTriggerJobEntity } from "domain/entities/message-trigger-job.entity";
+import type { StandaloneReceiptRequest } from "domain/entities/standalone-receipt-request";
 
 /**
  * Fills job.payload.templateVariables right before an SMS trigger job is sent.
@@ -33,6 +34,7 @@ export interface SmsTriggerPayloadEnricher {
     checkRecovery?(branchId: string, clientId: number, documentId: number | null,
         transaction: Prisma.TransactionClient, preparedJob?: MessageTriggerJobEntity): Promise<ReceiptReadiness>;
     resolveStandaloneReceiptUrl?(job: MessageTriggerJobEntity): Promise<string>;
+    deriveStandaloneReceiptHistoryUrl?(request: StandaloneReceiptRequest, issuedTokenHash: string): string | undefined;
     validateStandaloneHandoff?(job: MessageTriggerJobEntity, url: string, tx: Prisma.TransactionClient): Promise<void>;
     /** Validate an already-approved staged payload without mutating its contents. */
     validateStagedSnapshot?(job: MessageTriggerJobEntity): Promise<void>;
