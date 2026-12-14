@@ -100,17 +100,17 @@ interface SeedOptions {
     tokenBExpiresAt: string;
 }
 
+const system_setting = { findUnique: async ({ where: { key } }: { where: { key: string } }) => {
+    if (key !== "service_record_in_house_cutoff_at") throw new Error("Unexpected system setting read");
+    return null;
+} };
+
 function seedStore(options: SeedOptions): SequenceStore {
     const owners = {
         A: { assignmentId: A_ID, scheduleId: SCHEDULE_A, employeeId: EMPLOYEE_A, name: "가상관리사갑" },
         B: { assignmentId: B_ID, scheduleId: SCHEDULE_B, employeeId: EMPLOYEE_B, name: "가상관리사을" },
     } as const;
-    const store = Object.assign(new SequenceStore(), {
-        system_setting: { findUnique: async ({ where: { key } }: { where: { key: string } }) => {
-            if (key !== "service_record_in_house_cutoff_at") throw new Error("Unexpected system setting read");
-            return null;
-        } },
-    });
+    const store = new SequenceStore();
     store.insert("branch", { id: BRANCH_ID, name: "테스트 지점" });
     store.insert("employee", { id: EMPLOYEE_A, branchId: BRANCH_ID, name: "가상관리사갑", phone: "01000000031" });
     store.insert("employee", { id: EMPLOYEE_B, branchId: BRANCH_ID, name: "가상관리사을", phone: "01000000032" });
@@ -416,7 +416,7 @@ type Internals = {
 };
 
 function createHarness(store: SequenceStore) {
-    const repository = new ServiceRecordEditRepository(store as never);
+    const repository = new ServiceRecordEditRepository(Object.assign(store, { system_setting }) as never);
     const internals = repository as unknown as Internals;
     const recorded = {
         documentStates: [] as Array<Record<string, unknown>>,
@@ -577,7 +577,7 @@ async function finalizationClaim(store: SequenceStore) {
     };
     const lifecycle = { recompute: jest.fn().mockResolvedValue(undefined) };
     const service = new ServiceRecordFinalizationService(
-        store as never,
+        Object.assign(store, { system_setting }) as never,
         lifecycle as never,
         {} as never,
         createHolidayCalendarStub(),
