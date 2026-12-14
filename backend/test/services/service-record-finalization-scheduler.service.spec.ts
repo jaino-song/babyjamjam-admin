@@ -1,3 +1,4 @@
+import { Logger } from "@nestjs/common";
 import { ServiceRecordFinalizationSchedulerService } from "application/services/service-record-finalization-scheduler.service";
 import { createSchedulerLeaseMock } from "../utils/mocks/scheduler-lease.mock";
 
@@ -55,11 +56,17 @@ describe("ServiceRecordFinalizationSchedulerService", () => {
         const service = new ServiceRecordFinalizationSchedulerService(
             finalizationService as never, createSchedulerLeaseMock(true),
         );
+        const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
 
-        await service.finalizeDueServiceRecords();
-        await service.finalizeDueServiceRecords();
+        try {
+            await service.finalizeDueServiceRecords();
+            await service.finalizeDueServiceRecords();
 
-        expect(finalizationService.backfillCompletedClients).toHaveBeenCalledTimes(1);
-        expect(finalizationService.processDueCases).not.toHaveBeenCalled();
+            expect(finalizationService.backfillCompletedClients).toHaveBeenCalledTimes(1);
+            expect(finalizationService.processDueCases).not.toHaveBeenCalled();
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining("(P1001: Database unavailable)"));
+        } finally {
+            warn.mockRestore();
+        }
     });
 });

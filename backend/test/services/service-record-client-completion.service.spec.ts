@@ -6,8 +6,13 @@ import { refreshTokenExpiry } from "application/services/service-record-schedule
 import { ServiceRecordTokenService } from "application/services/service-record-token.service";
 import { getServiceRecordTokenExpiresAt } from "domain/constants/service-record-link-message";
 import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
+import { captureServiceRecordError } from "infrastructure/observability/service-record-sentry";
 import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
 import { matchesWhere } from "../utils/prisma-where-evaluator";
+
+jest.mock("infrastructure/observability/service-record-sentry", () => ({
+    captureServiceRecordError: jest.fn(),
+}));
 
 const branchId = "11111111-1111-1111-1111-111111111111";
 const clientId = 17;
@@ -123,7 +128,10 @@ function setup({ end = "2026-12-18", session = "2026-12-10", twins = false, prio
 }
 
 describe("client service-record completion", () => {
-    beforeEach(() => jest.useFakeTimers().setSystemTime(now));
+    beforeEach(() => {
+        jest.useFakeTimers().setSystemTime(now);
+        jest.mocked(captureServiceRecordError).mockClear();
+    });
     afterEach(() => jest.useRealTimers());
 
     it.each(["2026-12-18", "2026-12-06"])("sets the period to the last counted day from an original end of %s", async (end) => {
@@ -370,13 +378,47 @@ describe("client service-record completion", () => {
             expect(valid.messages.reconcileServiceRecordDateRules).toHaveBeenCalledTimes(1);
             expect(valid.messages.reconcileServiceRecordDateRules).toHaveBeenCalledWith(branchId, clientId,
                 expect.objectContaining({ recordCompletion: true }));
-            expect(log.mock.calls).toEqual([[{ event: "service_record_completion_backfill_failed", ...failedScope }]]);
+            expect(log.mock.calls).toEqual([[{
+                event: "service_record_completion_backfill_failed",
+                ...failedScope,
+                errorName: "ConflictException",
+            }]]);
+            expect(captureServiceRecordError).toHaveBeenCalledWith(expect.any(ConflictException), {
+                operation: "auto-finalize", handled: true, clientId: failedScope.clientId, statusCode: 409,
+            });
 
             valid.prisma.$transaction.mockImplementationOnce(async (work) => work(failed.tx));
             await expect(valid.service.backfillCompletedClients(now)).resolves.toBe(1);
             expect(failed.tx.admin_audit_event.create).toHaveBeenCalledWith({
                 data: expect.objectContaining({ targetId: String(failed.client.id) }),
             });
+        } finally {
+            log.mockRestore();
+        }
+    });
+
+    it("captures an unexpected backfill failure and still completes the next client", async () => {
+        const f = setup({ priorCompletion: true });
+        const failedScope = { branchId, clientId: 16 };
+        const failure = new TypeError("Unexpected completion failure");
+        f.prisma.$queryRaw.mockResolvedValueOnce([failedScope, scope]);
+        f.prisma.$transaction.mockRejectedValueOnce(failure);
+        const log = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+
+        try {
+            await expect(f.service.backfillCompletedClients(now)).resolves.toBe(1);
+            expect(captureServiceRecordError).toHaveBeenCalledTimes(1);
+            expect(captureServiceRecordError).toHaveBeenCalledWith(failure, {
+                operation: "auto-finalize", handled: true, clientId: failedScope.clientId,
+            });
+            expect(log.mock.calls).toEqual([[{
+                event: "service_record_completion_backfill_failed",
+                ...failedScope,
+                errorName: "TypeError",
+            }]]);
+            expect(f.client.serviceStatus).toBe("completed");
+            expect(f.messages.reconcileServiceRecordDateRules).toHaveBeenCalledWith(branchId, clientId,
+                expect.objectContaining({ recordCompletion: true }));
         } finally {
             log.mockRestore();
         }

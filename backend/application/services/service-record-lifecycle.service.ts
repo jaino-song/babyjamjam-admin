@@ -45,6 +45,7 @@ import { codeOnlyProblemBody, codeOnlyProblemException } from "application/utils
 import { isTransientPrismaConnectivityError } from "infrastructure/database/prisma-error.utils";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { INITIAL_PROVIDER_SETTLE_MS } from "infrastructure/database/utils/service-record-initial-recovery-sql";
+import { captureServiceRecordError } from "infrastructure/observability/service-record-sentry";
 import {
     lockServiceRecordCaseForWrite,
     lockServiceRecordWriteSet,
@@ -1733,6 +1734,13 @@ export class ServiceRecordLifecycleService {
                         event: "service_record_completion_backfill_failed",
                         branchId: scope.branchId,
                         clientId: scope.clientId,
+                        errorName: error instanceof Error ? error.name : "unknown",
+                    });
+                    captureServiceRecordError(error, {
+                        operation: "auto-finalize",
+                        handled: true,
+                        clientId: scope.clientId,
+                        ...(error instanceof ConflictException ? { statusCode: error.getStatus() } : {}),
                     });
                     continue;
                 }
