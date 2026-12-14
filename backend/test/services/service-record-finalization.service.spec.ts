@@ -21,6 +21,7 @@ function setup(options: {
     snapshotError?: Error;
     staleCount?: number;
     includeCandidate?: boolean;
+    cutoff?: Date;
 } = {}) {
     const candidate = {
         id: "case-1",
@@ -34,7 +35,7 @@ function setup(options: {
     const prisma = {
         system_setting: { findUnique: async ({ where: { key } }: { where: { key: string } }) => {
             if (key !== "service_record_in_house_cutoff_at") throw new Error("Unexpected system setting read");
-            return null;
+            return options.cutoff ? { value: options.cutoff.toISOString() } : null;
         } },
         service_record_case: {
             count: jest.fn().mockResolvedValue(options.tombstonedAtSend ? 1 : 0),
@@ -195,6 +196,46 @@ describe("ServiceRecordFinalizationService", () => {
                 ],
             },
         }));
+    });
+
+    it("still selects and claims a legacy case when the in-house close candidate query fails", async () => {
+        const cutoff = new Date("2026-07-01T00:00:00.000Z");
+        const referenceDate = new Date("2026-07-13T00:00:00.000Z");
+        const error = new Error("in-house close candidate query failed");
+        const emptyQuery = jest.fn().mockResolvedValue([]);
+        const failingQuery = jest.fn().mockRejectedValue(error);
+        const control = setup({ cutoff });
+        const failing = setup({ cutoff });
+        Object.assign(control.prisma, { $queryRaw: emptyQuery });
+        Object.assign(failing.prisma, { $queryRaw: failingQuery });
+        const log = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+
+        try {
+            for (const { service, prisma, snapshot } of [control, failing]) {
+                await expect(service.processDueCases(referenceDate)).resolves.toBe(1);
+                expect(prisma.service_record_case.findMany).toHaveBeenNthCalledWith(3, expect.objectContaining({
+                    where: expect.objectContaining({ createdAt: { lt: cutoff } }),
+                }));
+                const claims = prisma.service_record_case.updateMany.mock.calls.filter(
+                    ([{ data }]) => data.status === SERVICE_RECORD_CASE_STATUS.FINALIZING,
+                );
+                expect(claims).toEqual([[expect.objectContaining({
+                    where: expect.objectContaining({ id: "case-1" }),
+                })]]);
+                expect(snapshot.executeCase).toHaveBeenCalledTimes(1);
+                expect(snapshot.executeCase).toHaveBeenCalledWith("branch-1", "case-1", workerPrincipal);
+            }
+            expect(emptyQuery).toHaveBeenCalledTimes(1);
+            expect(failingQuery).toHaveBeenCalledTimes(1);
+            expect(failing.prisma.service_record_case.findMany.mock.calls)
+                .toEqual(control.prisma.service_record_case.findMany.mock.calls);
+            expect(log).toHaveBeenCalledTimes(1);
+            expect(log).toHaveBeenCalledWith("Service record in-house close could not read candidates");
+            expect(mockCaptureServiceRecordError).toHaveBeenCalledTimes(1);
+            expect(mockCaptureServiceRecordError).toHaveBeenCalledWith(error, { operation: "auto-finalize", handled: true });
+        } finally {
+            log.mockRestore();
+        }
     });
 
     it("never selects or claims a case whose client is a tombstone", async () => {
