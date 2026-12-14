@@ -150,6 +150,10 @@ function setup(options: { templateId?: string } = {}) {
         findUnique: jest.fn(),
     };
     const prisma = {
+        system_setting: { findUnique: async ({ where: { key } }: { where: { key: string } }) => {
+            if (key !== "service_record_in_house_cutoff_at") throw new Error("Unexpected system setting read");
+            return null;
+        } },
         service_record_case: serviceRecordCase,
         service_record_snapshot_chunk: snapshotChunk,
         eformsign_doc: eformsignDoc,

@@ -84,6 +84,7 @@ import { readHolidayCalendarRows } from "./sb.holiday-calendar.repository";
 import { sha256CanonicalJson } from "application/services/eformsign-document-job.service";
 import { selectCurrentContractDocument } from "application/utils/current-contract-document";
 import { codeOnlyProblemBody } from "application/utils/problem-bodies";
+import { readServiceRecordCutoff } from "application/services/service-record-cutoff";
 import { computeServiceStatus } from "domain/value-objects/service-status.vo";
 import {
     persistClientDateMessageAutomationIntent,
@@ -4069,6 +4070,18 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             tx, input.branchId, discoveredSource, input.draftId, householdLockSet,
         );
         reportStage("draft-locked");
+        const cutoff = await readServiceRecordCutoff(tx);
+        const createdAtByCaseId = cutoff ? new Map((await tx.$queryRaw<Array<{ id: string; createdAt: Date }>>(Prisma.sql`
+            SELECT id, created_at AS "createdAt"
+            FROM service_record_case
+            WHERE id = ANY(${householdLockSet?.caseIds ?? [discoveredSource.caseId]}::uuid[])
+        `)).map(({ id, createdAt }) => [id, createdAt])) : null;
+        const isNewCase = (caseId: string) => {
+            if (!cutoff) return false;
+            const createdAt = createdAtByCaseId?.get(caseId);
+            if (!createdAt) throw new ServiceRecordEditConflictError();
+            return createdAt >= cutoff;
+        };
 
         // The parent/case/employee locks serialize all cooperating writers.
         // Re-read every business row after those locks and reject a writer
@@ -4197,7 +4210,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
         const now = new Date();
         let revision: ServiceRecordRevision | null = null;
         let caseVersion = source.caseVersion;
-        const documentStatus = plan.status === "no_changes" ? "not_required" : plan.documentStatus;
+        const documentStatus = plan.status === "no_changes" || isNewCase(source.caseId) ? "not_required" : plan.documentStatus;
         if (plan.clientServiceDays) {
             // The toggles are a client setting, not part of the service record: a
             // toggle-only save has no revision or document, so this write sits
@@ -4362,7 +4375,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                             caseVersion: written.caseVersion,
                             revisionId: written.revision?.id ?? null,
                             revisionNumber: written.revision?.revisionNumber ?? null,
-                            documentStatus: siblingTarget.plan.documentStatus,
+                            documentStatus: isNewCase(caseId) ? "not_required" : siblingTarget.plan.documentStatus,
                         });
                         continue;
                     }
@@ -4456,9 +4469,11 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                     supersessionScope,
                 );
             }
-            await this.applyCasePlanDocuments(tx, target, { revision, caseVersion, actorUserId: input.actorUserId });
+            await this.applyCasePlanDocuments(tx, target, { revision, caseVersion, actorUserId: input.actorUserId, isNewCase: isNewCase(source.caseId) });
             for (const { target, revision, caseVersion } of siblingWrites) {
-                await this.applyCasePlanDocuments(tx, target, { revision, caseVersion, actorUserId: input.actorUserId });
+                await this.applyCasePlanDocuments(tx, target, {
+                    revision, caseVersion, actorUserId: input.actorUserId, isNewCase: isNewCase(target.source.caseId),
+                });
             }
             reportStage("documents-prepared");
         }
@@ -4604,14 +4619,15 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
     private async applyCasePlanDocuments(
         tx: Prisma.TransactionClient,
         target: ConfirmCaseTarget,
-        { revision, caseVersion, actorUserId }: {
+        { revision, caseVersion, actorUserId, isNewCase }: {
             revision: ServiceRecordRevision | null;
             caseVersion: number;
             actorUserId: ServiceRecordEditConfirmInput["actorUserId"];
+            isNewCase: boolean;
         },
     ): Promise<void> {
         const { branchId, source, plan } = target;
-        if (revision && plan.documentJob && plan.dispatchContext) {
+        if (!isNewCase && revision && plan.documentJob && plan.dispatchContext) {
             const generation = randomUUID();
             const documentState = await this.createRevisionDocumentStateInTransaction({ tx }, {
                 branchId,

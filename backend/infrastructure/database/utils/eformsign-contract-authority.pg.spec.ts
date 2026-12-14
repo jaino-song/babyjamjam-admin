@@ -9,6 +9,10 @@ import { CreateAndSendServiceRecordSnapshotUsecase } from "application/usecases/
 import type { ServiceRecordRevisionDispatchContext, ServiceRecordRevisionGenerationInput } from "@babyjamjam/shared/types/service-record";
 import { createEformsignWorkerPrincipal } from "application/services/eformsign-credential-boundary.service";
 import { ServiceRecordFinalizationService } from "application/services/service-record-finalization.service";
+import { AdminServiceRecordEditService } from "application/services/admin-service-record-edit.service";
+import { ClientService } from "application/services/client.service";
+import { ServiceRecordStartDateChangeService } from "application/services/service-record-start-date-change.service";
+import { CreateClientUsecase } from "application/usecases/client/create-client.usecase";
 import type { EformsignDocumentJobService } from "application/services/eformsign-document-job.service";
 import { KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
 import {
@@ -26,7 +30,7 @@ import { INITIAL_PROVIDER_SETTLE_MS, initialFinalizationJobSql, initialFinalizat
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { Prisma, PrismaClient } from "@prisma/client";
-import { ConflictException } from "@nestjs/common";
+import { ConflictException, Logger } from "@nestjs/common";
 import { classifyRecovery } from "domain/entities/eformsign-document-job.entity";
 import { ClientEntity } from "domain/entities/client.entity";
 import type { PrismaService } from "infrastructure/database/prisma.service";
@@ -2802,4 +2806,442 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
         expect(await retry).toMatchObject({ kind: "retried" });
     });
 
+    describe("service record cutoff", () => {
+        const cutoffKey = "service_record_in_house_cutoff_at";
+        const cutoff = new Date("2026-12-14T03:00:00.000Z");
+        const legacyTimestamp = new Date(cutoff.getTime() - 1);
+        const referenceDate = new Date("2026-12-15T03:00:00.000Z");
+        const calendar = { forBranch: async () => KR_BUILTIN_CALENDAR } as HolidayCalendarService;
+        const config = {
+            get: (key: string) => key === "EFORMSIGN_SERVICE_RECORD_TEMPLATE_ID" ? "synthetic-template" : undefined,
+        } as never;
+        const removeCutoff = () => db.system_setting.deleteMany({ where: { key: cutoffKey } });
+        const insertCutoff = (value = cutoff.toISOString()) => db.system_setting.create({ data: { key: cutoffKey, value } });
+
+        afterEach(async () => {
+            await removeCutoff();
+            const scope = { branchId: { in: branches } };
+            for (const revision of await db.service_record_revision.findMany({ where: scope })) retainRevision(revision);
+            await db.message_trigger_job.deleteMany({ where: scope });
+            await db.service_record_day_archive.deleteMany({ where: scope });
+            const babyCases = { ...scope, babyId: { not: null } };
+            await db.service_record_revision_document_state.deleteMany({ where: { serviceRecordCase: babyCases } });
+            await db.service_record_case.updateMany({ where: babyCases, data: { babyId: null, clientId: null } });
+            await db.client_baby.deleteMany({ where: scope });
+        });
+
+        async function addSchedule(clientId: number, startDate: Date, endDate: Date) {
+            const branchId = branches[0]!;
+            const employee = await db.employee.create({
+                data: { branchId, name: "Synthetic PG provider", phone: data.caretaker1Contact, workArea: [], grade: "synthetic" },
+            });
+            employees.push(employee.id);
+            return db.employee_schedule.create({ data: {
+                branchId, clientId, primaryEmployeeId: employee.id, workAddress: "synthetic", startDate, endDate, replaced: false,
+            } });
+        }
+
+        async function cutoffCase(input: {
+            clientId: number;
+            createdAt: Date;
+            babyId?: string;
+            revised?: boolean;
+            dates?: string[];
+            schedule?: Awaited<ReturnType<typeof addSchedule>>;
+            status?: string;
+            due?: Date;
+        }) {
+            const { clientId, createdAt, babyId, revised, dates = ["2026-09-01"], status = "READY_TO_FINALIZE" } = input;
+            const branchId = branches[0]!;
+            const startDate = new Date(dates[0]!);
+            const endDate = new Date(dates[dates.length - 1]!);
+            const schedule = input.schedule ?? await addSchedule(clientId, startDate, endDate);
+            await db.client.update({ where: { id: clientId }, data: {
+                startDate, endDate, duration: dates.length, serviceStatus: "active",
+            } });
+            const record = await db.service_record_case.create({ data: {
+                branchId, clientId, babyId, createdAt, status, requiredSessionCount: dates.length,
+                startDate, endDate, finalizationDueAt: input.due ?? new Date("2026-10-01"),
+                momName: "Synthetic", momBirth: "1990-01-01", babyName: "Synthetic baby",
+                babyBirth: "2026-01-01", deliveryType: "synthetic", babyWeight: "3.2",
+            } });
+            const assignment = await db.service_record_assignment.create({ data: {
+                branchId, serviceRecordCaseId: record.id, scheduleId: schedule.id,
+                employeeId: schedule.primaryEmployeeId, employeeNameSnapshot: "Synthetic PG provider", startDate, endDate,
+            } });
+            const plannedSessions = dates.map((serviceDate, index) => ({
+                sessionIndex: index + 1, serviceDate, originalDate: serviceDate,
+                assignmentId: assignment.id, scheduleId: schedule.id, employeeId: schedule.primaryEmployeeId,
+                provenanceVersion: "revision-1",
+            }));
+            const approvedDay = (serviceDate: Date, sessionIndex = 1) => ({
+                branchId, serviceRecordCaseId: record.id, scheduleId: schedule.id, serviceDate,
+                sessionIndex, caseSessionIndex: sessionIndex, employeeId: schedule.primaryEmployeeId,
+                employeeNameSnapshot: assignment.employeeNameSnapshot, formVersion: record.formVersion,
+                answers: { checked: true }, paymentConfirmed: true, momApproval: "approved", clientSignature: "synthetic",
+                clientSignedAt: serviceDate, submittedAt: serviceDate, locked: true,
+            });
+            await db.service_record_day.createMany({ data: dates.map((date, index) => approvedDay(new Date(date), index + 1)) });
+            const revision = revised ? await db.service_record_revision.create({ data: {
+                branchId, serviceRecordCaseId: record.id, revisionNumber: 1, confirmedByUserId: users[0]!,
+                payload: { plannedSessions }, plannedSessions, provenance: {}, formVersionAtConfirm: record.formVersion,
+            } }) : null;
+            if (revision) retainRevision(revision);
+            await db.service_record_case.update({ where: { id: record.id }, data: { plannedSessions, currentRevisionId: revision?.id } });
+            return {
+                record, revision, approvedDay,
+                read: () => db.service_record_case.findUniqueOrThrow({ where: { id: record.id } }),
+            };
+        }
+
+        type CutoffCase = Awaited<ReturnType<typeof cutoffCase>>;
+        function cutoffRuntime(connection = db) {
+            const repo = new SbEformsignDocumentJobRepository(connection as unknown as PrismaService);
+            const editRepository = new ServiceRecordEditRepository(connection as unknown as PrismaService);
+            const lifecycle = new ServiceRecordLifecycleService(connection as unknown as PrismaService, calendar);
+            const provider = {
+                getTemplateReviewer: jest.fn().mockResolvedValue({ name: "Synthetic reviewer", id: "reviewer@example.com" }),
+                findDocumentsByTitle: jest.fn().mockResolvedValue([]),
+                createDocument: jest.fn(async () => {
+                    const documentId = randomUUID();
+                    documents.push(documentId);
+                    return { documentId, status: "pending" };
+                }),
+            };
+            const credentials = { withCredentials: async (_principal: unknown, _capability: unknown,
+                run: (input: { accessToken: string }) => Promise<unknown>) => run({ accessToken: "synthetic" }) };
+            const renderer = new CreateAndSendServiceRecordSnapshotUsecase(provider as never,
+                connection as unknown as PrismaService, credentials as never, config, editRepository);
+            const jobs = { enqueueInTransaction: repo.enqueueInTransaction.bind(repo),
+                findByRequestKeyInTransaction: repo.findByRequestKeyInTransaction.bind(repo) } as EformsignDocumentJobService;
+            const finalizer = new ServiceRecordFinalizationService(connection as unknown as PrismaService,
+                lifecycle, renderer, calendar, jobs, editRepository);
+            return { finalizer, renderer, provider, repo, lifecycle };
+        }
+
+        function editor(connection = db) {
+            return new AdminServiceRecordEditService(
+                new ServiceRecordEditRepository(connection as unknown as PrismaService), calendar, undefined, config,
+            );
+        }
+
+        const recordStates = ({ record }: CutoffCase) => db.service_record_revision_document_state.findMany({
+            where: { serviceRecordCaseId: record.id, operation: "record_snapshot" },
+        });
+        const recordJobs = ({ record }: CutoffCase) => db.eformsign_document_job.findMany({
+            where: { branchId: record.branchId, payload: { path: ["context", "serviceRecordCaseId"], equals: record.id } },
+        });
+        const chunksFor = ({ record }: CutoffCase) => db.service_record_snapshot_chunk.findMany({ where: { serviceRecordCaseId: record.id } });
+
+        async function dispatchFrozen(runtime: ReturnType<typeof cutoffRuntime>, fixture: CutoffCase) {
+            const jobs = await recordJobs(fixture);
+            expect(jobs).toHaveLength(1);
+            const [job] = jobs;
+            expect(job?.payload).toMatchObject({ generationKind: "INITIAL_FINALIZATION", revisionId: fixture.revision?.id });
+            await db.eformsign_document_job.update({ where: { id: job!.id }, data: { nextAttemptAt: new Date(0) } });
+            const claimed = (await runtime.repo.claimDue(1)).find(candidate => candidate.id === job!.id);
+            expect(claimed?.leaseToken).toEqual(expect.any(String));
+            const { context, ...generation } = claimed!.payload as unknown as
+                Omit<ServiceRecordRevisionGenerationInput, keyof ServiceRecordRevisionDispatchContext>
+                & { context: ServiceRecordRevisionDispatchContext };
+            expect(await runtime.repo.authorizeForDispatch({ jobId: claimed!.id, leaseToken: claimed!.leaseToken!, expectedContext: context }))
+                .toMatchObject({ kind: "allow" });
+            await expect(runtime.renderer.executeRevision({ ...context, ...generation, documentSyncStatus: "pending" },
+                createEformsignWorkerPrincipal(fixture.record.branchId))).resolves.toMatchObject({ chunkCount: 1 });
+        }
+
+        async function insertCutoffDuringCaseLock<T>(caseId: string, action: () => Promise<T>): Promise<T> {
+            const [connection] = await b.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+            const locked = deferred<void>();
+            const release = deferred<void>();
+            const holder = transaction(a, async tx => {
+                await tx.$queryRaw`SELECT id FROM service_record_case WHERE id = ${caseId}::uuid FOR UPDATE`;
+                locked.resolve();
+                await bounded(release.promise, 9000);
+            });
+            void holder.catch(() => undefined);
+            let acting: Promise<T> | undefined;
+            try {
+                await bounded(locked.promise, 5000);
+                acting = action();
+                void acting.catch(() => undefined);
+                await lockObserved(connection!.pid);
+                await insertCutoff();
+            } finally {
+                release.resolve();
+                await Promise.allSettled([holder, ...(acting ? [acting] : [])]);
+            }
+            await holder;
+            return acting!;
+        }
+
+        it("[cutoff] promotes new cases and skips a full new batch before the limit while sending T minus 1 ms", async () => {
+            const equal = await cutoffCase({ clientId: clients[0]!, createdAt: cutoff, status: "WAITING_FOR_END" });
+            const later = await cutoffCase({ clientId: clients[1]!, createdAt: new Date(cutoff.getTime() + 1), due: new Date("2026-09-10") });
+            const legacyClient = await db.client.create({ data: {
+                branchId: branches[0]!, name: "Synthetic legacy client", voucherClient: false,
+            } });
+            const legacy = await cutoffCase({ clientId: legacyClient.id, createdAt: legacyTimestamp });
+            const runtime = cutoffRuntime();
+            await insertCutoff();
+            await expect(runtime.finalizer.processDueCases(referenceDate, 2)).resolves.toBe(1);
+            expect((await equal.read()).finalizationDueAt!.getTime()).toBeLessThan(legacy.record.finalizationDueAt!.getTime());
+            expect(later.record.finalizationDueAt!.getTime()).toBeLessThan(legacy.record.finalizationDueAt!.getTime());
+            expect(await legacy.read()).toMatchObject({ status: "DOCUMENTS_CREATED", finalizationAttempts: 1 });
+            expect(await chunksFor(legacy)).toHaveLength(1);
+            for (const current of [equal, later]) {
+                expect(await current.read()).toMatchObject({ status: "READY_TO_FINALIZE", finalizationAttempts: 0 });
+                expect(await chunksFor(current)).toEqual([]);
+            }
+            expect(runtime.provider.createDocument).toHaveBeenCalledTimes(1);
+        });
+
+        it("[cutoff] freezes and dispatches only the legacy revised INITIAL", async () => {
+            const legacy = await cutoffCase({ clientId: clients[0]!, createdAt: legacyTimestamp, revised: true });
+            const current = await cutoffCase({ clientId: clients[1]!, createdAt: cutoff, revised: true });
+            const before = await current.read();
+            const runtime = cutoffRuntime();
+            await insertCutoff();
+            await expect(runtime.finalizer.processDueCases(referenceDate)).resolves.toBe(0);
+            expect(await recordStates(legacy)).toHaveLength(1);
+            await dispatchFrozen(runtime, legacy);
+            expect(runtime.provider.createDocument).toHaveBeenCalledTimes(1);
+            expect(await current.read()).toEqual(before);
+            expect(await recordStates(current)).toEqual([]);
+            expect(await recordJobs(current)).toEqual([]);
+            expect(await chunksFor(current)).toEqual([]);
+        });
+
+        it.each(["fresh", "revised"])("[cutoff] observes the row inserted during the %s INITIAL case lock wait", async kind => {
+            const revised = kind === "revised";
+            const fixture = await cutoffCase({ clientId: clients[0]!, createdAt: cutoff, revised });
+            const before = await fixture.read();
+            const runtime = cutoffRuntime(b);
+            const tick = () => runtime.finalizer.processDueCases(referenceDate);
+            await expect(insertCutoffDuringCaseLock(fixture.record.id, tick)).resolves.toBe(0);
+            expect(await fixture.read()).toEqual(before);
+            expect(await recordStates(fixture)).toEqual([]);
+            expect(await recordJobs(fixture)).toEqual([]);
+            expect(await chunksFor(fixture)).toEqual([]);
+            expect(runtime.provider.createDocument).not.toHaveBeenCalled();
+
+            await removeCutoff();
+            await expect(tick()).resolves.toBe(revised ? 0 : 1);
+            if (revised) {
+                expect(await recordStates(fixture)).toHaveLength(1);
+                await dispatchFrozen(runtime, fixture);
+            }
+            expect(runtime.provider.createDocument).toHaveBeenCalledTimes(1);
+            expect(await fixture.read()).toMatchObject({ status: "DOCUMENTS_CREATED" });
+        });
+
+        it("[cutoff] returns 410 at the direct executeCase entry before any write transaction", async () => {
+            const fixture = await cutoffCase({ clientId: clients[0]!, createdAt: cutoff });
+            const runTransaction = jest.fn(db.$transaction.bind(db));
+            const connection = new Proxy(db, {
+                get(target, key) {
+                    if (key === "$transaction") return runTransaction;
+                    const value: unknown = Reflect.get(target, key);
+                    return typeof value === "function" ? value.bind(target) : value;
+                },
+            });
+            const runtime = cutoffRuntime(connection);
+            const execute = () => runtime.renderer.executeCase(fixture.record.branchId, fixture.record.id,
+                createEformsignWorkerPrincipal(fixture.record.branchId));
+            await insertCutoff();
+            await expect(execute()).rejects.toMatchObject({ status: 410, response: { code: "SERVICE_RECORD_IN_HOUSE" } });
+            expect(runTransaction).not.toHaveBeenCalled();
+            expect(runtime.provider.createDocument).not.toHaveBeenCalled();
+            expect(await chunksFor(fixture)).toEqual([]);
+
+            await removeCutoff();
+            await expect(execute()).resolves.toMatchObject({ chunkCount: 1 });
+            expect(runTransaction).toHaveBeenCalled();
+            expect(runtime.provider.createDocument).toHaveBeenCalledTimes(1);
+        });
+
+        async function prepareConfirm(fixture: CutoffCase, changes = { header: { momName: "Edited synthetic mother" } } as
+            NonNullable<Parameters<AdminServiceRecordEditService["startDraft"]>[3]>["changes"]) {
+            const { branchId, id: caseId, clientId } = fixture.record;
+            const actor = users[0]!;
+            const admin = editor();
+            const { draft } = await admin.startDraft(branchId, clientId!, actor, { changes }, caseId);
+            expect(draft).not.toBeNull();
+            const preview = await admin.previewDraft(branchId, draft!.id, actor, { expectedDraftVersion: draft!.draftVersion });
+            expect(preview.blockingReasons).toEqual([]);
+            const request = { expectedDraftVersion: draft!.draftVersion, previewId: preview.previewId, idempotencyKey: randomUUID() };
+            return { draft: draft!, confirm: (service = admin) => service.confirmDraft(branchId, draft!.id, actor, request) };
+        }
+
+        const auxiliaryOperations = ({ record }: CutoffCase) => db.service_record_revision_document_state.findMany({
+            where: { serviceRecordCaseId: record.id, operation: { in: ["contract_period", "receipt_refresh"] } },
+            select: { operation: true, status: true, step: true, lastErrorCode: true },
+            orderBy: { operation: "asc" },
+        });
+
+        it("[cutoff] confirms a new case without record work and persists the base contract and receipt operations", async () => {
+            const legacy = await cutoffCase({ clientId: clients[0]!, createdAt: legacyTimestamp });
+            const current = await cutoffCase({ clientId: clients[1]!, createdAt: cutoff });
+            await insertCutoff();
+            const accepted = await (await prepareConfirm(legacy)).confirm();
+            const skipped = await (await prepareConfirm(current)).confirm();
+            expect(accepted).toMatchObject({ status: "confirmed", documentStatus: "capability_unverified" });
+            expect(skipped).toMatchObject({ status: "confirmed", documentStatus: "not_required" });
+            expect(skipped.revisionId).toEqual(expect.any(String));
+            expect(await recordStates(legacy)).toEqual([expect.objectContaining({ documentVersion: expect.any(Number) })]);
+            expect(await recordJobs(legacy)).toHaveLength(1);
+            expect(await recordStates(current)).toEqual([]);
+            expect(await recordJobs(current)).toEqual([]);
+            expect(await auxiliaryOperations(legacy)).toEqual([
+                { operation: "contract_period", status: "not_required", step: "not_required", lastErrorCode: null },
+                { operation: "receipt_refresh", status: "not_required", step: "not_required", lastErrorCode: null },
+            ]);
+            expect(await auxiliaryOperations(current)).toEqual(await auxiliaryOperations(legacy));
+        });
+
+        it.each(["legacy", "new"])("[cutoff] classifies each household target after confirm locks (%s main)", async mainClass => {
+            const branchId = branches[0]!;
+            const clientId = clients[0]!;
+            const dates = ["2026-09-01", "2026-09-02", "2026-09-03"];
+            const schedule = await addSchedule(clientId, new Date(dates[0]!), new Date(dates[2]!));
+            await db.client.update({ where: { id: clientId }, data: { fetalConfirmation: "CONFIRMED" } });
+            const first = await db.client_baby.create({ data: { branchId, clientId, ordinal: 1 } });
+            const second = await db.client_baby.create({ data: { branchId, clientId, ordinal: 2 } });
+            const legacy = await cutoffCase({ clientId, createdAt: legacyTimestamp, babyId: first.id, dates, schedule });
+            const current = await cutoffCase({ clientId, createdAt: cutoff, babyId: second.id, dates, schedule });
+            const [main, sibling] = mainClass === "legacy" ? [legacy, current] : [current, legacy];
+            const prepared = await prepareConfirm(main, { sessions: [{ sessionIndex: 3, serviceDate: "2026-09-04" }] });
+            const result = await insertCutoffDuringCaseLock(main.record.id, () => prepared.confirm(editor(b)));
+            const work = "capability_unverified", skipped = "not_required";
+            expect(result).toMatchObject({
+                status: "confirmed",
+                caseId: main.record.id,
+                documentStatus: mainClass === "legacy" ? work : skipped,
+                siblings: [{ caseId: sibling.record.id, revisionId: expect.any(String), documentStatus: mainClass === "legacy" ? skipped : work }],
+            });
+            expect(await recordStates(legacy)).toHaveLength(1);
+            expect(await recordJobs(legacy)).toHaveLength(1);
+            expect(await recordStates(current)).toEqual([]);
+            expect(await recordJobs(current)).toEqual([]);
+        });
+
+        it("[cutoff] preserves legacy draft snapshot bytes and the public draft response", async () => {
+            const fixture = await cutoffCase({ clientId: clients[0]!, createdAt: legacyTimestamp });
+            const admin = editor();
+            const { branchId, clientId, id } = fixture.record;
+            const start = () => admin.startDraft(branchId, clientId!, users[0]!, {}, id);
+            const withoutCutoff = await start();
+            expect(withoutCutoff.draft).not.toBeNull();
+            const storedBytes = async (draftId: string) => {
+                const [row] = await db.$queryRaw<Array<{ bytes: Buffer }>>`
+                    SELECT convert_to(source_snapshot::text, 'UTF8') AS bytes
+                    FROM service_record_edit_draft WHERE id = ${draftId}::uuid
+                `;
+                return row!.bytes;
+            };
+            const before = await storedBytes(withoutCutoff.draft!.id);
+            await admin.discardDraft(branchId, withoutCutoff.draft!.id, users[0]!, { expectedDraftVersion: withoutCutoff.draft!.draftVersion });
+            await insertCutoff();
+            const withCutoff = await start();
+            expect(withCutoff.draft).not.toBeNull();
+            const normalize = ({ draft, ...response }: typeof withoutCutoff) => {
+                const { id, createdAt, updatedAt, ...fields } = draft!;
+                return { stable: { ...response, draft: fields }, id, createdAt, updatedAt };
+            };
+            const first = normalize(withoutCutoff), second = normalize(withCutoff);
+            expect(await storedBytes(second.id)).toEqual(before);
+            expect(second.stable).toEqual(first.stable);
+            expect(second.id).not.toBe(first.id);
+            expect(first.updatedAt.getTime()).toBeGreaterThanOrEqual(first.createdAt.getTime());
+            expect(second.createdAt.getTime()).toBeGreaterThanOrEqual(first.createdAt.getTime());
+            expect(second.updatedAt.getTime()).toBeGreaterThanOrEqual(second.createdAt.getTime());
+        });
+
+        it("[cutoff] keeps the original class after RESTART and reapproval of both cases", async () => {
+            const legacy = await cutoffCase({ clientId: clients[0]!, createdAt: legacyTimestamp });
+            const current = await cutoffCase({ clientId: clients[1]!, createdAt: cutoff });
+            const runtime = cutoffRuntime();
+            const restart = new ServiceRecordStartDateChangeService();
+            const newStartDate = new Date("2026-09-02");
+            await insertCutoff();
+            for (const fixture of [legacy, current]) {
+                const { branchId, clientId, startDate, id, createdAt } = fixture.record;
+                await transaction(db, tx => restart.applyInTransaction(tx, {
+                    branchId, clientId: clientId!, newStartDate, calendar: KR_BUILTIN_CALENDAR, actorUserId: users[0]!,
+                    decision: { mode: "RESTART", previousStartDate: startDate, recordedSessionCount: 1 },
+                }));
+                expect(await db.service_record_day.count({ where: { serviceRecordCaseId: id } })).toBe(0);
+                expect(await fixture.read()).toMatchObject({ createdAt, startDate: newStartDate });
+                await db.service_record_day.create({ data: fixture.approvedDay(newStartDate) });
+                await runtime.lifecycle.recompute(id);
+                expect(await fixture.read()).toMatchObject({ createdAt, status: "READY_TO_FINALIZE" });
+            }
+            await expect(runtime.finalizer.processDueCases(referenceDate)).resolves.toBe(1);
+            expect(await chunksFor(legacy)).toHaveLength(1);
+            expect(await chunksFor(current)).toEqual([]);
+            expect(await current.read()).toMatchObject({ status: "READY_TO_FINALIZE", finalizationAttempts: 0 });
+            expect(runtime.provider.createDocument).toHaveBeenCalledTimes(1);
+        });
+
+        it("[cutoff] logs an invalid cutoff and claims nothing until the row is absent", async () => {
+            const fixture = await cutoffCase({ clientId: clients[0]!, createdAt: cutoff });
+            const runtime = cutoffRuntime();
+            const log = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+            try {
+                const before = await fixture.read();
+                await insertCutoff("invalid");
+                await expect(runtime.finalizer.processDueCases(referenceDate)).resolves.toBe(0);
+                expect(await fixture.read()).toEqual(before);
+                expect(log).toHaveBeenCalledWith("Service record finalization could not read the in-house cutoff");
+                expect(runtime.provider.createDocument).not.toHaveBeenCalled();
+                await removeCutoff();
+                await expect(runtime.finalizer.processDueCases(referenceDate)).resolves.toBe(1);
+                expect(runtime.provider.createDocument).toHaveBeenCalledTimes(1);
+            } finally {
+                log.mockRestore();
+            }
+        });
+
+        it("[cutoff] returns 500 and leaves confirm writes empty for an invalid cutoff", async () => {
+            const fixture = await cutoffCase({ clientId: clients[0]!, createdAt: cutoff });
+            const { confirm, draft } = await prepareConfirm(fixture);
+            const before = await fixture.read();
+            const readDraft = () => db.service_record_edit_draft.findUniqueOrThrow({ where: { id: draft.id } });
+            const originalDraft = await readDraft();
+            await insertCutoff("invalid");
+            await expect(confirm()).rejects.toMatchObject({ status: 500, response: { code: "INTERNAL_ERROR" } });
+            expect(await fixture.read()).toEqual(before);
+            expect(await readDraft()).toEqual(originalDraft);
+            expect(await db.service_record_revision.count({ where: { serviceRecordCaseId: fixture.record.id } })).toBe(0);
+            expect(await recordStates(fixture)).toEqual([]);
+            expect(await recordJobs(fixture)).toEqual([]);
+            expect(await auxiliaryOperations(fixture)).toEqual([]);
+            await removeCutoff();
+            await expect(confirm()).resolves.toMatchObject({ status: "confirmed", documentStatus: "capability_unverified" });
+            expect(await recordJobs(fixture)).toHaveLength(1);
+        });
+
+        it("[cutoff] registers a service record through public client creation with an invalid cutoff", async () => {
+            const branchId = branches[0]!;
+            const prisma = db as unknown as PrismaService;
+            const clients = new SbClientRepository(prisma);
+            const lifecycle = new ServiceRecordLifecycleService(prisma, calendar);
+            const service = new ClientService(new CreateClientUsecase(clients, calendar),
+                undefined as never, undefined as never, undefined as never, undefined as never, undefined as never,
+                prisma, clients, undefined as never, undefined as never, undefined as never, calendar, undefined, undefined, lifecycle);
+            const register = async (name: string) => {
+                const client = await service.create(branchId, {
+                    name, startDate: "2026-09-01", endDate: "2026-09-01",
+                    voucherClient: false, breastPump: false, careCenter: null, applyMessageAutomation: false, serviceStatus: "active",
+                });
+                return db.service_record_case.findFirstOrThrow({ where: { clientId: client.id, branchId } });
+            };
+            const baseline = await register("Synthetic baseline");
+            await insertCutoff("invalid");
+            const registered = await register("Synthetic invalid cutoff");
+            expect(registered.id).not.toBe(baseline.id);
+            expect(registered.createdAt).toBeInstanceOf(Date);
+            expect(registered).toMatchObject({ status: baseline.status, requiredSessionCount: 1 });
+        });
+    });
 });

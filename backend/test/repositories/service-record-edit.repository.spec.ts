@@ -86,7 +86,12 @@ const sqlTextWithValues = (value: unknown): string => {
 
 function transactionalPrisma<T extends Record<string, unknown>>(transactionClient: T) {
     return {
-        $transaction: jest.fn(async (callback: (client: T) => Promise<unknown>) => callback(transactionClient)),
+        $transaction: jest.fn(async (callback: (client: T) => Promise<unknown>) => callback(Object.assign(transactionClient, {
+            system_setting: { findUnique: async ({ where: { key } }: { where: { key: string } }) => {
+                if (key !== "service_record_in_house_cutoff_at") throw new Error("Unexpected system setting read");
+                return null;
+            } },
+        }))),
     };
 }
 
