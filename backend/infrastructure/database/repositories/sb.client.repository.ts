@@ -34,6 +34,7 @@ import { configuredServiceRecordTemplateIds } from "application/utils/eformsign-
 import { getPrismaErrorCode, markPrismaTransactionBudgetExceeded } from "infrastructure/database/prisma-error.utils";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { ClientMapper } from "infrastructure/database/mapper/client.mapper";
+import { loadLatchedClientIds } from "../utils/client-service-record-completion-latch";
 import { loadClientRecordCompletion } from "../utils/client-record-completion.loader";
 import {
     hasColumn,
@@ -487,17 +488,12 @@ export class SbClientRepository implements IClientRepository {
         const matchingIds = specialSearch
             ? await this.findSpecialSearchClientIds(branchid, search)
             : undefined;
-        const baseWhere = buildClientListWhere(
-            branchid,
-            specialSearch ? undefined : search,
-            tab,
-            ranges.todayStart,
-        );
-        const where = matchingIds === undefined ? baseWhere : this.withClientIds(baseWhere, matchingIds);
-
         try {
             const select = await this.getClientSelect();
             const { clients, total, recordCompletion } = await this.prismaService.$transaction(async (transaction) => {
+                const latchIds = tab === "all" ? [] : await loadLatchedClientIds(transaction, branchid);
+                const baseWhere = buildClientListWhere(branchid, specialSearch ? undefined : search, tab, ranges.todayStart, latchIds);
+                const where = matchingIds === undefined ? baseWhere : this.withClientIds(baseWhere, matchingIds);
                 const [clients, total] = await Promise.all([
                     transaction.client.findMany({
                         where,
@@ -576,15 +572,17 @@ export class SbClientRepository implements IClientRepository {
         const baseWhere = matchingIds === undefined
             ? buildClientListWhere(branchid, search, "all", ranges.todayStart)
             : this.withClientIds(baseWhereWithoutSearch, matchingIds);
+        const latchIds = await loadLatchedClientIds(this.prismaService, branchid);
         const whereForTab = (tab: ClientListTab): Prisma.clientWhereInput => {
             const withoutSearch = buildClientListWhere(
                 branchid,
                 undefined,
                 tab,
                 ranges.todayStart,
+                latchIds,
             );
             return matchingIds === undefined
-                ? buildClientListWhere(branchid, search, tab, ranges.todayStart)
+                ? buildClientListWhere(branchid, search, tab, ranges.todayStart, latchIds)
                 : this.withClientIds(withoutSearch, matchingIds);
         };
         const withPredicate = (predicate: Prisma.clientWhereInput): Prisma.clientWhereInput => {

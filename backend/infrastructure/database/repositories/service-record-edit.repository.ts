@@ -1,3 +1,4 @@
+import { readClientRecordCompletionLatch } from "../utils/client-service-record-completion-latch";
 import { resolveAdminServiceRecordTarget } from "application/services/admin-service-record-target";
 import { ConflictException, Injectable } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
@@ -1999,10 +2000,12 @@ async function findClientOwnedLegacyDocumentIds(
 async function writeActiveTokenExpiry(
     tx: Prisma.TransactionClient,
     branchId: string,
+    clientId: number,
     serviceRecordCaseId: string,
     endDate: string,
     mode: ServiceRecordEditConfirmPlan["tokenExpiryMode"],
 ): Promise<void> {
+    if (await readClientRecordCompletionLatch(tx, { branchId, clientId })) return;
     const expiresAt = getServiceRecordTokenExpiresAt(dateValue(endDate)!);
     await tx.service_record_token.updateMany({
         where: {
@@ -4229,7 +4232,8 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 // the dates the admin kept. Store that vector, and move the stored end dates to
                 // its last date where they differ. No revision, document or start-date change.
                 const materialized = plan.materializedPlannedSessions;
-                const materializedEnd = dateValue(materialized.endDate);
+                const latched = await readClientRecordCompletionLatch(tx, { branchId: input.branchId, clientId: source.client.id });
+                const materializedEnd = latched ? null : dateValue(materialized.endDate);
                 const materializedCase = await tx.service_record_case.update({
                     where: { id: source.caseId },
                     data: {
@@ -4278,7 +4282,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             // caregiver's link still expires on the old end date. The raise is idempotent (it only
             // matches a token that expires earlier) and is not a business change: no revision, no
             // document, no case version bump. It shares this transaction with the draft closure.
-            await writeActiveTokenExpiry(tx, input.branchId, source.caseId, plan.endDate, "raise_only");
+            await writeActiveTokenExpiry(tx, input.branchId, source.client.id, source.caseId, plan.endDate, "raise_only");
         }
         const siblings: NonNullable<ServiceRecordEditConfirmResponse["siblings"]> = [];
         if (plan.status === "confirmed") {
@@ -4444,12 +4448,12 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 }
             }
             if (!contentOnly && plan.endDate) {
-                await writeActiveTokenExpiry(tx, input.branchId, source.caseId, plan.endDate, plan.tokenExpiryMode);
+                await writeActiveTokenExpiry(tx, input.branchId, source.client.id, source.caseId, plan.endDate, plan.tokenExpiryMode);
             }
             if (householdPlan) {
                 for (const { participant, stored } of participants) {
                     if (stored.caseId !== source.caseId && participant.endDate !== stored.endDate) {
-                        await writeActiveTokenExpiry(tx, input.branchId, stored.caseId, householdPlan.endDate, plan.tokenExpiryMode);
+                        await writeActiveTokenExpiry(tx, input.branchId, source.client.id, stored.caseId, householdPlan.endDate, plan.tokenExpiryMode);
                     }
                 }
             }

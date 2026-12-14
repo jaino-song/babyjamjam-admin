@@ -37,13 +37,12 @@ export class ServiceRecordFinalizationSchedulerService {
             return;
         }
 
-        if (this.configService.get<string>("SERVICE_RECORD_AUTO_FINALIZE_ENABLED") !== "true") {
-            return;
-        }
         const runToken = this.executionGuard.tryStart();
         if (!runToken) return;
 
         try {
+            await this.finalizationService.backfillCompletedClients();
+            if (this.configService.get<string>("SERVICE_RECORD_AUTO_FINALIZE_ENABLED") !== "true") return;
             const count = await this.finalizationService.processDueCases();
             if (count > 0) {
                 this.logger.log(`[Service Record Finalization] Finalized ${count} service records`);

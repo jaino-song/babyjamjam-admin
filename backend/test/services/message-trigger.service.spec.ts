@@ -10942,7 +10942,7 @@ describe("service-record date reconciliation", () => {
             const before = rows.map((row) => Object.assign(Object.create(MessageTriggerJobEntity.prototype) as typeof row, row));
             try { return await work(tx); } catch (error) { rows.splice(0, rows.length, ...before); throw error; }
         } };
-        const service = new MessageTriggerService(tx as never, {} as never, {} as never, rules as never, jobs as never,
+        const service = new MessageTriggerService(tx as never, {} as never, { isApproved: async () => true } as never, rules as never, jobs as never,
             {} as never, {} as never, {} as never, undefined, undefined,
             { getTriggerDispatchEnabled: async () => true } as never, lock as never, sources as never, gate as never,
             undefined, undefined, recipients, templates as never, { refreshPendingQuietAttempt: jest.fn() } as never);
@@ -12008,6 +12008,52 @@ describe("service-record date reconciliation", () => {
         const before = structuredClone(old);
         expect(await f.authorize(prepared)).toBe(false);
         expect(old).toEqual(before); expect(f.provider).not.toHaveBeenCalled();
+    });
+
+    it("dispatches the unsent end notice on completion, leaves sent history alone, and cancels the before-end reminder", async () => {
+        const f = fixture();
+        const endNotice = Object.assign(f.endRule, { templateKey: MessageTriggerTemplateKey.SERVICE_END_NOTICE });
+        const sentRule = f.rule("sent-end");
+        const reminder = Object.assign(f.rule("before-end"), {
+            offsetType: MessageTriggerOffsetType.BEFORE_DAYS, offsetDays: 2,
+            templateKey: MessageTriggerTemplateKey.SERVICE_END_REMINDER,
+        });
+        const caregiverEnd = Object.assign(f.careRule, {
+            eventType: MessageTriggerEventType.SERVICE_END,
+            templateKey: MessageTriggerTemplateKey.CAREGIVER_SERVICE_END_NOTICE,
+        });
+        f.activeRules.push(sentRule, reminder, caregiverEnd);
+        const caregiverRecipe = (await f.recipients.resolve(branchId, 7, [caregiverEnd], f.tx as never)).recipients[0]!.recipe!;
+        f.rows.push(Object.assign(MessageTriggerJobEntity.create(caregiverRecipe), { id: "caregiver-end-original", canceledByUser: false }));
+        const oldNotice = f.seed(endNotice);
+        const alreadySent = f.seed(sentRule, { status: "sent" });
+        const oldReminder = f.seed(reminder);
+        const completedAt = new Date("2026-11-18T03:01:02Z");
+        jest.setSystemTime(completedAt);
+        Object.assign(f.client, { serviceRecordCompletedForDispatchAt: completedAt });
+        const caregiverSource = await f.sources.readCaregiverSource();
+        f.sources.readCaregiverSource.mockResolvedValue(Object.assign(caregiverSource, { serviceRecordCompletedForDispatchAt: completedAt }));
+        const dispatch = jest.spyOn(f.service, "dispatchPendingJobNow").mockImplementation(async (id) => {
+            const job = f.rows.find((row) => row.id === id)!;
+            job.status = "sent";
+            return job;
+        });
+
+        const completionScope = { ...scope, recordCompletion: true } as const;
+        await f.service.reconcileServiceRecordDateRules(branchId, 7, completionScope);
+        await f.service.reconcileServiceRecordDateRules(branchId, 7, completionScope);
+
+        expect(oldReminder.status).toBe("canceled");
+        expect(oldNotice.status).toBe("canceled");
+        expect(alreadySent.status).toBe("sent");
+        expect(f.rows.filter((row) => row.ruleId === sentRule.id)).toEqual([alreadySent]);
+        const sentNotice = f.rows.find((row) => row.ruleId === endNotice.id && row.status === "sent")!;
+        expect(sentNotice.scheduledFor).toEqual(completedAt);
+        const sentCaregiverNotice = f.rows.find((row) => row.ruleId === caregiverEnd.id && row.status === "sent")!;
+        expect(sentCaregiverNotice.scheduledFor).toEqual(completedAt);
+        expect(dispatch).toHaveBeenCalledTimes(2);
+        expect(dispatch).toHaveBeenCalledWith(sentNotice.id, { expectedBranchId: branchId });
+        expect(dispatch).toHaveBeenCalledWith(sentCaregiverNotice.id, { expectedBranchId: branchId });
     });
 
     it("moves only an affected future reservation, preserves unrelated creation work, and repeats without rewriting", async () => {

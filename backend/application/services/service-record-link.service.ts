@@ -1,3 +1,4 @@
+import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
 import { readBackfilledScalarHousehold } from "application/policies/baby-record-provenance.policy";
 import { allowsLegacyServiceRecordLink } from "./service-record-legacy-link-target";
 import { lockServiceRecordWriteSet } from "application/policies/service-record-write-lock.policy";
@@ -496,6 +497,7 @@ export class ServiceRecordLinkService implements OnModuleInit {
         }
 
         this.assertClientCanReceiveLink(schedule.client);
+        await this.assertClientCompletionAllowsReissue(schedule.branchId, schedule.clientId);
         if (!await allowsLegacyServiceRecordLink(this.prisma, schedule)) {
             throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
         }
@@ -547,6 +549,7 @@ export class ServiceRecordLinkService implements OnModuleInit {
         }
 
         this.assertClientCanReceiveLink(schedule.client);
+        await this.assertClientCompletionAllowsReissue(schedule.branchId, schedule.clientId);
         if (!await allowsLegacyServiceRecordLink(this.prisma, schedule)) {
             throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
         }
@@ -758,7 +761,10 @@ export class ServiceRecordLinkService implements OnModuleInit {
             && options.branchId !== schedule.branchId) {
             throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
         }
-        if (options.isManualSend) this.assertClientCanReceiveLink(schedule.client);
+        if (options.isManualSend) {
+            this.assertClientCanReceiveLink(schedule.client);
+            await this.assertClientCompletionAllowsReissue(schedule.branchId, schedule.clientId);
+        }
         if (!await allowsLegacyServiceRecordLink(this.prisma, schedule)) {
             if (options.isManualSend) throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
             return {
@@ -1404,6 +1410,12 @@ export class ServiceRecordLinkService implements OnModuleInit {
             .get<string>("MOBILE_SERVICE_RECORD_BASE_URL", DEFAULT_MOBILE_SERVICE_RECORD_BASE_URL)
             .replace(/\/+$/, "");
         return `${base}/service-record/${linkToken}`;
+    }
+
+    private async assertClientCompletionAllowsReissue(branchId: string, clientId: number): Promise<void> {
+        if (await readClientRecordCompletionLatch(this.prisma, { branchId, clientId })) {
+            throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+        }
     }
 
     private resolveExpiry(endDate: Date, allowLateReissue: boolean): Date {

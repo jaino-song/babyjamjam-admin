@@ -92,6 +92,17 @@ describe("clientListTabWhere record completion", () => {
         expect(matchingTabs(row, ruleStartDate)).toEqual([expected]);
     });
 
+    it.each([
+        { startDate: day("11-10"), endDate: day("12-20"), serviceStatus: "active" },
+        { startDate: day("12-10"), endDate: day("12-20"), serviceStatus: "waiting" },
+        { startDate: day("11-10"), endDate: day("11-29"), serviceStatus: "completed" },
+    ])("keeps a latched client with an open sibling exclusively in the completed tab", (facts) => {
+        const row = { id: 17, ...clientRow([closed, activeBabyOpen], "12-20", facts) };
+        const matched = tabs.filter((tab) => matchesWhere(row, clientListTabWhere(tab, BRANCH, todayStart, D, [row.id])));
+        expect(matched).toEqual(["completed"]);
+        expect(resolveClientServiceState(row, "latched", NOW)).toEqual({ status: "completed", serviceRecordOverdue: false });
+    });
+
     it("partitions the generated matrix the same way as resolveClientServiceState", () => {
         const statuses = [null, "active", "completed", "terminated", "replacement_requested"];
         const confirmations = [day("11-01"), null];

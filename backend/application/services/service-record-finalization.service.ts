@@ -444,6 +444,10 @@ export class ServiceRecordFinalizationService {
         private readonly editRepository?: IServiceRecordEditRepository,
     ) {}
 
+    async backfillCompletedClients(referenceDate = new Date()): Promise<number> {
+        return this.lifecycleService.backfillCompletedClients(referenceDate);
+    }
+
     async processDueCases(referenceDate = new Date(), limit = CASE_BATCH_SIZE): Promise<number> {
         await this.recoverStaleFinalizations(referenceDate);
         await this.completeReviewedCases(limit * 5);

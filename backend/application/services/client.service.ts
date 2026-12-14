@@ -142,6 +142,7 @@ import { MessageAutomationBranchLockService } from "./message-automation-branch-
 import {
     manualScheduleConflict,
     persistReevaluationIntents,
+    writeClientSchedulePeriod,
 } from "./service-record-schedule-realignment.service";
 import { AgentAutomationRecordStoreService } from "../agent/agent-automation-record-store.service";
 import { CLIENT_AUTOMATION_IMPACT, type ClientAutomationImpactPort } from "domain/ports/client-automation-impact.port";
@@ -2538,6 +2539,7 @@ export class ClientService {
         let assignmentIntentAt: Date | undefined;
         let identicalAllocationRetry = false;
         let configuredPreBooking = false;
+        let clientLatched = false;
 
         const writeTransaction = async (transaction: Prisma.TransactionClient): Promise<void> => {
             if (params.eDocId !== undefined) await this.lockPointerWriteClients(transaction, branchid, id, [], [], params.eDocId);
@@ -2922,9 +2924,7 @@ export class ClientService {
                 await this.agentAutomationRecordStore?.appendScheduleWriteFence(transaction, {
                     ...scope, mutationId: ordinaryMutationId, scheduleIds: [currentSchedule.id],
                 });
-                await transaction.employee_schedule.updateMany({
-                    where: { ...scope, id: currentSchedule.id }, data: alignment,
-                });
+                await writeClientSchedulePeriod(transaction, scope, currentSchedule.id, alignment);
                 if (!configuredPreBooking && !allocation) {
                     await persistReevaluationIntents(transaction, {
                         ...scope, scheduleIds: [currentSchedule.id], intentAt: new Date(),
@@ -3079,9 +3079,11 @@ export class ClientService {
             }
             // Service-day flags follow the ordinary lifecycle sync; existing session
             // dates and any explicitly supplied end date are not re-laid.
-            const syncedRecords = (lockedBinding
-                ? await this.serviceRecordLifecycleService?.ensureAllForClient(id, transaction, calendar, lockedBinding.caseId)
-                : await this.serviceRecordLifecycleService?.ensureAllForClient(id, transaction, calendar)) ?? [];
+            let recordBecameComplete = false;
+            const deferCompletion = () => { recordBecameComplete = true; };
+            const syncedRecords = (await this.serviceRecordLifecycleService?.ensureAllForClient(
+                id, transaction, calendar, lockedBinding?.caseId, deferCompletion,
+            )) ?? [];
             // Lifecycle sync leaves finalized cases alone, so a date edit moves them here.
             if (lockedHasDateUpdate) {
                 await this.serviceRecordLifecycleService?.syncFinalizedPeriods?.(id, transaction, branchid);
@@ -3095,7 +3097,9 @@ export class ClientService {
                         where: { id: record.id, branchId: branchid },
                         data: { requiredSessionCount: required },
                     });
-                    await this.serviceRecordLifecycleService?.recompute(record.id, transaction, calendar);
+                    await this.serviceRecordLifecycleService?.recompute(record.id, transaction, calendar, {
+                        preserveVersion: false, onFirstCompletion: deferCompletion,
+                    });
                 }
             }
             if (
@@ -3118,6 +3122,9 @@ export class ClientService {
                 }
             }
             await this.recordContractInfoChangeInTransaction(transaction, branchid, id, currentClient, params.actorUserId);
+            if (recordBecameComplete) {
+                clientLatched = await this.serviceRecordLifecycleService?.applyCompletionInTransaction(transaction, scope) ?? false;
+            }
             await this.serviceRecordLinkService?.recordClientTransitionInTransaction?.(transaction, branchid, id, priorStatusInputs);
         };
 
@@ -3127,6 +3134,7 @@ export class ClientService {
             await this.prismaService.$transaction(writeTransaction);
         }
 
+        if (clientLatched) await this.serviceRecordLifecycleService?.dispatchCompletionMessages(branchid, id);
         if (replacedScheduleId !== null) {
             await this.revokeServiceRecordLinkAfterCommit(id, replacedScheduleId);
         }

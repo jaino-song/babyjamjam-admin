@@ -205,7 +205,10 @@ export function clientListTabWhere(
     branchId: string,
     todayStart = getClientListDateRanges().todayStart,
     ruleStartDate: ClientCalendarDate | null = SERVICE_RECORD_COMPLETION_RULE_START_DATE,
+    latchedClientIds: readonly number[] = [],
 ): Prisma.clientWhereInput {
+    const latch = { id: { in: [...latchedClientIds] } };
+    const excludeLatch = latchedClientIds.length ? [{ NOT: latch }] : [];
     switch (tab) {
         case SERVICE_STATUS.PRE_BOOKING:
             return withNonManualStatus([
@@ -215,6 +218,7 @@ export function clientListTabWhere(
             return withNonManualStatus([
                 { bookingConfirmedAt: { not: null } },
                 { startDate: { gt: todayStart } },
+                ...excludeLatch,
                 { endDate: { not: null } },
             ]);
         case SERVICE_STATUS.ACTIVE:
@@ -223,8 +227,17 @@ export function clientListTabWhere(
                 { startDate: { lte: todayStart } },
                 { endDate: { not: null } },
                 clientRecordCompletionTabWhere("active", branchId, todayStart, ruleStartDate),
+                ...excludeLatch,
             ]);
         case SERVICE_STATUS.COMPLETED:
+            if (latchedClientIds.length) {
+                return {
+                    OR: [
+                        withNonManualStatus([latch, { bookingConfirmedAt: { not: null }, startDate: { not: null }, endDate: { not: null } }]),
+                        clientListTabWhere(tab, branchId, todayStart, ruleStartDate),
+                    ],
+                };
+            }
             return withNonManualStatus([
                 { bookingConfirmedAt: { not: null } },
                 { startDate: { lte: todayStart } },
@@ -242,6 +255,7 @@ export function buildClientListWhere(
     search?: string,
     tab: ClientListTab = "all",
     todayStart = getClientListDateRanges().todayStart,
+    latchedClientIds: readonly number[] = [],
 ): Prisma.clientWhereInput {
     const normalizedSearch = search?.trim();
     const where: Prisma.clientWhereInput = {
@@ -260,7 +274,7 @@ export function buildClientListWhere(
     };
 
     if (tab !== "all") {
-        where.AND = [clientListTabWhere(tab, branchid, todayStart)];
+        where.AND = [clientListTabWhere(tab, branchid, todayStart, SERVICE_RECORD_COMPLETION_RULE_START_DATE, latchedClientIds)];
     }
 
     return where;

@@ -137,7 +137,7 @@ export function isManualStatus(status: string | null): boolean {
     return !!status && MANUAL_STATUSES.includes(status as ServiceStatusType);
 }
 
-export type ClientRecordCompletion = "none" | "incomplete" | "complete";
+export type ClientRecordCompletion = "none" | "incomplete" | "complete" | "latched";
 
 /** 기록지 완료 규칙 시작일 D(운영자 결정 2026-12-10). 종료일이 D보다 이른 고객은 날짜 기준 상태를 유지한다. */
 export const SERVICE_RECORD_COMPLETION_RULE_START_DATE: ClientCalendarDate | null = "2026-12-01";
@@ -164,6 +164,9 @@ export function resolveClientServiceState(
 ): { status: ServiceStatusType; serviceRecordOverdue: boolean } {
     const { serviceStatus, startDate, endDate, bookingConfirmedAt } = facts;
     const byDates = computeServiceStatus(serviceStatus, startDate, endDate, bookingConfirmedAt, now);
+    if (completion === "latched" && !isManualStatus(serviceStatus) && byDates !== SERVICE_STATUS.PRE_BOOKING) {
+        return { status: SERVICE_STATUS.COMPLETED, serviceRecordOverdue: false };
+    }
     if (byDates !== SERVICE_STATUS.ACTIVE && byDates !== SERVICE_STATUS.COMPLETED) {
         return { status: byDates, serviceRecordOverdue: false };
     }

@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { loadLatchedClientIds, readClientRecordCompletionLatch } from "./client-service-record-completion-latch";
 
 import { completionOfCountableCases, countableServiceRecordCaseWhere } from "domain/repositories/client-record-completion";
 import {
@@ -10,7 +11,8 @@ import {
     type ServiceStatusType,
 } from "domain/value-objects/service-status.vo";
 
-export type ClientRecordCompletionDb = Pick<Prisma.TransactionClient, "service_record_case">;
+export type ClientRecordCompletionDb = Pick<Prisma.TransactionClient, "service_record_case">
+    & Partial<Pick<Prisma.TransactionClient, "admin_audit_event">>;
 
 /** Record completion per client id; an id that is missing from the map means "none". */
 export async function loadClientRecordCompletion(
@@ -42,6 +44,9 @@ export async function loadClientRecordCompletion(
     for (const [clientId, cases] of casesByClientId) {
         completionByClientId.set(clientId, completionOfCountableCases(cases));
     }
+    for (const clientId of await loadLatchedClientIds(db, branchId, uniqueClientIds)) {
+        completionByClientId.set(clientId, "latched");
+    }
     return completionByClientId;
 }
 
@@ -54,8 +59,10 @@ export async function loadClientServiceStatus(
     now = new Date(),
 ): Promise<ServiceStatusType> {
     const status = resolveClientServiceState(facts, "none", now).status;
-    if (!branchId || status !== SERVICE_STATUS.ACTIVE || !clientRecordCompletionRuleApplies(facts.endDate)) {
-        return status;
+    if (!branchId || status === SERVICE_STATUS.PRE_BOOKING || status === SERVICE_STATUS.TERMINATED
+        || status === SERVICE_STATUS.REPLACEMENT_REQUESTED || status === SERVICE_STATUS.COMPLETED) return status;
+    if (status !== SERVICE_STATUS.ACTIVE || !clientRecordCompletionRuleApplies(facts.endDate)) {
+        return await readClientRecordCompletionLatch(db, { branchId, clientId }) ? SERVICE_STATUS.COMPLETED : status;
     }
 
     const completion = (await loadClientRecordCompletion(db, branchId, [clientId])).get(clientId) ?? "none";

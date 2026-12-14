@@ -374,7 +374,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
         expect(w.days).toEqual(beforeDays);
         expect(w.record.plannedSessions).toEqual(beforePlan);
         expect(w.tx.service_record_day.updateMany).not.toHaveBeenCalled();
-        expect(w.lifecycle.recompute).toHaveBeenCalledWith(caseId, w.tx, expect.anything());
+        expect(w.lifecycle.recompute).toHaveBeenCalledWith(caseId, w.tx, expect.anything(), expect.objectContaining({ onFirstCompletion: expect.any(Function) }));
         expect(w.tx.service_record_token.updateMany).toHaveBeenCalledWith({
             where: { branchId, serviceRecordCaseId: caseId, active: true, revokedAt: null,
                 expiresAt: { lt: new Date(expectedExpiry) } },
@@ -463,7 +463,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
         expect(w.schedules[0]!.startDate).toEqual(date("2026-11-06"));
         expect(w.schedules[1]!.startDate).toEqual(date("2026-11-10"));
         expect(w.schedules[0]!.endDate).toEqual(date("2026-11-10"));
-        expect(w.lifecycle.ensureForClient).toHaveBeenCalledWith(clientId, w.tx, expect.anything());
+        expect(w.lifecycle.ensureForClient).toHaveBeenCalledWith(clientId, w.tx, expect.anything(), expect.any(Function));
     });
 
     it("copies the shared lock, overlap, fence, writes, lifecycle order, then syncs only after commit", async () => {
@@ -548,7 +548,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
             expect(w.client.endDate).toEqual(date(newHouseholdEnd));
             expect(w.schedules[0]!.endDate).toEqual(date(newHouseholdEnd));
             expect(w.lifecycle.recompute).toHaveBeenCalledTimes(1);
-            expect(w.lifecycle.recompute).toHaveBeenCalledWith(caseId, w.tx, expect.anything());
+            expect(w.lifecycle.recompute).toHaveBeenCalledWith(caseId, w.tx, expect.anything(), expect.objectContaining({ onFirstCompletion: expect.any(Function) }));
             expect(w.order.at(-1)).toBe("recompute");
         });
 
@@ -809,7 +809,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
             expect(w.fence.appendScheduleWriteFence).toHaveBeenCalledWith(w.tx, expect.objectContaining({ branchId, clientId, scheduleIds: [10] }));
             expect(w.lifecycle.ensureForClient).not.toHaveBeenCalled();
             expect(w.lifecycle.ensureAllForClient).toHaveBeenCalledTimes(1);
-            expect(w.lifecycle.ensureAllForClient).toHaveBeenCalledWith(clientId, w.tx, expect.anything());
+            expect(w.lifecycle.ensureAllForClient).toHaveBeenCalledWith(clientId, w.tx, expect.anything(), undefined, expect.any(Function));
             expect(w.tx.client.updateMany.mock.invocationCallOrder[0]).toBeLessThan(w.lifecycle.ensureAllForClient.mock.invocationCallOrder[0]!);
             for (const [id, requiredSessionCount] of [[caseId, 5], [siblingId, 3]] as const) {
                 expect(w.tx.service_record_case.update).toHaveBeenCalledWith({

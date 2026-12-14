@@ -34,14 +34,7 @@ export class MessageAutomationBranchLockService {
         }
 
         const runWithLock = async (lockTransaction: Prisma.TransactionClient): Promise<T> => {
-            await lockTransaction.$executeRaw(Prisma.sql`
-                SELECT pg_advisory_xact_lock(
-                    hashtextextended(
-                        ${`${MESSAGE_AUTOMATION_BRANCH_LOCK_NAMESPACE}:${normalizedBranchId}`},
-                        0
-                    )
-                )
-            `);
+            await lockMessageAutomationBranch(lockTransaction, normalizedBranchId);
             return work(lockTransaction);
         };
 
@@ -54,4 +47,14 @@ export class MessageAutomationBranchLockService {
             timeout: TRANSACTION_TIMEOUT_MS,
         });
     }
+}
+
+/** Acquire before client/schedule locks when a write can change message automation. */
+export async function lockMessageAutomationBranch(tx: Prisma.TransactionClient, branchId: string): Promise<void> {
+    if (typeof tx.$executeRaw !== "function") return;
+    await tx.$executeRaw(Prisma.sql`
+        SELECT pg_advisory_xact_lock(
+            hashtextextended(${`${MESSAGE_AUTOMATION_BRANCH_LOCK_NAMESPACE}:${branchId}`}, 0)
+        )
+    `);
 }

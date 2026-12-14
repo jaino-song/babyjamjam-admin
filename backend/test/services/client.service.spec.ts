@@ -842,7 +842,7 @@ describe("ClientService", () => {
                 await w.withStartChange.update(branchId, 1, w.patch);
                 if (syncedN !== 10) {
                     expect(updateCase).toHaveBeenCalledWith({ where: { id: "case-1", branchId }, data: { requiredSessionCount: 10 } });
-                    expect(recompute).toHaveBeenCalledWith("case-1", prismaService, expect.anything());
+                    expect(recompute).toHaveBeenCalledWith("case-1", prismaService, expect.anything(), expect.objectContaining({ onFirstCompletion: expect.any(Function) }));
                 } else {
                     expect(updateCase).not.toHaveBeenCalled();
                     expect(recompute).not.toHaveBeenCalled();
@@ -879,8 +879,8 @@ describe("ClientService", () => {
                 expect(updateCase).toHaveBeenCalledWith({ where: { id: "case-2", branchId }, data: { requiredSessionCount: 12 } });
                 const { recompute } = serviceRecordLifecycleService;
                 expect(recompute).toHaveBeenCalledTimes(2);
-                expect(recompute).toHaveBeenCalledWith("case-1", prismaService, expect.anything());
-                expect(recompute).toHaveBeenCalledWith("case-2", prismaService, expect.anything());
+                expect(recompute).toHaveBeenCalledWith("case-1", prismaService, expect.anything(), expect.objectContaining({ onFirstCompletion: expect.any(Function) }));
+                expect(recompute).toHaveBeenCalledWith("case-2", prismaService, expect.anything(), expect.objectContaining({ onFirstCompletion: expect.any(Function) }));
             });
 
             it("propagates archive/apply failure and never runs lifecycle synchronization afterward", async () => {
@@ -2968,7 +2968,7 @@ describe("ClientService", () => {
                 expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
                 expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
                 expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledTimes(1);
-                expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(1, prismaService, expect.anything());
+                expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(1, prismaService, expect.anything(), undefined, expect.any(Function));
                 expect(callOrder(prismaService.client.updateMany))
                     .toBeLessThan(callOrder(serviceRecordLifecycleService.ensureAllForClient));
             });
@@ -3342,7 +3342,7 @@ describe("ClientService", () => {
                 expect((holidayCalendar.forBranch as jest.Mock).mock.invocationCallOrder[0]!)
                     .toBeLessThan((prismaService.$transaction as jest.Mock).mock.invocationCallOrder[0]!);
                 expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(
-                    existingClient.id, expect.anything(), calendar,
+                    existingClient.id, expect.anything(), calendar, undefined, expect.any(Function),
                 );
             });
 
@@ -5607,7 +5607,7 @@ describe("ClientService", () => {
                     expect(tx.service_record_case.update).toHaveBeenCalledWith({
                         where: { id: caseId, branchId }, data: { requiredSessionCount: 18 },
                     });
-                    expect(serviceRecordLifecycleService.recompute).toHaveBeenCalledWith(caseId, tx, KR_BUILTIN_CALENDAR);
+                    expect(serviceRecordLifecycleService.recompute).toHaveBeenCalledWith(caseId, tx, KR_BUILTIN_CALENDAR, expect.objectContaining({ onFirstCompletion: expect.any(Function) }));
                     expect(applyInTransaction).not.toHaveBeenCalled();
                 });
 
@@ -7810,6 +7810,43 @@ describe("ClientService", () => {
                 }),
             });
         });
+        it("applies system completion after the contract mismatch snapshot", async () => {
+            const noteService = createServiceWith({ clientNoteService: new ClientNoteService() });
+            const clientNote = withClientNotes([]);
+            const existing = createClientEntity();
+            const snapshot = { ...existing, name: "QA-완료" };
+            let storedEnd = snapshot.endDate;
+            findClientByIdUsecase.execute.mockResolvedValue(existing);
+            prismaService.eformsign_doc.findMany.mockResolvedValue([completedContract]);
+            prismaService.client.findUnique.mockImplementation(async ({ select }) => {
+                if (select && !("id" in select) && "actualPrice" in select) {
+                    return { ...snapshot, endDate: storedEnd };
+                }
+                return Object.keys(select ?? {}).join() === "eDocId" ? { eDocId: null } : null;
+            });
+            serviceRecordLifecycleService.ensureAllForClient.mockImplementationOnce(async (
+                _id: number, _tx: unknown, _calendar: unknown, _caseId: unknown, onComplete: () => void,
+            ) => {
+                onComplete();
+                return [];
+            });
+            const completion = jest.fn(async () => {
+                storedEnd = new Date("2026-12-03T00:00:00Z");
+                return true;
+            });
+            Object.assign(serviceRecordLifecycleService, {
+                applyCompletionInTransaction: completion,
+                dispatchCompletionMessages: jest.fn(),
+            });
+
+            await noteService.update(branchId, 1, { name: "QA-완료" });
+
+            expect(completion).toHaveBeenCalledWith(prismaService, { branchId, clientId: 1 });
+            const changes = clientNote.create.mock.calls[0]?.[0].data.changes ?? [];
+            expect(changes).not.toEqual(expect.arrayContaining([expect.objectContaining({ field: "endDate" })]));
+            expect(clientNote.create.mock.invocationCallOrder[0]).toBeLessThan(completion.mock.invocationCallOrder[0]!);
+        });
+
         it("records the new end date on a note when a completed-contract client's service is terminated", async () => {
             jest.useFakeTimers().setSystemTime(new Date("2026-10-05T03:00:00Z"));
             try {

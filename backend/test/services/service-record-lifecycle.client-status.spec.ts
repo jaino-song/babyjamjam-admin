@@ -168,7 +168,8 @@ describe("ServiceRecordLifecycleService client status reconciliation", () => {
 
         expect(updated.completedAt).toEqual(new Date(now));
         expect(client.findFirst).toHaveBeenCalledTimes(1);
-        expect(transaction.service_record_case.findMany).toHaveBeenCalledTimes(1);
+        expect(transaction.service_record_case.findMany).toHaveBeenCalledTimes(2);
+        expect(transaction.service_record_case.findMany).toHaveBeenNthCalledWith(1, { where: { branchId, clientId }, select: { id: true } });
         expect(client.updateMany).not.toHaveBeenCalled();
     });
 
@@ -214,7 +215,8 @@ describe("ServiceRecordLifecycleService client status reconciliation", () => {
         await expect(service.recompute(caseId)).resolves.toMatchObject({ completedAt: new Date(now) });
 
         expect(transaction.service_record_case.update).toHaveBeenCalledTimes(1);
-        expect(transaction.service_record_case.findMany).not.toHaveBeenCalled();
+        expect(transaction.service_record_case.findMany).toHaveBeenCalledTimes(1);
+        expect(transaction.service_record_case.findMany).toHaveBeenCalledWith({ where: { branchId, clientId }, select: { id: true } });
     });
 
     it("updates the case without reconciling when client.updateMany is missing", async () => {

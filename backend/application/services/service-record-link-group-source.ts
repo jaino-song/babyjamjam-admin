@@ -153,7 +153,7 @@ export async function canHandOverAcceptedLegacyLink(
 export function canSendRecordLinkGroup(source: RecordLinkGroupSource, manual: boolean, now = new Date()): boolean {
     const { client, endDate } = source.schedule;
     const { status } = resolveClientServiceState(client, source.recordCompletion, now);
-    return client.fetalConfirmation === "CONFIRMED" && status !== "pre_booking"
+    return source.recordCompletion !== "latched" && client.fetalConfirmation === "CONFIRMED" && status !== "pre_booking"
         && status !== "terminated"
         && (manual || (status !== "completed"
             && getServiceRecordServiceEndedAt(endDate) > now

@@ -8,6 +8,7 @@ describe("ServiceRecordFinalizationSchedulerService", () => {
     });
 
     const createFinalizationService = () => ({
+        backfillCompletedClients: jest.fn().mockResolvedValue(0),
         processDueCases: jest.fn().mockResolvedValue(0),
     });
 
@@ -22,6 +23,19 @@ describe("ServiceRecordFinalizationSchedulerService", () => {
 
         await service.finalizeDueServiceRecords();
 
+        expect(finalizationService.backfillCompletedClients).not.toHaveBeenCalled();
+        expect(finalizationService.processDueCases).not.toHaveBeenCalled();
+    });
+
+    it("runs the completion backfill under the lease even when auto-finalization is off", async () => {
+        const finalizationService = createFinalizationService();
+        const service = new ServiceRecordFinalizationSchedulerService(
+            { get: () => "false" } as never, finalizationService as never, createSchedulerLeaseMock(true),
+        );
+
+        await service.finalizeDueServiceRecords();
+
+        expect(finalizationService.backfillCompletedClients).toHaveBeenCalledTimes(1);
         expect(finalizationService.processDueCases).not.toHaveBeenCalled();
     });
 });

@@ -1508,7 +1508,7 @@ describe("ServiceRecordEntryService transaction recompute calendar", () => {
         }
 
         expect(readsWhileOpen).toEqual([false]);
-        expect(harness.lifecycle.recompute).toHaveBeenCalledWith(CASE_ID, harness.transactionClient, calendar, ...(method === "upsertSession" ? [{ preserveVersion: false }] : []));
+        expect(harness.lifecycle.recompute).toHaveBeenCalledWith(CASE_ID, harness.transactionClient, calendar, expect.objectContaining({ preserveVersion: false, onClientLatched: expect.any(Function) }));
     });
 });
 
@@ -2220,7 +2220,7 @@ describe("caregiver-selected service dates", () => {
     it("increments the lifecycle version when an existing draft becomes submitted", async () => {
         const h = createHarness({ existing: createDay({ locked: false }) });
         await h.service.upsertSession(context, 1, createDto(), true);
-        expect(h.lifecycle.recompute).toHaveBeenCalledWith(CASE_ID, h.transactionClient, expect.anything(), { preserveVersion: false });
+        expect(h.lifecycle.recompute).toHaveBeenCalledWith(CASE_ID, h.transactionClient, expect.anything(), expect.objectContaining({ preserveVersion: false }));
     });
 
     it("writes an aligned vector for a draft and does not bump version for a content-only draft edit", async () => {

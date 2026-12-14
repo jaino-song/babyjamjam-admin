@@ -11,7 +11,7 @@ import { agentBindingHash } from "domain/repositories/agent-linked-action.types"
 import { normalizePhone } from "application/utils/normalize-phone";
 import { ClientAutomationSourceReader } from "./client-automation-source.reader";
 import { CaregiverTemplateResolverService } from "./caregiver-template-resolver.service";
-import { computeScheduledFor, getKstCalendarDate, type ClientTriggerSource, type MessageTriggerJobRecipe } from "./message-trigger-recipes";
+import { computeScheduledFor, getKstCalendarDate, isBeforeServiceEndReminder, type ClientTriggerSource, type MessageTriggerJobRecipe } from "./message-trigger-recipes";
 import type { ClientMessageEffectPolicy, ClientMessageLogicalSubject } from "./client-message-effect-recipe";
 import type { SmsTriggerDeliverySnapshot } from "./sms-trigger-delivery.service";
 
@@ -110,12 +110,19 @@ export class MessageTriggerRecipientResolverService {
                             serviceStatus: client.serviceStatus, startDate: client.startDate?.toISOString() ?? null,
                             endDate: client.endDate?.toISOString() ?? null, bookingConfirmedAt: client.bookingConfirmedAt?.toISOString() ?? null },
                         branchName: branch.name, variables: { ...variables } };
-                    const scheduledFor = computeScheduledFor(anchor, rule, now);
+                    const completion = rule.eventType === MessageTriggerEventType.SERVICE_END ? source.serviceRecordCompletedForDispatchAt : undefined;
+                    if (completion && isBeforeServiceEndReminder(rule)) {
+                        row.reason = "서비스 종료";
+                        recipients.push(row);
+                        continue;
+                    }
+                    const scheduledFor = completion ?? computeScheduledFor(anchor, rule, now);
                     row.anchorDate = getKstCalendarDate(anchor, 0); row.scheduledFor = scheduledFor.toISOString();
                     row.recipe = { branchId, ruleId: rule.id, clientId, employeeScheduleId: schedule.id, recipientType: rule.recipientType,
                         recipientPhone: row.recipientPhone, templateKey: rule.templateKey, scheduledFor,
                         dedupeKey: `group:${group.id}:child:${rule.id}:schedule:${schedule.id}:event:${rule.eventType}:employee:${employee.id}`,
-                        payload: { clientId, clientName: client.name, employeeId: employee.id, employeeName: employee.name,
+                        payload: { ...(completion ? { serviceRecordCompletion: true as const } : {}),
+                            clientId, clientName: client.name, employeeId: employee.id, employeeName: employee.name,
                             memberId: String(employee.id), recipientName: employee.name, recipientPhone: row.recipientPhone,
                             templateVariables: { ...variables }, caregiverSourceSnapshot: snapshot } };
                     try {
