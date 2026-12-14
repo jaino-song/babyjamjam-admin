@@ -38,7 +38,7 @@ import {
     type ServiceRecordRevisionDocumentState,
 } from "domain/repositories/service-record-edit.repository.interface";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
-import { getCompletedClientServiceRecordDueAt } from "domain/constants/service-record-link-message";
+import { getCompletedClientServiceRecordDueAt, getServiceRecordTokenExpiresAt } from "domain/constants/service-record-link-message";
 import { countableServiceRecordCaseWhere, openServiceRecordCaseWhere } from "domain/repositories/client-record-completion";
 import type { KrBusinessDayCalendar } from "domain/utils/business-days";
 import { clientRecordCompletionRuleApplies } from "domain/value-objects/service-status.vo";
@@ -609,7 +609,10 @@ export class ServiceRecordFinalizationService {
                 && getCompletedClientServiceRecordDueAt(new Date(completedAt)) <= referenceDate;
         }
 
-        if (!record.completedAt || !clientRecordCompletionRuleApplies(record.client?.endDate ?? null)) return true;
+        const endDate = record.client?.endDate ?? null;
+        if (!record.completedAt || !endDate || !clientRecordCompletionRuleApplies(endDate)) return true;
+        if (getServiceRecordTokenExpiresAt(endDate) <= referenceDate) return true;
+
         const openSibling = await db.service_record_case.findFirst({
             where: {
                 ...scope,

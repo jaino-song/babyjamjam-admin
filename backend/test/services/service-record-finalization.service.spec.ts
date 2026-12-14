@@ -100,7 +100,10 @@ function setupClientCompletion(endDate = new Date("2026-12-11"), completedAt = n
     };
     const readLatch = jest.fn().mockResolvedValue(null);
     const findOpenSibling = jest.fn().mockResolvedValue(null);
-    let candidates = [firstCase];
+    let cases: Array<Omit<typeof firstCase, "status" | "completedAt"> & {
+        status: string;
+        completedAt: Date | null;
+    }> = [firstCase];
     const token = {
         active: true,
         revokedAt: null,
@@ -112,11 +115,14 @@ function setupClientCompletion(endDate = new Date("2026-12-11"), completedAt = n
     Object.assign(prisma, { admin_audit_event: { findFirst: readLatch } });
     Object.assign(prisma.service_record_case, {
         findUnique: jest.fn(async ({ where }: { where: { id: string } }) =>
-            candidates.find(record => record.id === where.id) ?? null),
+            cases.find(record => record.id === where.id) ?? null),
         findFirst: findOpenSibling,
     });
     prisma.service_record_case.findMany.mockReset().mockImplementation(async ({ where, cursor, take }) => {
         if (!where.snapshotChunks) return [];
+        const candidates = cases.filter(record => where.OR.some(
+            (condition: { status: string }) => condition.status === record.status,
+        ));
         const offset = cursor ? candidates.findIndex(({ id }) => id === cursor.id) + 1 : 0;
         return candidates.slice(offset, offset + take);
     });
@@ -130,7 +136,7 @@ function setupClientCompletion(endDate = new Date("2026-12-11"), completedAt = n
         readLatch,
         findOpenSibling,
         token,
-        setCandidates: (records: typeof candidates) => { candidates = records; },
+        setCandidates: (records: typeof cases) => { cases = records; },
     };
 }
 
@@ -182,6 +188,29 @@ describe("automatic finalization after client completion", () => {
         await expect(service.processDueCases(new Date("2026-12-17T00:00:00+09:00"))).resolves.toBe(2);
         expect(snapshot.executeCase).toHaveBeenNthCalledWith(1, firstCase.branchId, firstCase.id, workerPrincipal);
         expect(snapshot.executeCase).toHaveBeenNthCalledWith(2, firstCase.branchId, "case-2", workerPrincipal);
+    });
+
+    it("finalizes only the completed twin at the unlatched client's link expiry", async () => {
+        const { service, prisma, firstCase, findOpenSibling, snapshot, setCandidates } = setupClientCompletion();
+        const openSibling = {
+            ...firstCase,
+            id: "case-2",
+            status: SERVICE_RECORD_CASE_STATUS.AWAITING_COMPLETION,
+            completedAt: null,
+        };
+        setCandidates([firstCase, openSibling]);
+        findOpenSibling.mockResolvedValue({ id: openSibling.id });
+
+        await expect(service.processDueCases(new Date("2026-12-18T23:59:59.999+09:00"))).resolves.toBe(0);
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+
+        await expect(service.processDueCases(new Date("2026-12-19T00:00:00+09:00"))).resolves.toBe(1);
+        const claims = prisma.service_record_case.updateMany.mock.calls.filter(
+            ([{ data }]) => data.status === SERVICE_RECORD_CASE_STATUS.FINALIZING,
+        );
+        expect(claims.map(([{ where }]) => where.id)).toEqual([firstCase.id]);
+        expect(snapshot.executeCase).toHaveBeenCalledTimes(1);
+        expect(snapshot.executeCase).toHaveBeenCalledWith(firstCase.branchId, firstCase.id, workerPrincipal);
     });
 
     it("finalizes a backfilled client on the next tick using the stored completion instant", async () => {
