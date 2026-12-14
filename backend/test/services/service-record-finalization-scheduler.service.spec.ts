@@ -38,4 +38,17 @@ describe("ServiceRecordFinalizationSchedulerService", () => {
         expect(finalizationService.backfillCompletedClients).toHaveBeenCalledTimes(1);
         expect(finalizationService.processDueCases).not.toHaveBeenCalled();
     });
+
+    it("processes due cases in the same tick when the completion backfill fails", async () => {
+        const finalizationService = createFinalizationService();
+        finalizationService.backfillCompletedClients.mockRejectedValueOnce(new Error("backfill failed"));
+        const service = new ServiceRecordFinalizationSchedulerService(
+            createConfigService() as never, finalizationService as never, createSchedulerLeaseMock(true),
+        );
+
+        await service.finalizeDueServiceRecords();
+
+        expect(finalizationService.backfillCompletedClients).toHaveBeenCalledTimes(1);
+        expect(finalizationService.processDueCases).toHaveBeenCalledTimes(1);
+    });
 });

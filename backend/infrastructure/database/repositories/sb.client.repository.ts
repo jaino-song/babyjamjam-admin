@@ -626,7 +626,7 @@ export class SbClientRepository implements IClientRepository {
             this.prismaService.client.count({
                 where: withPredicate({
                     AND: [
-                        clientListTabWhere(SERVICE_STATUS.ACTIVE, branchid, ranges.todayStart),
+                        clientListTabWhere(SERVICE_STATUS.ACTIVE, branchid, ranges.todayStart, undefined, latchIds),
                         {
                             endDate: {
                                 gte: ranges.todayStart,
@@ -1086,6 +1086,7 @@ export class SbClientRepository implements IClientRepository {
     ): Promise<ClientEntity[]> {
         const select = await this.getClientSelect();
         const { start, endExclusive } = getClientDateWindow(days, now);
+        const latchIds = await loadLatchedClientIds(this.prismaService, branchid);
 
         const clients = await this.prismaService.client.findMany({
             where: {
@@ -1095,7 +1096,7 @@ export class SbClientRepository implements IClientRepository {
                     gte: start,
                     lt: endExclusive,
                 },
-                AND: [clientListTabWhere(SERVICE_STATUS.ACTIVE, branchid, start)],
+                AND: [clientListTabWhere(SERVICE_STATUS.ACTIVE, branchid, start, undefined, latchIds)],
             },
             select,
         });

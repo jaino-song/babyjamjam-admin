@@ -12056,6 +12056,27 @@ describe("service-record date reconciliation", () => {
         expect(dispatch).toHaveBeenCalledWith(sentCaregiverNotice.id, { expectedBranchId: branchId });
     });
 
+    it("defers completion reconciliation while sender approval is off and realigns when it returns", async () => {
+        const f = fixture();
+        const previous = f.seed();
+        const completedAt = new Date("2026-11-18T03:01:02Z");
+        jest.setSystemTime(completedAt);
+        Object.assign(f.client, { serviceRecordCompletedForDispatchAt: completedAt });
+        const isApproved = jest.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+        Object.assign(f.service, { messageSenderApprovalService: { isApproved } });
+        const dispatch = jest.spyOn(f.service, "dispatchPendingJobNow").mockImplementation(async (id) =>
+            f.rows.find((row) => row.id === id)!);
+        const completionScope = { ...scope, recordCompletion: true } as const;
+
+        await expect(f.service.reconcileServiceRecordDateRules(branchId, 7, completionScope)).resolves.toBe(false);
+        expect(previous.status).toBe("pending");
+        expect(dispatch).not.toHaveBeenCalled();
+
+        await f.service.reconcileServiceRecordDateRules(branchId, 7, completionScope);
+        expect(previous.status).toBe("canceled");
+        expect(dispatch).toHaveBeenCalledTimes(1);
+    });
+
     it("moves only an affected future reservation, preserves unrelated creation work, and repeats without rewriting", async () => {
         const f = fixture();
         const previous = f.seed(), unrelated = f.seed(f.createdRule);

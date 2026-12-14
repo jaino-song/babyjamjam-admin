@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { ConflictException } from "@nestjs/common";
+import { ConflictException, Logger } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
 import type { AgentAutomationRecordStoreService } from "application/agent/agent-automation-record-store.service";
+import { assertNoActiveEmployeeScheduleOverlap, EMPLOYEE_SCHEDULE_OVERLAP_CODE } from "application/policies/employee-schedule-invariants.policy";
 import { codeOnlyProblemBody } from "application/utils/problem-bodies";
 import {
     CAREGIVER_DATE_WINDOW_DAYS,
@@ -10,7 +11,7 @@ import {
 } from "domain/constants/service-record-link-message";
 import { CLIENT_DATE_AUTOMATION_CHANGED_REASON } from "domain/constants/message-automation-intent";
 import { MessageTriggerEventType, MessageTriggerOffsetType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
-import { countableServiceRecordCaseWhere, FINALIZED_SERVICE_RECORD_CASE_STATUSES } from "domain/repositories/client-record-completion";
+import { countableServiceRecordCaseWhere, FINALIZED_SERVICE_RECORD_CASE_STATUSES, REVIEW_SERVICE_RECORD_CASE_STATUSES } from "domain/repositories/client-record-completion";
 import { clientRecordCompletionRuleApplies, isManualStatus, SERVICE_STATUS } from "domain/value-objects/service-status.vo";
 import {
     appendClientRecordCompletionLatch,
@@ -19,6 +20,7 @@ import {
 import { persistReevaluationIntents, writeClientSchedulePeriod } from "./service-record-schedule-realignment.service";
 
 const DAY_MS = 86_400_000;
+const logger = new Logger("ServiceRecordClientCompletion");
 
 export function isCountedServiceRecordDay(
     day: { serviceDate: Date; caseSessionIndex: number | null },
@@ -37,7 +39,7 @@ export async function applyClientServiceRecordCompletion(
     scope: { branchId: string; clientId: number },
     appliedAt: Date,
     fence?: AgentAutomationRecordStoreService,
-    options: { backfill?: boolean } = {},
+    options: { backfill?: boolean; beforeWrite?: () => void } = {},
 ): Promise<boolean> {
     if (!tx.admin_audit_event?.findFirst || await readClientRecordCompletionLatch(tx, scope)) return false;
 
@@ -74,17 +76,38 @@ export async function applyClientServiceRecordCompletion(
     }
     if (!completedAt || !lastServiceDate) return false;
 
+    options.beforeWrite?.();
     const originalEndDate = client.endDate;
     const endDate = new Date(lastServiceDate.toISOString().slice(0, 10));
-    const schedules = await tx.employee_schedule.findMany({
-        where: { ...scope, replaced: false, terminatedAt: null },
-        select: { id: true, endDate: true },
+    const schedules = endDate.getTime() === originalEndDate.getTime() ? [] : await tx.employee_schedule.findMany({
+        where: { ...scope, replaced: false, terminatedAt: null, endDate: originalEndDate },
+        select: { id: true, startDate: true, primaryEmployeeId: true, secondaryEmployeeId: true },
         orderBy: { id: "asc" },
     });
-    const movedSchedules = schedules.filter((schedule) => schedule.endDate.getTime() !== endDate.getTime());
-    const scheduleIds = movedSchedules.map(({ id }) => id);
+    const scheduleIds: number[] = [];
+    for (const schedule of schedules) {
+        if (endDate < schedule.startDate) {
+            logger.warn({ message: "Completion schedule period fit refused", clientId, scheduleId: schedule.id, errorCode: "INVALID_VALUE" });
+            continue;
+        }
+        if (endDate > originalEndDate) {
+            try {
+                await assertNoActiveEmployeeScheduleOverlap(tx, {
+                    ...scope, startDate: schedule.startDate, endDate, replaced: false, excludeScheduleId: schedule.id,
+                    primaryEmployeeId: schedule.primaryEmployeeId, secondaryEmployeeId: schedule.secondaryEmployeeId,
+                });
+            } catch (error) {
+                const response = error instanceof ConflictException ? error.getResponse() : null;
+                if (typeof response !== "object" || !response || !("code" in response) || response.code !== EMPLOYEE_SCHEDULE_OVERLAP_CODE) throw error;
+                logger.warn({ message: "Completion schedule period fit refused", clientId, scheduleId: schedule.id,
+                    status: 409, errorCode: EMPLOYEE_SCHEDULE_OVERLAP_CODE });
+                continue;
+            }
+        }
+        scheduleIds.push(schedule.id);
+    }
     if (scheduleIds.length) await fence?.appendScheduleWriteFence(tx, { ...scope, mutationId: randomUUID(), scheduleIds });
-    for (const schedule of movedSchedules) await writeClientSchedulePeriod(tx, scope, schedule.id, { endDate });
+    for (const scheduleId of scheduleIds) await writeClientSchedulePeriod(tx, scope, scheduleId, { endDate });
 
     const updated = await tx.client.updateMany({
         where: { id: clientId, branchId, deletedAt: null, endDate: originalEndDate, serviceStatus: client.serviceStatus },
@@ -93,14 +116,15 @@ export async function applyClientServiceRecordCompletion(
     if (updated.count !== 1) throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
 
     const caseOwner = scope;
+    const editableCases = { ...caseOwner, status: { notIn: ["FINALIZING", ...REVIEW_SERVICE_RECORD_CASE_STATUSES] } };
     await tx.service_record_case.updateMany({
-        where: { ...caseOwner, OR: [{ endDate: null }, { endDate: { not: endDate } }] },
+        where: { ...editableCases, OR: [{ endDate: null }, { endDate: { not: endDate } }] },
         data: { endDate, finalizationDueAt: getServiceRecordFinalizationDueAt(endDate), version: { increment: 1 } },
     });
-    if (schedules.length) {
+    if (scheduleIds.length) {
         await tx.service_record_assignment.updateMany({
-            where: { branchId, serviceRecordCase: { is: caseOwner },
-                scheduleId: { in: schedules.map(({ id }) => id) }, endDate: { not: endDate } },
+            where: { branchId, serviceRecordCase: { is: editableCases },
+                scheduleId: { in: scheduleIds }, endDate: { not: endDate } },
             data: { endDate },
         });
     }
@@ -119,7 +143,7 @@ export async function applyClientServiceRecordCompletion(
     await appendClientRecordCompletionLatch(tx, scope, originalEndDate, endDate, completedAt, dispatchAt);
     await tx.message_trigger_job.updateMany({
         where: {
-            ...scope, status: { in: ["pending", "processing", "needs_setup"] }, canceledByUser: false,
+            ...scope, status: { in: ["pending", "needs_setup"] }, canceledByUser: false,
             rule: { is: {
                 branchId, eventType: MessageTriggerEventType.SERVICE_END,
                 OR: [

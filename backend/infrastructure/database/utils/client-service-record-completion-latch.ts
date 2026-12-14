@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 
-// The ledger is append-only and independent of case retirement and all date edits.
+// admin_audit_event rows of this action are the completion latch and must never be pruned.
 export const CLIENT_RECORD_COMPLETION_ACTION = "client.service_record_completion";
 
 type LatchDb = Partial<Pick<Prisma.TransactionClient, "admin_audit_event">>;

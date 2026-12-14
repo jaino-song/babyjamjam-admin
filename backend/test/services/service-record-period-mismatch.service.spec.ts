@@ -78,6 +78,7 @@ function world(days = [day(1, "2026-11-06")]) {
             return row[key] === value;
         });
     const tx = {
+        admin_audit_event: { findFirst: jest.fn().mockResolvedValue(null) },
         $queryRaw: jest.fn(async (sql: Prisma.Sql) => {
             const text = sql.strings.join("");
             const table = text.match(/FROM "([^"]+)"/)?.[1] ?? "unknown";
@@ -507,6 +508,17 @@ describe("ServiceRecordPeriodMismatchService", () => {
             { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR },
             { actor: extendEndOnly ? "provider" : "admin", extendEndOnly },
         );
+
+        it("leaves a latched client unchanged when a late day would otherwise extend the period", async () => {
+            const w = world([day(5, "2026-11-16")]);
+            w.tx.admin_audit_event.findFirst.mockResolvedValue({ createdAt: new Date("2026-11-13") });
+
+            await expect(fit(w, true)).resolves.toEqual({
+                startDate: "2026-11-09", endDate: "2026-11-13", changed: false, scheduleIds: [],
+            });
+            noWrites(w);
+            expect(w.tx.service_record_token.updateMany).not.toHaveBeenCalled();
+        });
 
         it.each([true, false])("fits a single case with both mismatches (extendEndOnly=%s)", async (extendEndOnly) => {
             const w = world([day(1, "2026-11-06"), day(5, "2026-11-16")]);

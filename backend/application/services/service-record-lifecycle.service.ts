@@ -92,6 +92,7 @@ type RecomputeOptions = {
     preserveVersion: boolean;
     onFirstCompletion?: () => void;
     onClientLatched?: (clientId: number) => void;
+    beforeClientCompletion?: () => void;
 };
 
 type DbClient = Prisma.TransactionClient | PrismaService;
@@ -1645,7 +1646,7 @@ export class ServiceRecordLifecycleService {
         if (clientScope && (record.completedAt ?? null) !== completedAt && this.canReconcileClientServiceStatus(db)) {
             if (completedAt && !latched) {
                 if (options?.onFirstCompletion) options.onFirstCompletion();
-                else if (await this.applyCompletionInTransaction(db, clientScope, now)) {
+                else if (await this.applyCompletionInTransaction(db, clientScope, now, options?.beforeClientCompletion)) {
                     options?.onClientLatched?.(clientScope.clientId);
                     return { ...updated, ...(await db.service_record_case.findUnique({ where: { id: record.id } })) };
                 }
@@ -1659,8 +1660,9 @@ export class ServiceRecordLifecycleService {
         tx: Prisma.TransactionClient,
         scope: { branchId: string; clientId: number },
         now = new Date(),
+        beforeWrite?: () => void,
     ): Promise<boolean> {
-        return applyClientServiceRecordCompletion(tx, scope, now, this.automationRecords);
+        return applyClientServiceRecordCompletion(tx, scope, now, this.automationRecords, { beforeWrite });
     }
 
     async dispatchCompletionMessages(branchId: string, clientId: number): Promise<void> {
@@ -1686,42 +1688,50 @@ export class ServiceRecordLifecycleService {
                 WHERE baby.id = record.baby_id AND baby.branch_id = record.branch_id
                   AND baby.client_id = record.client_id AND baby.active
             ))`;
-        const clients = await this.prisma.$queryRaw<Array<{ branchId: string; clientId: number }>>(Prisma.sql`
-            SELECT client.branch_id AS "branchId", client.id AS "clientId"
-            FROM client
-            WHERE client.branch_id IS NOT NULL AND client.deleted_at IS NULL
-              AND client.booking_confirmed_at IS NOT NULL AND client.start_date IS NOT NULL
-              AND client.end_date IS NOT NULL
-              ${ruleStart ? Prisma.sql`AND client.end_date >= ${ruleStart}::date` : Prisma.empty}
-              AND (client.service_status IS NULL OR client.service_status NOT IN ('terminated', 'replacement_requested'))
-              AND EXISTS (
-                  SELECT 1 FROM service_record_case AS record
-                  WHERE record.branch_id = client.branch_id AND record.client_id = client.id
-                    AND ${eligibleCase}
-              )
-              AND NOT EXISTS (
-                  SELECT 1 FROM service_record_case AS record
-                  WHERE record.branch_id = client.branch_id AND record.client_id = client.id AND ${eligibleCase}
-                    AND (record.completed_at IS NULL OR record.finalized_at IS NOT NULL
-                         OR record.status IN (${Prisma.join(FINALIZED_SERVICE_RECORD_CASE_STATUSES)}))
-              )
-              AND NOT EXISTS (
-                  SELECT 1 FROM admin_audit_event AS event
-                  WHERE event.branch_id = client.branch_id AND event.action = ${CLIENT_RECORD_COMPLETION_ACTION}
-                    AND event.target_type = 'client' AND event.target_id = client.id::text
-              )
-            ORDER BY client.id LIMIT ${limit}
-        `);
         let applied = 0;
-        for (const scope of clients) {
-            if (await this.prisma.$transaction(async (tx) => {
-                await lockMessageAutomationBranch(tx, scope.branchId);
-                await lockServiceRecordWriteSet(tx, scope);
-                return applyClientServiceRecordCompletion(tx, scope, now, this.automationRecords, { backfill: true });
-            })) {
-                applied++;
-                await this.dispatchCompletionMessages(scope.branchId, scope.clientId);
+        let afterId: number | undefined;
+        while (applied < limit) {
+            const clients = await this.prisma.$queryRaw<Array<{ branchId: string; clientId: number }>>(Prisma.sql`
+                SELECT client.branch_id AS "branchId", client.id AS "clientId"
+                FROM client
+                WHERE client.branch_id IS NOT NULL AND client.deleted_at IS NULL
+                  AND client.booking_confirmed_at IS NOT NULL AND client.start_date IS NOT NULL
+                  AND client.end_date IS NOT NULL
+                  ${afterId === undefined ? Prisma.empty : Prisma.sql`AND client.id > ${afterId}`}
+                  ${ruleStart ? Prisma.sql`AND client.end_date >= ${ruleStart}::date` : Prisma.empty}
+                  AND (client.service_status IS NULL OR client.service_status NOT IN ('terminated', 'replacement_requested'))
+                  AND EXISTS (
+                      SELECT 1 FROM service_record_case AS record
+                      WHERE record.branch_id = client.branch_id AND record.client_id = client.id
+                        AND ${eligibleCase}
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM service_record_case AS record
+                      WHERE record.branch_id = client.branch_id AND record.client_id = client.id AND ${eligibleCase}
+                        AND (record.completed_at IS NULL OR record.finalized_at IS NOT NULL
+                             OR record.status IN (${Prisma.join(FINALIZED_SERVICE_RECORD_CASE_STATUSES)}))
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM admin_audit_event AS event
+                      WHERE event.branch_id = client.branch_id AND event.action = ${CLIENT_RECORD_COMPLETION_ACTION}
+                        AND event.target_type = 'client' AND event.target_id = client.id::text
+                  )
+                ORDER BY client.id LIMIT ${limit}
+            `);
+            for (const scope of clients) {
+                if (await this.prisma.$transaction(async (tx) => {
+                    await lockMessageAutomationBranch(tx, scope.branchId);
+                    await lockServiceRecordWriteSet(tx, scope);
+                    return applyClientServiceRecordCompletion(tx, scope, now, this.automationRecords, { backfill: true });
+                })) {
+                    applied++;
+                    await this.dispatchCompletionMessages(scope.branchId, scope.clientId);
+                    if (applied === limit) return applied;
+                }
             }
+            if (clients.length < limit) break;
+            // A candidate can fail the exact day-count check or change under the write lock.
+            afterId = clients.at(-1)!.clientId;
         }
         return applied;
     }

@@ -1268,6 +1268,25 @@ describe("MessageAutomationIntentService", () => {
         await expect(f.service.fulfillClientDateIntent(params)).resolves.toBe(true);
     });
 
+    it("retains a completion date intent deferred by the sender approval check and fulfills it on retry", async () => {
+        const f = setup();
+        f.triggerService.reconcileServiceRecordDateRules.mockResolvedValueOnce(false);
+        const params = {
+            branchId: "branch-1", clientId: 31, dedupeKey: getClientDateAutomationIntentDedupeKey("branch-1", 31, "completion"),
+            intentAt: new Date("2026-08-20T01:02:03Z"), dateScope: { startDate: false, endDate: true, scheduleIds: [], recordCompletion: true as const },
+        };
+
+        await expect(f.service.fulfillClientDateIntent(params)).resolves.toBe(false);
+        expect(f.prisma.message_trigger_job.deleteMany).not.toHaveBeenCalled();
+        expect(f.prisma.message_trigger_job.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({ id: "intent-1" }),
+            data: { nextAttemptAt: expect.any(Date) },
+        }));
+
+        await expect(f.service.fulfillClientDateIntent(params)).resolves.toBe(true);
+        expect(f.prisma.message_trigger_job.deleteMany).toHaveBeenCalledTimes(1);
+    });
+
     it.each(["failure", "stale-completion"])("does not alter a newer confirmation, lease or generic task marker after %s", async (outcome) => {
         const f = setup();
         type Row = { id: string; dedupeKey: string; scheduledFor: Date; updatedAt: Date; payload: unknown; nextAttemptAt?: Date };

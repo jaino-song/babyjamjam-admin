@@ -794,6 +794,29 @@ describe("ServiceRecordLinkService", () => {
         expect(jobRepository.promoteAutomaticSchedulingClaim).not.toHaveBeenCalled();
     });
 
+    it("refuses manual reissue before issuing a token for a latched client", async () => {
+        const prisma = createPrisma();
+        const findFirst = jest.fn().mockResolvedValue({ createdAt: new Date("2026-12-11") });
+        Object.assign(prisma, { admin_audit_event: { findFirst } });
+        const schedule = createSchedule();
+        prisma.employee_schedule.findUnique.mockResolvedValue(schedule);
+        const tokens = createTokenService();
+        const jobs = createJobRepository();
+        const service = new ServiceRecordLinkService(
+            prisma as unknown as PrismaService, tokens as never, createConfigService() as unknown as ConfigService,
+            jobs as unknown as IMessageTriggerJobRepository, createLogRepository() as unknown as IMessageLogRepository,
+            createOverrideRepository() as unknown as IMessageTriggerRuleBranchOverrideRepository,
+        );
+
+        await expect(service.sendNow(10)).rejects.toMatchObject({ response: { code: "REQUEST_CONFLICT" } });
+
+        expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({
+            branchId: schedule.branchId, targetId: String(schedule.clientId), action: "client.service_record_completion",
+        }) }));
+        expect(tokens.issueLink).not.toHaveBeenCalled();
+        expect(jobs.replacePendingJobsUnlessInFlight).not.toHaveBeenCalled();
+    });
+
     it("preserves the task commit reference on an automatic service-record link job", async () => {
         const prisma = createPrisma();
         const tokenService = createTokenService();

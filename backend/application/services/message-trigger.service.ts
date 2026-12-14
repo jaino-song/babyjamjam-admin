@@ -3055,9 +3055,9 @@ export class MessageTriggerService {
         });
     }
 
-    /** Date edits reconcile current sources without invoking the generic client's broad cancellation path. */
-    async reconcileServiceRecordDateRules(branchId: string, clientId: number, scope: ClientDateAutomationScope): Promise<void> {
-        if (scope.recordCompletion && !await this.messageSenderApprovalService.isApproved(branchId)) return;
+    /** Reconcile current date sources. A false result leaves the completion intent available for retry. */
+    async reconcileServiceRecordDateRules(branchId: string, clientId: number, scope: ClientDateAutomationScope): Promise<void | false> {
+        if (scope.recordCompletion && !await this.messageSenderApprovalService.isApproved(branchId)) return false;
         await this.refreshReceiptChildren(branchId, { clientId });
         await this.wakeReceiptRecovery(branchId, clientId);
         if (!this.messageAutomationBranchLockService) throw new ServiceUnavailableException("Message automation lock is not configured");

@@ -41,27 +41,32 @@ export class ServiceRecordFinalizationSchedulerService {
         if (!runToken) return;
 
         try {
-            await this.finalizationService.backfillCompletedClients();
+            try {
+                await this.finalizationService.backfillCompletedClients();
+            } catch (error) {
+                this.reportFailure(error, "Completion backfill");
+            }
             if (this.configService.get<string>("SERVICE_RECORD_AUTO_FINALIZE_ENABLED") !== "true") return;
             const count = await this.finalizationService.processDueCases();
             if (count > 0) {
                 this.logger.log(`[Service Record Finalization] Finalized ${count} service records`);
             }
         } catch (error) {
-            captureServiceRecordError(error, {
-                operation: "auto-finalize",
-                handled: true,
-            });
-            if (isTransientPrismaConnectivityError(error)) {
-                this.executionGuard.enterCooldown(summarizePrismaError(error));
-                return;
-            }
-            this.logger.error(
-                "[Service Record Finalization] Run failed",
-                error instanceof Error ? error.stack : String(error),
-            );
+            this.reportFailure(error, "Run");
         } finally {
             this.executionGuard.finish(runToken);
         }
+    }
+
+    private reportFailure(error: unknown, phase: "Completion backfill" | "Run"): void {
+        captureServiceRecordError(error, { operation: "auto-finalize", handled: true });
+        if (isTransientPrismaConnectivityError(error)) {
+            this.executionGuard.enterCooldown(summarizePrismaError(error));
+            return;
+        }
+        this.logger.error(
+            `[Service Record Finalization] ${phase} failed`,
+            error instanceof Error ? error.stack : String(error),
+        );
     }
 }

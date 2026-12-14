@@ -1456,6 +1456,39 @@ describe("ServiceRecordEntryService.saveHeader", () => {
 });
 
 describe("ServiceRecordEntryService transaction recompute calendar", () => {
+    it("saves an ordinary draft without acquiring the message automation branch lock", async () => {
+        const h = createHarness();
+        const executeRaw = jest.fn();
+        Object.assign(h.transactionClient, { $executeRaw: executeRaw });
+
+        await expect(h.service.upsertSession(context, 1, createDto(), false)).resolves.toMatchObject({ locked: false });
+
+        expect(h.prisma.$transaction).toHaveBeenCalledTimes(1);
+        expect(executeRaw).not.toHaveBeenCalled();
+    });
+
+    it("restarts a completing save with the branch lock before the entry write set", async () => {
+        const h = createHarness();
+        const executeRaw = jest.fn().mockResolvedValue(1);
+        Object.assign(h.transactionClient, { $executeRaw: executeRaw });
+        const dispatchCompletionMessages = jest.fn();
+        Object.assign(h.lifecycle, { dispatchCompletionMessages });
+        h.lifecycle.recompute.mockImplementation(async (_id, _tx, _calendar, options) => {
+            options.beforeClientCompletion?.();
+            options.onClientLatched(100);
+        });
+
+        await expect(h.service.upsertSession(context, 1, createDto(), true)).resolves.toMatchObject({ locked: true });
+
+        expect(h.prisma.$transaction).toHaveBeenCalledTimes(2);
+        expect(h.prisma.$transaction).toHaveBeenLastCalledWith(expect.any(Function), { maxWait: 5000, timeout: 15000 });
+        expect(executeRaw).toHaveBeenCalledTimes(1);
+        expect(executeRaw).toHaveBeenCalledWith(expect.objectContaining({ sql: expect.stringContaining("pg_advisory_xact_lock") }));
+        expect(executeRaw.mock.invocationCallOrder[0]).toBeLessThan(h.upsert.mock.invocationCallOrder[1]!);
+        expect(dispatchCompletionMessages).toHaveBeenCalledTimes(1);
+        expect(dispatchCompletionMessages).toHaveBeenCalledWith(BRANCH_ID, 100);
+    });
+
     it.each(["saveHeader", "upsertSession"] as const)("%s passes the preloaded calendar for a null legacy count", async (method) => {
         const record = createRecord({
             clientId: 1,
@@ -1881,7 +1914,8 @@ describe("caregiver access token re-check inside the write transaction", () => {
                 expect.objectContaining({ status: SERVICE_RECORD_CASE_STATUS.IN_PROGRESS, chunkCount: 0 }),
             );
             expect(h.transaction.$queryRaw).toHaveBeenCalledTimes(1);
-            expect(h.lifecycle.recompute).toHaveBeenCalledWith(CASE_ID, h.transaction, expect.anything());
+            expect(h.lifecycle.recompute).toHaveBeenCalledWith(CASE_ID, h.transaction, expect.anything(),
+                expect.objectContaining({ beforeClientCompletion: expect.any(Function) }));
         });
     });
 });
@@ -2667,7 +2701,8 @@ describe("caregiver deleteSession", () => {
         expect(h.transactionClient.service_record_day.delete).toHaveBeenCalledWith({ where: { id: existing.id, branchId: BRANCH_ID } });
         expect(archive.mock.invocationCallOrder[0]).toBeLessThan(h.transactionClient.service_record_day.delete.mock.invocationCallOrder[0]!);
         expect(h.transactionClient.service_record_day.delete.mock.invocationCallOrder[0]).toBeLessThan(h.lifecycle.recompute.mock.invocationCallOrder[0]!);
-        expect(h.lifecycle.recompute).toHaveBeenCalledWith(CASE_ID, h.transactionClient, expect.anything());
+        expect(h.lifecycle.recompute).toHaveBeenCalledWith(CASE_ID, h.transactionClient, expect.anything(),
+            expect.objectContaining({ beforeClientCompletion: expect.any(Function) }));
         expect(h.transactionClient.service_record_case.update).not.toHaveBeenCalled();
     });
 

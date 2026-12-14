@@ -52,6 +52,13 @@ describe("canSendRecordLinkGroup at the client's service end", () => {
         expect(canSendRecordLinkGroup(group, true, now)).toBe(true);
     });
 
+    it("refuses manual and automatic sends for a latched client with a future end date", () => {
+        const group = source(scheduleEnd, "active", "CONFIRMED", "latched");
+
+        expect(canSendRecordLinkGroup(group, true, now)).toBe(false);
+        expect(canSendRecordLinkGroup(group, false, now)).toBe(false);
+    });
+
     it.each([
         ["terminated client", "terminated", "CONFIRMED"],
         ["unconfirmed fetal confirmation", "active", "UNCONFIRMED"],
