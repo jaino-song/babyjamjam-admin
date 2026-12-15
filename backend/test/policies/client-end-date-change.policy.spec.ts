@@ -11,11 +11,16 @@ import { resolveServiceRecordScheduleProjection } from "application/policies/ser
 import { serviceRecordHouseholdRecordFingerprint } from "application/policies/service-record-household-edit.policy";
 import type { ServiceRecordEditSource, ServiceRecordEditSourceAssignment } from "domain/repositories/service-record-edit.repository.interface";
 import { KR_BUILTIN_CALENDAR, type KrBusinessDayCalendar, type ServiceDayPolicy } from "domain/utils/business-days";
+import { neverCut } from "../utils/session-cut-fixture";
 
 const weekdays: ServiceDayPolicy = { saturday: false, sunday: false, holiday: false };
 const saturday = { ...weekdays, saturday: true };
 const calendar = KR_BUILTIN_CALENDAR;
-const baseClient = { startDate: "2026-04-03", endDate: "2026-04-30", duration: 20, serviceDays: weekdays };
+const baseClient = {
+    startDate: "2026-04-03", endDate: "2026-04-30", duration: 20, serviceDays: weekdays,
+    fullPrice: "1000000", grant: "0", actualPrice: "1000000",
+    ...neverCut,
+};
 const shortEnd = "2026-04-28";
 const longEnd = "2026-05-06";
 const blocker = { code: "INCOMPLETE_VECTOR", message: "Incomplete plan" };
@@ -321,7 +326,7 @@ describe("classifyClientEndDateChange", () => {
         const retired = ["2026-04-10", "2026-04-08"];
         const base = { cases: [b, a], retiredSubmittedDates: retired };
         const expected = createHash("sha256").update(JSON.stringify([
-            1, 10, "2026-04-03", "2026-04-30", 20, 0, 0, 0, shortEnd, "TRIM", null,
+            2, 10, "2026-04-03", "2026-04-30", 20, "1000000", "0", "1000000", 0, 0, 0, "2026-04-28", "TRIM", null,
             [["a", 7, 20, 18, [1, 2], [4, 10]], ["b", 7, 20, 18, [], []]],
             ["2026-04-08", "2026-04-10"],
         ])).digest("hex");
@@ -344,6 +349,23 @@ describe("classifyClientEndDateChange", () => {
         expect(classify().decisionKey).toMatch(/^[0-9a-f]{64}$/);
         expect(classify({ requestedEndDate: longEnd, cases: [a] }).decisionKey).toMatch(/^[0-9a-f]{64}$/);
         expect(classify({ finalizedCases: [finalizing] }).decisionKey).toBeNull();
+    });
+
+    it.each(["fullPrice", "grant", "actualPrice"] as const)("invalidates only the TRIM key when stored %s changes", (field) => {
+        const options = { cases: [record({ rows: submitted })] };
+        const client = { ...baseClient, [field]: "123" };
+        const trim = classify(options);
+        const updatedTrim = classify({ ...options, client });
+        expect(trim.kind).toBe("TRIM");
+        expect(updatedTrim.kind).toBe("TRIM");
+        expect(updatedTrim.decisionKey).not.toBe(trim.decisionKey);
+
+        const expected = createHash("sha256").update(JSON.stringify([
+            1, 10, "2026-04-03", "2026-04-30", 20, 0, 0, 0, "2026-05-06", "EXTEND", null,
+            [["a", 7, 20, 20, [1, 2, 3], []]], [],
+        ])).digest("hex");
+        expect(classify({ ...options, requestedEndDate: longEnd })).toMatchObject({ kind: "EXTEND", decisionKey: expected });
+        expect(classify({ ...options, client, requestedEndDate: longEnd }).decisionKey).toBe(expected);
     });
 
     it("the decision key does not depend on the live schedule", () => {

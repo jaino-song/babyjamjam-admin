@@ -5,6 +5,7 @@ import {
     getContractInfoChangeKey,
     isContractLocked,
 } from "@babyjamjam/shared/utils/contract-info-changes";
+import type { ClientEndDateChangePreview } from "@babyjamjam/shared/types/service-record";
 
 import { serializeClientUpdateFields, type ClientUpdateFormFields } from "./client-update-payload";
 
@@ -19,11 +20,29 @@ export {
     type ContractInfoField,
 } from "@babyjamjam/shared/utils/contract-info-changes";
 
-export function getContractInfoChanges(baseline: ClientUpdateFormFields, current: ClientUpdateFormFields): ContractInfoChangeRow[] {
-    return getSerializedContractInfoChanges(
-        serializeClientUpdateFields(baseline),
-        serializeClientUpdateFields(current),
-    );
+export function getContractInfoChanges(
+    baseline: ClientUpdateFormFields,
+    current: ClientUpdateFormFields,
+    sessionCut?: ClientEndDateChangePreview["sessionCut"],
+): ContractInfoChangeRow[] {
+    const before = serializeClientUpdateFields(baseline);
+    const after = serializeClientUpdateFields(current);
+    if (!sessionCut) return getSerializedContractInfoChanges(before, after);
+
+    // The trim preview uses stored amounts, including nulls that form serialization normalizes.
+    return getSerializedContractInfoChanges({
+        ...before,
+        duration: baseline.duration,
+        fullPrice: baseline.fullPrice,
+        grant: baseline.grant,
+        actualPrice: baseline.actualPrice,
+    }, {
+        ...after,
+        duration: sessionCut.duration.after,
+        fullPrice: sessionCut.fullPrice.after,
+        grant: sessionCut.grant.after,
+        actualPrice: sessionCut.actualPrice.after,
+    });
 }
 
 export function getServiceRecordDocumentChanges(baseline: ClientUpdateFormFields, current: ClientUpdateFormFields): ContractInfoChangeRow[] {
@@ -48,8 +67,9 @@ export function getDocumentConfirmationForSave(
     confirmedPeriod?: string,
     confirmedContractKey?: string,
     confirmedRecordKey?: string,
+    sessionCut?: ClientEndDateChangePreview["sessionCut"],
 ): { pending: PendingDocumentConfirmation | null; confirmed: boolean } {
-    const contractChanges = isContractLocked(client.documentStatus) ? getContractInfoChanges(baseline, current) : [];
+    const contractChanges = isContractLocked(client.documentStatus) ? getContractInfoChanges(baseline, current, sessionCut) : [];
     const recordChanges = client.serviceRecordCompleted === true ? getServiceRecordDocumentChanges(baseline, current) : [];
     const contractKey = contractChanges.length > 0 ? getContractInfoChangeKey(contractChanges) : undefined;
     const recordKey = recordChanges.length > 0 ? getContractInfoChangeKey(recordChanges) : undefined;

@@ -17,6 +17,7 @@ import {
     type StartDateChangeMode,
 } from "@babyjamjam/shared";
 import { isValidBirthdayIsoDate, normalizeBirthdayIsoDate } from "@babyjamjam/shared/utils/birthday";
+import { isSessionCutClient } from "@babyjamjam/shared/client/session-cut-display";
 import { SERVICE_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION } from "@babyjamjam/shared/utils/contract-info-changes";
 import { getStartDateChangeStep, type StartDateChangeStep } from "@babyjamjam/shared/utils/start-date-change-step";
 import {
@@ -52,7 +53,7 @@ import { readServiceRecordScheduleCode } from "@/features/service-records/types/
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
 import { serviceRecordKeys } from "@/features/service-records/hooks/keys";
 import { buildClientUpdatePayload, hasServicePeriodChange, splitEmployeeChangeFromStartDateChange } from "./client-update-payload";
-import { isEndDateOnlyChange } from "./end-date-change";
+import { hasTrimPricingEdits, isEndDateOnlyChange } from "./end-date-change";
 import { endDatePreviewDraftSignature } from "./end-date-preview-draft";
 import { readFirstAllocationRecord } from "./first-allocation-record";
 import {
@@ -576,6 +577,13 @@ function resolveAutoEndDate(
 
 type EndDateCalculation = "start" | "duration" | "service-days";
 
+type ConfirmedEndDateChange = {
+    endDate: string;
+    decision: ClientEndDateChangeDecision;
+    draftSignature: string;
+    sessionCut: ClientEndDateChangePreview["sessionCut"];
+};
+
 function ClientFormContent({
     surface,
     "data-component": dataComponent,
@@ -597,6 +605,7 @@ function ClientFormContent({
     const searchParams = useSearchParams();
     const locale = useLocale();
     const isEditMode = !!client;
+    const isCut = client != null && isSessionCutClient(client);
     const queryClient = useQueryClient();
     const selectedBranchId = normalizedBranchId(useActiveBranchId());
     // The directory and calendar already load the authenticated branch. Observe
@@ -715,7 +724,7 @@ function ClientFormContent({
     // It remembers the period confirmation already given so confirming does not ask for it again.
     const [pendingContractInfoChange, setPendingContractInfoChange] = useState<{
         confirmedPeriod?: string;
-        confirmedEndDateChange?: { endDate: string; decision: ClientEndDateChangeDecision; draftSignature: string };
+        confirmedEndDateChange?: ConfirmedEndDateChange;
         key: string;
         rows: ContractInfoChangeRow[];
         /** Set when the service-record document is completed too: one question covers both. */
@@ -725,7 +734,7 @@ function ClientFormContent({
     // completed, a save that changes them asks this on its own, remembering the period answer.
     const [pendingRecordDocumentChange, setPendingRecordDocumentChange] = useState<{
         confirmedPeriod?: string;
-        confirmedEndDateChange?: { endDate: string; decision: ClientEndDateChangeDecision; draftSignature: string };
+        confirmedEndDateChange?: ConfirmedEndDateChange;
         contractInfoChangeKey?: string;
         key: string;
     } | null>(null);
@@ -873,10 +882,11 @@ function ClientFormContent({
         isLoading: isAvailableClientAreasLoading,
     } = useAvailableClientAreas();
     const [voucherYear, setVoucherYear] = useState<number | null>(null);
+    const voucherYearEndDate = isCut ? normalizeDateForDisplayState(client.endDate) : (formData.endDate ?? "");
     const resolvedVoucherYear = useMemo(() => {
         if (voucherYear !== null) return voucherYear;
-        const endDateYear = isRealIsoDate(formData.endDate ?? "")
-            ? Number.parseInt((formData.endDate ?? "").slice(0, 4), 10)
+        const endDateYear = isRealIsoDate(voucherYearEndDate)
+            ? Number.parseInt(voucherYearEndDate.slice(0, 4), 10)
             : NaN;
         if (Number.isFinite(endDateYear) && (voucherYears.length === 0 || voucherYears.includes(endDateYear))) {
             return endDateYear;
@@ -884,7 +894,7 @@ function ClientFormContent({
         const currentYear = new Date().getFullYear();
         if (voucherYears.length === 0 || voucherYears.includes(currentYear)) return currentYear;
         return Math.max(...voucherYears);
-    }, [voucherYear, voucherYears, formData.endDate]);
+    }, [voucherYear, voucherYears, voucherYearEndDate]);
 
     // Fetch voucher price info based on selected type and year
     const { data: voucherPriceInfos, isLoading: isPriceLoading } = useVoucherPriceInfos(formData.type || "", resolvedVoucherYear);
@@ -924,19 +934,22 @@ function ClientFormContent({
         []
     );
 
+    const cutDuration = isCut ? client.duration : null;
     const durationOptions = useMemo(() => {
-        if (!formData.voucherClient) {
-            return (outOfPocketPriceInfos ?? []).map((priceInfo) => ({
+        const options = formData.voucherClient
+            ? availableDurations.map((duration) => ({
+                value: String(duration),
+                label: formatVoucherDurationLabel(duration, availableDurations),
+            }))
+            : (outOfPocketPriceInfos ?? []).map((priceInfo) => ({
                 value: String(priceInfo.duration),
                 label: formatOutOfPocketDurationLabel(priceInfo.duration),
             }));
+        if (cutDuration !== null && !options.some(({ value }) => value === String(cutDuration))) {
+            options.push({ value: String(cutDuration), label: formatOutOfPocketDurationLabel(cutDuration) });
         }
-
-        return availableDurations.map((duration) => ({
-            value: String(duration),
-            label: formatVoucherDurationLabel(duration, availableDurations),
-        }));
-    }, [availableDurations, formData.voucherClient, outOfPocketPriceInfos]);
+        return options;
+    }, [availableDurations, cutDuration, formData.voucherClient, outOfPocketPriceInfos]);
 
     // A new client's status is chosen freely; only an existing unconfirmed
     // client waits for [예약 확정] to leave 예약 전.
@@ -984,7 +997,7 @@ function ClientFormContent({
 
     // Auto-fill prices when type and duration are selected (only if not manually edited)
     useEffect(() => {
-        if (selectedPriceInfo && !pricesManuallyEdited) {
+        if (!isCut && selectedPriceInfo && !pricesManuallyEdited) {
             queueMicrotask(() => {
                 setFormData(prev => {
                     const next = prev.voucherClient
@@ -1016,7 +1029,7 @@ function ClientFormContent({
                 });
             });
         }
-    }, [isEditMode, selectedPriceInfo, pricesManuallyEdited]);
+    }, [isCut, isEditMode, selectedPriceInfo, pricesManuallyEdited]);
 
     // 종료일은 고객 정보로 저장되므로 지점 달력을 다 받은 뒤에만 자동 계산해요.
     const {
@@ -1136,6 +1149,7 @@ function ClientFormContent({
 
     // Reset duration/prices when the voucher year changes (same semantics as handleTypeChange)
     const handleVoucherYearChange = (newYear: string) => {
+        if (isCut) return;
         setHasUserEditedSinceOpen(true);
         priceBaselineFrozenRef.current = true;
         const parsedYear = Number(newYear);
@@ -1156,6 +1170,7 @@ function ClientFormContent({
 
     // Reset duration when type changes
     const handleTypeChange = (newType: string) => {
+        if (isCut) return;
         setHasUserEditedSinceOpen(true);
         priceBaselineFrozenRef.current = true;
         clearServerField("type");
@@ -1175,6 +1190,7 @@ function ClientFormContent({
     };
 
     const handleVoucherClientChange = (voucherClient: boolean) => {
+        if (isCut) return;
         setHasUserEditedSinceOpen(true);
         priceBaselineFrozenRef.current = true;
         setPricesManuallyEdited(false);
@@ -1484,7 +1500,7 @@ function ClientFormContent({
         ? hasSavedAllocation ? allocationWasEdited : hasBabyDraftChanges
         : Boolean(formData.type));
     const shouldWriteAllocation = canEditAllocation && wantsAllocation;
-    const areVoucherControlsLocked = Boolean(readOnlyAllocation) || branchChanged;
+    const areVoucherControlsLocked = Boolean(readOnlyAllocation) || branchChanged || isCut;
 
     const babyCopy = (key: string) => t(locale, `clients.form.baby-record.${key}`);
 
@@ -1970,10 +1986,20 @@ function ClientFormContent({
 
     const areaFieldMessage = withGuidance(null, AREA_FIELD_GUIDANCE);
     const areaMessageId = `clients-form-${surface}-area-helper`;
-    const durationFieldMessage: FieldMessageView | null = !formData.voucherClient && isOutOfPocketPriceError
+    const durationFieldMessage: FieldMessageView | null = !isCut && !formData.voucherClient && isOutOfPocketPriceError
         ? { tone: "error", text: OUT_OF_POCKET_PRICE_ERROR }
         : null;
     const durationMessageId = `clients-form-${surface}-duration-helper`;
+    const cutDurationMessageId = `clients-form-${surface}-cut-duration-helper`;
+    const durationDescribedBy = combineAriaDescribedBy(
+        durationFieldMessage ? durationMessageId : undefined,
+        isCut ? cutDurationMessageId : undefined,
+    );
+    const renderCutDurationMessage = (dataComponent: string) => isCut && (
+        <FieldMessageText id={cutDurationMessageId} data-component={dataComponent} tone="hint" placement="underneath">
+            회차 조정으로 바뀐 값이에요
+        </FieldMessageText>
+    );
 
     /** Error state, a11y wiring and focus tracking shared by every inline-validated input. */
     const getInputFieldProps = (field: ClientInputField) => {
@@ -1992,8 +2018,15 @@ function ClientFormContent({
 
     // Handle manual price changes
     const handlePriceChange = (field: "fullPrice" | "grant" | "actualPrice", value: string) => {
+        if (isCut) return;
         setPricesManuallyEdited(true);
         handleChange(field, value);
+    };
+
+    const handleDurationChange = (value: string) => {
+        if (isCut) return;
+        handleChange("duration", value ? Number(value) : null);
+        setPricesManuallyEdited(false);
     };
 
     const scrollToTop = () => {
@@ -2181,7 +2214,7 @@ function ClientFormContent({
         confirmedPeriod?: string,
         confirmedContractInfoChangeKey?: string,
         confirmedRecordDocumentChangeKey?: string,
-        confirmedEndDateChange?: { endDate: string; decision: ClientEndDateChangeDecision; draftSignature: string },
+        confirmedEndDateChange?: ConfirmedEndDateChange,
     ) => {
         // Match the draft used to build the PATCH, even if the calendar refresh waits.
         const submittedDraftSignature = endDateDraftSignature;
@@ -2317,9 +2350,10 @@ function ClientFormContent({
             const allocationVersion = allocationSnapshot?.allocationVersion;
             const needsEndDatePreview = isEditMode && client
                 && isEndDateOnlyChange(baseline, formData) && !(allocation && allocationVersion);
-            const endDateChange = needsEndDatePreview && confirmedEndDateChange?.endDate === normalizedEndDate
+            const confirmedPreview = needsEndDatePreview && confirmedEndDateChange?.endDate === normalizedEndDate
                 && confirmedEndDateChange.draftSignature === submittedDraftSignature
-                ? confirmedEndDateChange.decision : undefined;
+                ? confirmedEndDateChange : undefined;
+            const endDateChange = confirmedPreview?.decision;
             const requestEndDatePreview = async (id: number, stale?: {
                 cause: unknown;
                 decisionKey: string;
@@ -2353,7 +2387,10 @@ function ClientFormContent({
                 }
                 if (answer.kind === "NONE") return true;
                 setPendingDurationConfirmation(null);
-                if (answer.kind === "REFUSED" && !answer.preview) {
+                if (answer.kind === "TRIM" && hasTrimPricingEdits(formDataBaselineRef.current, formData, pricesManuallyEdited)) {
+                    setPendingEndDateChange(null);
+                    setErrorAndScroll("종료일을 앞당겨 회차가 줄어드는 저장에서는 금액·바우처 정보를 함께 바꿀 수 없어요. 금액·바우처 변경을 먼저 저장한 뒤 종료일을 바꿔 주세요.");
+                } else if (answer.kind === "REFUSED" && !answer.preview) {
                     if (answer.refusal?.code === "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION") {
                         setEndDateServerError(answer.refusal.title);
                         focusField("endDate");
@@ -2391,13 +2428,27 @@ function ClientFormContent({
                 // these exact values. The service record carries only contract fields, so when both
                 // documents are completed a save that touches the service record asks once, showing
                 // both lists.
-                const documentBaseline = getEffectiveBaseline();
+                const sessionCut = confirmedPreview?.sessionCut;
+                const contractBefore = sessionCut ? {
+                    ...baseline,
+                    duration: sessionCut.duration.before,
+                    fullPrice: sessionCut.fullPrice.before,
+                    grant: sessionCut.grant.before,
+                    actualPrice: sessionCut.actualPrice.before,
+                } : baseline;
+                const contractAfter = sessionCut ? {
+                    ...formData,
+                    duration: sessionCut.duration.after,
+                    fullPrice: sessionCut.fullPrice.after,
+                    grant: sessionCut.grant.after,
+                    actualPrice: sessionCut.actualPrice.after,
+                } : formData;
                 const contractInfoChanges = isContractLocked(client.documentStatus)
-                    ? getContractInfoChanges(documentBaseline, formData)
+                    ? getContractInfoChanges(contractBefore, contractAfter)
                     : [];
                 const contractInfoChangeKey = getContractInfoChangeKey(contractInfoChanges);
                 const recordDocumentChanges = client.serviceRecordCompleted === true
-                    ? getServiceRecordDocumentChanges(documentBaseline, formData)
+                    ? getServiceRecordDocumentChanges(baseline, formData)
                     : [];
                 const recordDocumentChangeKey = getContractInfoChangeKey(recordDocumentChanges);
                 const asksRecordDocument = recordDocumentChanges.length > 0
@@ -2442,6 +2493,11 @@ function ClientFormContent({
                     } : undefined,
                 });
                 if (endDateChange) updateDto.endDateChange = endDateChange;
+                if (isCut || endDateChange?.kind === "TRIM") {
+                    delete updateDto.fullPrice;
+                    delete updateDto.grant;
+                    delete updateDto.actualPrice;
+                }
                 endDateGuardSent = updateDto.expectedEndDate !== undefined;
                 if (updateDto.providers !== undefined && client.bookingConfirmedAt &&
                     updateDto.startDate !== undefined && updateDto.startDate !== normalizeDateForDisplayState(client.startDate)) {
@@ -3037,18 +3093,15 @@ function ClientFormContent({
                         <div className="relative">
                             <FormNativeSelect
                                 id="clients-form-duration"
-                                aria-describedby={durationFieldMessage ? durationMessageId : undefined}
+                                aria-describedby={durationDescribedBy}
                                 aria-invalid={durationFieldMessage ? true : undefined}
                                 value={formData.duration?.toString() || ""}
                                 options={durationOptions}
                                 placeholder={t(locale, "clients.form.duration")}
-                                onValueChange={(value) => {
-                                    handleChange("duration", value ? Number(value) : null);
-                                    setPricesManuallyEdited(false);
-                                }}
-                                disabled={formData.voucherClient
+                                onValueChange={handleDurationChange}
+                                disabled={(formData.voucherClient
                                     ? !formData.type || isPriceLoading
-                                    : isOutOfPocketPriceLoading || isOutOfPocketPriceError}
+                                    : isOutOfPocketPriceLoading || isOutOfPocketPriceError) || isCut}
                                 wrapDataComponent={`${base}_service-grid_field-duration_select-wrap`}
                                 selectDataComponent={`${base}_service-grid_field-duration_select`}
                                 iconDataComponent={`${base}_service-grid_field-duration_select-icon`}
@@ -3059,6 +3112,7 @@ function ClientFormContent({
                                 </div>
                             )}
                         </div>
+                        {renderCutDurationMessage(`${base}_service-grid_field-duration_cut-helper`)}
                     </FormField>
                 </FormGrid>
             </ClientDialogSection>
@@ -3082,9 +3136,9 @@ function ClientFormContent({
                         <FormTextInputWithSuffix
                             data-component={`${base}_pricing-grid_field-full-price_amount`}
                             id="fullPrice"
-                            value={arePriceInputsLocked ? "" : formatPrice(formData.fullPrice || "")}
+                            value={!isCut && arePriceInputsLocked ? "" : formatPrice(formData.fullPrice || "")}
                             onChange={(e) => handlePriceChange("fullPrice", e.target.value.replace(/,/g, ""))}
-                            disabled={arePriceInputsLocked}
+                            disabled={arePriceInputsLocked || isCut}
                             suffix="원"
                         />
                     </FormField>
@@ -3097,9 +3151,9 @@ function ClientFormContent({
                         <FormTextInputWithSuffix
                             data-component={`${base}_pricing-grid_field-grant_amount`}
                             id="grant"
-                            value={arePriceInputsLocked ? "" : formatPrice(formData.grant || "")}
+                            value={!isCut && arePriceInputsLocked ? "" : formatPrice(formData.grant || "")}
                             onChange={(e) => handlePriceChange("grant", e.target.value.replace(/,/g, ""))}
-                            disabled={arePriceInputsLocked}
+                            disabled={arePriceInputsLocked || isCut}
                             suffix="원"
                         />
                     </FormField>}
@@ -3112,9 +3166,9 @@ function ClientFormContent({
                         <FormTextInputWithSuffix
                             data-component={`${base}_pricing-grid_field-actual-price_amount`}
                             id="actualPrice"
-                            value={arePriceInputsLocked ? "" : formatPrice(formData.actualPrice || "")}
+                            value={!isCut && arePriceInputsLocked ? "" : formatPrice(formData.actualPrice || "")}
                             onChange={(e) => handlePriceChange("actualPrice", e.target.value.replace(/,/g, ""))}
-                            disabled={arePriceInputsLocked}
+                            disabled={arePriceInputsLocked || isCut}
                             suffix="원"
                         />
                     </FormField>}
@@ -3462,18 +3516,15 @@ function ClientFormContent({
                 <div className="relative">
                     <FormNativeSelect
                         id="clients-form-panel-duration"
-                        aria-describedby={durationFieldMessage ? durationMessageId : undefined}
+                        aria-describedby={durationDescribedBy}
                         aria-invalid={durationFieldMessage ? true : undefined}
                         value={formData.duration?.toString() || ""}
                         options={durationOptions}
                         placeholder={t(locale, "clients.form.duration")}
-                        onValueChange={(value) => {
-                            handleChange("duration", value ? Number(value) : null);
-                            setPricesManuallyEdited(false);
-                        }}
-                        disabled={formData.voucherClient
+                        onValueChange={handleDurationChange}
+                        disabled={(formData.voucherClient
                             ? !formData.type || isPriceLoading
-                            : isOutOfPocketPriceLoading || isOutOfPocketPriceError}
+                            : isOutOfPocketPriceLoading || isOutOfPocketPriceError) || isCut}
                         wrapDataComponent={`${base}_duration-field_select-wrap`}
                         selectDataComponent={`${base}_duration-field_select`}
                         iconDataComponent={`${base}_duration-field_select-icon`}
@@ -3484,6 +3535,7 @@ function ClientFormContent({
                         </div>
                     )}
                 </div>
+                {renderCutDurationMessage(`${base}_duration-field_cut-helper`)}
             </FormField>
 
             <FormField
@@ -3493,9 +3545,9 @@ function ClientFormContent({
             >
                 <FormTextInput
                     id="fullPrice"
-                    value={arePriceInputsLocked ? "" : formatPrice(formData.fullPrice || "")}
+                    value={!isCut && arePriceInputsLocked ? "" : formatPrice(formData.fullPrice || "")}
                     onChange={(event) => handlePriceChange("fullPrice", event.target.value.replace(/,/g, ""))}
-                    disabled={arePriceInputsLocked}
+                    disabled={arePriceInputsLocked || isCut}
                 />
             </FormField>
 
@@ -3506,9 +3558,9 @@ function ClientFormContent({
             >
                 <FormTextInput
                     id="grant"
-                    value={arePriceInputsLocked ? "" : formatPrice(formData.grant || "")}
+                    value={!isCut && arePriceInputsLocked ? "" : formatPrice(formData.grant || "")}
                     onChange={(event) => handlePriceChange("grant", event.target.value.replace(/,/g, ""))}
-                    disabled={arePriceInputsLocked}
+                    disabled={arePriceInputsLocked || isCut}
                 />
             </FormField>}
 
@@ -3519,9 +3571,9 @@ function ClientFormContent({
             >
                 <FormTextInput
                     id="actualPrice"
-                    value={arePriceInputsLocked ? "" : formatPrice(formData.actualPrice || "")}
+                    value={!isCut && arePriceInputsLocked ? "" : formatPrice(formData.actualPrice || "")}
                     onChange={(event) => handlePriceChange("actualPrice", event.target.value.replace(/,/g, ""))}
-                    disabled={arePriceInputsLocked}
+                    disabled={arePriceInputsLocked || isCut}
                 />
             </FormField>}
         </>
@@ -3790,11 +3842,11 @@ function ClientFormContent({
     };
     const confirmEndDateChange = () => {
         if (!pendingEndDateChange) return;
-        const { endDate, answer: { kind, decisionKey }, draftSignature } = pendingEndDateChange;
+        const { endDate, answer: { kind, decisionKey, sessionCut }, draftSignature } = pendingEndDateChange;
         if (!isClientEndDateChangeDecisionKind(kind) || decisionKey === null) return;
         setPendingEndDateChange(null);
         if (endDateDraftSignature !== draftSignature) return;
-        void handleSubmit(undefined, undefined, undefined, { endDate, decision: { kind, decisionKey }, draftSignature });
+        void handleSubmit(undefined, undefined, undefined, { endDate, decision: { kind, decisionKey }, draftSignature, sessionCut });
     };
     const answer = pendingEndDateChange?.answer;
     const slide = answer?.kind === "SLIDE" ? answer : null;
@@ -3845,6 +3897,7 @@ function ClientFormContent({
             onOpenChange={closeEndDateChange}
             data-component={`${base}_end-date-change-preview`}
             preview={answer?.preview ?? null}
+            sessionCut={answer?.sessionCut}
             confirmBusy={isSubmitting}
             onConfirm={answer?.kind === "TRIM" || answer?.kind === "EXTEND" ? confirmEndDateChange : undefined}
         />

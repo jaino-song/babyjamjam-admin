@@ -1,5 +1,5 @@
 import type { ClientFormData } from "@/features/clients/types";
-import { isEndDateOnlyChange } from "../end-date-change";
+import { hasTrimPricingEdits, isEndDateOnlyChange } from "../end-date-change";
 
 const baseline: ClientFormData = {
     name: "고객",
@@ -31,5 +31,27 @@ describe("isEndDateOnlyChange", () => {
         { endDate: "" },
     ])("does not count %j as an end-date-only change", (fields) => {
         expect(isEndDateOnlyChange(baseline, { ...changed, ...fields })).toBe(false);
+    });
+});
+
+describe("hasTrimPricingEdits", () => {
+    const stored = { voucherClient: true, type: "A통합1형", fullPrice: "100", grant: "60", actualPrice: "40" };
+    const cases = [
+        ["voucherClient", false, true],
+        ["type", "A통합2형", true],
+        ["fullPrice", "90", false],
+        ["grant", "50", false],
+        ["actualPrice", "30", false],
+    ] as const;
+
+    it.each(cases)("checks a changed %s with and without a manual price edit", (field, value, blocksAutoFill) => {
+        const draft = { ...stored, [field]: value };
+        expect(hasTrimPricingEdits(stored, draft, true)).toBe(true);
+        expect(hasTrimPricingEdits(stored, draft, false)).toBe(blocksAutoFill);
+    });
+
+    it("allows unchanged prices, including unset prices displayed as empty", () => {
+        expect(hasTrimPricingEdits(stored, { ...stored }, true)).toBe(false);
+        expect(hasTrimPricingEdits({ ...stored, grant: null }, { ...stored, grant: "" }, true)).toBe(false);
     });
 });

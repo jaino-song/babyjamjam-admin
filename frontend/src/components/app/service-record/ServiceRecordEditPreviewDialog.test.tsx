@@ -782,6 +782,48 @@ const unchangedPreview = {
     contentChanges: { headerChanged: false, changedSessionIndexes: [] },
 };
 
+const sessionCut = {
+    duration: { before: 20, after: 18 },
+    fullPrice: { before: "1000000", after: "900000" },
+    grant: { before: "0", after: "0" },
+    actualPrice: { before: "1000000", after: "900000" },
+};
+
+describe("ServiceRecordEditPreviewDialog session cuts", () => {
+    it("lists only changed days and prices in the session count box, in order", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} preview={removalPreview} sessionCut={sessionCut} />);
+
+        const box = screen.getByRole("dialog").querySelector('[data-slot="session-count"]')!;
+        const rows = within(box as HTMLElement).getAllByRole("group");
+        expect(rows.map((row) => row.querySelector('[data-slot="change-label"]')?.textContent)).toEqual([
+            "회차 수", "서비스 일수", "총 서비스 금액", "본인부담금",
+        ]);
+        expect(rows[1]).toHaveTextContent("20일 → 18일");
+        expect(rows[2]).toHaveTextContent("1,000,000원 → 900,000원");
+        expect(rows[3]).toHaveTextContent("1,000,000원 → 900,000원");
+        expect(screen.queryByText("정부지원금")).not.toBeInTheDocument();
+    });
+
+    it("keeps only the session count when there is no session cut", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} preview={removalPreview} />);
+
+        const box = screen.getByRole("dialog").querySelector('[data-slot="session-count"]')!;
+        expect(box.querySelectorAll('[data-slot="change-row"]')).toHaveLength(1);
+        expect(box).toHaveTextContent("회차 수");
+        for (const label of ["서비스 일수", "총 서비스 금액", "정부지원금", "본인부담금"]) {
+            expect(screen.queryByText(label)).not.toBeInTheDocument();
+        }
+    });
+
+    it("uses a dash for a changed amount with a missing value", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} preview={removalPreview}
+            sessionCut={{ ...sessionCut, grant: { before: null, after: "0" }, actualPrice: { before: "1000000", after: null } }} />);
+
+        expect(screen.getByText("정부지원금").closest('[data-slot="change-row"]')).toHaveTextContent("- → 0원");
+        expect(screen.getByText("본인부담금").closest('[data-slot="change-row"]')).toHaveTextContent("1,000,000원 → -");
+    });
+});
+
 describe("ServiceRecordEditPreviewDialog for a shortened record", () => {
     it("shows a removed session as 삭제", () => {
         render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} preview={removalPreview} />);

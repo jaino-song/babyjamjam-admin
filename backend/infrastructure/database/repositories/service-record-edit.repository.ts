@@ -2328,6 +2328,8 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             where: { id: clientId, branchId, deletedAt: null },
             select: {
                 startDate: true, endDate: true, duration: true, fetalConfirmation: true,
+                fullPrice: true, grant: true, actualPrice: true,
+                originalDuration: true, originalFullPrice: true, originalGrant: true, originalActualPrice: true,
                 allowSaturdayService: true, allowSundayService: true, allowHolidayService: true,
             },
         });
@@ -2371,6 +2373,13 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 startDate: dateOnly(client.startDate),
                 endDate: dateOnly(client.endDate),
                 duration: client.duration,
+                fullPrice: client.fullPrice,
+                grant: client.grant,
+                actualPrice: client.actualPrice,
+                originalDuration: client.originalDuration,
+                originalFullPrice: client.originalFullPrice,
+                originalGrant: client.originalGrant,
+                originalActualPrice: client.originalActualPrice,
                 fetalConfirmation: client.fetalConfirmation,
                 allowSaturdayService: client.allowSaturdayService ?? false,
                 allowSundayService: client.allowSundayService ?? false,

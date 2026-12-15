@@ -659,5 +659,24 @@ export interface ClientEndDateChangePreview {
     } | null;
     /** Set for TRIM and EXTEND; may be set for REFUSED when the window shows blocking reasons. */
     preview: ServiceRecordEditPreviewView | null;
+    /** Set for a TRIM that will cut the client's days and amounts; null or absent otherwise. */
+    sessionCut?: {
+        duration: {
+            before: number;
+            after: number;
+        };
+        fullPrice: {
+            before: string | null;
+            after: string | null;
+        };
+        grant: {
+            before: string | null;
+            after: string | null;
+        };
+        actualPrice: {
+            before: string | null;
+            after: string | null;
+        };
+    } | null;
 }
 export {};

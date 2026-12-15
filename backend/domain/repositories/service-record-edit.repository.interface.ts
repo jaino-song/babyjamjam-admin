@@ -663,6 +663,13 @@ export interface ClientEndDateChangeFacts {
         startDate: string | null;
         endDate: string | null;
         duration: number | null;
+        fullPrice: string | null;
+        grant: string | null;
+        actualPrice: string | null;
+        originalDuration: number | null;
+        originalFullPrice: string | null;
+        originalGrant: string | null;
+        originalActualPrice: string | null;
         allowSaturdayService: boolean;
         allowSundayService: boolean;
         allowHolidayService: boolean;

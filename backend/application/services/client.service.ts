@@ -24,7 +24,13 @@ import {
 import { resolveEformsignDocDisplayStatus } from "application/utils/eformsign-doc-display-status";
 import { findMissingServiceRecordAlertsWithProgress } from "application/policies/missing-service-record-alert.policy";
 import { EformsignDocumentSnapshotService } from "application/services/eformsign-document-snapshot.service";
-import { ClientNoteService, type ContractInfoSnapshot } from "application/services/client-note.service";
+import { ClientNoteService } from "application/services/client-note.service";
+import {
+    readContractInfoInTransaction,
+    recordContractInfoChangeInTransaction,
+    type ContractInfoSnapshot,
+} from "application/services/client-contract-info-change";
+import { readClientCaseSessionCounts, reconcileClientSessionCut } from "application/services/client-session-cut";
 import {
     configuredServiceRecordTemplateIds,
     isServiceRecordEformsignDocument,
@@ -91,6 +97,7 @@ import {
 } from "domain/repositories/client.repository.interface";
 import { EformsignApiDocumentResponse } from "domain/repositories/eformsign.client.interface";
 import { normalizeClientPricing } from "domain/services/client-pricing";
+import { changedSessionCutFields } from "domain/services/client-session-cut";
 import { isoDateInKorea, type KrBusinessDayCalendar } from "domain/utils/business-days";
 import { withClientServiceDays } from "domain/utils/client-service-days";
 import {
@@ -247,6 +254,10 @@ export interface ClientWithEmployees extends Partial<ClientAllocationProjection>
     fullPrice: string | null;
     grant: string | null;
     actualPrice: string | null;
+    originalDuration: number | null;
+    originalFullPrice: string | null;
+    originalGrant: string | null;
+    originalActualPrice: string | null;
     readonly copaymentReceivedDate: string | null;
     startDate: Date | null;
     endDate: Date | null;
@@ -1101,22 +1112,7 @@ export class ClientService {
         before: ContractInfoSnapshot,
         actorUserId: string | null | undefined,
     ): Promise<void> {
-        if (!this.clientNoteService) return;
-        const after = await this.readContractInfoInTransaction(transaction, clientId);
-        if (!after) return;
-        const latestContract = (await findLatestContractSignalsByClientId(
-            transaction,
-            configuredServiceRecordTemplateIds(this.configService),
-            [clientId],
-        )).get(clientId);
-        await this.clientNoteService.recordContractInfoChangeInTransaction(transaction, {
-            branchId: branchid,
-            clientId,
-            latestContract,
-            before,
-            after,
-            actorUserId,
-        });
+        return recordContractInfoChangeInTransaction(transaction, this.clientNoteService, this.configService, branchid, clientId, before, actorUserId);
     }
 
     /** The client's contract fields (eformsign prefill) as stored inside the caller's transaction. */
@@ -1124,22 +1120,7 @@ export class ClientService {
         transaction: Prisma.TransactionClient,
         clientId: number,
     ): Promise<ContractInfoSnapshot | null> {
-        if (typeof transaction.client?.findUnique !== "function") return null;
-        return transaction.client.findUnique({
-            where: { id: clientId },
-            select: {
-                name: true,
-                phone: true,
-                address: true,
-                birthday: true,
-                startDate: true,
-                endDate: true,
-                duration: true,
-                fullPrice: true,
-                grant: true,
-                actualPrice: true,
-            },
-        });
+        return readContractInfoInTransaction(transaction, clientId);
     }
 
     private buildClientBadges(params: {
@@ -2070,6 +2051,10 @@ export class ClientService {
                     fullPrice: client.fullPrice,
                     grant: client.grant,
                     actualPrice: client.actualPrice,
+                    originalDuration: client.originalDuration,
+                    originalFullPrice: client.originalFullPrice,
+                    originalGrant: client.originalGrant,
+                    originalActualPrice: client.originalActualPrice,
                     copaymentReceivedDate: client.copaymentReceivedDate,
                     startDate: client.startDate,
                     endDate: client.endDate,
@@ -2572,6 +2557,7 @@ export class ClientService {
                         phone: true,
                         type: true,
                         duration: true,
+                        originalDuration: true,
                         fullPrice: true,
                         grant: true,
                         actualPrice: true,
@@ -2632,9 +2618,9 @@ export class ClientService {
             ) {
                 throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
             }
+            const scope = { branchId: branchid, clientId: id };
             const endDateChangeInput = {
-                branchId: branchid,
-                clientId: id,
+                ...scope,
                 currentClient,
                 requested,
                 calendar,
@@ -2653,6 +2639,17 @@ export class ClientService {
                 : await this.serviceRecordEndDateChangeService!.resolveInTransaction(transaction, {
                     ...endDateChangeInput, decision: params.endDateChange,
                 });
+            if ((currentClient.originalDuration != null || resolved?.kind === "TRIM") && changedSessionCutFields(currentClient, {
+                duration: params.duration !== undefined ? params.duration : currentClient.duration,
+                voucherClient: params.voucherClient !== undefined ? params.voucherClient : currentClient.voucherClient,
+                type: params.type !== undefined ? params.type : currentClient.type,
+                fullPrice: params.fullPrice !== undefined ? params.fullPrice : currentClient.fullPrice,
+                grant: params.grant !== undefined ? params.grant : currentClient.grant,
+                actualPrice: params.actualPrice !== undefined ? params.actualPrice : currentClient.actualPrice,
+            }).length > 0) {
+                throw new ConflictException(codeOnlyProblemBody("CLIENT_SESSION_CUT_FIELDS_LOCKED"));
+            }
+            const beforeCounts = await readClientCaseSessionCounts(transaction, scope);
             const endDateOnly = resolved != null && resolved.kind !== "SLIDE";
             const startDateUpdate = endDateOnly ? undefined : resolved?.startDate ?? requestedStartDate;
             const endDateUpdate = requestedEndDate;
@@ -2758,7 +2755,6 @@ export class ClientService {
             const snapshot = configured || (
                 lockedClient?.fetalConfirmation === "CONFIRMED" && (legacyAllocationWrite || lockedHasDateUpdate)
             ) ? (await loadClientAllocations(transaction, branchid, [id])).get(id) : undefined;
-            const scope = { branchId: branchid, clientId: id };
             const voucherClient = params.voucherClient ?? currentClient.voucherClient;
             if (configured && !voucherClient) allocationConflict("/voucherClient");
             // Self-pay pricing leaves the confirmed household and its ownership in place.
@@ -3082,7 +3078,7 @@ export class ClientService {
             let recordBecameComplete = false;
             const deferCompletion = () => { recordBecameComplete = true; };
             const syncedRecords = (await this.serviceRecordLifecycleService?.ensureAllForClient(
-                id, transaction, calendar, lockedBinding?.caseId, deferCompletion,
+                id, transaction, calendar, lockedBinding?.caseId, deferCompletion, { deferSessionCut: true },
             )) ?? [];
             // Lifecycle sync leaves finalized cases alone, so a date edit moves them here.
             if (lockedHasDateUpdate) {
@@ -3102,6 +3098,7 @@ export class ClientService {
                     });
                 }
             }
+            await reconcileClientSessionCut(transaction, scope, beforeCounts);
             if (
                 automationImpact
                 && automationImpact.availability === "available"

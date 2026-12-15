@@ -16,12 +16,18 @@ export interface PendingClientEndDateChange {
     answer: ClientEndDateChangePreview;
 }
 
+export type EndDateDecision = ClientEndDateChangeDecision & {
+    endDate: string;
+    sessionCut?: ClientEndDateChangePreview["sessionCut"];
+};
+
 interface PreviewInput {
     clientId: number;
     endDate: string;
     expectedEndDate: string | null;
     locale: Locale;
     isCurrent?: () => boolean;
+    getConfirmationBlock?: (answer: ClientEndDateChangePreview) => string | undefined;
 }
 
 type PreviewResult =
@@ -47,7 +53,9 @@ export function useClientEndDateChange() {
         setPending(value);
     }, []);
 
-    const request = useCallback(async ({ clientId, endDate, expectedEndDate, locale, isCurrent }: PreviewInput): Promise<PreviewResult> => {
+    const request = useCallback(async ({
+        clientId, endDate, expectedEndDate, locale, isCurrent, getConfirmationBlock,
+    }: PreviewInput): Promise<PreviewResult> => {
         const activeGeneration = ++generation.current;
         const stale = staleRef.current;
         staleRef.current = null;
@@ -73,6 +81,8 @@ export function useClientEndDateChange() {
             if (!isClientEndDateChangeDecisionKind(answer.kind) || answer.decisionKey === null) {
                 throw new Error("Preview is missing a confirmable decision");
             }
+            const blockMessage = getConfirmationBlock?.(answer);
+            if (blockMessage) return { status: "refused", message: blockMessage };
             updatePending({ endDate, answer });
             return { status: "pending" };
         } catch (error) {
@@ -84,13 +94,13 @@ export function useClientEndDateChange() {
         }
     }, [updatePending]);
 
-    const takeDecision = useCallback((): (ClientEndDateChangeDecision & { endDate: string }) | null => {
+    const takeDecision = useCallback((): EndDateDecision | null => {
         const value = pendingRef.current;
         if (!value) return null;
         updatePending(null);
-        const { kind, decisionKey } = value.answer;
+        const { kind, decisionKey, sessionCut } = value.answer;
         return isClientEndDateChangeDecisionKind(kind) && decisionKey !== null
-            ? { kind, decisionKey, endDate: value.endDate }
+            ? { kind, decisionKey, endDate: value.endDate, ...(sessionCut && { sessionCut }) }
             : null;
     }, [updatePending]);
 

@@ -52,6 +52,10 @@ export interface Client {
     fullPrice: string | null;
     grant: string | null;
     actualPrice: string | null;
+    originalDuration?: number | null;
+    originalFullPrice?: string | null;
+    originalGrant?: string | null;
+    originalActualPrice?: string | null;
     readonly copaymentReceivedDate?: string | null;
     startDate: string | null;
     endDate: string | null;
