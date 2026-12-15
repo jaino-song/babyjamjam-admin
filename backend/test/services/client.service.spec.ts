@@ -842,7 +842,7 @@ describe("ClientService", () => {
                 await w.withStartChange.update(branchId, 1, w.patch);
                 if (syncedN !== 10) {
                     expect(updateCase).toHaveBeenCalledWith({ where: { id: "case-1", branchId }, data: { requiredSessionCount: 10 } });
-                    expect(recompute).toHaveBeenCalledWith("case-1", prismaService, expect.anything());
+                    expect(recompute).toHaveBeenCalledWith("case-1", prismaService, expect.anything(), expect.objectContaining({ onFirstCompletion: expect.any(Function) }));
                 } else {
                     expect(updateCase).not.toHaveBeenCalled();
                     expect(recompute).not.toHaveBeenCalled();
@@ -879,8 +879,8 @@ describe("ClientService", () => {
                 expect(updateCase).toHaveBeenCalledWith({ where: { id: "case-2", branchId }, data: { requiredSessionCount: 12 } });
                 const { recompute } = serviceRecordLifecycleService;
                 expect(recompute).toHaveBeenCalledTimes(2);
-                expect(recompute).toHaveBeenCalledWith("case-1", prismaService, expect.anything());
-                expect(recompute).toHaveBeenCalledWith("case-2", prismaService, expect.anything());
+                expect(recompute).toHaveBeenCalledWith("case-1", prismaService, expect.anything(), expect.objectContaining({ onFirstCompletion: expect.any(Function) }));
+                expect(recompute).toHaveBeenCalledWith("case-2", prismaService, expect.anything(), expect.objectContaining({ onFirstCompletion: expect.any(Function) }));
             });
 
             it("propagates archive/apply failure and never runs lifecycle synchronization afterward", async () => {
@@ -2968,7 +2968,7 @@ describe("ClientService", () => {
                 expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
                 expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
                 expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledTimes(1);
-                expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(1, prismaService, expect.anything());
+                expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(1, prismaService, expect.anything(), undefined, expect.any(Function));
                 expect(callOrder(prismaService.client.updateMany))
                     .toBeLessThan(callOrder(serviceRecordLifecycleService.ensureAllForClient));
             });
@@ -3342,7 +3342,7 @@ describe("ClientService", () => {
                 expect((holidayCalendar.forBranch as jest.Mock).mock.invocationCallOrder[0]!)
                     .toBeLessThan((prismaService.$transaction as jest.Mock).mock.invocationCallOrder[0]!);
                 expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(
-                    existingClient.id, expect.anything(), calendar,
+                    existingClient.id, expect.anything(), calendar, undefined, expect.any(Function),
                 );
             });
 
@@ -5607,7 +5607,7 @@ describe("ClientService", () => {
                     expect(tx.service_record_case.update).toHaveBeenCalledWith({
                         where: { id: caseId, branchId }, data: { requiredSessionCount: 18 },
                     });
-                    expect(serviceRecordLifecycleService.recompute).toHaveBeenCalledWith(caseId, tx, KR_BUILTIN_CALENDAR);
+                    expect(serviceRecordLifecycleService.recompute).toHaveBeenCalledWith(caseId, tx, KR_BUILTIN_CALENDAR, expect.objectContaining({ onFirstCompletion: expect.any(Function) }));
                     expect(applyInTransaction).not.toHaveBeenCalled();
                 });
 
@@ -5914,7 +5914,7 @@ describe("ClientService", () => {
                 const rows = await service.findAll(branchId);
 
                 expect(rows.map((row) => row.servicePeriodMismatch)).toEqual(clients.map(() => true));
-                expect(prismaService.service_record_case.findMany).toHaveBeenCalledTimes(2); // Includes the existing finalized read.
+                expect(prismaService.service_record_case.findMany).toHaveBeenCalledTimes(3); // Finalized, mismatch, and completion reads.
                 expect(prismaService.service_record_day.findMany).toHaveBeenCalledTimes(1);
             });
 
@@ -7082,12 +7082,17 @@ describe("ClientService", () => {
             candidate(2, "terminated", "2026-12-03", "2026-12-17"),
         ];
 
-        let getStats: jest.SpiedFunction<ClientService["getStats"]>;
+        let getStatsWithRecordCompletion: jest.SpiedFunction<ClientService["getStatsWithRecordCompletion"]>;
         let fullRecords: ClientEntity[];
 
         beforeEach(() => {
             jest.useFakeTimers().setSystemTime(now);
-            getStats = jest.spyOn(service, "getStats").mockResolvedValue(stats);
+            getStatsWithRecordCompletion = jest.spyOn(
+                service as unknown as {
+                    getStatsWithRecordCompletion: ClientService["getStatsWithRecordCompletion"];
+                },
+                "getStatsWithRecordCompletion",
+            ).mockResolvedValue({ stats, recordCompletion: new Map() });
             jest.mocked(holidayCalendar.forBranch).mockResolvedValue(branchCalendar2026([]));
             clientRepository.findDashboardDueCandidates.mockResolvedValue(candidates);
             fullRecords = candidates.map((row) => ClientMapper.toDomain({
@@ -7103,7 +7108,7 @@ describe("ClientService", () => {
         });
 
         afterEach(() => {
-            getStats.mockRestore();
+            getStatsWithRecordCompletion.mockRestore();
             jest.useRealTimers();
         });
 
@@ -7120,7 +7125,7 @@ describe("ClientService", () => {
                 limit: 50,
                 totalPages: 1,
             });
-            expect(getStats).toHaveBeenCalledWith(branchId);
+            expect(getStatsWithRecordCompletion).toHaveBeenCalledWith(branchId, now);
             expect(clientRepository.findDashboardDueCandidates).toHaveBeenCalledWith(branchId, now);
             expect(result.data.map((row) => row.servicePeriodMismatch)).toEqual([false, false, false, false, false, false]);
             expect(result.data.map(({ id, due }) => ({ id, due }))).toEqual([
@@ -7161,6 +7166,7 @@ describe("ClientService", () => {
         it("returns the client list row with its due information", async () => {
             listClientsPaginatedUsecase.execute.mockResolvedValue({
                 data: fullRecords.filter((client) => client.id === 6),
+                recordCompletion: new Map(),
                 total: 1,
                 page: 1,
                 limit: 10,
@@ -7585,6 +7591,7 @@ describe("ClientService", () => {
             const repositoryPrisma = {
                 client: { findMany: jest.fn(findManyFrom(clients)) },
                 eformsign_doc: { findMany: jest.fn(findManyFrom(docs)) },
+                service_record_case: prismaService.service_record_case,
                 $queryRawUnsafe: jest.fn().mockResolvedValue([{ exists: true }]),
             };
             const realRepository = new SbClientRepository(repositoryPrisma as unknown as PrismaService);
@@ -7803,6 +7810,43 @@ describe("ClientService", () => {
                 }),
             });
         });
+        it("applies system completion after the contract mismatch snapshot", async () => {
+            const noteService = createServiceWith({ clientNoteService: new ClientNoteService() });
+            const clientNote = withClientNotes([]);
+            const existing = createClientEntity();
+            const snapshot = { ...existing, name: "QA-완료" };
+            let storedEnd = snapshot.endDate;
+            findClientByIdUsecase.execute.mockResolvedValue(existing);
+            prismaService.eformsign_doc.findMany.mockResolvedValue([completedContract]);
+            prismaService.client.findUnique.mockImplementation(async ({ select }) => {
+                if (select && !("id" in select) && "actualPrice" in select) {
+                    return { ...snapshot, endDate: storedEnd };
+                }
+                return Object.keys(select ?? {}).join() === "eDocId" ? { eDocId: null } : null;
+            });
+            serviceRecordLifecycleService.ensureAllForClient.mockImplementationOnce(async (
+                _id: number, _tx: unknown, _calendar: unknown, _caseId: unknown, onComplete: () => void,
+            ) => {
+                onComplete();
+                return [];
+            });
+            const completion = jest.fn(async () => {
+                storedEnd = new Date("2026-12-03T00:00:00Z");
+                return true;
+            });
+            Object.assign(serviceRecordLifecycleService, {
+                applyCompletionInTransaction: completion,
+                dispatchCompletionMessages: jest.fn(),
+            });
+
+            await noteService.update(branchId, 1, { name: "QA-완료" });
+
+            expect(completion).toHaveBeenCalledWith(prismaService, { branchId, clientId: 1 });
+            const changes = clientNote.create.mock.calls[0]?.[0].data.changes ?? [];
+            expect(changes).not.toEqual(expect.arrayContaining([expect.objectContaining({ field: "endDate" })]));
+            expect(clientNote.create.mock.invocationCallOrder[0]).toBeLessThan(completion.mock.invocationCallOrder[0]!);
+        });
+
         it("records the new end date on a note when a completed-contract client's service is terminated", async () => {
             jest.useFakeTimers().setSystemTime(new Date("2026-10-05T03:00:00Z"));
             try {
@@ -9617,6 +9661,7 @@ describe("ClientService", () => {
             const mockClients = [createClientEntity()];
             const paginatedResult = {
                 data: mockClients,
+                recordCompletion: new Map(),
                 total: 1,
                 page: 1,
                 limit: 10,
@@ -9628,7 +9673,7 @@ describe("ClientService", () => {
             const result = await service.findAllPaginated(branchId, 1, 10, "Test");
 
             // Assert
-            expect(listClientsPaginatedUsecase.execute).toHaveBeenCalledWith(branchId, 1, 10, "Test");
+            expect(listClientsPaginatedUsecase.execute).toHaveBeenCalledWith(branchId, 1, 10, "Test", undefined, expect.any(Date));
             expect(result.data).toHaveLength(1);
             expect(result.data[0]?.servicePeriodMismatch).toBe(false);
             expect(result.total).toBe(1);
@@ -9639,6 +9684,7 @@ describe("ClientService", () => {
         it("passes the selected client tab through to the paginated use case", async () => {
             const paginatedResult = {
                 data: [createClientEntity()],
+                recordCompletion: new Map(),
                 total: 1,
                 page: 1,
                 limit: 10,
@@ -9654,6 +9700,7 @@ describe("ClientService", () => {
                 10,
                 "Kim",
                 "active",
+                expect.any(Date),
             );
         });
 
@@ -9661,6 +9708,7 @@ describe("ClientService", () => {
             // Arrange
             const paginatedResult = {
                 data: [],
+                recordCompletion: new Map(),
                 total: 0,
                 page: 1,
                 limit: 10,

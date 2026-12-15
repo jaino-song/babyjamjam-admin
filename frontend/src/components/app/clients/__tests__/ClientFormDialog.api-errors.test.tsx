@@ -615,12 +615,18 @@ describe("ClientFormDialog API errors", () => {
   });
 
   it.each([
-    ["transport", new Error("transport failed")],
+    ["transport", new Error("transport failed"),
+      "에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.", false],
     ["server problem", { response: { status: 500, data: createProblemDetails({
       code: "INTERNAL_ERROR", requestId: "req-unknown", outcome: "UNKNOWN",
-    }) } }],
-  ])("keeps an unknown %s mutation outcome blocked after edits", async (_kind, failure) => {
+    }) } }, "요청을 처리하는 중 예상하지 못한 문제가 발생했어요.", true],
+  ] as const)("keeps an unknown %s mutation outcome blocked after edits", async (_kind, failure, message, showGuidance) => {
     mockCreateClientMutateAsync.mockRejectedValue(failure);
+    const guidance = "다시 실행하기 전에 작업 상태를 확인해 주세요.";
+    const expectErrorCopy = () => {
+      expect(screen.getAllByText(message)).toHaveLength(1);
+      expect(screen.queryAllByText(guidance)).toHaveLength(showGuidance ? 1 : 0);
+    };
 
     render(<ClientFormDialog open onClose={jest.fn()} />);
     await flushOpenEffect();
@@ -629,11 +635,12 @@ describe("ClientFormDialog API errors", () => {
     const submitButton = screen.getByRole("button", { name: "생성" });
     await waitFor(() => expect(submitButton).toBeEnabled());
     fireEvent.click(submitButton);
-    expect(await screen.findByText("다시 실행하기 전에 작업 상태를 확인해 주세요.")).toBeInTheDocument();
+    await screen.findByText(message);
+    expectErrorCopy();
     expect(submitButton).toBeDisabled();
 
     fireEvent.change(screen.getByLabelText(/이름/), { target: { value: "김길동" } });
-    expect(screen.getByText("다시 실행하기 전에 작업 상태를 확인해 주세요.")).toBeInTheDocument();
+    expectErrorCopy();
     expect(submitButton).toBeDisabled();
     fireEvent.click(submitButton);
     expect(mockCreateClientMutateAsync).toHaveBeenCalledTimes(1);

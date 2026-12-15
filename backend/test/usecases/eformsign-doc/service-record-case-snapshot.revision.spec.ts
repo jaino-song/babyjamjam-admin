@@ -12,6 +12,10 @@ describe("revised service-record snapshot boundary", () => {
         const usecase = new CreateAndSendServiceRecordSnapshotUsecase(
             { createDocument } as never,
             {
+                system_setting: { findUnique: async ({ where: { key } }: { where: { key: string } }) => {
+                    if (key !== "service_record_in_house_cutoff_at") throw new Error("Unexpected system setting read");
+                    return null;
+                } },
                 service_record_case: {
                     findUnique: jest.fn().mockResolvedValue({
                         branchId: "branch-1",

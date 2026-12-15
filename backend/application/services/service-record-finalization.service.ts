@@ -38,7 +38,12 @@ import {
     type ServiceRecordRevisionDocumentState,
 } from "domain/repositories/service-record-edit.repository.interface";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
+import { getCompletedClientServiceRecordDueAt, getServiceRecordTokenExpiresAt } from "domain/constants/service-record-link-message";
+import { countableServiceRecordCaseWhere, openServiceRecordCaseWhere } from "domain/repositories/client-record-completion";
 import type { KrBusinessDayCalendar } from "domain/utils/business-days";
+import { clientRecordCompletionRuleApplies } from "domain/value-objects/service-status.vo";
+import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
+import { readServiceRecordCutoff } from "./service-record-cutoff";
 
 const CASE_BATCH_SIZE = 10;
 const MAX_RETRY_DELAY_MS = 6 * 60 * 60 * 1000;
@@ -443,12 +448,25 @@ export class ServiceRecordFinalizationService {
         private readonly editRepository?: IServiceRecordEditRepository,
     ) {}
 
+    async backfillCompletedClients(referenceDate = new Date()): Promise<number> {
+        return this.lifecycleService.backfillCompletedClients(referenceDate);
+    }
+
     async processDueCases(referenceDate = new Date(), limit = CASE_BATCH_SIZE): Promise<number> {
         await this.recoverStaleFinalizations(referenceDate);
         await this.completeReviewedCases(limit * 5);
         await this.promoteEligibleCases(referenceDate, limit * 5);
-        const candidates = await this.prisma.service_record_case.findMany({
+        let cutoff: Date | null;
+        try {
+            cutoff = await readServiceRecordCutoff(this.prisma);
+        } catch (error) {
+            this.logger.error("Service record finalization could not read the in-house cutoff");
+            captureServiceRecordError(error, { operation: "auto-finalize", handled: true });
+            return 0;
+        }
+        const readPage = (cursor?: string) => this.prisma.service_record_case.findMany({
             where: {
+                ...(cutoff ? { createdAt: { lt: cutoff } } : {}),
                 snapshotChunks: { none: { status: "MANUAL_REVIEW" } },
                 AND: [CLIENT_NOT_TOMBSTONED, CASE_BABY_NOT_RETIRED],
                 OR: [
@@ -462,15 +480,33 @@ export class ServiceRecordFinalizationService {
             select: {
                 id: true,
                 branchId: true,
+                clientId: true,
+                client: { select: { endDate: true } },
+                completedAt: true,
                 finalizationAttempts: true,
                 status: true,
                 nextAttemptAt: true,
                 finalizationStartedAt: true,
                 lastError: true,
             },
-            orderBy: [{ finalizationDueAt: "asc" }, { updatedAt: "asc" }],
+            orderBy: [{ finalizationDueAt: "asc" }, { updatedAt: "asc" }, { id: "asc" }],
+            ...(cursor === undefined ? {} : { cursor: { id: cursor }, skip: 1 }),
             take: limit,
         });
+        const candidates: Awaited<ReturnType<typeof readPage>> = [];
+        let cursor: string | undefined;
+        // Deferred clients must not fill the batch and starve due cases behind them.
+        while (candidates.length < limit) {
+            const page = await readPage(cursor);
+            for (const record of page) {
+                if (await this.isCompletionDue(this.prisma, record, referenceDate)) {
+                    candidates.push(record);
+                    if (candidates.length === limit) break;
+                }
+            }
+            if (page.length < limit) break;
+            cursor = page.at(-1)?.id;
+        }
 
         let finalizedCount = 0;
         for (const candidate of candidates) {
@@ -548,6 +584,46 @@ export class ServiceRecordFinalizationService {
         return finalizedCount;
     }
 
+    private async isCompletionDue(
+        db: Prisma.TransactionClient,
+        record: {
+            id: string;
+            branchId: string;
+            clientId: number | null;
+            completedAt: Date | null;
+            client?: { endDate: Date | null } | null;
+        },
+        referenceDate: Date,
+    ): Promise<boolean> {
+        if (typeof record.clientId !== "number") return true;
+        const scope = { branchId: record.branchId, clientId: record.clientId };
+        const latch = await readClientRecordCompletionLatch(db, scope);
+        if (latch) {
+            const payload = latch.afterPayload;
+            const value = payload && typeof payload === "object" && !Array.isArray(payload)
+                ? payload["completedAt"]
+                : null;
+            const completedAt = typeof value === "string" ? Date.parse(value) : NaN;
+            // Backfill can write the latch days after the actual completion.
+            return Number.isFinite(completedAt)
+                && getCompletedClientServiceRecordDueAt(new Date(completedAt)) <= referenceDate;
+        }
+
+        const endDate = record.client?.endDate ?? null;
+        if (!record.completedAt || !endDate || !clientRecordCompletionRuleApplies(endDate)) return true;
+        if (getServiceRecordTokenExpiresAt(endDate) <= referenceDate) return true;
+
+        const openSibling = await db.service_record_case.findFirst({
+            where: {
+                ...scope,
+                id: { not: record.id },
+                AND: [countableServiceRecordCaseWhere(), openServiceRecordCaseWhere()],
+            },
+            select: { id: true },
+        });
+        return openSibling === null;
+    }
+
     private async isClientTombstoned(caseId: string): Promise<boolean> {
         const tombstoned = await this.prisma.service_record_case.count({
             where: { id: caseId, ...CLIENT_TOMBSTONED },
@@ -604,10 +680,11 @@ export class ServiceRecordFinalizationService {
                     id: string;
                     branchId: string;
                     clientId: number | null;
+                    completedAt: Date | null;
                     status: string;
                     nextAttemptAt: Date | null;
                     finalizationAttempts: number;
-                    client?: { deletedAt: Date | null } | null;
+                    client?: { deletedAt: Date | null; endDate: Date | null } | null;
                     baby?: { active: boolean } | null;
                 } | null>;
             } | undefined;
@@ -676,6 +753,15 @@ export class ServiceRecordFinalizationService {
                 }
             }
 
+            const cutoff = await readServiceRecordCutoff(tx);
+            if (cutoff) {
+                const registration = await tx.service_record_case.findUniqueOrThrow({
+                    where: { id: caseId },
+                    select: { createdAt: true },
+                });
+                if (registration.createdAt >= cutoff) return { claimed: false, attempts: 0 };
+            }
+
             const current = await caseDelegate.findUnique({
                 where: { id: caseId },
                 select: {
@@ -685,7 +771,8 @@ export class ServiceRecordFinalizationService {
                     status: true,
                     nextAttemptAt: true,
                     finalizationAttempts: true,
-                    client: { select: { deletedAt: true } },
+                    completedAt: true,
+                    client: { select: { deletedAt: true, endDate: true } },
                     baby: { select: { active: true } },
                 },
             });
@@ -706,6 +793,10 @@ export class ServiceRecordFinalizationService {
                     && current.status !== SERVICE_RECORD_CASE_STATUS.FINALIZATION_FAILED
                 )
             ) {
+                return { claimed: false, attempts: 0 };
+            }
+            // Recheck under the client write lock before claiming or freezing an INITIAL generation.
+            if (!await this.isCompletionDue(tx, current, referenceDate)) {
                 return { claimed: false, attempts: 0 };
             }
 

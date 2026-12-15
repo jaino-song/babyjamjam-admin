@@ -1,3 +1,4 @@
+import { lockMessageAutomationBranch, MESSAGE_AUTOMATION_TRANSACTION_OPTIONS } from "./message-automation-branch-lock.service";
 import {
     Injectable,
     Logger,
@@ -322,7 +323,8 @@ export class ServiceRecordEntryService {
         // recompute never reads it through the root client while this
         // transaction holds a pooled connection and the service-record locks.
         const calendar = await this.holidayCalendar.forBranch(ctx.branchId, { fresh: true });
-        const updated = await this.prisma.$transaction(async (tx) => {
+        let completedClientId: number | undefined;
+        const updated = await this.withCompletionBranchLock(ctx.branchId, async (tx, beforeClientCompletion) => {
             const schedule = tx.employee_schedule?.findUnique
                 ? await tx.employee_schedule.findUnique({
                     where: { id: ctx.scheduleId },
@@ -415,9 +417,14 @@ export class ServiceRecordEntryService {
                 data: { ...dto, version: { increment: 1 } },
             });
             await this.saveLegacyHeader(tx, ctx, record, dto);
-            await this.lifecycleService.recompute(record.id, tx, calendar);
+            await this.lifecycleService.recompute(record.id, tx, calendar, {
+                preserveVersion: false, beforeClientCompletion, onClientLatched: (id) => { completedClientId = id; },
+            });
             return aggregate;
         });
+        if (completedClientId !== undefined) {
+            await this.lifecycleService.dispatchCompletionMessages(ctx.branchId, completedClientId);
+        }
         return this.headerFromCase(updated);
     }
 
@@ -444,7 +451,10 @@ export class ServiceRecordEntryService {
         // transaction opens, so a holiday edit is honoured at once.
         const calendar = await this.holidayCalendar.forBranch(ctx.branchId, { fresh: true });
         let lockedEditOutcome: "edited" | "unchanged" | null = null;
-        const { saved, fitTarget, realignedPlanEnd } = await this.prisma.$transaction(async (tx) => {
+        let completedClientId: number | undefined;
+        const onClientLatched = (clientId: number) => { completedClientId = clientId; };
+        const { saved, fitTarget, realignedPlanEnd } = await this.withCompletionBranchLock(ctx.branchId, async (tx, beforeClientCompletion) => {
+            lockedEditOutcome = null;
             const schedule = await this.lockEntrySchedule(tx, ctx, aggregate.id, [sessionIndex, sessionIndex - 1]);
             const record = await tx.service_record_case.findUnique({ where: { id: aggregate.id } });
             const employeeName = await this.assertTokenStillValid(tx, ctx, aggregate.id)
@@ -701,7 +711,7 @@ export class ServiceRecordEntryService {
                 });
                 lockedEditOutcome = "edited";
                 await writeAlignedVector();
-                await this.lifecycleService.recompute(record.id, tx, calendar, { preserveVersion: !dateChanged });
+                await this.lifecycleService.recompute(record.id, tx, calendar, { preserveVersion: !dateChanged, onClientLatched, beforeClientCompletion });
                 return { saved: editedRow, fitTarget, realignedPlanEnd };
             }
 
@@ -758,9 +768,14 @@ export class ServiceRecordEntryService {
             await writeAlignedVector();
             await this.lifecycleService.recompute(record.id, tx, calendar, {
                 preserveVersion: !dateChanged && existing?.locked === lock,
+                onClientLatched,
+                beforeClientCompletion,
             });
             return { saved: row, fitTarget, realignedPlanEnd };
         });
+        if (completedClientId !== undefined) {
+            await this.lifecycleService.dispatchCompletionMessages(ctx.branchId, completedClientId);
+        }
         if (lockedEditOutcome === "edited") {
             this.logger.log(`Service-record session ${sessionIndex} edited after submit for case ${aggregate.id}`);
         } else if (lock && lockedEditOutcome === null) {
@@ -795,6 +810,7 @@ export class ServiceRecordEntryService {
                 this.logger.log({ caseId, oldEndDate, newEndDate: result.endDate });
             }
             if (!result.changed) return;
+            if (result.clientLatched) await this.lifecycleService.dispatchCompletionMessages(branchId, clientId);
 
             for (const scheduleId of result.scheduleIds) {
                 try {
@@ -848,7 +864,7 @@ export class ServiceRecordEntryService {
     async deleteSession(ctx: ServiceRecordTokenContext, sessionIndex: number) {
         const aggregate = await this.resolveCase(ctx);
         const calendar = await this.holidayCalendar.forBranch(ctx.branchId, { fresh: true });
-        await this.prisma.$transaction(async (tx) => {
+        await this.withCompletionBranchLock(ctx.branchId, async (tx, beforeClientCompletion) => {
             const schedule = await this.lockEntrySchedule(tx, ctx, aggregate.id, [sessionIndex]);
             const record = await tx.service_record_case.findUnique({ where: { id: aggregate.id } });
             await this.assertTokenStillValid(tx, ctx, aggregate.id);
@@ -891,7 +907,7 @@ export class ServiceRecordEntryService {
                 },
             });
             await tx.service_record_day.delete({ where: { id: row.id, branchId: ctx.branchId } });
-            await this.lifecycleService.recompute(record.id, tx, calendar);
+            await this.lifecycleService.recompute(record.id, tx, calendar, { preserveVersion: false, beforeClientCompletion });
         });
         this.logger.log(`Service-record session ${sessionIndex} deleted for case ${aggregate.id}`);
         return { deleted: true, sessionIndex };
@@ -901,7 +917,7 @@ export class ServiceRecordEntryService {
     async finalize(ctx: ServiceRecordTokenContext) {
         const record = await this.resolveCase(ctx);
         const calendar = await this.holidayCalendar.forBranch(ctx.branchId, { fresh: true });
-        const updated = await this.prisma.$transaction(async (tx) => {
+        const updated = await this.withCompletionBranchLock(ctx.branchId, async (tx, beforeClientCompletion) => {
             if (typeof record.clientId === "number") {
                 await this.lockCaseWriteSet(tx, {
                     branchId: ctx.branchId, clientId: record.clientId, caseId: record.id,
@@ -909,7 +925,7 @@ export class ServiceRecordEntryService {
                 });
             }
             await this.assertTokenStillValid(tx, ctx, record.id);
-            return this.lifecycleService.recompute(record.id, tx, calendar);
+            return this.lifecycleService.recompute(record.id, tx, calendar, { preserveVersion: false, beforeClientCompletion });
         });
         const documentIds = await this.prisma.eformsign_doc.findMany({
             where: { branchId: ctx.branchId, serviceRecordCaseId: record.id, documentKind: "service_record_snapshot" },
@@ -924,6 +940,24 @@ export class ServiceRecordEntryService {
             chunkCount: documentIds.length,
             documentIds: documentIds.map((document) => document.documentId),
         };
+    }
+
+    private async withCompletionBranchLock<T>(
+        branchId: string,
+        work: (tx: Prisma.TransactionClient, beforeClientCompletion?: () => void) => Promise<T>,
+    ): Promise<T> {
+        const needsBranchLock = new Error("Client completion requires the message automation branch lock");
+        try {
+            return await this.prisma.$transaction((tx) => work(tx, () => { throw needsBranchLock; }));
+        } catch (error) {
+            if (error !== needsBranchLock) throw error;
+        }
+        // Roll back before waiting for the branch lock. Completion then rechecks
+        // its inputs with the same branch-before-client lock order as dispatch.
+        return this.prisma.$transaction(async (tx) => {
+            await lockMessageAutomationBranch(tx, branchId);
+            return work(tx);
+        }, MESSAGE_AUTOMATION_TRANSACTION_OPTIONS);
     }
 
     private async lockCaseWriteSet(

@@ -5,6 +5,7 @@ import {
     summarizeErrorForLog,
     normalizeApiError,
     resolveProblemPresentation,
+    isMutationFailureMessage,
     type ProblemError,
     type ProblemOutcome,
 } from "@babyjamjam/shared";
@@ -880,7 +881,7 @@ function EmployeeFormContent({
                             ))}
                         </ul>
                     ) : null}
-                    {error.outcome === "UNKNOWN" ? (
+                    {error.outcome === "UNKNOWN" && !isMutationFailureMessage(error.message) ? (
                         <p>{problemPresentation.checkStatus}</p>
                     ) : null}
                     {error.requestId ? (

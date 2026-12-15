@@ -4,6 +4,8 @@ import {
 import { BadRequestException, ConflictException, Injectable, Optional } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { createHash, randomBytes } from "crypto";
+import { lockClientForScheduleWrite } from "application/policies/employee-schedule-invariants.policy";
+import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { runSystemScope } from "infrastructure/tenant/run-system-scope";
 import { tenantContextStore } from "infrastructure/tenant/tenant-context.store";
@@ -308,7 +310,8 @@ export class ServiceRecordTokenService {
     private async persistLink(params: ServiceRecordLinkTokenParams, activate: boolean, transaction?: Prisma.TransactionClient): Promise<{ linkToken: string }> {
         const persist = async (tx: Prisma.TransactionClient) => {
             const current = await this.currentProvider(params, tx, { lockCase: true, throwOnFinalized: true });
-            if (!current || current.phoneHash !== this.hash(this.normalizePhone(params.expectedPhone))) {
+            if (!current || current.phoneHash !== this.hash(this.normalizePhone(params.expectedPhone))
+                || await readClientRecordCompletionLatch(tx, { branchId: params.branchId, clientId: current.clientId })) {
                 throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
             }
 
@@ -359,7 +362,8 @@ export class ServiceRecordTokenService {
     ): Promise<{ linkToken: string } | null> {
         const reuse = async (tx: Prisma.TransactionClient) => {
             const current = await this.currentProvider(params, tx, { lockCase: true });
-            if (!current || current.phoneHash !== this.hash(this.normalizePhone(params.expectedPhone))) return null;
+            if (!current || current.phoneHash !== this.hash(this.normalizePhone(params.expectedPhone))
+                || await readClientRecordCompletionLatch(tx, { branchId: params.branchId, clientId: current.clientId })) return null;
             await this.usesBackfilledScalarCredential(tx, params, current);
             const where = {
                 ...await this.credentialScope(tx, params, current),
@@ -395,7 +399,8 @@ export class ServiceRecordTokenService {
                 || candidate.scheduleId !== params.scheduleId || candidate.employeeId !== params.employeeId) return false;
 
             const current = await this.currentProvider(params, tx, { lockCase: true });
-            if (!current || current.phoneHash !== expectedPhoneHash) return false;
+            if (!current || current.phoneHash !== expectedPhoneHash
+                || await readClientRecordCompletionLatch(tx, { branchId: params.branchId, clientId: current.clientId })) return false;
             await this.usesBackfilledScalarCredential(tx, params, current);
             const scope = await this.credentialScope(tx, params, current);
             const record = await tx.service_record_token.findFirst({
@@ -696,13 +701,16 @@ export class ServiceRecordTokenService {
     }
 
     async extendExpiryForSchedule(scheduleId: number, newExpiresAt: Date, tx?: Prisma.TransactionClient): Promise<void> {
-        const db = tx ?? this.prismaService;
-        const schedule = await db.employee_schedule.findUnique({ where: { id: scheduleId }, select: { branchId: true } });
-        if (!schedule?.branchId) return;
-        await db.service_record_token.updateMany({
-            where: { scheduleId, branchId: schedule.branchId, active: true, revokedAt: null },
-            data: { expiresAt: newExpiresAt },
-        });
+        const write = async (db: Prisma.TransactionClient) => {
+            const schedule = await db.employee_schedule.findUnique({ where: { id: scheduleId }, select: { branchId: true, clientId: true } });
+            if (!schedule?.branchId || !await this.mayUpdateExpiry(db, schedule.branchId, schedule.clientId)) return;
+            await db.service_record_token.updateMany({
+                where: { scheduleId, branchId: schedule.branchId, active: true, revokedAt: null },
+                data: { expiresAt: newExpiresAt },
+            });
+        };
+        if (tx || typeof this.prismaService.$transaction !== "function") await write(tx ?? this.prismaService);
+        else await this.prismaService.$transaction(write);
     }
 
     async extendExpiryForCase(
@@ -711,20 +719,29 @@ export class ServiceRecordTokenService {
         tx?: Prisma.TransactionClient,
         options: { onlyRaise?: boolean } = {},
     ): Promise<void> {
-        const db = tx ?? this.prismaService;
-        const record = await db.service_record_case.findUnique({ where: { id: serviceRecordCaseId }, select: { branchId: true } });
-        if (!record) return;
-        await db.service_record_token.updateMany({
-            where: {
-                serviceRecordCaseId,
-                branchId: record.branchId,
-                active: true,
-                revokedAt: null,
-                // onlyRaise: an earlier end date must not cut short a link already sent.
-                ...(options.onlyRaise ? { expiresAt: { lt: newExpiresAt } } : {}),
-            },
-            data: { expiresAt: newExpiresAt },
-        });
+        const write = async (db: Prisma.TransactionClient) => {
+            const record = await db.service_record_case.findUnique({ where: { id: serviceRecordCaseId }, select: { branchId: true, clientId: true } });
+            if (!record || !await this.mayUpdateExpiry(db, record.branchId, record.clientId)) return;
+            await db.service_record_token.updateMany({
+                where: {
+                    serviceRecordCaseId,
+                    branchId: record.branchId,
+                    active: true,
+                    revokedAt: null,
+                    // onlyRaise: an earlier end date must not cut short a link already sent.
+                    ...(options.onlyRaise ? { expiresAt: { lt: newExpiresAt } } : {}),
+                },
+                data: { expiresAt: newExpiresAt },
+            });
+        };
+        if (tx || typeof this.prismaService.$transaction !== "function") await write(tx ?? this.prismaService);
+        else await this.prismaService.$transaction(write);
+    }
+
+    private async mayUpdateExpiry(db: Prisma.TransactionClient, branchId: string, clientId: number | null): Promise<boolean> {
+        if (clientId == null) return true;
+        if (typeof db.$queryRaw === "function" && !await lockClientForScheduleWrite(db, branchId, clientId)) return false;
+        return !await readClientRecordCompletionLatch(db, { branchId, clientId });
     }
 
     /**

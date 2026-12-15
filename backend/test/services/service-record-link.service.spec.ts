@@ -172,6 +172,18 @@ describe("ServiceRecordLinkService", () => {
         ...overrides,
     });
 
+    const completionFixture = () => {
+        const now = new Date("2026-12-09T03:00:00Z");
+        const startDate = new Date("2026-12-01");
+        const endDate = new Date("2026-12-20");
+        const schedule = createSchedule({
+            startDate, endDate,
+            client: { ...createSchedule().client, startDate, endDate, serviceStatus: "active" },
+        });
+        const record = { id: "case-1", clientId: schedule.clientId, status: "IN_PROGRESS", completedAt: now };
+        return { now, schedule, record };
+    };
+
     it.each([
         ["selected null", { fetalConfirmation: null }, ["case-1"], true],
         ["explicit UNCONFIRMED", { fetalConfirmation: "UNCONFIRMED" }, ["case-1"], true],
@@ -202,8 +214,7 @@ describe("ServiceRecordLinkService", () => {
     describe("pre-booking recovery", () => {
         const originalEpoch = new Date("2026-06-28T03:00:00.000Z");
         const newEpoch = new Date("2026-06-29T03:00:00.000Z");
-        const assignment = () => {
-            const schedule = createSchedule();
+        const assignment = (schedule = createSchedule()) => {
             return { ...schedule, primaryEmployeeId: schedule.primaryEmployee.id, incarnationId: "assignment-1",
                 client: { ...schedule.client, branchId: schedule.branchId },
                 primaryEmployee: { ...schedule.primaryEmployee, branchId: schedule.branchId } };
@@ -254,6 +265,54 @@ describe("ServiceRecordLinkService", () => {
             expect(prisma.message_trigger_job.create).not.toHaveBeenCalled();
             expect(tokens.issueLink).not.toHaveBeenCalled();
             expect(tokens.prepareLink).not.toHaveBeenCalled();
+        });
+
+        it("makes a pending recovery terminal when all records are submitted", async () => {
+            const { now, schedule: base, record } = completionFixture();
+            jest.setSystemTime(now);
+            const schedule = assignment(base);
+            const scheduledFor = getServiceRecordLinkScheduledFor(schedule.startDate);
+            schedule.startDate = new Date("2026-12-10");
+            const { service, prisma } = createRecoveryFixture();
+            prisma.$queryRaw.mockResolvedValueOnce([{ id: "original", branch_id: schedule.branchId }])
+                .mockResolvedValueOnce([{ approved: true }]);
+            prisma.employee_schedule.findFirst.mockResolvedValue(schedule);
+            prisma.service_record_case.findMany.mockResolvedValue([record]);
+            prisma.message_trigger_job.findFirst.mockResolvedValueOnce({
+                id: "original", recoveryEpoch: originalEpoch, employeeScheduleId: schedule.id, clientId: schedule.clientId, scheduledFor,
+                payload: { scheduleId: schedule.id, employeeId: schedule.primaryEmployeeId, scheduleIncarnationId: schedule.incarnationId },
+            });
+            prisma.message_trigger_rule_branch_override.findUnique.mockResolvedValue({ canceledRetryEnabledAt: originalEpoch, isActive: true });
+
+            await expect(service.sweepRecovery()).resolves.toBe(0);
+
+            expect(prisma.message_trigger_job.update).toHaveBeenCalledWith({
+                where: { id: "original", branchId: schedule.branchId },
+                data: { recoveryState: "ineligible_terminal", nextCheckAt: null },
+            });
+            expect(prisma.message_trigger_job.create).not.toHaveBeenCalled();
+        });
+
+        it("records a terminal pre-booking exit when all records are submitted", async () => {
+            const { now, schedule: base, record } = completionFixture();
+            jest.setSystemTime(now);
+            const schedule = assignment(base);
+            const { service, prisma } = createRecoveryFixture();
+            prisma.client.findFirst.mockResolvedValue(schedule.client);
+            prisma.employee_schedule.findMany.mockResolvedValue([schedule] as never);
+            prisma.service_record_case.findMany.mockResolvedValue([record]);
+            prisma.message_trigger_job.findFirst.mockResolvedValueOnce({ id: "original" });
+
+            await service.recordClientTransitionInTransaction(prisma as never, schedule.branchId, schedule.clientId,
+                { ...schedule.client, serviceStatus: "pre_booking", bookingConfirmedAt: null });
+
+            expect(prisma.message_trigger_job.updateMany).toHaveBeenCalledTimes(1);
+            expect(prisma.message_trigger_job.updateMany).toHaveBeenCalledWith({
+                where: expect.objectContaining({
+                    branchId: schedule.branchId, clientId: schedule.clientId, recoveryState: "awaiting_transition",
+                }),
+                data: { recoveryState: "ineligible_terminal", recoveryTransitionStatus: "completed" },
+            });
         });
 
         it.each([
@@ -362,6 +421,24 @@ describe("ServiceRecordLinkService", () => {
             createBranchLock(prisma) as never, createAutomationActivationService() as never);
         await expect(service.scheduleForServiceStart(10, { rescheduleAutomatic: true, branchId: "other" })).rejects.toBeInstanceOf(ConflictException);
         expect(tokens.issueLink).not.toHaveBeenCalled(); expect(jobs.replacePendingJobsUnlessInFlight).not.toHaveBeenCalled();
+    });
+
+    it("does not enqueue an automatic link when all records are submitted", async () => {
+        const { now, schedule, record } = completionFixture();
+        jest.setSystemTime(now);
+        const prisma = createPrisma();
+        const tokens = createTokenService();
+        const jobs = createJobRepository();
+        const service = new ServiceRecordLinkService(prisma as never, tokens as never, createConfigService() as never,
+            jobs as never, createLogRepository() as never, createOverrideRepository() as never,
+            undefined, undefined, createBranchLock(prisma) as never, createAutomationActivationService() as never);
+        prisma.employee_schedule.findUnique.mockResolvedValue(schedule);
+        prisma.service_record_case.findMany.mockResolvedValue([record]);
+
+        await expect(service.scheduleForServiceStart(schedule.id)).resolves.toBe(false);
+
+        expect(jobs.promoteAutomaticSchedulingClaim).not.toHaveBeenCalled();
+        expect(jobs.upsertPending).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -519,10 +596,14 @@ describe("ServiceRecordLinkService", () => {
             undefined, undefined, createBranchLock(prisma) as never,
             createAutomationActivationService() as never,
         );
-        prisma.employee_schedule.findUnique.mockResolvedValue(createSchedule({
+        const schedule = createSchedule({
             startDate: new Date("2026-11-03T00:00:00.000Z"),
             endDate: new Date("2026-11-14T00:00:00.000Z"), ...overrides,
-        }));
+        });
+        prisma.employee_schedule.findUnique.mockResolvedValue({
+            ...schedule,
+            client: "client" in overrides ? overrides.client : { ...schedule.client, endDate: schedule.endDate },
+        });
         expect(await service.scheduleForServiceStart(10)).toBe(eligible);
         if (eligible) {
             const job = jobRepository.promoteAutomaticSchedulingClaim.mock.calls[0]?.[2] as MessageTriggerJobEntity;
@@ -562,6 +643,47 @@ describe("ServiceRecordLinkService", () => {
         expect(prisma.$queryRaw).not.toHaveBeenCalled();
         expect(tokenService.issueLink).not.toHaveBeenCalled();
         expect(jobRepository.promoteAutomaticSchedulingClaim).not.toHaveBeenCalled();
+    });
+
+    it("refuses automatic issue after the client's end date but still allows a manual send", async () => {
+        jest.setSystemTime(new Date("2026-12-09T03:00:00.000Z"));
+        const prisma = createPrisma();
+        const tokenService = createTokenService();
+        const jobRepository = createJobRepository();
+        const service = new ServiceRecordLinkService(
+            prisma as unknown as PrismaService, tokenService as never,
+            createConfigService() as unknown as ConfigService,
+            jobRepository as unknown as IMessageTriggerJobRepository,
+            createLogRepository() as unknown as IMessageLogRepository,
+            createOverrideRepository() as unknown as IMessageTriggerRuleBranchOverrideRepository,
+            undefined, undefined, createBranchLock(prisma) as never,
+            createAutomationActivationService() as never,
+        );
+        const startDate = new Date("2026-11-20T00:00:00.000Z");
+        prisma.employee_schedule.findUnique.mockResolvedValue(createSchedule({
+            startDate,
+            endDate: new Date("2026-12-20T00:00:00.000Z"),
+            client: {
+                ...createSchedule().client,
+                serviceStatus: "active",
+                startDate,
+                endDate: new Date("2026-12-08T00:00:00.000Z"),
+                bookingConfirmedAt: new Date("2026-11-01T00:00:00.000Z"),
+            },
+        }));
+
+        await expect(service["issueServiceRecordLinkJob"](10, {
+            scheduledFor: null, recordMissingPhoneFailure: true, isManualSend: false,
+        })).resolves.toMatchObject({ jobEnqueued: false, jobId: null });
+        expect(prisma.$queryRaw).not.toHaveBeenCalled();
+        expect(tokenService.issueLink).not.toHaveBeenCalled();
+        expect(jobRepository.promoteAutomaticSchedulingClaim).not.toHaveBeenCalled();
+        expect(jobRepository.upsertPending).not.toHaveBeenCalled();
+        expect(jobRepository.replacePendingJobsUnlessInFlight).not.toHaveBeenCalled();
+
+        await expect(service.sendNow(10)).resolves.toEqual({ jobId: "job-1", scheduledFor: new Date() });
+        expect(tokenService.issueLink).toHaveBeenCalledTimes(1);
+        expect(jobRepository.replacePendingJobsUnlessInFlight).toHaveBeenCalledTimes(1);
     });
 
     describe("expiry at the end + 8 midnight boundary", () => {
@@ -670,6 +792,29 @@ describe("ServiceRecordLinkService", () => {
             expiresAt: new Date("2026-11-21T15:00:00.000Z"),
         }));
         expect(jobRepository.promoteAutomaticSchedulingClaim).not.toHaveBeenCalled();
+    });
+
+    it("refuses manual reissue before issuing a token for a latched client", async () => {
+        const prisma = createPrisma();
+        const findFirst = jest.fn().mockResolvedValue({ createdAt: new Date("2026-12-11") });
+        Object.assign(prisma, { admin_audit_event: { findFirst } });
+        const schedule = createSchedule();
+        prisma.employee_schedule.findUnique.mockResolvedValue(schedule);
+        const tokens = createTokenService();
+        const jobs = createJobRepository();
+        const service = new ServiceRecordLinkService(
+            prisma as unknown as PrismaService, tokens as never, createConfigService() as unknown as ConfigService,
+            jobs as unknown as IMessageTriggerJobRepository, createLogRepository() as unknown as IMessageLogRepository,
+            createOverrideRepository() as unknown as IMessageTriggerRuleBranchOverrideRepository,
+        );
+
+        await expect(service.sendNow(10)).rejects.toMatchObject({ response: { code: "REQUEST_CONFLICT" } });
+
+        expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({
+            branchId: schedule.branchId, targetId: String(schedule.clientId), action: "client.service_record_completion",
+        }) }));
+        expect(tokens.issueLink).not.toHaveBeenCalled();
+        expect(jobs.replacePendingJobsUnlessInFlight).not.toHaveBeenCalled();
     });
 
     it("preserves the task commit reference on an automatic service-record link job", async () => {

@@ -27,7 +27,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 
-import { MESSAGE_HISTORY_STATUS_LABELS, normalizeApiError, resolveProblemPresentation } from "@babyjamjam/shared";
+import { isMutationFailureMessage, MESSAGE_HISTORY_STATUS_LABELS, normalizeApiError, resolveProblemPresentation } from "@babyjamjam/shared";
 import { cn } from "@/lib/utils";
 import { ActionRow } from "@/components/ui/action-row";
 import { useEformsignAuth } from "@/hooks/useEformsignAuth";
@@ -1840,7 +1840,7 @@ function ContractDetailContent({
                   요청 ID: {presentation.requestId}
                 </p>
               ) : null}
-              {isUncertain ? (
+              {isUncertain && !isMutationFailureMessage(presentation.message) ? (
                 <p className="mt-2" data-component={`${outcomeBase}_status-guidance`}>
                   {resolveProblemPresentation("ko-KR").checkStatus}
                 </p>

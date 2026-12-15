@@ -8,6 +8,8 @@ import { DEFAULT_MESSAGE_AUTOMATION_PAST_TRIGGER_CONFIG, type MessageAutomationP
 import { isRuleActiveForBranch } from "domain/utils/message-trigger-rule-activation";
 import { MESSAGE_AUTOMATION_DATABASE, type MessageAutomationDatabase } from "domain/repositories/message-automation-database.repository.interface";
 import { hasColumn, hasTable } from "infrastructure/database/schema-capabilities";
+import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
+import { loadClientRecordCompletion } from "infrastructure/database/utils/client-record-completion.loader";
 import { MessageSenderApprovalService } from "./message-sender-approval.service";
 import { SystemSettingService } from "./system-setting.service";
 import { MessageAutomationActivationService } from "./message-automation-activation.service";
@@ -99,7 +101,8 @@ export class ClientAutomationSourceReader {
         const supportsAreaId = await hasColumn(transaction ?? this.prisma, "client", "area_id");
         // Prisma's type inference does not correctly narrow the `area` relation type when
         // the select key is inside a conditional spread; cast to ClientTriggerSource explicitly.
-        return await (transaction ?? this.prisma).client.findFirst({
+        const db = transaction ?? this.prisma;
+        const client = await db.client.findFirst({
             where: { id: clientId, branchId, deletedAt: null },
             select: {
                 id: true,
@@ -117,12 +120,15 @@ export class ClientAutomationSourceReader {
                 ...(supportsCreatedAt ? { createdAt: true } : {}),
             },
         }) as ClientTriggerSource | null;
+        if (!client) return null;
+        const latch = await readClientRecordCompletionLatch(db, { branchId, clientId });
+        return latch ? { ...client, serviceRecordCompletedForDispatchAt: latch.createdAt } : client;
     }
 
     /** Dedicated caregiver facts; legacy source shapes and fingerprint inputs remain unchanged. */
     async readCaregiverSource(branchId: string, clientId: number, transaction?: Prisma.TransactionClient) {
         const database = transaction ?? this.prisma;
-        const [client, branch, schedules] = await Promise.all([
+        const [client, branch, schedules, completion, latch] = await Promise.all([
             database.client.findFirst({ where: { id: clientId, branchId }, select: {
                 id: true, branchId: true, name: true, phone: true, createdAt: true, deletedAt: true,
                 serviceStatus: true, startDate: true, endDate: true, bookingConfirmedAt: true,
@@ -134,8 +140,11 @@ export class ClientAutomationSourceReader {
                     primaryEmployee: { select: { id: true, branchId: true, name: true, phone: true, deletedAt: true, smsAutomationEnabled: true } },
                     secondaryEmployee: { select: { id: true, branchId: true, name: true, phone: true, deletedAt: true, smsAutomationEnabled: true } },
                 }, orderBy: { id: "asc" }, take: 501 }),
+            loadClientRecordCompletion(database, branchId, [clientId]),
+            readClientRecordCompletionLatch(database, { branchId, clientId }),
         ]);
-        return { client, branch, schedules };
+        return { client, branch, schedules, recordCompletion: completion.get(clientId) ?? "none",
+            serviceRecordCompletedForDispatchAt: latch?.createdAt };
     }
 
     /** Normal client writes permit branch-owned and global areas; preview uses the same scope. */

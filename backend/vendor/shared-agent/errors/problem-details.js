@@ -76,6 +76,7 @@ const PROBLEM_CODES = [
     "REQUEST_STALE",
     // Registered service-record period-lock codes (thrown by validatePeriodChange; shipped identifiers verbatim).
     "SERVICE_RECORD_FINALIZED",
+    "SERVICE_RECORD_IN_HOUSE",
     "SERVICE_RECORD_START_DATE_LOCKED",
     "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION",
     "CLIENT_END_DATE_CHANGE_STALE",
@@ -171,8 +172,8 @@ const READ_FAILURE_MESSAGES = Object.freeze({
     "en-US": "We couldn’t load the requested information.",
 });
 const MUTATION_FAILURE_MESSAGES = Object.freeze({
-    "ko-KR": "변경 결과를 확인할 수 없으니 다시 실행하기 전에 작업 상태를 확인해 주세요.",
-    "en-US": "We can’t confirm whether the changes were applied, so check the operation status before trying again.",
+    "ko-KR": "에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.",
+    "en-US": "Something went wrong and the request wasn't completed. Please check and try again.",
 });
 const READ_CANCELED_MESSAGES = Object.freeze({
     "ko-KR": "조회 요청을 취소했어요.",
@@ -698,6 +699,17 @@ const PROBLEM_DEFINITIONS = {
         detail: {
             "ko-KR": "요청 이후 일정이 바뀌어 적용할 수 없어요. 최신 상태를 확인해 주세요.",
             "en-US": "The schedule changed after the request was created, so it cannot be applied. Check the latest state.",
+        },
+    },
+    SERVICE_RECORD_IN_HOUSE: {
+        status: 410,
+        title: {
+            "ko-KR": "제공기록지는 자체 시스템에서 처리해요",
+            "en-US": "Service records are handled in-house",
+        },
+        detail: {
+            "ko-KR": "이 건의 제공기록지는 이폼사인에서 만들 수 없어요.",
+            "en-US": "An eformsign document cannot be created for this service record.",
         },
     },
     // Registered service-record period-lock codes (thrown by validatePeriodChange; shipped identifiers verbatim).

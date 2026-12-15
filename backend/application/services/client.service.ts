@@ -84,6 +84,7 @@ import {
     CLIENT_REPOSITORY,
     ClientListSummary,
     ClientListTab,
+    clientListTabWhere,
     getClientListDateRanges,
     getEffectiveClientServiceStatus,
     IClientRepository,
@@ -98,10 +99,12 @@ import {
     type DashboardDueInfo,
 } from "domain/utils/dashboard-due-window";
 import { PrismaService } from "infrastructure/database/prisma.service";
+import { loadClientRecordCompletion, loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
 import {
-    computeServiceStatus,
     isAutomaticServiceStatusTransitionAllowed,
+    resolveClientServiceState,
     SERVICE_STATUS,
+    type ClientRecordCompletion,
     ServiceStatusType,
 } from "domain/value-objects/service-status.vo";
 import { normalizeEformsignStatusCode } from "domain/utils/eformsign-status-code";
@@ -139,6 +142,7 @@ import { MessageAutomationBranchLockService } from "./message-automation-branch-
 import {
     manualScheduleConflict,
     persistReevaluationIntents,
+    writeClientSchedulePeriod,
 } from "./service-record-schedule-realignment.service";
 import { AgentAutomationRecordStoreService } from "../agent/agent-automation-record-store.service";
 import { CLIENT_AUTOMATION_IMPACT, type ClientAutomationImpactPort } from "domain/ports/client-automation-impact.port";
@@ -274,6 +278,8 @@ export interface ClientWithEmployees extends Partial<ClientAllocationProjection>
     serviceRecordCompleted?: boolean;
     /** 기간 밖에 제출됐고 아직 유지하지 않은 회차가 있는 편집 가능 기록지가 있어요. */
     servicePeriodMismatch: boolean;
+    /** 종료일이 지났는데 제공기록지가 모두 제출되지 않았어요 (상태는 진행중으로 남아요). */
+    serviceRecordOverdue: boolean;
     primaryEmployee: { id: number; name: string; phone: string | null } | null;
     secondaryEmployee: { id: number; name: string; phone: string | null } | null;
 }
@@ -1048,6 +1054,7 @@ export class ClientService {
         clientId?: number;
         serviceStatus: string | null;
         startDate: Date | null;
+        endDate: Date | null;
         hasActiveContractDocument: boolean;
         now?: Date;
     }, calendar: KrBusinessDayCalendar): ClientActionRequired | null {
@@ -1072,7 +1079,9 @@ export class ClientService {
         clientId?: number;
         serviceStatus: string | null;
         startDate: Date | null;
+        endDate: Date | null;
         hasActiveContractDocument: boolean;
+        now?: Date;
     }, calendar: KrBusinessDayCalendar): ClientActionRequired | null {
         if (params.serviceStatus === SERVICE_STATUS.REPLACEMENT_REQUESTED) {
             return { reason: "교체 요청", priority: 1 };
@@ -1854,10 +1863,12 @@ export class ClientService {
         search?: string,
         tab?: ClientListTab,
     ): Promise<PaginatedClientWithEmployees> {
-        const result = tab === undefined
-            ? await this.listClientsPaginatedUsecase.execute(branchid, page, limit, search)
-            : await this.listClientsPaginatedUsecase.execute(branchid, page, limit, search, tab);
-        const clientsWithEmployees = await this.attachEmployeesToClients(result.data, branchid);
+        const now = new Date();
+        const result = await this.listClientsPaginatedUsecase.execute(branchid, page, limit, search, tab, now);
+        const clientsWithEmployees = await this.attachEmployeesToClients(result.data, branchid, {
+            now,
+            recordCompletion: result.recordCompletion,
+        });
         return {
             data: clientsWithEmployees,
             total: result.total,
@@ -1891,6 +1902,7 @@ export class ClientService {
     }
 
     async findByFilter(branchid: string, filter: string): Promise<ClientWithEmployees[]> {
+        const now = new Date();
         let clients: ClientEntity[];
 
         switch (filter) {
@@ -1903,7 +1915,8 @@ export class ClientService {
             case 'ending-soon':
                 clients = await this.clientRepository.findEndingWithinDays(
                     branchid,
-                    FILTER_DAYS_THRESHOLD
+                    FILTER_DAYS_THRESHOLD,
+                    now,
                 );
                 break;
             case 'incomplete-contracts':
@@ -1924,7 +1937,7 @@ export class ClientService {
                 clients = [];
         }
 
-        return this.attachEmployeesToClients(clients, branchid);
+        return this.attachEmployeesToClients(clients, branchid, { now });
     }
 
     private async loadClientServiceRecordStatus(clientIds: number[]) {
@@ -1951,9 +1964,11 @@ export class ClientService {
     private async attachEmployeesToClients(
         clients: ClientEntity[],
         branchid: string,
+        context: { now?: Date; recordCompletion?: ReadonlyMap<number, ClientRecordCompletion> } = {},
     ): Promise<ClientWithEmployees[]> {
         if (clients.length === 0) return [];
 
+        const now = context.now ?? new Date();
         const clientIds = clients.map(c => c.id);
 
         // Get all active schedules for these clients with employee info
@@ -1986,6 +2001,8 @@ export class ClientService {
         // Display-only: the cached branch calendar is enough for badges and period warnings.
         const calendar = await this.holidayCalendar.forBranch(branchid);
         const periodMismatchClientIds = await this.loadServicePeriodMismatchClientIds(clients, clientIds, branchid, calendar);
+        const recordCompletion = context.recordCompletion
+            ?? await loadClientRecordCompletion(this.prismaService, branchid, clientIds);
 
         // Compute and update service status for each client (lazy update strategy)
         const clientsNeedingUpdate: {
@@ -2000,13 +2017,12 @@ export class ClientService {
             const schedule = projectedScheduleId === undefined
                 ? scheduleMap.get(client.id) : schedulesById.get(projectedScheduleId);
 
-            // Compute current service status based on dates
-            const computedStatus = getEffectiveClientServiceStatus(
-                client.serviceStatus,
-                client.startDate,
-                client.endDate,
-                client.bookingConfirmedAt,
+            const serviceState = resolveClientServiceState(
+                { serviceStatus: client.serviceStatus, startDate: client.startDate, endDate: client.endDate, bookingConfirmedAt: client.bookingConfirmedAt },
+                recordCompletion.get(client.id) ?? "none",
+                now,
             );
+            const computedStatus = serviceState.status;
 
             // Track clients that need status update in DB
             if (isAutomaticServiceStatusTransitionAllowed(client.serviceStatus, computedStatus)) {
@@ -2029,7 +2045,9 @@ export class ClientService {
                 clientId: client.id,
                 serviceStatus: computedStatus,
                 startDate: client.startDate,
+                endDate: client.endDate,
                 hasActiveContractDocument,
+                now,
             };
             const badges = this.buildClientBadges({
                 contractInfoMismatch: contractInfoMismatchClientIds.has(client.id),
@@ -2080,6 +2098,7 @@ export class ClientService {
                     serviceRecordFinalized: finalizedClientIds.has(client.id),
                     serviceRecordCompleted: completedClientIds.has(client.id),
                     servicePeriodMismatch: periodMismatchClientIds.has(client.id),
+                    serviceRecordOverdue: serviceState.serviceRecordOverdue,
                     ...(allocation ? allocationProjection(allocation) : {}),
                     primaryEmployee: schedule?.primaryEmployee
                         ? {
@@ -2520,6 +2539,7 @@ export class ClientService {
         let assignmentIntentAt: Date | undefined;
         let identicalAllocationRetry = false;
         let configuredPreBooking = false;
+        let clientLatched = false;
 
         const writeTransaction = async (transaction: Prisma.TransactionClient): Promise<void> => {
             if (params.eDocId !== undefined) await this.lockPointerWriteClients(transaction, branchid, id, [], [], params.eDocId);
@@ -2651,14 +2671,13 @@ export class ClientService {
                 suppliedServiceStatus: params.serviceStatus,
             });
             const lockedHasDateUpdate = params.startDate !== undefined || params.endDate !== undefined;
-            const savedServiceStatus = lockedHasDateUpdate
-                ? computeServiceStatus(
-                    validatedServiceStatus ?? currentClient.serviceStatus ?? null,
-                    lockedMergedServicePeriod.startDate,
-                    lockedMergedServicePeriod.endDate,
-                    currentClient.bookingConfirmedAt ?? null,
-                )
-                : validatedServiceStatus;
+            const savedServiceStatus = lockedHasDateUpdate || validatedServiceStatus !== undefined
+                ? await loadClientServiceStatus(transaction, branchid, id, {
+                    ...lockedMergedServicePeriod,
+                    serviceStatus: validatedServiceStatus ?? currentClient.serviceStatus ?? null,
+                    bookingConfirmedAt: currentClient.bookingConfirmedAt,
+                })
+                : undefined;
             const lockedDerivedDuration = deriveClientDuration(
                 lockedMergedServicePeriod.startDate,
                 lockedMergedServicePeriod.endDate,
@@ -2695,17 +2714,20 @@ export class ClientService {
                 : currentClient.duration === null && lockedDerivedDuration !== null
                     ? lockedDerivedDuration
                     : undefined;
-            if (legacyRecordBinding && (
-                lockedClient?.branchId !== branchid
-                || getEffectiveClientServiceStatus(currentClient.serviceStatus ?? null, currentClient.startDate,
-                    currentClient.endDate, currentClient.bookingConfirmedAt) !== SERVICE_STATUS.ACTIVE
-                || (savedServiceStatus !== undefined && savedServiceStatus !== currentClient.serviceStatus)
-                || (startDateUpdate !== undefined && startDateUpdate?.getTime() !== currentClient.startDate?.getTime())
-                || (endDateUpdate !== undefined && endDateUpdate?.getTime() !== currentClient.endDate?.getTime())
-                || (duration !== undefined && duration !== currentClient.duration)
-                || (["allowSaturdayService", "allowSundayService", "allowHolidayService"] as const).some(
-                    field => params[field] !== undefined && params[field] !== (currentClient[field] ?? false))
-            )) legacyRecordBindingConflict("schedule");
+            if (legacyRecordBinding) {
+                const completion = (await loadClientRecordCompletion(transaction, branchid, [currentClient.id])).get(currentClient.id) ?? "none";
+                const serviceState = resolveClientServiceState(currentClient, completion);
+                if (
+                    lockedClient?.branchId !== branchid
+                    || (serviceState.status !== SERVICE_STATUS.ACTIVE && !serviceState.serviceRecordOverdue)
+                    || (savedServiceStatus !== undefined && savedServiceStatus !== currentClient.serviceStatus)
+                    || (startDateUpdate !== undefined && startDateUpdate?.getTime() !== currentClient.startDate?.getTime())
+                    || (endDateUpdate !== undefined && endDateUpdate?.getTime() !== currentClient.endDate?.getTime())
+                    || (duration !== undefined && duration !== currentClient.duration)
+                    || (["allowSaturdayService", "allowSundayService", "allowHolidayService"] as const).some(
+                        field => params[field] !== undefined && params[field] !== (currentClient[field] ?? false))
+                ) legacyRecordBindingConflict("schedule");
+            }
             const startDateChangeDecision = resolved?.kind === "SLIDE"
                 ? resolved.startDateChangeDecision
                 : await this.serviceRecordLifecycleService?.validatePeriodChange({
@@ -2902,9 +2924,7 @@ export class ClientService {
                 await this.agentAutomationRecordStore?.appendScheduleWriteFence(transaction, {
                     ...scope, mutationId: ordinaryMutationId, scheduleIds: [currentSchedule.id],
                 });
-                await transaction.employee_schedule.updateMany({
-                    where: { ...scope, id: currentSchedule.id }, data: alignment,
-                });
+                await writeClientSchedulePeriod(transaction, scope, currentSchedule.id, alignment);
                 if (!configuredPreBooking && !allocation) {
                     await persistReevaluationIntents(transaction, {
                         ...scope, scheduleIds: [currentSchedule.id], intentAt: new Date(),
@@ -3059,9 +3079,11 @@ export class ClientService {
             }
             // Service-day flags follow the ordinary lifecycle sync; existing session
             // dates and any explicitly supplied end date are not re-laid.
-            const syncedRecords = (lockedBinding
-                ? await this.serviceRecordLifecycleService?.ensureAllForClient(id, transaction, calendar, lockedBinding.caseId)
-                : await this.serviceRecordLifecycleService?.ensureAllForClient(id, transaction, calendar)) ?? [];
+            let recordBecameComplete = false;
+            const deferCompletion = () => { recordBecameComplete = true; };
+            const syncedRecords = (await this.serviceRecordLifecycleService?.ensureAllForClient(
+                id, transaction, calendar, lockedBinding?.caseId, deferCompletion,
+            )) ?? [];
             // Lifecycle sync leaves finalized cases alone, so a date edit moves them here.
             if (lockedHasDateUpdate) {
                 await this.serviceRecordLifecycleService?.syncFinalizedPeriods?.(id, transaction, branchid);
@@ -3075,7 +3097,9 @@ export class ClientService {
                         where: { id: record.id, branchId: branchid },
                         data: { requiredSessionCount: required },
                     });
-                    await this.serviceRecordLifecycleService?.recompute(record.id, transaction, calendar);
+                    await this.serviceRecordLifecycleService?.recompute(record.id, transaction, calendar, {
+                        preserveVersion: false, onFirstCompletion: deferCompletion,
+                    });
                 }
             }
             if (
@@ -3098,6 +3122,9 @@ export class ClientService {
                 }
             }
             await this.recordContractInfoChangeInTransaction(transaction, branchid, id, currentClient, params.actorUserId);
+            if (recordBecameComplete) {
+                clientLatched = await this.serviceRecordLifecycleService?.applyCompletionInTransaction(transaction, scope) ?? false;
+            }
             await this.serviceRecordLinkService?.recordClientTransitionInTransaction?.(transaction, branchid, id, priorStatusInputs);
         };
 
@@ -3107,6 +3134,7 @@ export class ClientService {
             await this.prismaService.$transaction(writeTransaction);
         }
 
+        if (clientLatched) await this.serviceRecordLifecycleService?.dispatchCompletionMessages(branchid, id);
         if (replacedScheduleId !== null) {
             await this.revokeServiceRecordLinkAfterCommit(id, replacedScheduleId);
         }
@@ -3572,12 +3600,9 @@ export class ClientService {
             if (lockedClient.serviceStatus !== SERVICE_STATUS.REPLACEMENT_REQUESTED) {
                 throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
             }
-            const computedStatus = computeServiceStatus(
-                null,
-                lockedClient.startDate,
-                lockedClient.endDate,
-                lockedClient.bookingConfirmedAt,
-            );
+            const computedStatus = await loadClientServiceStatus(transaction, branchid, clientId, {
+                ...lockedClient, serviceStatus: null,
+            });
             const updated = await this.updateClientUsecase.execute(branchid, clientId, {
                 serviceStatus: computedStatus,
             }, transaction, calendar);
@@ -3680,7 +3705,10 @@ export class ClientService {
                 where: { id: clientId, branchId: branchid },
                 data: {
                     bookingConfirmedAt: now,
-                    serviceStatus: computeServiceStatus(null, lockedClient.startDate, lockedClient.endDate, now, now),
+                    serviceStatus: await loadClientServiceStatus(transaction, branchid, clientId, {
+                        startDate: lockedClient.startDate, endDate: lockedClient.endDate,
+                        serviceStatus: null, bookingConfirmedAt: now,
+                    }, now),
                 },
             });
             if (updateResult.count === 0) {
@@ -3784,7 +3812,14 @@ export class ClientService {
         upcomingThisMonth: number;
         upcomingNextMonth: number;
     }> {
-        const now = new Date();
+        const { stats } = await this.getStatsWithRecordCompletion(branchid, new Date());
+        return stats;
+    }
+
+    private async getStatsWithRecordCompletion(branchid: string, now: Date): Promise<{
+        stats: DashboardOverview["stats"];
+        recordCompletion: ReadonlyMap<number, ClientRecordCompletion>;
+    }> {
         // Month boundaries follow the Korean calendar date, as UTC-midnight dates
         // like the stored @db.Date start dates (the server runs in UTC).
         const { thisMonthStart, nextMonthStart, nextMonthEndExclusive } =
@@ -3794,22 +3829,21 @@ export class ClientService {
             where: { branchId: branchid, deletedAt: null },
             select: { id: true, startDate: true, endDate: true, serviceStatus: true, bookingConfirmedAt: true },
         });
+        const recordCompletion = await loadClientRecordCompletion(this.prismaService, branchid, branchClients.map((client) => client.id));
 
         // Every figure below counts the DERIVED service status the client list shows
-        // (getEffectiveClientServiceStatus), never the stored column, which lags until the
+        // (resolveClientServiceState), never the stored column, which lags until the
         // lazy update runs. Month boundaries are the KST ones from getClientListDateRanges.
         const effectiveStatusByClientId = new Map<number, ServiceStatusType>();
         let activeClients = 0;
         let upcomingThisMonth = 0;
         let upcomingNextMonth = 0;
         for (const client of branchClients) {
-            const effectiveStatus = getEffectiveClientServiceStatus(
-                client.serviceStatus ?? null,
-                client.startDate ?? null,
-                client.endDate ?? null,
-                client.bookingConfirmedAt,
+            const effectiveStatus = resolveClientServiceState(
+                client,
+                recordCompletion.get(client.id) ?? "none",
                 now,
-            );
+            ).status;
             effectiveStatusByClientId.set(client.id, effectiveStatus);
             if (effectiveStatus === SERVICE_STATUS.ACTIVE) {
                 activeClients++;
@@ -3839,6 +3873,7 @@ export class ClientService {
                 now,
                 serviceStatus: effectiveStatusByClientId.get(client.id) ?? null,
                 startDate: client.startDate ?? null,
+                endDate: client.endDate ?? null,
                 hasActiveContractDocument: this.isActiveContractDocument(latestContracts.get(client.id)),
             }, calendar)?.reason === "발송 필요",
         ).length;
@@ -3872,7 +3907,10 @@ export class ClientService {
             }
         }).length;
 
-        return { activeClients, contractsNotSent, contractsPendingSignature, upcomingThisMonth, upcomingNextMonth };
+        return {
+            stats: { activeClients, contractsNotSent, contractsPendingSignature, upcomingThisMonth, upcomingNextMonth },
+            recordCompletion,
+        };
     }
 
     async getDashboardOverview(
@@ -3892,19 +3930,17 @@ export class ClientService {
         { page, limit }: { page: number; limit: number },
     ): Promise<DashboardDue> {
         const now = new Date();
-        const [candidates, stats] = await Promise.all([
+        const [candidates, { stats, recordCompletion }] = await Promise.all([
             this.clientRepository.findDashboardDueCandidates(branchid, now),
-            this.getStats(branchid),
+            this.getStatsWithRecordCompletion(branchid, now),
         ]);
         const dueCandidates = candidates.map((candidate) => ({
             id: candidate.id,
-            serviceStatus: getEffectiveClientServiceStatus(
-                candidate.serviceStatus,
-                candidate.startDate,
-                candidate.endDate,
-                candidate.bookingConfirmedAt,
+            serviceStatus: resolveClientServiceState(
+                candidate,
+                recordCompletion.get(candidate.id) ?? "none",
                 now,
-            ),
+            ).status,
             startDate: candidate.startDate?.toISOString() ?? null,
             endDate: candidate.endDate?.toISOString() ?? null,
             allowSaturdayService: candidate.allowSaturdayService,
@@ -3919,7 +3955,7 @@ export class ClientService {
         const clients = entries.length > 0
             ? await this.clientRepository.findByIds(branchid, entries.map(({ client }) => client.id))
             : [];
-        const rows = await this.attachEmployeesToClients(clients, branchid);
+        const rows = await this.attachEmployeesToClients(clients, branchid, { now, recordCompletion });
         const rowsById = new Map(rows.map((row) => [row.id, row]));
         const data = entries.flatMap(({ client, due }) => {
             const row = rowsById.get(client.id);
@@ -3943,7 +3979,9 @@ export class ClientService {
         branchid: string,
         limit = 3,
     ): Promise<ClientActionRequiredAlert[]> {
-        const today = isoDateInKorea(new Date());
+        const now = new Date();
+        const today = isoDateInKorea(now);
+        const { todayStart } = getClientListDateRanges(now);
 
         // Display-only: one cached calendar instance serves both the cutoff
         // pre-filter and the per-client decision below.
@@ -3978,12 +4016,12 @@ export class ClientService {
                 OR: [
                     { serviceStatus: SERVICE_STATUS.REPLACEMENT_REQUESTED },
                     {
-                        OR: [
-                            { serviceStatus: null },
-                            { serviceStatus: { notIn: [SERVICE_STATUS.COMPLETED, SERVICE_STATUS.TERMINATED, SERVICE_STATUS.REPLACEMENT_REQUESTED] } },
-                        ],
-                        bookingConfirmedAt: { not: null },
                         startDate: startDateBound,
+                        endDate: { gte: todayStart },
+                        OR: [
+                            clientListTabWhere(SERVICE_STATUS.WAITING, branchid, todayStart),
+                            clientListTabWhere(SERVICE_STATUS.ACTIVE, branchid, todayStart),
+                        ],
                     },
                 ],
             },
@@ -3999,6 +4037,7 @@ export class ClientService {
             orderBy: { createdAt: "desc" },
             take: Math.max(limit * 4, 12),
         });
+        const recordCompletion = await loadClientRecordCompletion(this.prismaService, branchid, clients.map((client) => client.id));
 
         // Reads the latest contract, matching the badge — not the document
         // pinned by eDocId, which can lag behind a re-issued contract.
@@ -4008,18 +4047,15 @@ export class ClientService {
 
         return clients
             .map((client): ClientActionRequiredAlert | null => {
-                const serviceStatus = computeServiceStatus(
-                    client.serviceStatus,
-                    client.startDate,
-                    client.endDate,
-                    client.bookingConfirmedAt,
-                );
+                const serviceStatus = resolveClientServiceState(client, recordCompletion.get(client.id) ?? "none", now).status;
 
                 const actionRequired = this.computeActionRequired({
                     clientId: client.id,
                     serviceStatus,
                     startDate: client.startDate,
+                    endDate: client.endDate,
                     hasActiveContractDocument: hasActiveDocumentByClientId.get(client.id) ?? false,
+                    now,
                 }, calendar);
 
                 if (!actionRequired) {

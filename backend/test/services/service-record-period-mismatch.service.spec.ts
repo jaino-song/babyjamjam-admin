@@ -49,7 +49,7 @@ function world(days = [day(1, "2026-11-06")]) {
         startDate: date("2026-11-09") as Date | null, endDate: date("2026-11-13") as Date | null,
         finalizationDueAt: new Date("2026-11-13T11:00:00.000Z"), version: 3, assignments: [],
         plannedSessions: null as Prisma.JsonValue | null, currentRevisionId: null,
-        currentUsableRevisionId: null, currentUsableDocumentVersion: null,
+        currentUsableRevisionId: null, currentUsableDocumentVersion: null, completedAt: null as Date | null,
     };
     const records = [record];
     const babies: Array<{ id: string; ordinal: number; active: boolean; branchId: string; clientId: number }> = [];
@@ -68,6 +68,7 @@ function world(days = [day(1, "2026-11-06")]) {
         Object.entries(where).every(([key, value]) => {
             if (key === "OR" && Array.isArray(value)) return value.some((condition) => whereMatches(condition, row));
             if (value && typeof value === "object" && "in" in value) return (value.in as unknown[]).includes(row[key]);
+            if (value && typeof value === "object" && "notIn" in value) return !(value.notIn as unknown[]).includes(row[key]);
             if (value && typeof value === "object" && "lt" in value) {
                 return row[key] instanceof Date && (row[key] as Date).getTime() < (value.lt as Date).getTime();
             }
@@ -77,6 +78,7 @@ function world(days = [day(1, "2026-11-06")]) {
             return row[key] === value;
         });
     const tx = {
+        admin_audit_event: { findFirst: jest.fn().mockResolvedValue(null) },
         $queryRaw: jest.fn(async (sql: Prisma.Sql) => {
             const text = sql.strings.join("");
             const table = text.match(/FROM "([^"]+)"/)?.[1] ?? "unknown";
@@ -196,6 +198,26 @@ const noWrites = (w: ReturnType<typeof world>) => {
 
 describe("ServiceRecordPeriodMismatchService", () => {
     beforeEach(() => jest.clearAllMocks());
+
+    it("writes completed when fitting the period after all records are submitted", async () => {
+        const completedAt = new Date("2026-12-08T03:00:00Z");
+        const w = world([day(1, "2026-12-08")]);
+        const originalPeriod = { startDate: date("2026-12-09"), endDate: date("2026-12-20") };
+        Object.assign(w.record, originalPeriod, { completedAt, requiredSessionCount: 1 });
+        Object.assign(w.client, originalPeriod, { serviceStatus: "active" });
+        Object.assign(w.schedules[0]!, originalPeriod);
+        jest.useFakeTimers({ now: new Date("2026-12-10T03:00:00Z") });
+        try {
+            await expect(w.fit()).resolves.toMatchObject({ changed: true, startDate: "2026-12-08", endDate: "2026-12-20" });
+        } finally {
+            jest.useRealTimers();
+        }
+
+        expect(w.tx.client.updateMany).toHaveBeenCalledWith({
+            where: { id: clientId, branchId },
+            data: { startDate: date("2026-12-08"), endDate: date("2026-12-20"), serviceStatus: "completed" },
+        });
+    });
 
     it("keeps overview indexes, scopes the write and preserves the first timestamp on retry", async () => {
         const w = world();
@@ -353,7 +375,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
         expect(w.days).toEqual(beforeDays);
         expect(w.record.plannedSessions).toEqual(beforePlan);
         expect(w.tx.service_record_day.updateMany).not.toHaveBeenCalled();
-        expect(w.lifecycle.recompute).toHaveBeenCalledWith(caseId, w.tx, expect.anything());
+        expect(w.lifecycle.recompute).toHaveBeenCalledWith(caseId, w.tx, expect.anything(), expect.objectContaining({ onFirstCompletion: expect.any(Function) }));
         expect(w.tx.service_record_token.updateMany).toHaveBeenCalledWith({
             where: { branchId, serviceRecordCaseId: caseId, active: true, revokedAt: null,
                 expiresAt: { lt: new Date(expectedExpiry) } },
@@ -442,7 +464,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
         expect(w.schedules[0]!.startDate).toEqual(date("2026-11-06"));
         expect(w.schedules[1]!.startDate).toEqual(date("2026-11-10"));
         expect(w.schedules[0]!.endDate).toEqual(date("2026-11-10"));
-        expect(w.lifecycle.ensureForClient).toHaveBeenCalledWith(clientId, w.tx, expect.anything());
+        expect(w.lifecycle.ensureForClient).toHaveBeenCalledWith(clientId, w.tx, expect.anything(), expect.any(Function));
     });
 
     it("copies the shared lock, overlap, fence, writes, lifecycle order, then syncs only after commit", async () => {
@@ -487,6 +509,17 @@ describe("ServiceRecordPeriodMismatchService", () => {
             { actor: extendEndOnly ? "provider" : "admin", extendEndOnly },
         );
 
+        it("leaves a latched client unchanged when a late day would otherwise extend the period", async () => {
+            const w = world([day(5, "2026-11-16")]);
+            w.tx.admin_audit_event.findFirst.mockResolvedValue({ createdAt: new Date("2026-11-13") });
+
+            await expect(fit(w, true)).resolves.toEqual({
+                startDate: "2026-11-09", endDate: "2026-11-13", changed: false, scheduleIds: [],
+            });
+            noWrites(w);
+            expect(w.tx.service_record_token.updateMany).not.toHaveBeenCalled();
+        });
+
         it.each([true, false])("fits a single case with both mismatches (extendEndOnly=%s)", async (extendEndOnly) => {
             const w = world([day(1, "2026-11-06"), day(5, "2026-11-16")]);
             w.client.startDate = date("2026-11-10");
@@ -527,7 +560,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
             expect(w.client.endDate).toEqual(date(newHouseholdEnd));
             expect(w.schedules[0]!.endDate).toEqual(date(newHouseholdEnd));
             expect(w.lifecycle.recompute).toHaveBeenCalledTimes(1);
-            expect(w.lifecycle.recompute).toHaveBeenCalledWith(caseId, w.tx, expect.anything());
+            expect(w.lifecycle.recompute).toHaveBeenCalledWith(caseId, w.tx, expect.anything(), expect.objectContaining({ onFirstCompletion: expect.any(Function) }));
             expect(w.order.at(-1)).toBe("recompute");
         });
 
@@ -788,7 +821,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
             expect(w.fence.appendScheduleWriteFence).toHaveBeenCalledWith(w.tx, expect.objectContaining({ branchId, clientId, scheduleIds: [10] }));
             expect(w.lifecycle.ensureForClient).not.toHaveBeenCalled();
             expect(w.lifecycle.ensureAllForClient).toHaveBeenCalledTimes(1);
-            expect(w.lifecycle.ensureAllForClient).toHaveBeenCalledWith(clientId, w.tx, expect.anything());
+            expect(w.lifecycle.ensureAllForClient).toHaveBeenCalledWith(clientId, w.tx, expect.anything(), undefined, expect.any(Function));
             expect(w.tx.client.updateMany.mock.invocationCallOrder[0]).toBeLessThan(w.lifecycle.ensureAllForClient.mock.invocationCallOrder[0]!);
             for (const [id, requiredSessionCount] of [[caseId, 5], [siblingId, 3]] as const) {
                 expect(w.tx.service_record_case.update).toHaveBeenCalledWith({

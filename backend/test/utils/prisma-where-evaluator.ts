@@ -3,6 +3,7 @@
  * so a test fixture can answer `findMany({ where })` by evaluating the COMPLETE predicate
  * instead of returning a canned array. A mutation of the where clause (an extra impossible
  * condition, a flipped bound) therefore changes what the fixture returns.
+ * Relation filters support `some`, `none`, and `is` over fixture rows.
  *
  * SQL semantics are kept where they matter: any comparison against a NULL column is false,
  * so `notIn`, `lt`, `gte`, `not: <value>` never match a NULL (exactly why the real queries
@@ -13,6 +14,8 @@ type Row = Record<string, unknown>;
 
 const COMBINATORS = new Set(["AND", "OR", "NOT"]);
 const OPERATORS = new Set(["equals", "not", "in", "notIn", "lt", "lte", "gt", "gte"]);
+const RELATION_OPERATORS = new Set(["some", "none", "is"]);
+type RelationMatcher = (key: string, condition: Row) => boolean | undefined;
 
 function comparable(value: unknown): number | string | boolean {
     if (value instanceof Date) return value.getTime();
@@ -65,10 +68,34 @@ function asList<T>(value: T | T[]): T[] {
     return Array.isArray(value) ? value : [value];
 }
 
+function matchesRelationOperators(
+    key: string,
+    fieldValue: unknown,
+    operators: Row,
+    matchesRelation?: RelationMatcher,
+): boolean {
+    return Object.entries(operators).every(([operator, operand]) => {
+        if (operator === "is") {
+            if (fieldValue === null || fieldValue === undefined) return operand === null;
+            if (!isOperatorObject(fieldValue)) {
+                throw new Error(`prisma-where-evaluator: relation "${key}" is not a row`);
+            }
+            return operand !== null && matchesWhere(fieldValue, operand as Row, matchesRelation);
+        }
+
+        const relatedRows = fieldValue ?? [];
+        if (!Array.isArray(relatedRows)) {
+            throw new Error(`prisma-where-evaluator: relation "${key}" is not a list`);
+        }
+        const anyMatch = relatedRows.some((related) => matchesWhere(related as Row, operand as Row, matchesRelation));
+        return operator === "some" ? anyMatch : !anyMatch;
+    });
+}
+
 export function matchesWhere(
     row: Row,
     where: Row | undefined,
-    matchesRelation?: (key: string, condition: Row) => boolean | undefined,
+    matchesRelation?: RelationMatcher,
 ): boolean {
     if (!where) return true;
     return Object.entries(where).every(([key, condition]) => {
@@ -81,7 +108,14 @@ export function matchesWhere(
         }
         const fieldValue = row[key];
         if (condition === null) return fieldValue === null || fieldValue === undefined;
-        if (isOperatorObject(condition)) return matchesRelation?.(key, condition) ?? matchesOperators(fieldValue, condition);
+        if (isOperatorObject(condition)) {
+            const callbackResult = matchesRelation?.(key, condition);
+            if (callbackResult != null) return callbackResult;
+            if (Object.keys(condition).every((operator) => RELATION_OPERATORS.has(operator))) {
+                return matchesRelationOperators(key, fieldValue, condition, matchesRelation);
+            }
+            return matchesOperators(fieldValue, condition);
+        }
         if (fieldValue === null || fieldValue === undefined) return false;
         return comparable(fieldValue) === comparable(condition);
     });

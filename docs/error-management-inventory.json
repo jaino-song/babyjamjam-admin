@@ -26,7 +26,7 @@
       "test_files": 34,
       "runtime_files": 301,
       "candidate_owner_files": 150,
-      "candidate_seams": 1612,
+      "candidate_seams": 1628,
       "discovery_task_id": "1.1.01",
       "semantic_review_status": "reviewed-batch-b"
     },
@@ -2640,7 +2640,7 @@
       "path": "backend/application/services/service-record-finalization-scheduler.service.ts",
       "root": "backend/application/",
       "kind": "runtime",
-      "candidate_count": 2,
+      "candidate_count": 4,
       "review_status": "reviewed",
       "discovery_task_id": "1.1.01"
     },
@@ -2656,7 +2656,7 @@
       "path": "backend/application/services/service-record-lifecycle.service.ts",
       "root": "backend/application/",
       "kind": "runtime",
-      "candidate_count": 24,
+      "candidate_count": 38,
       "review_status": "reviewed",
       "discovery_task_id": "1.1.01"
     },
@@ -33345,16 +33345,28 @@
       "path": "backend/application/services/service-record-finalization-scheduler.service.ts",
       "root": "backend/application/",
       "classification": "no-direct-error-boundary",
-      "reason": "Cron; captureServiceRecordError + logs L51-63.",
+      "reason": "Cron captures run failures and enters cooldown on transient database connectivity errors. Other backfill failures still allow due-case processing.",
       "seams": [
         {
-          "line": 34,
+          "line": 29,
           "kinds": [
             "job_boundary"
           ]
         },
         {
-          "line": 51,
+          "line": 41,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 49,
           "kinds": [
             "catch_boundary"
           ]
@@ -33527,167 +33539,258 @@
       "reason": "Converted in 6.1b (e909f0834, audit SHIP 61bb2): usecase/service/policy/infra bodies -> registered problem codes; intended status changes: document-job sentinels 500->404, token stale-assignment 500->409, upstream 500->502/503/413; gap codes mapping carried (11 SERVICE_RECORD_*/CLIENT_SIGNATURE_REQUIRED -> REQUEST_CONFLICT/VALIDATION_FAILED).",
       "seams": [
         {
-          "line": 1,
+          "line": 2,
           "kinds": [
             "raw_http_exception"
           ]
         },
         {
-          "line": 96,
+          "line": 221,
           "kinds": [
             "catch_boundary"
           ]
         },
         {
-          "line": 100,
+          "line": 225,
           "kinds": [
             "throw_or_reject"
           ]
         },
         {
-          "line": 137,
+          "line": 263,
           "kinds": [
             "catch_boundary"
           ]
         },
         {
-          "line": 207,
+          "line": 351,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 216,
+          "line": 460,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 255,
+          "line": 471,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 298,
+          "line": 475,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 303,
+          "line": 553,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 555,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 557,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 741,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 308,
+          "line": 754,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 482,
+          "line": 757,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 491,
+          "line": 764,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 495,
+          "line": 769,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 503,
+          "line": 775,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 506,
+          "line": 838,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 515,
+          "line": 853,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 977,
+          "line": 862,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 1015,
+          "line": 878,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 1036,
+          "line": 881,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 1104,
+          "line": 890,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 1114,
+          "line": 1042,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 1134,
+          "line": 1052,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 1164,
+          "line": 1173,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 1200,
+          "line": 1183,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1360,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1368,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1383,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1442,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1468,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1504,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1564,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1675,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 1731,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 1732,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1743,
+          "kinds": [
+            "raw_http_exception"
           ]
         }
       ],
@@ -33705,6 +33808,7 @@
       ],
       "test_evidence": [
         "backend/test/services/service-record-lifecycle.service.spec.ts",
+        "backend/test/services/service-record-client-completion.service.spec.ts",
         "backend/test/e2e/bjj249-service-record-snapshot.live.e2e.spec.ts",
         "backend/test/e2e/service-record-confirm-finalization.e2e.spec.ts",
         "backend/test/e2e/service-record-confirm-provider-context.e2e.spec.ts",
@@ -33718,7 +33822,7 @@
       "followup_task": null,
       "review_task": "1.1-batch-b",
       "spec_mapping_status": "mapped-em-v1",
-      "spec_mapping_note": "non-catalog codes plus raw Conflict in domain; register codes, drop HTTP deps, state clarity"
+      "spec_mapping_note": "Non-catalog codes plus raw Conflict in domain; register codes, drop HTTP deps, state clarity. Completion backfill logs failed client transactions by ID and lets later ticks retry; connectivity errors propagate to the scheduler cooldown."
     },
     {
       "id": "owner-ae671bbe03fb",
@@ -44988,13 +45092,13 @@
           ]
         },
         {
-          "line": 202,
+          "line": 233,
           "kinds": [
             "catch_boundary"
           ]
         },
         {
-          "line": 446,
+          "line": 513,
           "kinds": [
             "raw_http_exception"
           ]
@@ -76768,6 +76872,67 @@
       "review_task": null,
       "spec_mapping_status": "mapped-em-v1",
       "spec_mapping_note": "Catalog bodies carry NOT_APPLIED with recovery action NONE and retry mode NEVER. The HTTP mapper preserves the renderer's bounded reason extension."
+    },
+    {
+      "id": "owner-af715a221fb9",
+      "path": "backend/application/services/service-record-client-completion.service.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "The intake pattern matches the NestJS ConflictException import, the schedule-overlap check, and a conflict using the sanctioned codeOnlyProblemBody helper. The client completion write uses the registered SERVICE_RECORD_WRITE_TARGET_CHANGED (409) code when its guarded update does not affect exactly one row.",
+      "seams": [
+        {
+          "line": 2,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "service-record-client-completion-error-ownership",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-API-01",
+        "EM-STATE-01"
+      ],
+      "public_codes": [
+        "SERVICE_RECORD_WRITE_TARGET_CHANGED"
+      ],
+      "outcome_evidence": "A write-target conflict aborts the caller's transaction and rolls back the completion writes, matching the NOT_APPLIED outcome. A recognized EMPLOYEE_SCHEDULE_OVERLAP skips the conflicting schedule and still allows client completion.",
+      "consumer_paths": [
+        "backend/application/services/service-record-lifecycle.service.ts (interactive completion and scheduler backfill)"
+      ],
+      "test_evidence": [
+        "backend/test/services/service-record-client-completion.service.spec.ts",
+        "packages/shared/src/errors/problem-details.test.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "The completion conflict uses the catalog body with recovery action NONE and retry mode NEVER. The completion spec covers overlap handling, and the catalog spec checks the conflict code and 409 status."
     }
   ]
 }

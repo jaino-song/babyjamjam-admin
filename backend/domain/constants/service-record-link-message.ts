@@ -63,3 +63,9 @@ export function getServiceRecordServiceEndedAt(endDate: Date): Date {
     const nextDate = new Date(endDate.getTime() + 86_400_000);
     return atKstHour(nextDate, 0);
 }
+
+/** Link expiry and finalization eligibility share the next midnight after client completion. */
+export function getCompletedClientServiceRecordDueAt(completedAt: Date): Date {
+    const kstDate = new Date(completedAt.getTime() + 9 * 3_600_000);
+    return getServiceRecordServiceEndedAt(kstDate);
+}

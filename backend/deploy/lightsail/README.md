@@ -73,7 +73,6 @@ file must explicitly include:
 
 ```env
 SCHEDULERS_ENABLED=false
-SERVICE_RECORD_AUTO_FINALIZE_ENABLED=false
 ```
 
 The deploy and rollback scripts fail closed if preview does not set

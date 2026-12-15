@@ -9,6 +9,7 @@ import {
     formatOutOfPocketDurationLabel,
     getUserErrorMessage,
     resolveProblemPresentation,
+    isMutationFailureMessage,
     normalizeApiError,
     type ProblemError,
     type ProblemOutcome,
@@ -3666,7 +3667,7 @@ function ClientFormContent({
                             ))}
                         </ul>
                     ) : null}
-                    {isUnknownOutcome ? (
+                    {isUnknownOutcome && !isMutationFailureMessage(error.message) ? (
                         <p>
                             {resolveProblemPresentation(locale).checkStatus}
                         </p>
