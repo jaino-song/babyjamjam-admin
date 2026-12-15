@@ -447,6 +447,28 @@ describe("ServiceRecordPeriodMismatchService", () => {
         expect(w.lifecycle.recompute).toHaveBeenCalledTimes(1);
     });
 
+    it("does not cut the client when fitting restores a temporarily lowered legacy count", async () => {
+        const w = world([day(6, "2026-11-16")]);
+        w.record.requiredSessionCount = 7;
+        Object.assign(w.client, {
+            duration: 7, fullPrice: "700000", grant: "0", actualPrice: "700000",
+            originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+        });
+        w.lifecycle.ensureForClient.mockImplementationOnce(async () => w.tx.service_record_case.update({
+            where: { id: caseId, branchId },
+            data: { startDate: w.client.startDate, endDate: w.client.endDate, requiredSessionCount: 6 },
+        }));
+
+        await expect(w.fit()).resolves.toMatchObject({ endDate: "2026-11-16", changed: true });
+
+        expect(w.record.requiredSessionCount).toBe(7);
+        expect(w.tx.client.updateMany).toHaveBeenCalledTimes(1);
+        expect(w.client).toMatchObject({
+            duration: 7, fullPrice: "700000", grant: "0", actualPrice: "700000",
+            originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+        });
+    });
+
     it("reuses overview's derived total when legacy N is null", async () => {
         const w = world([day(5, "2026-11-16"), day(6, "2026-11-17")]);
         w.record.requiredSessionCount = null;

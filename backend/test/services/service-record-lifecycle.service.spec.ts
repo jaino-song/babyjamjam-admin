@@ -708,7 +708,7 @@ describe("ServiceRecordLifecycleService", () => {
         }
     });
 
-    it.each([false, true])("reconciles a legacy period shortening with completion latched=%s", async (latched) => {
+    function legacyPeriodShortening(latched: boolean) {
         const startDate = date("2026-04-03");
         const endDate = date("2026-04-28");
         const pricing = {
@@ -731,6 +731,11 @@ describe("ServiceRecordLifecycleService", () => {
         const findLatch = jest.fn().mockResolvedValue(latched ? { createdAt: endDate, afterPayload: {} } : null);
         Object.assign(store, { admin_audit_event: { findFirst: findLatch } });
         const service = new ServiceRecordLifecycleService(store as unknown as PrismaService, createHolidayCalendarStub());
+        return { store, service };
+    }
+
+    it.each([false, true])("reconciles a legacy period shortening with completion latched=%s", async (latched) => {
+        const { store, service } = legacyPeriodShortening(latched);
         const before = { ...store.one("client", { id: 1 }) };
 
         const records = await service.ensureAllForClient(1);
@@ -748,6 +753,23 @@ describe("ServiceRecordLifecycleService", () => {
             });
         }
     });
+
+    it.each(["ensureAllForClient", "ensureForClient"] as const)(
+        "%s shortens a legacy case without cutting the client when reconciliation is deferred",
+        async (method) => {
+            const { store, service } = legacyPeriodShortening(false);
+            const before = store.snapshot()["client"]![0];
+
+            if (method === "ensureAllForClient") {
+                await service.ensureAllForClient(1, undefined, undefined, undefined, undefined, { deferSessionCut: true });
+            } else {
+                await service.ensureForClient(1, undefined, undefined, undefined, { deferSessionCut: true });
+            }
+
+            expect(store.one("service_record_case", { id: "case-1" })).toMatchObject({ requiredSessionCount: 18 });
+            expect(store.one("client", { id: 1 })).toEqual(before);
+        },
+    );
 
     it("fills a still-null client duration from the actual service period", async () => {
         const record = { id: "case-1" };
