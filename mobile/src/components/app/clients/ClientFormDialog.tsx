@@ -351,7 +351,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     const fieldSpecs: Record<ClientFormField, FieldSpec> = {
         name: { kind: "text", label: t(locale, "clients.form.name"), required: true },
         birthday: { kind: "birthday", label: t(locale, "clients.form.birthday"), required: true },
-        dueDate: { kind: "date", label: t(locale, "clients.form.due-date"), required: true },
+        dueDate: { kind: "date", label: t(locale, "clients.form.due-date") },
         // 수정 모드에서 저장된 번호를 그대로 둔 동안은 유선 번호도 통과해요. 바꾸는 순간부터 휴대전화 번호만 받아요.
         phone: {
             kind: "phone",

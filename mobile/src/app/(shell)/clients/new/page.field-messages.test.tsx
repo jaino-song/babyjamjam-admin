@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { api } from "@/lib/api/client";
 import { useClientWizardStore } from "@/stores/client-wizard-store";
@@ -187,6 +187,63 @@ describe("mobile client wizard field messages", () => {
     expect(slotOf(field("birthday"))).toHaveTextContent("생년월일을 입력해 주세요");
     expect(field("name")).toHaveFocus();
     expect(useClientWizardStore.getState().currentStep).toBe(0);
+  });
+
+  describe("required address", () => {
+    it.each([
+      ["empty", ""],
+      ["spaces only", "   "],
+    ])("blocks the create wizard when the address is %s", async (_case, address) => {
+      await renderPage();
+      fireEvent.change(field("name"), { target: { value: "김" } });
+      fireEvent.change(field("birthday"), { target: { value: "19900101" } });
+      fireEvent.change(field("phone"), { target: { value: "01012345678" } });
+      fireEvent.change(field("address"), { target: { value: address } });
+      await waitFor(() => expect(slotOf(field("phone"))).toHaveTextContent("등록 가능한 번호입니다."));
+      (api.get as jest.Mock).mockClear();
+
+      fireEvent.click(screen.getByRole("button", { name: "다음" }));
+
+      expect(useClientWizardStore.getState().currentStep).toBe(0);
+      expect(slotOf(field("address"))).toHaveTextContent("주소를 입력해 주세요");
+      expect(field("address")).toHaveFocus();
+      expect(api.get).not.toHaveBeenCalled();
+      expect(mockCreateClient).not.toHaveBeenCalled();
+    });
+
+    it("marks the address label as required", async () => {
+      await renderPage();
+
+      expect(field("address")).toHaveAccessibleName("주소 *");
+    });
+
+    it("blocks advancing an edit until a missing stored address is entered", async () => {
+      mockSearchParams = new URLSearchParams("clientId=7");
+      mockEditingClient = {
+        id: 7,
+        name: "박서연",
+        birthday: "1990-01-01",
+        phone: "010-1234-5678",
+        address: null,
+        voucherClient: false,
+      } as Client;
+      await renderPage();
+      expect(field("address")).toHaveValue("");
+      (api.get as jest.Mock).mockClear();
+
+      fireEvent.click(screen.getByRole("button", { name: "다음" }));
+
+      expect(useClientWizardStore.getState().currentStep).toBe(0);
+      expect(slotOf(field("address"))).toHaveTextContent("주소를 입력해 주세요");
+      expect(field("address")).toHaveFocus();
+      expect(api.get).not.toHaveBeenCalled();
+      expect(mockUpdateClient).not.toHaveBeenCalled();
+
+      fireEvent.change(field("address"), { target: { value: "서울" } });
+      expect(slotOf(field("address"))).toBeEmptyDOMElement();
+      fireEvent.click(screen.getByRole("button", { name: "다음" }));
+      expect(useClientWizardStore.getState().currentStep).toBe(1);
+    });
   });
 
   it("shows the duplicate-check status in the phone slot", async () => {

@@ -89,6 +89,16 @@ describe("ClientFormDialog field messages", () => {
         expect(input(/출산 예정일/)).toHaveValue("2026-11-20");
     });
 
+    it("marks the name as required and keeps the due date label and message optional", () => {
+        const dueDate = input(/출산 예정일/);
+        expect(dueDate).toHaveAccessibleName("출산 예정일");
+        expect(input(/이름/)).toHaveAccessibleName("이름 *");
+
+        fireEvent.change(dueDate, { target: { value: "20261120" } });
+        fireEvent.change(dueDate, { target: { value: "" } });
+        expect(slotOf(dueDate)).toBeEmptyDOMElement();
+    });
+
     it("reports a cleared required field, not an untouched one", () => {
         fireEvent.change(input(/주소/), { target: { value: "인천" } });
         expect(slotOf(input(/주소/))).toBeEmptyDOMElement();
@@ -127,7 +137,7 @@ describe("ClientFormDialog field messages", () => {
 
         expect(slotOf(input(/이름/))).toHaveTextContent("이름을 입력해 주세요");
         expect(slotOf(input(/생년월일/))).toHaveTextContent("생년월일을 입력해 주세요");
-        expect(slotOf(input(/출산 예정일/))).toHaveTextContent("출산 예정일을 입력해 주세요");
+        expect(slotOf(input(/출산 예정일/))).toBeEmptyDOMElement();
         expect(slotOf(input(/연락처/))).toHaveTextContent("연락처를 입력해 주세요");
         expect(slotOf(input(/주소/))).toHaveTextContent("주소를 입력해 주세요");
         expect(input(/이름/)).toHaveFocus();
