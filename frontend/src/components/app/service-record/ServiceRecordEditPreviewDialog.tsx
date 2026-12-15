@@ -3,6 +3,7 @@
 import { X } from "lucide-react";
 import { REVIEW_EMPTY_LABEL } from "@babyjamjam/service-record-ui";
 import type {
+    ClientEndDateChangePreview,
     ServiceRecordEditHouseholdRecordRef,
     ServiceRecordEditPreviewHousehold,
     ServiceRecordEditPreviewHouseholdSession,
@@ -32,6 +33,7 @@ export interface ServiceRecordEditPreviewDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     preview: ServiceRecordEditPreviewView | null;
+    sessionCut?: ClientEndDateChangePreview["sessionCut"];
     caseLabels?: Readonly<Record<string, string>>;
     busy?: boolean;
     sessionChanges?: ReadonlyArray<PendingSessionChange>;
@@ -197,6 +199,33 @@ function formatSessionDate(value: string | undefined): string {
 
 type PreviewChangeRow = PendingChangeRow & { afterOnly?: boolean };
 
+function buildSessionCutRows(sessionCut: ClientEndDateChangePreview["sessionCut"]): PreviewChangeRow[] {
+    if (!sessionCut) return [];
+
+    const { duration } = sessionCut;
+    const rows: PreviewChangeRow[] = [];
+    if (duration.before !== duration.after) {
+        rows.push({ key: "duration", label: "서비스 일수", before: `${duration.before}일`, after: `${duration.after}일` });
+    }
+
+    const formatAmount = (amount: string | null) => {
+        if (!amount) return "-";
+        const value = Number.parseInt(amount.replace(/,/g, ""), 10);
+        return Number.isNaN(value) ? "-" : `${value.toLocaleString("ko-KR")}원`;
+    };
+    for (const [field, label] of [
+        ["fullPrice", "총 서비스 금액"],
+        ["grant", "정부지원금"],
+        ["actualPrice", "본인부담금"],
+    ] as const) {
+        const { before, after } = sessionCut[field];
+        if (before !== after) {
+            rows.push({ key: field, label, before: formatAmount(before), after: formatAmount(after) });
+        }
+    }
+    return rows;
+}
+
 function ChangeRows({ rows, dataComponent }: { rows: ReadonlyArray<PreviewChangeRow>; dataComponent: string }) {
     return (
         <div data-component={dataComponent} data-slot="change-rows" data-source-component="ChangeRows" className="flex flex-col gap-[calc(6px*var(--glint-ui-scale,1))]">
@@ -224,6 +253,7 @@ export function ServiceRecordEditPreviewDialog({
     open,
     onOpenChange,
     preview,
+    sessionCut,
     caseLabels,
     busy = false,
     sessionChanges = [],
@@ -315,6 +345,10 @@ export function ServiceRecordEditPreviewDialog({
         return { sessionIndex, rows };
     }).filter((group) => group.rows.length > 0);
     const sessionCountChange = formatSessionCountChange(preview?.sessionCount);
+    const sessionCountRows = [
+        ...(sessionCountChange ? [{ key: "session-count", label: "회차 수", ...sessionCountChange }] : []),
+        ...buildSessionCutRows(sessionCut),
+    ];
     const periodChanged = preview !== null && (preview.before.startDate !== preview.after.startDate
         || preview.before.endDate !== preview.after.endDate);
     // Match confirm's contract/receipt operations; snapshot jobs alone need no operator section.
@@ -327,7 +361,7 @@ export function ServiceRecordEditPreviewDialog({
         && !removedSessionIndexes.has(session.sessionIndex)
         && (sessionIndexes.has(session.sessionIndex) || contentChanges.changedSessionIndexes.includes(session.sessionIndex))) ?? [];
     const signatureReviewRequired = preview?.signatureMetadata.treatment === "manual_review" && affectedSignatureSessions.length > 0;
-    const hasPreviewChanges = groups.length > 0 || Boolean(sessionCountChange) || contentChanges.headerChanged
+    const hasPreviewChanges = groups.length > 0 || sessionCountRows.length > 0 || contentChanges.headerChanged
         || Boolean(servicePeriod) || assignmentRows.length > 0
         || signatureReviewRequired || documentsAffected || householdRows.length > 0;
 
@@ -434,11 +468,11 @@ export function ServiceRecordEditPreviewDialog({
                                     <ChangeRows dataComponent={`${dataComponent}_content_dates_session-${group.sessionIndex}_rows`} rows={group.rows} />
                                 </section>
                             ))}
-                            {sessionCountChange ? (
+                            {sessionCountRows.length > 0 ? (
                                 <section data-component={`${dataComponent}_content_dates_session-count`} data-slot="session-count"
                                     className={SESSION_BOX_CLASS_NAME}>
                                     <ChangeRows dataComponent={`${dataComponent}_content_dates_session-count_rows`}
-                                        rows={[{ key: "session-count", label: "회차 수", ...sessionCountChange }]} />
+                                        rows={sessionCountRows} />
                                 </section>
                             ) : null}
                             {contentChanges.headerChanged ? (
