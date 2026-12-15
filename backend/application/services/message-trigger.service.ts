@@ -13,6 +13,7 @@ import {
 } from "domain/constants/receipt-job-recovery";
 import { CanceledAutomationRetrySettingsService } from "./canceled-automation-retry-settings.service";
 import { isStandaloneReceiptJob } from "domain/entities/standalone-receipt-request";
+import { RECEIPT_LINK_KIND } from "domain/repositories/receipt-link-token.repository.interface";
 import { parseMessageQuietHold, publicMessageVariables } from "domain/message-policy-evaluator";
 import { MANUAL_SMS_TEMPLATE_KEY, MANUAL_SMS_RULE_PREFIX } from "domain/constants/message-trigger-catalog";
 import { agentAutomationCoverageScope } from "application/agent/agent-automation-coverage";
@@ -1298,14 +1299,46 @@ export class MessageTriggerService {
                 where: { branchId, id: { in: triggerJobIds } },
                 select: {
                     id: true,
+                    branchId: true,
+                    clientId: true,
                     ruleId: true,
                     scheduledFor: true,
+                    templateKey: true,
+                    dedupeKey: true,
                     recipientType: true,
+                    recipientPhone: true,
+                    employeeScheduleId: true,
+                    standaloneRequestId: true,
+                    standaloneIssuedTokenId: true,
                     payload: true,
                 },
             })
             : [];
         const jobsById = new Map(jobs.map((job) => [job.id, job]));
+        const receiptMessages = new Map<number, string>();
+        const smsDelivery = this.smsDelivery;
+        if (smsDelivery) {
+            const receipts = visibleLogs.flatMap((log) => {
+                const job = log.triggerJobId ? jobsById.get(log.triggerJobId) : undefined;
+                const candidate = job && smsDelivery.standaloneReceiptHistoryCandidate(branchId, clientId, log, job);
+                return candidate ? [candidate] : [];
+            });
+            if (receipts.length > 0) {
+                const tokens = await this.prisma.receipt_link_token.findMany({
+                    where: {
+                        branchId, clientId, kind: RECEIPT_LINK_KIND.STANDALONE,
+                        id: { in: [...new Set(receipts.map(({ tokenId }) => tokenId))] },
+                        jobId: { in: [...new Set(receipts.map(({ job }) => job.id))] },
+                    },
+                    select: { id: true, branchId: true, clientId: true, jobId: true, kind: true, linkTokenHash: true },
+                }).catch(() => []);
+                const tokensById = new Map(tokens.map((token) => [token.id, token]));
+                for (const receipt of receipts) {
+                    const message = smsDelivery.readStandaloneReceiptHistoryMessage(receipt, tokensById.get(receipt.tokenId));
+                    if (message !== undefined) receiptMessages.set(receipt.log.id, message);
+                }
+            }
+        }
         const rules = visibleLogs.length > 0 || terminalJobs.length > 0
             ? await this.ruleRepository.findAll(branchId)
             : [];
@@ -1324,7 +1357,7 @@ export class MessageTriggerService {
                     receiver: log.receiver,
                     clientId: log.clientId,
                     recipientPhone: log.recipientPhone ?? log.receiver,
-                    messageBody: log.messageBody,
+                    messageBody: receiptMessages.get(log.id) ?? log.messageBody,
                     variables: publicMessageVariables(log.variables),
                     status: log.status,
                     resentByLogId: null,
