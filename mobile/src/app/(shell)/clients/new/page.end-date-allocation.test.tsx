@@ -4,6 +4,7 @@ import { createProblemDetails } from "@babyjamjam/shared";
 import type { ClientEndDateChangePreview, ServiceRecordPlannedSession } from "@babyjamjam/shared/types/service-record";
 import type { AxiosResponse } from "axios";
 
+import { TRIM_PRICING_CHANGE_MESSAGE } from "@/components/app/clients/end-date-change";
 import { clientsApi } from "@/features/clients/api/clients.api";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { api } from "@/lib/api/client";
@@ -380,14 +381,14 @@ it("E4 saves a primary staff change with the TRIM decision and no allocation for
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
-it("E5 clears the saved secondary for an unconfirmed client switching to one provider with a TRIM decision", async () => {
-  preview.mockResolvedValue(answer(trim));
+it("E5 clears the saved secondary for an unconfirmed client switching to one provider with a SLIDE decision", async () => {
+  preview.mockResolvedValue(answer(slide));
   await open(unconfirmed());
   go(1);
   expect(screen.getByRole("combobox", { name: "보조 제공인력 1" })).toHaveValue("12");
   change(screen.getByRole("combobox", { name: "바우처 유형" }), "B가1형");
   await changeEndAndSave();
-  await confirmTrim();
+  await confirmSlide();
 
   expect(mockUpdateClient).toHaveBeenCalledTimes(1);
   expect(mockUpdateClient).toHaveBeenCalledWith({
@@ -396,10 +397,23 @@ it("E5 clears the saved secondary for an unconfirmed client switching to one pro
       ...periodBody,
       type: "B가1형",
       secondaryEmployeeId: null,
-      endDateChange: { kind: "TRIM", decisionKey: "trim-key" },
+      endDateChange: { kind: "SLIDE", decisionKey: "slide-key" },
     }),
   });
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("E5 refuses a TRIM when an unconfirmed client switches to one provider", async () => {
+  preview.mockResolvedValue(answer(trim));
+  await open(unconfirmed());
+  go(1);
+  change(screen.getByRole("combobox", { name: "바우처 유형" }), "B가1형");
+  await changeEndAndSave();
+
+  expectPreviewRequest();
+  expect(await screen.findByText(TRIM_PRICING_CHANGE_MESSAGE)).toBeVisible();
+  expect(screen.queryByRole("dialog", { name: "수정 내용 확인" })).not.toBeInTheDocument();
+  expect(mockUpdateClient).not.toHaveBeenCalled();
 });
 
 it("E6 saves a changed provider and matching end date without period confirmation", async () => {
@@ -669,13 +683,16 @@ describe("end-date preview draft ownership", () => {
       expect(mockUpdateClient).toHaveBeenCalledWith({
         id: 7,
         dto: {
-          ...prices,
           ...before,
           duration: 10,
           expectedEndDate: storedPeriod.endDate,
           endDateChange: { kind: "TRIM", decisionKey: "trim-key" },
         },
       });
+      const { dto } = mockUpdateClient.mock.calls[0][0];
+      expect(dto).not.toHaveProperty("fullPrice");
+      expect(dto).not.toHaveProperty("grant");
+      expect(dto).not.toHaveProperty("actualPrice");
       expect(preview).toHaveBeenCalledTimes(2);
     } finally {
       restore();
