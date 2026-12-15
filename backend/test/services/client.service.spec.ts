@@ -5658,9 +5658,7 @@ describe("ClientService", () => {
                 it("refuses a changed cut client total from the locked reread before any write", async () => {
                     storedCutClient();
                     findClientByIdUsecase.execute.mockResolvedValue({ ...client, ...neverCut });
-                    const claim = jest.fn();
-                    await expectLockedFields(withEndDateChange.update(branchId, 1, { fullPrice: "950000" }, claim));
-                    expect(claim).not.toHaveBeenCalled();
+                    await expectLockedFields(withEndDateChange.update(branchId, 1, { fullPrice: "950000" }));
                 });
 
                 it("accepts the same normalized cut client prices and writes an unlocked change", async () => {

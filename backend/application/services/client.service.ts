@@ -2550,12 +2550,11 @@ export class ClientService {
         let identicalAllocationRetry = false;
         let configuredPreBooking = false;
         let clientLatched = false;
-        const deferClaimForCutCheck = hasPricingUpdate || decided;
 
         const writeTransaction = async (transaction: Prisma.TransactionClient): Promise<void> => {
             if (params.eDocId !== undefined) await this.lockPointerWriteClients(transaction, branchid, id, [], [], params.eDocId);
             // Internal callers can claim their source decision atomically with a valid write.
-            if (!preflightPeriodError && !deferClaimForCutCheck) await beforeWrite?.(transaction);
+            if (!preflightPeriodError) await beforeWrite?.(transaction);
             // Always serialize client-owned service-record state before any
             // update write. The policy rereads historical schedules after the
             // client lock and locks their complete employee union, plus any
@@ -2675,7 +2674,6 @@ export class ClientService {
             }).length > 0) {
                 throw new ConflictException(codeOnlyProblemBody("CLIENT_SESSION_CUT_FIELDS_LOCKED"));
             }
-            if (deferClaimForCutCheck) await beforeWrite?.(transaction);
             const beforeCounts = await readClientCaseSessionCounts(transaction, scope);
             const endDateOnly = resolved != null && resolved.kind !== "SLIDE";
             const startDateUpdate = endDateOnly ? undefined : resolved?.startDate ?? requestedStartDate;
