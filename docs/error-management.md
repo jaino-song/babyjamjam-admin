@@ -196,6 +196,10 @@ EM-CAT 코드 정렬 검토(2026-09-14): EM-CAT-01은 코드가 카탈로그에 
 
 `CLIENT_RETENTION_BLOCKED`
 
+### client-session-cut-fields-locked
+
+`CLIENT_SESSION_CUT_FIELDS_LOCKED`
+
 ### client-phone-already-registered
 
 `CLIENT_PHONE_ALREADY_REGISTERED`

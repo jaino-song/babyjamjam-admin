@@ -58,6 +58,7 @@ const PROBLEM_CODES = [
     "CLIENT_SERVICE_STATUS_INVALID",
     "CLIENT_AREA_UNAVAILABLE",
     "CLIENT_RETENTION_BLOCKED",
+    "CLIENT_SESSION_CUT_FIELDS_LOCKED",
     "CLIENT_PHONE_ALREADY_REGISTERED",
     "EMPLOYEE_PHONE_ALREADY_REGISTERED",
     "EMPLOYEE_PHONE_HELD_BY_DELETED",
@@ -544,6 +545,17 @@ const PROBLEM_DEFINITIONS = {
         detail: {
             "ko-KR": "연결된 운영 또는 이력 데이터가 있어 고객을 삭제할 수 없어요.",
             "en-US": "This customer has linked operational or history data and cannot be deleted.",
+        },
+    },
+    CLIENT_SESSION_CUT_FIELDS_LOCKED: {
+        status: 409,
+        title: {
+            "ko-KR": "조정된 서비스 일수와 금액을 바꿀 수 없어요",
+            "en-US": "Adjusted service days and amounts are locked",
+        },
+        detail: {
+            "ko-KR": "회차 조정으로 바뀐 서비스 일수·금액은 바꿀 수 없어요.",
+            "en-US": "You cannot change service days or amounts adjusted by a session cut.",
         },
     },
     CLIENT_PHONE_ALREADY_REGISTERED: {

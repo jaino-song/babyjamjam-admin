@@ -316,6 +316,7 @@ describe("catalog coverage", () => {
         "CLIENT_SERVICE_STATUS_INVALID",
         "CLIENT_AREA_UNAVAILABLE",
         "CLIENT_RETENTION_BLOCKED",
+        "CLIENT_SESSION_CUT_FIELDS_LOCKED",
         "CLIENT_PHONE_ALREADY_REGISTERED",
         "EMPLOYEE_PHONE_ALREADY_REGISTERED",
         "EMPLOYEE_ACTIVE_ASSIGNMENT_BLOCKED",
@@ -420,6 +421,7 @@ describe("catalog coverage", () => {
 
     const CLIENT_STATUS_409_CODES: Array<[ProblemCode, string]> = [
         ["CLIENT_RETENTION_BLOCKED", "client-retention-blocked"],
+        ["CLIENT_SESSION_CUT_FIELDS_LOCKED", "client-session-cut-fields-locked"],
         ["CLIENT_PHONE_ALREADY_REGISTERED", "client-phone-already-registered"],
     ];
 
@@ -428,6 +430,11 @@ describe("catalog coverage", () => {
         expect(entry.status).toBe(409);
         expect(entry.statuses).toEqual([409]);
         expect(entry.type).toBe(`https://github.com/jaino-song/babyjamjam-admin/blob/main/docs/error-management.md#${anchor}`);
+    });
+
+    it("explains the session cut field lock in Korean", () => {
+        expect(PROBLEM_CATALOG.CLIENT_SESSION_CUT_FIELDS_LOCKED.detail["ko-KR"])
+            .toBe("회차 조정으로 바뀐 서비스 일수·금액은 바꿀 수 없어요.");
     });
 
     const EMPLOYEE_STATUS_409_CODES: Array<[ProblemCode, string]> = [
