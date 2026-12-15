@@ -24,7 +24,12 @@ import {
 import { resolveEformsignDocDisplayStatus } from "application/utils/eformsign-doc-display-status";
 import { findMissingServiceRecordAlertsWithProgress } from "application/policies/missing-service-record-alert.policy";
 import { EformsignDocumentSnapshotService } from "application/services/eformsign-document-snapshot.service";
-import { ClientNoteService, type ContractInfoSnapshot } from "application/services/client-note.service";
+import { ClientNoteService } from "application/services/client-note.service";
+import {
+    readContractInfoInTransaction,
+    recordContractInfoChangeInTransaction,
+    type ContractInfoSnapshot,
+} from "application/services/client-contract-info-change";
 import { readClientCaseSessionCounts, reconcileClientSessionCut } from "application/services/client-session-cut";
 import {
     configuredServiceRecordTemplateIds,
@@ -1107,22 +1112,7 @@ export class ClientService {
         before: ContractInfoSnapshot,
         actorUserId: string | null | undefined,
     ): Promise<void> {
-        if (!this.clientNoteService) return;
-        const after = await this.readContractInfoInTransaction(transaction, clientId);
-        if (!after) return;
-        const latestContract = (await findLatestContractSignalsByClientId(
-            transaction,
-            configuredServiceRecordTemplateIds(this.configService),
-            [clientId],
-        )).get(clientId);
-        await this.clientNoteService.recordContractInfoChangeInTransaction(transaction, {
-            branchId: branchid,
-            clientId,
-            latestContract,
-            before,
-            after,
-            actorUserId,
-        });
+        return recordContractInfoChangeInTransaction(transaction, this.clientNoteService, this.configService, branchid, clientId, before, actorUserId);
     }
 
     /** The client's contract fields (eformsign prefill) as stored inside the caller's transaction. */
@@ -1130,22 +1120,7 @@ export class ClientService {
         transaction: Prisma.TransactionClient,
         clientId: number,
     ): Promise<ContractInfoSnapshot | null> {
-        if (typeof transaction.client?.findUnique !== "function") return null;
-        return transaction.client.findUnique({
-            where: { id: clientId },
-            select: {
-                name: true,
-                phone: true,
-                address: true,
-                birthday: true,
-                startDate: true,
-                endDate: true,
-                duration: true,
-                fullPrice: true,
-                grant: true,
-                actualPrice: true,
-            },
-        });
+        return readContractInfoInTransaction(transaction, clientId);
     }
 
     private buildClientBadges(params: {

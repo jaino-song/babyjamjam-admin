@@ -1,6 +1,7 @@
 import { PROBLEM_CATALOG } from "@babyjamjam/shared/errors/problem-details";
 import { isValidBirthdayIsoDate } from "@babyjamjam/shared/utils/birthday";
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, Optional } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 
@@ -42,6 +43,12 @@ import { KOREAN_WON_INPUT_PATTERN } from "domain/value-objects/money.vo";
 import { SERVICE_STATUS, SERVICE_STATUS_VALUES, ServiceStatusType } from "domain/value-objects/service-status.vo";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
+import {
+    readContractInfoInTransaction,
+    recordContractInfoChangeInTransaction,
+    type ContractInfoSnapshot,
+} from "application/services/client-contract-info-change";
+import { ClientNoteService } from "application/services/client-note.service";
 import { MessageAutomationBranchLockService } from "application/services/message-automation-branch-lock.service";
 import { permitsRecordLinkRecovery, recordLinkClientStatus } from "infrastructure/database/repositories/record-link-recovery.repository";
 import { ServiceRecordLinkService } from "application/services/service-record-link.service";
@@ -334,6 +341,8 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
         @Optional() private readonly automationRecords?: AgentAutomationRecordStoreService,
         @Optional() private readonly serviceRecordLinkService?: ServiceRecordLinkService,
         @Optional() private readonly messageAutomationBranchLock?: MessageAutomationBranchLockService,
+        @Optional() private readonly clientNoteService?: ClientNoteService,
+        @Optional() private readonly configService?: ConfigService,
     ) {}
 
     getCapabilities(): CapabilityDefinition[] {
@@ -517,10 +526,17 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                         const branchId = context.principal.branchId;
                         const { client, before } = await this.withRecordLinkWrite(branchId, async (transaction) => {
                             const before = await this.readRecordLinkStatusBeforeWrite(transaction, branchId, id, existing);
+                            const contractInfoBefore = await readContractInfoInTransaction(transaction, id);
                             const client = await this.updateClient.execute(branchId, id, parsedUpdates, transaction, calendar)
                                 .catch(rethrowClientUpdateFailure);
                             await this.serviceRecordLinkService?.recordClientTransitionInTransaction?.(transaction, branchId, id, before);
                             await this.serviceRecordLifecycleService.ensureAllForClient(client.id, transaction, calendar);
+                            if (contractInfoBefore) {
+                                await recordContractInfoChangeInTransaction(
+                                    transaction, this.clientNoteService, this.configService, branchId, client.id,
+                                    contractInfoBefore, context.principal.userId,
+                                );
+                            }
                             return { client, before };
                         });
                         await this.refreshEmployeeAssignmentJobsAfterProfileChange(
@@ -564,6 +580,7 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                                     endDate: parsedUpdates.endDate,
                                     duration: requestedClientDurationChange(existing.duration, input.duration),
                                 }, transaction);
+                                const contractInfoBefore = await readContractInfoInTransaction(transaction, id);
                                 const client = await this.updateClient.executeApprovedTarget(
                                     context.principal.branchId,
                                     id,
@@ -574,6 +591,12 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                                 ).catch(rethrowClientUpdateFailure);
                                 await this.serviceRecordLinkService?.recordClientTransitionInTransaction?.(transaction, branchId, id, before);
                                 await this.serviceRecordLifecycleService.ensureAllForClient(client.id, transaction, calendar);
+                                if (contractInfoBefore) {
+                                    await recordContractInfoChangeInTransaction(
+                                        transaction, this.clientNoteService, this.configService, branchId, client.id,
+                                        contractInfoBefore, context.principal.userId,
+                                    );
+                                }
                                 updatedClient = client;
                                 const result = { id: client.id, name: client.name, status: "updated" };
                                 await recordAgentActionEffect(transaction, context, "clients.update", "client", client.id, result);
@@ -701,6 +724,7 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                     }
 
                     let client: { id: number; name: string };
+                    let contractInfoBefore: ContractInfoSnapshot | null = null;
                     if (capability === "clients.create") {
                         client = await this.createClient.execute(
                             context.principal.branchId,
@@ -721,6 +745,7 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                         }, transaction);
                         const before = this.serviceRecordLinkService?.recordClientTransitionInTransaction
                             ? await this.clientRepository.findByIdForUpdate(branchId, artifact.targetClientId, transaction) : null;
+                        contractInfoBefore = await readContractInfoInTransaction(transaction, artifact.targetClientId);
                         const updated = await this.updateClient.executeApprovedTarget(
                             context.principal.branchId,
                             artifact.targetClientId,
@@ -740,6 +765,12 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                         }
                     }
                     await this.serviceRecordLifecycleService.ensureAllForClient(client.id, transaction, calendar);
+                    if (contractInfoBefore) {
+                        await recordContractInfoChangeInTransaction(
+                            transaction, this.clientNoteService, this.configService, branchId, client.id,
+                            contractInfoBefore, context.principal.userId,
+                        );
+                    }
                     committedClientId = client.id;
                     const committed = await transaction.client.findFirst({
                         where: { id: client.id, branchId: context.principal.branchId },

@@ -28,7 +28,7 @@ import { normalizeApiError, PROBLEM_CATALOG } from "@babyjamjam/shared/errors/pr
 import { mapHttpProblem, sendProblemResponse } from "../../infrastructure/filters/problem-response";
 
 import { ClientService } from "../../application/services/client.service";
-import { ClientNoteService } from "../../application/services/client-note.service";
+import { CONTRACT_INFO_FIELDS, ClientNoteService } from "../../application/services/client-note.service";
 import { ServiceRecordLifecycleService } from "../../application/services/service-record-lifecycle.service";
 import {
     CreateClientUsecase,
@@ -5894,12 +5894,64 @@ describe("ClientService", () => {
                     expect(capture).toBeLessThan(applyTrimInTransaction.mock.invocationCallOrder[0]!);
                     expect(serviceRecordLifecycleService.recompute.mock.invocationCallOrder[0]).toBeLessThan(cutOrder);
                     expect(cutOrder).toBeLessThan(recordContractInfoChangeInTransaction.mock.invocationCallOrder[0]!);
+                    expect(recordContractInfoChangeInTransaction).toHaveBeenCalledTimes(1);
                     expect(recordContractInfoChangeInTransaction).toHaveBeenCalledWith(tx, expect.objectContaining({
                         before: expect.objectContaining({ duration: 20, fullPrice: "1000000", grant: "0", actualPrice: "1000000" }),
                         after: expect.objectContaining({ duration: 18, fullPrice: "900000", grant: "0", actualPrice: "900000" }),
                     }));
                     expect(recordContractInfoChangeInTransaction.mock.invocationCallOrder[0])
                         .toBeLessThan(commitTransaction.mock.invocationCallOrder[0]!);
+                });
+
+                it("compares the cut days and prices after a legacy period change without a decision", async () => {
+                    const row = storedCutClient({
+                        ...neverCut, duration: 20, fullPrice: "1000000", grant: "0", actualPrice: "1000000",
+                    });
+                    const record = {
+                        id: caseId, babyId: null, status: "IN_PROGRESS",
+                        startDate: storedStart, endDate: storedEnd, requiredSessionCount: 20,
+                        currentRevisionId: null, currentUsableRevisionId: null, currentUsableDocumentVersion: null,
+                        plannedSessions: null,
+                    };
+                    tx.service_record_case.findMany.mockImplementation(async () => [{ ...record }]);
+                    tx.service_record_case.update.mockImplementation(async ({ data }) => Object.assign(record, data));
+                    Object.assign(tx, {
+                        service_record_token: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+                    });
+                    const lifecycle = new ServiceRecordLifecycleService(prismaService as unknown as PrismaService, holidayCalendar);
+                    serviceRecordLifecycleService.ensureAllForClient.mockImplementation(lifecycle.ensureAllForClient.bind(lifecycle));
+                    jest.spyOn(lifecycle, "recompute").mockImplementation(async () => record as never);
+                    const clientNoteService = new ClientNoteService();
+                    const recordChange = jest.spyOn(clientNoteService, "recordContractInfoChangeInTransaction").mockResolvedValue(undefined);
+                    const save = createServiceWith({ clientNoteService }, { resolveInTransaction, applyTrimInTransaction });
+
+                    await save.update(branchId, 1, { endDate: shortEnd });
+
+                    expect(resolveInTransaction).not.toHaveBeenCalled();
+                    expect(applyTrimInTransaction).not.toHaveBeenCalled();
+                    expect(record.requiredSessionCount).toBe(18);
+                    expect(row.duration).toBe(18);
+                    expect(recordChange).toHaveBeenCalledTimes(1);
+                    expect(recordChange).toHaveBeenCalledWith(tx, expect.objectContaining({
+                        before: expect.objectContaining({ duration: 20, fullPrice: "1000000", grant: "0", actualPrice: "1000000" }),
+                        after: expect.objectContaining({ duration: 18, fullPrice: "900000", grant: "0", actualPrice: "900000" }),
+                    }));
+                });
+
+                it("compares the same ten contract fields when a never-cut client's breast-pump flag changes", async () => {
+                    const row = storedCutClient({ ...neverCut, breastPump: false });
+                    const clientNoteService = new ClientNoteService();
+                    const recordChange = jest.spyOn(clientNoteService, "recordContractInfoChangeInTransaction").mockResolvedValue(undefined);
+                    const save = createServiceWith({ clientNoteService });
+
+                    await save.update(branchId, 1, { breastPump: true });
+
+                    expect(row.breastPump).toBe(true);
+                    expect(recordChange).toHaveBeenCalledTimes(1);
+                    const [, { before, after }] = recordChange.mock.calls[0]!;
+                    const expected = Object.fromEntries(CONTRACT_INFO_FIELDS.map((field) => [field, row[field]]));
+                    expect(before).toMatchObject(expected);
+                    expect(after).toMatchObject(expected);
                 });
 
                 it.each([

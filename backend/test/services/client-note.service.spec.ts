@@ -149,6 +149,46 @@ describe("ClientNoteService", () => {
     });
 
     describe("recordContractInfoChangeInTransaction", () => {
+        const sessionCut = {
+            before: { duration: 20, fullPrice: "1000000", grant: "0", actualPrice: "1000000" },
+            after: { duration: 18, fullPrice: "900000", grant: "0", actualPrice: "900000" },
+        };
+
+        it("opens one mismatch note listing the reduced days and amounts", async () => {
+            const transaction = createTransaction();
+
+            await service.recordContractInfoChangeInTransaction(asTransaction(transaction), params(sessionCut));
+
+            expect(transaction.client_note.create).toHaveBeenCalledTimes(1);
+            expect(transaction.client_note.create).toHaveBeenCalledWith({
+                data: {
+                    branchId: "branch-1",
+                    clientId: 7,
+                    kind: CLIENT_NOTE_KIND.CONTRACT_INFO_MISMATCH,
+                    status: CLIENT_NOTE_STATUS.OPEN,
+                    contractDocumentId: "doc-1",
+                    changes: [
+                        { field: "duration", contractValue: "20", clientValue: "18" },
+                        { field: "fullPrice", contractValue: "1000000", clientValue: "900000" },
+                        { field: "actualPrice", contractValue: "1000000", clientValue: "900000" },
+                    ],
+                    createdBy: "user-1",
+                },
+            });
+            expect(transaction.client_note.update).not.toHaveBeenCalled();
+        });
+
+        it("writes no mismatch note for a cut while the latest contract is incomplete", async () => {
+            const transaction = createTransaction();
+
+            await service.recordContractInfoChangeInTransaction(asTransaction(transaction), params({
+                ...sessionCut, latestContract: contract({ statusType: "060" }),
+            }));
+
+            expect(transaction.client_note.create).not.toHaveBeenCalled();
+            expect(transaction.client_note.update).not.toHaveBeenCalled();
+        });
+
         it("opens a note on the completed contract for the first change", async () => {
             const transaction = createTransaction();
 
