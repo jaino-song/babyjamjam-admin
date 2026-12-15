@@ -179,7 +179,7 @@ type WizardValidatedField = "name" | "phone" | "birthday" | "dueDate" | "birthDa
 
 // DOM order of the validated fields per wizard step; the first invalid one is focused.
 const STEP_VALIDATED_FIELDS: Readonly<Record<number, readonly WizardValidatedField[]>> = {
-  0: ["name", "phone", "birthday", "dueDate", "birthDate"],
+  0: ["name", "phone", "birthday", "dueDate", "birthDate", "address"],
   2: ["startDate", "endDate"],
 };
 
@@ -376,7 +376,7 @@ export default function NewClientPage() {
     birthday: { kind: "birthday", label: "생년월일", required: true },
     dueDate: { kind: "date", label: "출산 예정일" },
     birthDate: { kind: "date", label: "출산일" },
-    address: { kind: "text", label: "주소" },
+    address: { kind: "text", label: "주소", required: true },
     startDate: { kind: "date", label: "시작일" },
     endDate: { kind: "date", label: "종료일", dateRange: { notBefore: store.startDate } },
   };
@@ -2217,7 +2217,7 @@ export default function NewClientPage() {
                         aria-describedby={describedBy("birthDate")}
                       />
                     </Field>
-                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_address-field" label="주소" htmlFor="address" slot={fieldMessages.slot("address")}>
+                    <Field data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_address-field" label="주소" htmlFor="address" required slot={fieldMessages.slot("address")}>
                       <Input
                         id="address"
                         data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_address-field_address-input"

@@ -209,6 +209,7 @@ test.describe("clients edit wizard hydration", () => {
     await page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_birthday-field_birthday-input"]').fill("19900101");
     await page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-details-card_due-date-field_due-date-input"]').fill("2026-09-01");
     await page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_form-scroll_basic-contact-card_phone-field_phone-input"]').fill("01012345678");
+    await page.getByPlaceholder("서울시 강남구...").fill("인천시 동구 송현로 100");
 
     const nextButton = page.locator('[data-component="mobile_clients-new_screen_root_page_wizard_actions"] button').nth(1);
     await expect(nextButton).toBeEnabled();

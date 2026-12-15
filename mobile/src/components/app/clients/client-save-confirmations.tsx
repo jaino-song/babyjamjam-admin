@@ -49,7 +49,7 @@ export function ClientServicePeriodConfirmation(props: SaveConfirmationProps) {
     <MobileTwoButtonModal
       {...props}
       title="서비스 기간 확인"
-      description="평일 기준으로 서비스 기간이 맞지 않아요. 그래도 저장할까요?"
+      description="서비스 제공 일수 기준으로 서비스 기간이 맞지 않아요. 그래도 저장할까요?"
       cancelLabel="취소"
       confirmLabel="확인"
       confirmVariant="default"

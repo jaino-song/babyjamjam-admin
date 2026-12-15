@@ -611,6 +611,7 @@ it("R1 does not request or fill from the contract for a saved client", async () 
 
     expect(getContract).not.toHaveBeenCalled();
     expect(field("address")).toHaveValue("");
+    choose(field("address"), "인천시 남동구");
     const basics = controls();
     next();
     for (const id of ["type", "fullPrice", "grant", "actualPrice"]) {

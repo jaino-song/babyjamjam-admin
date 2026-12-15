@@ -928,7 +928,7 @@ describe("end-date preview draft ownership", () => {
     mockUpdateClient.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
     await open(confirmed());
     const address = "인천시 연수구";
-    change(screen.getByRole("textbox", { name: "주소" }), address);
+    change(screen.getByRole("textbox", { name: /^주소/ }), address);
     go(2);
     const backButton = () => screen.getByRole("button", { name: "이전" });
     expect(backButton()).toBeEnabled();

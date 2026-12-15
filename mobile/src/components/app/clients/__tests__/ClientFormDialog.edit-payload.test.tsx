@@ -133,6 +133,34 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
         expect(updateMutateAsync).toHaveBeenCalledWith({ id: 77, dto: {} });
     });
 
+    it("saves a cleared due date as null without a field message", async () => {
+        await renderDialog(storedClient());
+
+        fireEvent.change(input("dueDate"), { target: { value: "" } });
+        save();
+
+        expect(document.getElementById("dueDate-message")).toBeEmptyDOMElement();
+        await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledWith({ id: 77, dto: { dueDate: null } }));
+    });
+
+    it("blocks saving an incomplete due date with the date message", async () => {
+        await renderDialog(storedClient());
+
+        fireEvent.change(input("dueDate"), { target: { value: "202610" } });
+        await act(async () => { save(); });
+
+        const dueDate = input("dueDate");
+        expect(dueDate).toHaveFocus();
+        // The focused field shows a format hint, then the existing error on blur.
+        expect(document.getElementById("dueDate-message")).toHaveTextContent("YYYY-MM-DD 형식");
+        fireEvent.blur(dueDate);
+        expect(document.getElementById("dueDate-message")).toHaveTextContent("YYYY-MM-DD로 입력해 주세요");
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+
+        fireEvent.change(dueDate, { target: { value: "" } });
+        expect(document.getElementById("dueDate-message")).toBeEmptyDOMElement();
+    });
+
     it("sends only the address for an address-only edit, with no period fields", async () => {
         await renderDialog(storedClient());
 
