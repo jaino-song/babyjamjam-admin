@@ -8,10 +8,13 @@ import { RECEIPT_RECOVERY_PREFIX, type ReceiptRecoveryProof } from "domain/const
 import type { ReceiptReadiness } from "./sms-trigger-payload-enricher.registry";
 import {
     isStandaloneReceiptJob, standaloneReceiptReference, STANDALONE_RECEIPT_HISTORY_PLACEHOLDER, STANDALONE_RECEIPT_LOG_REFERENCE,
+    type StandaloneReceiptRequest,
 } from "domain/entities/standalone-receipt-request";
 import {
+    MANUAL_DEDUPE_MARKER, SERVICE_END_NOTICE_RULE_ID, SERVICE_END_NOTICE_BUTTON_URL_PAYLOAD_KEY,
     SERVICE_END_NOTICE_RECEIPT_URL_TEMPLATE_VARIABLE, SERVICE_END_NOTICE_SMS_LOG_TEMPLATE_KEY,
 } from "domain/constants/service-end-notice-message";
+import { RECEIPT_LINK_KIND } from "domain/repositories/receipt-link-token.repository.interface";
 import { AUTOMATION_CONSENT_CANCEL_REASON, MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON } from "domain/constants/message-automation-policy";
 import { SMS_TEMPLATE_DELIVERY, type SmsTemplateDeliveryConfig } from "domain/constants/sms-template-delivery";
 import { OCCURRENCE_ALREADY_ACCEPTED, SMS_OCCURRENCE_HOLD_FIELD } from "domain/entities/message-occurrence";
@@ -27,7 +30,7 @@ import { MessageTriggerRecipientType } from "domain/constants/message-trigger-ca
 import { isCaregiverTriggerTemplate } from "domain/constants/message-trigger-catalog";
 import { CaregiverTemplateResolverService } from "./caregiver-template-resolver.service";
 import { isCaregiverSystemTemplateKey } from "domain/constants/system-template-registry";
-import { Prisma, type message_log } from "@prisma/client";
+import { Prisma, type message_log, type message_trigger_job, type receipt_link_token } from "@prisma/client";
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { createHash } from "node:crypto";
 import { SystemSettingService } from "./system-setting.service";
@@ -39,7 +42,7 @@ import {
 } from "application/dto/aligo/send-sms.dto";
 import { SYSTEM_TEMPLATE_REGISTRY, SystemTemplateKey } from "domain/constants/system-template-registry";
 import { MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
-import { MessageTriggerJobEntity } from "domain/entities/message-trigger-job.entity";
+import { MessageTriggerJobEntity, type MessageTriggerJobPayload } from "domain/entities/message-trigger-job.entity";
 import { SmsAutomationSafeguardService, smsAutomationSafeguardReason } from "./sms-automation-safeguard.service";
 import { BranchSystemTemplateSnapshotError } from "domain/entities/branch-system-template-snapshot";
 import { SMS_DELIVERY_SNAPSHOT_VARIABLE } from "domain/constants/sms-delivery-snapshot";
@@ -78,6 +81,19 @@ type QuietDraft = Pick<message_log, "id" | "branchId" | "triggerJobId" | "provid
 
 type ManualSourceCancellation = { valid: false; reason: "Manual sender changed" | "Manual recipient changed"; canceledAt: Date };
 type ManualSourceValidation = { valid: true } | ManualSourceCancellation;
+
+type StandaloneReceiptHistoryJob = Pick<message_trigger_job,
+    "id" | "branchId" | "clientId" | "ruleId" | "templateKey" | "dedupeKey" | "recipientType" | "recipientPhone"
+    | "employeeScheduleId" | "standaloneRequestId" | "standaloneIssuedTokenId" | "payload">;
+type StandaloneReceiptHistoryToken = Pick<receipt_link_token,
+    "id" | "jobId" | "branchId" | "clientId" | "kind" | "linkTokenHash">;
+type StandaloneReceiptHistoryCandidate = {
+    log: MessageLogEntity;
+    job: Pick<MessageTriggerJobEntity, "id" | "branchId" | "templateKey" | "payload">;
+    request: StandaloneReceiptRequest;
+    tokenId: string;
+    reference: string;
+};
 
 /**
  * Bump this whenever the catalog-to-provider mapping changes. The value is
@@ -284,6 +300,63 @@ export class SmsTriggerDeliveryService {
             throw new SmsTriggerDeliverySkipError("standalone_receipt_unusable");
         }
         return Object.freeze({ reference: standaloneReceiptReference(job.id), url: await enricher.resolveStandaloneReceiptUrl(job) });
+    }
+
+    standaloneReceiptHistoryCandidate(
+        branchId: string, clientId: number, log: MessageLogEntity, row: StandaloneReceiptHistoryJob,
+    ): StandaloneReceiptHistoryCandidate | undefined {
+        if (log.branchId !== branchId || log.clientId !== clientId || log.triggerJobId !== row.id
+            || log.status !== "sent" || log.provider !== "aligo_sms" || log.templateKey !== SERVICE_END_NOTICE_SMS_LOG_TEMPLATE_KEY
+            || row.branchId !== branchId || row.clientId !== clientId
+            || row.templateKey !== MessageTriggerTemplateKey.SERVICE_END_NOTICE || row.ruleId !== SERVICE_END_NOTICE_RULE_ID
+            || row.recipientType !== MessageTriggerRecipientType.CLIENT || row.employeeScheduleId !== null
+            || row.dedupeKey !== `${SERVICE_END_NOTICE_RULE_ID}:client:${clientId}${MANUAL_DEDUPE_MARKER}${row.id}`
+            || !row.standaloneRequestId || !row.standaloneIssuedTokenId) return;
+
+        const payload = row.payload as unknown as MessageTriggerJobPayload | null;
+        const request = payload?.standaloneReceipt;
+        const reference = standaloneReceiptReference(row.id);
+        if (!request || request.version !== 1 || request.requestId !== row.standaloneRequestId
+            || request.jobId !== row.id || request.branchId !== branchId || request.clientId !== clientId
+            || typeof request.nonce !== "string" || !/^[a-f0-9]{64}$/.test(request.nonce)
+            || typeof request.recipientPhone !== "string" || !request.recipientPhone
+            || request.recipientPhone !== row.recipientPhone || request.recipientPhone !== payload.recipientPhone
+            || request.recipientPhone !== log.recipientPhone || request.recipientPhone !== log.receiver
+            || payload.clientId !== clientId || payload[SERVICE_END_NOTICE_BUTTON_URL_PAYLOAD_KEY] !== reference
+            || payload.templateVariables?.[SERVICE_END_NOTICE_RECEIPT_URL_TEMPLATE_VARIABLE] !== reference
+            || !payload.templateVariables[SMS_DELIVERY_SNAPSHOT_VARIABLE]
+            || log.variables?.[STANDALONE_RECEIPT_LOG_REFERENCE] !== reference) return;
+
+        const job = { id: row.id, branchId, templateKey: row.templateKey, payload };
+        return { log, job, request, tokenId: row.standaloneIssuedTokenId, reference };
+    }
+
+    /** Recover historical text with persisted proof only. A token's current validity is irrelevant here. */
+    readStandaloneReceiptHistoryMessage(
+        { log, job, request, tokenId, reference }: StandaloneReceiptHistoryCandidate,
+        token: StandaloneReceiptHistoryToken | undefined,
+    ): string | undefined {
+        if (!token || token.id !== tokenId || token.jobId !== job.id || token.branchId !== request.branchId
+            || token.clientId !== request.clientId || token.kind !== RECEIPT_LINK_KIND.STANDALONE) return;
+
+        try {
+            const enricher = this.enricherRegistry?.get(MessageTriggerTemplateKey.SERVICE_END_NOTICE);
+            const url = enricher?.deriveStandaloneReceiptHistoryUrl?.(request, token.linkTokenHash);
+            if (!url) return;
+            const snapshot = this.readStagedSnapshot(job, {
+                receiver: request.recipientPhone,
+                maskedReceiver: this.maskedReceiver(request.recipientPhone),
+                requestedDeliveryType: "AUTO",
+            }, { reference, url });
+            if (snapshot && log.messageBody === this.historyMessage(snapshot)
+                && log.variables["standaloneReceiptSnapshotHash"] === snapshot.snapshotHash
+                && log.variables["title"] === snapshot.title && log.variables["msgType"] === snapshot.requestedDeliveryType
+                && log.providerAcceptanceFingerprint === this.providerFingerprint(job, log.templateKey, snapshot)) {
+                return snapshot.message;
+            }
+        } catch {
+            // Invalid proof and changed derivation settings both leave the stored history usable.
+        }
     }
 
     async validateStandaloneHandoff(
@@ -1576,7 +1649,7 @@ export class SmsTriggerDeliveryService {
             : snapshot.message;
     }
 
-    private providerFingerprint(job: MessageTriggerJobEntity, templateKey: string, snapshot: SmsTriggerDeliverySnapshot): string {
+    private providerFingerprint(job: Pick<MessageTriggerJobEntity, "id" | "branchId">, templateKey: string, snapshot: SmsTriggerDeliverySnapshot): string {
         return buildSmsProviderAcceptanceFingerprint({
             branchId: job.branchId,
             triggerJobId: job.id,
@@ -1590,7 +1663,7 @@ export class SmsTriggerDeliveryService {
     }
 
     private readStagedSnapshot(
-        job: MessageTriggerJobEntity,
+        job: Pick<MessageTriggerJobEntity, "templateKey" | "payload">,
         canonical: Pick<SmsTriggerDeliverySnapshot, "receiver" | "maskedReceiver" | "requestedDeliveryType">,
         standaloneLink?: SmsTriggerDeliverySnapshot["standaloneLink"],
     ): SmsTriggerDeliverySnapshot | null {
