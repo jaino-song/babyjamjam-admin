@@ -22,13 +22,14 @@ jest.mock("next/navigation", () => ({
 }));
 
 let mockOutOfPocketPrices: OutOfPocketPriceInfo[] = [];
+let mockOutOfPocketPriceError = false;
 let mockVoucherYears = [2026];
 jest.mock("@/hooks/useVoucherData", () => {
   const prices = [{ type: "A가1형", duration: 20, fullPrice: "1000000", grant: "800000", actualPrice: "200000" }];
   return {
     useAvailableClientAreas: () => ({ data: [], isLoading: false }),
     useAreaTemplates: () => ({ data: [], isLoading: false }),
-    useOutOfPocketPriceInfos: () => ({ data: mockOutOfPocketPrices, isError: false, isLoading: false }),
+    useOutOfPocketPriceInfos: () => ({ data: mockOutOfPocketPrices, isError: mockOutOfPocketPriceError, isLoading: false }),
     useVoucherPriceInfos: () => ({ data: prices, isLoading: false }),
     useVoucherYears: () => ({ data: mockVoucherYears, isLoading: false }),
   };
@@ -259,6 +260,7 @@ describe("ClientFormDialog end-date change", () => {
 
   beforeEach(() => {
     mockOutOfPocketPrices = [];
+    mockOutOfPocketPriceError = false;
     mockVoucherYears = [2026];
     HTMLElement.prototype.scrollTo = jest.fn();
     mockApiGet.mockReset().mockResolvedValue({ data: { exists: false } });
@@ -368,6 +370,23 @@ describe("ClientFormDialog end-date change", () => {
   describe("session cuts", () => {
     const priceFields = ["fullPrice", "grant", "actualPrice"] as const;
     const lockedFields = ["voucherClient", "type", "duration", ...priceFields] as const;
+    const priceError = "자부담 요금을 불러오지 못했어요";
+
+    it("shows only the cut helper when self-pay price loading fails for a cut client", async () => {
+      mockOutOfPocketPriceError = true;
+      await openForm(cutClient);
+
+      expect(screen.getByLabelText("서비스 기간")).toBeDisabled();
+      expect(screen.queryByText(priceError)).not.toBeInTheDocument();
+      expect(screen.getByText(cutFieldMessage)).toBeInTheDocument();
+    });
+
+    it("shows the self-pay price error for a never-cut client", async () => {
+      mockOutOfPocketPriceError = true;
+      await openForm(pricedClient);
+
+      expect(screen.getByText(priceError)).toBeInTheDocument();
+    });
 
     const openUnpricedCutForm = async () => {
       mockOutOfPocketPrices = [

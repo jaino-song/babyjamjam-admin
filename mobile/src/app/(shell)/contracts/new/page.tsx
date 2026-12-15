@@ -464,6 +464,11 @@ export default function ContractCreationPage() {
     return list.sort((a, b) => Number(a) - Number(b));
   }, [voucherPriceInfos]);
 
+  const durationOptions = useMemo(() => {
+    if (!voucherDuration || availableDurations.includes(voucherDuration)) return availableDurations;
+    return [...availableDurations, voucherDuration].sort((a, b) => Number(a) - Number(b));
+  }, [availableDurations, voucherDuration]);
+
   const selectedPriceInfo = useMemo(() => {
     if (!voucherPriceInfos || !voucherDuration) return null;
     return voucherPriceInfos.find((i) => String(i.duration) === voucherDuration) ?? null;
@@ -2050,7 +2055,7 @@ export default function ContractCreationPage() {
                           aria-describedby={getLabelMessage("duration")?.id}
                         >
                           <option value="">선택하세요</option>
-                          {availableDurations.map((d) => (
+                          {durationOptions.map((d) => (
                             <option key={d} value={d}>{d}일</option>
                           ))}
                         </select>
