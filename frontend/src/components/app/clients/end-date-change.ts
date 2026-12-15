@@ -12,3 +12,19 @@ export function isEndDateOnlyChange(baseline: ClientFormData, current: ClientFor
         && before.allowSundayService === after.allowSundayService
         && before.allowHolidayService === after.allowHolidayService;
 }
+
+type TrimPricingFields = Pick<ClientFormData, "voucherClient" | "type" | "fullPrice" | "grant" | "actualPrice">;
+
+export function hasTrimPricingEdits(
+    baseline: TrimPricingFields,
+    current: TrimPricingFields,
+    pricesManuallyEdited: boolean,
+): boolean {
+    return baseline.voucherClient !== current.voucherClient
+        || (baseline.type || "") !== (current.type || "")
+        || (pricesManuallyEdited && (
+            (baseline.fullPrice || "") !== (current.fullPrice || "")
+            || (baseline.grant || "") !== (current.grant || "")
+            || (baseline.actualPrice || "") !== (current.actualPrice || "")
+        ));
+}

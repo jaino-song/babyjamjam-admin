@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { createProblemDetails, PROBLEM_CATALOG, type ProblemError, type ProblemOutcome } from "@babyjamjam/shared";
+import { createProblemDetails, PROBLEM_CATALOG, type OutOfPocketPriceInfo, type ProblemError, type ProblemOutcome } from "@babyjamjam/shared";
 import type {
   ClientEndDateChangePreview,
   ServiceRecordEditPreviewView,
@@ -21,14 +21,16 @@ jest.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
+let mockOutOfPocketPrices: OutOfPocketPriceInfo[] = [];
+let mockVoucherYears = [2026];
 jest.mock("@/hooks/useVoucherData", () => {
   const prices = [{ type: "A가1형", duration: 20, fullPrice: "1000000", grant: "800000", actualPrice: "200000" }];
   return {
     useAvailableClientAreas: () => ({ data: [], isLoading: false }),
     useAreaTemplates: () => ({ data: [], isLoading: false }),
-    useOutOfPocketPriceInfos: () => ({ data: [], isError: false, isLoading: false }),
+    useOutOfPocketPriceInfos: () => ({ data: mockOutOfPocketPrices, isError: false, isLoading: false }),
     useVoucherPriceInfos: () => ({ data: prices, isLoading: false }),
-    useVoucherYears: () => ({ data: [2026], isLoading: false }),
+    useVoucherYears: () => ({ data: mockVoucherYears, isLoading: false }),
   };
 });
 
@@ -127,6 +129,30 @@ const trim: ClientEndDateChangePreview = {
   period: { before, after: { startDate: before.startDate, endDate: newEndDate } },
   preview: trimPreview,
 };
+
+const pricedClient: Client = { ...client, fullPrice: "1000000", grant: "0", actualPrice: "1000000" };
+const sessionCut = {
+  duration: { before: 20, after: 18 },
+  fullPrice: { before: "1000000", after: "900000" },
+  grant: { before: "0", after: "0" },
+  actualPrice: { before: "1000000", after: "900000" },
+};
+const cutClient: Client = {
+  ...client, endDate: newEndDate, duration: 18,
+  fullPrice: "900000", grant: "0", actualPrice: "900000",
+  originalDuration: 20, originalFullPrice: "1000000", originalGrant: "0", originalActualPrice: "1000000",
+};
+const cutVoucherClient: Client = {
+  ...cutClient, voucherClient: true, type: "A통합1형", duration: 14, originalDuration: 15,
+  fullPrice: "2049600", grant: "1216133", actualPrice: "833467",
+  originalFullPrice: "2196000", originalGrant: "1303000", originalActualPrice: "893000",
+};
+const unpricedCutClient: Client = {
+  ...client, duration: 10, endDate: "2026-04-16",
+  originalDuration: 15, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+};
+const trimPricingMessage = "종료일을 앞당겨 회차가 줄어드는 저장에서는 금액·바우처 정보를 함께 바꿀 수 없어요. 금액·바우처 변경을 먼저 저장한 뒤 종료일을 바꿔 주세요.";
+const cutFieldMessage = "회차 조정으로 바뀐 값이에요";
 
 function problem(
   code: "CLIENT_END_DATE_CHANGE_STALE" | "SERVICE_RECORD_WRITE_TARGET_CHANGED" | "INTERNAL_ERROR" | "REQUEST_CONFLICT"
@@ -232,6 +258,8 @@ describe("ClientFormDialog end-date change", () => {
   });
 
   beforeEach(() => {
+    mockOutOfPocketPrices = [];
+    mockVoucherYears = [2026];
     HTMLElement.prototype.scrollTo = jest.fn();
     mockApiGet.mockReset().mockResolvedValue({ data: { exists: false } });
     mockPatch.mockReset().mockResolvedValue({ data: client });
@@ -335,6 +363,318 @@ describe("ClientFormDialog end-date change", () => {
     expect(mockPatch).toHaveBeenCalledWith("/clients/2", expect.objectContaining({
       endDateChange: { kind: "TRIM", decisionKey: trim.decisionKey },
     }));
+  });
+
+  describe("session cuts", () => {
+    const priceFields = ["fullPrice", "grant", "actualPrice"] as const;
+    const lockedFields = ["voucherClient", "type", "duration", ...priceFields] as const;
+
+    const openUnpricedCutForm = async () => {
+      mockOutOfPocketPrices = [
+        { duration: 5, fullPrice: "500000" },
+        { duration: 10, fullPrice: "1000000" },
+        { duration: 15, fullPrice: "1500000" },
+      ];
+      await openForm(unpricedCutClient);
+    };
+
+    it("passes the cut days through to the end-date preview dialog", async () => {
+      mockPost.mockResolvedValue({ data: { ...trim, sessionCut } });
+      await openForm(pricedClient);
+      changeEnd();
+      save();
+
+      const modal = await findPreview();
+      expect(within(modal).getByText("서비스 일수").closest('[data-slot="change-row"]')).toHaveTextContent("20일 → 18일");
+    });
+
+    it.each([
+      [true, "1000000"],
+      [true, "1100000"],
+      [false, "1000000"],
+    ] as const)("carries the TRIM through contract confirmation with sessionCut=%s and opening price %s", async (withCut, openingPrice) => {
+      mockPost.mockResolvedValue({ data: withCut ? { ...trim, sessionCut } : trim });
+      await openForm({ ...pricedClient, fullPrice: openingPrice, actualPrice: openingPrice, documentStatus: "completed" });
+      changeEnd();
+      save();
+      clickIn(await findPreview(), "수정 확정");
+
+      const modal = await screen.findByRole("dialog", { name: "확인이 필요해요" });
+      const list = within(modal).getByText("계약서와 달라지는 수정 사항").closest('[data-source-component="ContractInfoChangeList"]')!;
+      const rows = Array.from(list.querySelectorAll("[data-field]"));
+      expect(rows.map((row) => row.getAttribute("data-field"))).toEqual(
+        withCut ? ["endDate", "duration", "fullPrice", "actualPrice"] : ["endDate"],
+      );
+      expect(rows.map((row) => [row.querySelector("del")?.textContent, row.querySelector("strong")?.textContent])).toEqual(
+        withCut ? [
+          ["2026.04.30", "2026.04.28"],
+          ["20일", "18일"],
+          ["1,000,000원", "900,000원"],
+          ["1,000,000원", "900,000원"],
+        ] : [["2026.04.30", "2026.04.28"]],
+      );
+      expect(within(modal).queryByText("정부지원금")).not.toBeInTheDocument();
+      expect(mockPatch).not.toHaveBeenCalled();
+      clickIn(modal, "수정");
+
+      await waitFor(() => expect(mockPatch).toHaveBeenCalledTimes(1));
+      expect(mockPatch).toHaveBeenCalledWith("/clients/2", expect.objectContaining({
+        duration: 20, endDateChange: { kind: "TRIM", decisionKey: "trim-1" },
+      }));
+      expect(mockPost).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("dialog", { name: "확인이 필요해요" })).not.toBeInTheDocument();
+      expectNoConfirmation();
+    });
+
+    it("does not reuse sessionCut from a dismissed preview", async () => {
+      const secondEndDate = "2026-04-27";
+      mockPost
+        .mockResolvedValueOnce({ data: { ...trim, sessionCut } })
+        .mockResolvedValueOnce({ data: {
+          ...trim,
+          decisionKey: "trim-2",
+          period: { before, after: { startDate: before.startDate, endDate: secondEndDate } },
+          preview: recordPreview(secondEndDate),
+        } });
+      await openForm({ ...pricedClient, documentStatus: "completed" });
+      changeEnd();
+      save();
+
+      const firstPreview = await findPreview();
+      expect(within(firstPreview).getByText("서비스 일수")).toBeVisible();
+      fireEvent.click(within(firstPreview).getByText("닫기"));
+      expectNoConfirmation();
+      expect(mockPatch).not.toHaveBeenCalled();
+
+      changeEnd(secondEndDate);
+      save();
+      const secondPreview = await findPreview();
+      expect(mockPost).toHaveBeenNthCalledWith(2, "/clients/2/end-date-change/preview", {
+        endDate: secondEndDate, expectedEndDate: before.endDate,
+      });
+      expect(within(secondPreview).queryByText("서비스 일수")).not.toBeInTheDocument();
+      clickIn(secondPreview, "수정 확정");
+
+      const modal = await screen.findByRole("dialog", { name: "확인이 필요해요" });
+      const list = within(modal).getByText("계약서와 달라지는 수정 사항").closest('[data-source-component="ContractInfoChangeList"]')!;
+      const rows = Array.from(list.querySelectorAll("[data-field]"));
+      expect(rows.map((row) => row.getAttribute("data-field"))).toEqual(["endDate"]);
+      expect(rows[0].querySelector("strong")).toHaveTextContent("2026.04.27");
+      expect(mockPatch).not.toHaveBeenCalled();
+    });
+
+    it("keeps the same TRIM decision through separate record document confirmation", async () => {
+      mockPost.mockResolvedValue({ data: { ...trim, sessionCut } });
+      await openForm({ ...pricedClient, serviceRecordCompleted: true });
+      changeEnd();
+      save();
+      clickIn(await findPreview(), "수정 확정");
+      const message = await screen.findByText("제공기록지 전자문서가 완료된 상태여서 전자문서는 변경할 수 없어요. 그래도 수정할까요?");
+      expect(mockPatch).not.toHaveBeenCalled();
+      clickIn(message.closest('[role="dialog"]') as HTMLElement, "수정");
+
+      await waitFor(() => expect(mockPatch).toHaveBeenCalledTimes(1));
+      expect(mockPatch).toHaveBeenCalledWith("/clients/2", expect.objectContaining({
+        endDateChange: { kind: "TRIM", decisionKey: "trim-1" },
+      }));
+      expect(mockPost).toHaveBeenCalledTimes(1);
+    });
+
+    it("blocks TRIM when staff edited the full price and leaves the draft open", async () => {
+      mockPost.mockResolvedValue({ data: { ...trim, sessionCut } });
+      await openForm(pricedClient);
+      changeEnd();
+      fireEvent.change(screen.getByLabelText("총 서비스 금액"), { target: { value: "1200000" } });
+      save();
+
+      expect(await screen.findByText(trimPricingMessage)).toBeVisible();
+      expect(screen.getByLabelText("총 서비스 금액")).toHaveValue("1,200,000");
+      expectNoConfirmation();
+      expect(mockPatch).not.toHaveBeenCalled();
+    });
+
+    it("opens TRIM confirmation without a manual price change", async () => {
+      mockPost.mockResolvedValue({ data: { ...trim, sessionCut } });
+      await openForm(pricedClient);
+      changeEnd();
+      save();
+
+      expect(await findPreview()).toBeVisible();
+      expect(screen.queryByText(trimPricingMessage)).not.toBeInTheDocument();
+      expect(mockPatch).not.toHaveBeenCalled();
+    });
+
+    it("drops only the auto-filled prices from the decided TRIM of an unpriced client", async () => {
+      mockOutOfPocketPrices = [{ duration: 20, fullPrice: "1000000" }];
+      mockPost.mockResolvedValue({ data: {
+        ...trim,
+        sessionCut: {
+          duration: sessionCut.duration,
+          fullPrice: { before: null, after: null },
+          grant: { before: null, after: null },
+          actualPrice: { before: null, after: null },
+        },
+      } });
+      await openForm(client);
+      await waitFor(() => expect(screen.getByLabelText("총 서비스 금액")).toHaveValue("1,000,000"));
+      changeEnd();
+      save();
+
+      const modal = await findPreview();
+      expect(screen.queryByText(trimPricingMessage)).not.toBeInTheDocument();
+      clickIn(modal, "수정 확정");
+      await waitFor(() => expect(mockPatch).toHaveBeenCalledTimes(1));
+      expect(mockPatch).toHaveBeenCalledWith("/clients/2", expect.objectContaining({
+        endDate: newEndDate, expectedEndDate: before.endDate, duration: 20,
+        endDateChange: { kind: "TRIM", decisionKey: "trim-1" },
+      }));
+      for (const field of priceFields) expect(mockPatch.mock.calls[0][1]).not.toHaveProperty(field);
+    });
+
+    it("keeps the auto-filled table prices when confirming an EXTEND", async () => {
+      mockOutOfPocketPrices = [{ duration: 20, fullPrice: "1000000" }];
+      mockPost.mockResolvedValue({ data: {
+        ...trim,
+        kind: "EXTEND",
+        decisionKey: "extend-1",
+        period: { before, after: { startDate: before.startDate, endDate: extendedEnd } },
+        preview: recordPreview(extendedEnd),
+      } });
+      await openForm(client);
+      await waitFor(() => expect(screen.getByLabelText("총 서비스 금액")).toHaveValue("1,000,000"));
+      changeEnd(extendedEnd);
+      save();
+      clickIn(await findPreview(), "수정 확정");
+
+      await waitFor(() => expect(mockPatch).toHaveBeenCalledTimes(1));
+      expect(mockPatch).toHaveBeenCalledWith("/clients/2", expect.objectContaining({
+        endDate: extendedEnd, fullPrice: "1000000", actualPrice: "1000000",
+        endDateChange: { kind: "EXTEND", decisionKey: "extend-1" },
+      }));
+    });
+
+    describe.each(["dialog", "panel"] as const)("%s layout", (surface) => {
+      const openServiceFields = async (record: Client) => {
+        if (surface === "dialog") {
+          await openForm(record);
+        } else {
+          render(<ClientFormPanel data-component={panelBase} open client={record} activeStep={1} onClose={jest.fn()} />);
+          await waitFor(() => expect(screen.getByLabelText("서비스 기간")).toHaveValue(String(record.duration)));
+        }
+      };
+      const voucherToggle = () => within(screen.getByRole("tablist", { name: "고객 유형" })).getAllByRole("tab");
+      const durationField = () => screen.getByLabelText<HTMLSelectElement>("서비스 기간");
+      const expectCutHelper = () => {
+        expect(screen.getAllByText(cutFieldMessage)).toHaveLength(1);
+        expect(durationField()).toHaveAccessibleDescription(cutFieldMessage);
+        expect(durationField().closest('[data-source-component="FormField"]')?.lastElementChild).toHaveTextContent(cutFieldMessage);
+      };
+      const voucherFields = [
+        ["바우처 연도", "2026"],
+        ["바우처 유형", "A통합1형"],
+        ["서비스 기간", "14"],
+        ["총 서비스 금액", "2,049,600"],
+        ["정부지원금", "1,216,133"],
+        ["본인부담금", "833,467"],
+      ] as const;
+
+      it("locks voucher fields and keeps all stored values visible", async () => {
+        await openServiceFields(cutVoucherClient);
+        voucherToggle().forEach((tab) => expect(tab).toBeDisabled());
+        for (const [label, value] of voucherFields) {
+          const field = screen.getByLabelText(label);
+          expect(field).toBeDisabled();
+          expect(field).toHaveValue(value);
+        }
+        expect(durationField().selectedOptions[0]).toHaveTextContent("14일");
+        expectCutHelper();
+      });
+
+      it("locks regular client fields and still displays 18 days and the stored price", async () => {
+        await openServiceFields(cutClient);
+        voucherToggle().forEach((tab) => expect(tab).toBeDisabled());
+        expect(durationField()).toBeDisabled();
+        expect(durationField().selectedOptions[0]).toHaveTextContent("18일");
+        const fullPrice = screen.getByLabelText("총 서비스 금액");
+        expect(fullPrice).toBeDisabled();
+        expect(fullPrice).toHaveValue("900,000");
+        expectCutHelper();
+      });
+
+      it.each([
+        { response: "an older response without original fields", originals: {} },
+        { response: "a response with null original fields", originals: {
+          originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+        } },
+      ])("leaves all voucher controls editable on $response", async ({ originals }) => {
+        await openServiceFields({ ...pricedClient, voucherClient: true, type: "A가1형", ...originals });
+        voucherToggle().forEach((tab) => expect(tab).toBeEnabled());
+        for (const [label] of voucherFields) expect(screen.getByLabelText(label)).toBeEnabled();
+        expect(screen.queryByText(cutFieldMessage)).not.toBeInTheDocument();
+      });
+    });
+
+    it("keeps the voucher year of a cut client when the draft end date crosses into another year", async () => {
+      mockVoucherYears = [2026, 2027];
+      await openForm(cutVoucherClient);
+      const year = screen.getByLabelText("바우처 연도");
+      expect(year).toHaveValue("2026");
+
+      changeEnd("2027-01-04");
+
+      expect(screen.getByLabelText("종료일")).toHaveValue("2027-01-04");
+      expect(year).toHaveValue("2026");
+    });
+
+    it("keeps a cut client's null prices empty even with a matching price table row", async () => {
+      await openUnpricedCutForm();
+      const fullPrice = screen.getByLabelText("총 서비스 금액");
+      expect(fullPrice).toBeDisabled();
+      expect(fullPrice).toHaveValue("");
+    });
+
+    it("saves only the address for a cut client", async () => {
+      await openForm(cutClient);
+      expect(screen.getByLabelText("시작일")).toBeEnabled();
+      expect(screen.getByLabelText("종료일")).toBeEnabled();
+      changeAddress();
+      save();
+
+      await waitFor(() => expect(mockPatch).toHaveBeenCalledTimes(1));
+      expect(mockPatch).toHaveBeenCalledWith("/clients/2", { address: editedAddress });
+      for (const field of lockedFields) expect(mockPatch.mock.calls[0][1]).not.toHaveProperty(field);
+    });
+
+    it("sends the current cut duration when confirming a further cut", async () => {
+      const secondEndDate = "2026-04-27";
+      mockPost.mockResolvedValue({ data: {
+        ...trim, decisionKey: "trim-2", preview: { ...trimPreview, sessionCount: { before: 18, after: 17 } },
+      } });
+      await openForm(cutClient);
+      changeEnd(secondEndDate);
+      save();
+      clickIn(await findPreview(), "수정 확정");
+
+      await waitFor(() => expect(mockPatch).toHaveBeenCalledTimes(1));
+      expect(mockPatch).toHaveBeenCalledWith("/clients/2", expect.objectContaining({
+        endDate: secondEndDate, expectedEndDate: newEndDate, duration: 18,
+        endDateChange: { kind: "TRIM", decisionKey: "trim-2" },
+      }));
+      for (const field of ["voucherClient", "type", ...priceFields]) expect(mockPatch.mock.calls[0][1]).not.toHaveProperty(field);
+    });
+
+    it("moves the start date of an unpriced cut client without including table prices", async () => {
+      await openUnpricedCutForm();
+      fireEvent.change(screen.getByLabelText("시작일"), { target: { value: "2026-04-06" } });
+      await waitFor(() => expect(screen.getByLabelText("종료일")).toHaveValue("2026-04-17"));
+      save();
+
+      await waitFor(() => expect(mockPatch).toHaveBeenCalledTimes(1));
+      expect(mockPatch).toHaveBeenCalledWith("/clients/2", expect.objectContaining({
+        startDate: "2026-04-06", duration: 10,
+      }));
+      for (const field of priceFields) expect(mockPatch.mock.calls[0][1]).not.toHaveProperty(field);
+    });
   });
 
   it.each([
