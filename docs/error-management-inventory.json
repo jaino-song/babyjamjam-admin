@@ -26,7 +26,7 @@
       "test_files": 34,
       "runtime_files": 301,
       "candidate_owner_files": 150,
-      "candidate_seams": 1628,
+      "candidate_seams": 1656,
       "discovery_task_id": "1.1.01",
       "semantic_review_status": "reviewed-batch-b"
     },
@@ -2648,7 +2648,7 @@
       "path": "backend/application/services/service-record-finalization.service.ts",
       "root": "backend/application/",
       "kind": "runtime",
-      "candidate_count": 16,
+      "candidate_count": 44,
       "review_status": "reviewed",
       "discovery_task_id": "1.1.01"
     },
@@ -33397,7 +33397,7 @@
       "path": "backend/application/services/service-record-finalization.service.ts",
       "root": "backend/application/",
       "classification": "no-direct-error-boundary",
-      "reason": "Non-catalog Conflict {code:SERVICE_RECORD_REVISION_*} L126-L1039 and generic Errors; called only by scheduler.",
+      "reason": "The scheduler captures legacy claim and retry errors and in-house lookup, close and backoff errors. Manual INITIAL regeneration can return revision conflict codes.",
       "seams": [
         {
           "line": 1,
@@ -33406,104 +33406,274 @@
           ]
         },
         {
-          "line": 126,
+          "line": 169,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 191,
+          "line": 235,
           "kinds": [
             "catch_boundary"
           ]
         },
         {
-          "line": 397,
+          "line": 439,
           "kinds": [
-            "throw_or_reject"
+            "raw_http_exception"
           ]
         },
         {
-          "line": 414,
+          "line": 440,
           "kinds": [
-            "throw_or_reject"
+            "raw_http_exception"
           ]
         },
         {
-          "line": 428,
+          "line": 471,
           "kinds": [
             "catch_boundary"
           ]
         },
         {
-          "line": 716,
+          "line": 526,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 549,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 566,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 580,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 587,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 970,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 975,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 719,
+          "line": 977,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 985,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 999,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1004,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1008,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1012,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1019,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1022,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1027,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1045,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 722,
+          "line": 1048,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 749,
+          "line": 1051,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 760,
+          "line": 1082,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 767,
+          "line": 1105,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 782,
+          "line": 1116,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 789,
+          "line": 1123,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 800,
+          "line": 1138,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
           ]
         },
         {
-          "line": 1039,
+          "line": 1147,
           "kinds": [
             "raw_http_exception",
             "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1160,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1225,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 1228,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1230,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1234,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1240,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1421,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1513,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 1523,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 1536,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1558,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 1566,
+          "kinds": [
+            "catch_boundary"
+          ]
+        },
+        {
+          "line": 1578,
+          "kinds": [
+            "catch_boundary"
           ]
         }
       ],
@@ -33517,14 +33687,16 @@
       "public_codes": [],
       "outcome_evidence": null,
       "consumer_paths": [
-        "auto-finalize scheduler only"
+        "auto-finalize scheduler",
+        "manual INITIAL regeneration"
       ],
       "test_evidence": [
         "backend/test/services/service-record-finalization.service.spec.ts",
         "backend/test/e2e/bjj249-service-record-snapshot.live.e2e.spec.ts",
         "backend/test/e2e/full-flow.e2e.spec.ts",
         "backend/test/e2e/service-record-confirm-finalization.e2e.spec.ts",
-        "backend/test/services/service-record-finalization.revision.spec.ts"
+        "backend/test/services/service-record-finalization.revision.spec.ts",
+        "backend/infrastructure/database/utils/eformsign-contract-authority.pg.spec.ts"
       ],
       "followup_task": null,
       "review_task": "1.1-batch-b",

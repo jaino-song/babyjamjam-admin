@@ -9,12 +9,15 @@ import { CreateAndSendServiceRecordSnapshotUsecase } from "application/usecases/
 import type { ServiceRecordRevisionDispatchContext, ServiceRecordRevisionGenerationInput } from "@babyjamjam/shared/types/service-record";
 import { createEformsignWorkerPrincipal } from "application/services/eformsign-credential-boundary.service";
 import { ServiceRecordFinalizationService } from "application/services/service-record-finalization.service";
+import { ServiceRecordEntryService } from "application/services/service-record-entry.service";
+import { ServiceRecordPeriodMismatchService } from "application/services/service-record-period-mismatch.service";
+import { ServiceRecordTokenService } from "application/services/service-record-token.service";
 import { AdminServiceRecordEditService } from "application/services/admin-service-record-edit.service";
 import { ClientService } from "application/services/client.service";
 import { ServiceRecordStartDateChangeService } from "application/services/service-record-start-date-change.service";
 import { CreateClientUsecase } from "application/usecases/client/create-client.usecase";
 import type { EformsignDocumentJobService } from "application/services/eformsign-document-job.service";
-import { KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
+import { createKrBusinessDayCalendar, KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
 import {
     initialRegenerationReadiness,
     isInitialFinalizationJobIdentity,
@@ -2818,6 +2821,22 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
         const removeCutoff = () => db.system_setting.deleteMany({ where: { key: cutoffKey } });
         const insertCutoff = (value = cutoff.toISOString()) => db.system_setting.create({ data: { key: cutoffKey, value } });
 
+        async function withRecomputeClock<T>(now: Date, run: () => Promise<T>) {
+            jest.useFakeTimers({
+                now,
+                doNotFake: [
+                    "hrtime", "nextTick", "performance", "queueMicrotask", "requestAnimationFrame",
+                    "cancelAnimationFrame", "requestIdleCallback", "cancelIdleCallback", "setImmediate",
+                    "clearImmediate", "setInterval", "clearInterval", "setTimeout", "clearTimeout",
+                ],
+            });
+            try {
+                return await run();
+            } finally {
+                jest.useRealTimers();
+            }
+        }
+
         afterEach(async () => {
             await removeCutoff();
             const scope = { branchId: { in: branches } };
@@ -2891,10 +2910,16 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
         }
 
         type CutoffCase = Awaited<ReturnType<typeof cutoffCase>>;
-        function cutoffRuntime(connection = db) {
+        type CutoffConnection = Prisma.TransactionClient & {
+            $transaction: <T>(
+                run: (tx: Prisma.TransactionClient) => Promise<T>,
+                options?: { maxWait?: number; timeout?: number; isolationLevel?: Prisma.TransactionIsolationLevel },
+            ) => Promise<T>;
+        };
+        function cutoffRuntime(connection: CutoffConnection = db, branchCalendar = calendar) {
             const repo = new SbEformsignDocumentJobRepository(connection as unknown as PrismaService);
             const editRepository = new ServiceRecordEditRepository(connection as unknown as PrismaService);
-            const lifecycle = new ServiceRecordLifecycleService(connection as unknown as PrismaService, calendar);
+            const lifecycle = new ServiceRecordLifecycleService(connection as unknown as PrismaService, branchCalendar);
             const provider = {
                 getTemplateReviewer: jest.fn().mockResolvedValue({ name: "Synthetic reviewer", id: "reviewer@example.com" }),
                 findDocumentsByTitle: jest.fn().mockResolvedValue([]),
@@ -2911,7 +2936,7 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
             const jobs = { enqueueInTransaction: repo.enqueueInTransaction.bind(repo),
                 findByRequestKeyInTransaction: repo.findByRequestKeyInTransaction.bind(repo) } as EformsignDocumentJobService;
             const finalizer = new ServiceRecordFinalizationService(connection as unknown as PrismaService,
-                lifecycle, renderer, calendar, jobs, editRepository);
+                lifecycle, renderer, branchCalendar, jobs, editRepository);
             return { finalizer, renderer, provider, repo, lifecycle };
         }
 
@@ -2996,7 +3021,9 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
             const legacy = await cutoffCase({ clientId: legacyClient.id, createdAt: legacyTimestamp });
             const runtime = cutoffRuntime();
             await insertCutoff();
-            await expect(runtime.finalizer.processDueCases(referenceDate, 2)).resolves.toBe(1);
+            await withRecomputeClock(referenceDate, async () => {
+                await expect(runtime.finalizer.processDueCases(referenceDate, 2)).resolves.toBe(1);
+            });
             expect((await equal.read()).finalizationDueAt!.getTime()).toBeLessThan(legacy.record.finalizationDueAt!.getTime());
             expect(later.record.finalizationDueAt!.getTime()).toBeLessThan(legacy.record.finalizationDueAt!.getTime());
             expect(await legacy.read()).toMatchObject({ status: "DOCUMENTS_CREATED", finalizationAttempts: 1 });
@@ -3006,6 +3033,826 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
                 expect(await chunksFor(current)).toEqual([]);
             }
             expect(runtime.provider.createDocument).toHaveBeenCalledTimes(1);
+        });
+
+        describe("in-house close", () => {
+            const closeCutoff = new Date("2020-01-01T00:00:00Z");
+            const day20 = new Date("2099-12-20");
+            const day21 = new Date("2099-12-21");
+            const day22 = new Date("2099-12-22");
+            const tick21 = new Date("2099-12-21T00:00:30+09:00");
+            const tick22 = new Date("2099-12-22T00:00:30+09:00");
+            const tick23 = new Date("2099-12-23T00:00:30+09:00");
+            const tick25 = new Date("2099-12-25T00:00:30+09:00");
+            const closeCalendar = createKrBusinessDayCalendar([], { supportedYears: [2099] });
+            const closeCalendarService = { forBranch: async () => closeCalendar } as unknown as HolidayCalendarService;
+
+            function seedCloseCutoff(connection: Prisma.TransactionClient = db) {
+                return connection.system_setting.create({ data: { key: cutoffKey, value: closeCutoff.toISOString() } });
+            }
+
+            function closeClient(connection: Prisma.TransactionClient = db) {
+                return connection.client.create({
+                    data: {
+                        branchId: branches[0]!, name: "Synthetic close client", voucherClient: false,
+                        bookingConfirmedAt: new Date(), allowSundayService: true,
+                    },
+                });
+            }
+
+            async function readyCase(
+                input: Partial<Parameters<typeof cutoffCase>[0]> = {},
+                connection: Prisma.TransactionClient = db,
+            ) {
+                const clientId = input.clientId ?? (await closeClient(connection)).id;
+                const fixture = await cutoffCase({
+                    dates: ["2099-12-20"], ...input, clientId, createdAt: input.createdAt ?? new Date(),
+                }, connection);
+                await connection.service_record_case.update({
+                    where: { id: fixture.record.id }, data: { completedAt: new Date() },
+                });
+                return fixture;
+            }
+
+            async function batch(make: (index: number) => Promise<CutoffCase>) {
+                const cases: CutoffCase[] = [];
+                for (let index = 0; index < 10; index++) cases.push(await make(index));
+                return cases;
+            }
+
+            async function expectStatuses(cases: CutoffCase[], status: string) {
+                for (const fixture of cases) expect(await fixture.read()).toMatchObject({ status });
+            }
+
+            async function pinCompleted(fixture: CutoffCase, instant: Date, connection: Prisma.TransactionClient = db) {
+                await connection.$executeRaw`
+                    UPDATE service_record_case SET completed_at = ${instant} WHERE id = ${fixture.record.id}::uuid
+                `;
+            }
+
+            async function pinDayEdit(fixture: CutoffCase, instant: Date, connection: Prisma.TransactionClient = db) {
+                await connection.$executeRaw`
+                    UPDATE service_record_day SET updated_at = ${instant} WHERE service_record_case_id = ${fixture.record.id}::uuid
+                `;
+            }
+
+            function changeDay(fixture: CutoffCase, data: Prisma.service_record_dayUpdateManyMutationInput, connection: Prisma.TransactionClient = db) {
+                return connection.service_record_day.updateMany({
+                    where: { serviceRecordCaseId: fixture.record.id, caseSessionIndex: 1 }, data,
+                });
+            }
+
+            async function elapsedRetry(fixture: CutoffCase, connection: Prisma.TransactionClient = db) {
+                await connection.service_record_case.update({
+                    where: { id: fixture.record.id }, data: { nextAttemptAt: day20 },
+                });
+                return fixture;
+            }
+
+            async function issueToken(fixture: CutoffCase) {
+                const assignment = fixture.approvedDay(day20);
+                const accessToken = randomUUID();
+                const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+                const token = await db.service_record_token.create({
+                    data: {
+                        branchId: fixture.record.branchId, serviceRecordCaseId: fixture.record.id,
+                        scheduleId: assignment.scheduleId, employeeId: assignment.employeeId,
+                        linkTokenHash: randomUUID(), accessTokenHash: digest(accessToken),
+                        expectedPhoneHash: digest(data.caretaker1Contact), verifiedAt: new Date(), expiresAt: tick25,
+                    },
+                });
+                return {
+                    token, accessToken,
+                    read: () => db.service_record_token.findUniqueOrThrow({ where: { id: token.id } }),
+                };
+            }
+
+            function closeOnly(runtime: ReturnType<typeof cutoffRuntime>, now: Date) {
+                const finalizer = runtime.finalizer as unknown as { closeInHouseCases(now: Date): Promise<number> };
+                return finalizer.closeInHouseCases(now);
+            }
+
+            async function fit(fixture: CutoffCase, runtime: ReturnType<typeof cutoffRuntime>, connection: CutoffConnection = db) {
+                const service = new ServiceRecordPeriodMismatchService(runtime.lifecycle);
+                return connection.$transaction(tx => service.fitInTransaction(tx, {
+                    branchId: fixture.record.branchId, clientId: fixture.record.clientId!,
+                    caseId: fixture.record.id, calendar: closeCalendar,
+                }, { actor: "provider", extendEndOnly: true }));
+            }
+
+            // Baby and allocation identities are append-only. Keep those fixtures in a
+            // rollback-only transaction, with the tick using its actual SQL on that client.
+            async function withHouseholdFixtures(run: (connection: CutoffConnection) => Promise<void>) {
+                const rollback = new Error("roll back household fixtures");
+                await expect(transaction(db, async tx => {
+                    await run({
+                        ...tx,
+                        $transaction: async <T>(callback: (client: Prisma.TransactionClient) => Promise<T>) => callback(tx),
+                    });
+                    throw rollback;
+                })).rejects.toBe(rollback);
+            }
+
+            function baby(connection: Prisma.TransactionClient, clientId: number, ordinal: number, active = true) {
+                return connection.client_baby.create({ data: { branchId: branches[0]!, clientId, ordinal, active } });
+            }
+
+            function beforeClientLock(connection: CutoffConnection, change: () => Promise<unknown>) {
+                const transaction = connection.$transaction.bind(connection);
+                const beforeLock = jest.fn(change);
+                const spy = jest.spyOn(connection, "$transaction").mockImplementationOnce(async (run, options) => {
+                    return transaction(async tx => {
+                        const paused = new Proxy(tx, {
+                            get(target, key, receiver) {
+                                if (key !== "$queryRaw") return Reflect.get(target, key, receiver);
+                                return async (query: Prisma.Sql) => {
+                                    if (beforeLock.mock.calls.length === 0
+                                        && query.text.includes('FROM "client"') && query.text.includes("FOR UPDATE")) {
+                                        await beforeLock();
+                                    }
+                                    return target.$queryRaw(query);
+                                };
+                            },
+                        });
+                        return run(paused);
+                    }, options);
+                });
+                return { beforeLock, restore: () => spy.mockRestore() };
+            }
+
+            function failTokenRevokes(connection: PrismaClient, ids: string[]) {
+                const transaction = connection.$transaction.bind(connection);
+                const refuse = jest.fn<never, [string]>().mockImplementation(() => {
+                    throw new Error("Synthetic token revoke failure");
+                });
+                const spy = jest.spyOn(connection, "$transaction").mockImplementation((run, options) => {
+                    return transaction(tx => run(new Proxy(tx, {
+                        get(target, key, receiver) {
+                            if (key !== "service_record_token") return Reflect.get(target, key, receiver);
+                            return new Proxy(target.service_record_token, {
+                                get(tokens, method, tokenReceiver) {
+                                    if (method !== "updateMany") return Reflect.get(tokens, method, tokenReceiver);
+                                    return async (args: Prisma.service_record_tokenUpdateManyArgs) => {
+                                        const caseId = args.where?.serviceRecordCaseId;
+                                        if (typeof caseId === "string" && ids.includes(caseId)) {
+                                            const state = await tx.service_record_case.findUniqueOrThrow({ where: { id: caseId } });
+                                            refuse(state.status);
+                                        }
+                                        return tokens.updateMany(args);
+                                    };
+                                },
+                            });
+                        },
+                    })), options);
+                });
+                return { refuse, restore: () => spy.mockRestore() };
+            }
+
+            it("[close] (a) closes a case registered at the cutoff after midnight and revokes active tokens", async () => {
+                await seedCloseCutoff();
+                const fixture = await readyCase({ createdAt: closeCutoff });
+                await pinCompleted(fixture, new Date("2099-12-20T18:00:00+09:00"));
+                const old = await issueToken(fixture);
+                const revokedAt = new Date("2099-12-19T00:00:00+09:00");
+                await db.service_record_token.update({ where: { id: old.token.id }, data: { active: false, revokedAt } });
+                const active = await issueToken(fixture);
+                await db.service_record_case.update({
+                    where: { id: fixture.record.id }, data: { lastError: "Synthetic prior failure", nextAttemptAt: day20 },
+                });
+                const before = await fixture.read();
+                const runtime = cutoffRuntime();
+                await expect(runtime.finalizer.processDueCases(new Date("2099-12-20T23:59:59+09:00"))).resolves.toBe(0);
+                expect(await fixture.read()).toEqual(before);
+                expect(await active.read()).toMatchObject({ active: true, revokedAt: null });
+                await expect(runtime.finalizer.processDueCases(tick21)).resolves.toBe(0);
+                expect(await fixture.read()).toMatchObject({
+                    status: "COMPLETED", finalizedAt: tick21, documentsCompletedAt: tick21,
+                    completedAt: before.completedAt, version: before.version + 1, nextAttemptAt: null, lastError: null,
+                });
+                expect(await active.read()).toMatchObject({ active: false, revokedAt: tick21 });
+                expect(await old.read()).toMatchObject({ active: false, revokedAt });
+                expect(runtime.provider.createDocument).not.toHaveBeenCalled();
+            });
+
+            it("[close] (b) waits until midnight after a completion later than the service end", async () => {
+                await seedCloseCutoff();
+                const fixture = await readyCase();
+                await pinCompleted(fixture, new Date("2099-12-22T15:00:00+09:00"));
+                const { finalizer } = cutoffRuntime();
+                await finalizer.processDueCases(new Date("2099-12-22T23:59:59+09:00"));
+                await expectStatuses([fixture], "READY_TO_FINALIZE");
+                await finalizer.processDueCases(tick23);
+                await expectStatuses([fixture], "COMPLETED");
+            });
+
+            it("[close] (c) waits for the final approval and then for the following midnight", async () => {
+                await seedCloseCutoff();
+                const fixture = await readyCase({ status: "AWAITING_COMPLETION" });
+                await changeDay(fixture, { momApproval: null });
+                await db.service_record_case.update({ where: { id: fixture.record.id }, data: { completedAt: null } });
+                const runtime = cutoffRuntime();
+                await runtime.finalizer.processDueCases(tick21);
+                expect(await fixture.read()).toMatchObject({ status: "AWAITING_COMPLETION", completedAt: null });
+                await changeDay(fixture, { momApproval: "approved" });
+                await runtime.lifecycle.recompute(fixture.record.id);
+                await pinCompleted(fixture, new Date("2099-12-21T13:00:00+09:00"));
+                await runtime.finalizer.processDueCases(new Date("2099-12-21T23:59:59+09:00"));
+                await expectStatuses([fixture], "READY_TO_FINALIZE");
+                await runtime.finalizer.processDueCases(tick22);
+                await expectStatuses([fixture], "COMPLETED");
+            });
+
+            it("[close] (d) leaves a case incomplete after a write between midnight and the tick", async () => {
+                await seedCloseCutoff();
+                const fixture = await readyCase();
+                const control = await readyCase();
+                const runtime = cutoffRuntime();
+                await changeDay(fixture, { momApproval: null });
+                await pinDayEdit(fixture, new Date("2099-12-21T00:00:15+09:00"));
+                await runtime.lifecycle.recompute(fixture.record.id);
+                await runtime.finalizer.processDueCases(tick21);
+                expect(await fixture.read()).toMatchObject({ completedAt: null, finalizedAt: null });
+                await expectStatuses([control], "COMPLETED");
+            });
+
+            it("[close] (e) reads only the cutoff when absent and excludes a full batch of legacy cases when present", async () => {
+                const legacy = await batch(() => readyCase({ createdAt: new Date(closeCutoff.getTime() - 1) }));
+                const current = await elapsedRetry(await readyCase());
+                const setting = jest.spyOn(db.system_setting, "findUnique");
+                const withoutCutoff = new Proxy(db, {
+                    get(target, key, receiver) {
+                        if (key === "system_setting") return Reflect.get(target, key, receiver);
+                        throw new Error("The close step queried beyond the absent cutoff");
+                    },
+                });
+                try {
+                    await expect(closeOnly(cutoffRuntime(withoutCutoff), tick21)).resolves.toBe(0);
+                    expect(setting.mock.calls).toEqual([[{ where: { key: cutoffKey } }]]);
+                } finally {
+                    setting.mockRestore();
+                }
+                const before = await Promise.all(legacy.map(fixture => fixture.read()));
+                await expectStatuses([current], "READY_TO_FINALIZE");
+                await seedCloseCutoff();
+                await expect(closeOnly(cutoffRuntime(), tick21)).resolves.toBe(1);
+                expect(await Promise.all(legacy.map(fixture => fixture.read()))).toEqual(before);
+                await expectStatuses([current], "COMPLETED");
+            });
+
+            it("[close] (f) filters a full batch ending today before the limit", async () => {
+                await seedCloseCutoff();
+                const waiting = await batch(() => readyCase({ dates: ["2099-12-21"] }));
+                // Keep session dates in the past so only end_date excludes these rows.
+                for (const fixture of waiting) await changeDay(fixture, { serviceDate: day20 });
+                const control = await elapsedRetry(await readyCase());
+                await cutoffRuntime().finalizer.processDueCases(tick21);
+                await expectStatuses(waiting, "READY_TO_FINALIZE");
+                await expectStatuses([control], "COMPLETED");
+            });
+
+            it("[close] (f) filters a full batch outside READY before the limit", async () => {
+                await seedCloseCutoff();
+                const waiting = await batch(() => readyCase({ status: "AWAITING_COMPLETION" }));
+                const control = await elapsedRetry(await readyCase());
+                await cutoffRuntime().finalizer.processDueCases(tick21);
+                await expectStatuses(waiting, "AWAITING_COMPLETION");
+                await expectStatuses([control], "COMPLETED");
+            });
+
+            it("[close] (f prime) filters a full batch of deleted clients before the limit", async () => {
+                await seedCloseCutoff();
+                const deleted = await batch(async () => {
+                    const fixture = await readyCase();
+                    await db.client.update({ where: { id: fixture.record.clientId! }, data: { deletedAt: new Date() } });
+                    return fixture;
+                });
+                const control = await elapsedRetry(await readyCase());
+                const runtime = cutoffRuntime();
+                await runtime.finalizer.processDueCases(tick21);
+                await expectStatuses(deleted, "READY_TO_FINALIZE");
+                await expectStatuses([control], "COMPLETED");
+            });
+
+            it("[close] (f prime) filters a full batch of retired babies before the limit", async () => {
+                await withHouseholdFixtures(async connection => {
+                    await seedCloseCutoff(connection);
+                    const retired = await batch(async () => {
+                        const client = await closeClient(connection);
+                        const child = await baby(connection, client.id, 1, false);
+                        return readyCase({ clientId: client.id, babyId: child.id }, connection);
+                    });
+                    const control = await elapsedRetry(await readyCase({}, connection), connection);
+                    await cutoffRuntime(connection).finalizer.processDueCases(tick21);
+                    await expectStatuses(retired, "READY_TO_FINALIZE");
+                    await expectStatuses([control], "COMPLETED");
+                });
+            });
+
+            it("[close] (f prime) backs off ten failures so the eleventh case closes on the next tick", async () => {
+                await seedCloseCutoff();
+                const failures = await batch(() => readyCase());
+                const control = await elapsedRetry(await readyCase());
+                const { finalizer } = cutoffRuntime(b);
+                const failure = failTokenRevokes(b, failures.map(({ record }) => record.id));
+                try {
+                    await finalizer.processDueCases(tick21);
+                    await expectStatuses([control], "READY_TO_FINALIZE");
+                    expect(failure.refuse).toHaveBeenCalledTimes(10);
+                    for (const fixture of failures) {
+                        expect(await fixture.read()).toMatchObject({
+                            status: "READY_TO_FINALIZE", nextAttemptAt: new Date("2099-12-21T01:00:30+09:00"),
+                        });
+                    }
+                    await finalizer.processDueCases(new Date("2099-12-21T00:01:30+09:00"));
+                    await expectStatuses([control], "COMPLETED");
+                    expect(failure.refuse).toHaveBeenCalledTimes(10);
+                } finally {
+                    failure.restore();
+                }
+            });
+
+            it("[close] (f double prime) skips ten cases changed before the lock and reaches the eleventh on the next tick", async () => {
+                await seedCloseCutoff();
+                const changed = await batch(() => readyCase());
+                const control = await elapsedRetry(await readyCase());
+                const runtime = cutoffRuntime(b);
+                const recompute = jest.spyOn(runtime.lifecycle, "recompute");
+                const pause = beforeClientLock(b, () => db.service_record_case.updateMany({
+                    where: { id: { in: changed.map(({ record }) => record.id) } },
+                    data: { status: "AWAITING_COMPLETION", completedAt: null },
+                }));
+                try {
+                    await runtime.finalizer.processDueCases(tick21);
+                    expect(pause.beforeLock).toHaveBeenCalledTimes(1);
+                    expect(recompute).not.toHaveBeenCalled();
+                    await expectStatuses(changed, "AWAITING_COMPLETION");
+                    await expectStatuses([control], "READY_TO_FINALIZE");
+                    await runtime.finalizer.processDueCases(new Date("2099-12-21T00:01:30+09:00"));
+                    expect(recompute.mock.calls.map(([caseId]) => caseId)).toEqual([control.record.id]);
+                    await expectStatuses([control], "COMPLETED");
+                } finally {
+                    pause.restore();
+                    recompute.mockRestore();
+                }
+            });
+
+            it("[close] (f2) filters a full batch completed today before the limit", async () => {
+                await seedCloseCutoff();
+                const completedToday = await batch(async () => {
+                    const fixture = await readyCase();
+                    await pinCompleted(fixture, new Date("2099-12-21T00:00:15+09:00"));
+                    return fixture;
+                });
+                const control = await elapsedRetry(await readyCase());
+                await cutoffRuntime().finalizer.processDueCases(tick21);
+                await expectStatuses(completedToday, "READY_TO_FINALIZE");
+                await expectStatuses([control], "COMPLETED");
+            });
+
+            it("[close] (f2) filters a full batch with missing completion timestamps before the limit", async () => {
+                await seedCloseCutoff();
+                const unstamped = await batch(async () => {
+                    const fixture = await readyCase();
+                    await db.service_record_case.update({ where: { id: fixture.record.id }, data: { completedAt: null } });
+                    return fixture;
+                });
+                const control = await elapsedRetry(await readyCase());
+                const candidates = jest.spyOn(db, "$queryRaw");
+                try {
+                    await cutoffRuntime().finalizer.processDueCases(tick21);
+                    // The inequality also excludes SQL NULL. Check the explicit predicate
+                    // because removing it alone is otherwise an equivalent mutation.
+                    const selection = candidates.mock.calls[0]?.[0] as Prisma.Sql;
+                    expect(selection.text.split(/\bLIMIT\b/)[0]).toMatch(/completed_at IS NOT NULL/);
+                    await expectStatuses(unstamped, "READY_TO_FINALIZE");
+                    await expectStatuses([control], "COMPLETED");
+                } finally {
+                    candidates.mockRestore();
+                }
+            });
+
+            it("[close] (f3) filters a full batch with locked sessions dated today before the limit", async () => {
+                await seedCloseCutoff();
+                const moved = await batch(async () => {
+                    const fixture = await readyCase();
+                    await changeDay(fixture, { serviceDate: day21 });
+                    return fixture;
+                });
+                const control = await elapsedRetry(await readyCase());
+                await cutoffRuntime().finalizer.processDueCases(tick21);
+                await expectStatuses(moved, "READY_TO_FINALIZE");
+                await expectStatuses([control], "COMPLETED");
+            });
+
+            it("[close] (f3) rereads a locked session date moved before the case lock", async () => {
+                await seedCloseCutoff();
+                const moved = await readyCase();
+                const control = await elapsedRetry(await readyCase());
+                const runtime = cutoffRuntime(b);
+                const recompute = jest.spyOn(runtime.lifecycle, "recompute");
+                const completedAt = (await moved.read()).completedAt;
+                const pause = beforeClientLock(b, async () => {
+                    await changeDay(moved, { serviceDate: day21 });
+                    await pinDayEdit(moved, new Date("2099-12-20T23:49:00+09:00"));
+                });
+                try {
+                    await runtime.finalizer.processDueCases(tick21);
+                    expect(pause.beforeLock).toHaveBeenCalledTimes(1);
+                    expect(recompute.mock.calls.map(([caseId]) => caseId)).toEqual([control.record.id]);
+                    expect(await moved.read()).toMatchObject({ status: "READY_TO_FINALIZE", completedAt, nextAttemptAt: null });
+                    await expectStatuses([control], "COMPLETED");
+                    await runtime.finalizer.processDueCases(tick22);
+                    await expectStatuses([moved], "COMPLETED");
+                } finally {
+                    pause.restore();
+                    recompute.mockRestore();
+                }
+            });
+
+            it("[close] (j) excludes exact equality at both KST date boundaries", async () => {
+                await seedCloseCutoff();
+                const endsToday = await readyCase({ dates: ["2099-12-21"] });
+                await changeDay(endsToday, { serviceDate: day20 });
+                const completedAtMidnight = await readyCase();
+                await pinCompleted(completedAtMidnight, new Date("2099-12-21T00:00:00+09:00"));
+                const control = await readyCase();
+                const { finalizer } = cutoffRuntime();
+                await finalizer.processDueCases(tick21);
+                await expectStatuses([endsToday, completedAtMidnight], "READY_TO_FINALIZE");
+                await expectStatuses([control], "COMPLETED");
+                await finalizer.processDueCases(tick22);
+                await expectStatuses([endsToday, completedAtMidnight], "COMPLETED");
+            });
+
+            it.each(["with", "without"])("[close] (k) waits for the moved submitted date %s a period fit", async (withFit) => {
+                await seedCloseCutoff();
+                const moved = await readyCase({ dates: ["2099-12-21"] });
+                const control = await readyCase();
+                const runtime = cutoffRuntime(db, closeCalendarService);
+                const completedAt = (await moved.read()).completedAt;
+                await changeDay(moved, { serviceDate: day22 });
+                await runtime.finalizer.processDueCases(tick22);
+                expect(await moved.read()).toMatchObject({ status: "READY_TO_FINALIZE", endDate: day21, completedAt });
+                await expectStatuses([control], "COMPLETED");
+                if (withFit === "with") {
+                    expect(await fit(moved, runtime)).toMatchObject({ changed: true, endDate: "2099-12-22" });
+                    expect(await moved.read()).toMatchObject({ endDate: day22, completedAt });
+                }
+                await runtime.finalizer.processDueCases(tick23);
+                await expectStatuses([moved], "COMPLETED");
+            });
+
+            it("[close] (k2) closes despite kept sessions before start or on the tick date", async () => {
+                await seedCloseCutoff();
+                const beforeStart = await readyCase();
+                const afterEnd = await readyCase();
+                const blocking = await readyCase();
+                await changeDay(beforeStart, { serviceDate: new Date("2099-12-19"), periodMismatchKeptAt: new Date() });
+                await changeDay(afterEnd, { serviceDate: day21, periodMismatchKeptAt: new Date() });
+                await changeDay(blocking, { serviceDate: day21 });
+                await cutoffRuntime().finalizer.processDueCases(tick21);
+                await expectStatuses([beforeStart, afterEnd], "COMPLETED");
+                await expectStatuses([blocking], "READY_TO_FINALIZE");
+            });
+
+            it("[close] (k2 prime) closes with an unlocked draft day on the tick date", async () => {
+                await seedCloseCutoff();
+                const drafted = await readyCase();
+                const blocking = await readyCase();
+                // Beyond N, so these extra rows cannot skew the recompute's completeness.
+                await db.service_record_day.create({
+                    data: { ...drafted.approvedDay(day21, 2), locked: false, submittedAt: null, momApproval: null },
+                });
+                await db.service_record_day.create({ data: blocking.approvedDay(day21, 2) });
+                await cutoffRuntime().finalizer.processDueCases(tick21);
+                await expectStatuses([drafted], "COMPLETED");
+                await expectStatuses([blocking], "READY_TO_FINALIZE");
+            });
+
+            it("[close] (k3) waits for the fitted household end from a sibling's later planned session", async () => {
+                await withHouseholdFixtures(async connection => {
+                    await seedCloseCutoff(connection);
+                    const client = await closeClient(connection);
+                    await connection.client.update({
+                        where: { id: client.id }, data: { fetalType: "TWINS", fetalConfirmation: "CONFIRMED" },
+                    });
+                    const schedule = await addSchedule(client.id, day21, day21, connection);
+                    const scope = {
+                        branchId: branches[0]!, clientId: client.id, scheduleId: schedule.id, employeeId: schedule.primaryEmployeeId,
+                    };
+                    const slot = await connection.service_record_team_slot.create({ data: { ...scope, slot: 0 } });
+                    const mainBaby = await baby(connection, client.id, 1);
+                    const siblingBaby = await baby(connection, client.id, 2);
+                    await connection.service_record_baby_assignment.createMany({
+                        data: [mainBaby, siblingBaby].map(({ id }) => ({ ...scope, babyId: id, teamSlotId: slot.id })),
+                    });
+                    const main = await readyCase({
+                        clientId: client.id, babyId: mainBaby.id, schedule, dates: ["2099-12-21"],
+                    }, connection);
+                    const sibling = await readyCase({
+                        clientId: client.id, babyId: siblingBaby.id, schedule, dates: ["2099-12-21"],
+                    }, connection);
+                    const [planned] = (await sibling.read()).plannedSessions as Prisma.JsonArray;
+                    await connection.service_record_case.update({
+                        where: { id: sibling.record.id },
+                        data: { plannedSessions: [{ ...planned as Prisma.JsonObject, serviceDate: "2099-12-24" }] },
+                    });
+                    const control = await readyCase({}, connection);
+                    const runtime = cutoffRuntime(connection, closeCalendarService);
+                    await changeDay(main, { serviceDate: day22 }, connection);
+                    await pinDayEdit(main, new Date("2099-12-22T00:00:10+09:00"), connection);
+                    await runtime.finalizer.processDueCases(new Date("2099-12-22T00:01:10+09:00"));
+                    await expectStatuses([main, sibling], "READY_TO_FINALIZE");
+                    await expectStatuses([control], "COMPLETED");
+                    expect(await fit(main, runtime, connection)).toMatchObject({ changed: true, endDate: "2099-12-24" });
+                    await runtime.finalizer.processDueCases(tick23);
+                    expect(await main.read()).toMatchObject({ status: "READY_TO_FINALIZE", endDate: new Date("2099-12-24") });
+                    await runtime.finalizer.processDueCases(tick25);
+                    await expectStatuses([main], "COMPLETED");
+                });
+            });
+
+            it("[close] (k4) rereads a sibling-only edit before the client lock", async () => {
+                await withHouseholdFixtures(async connection => {
+                    await seedCloseCutoff(connection);
+                    const client = await closeClient(connection);
+                    const child = await baby(connection, client.id, 1);
+                    const main = await readyCase({ clientId: client.id }, connection);
+                    const sibling = await readyCase({
+                        clientId: client.id, babyId: child.id, status: "AWAITING_COMPLETION",
+                    }, connection);
+                    const control = await elapsedRetry(await readyCase({}, connection), connection);
+                    const runtime = cutoffRuntime(connection);
+                    const recompute = jest.spyOn(runtime.lifecycle, "recompute");
+                    const pause = beforeClientLock(connection, async () => {
+                        await changeDay(sibling, { notes: "Synthetic sibling edit" }, connection);
+                        await pinDayEdit(sibling, new Date("2099-12-21T00:00:15+09:00"), connection);
+                    });
+                    try {
+                        await runtime.finalizer.processDueCases(tick21);
+                        expect(pause.beforeLock).toHaveBeenCalledTimes(1);
+                        expect(recompute.mock.calls.map(([caseId]) => caseId)).toEqual([control.record.id]);
+                        expect(await main.read()).toMatchObject({ status: "READY_TO_FINALIZE", nextAttemptAt: null });
+                        await expectStatuses([control], "COMPLETED");
+                        await runtime.finalizer.processDueCases(new Date("2099-12-21T00:10:15+09:00"));
+                        await expectStatuses([main], "COMPLETED");
+                    } finally {
+                        pause.restore();
+                        recompute.mockRestore();
+                    }
+                });
+            });
+
+            it("[close] (q1) filters ten recent sibling-only edits before the limit and closes another household", async () => {
+                await withHouseholdFixtures(async connection => {
+                    await seedCloseCutoff(connection);
+                    const client = await closeClient(connection);
+                    const schedule = await addSchedule(client.id, day20, day20, connection);
+                    const sibling = await readyCase({
+                        clientId: client.id, schedule, status: "AWAITING_COMPLETION",
+                    }, connection);
+                    const waiting = await batch(async index => {
+                        const child = await baby(connection, client.id, index + 1);
+                        return readyCase({ clientId: client.id, babyId: child.id, schedule }, connection);
+                    });
+                    await changeDay(sibling, { notes: "Synthetic sibling edit" }, connection);
+                    await pinDayEdit(sibling, new Date("2099-12-21T00:00:15+09:00"), connection);
+                    const control = await elapsedRetry(await readyCase({}, connection), connection);
+                    const { finalizer } = cutoffRuntime(connection);
+                    await finalizer.processDueCases(tick21);
+                    await expectStatuses(waiting, "READY_TO_FINALIZE");
+                    await expectStatuses([control], "COMPLETED");
+                    await finalizer.processDueCases(new Date("2099-12-21T00:10:15+09:00"));
+                    await expectStatuses(waiting, "COMPLETED");
+                });
+            });
+
+            it("[close] (l) recomputes a stale READY case under lock and persists the incomplete result", async () => {
+                await seedCloseCutoff();
+                const fixture = await readyCase();
+                const control = await readyCase();
+                await db.service_record_case.update({ where: { id: fixture.record.id }, data: { momName: null } });
+                const before = await fixture.read();
+                const { finalizer } = cutoffRuntime();
+                await finalizer.processDueCases(tick21);
+                const after = await fixture.read();
+                expect(after.status).not.toBe("READY_TO_FINALIZE");
+                expect(after).toMatchObject({
+                    completedAt: null, finalizedAt: null, documentsCompletedAt: null, nextAttemptAt: null, version: before.version,
+                });
+                await expectStatuses([control], "COMPLETED");
+            });
+
+            it("[close] (m) rolls back the case write when token revocation throws", async () => {
+                await seedCloseCutoff();
+                const fixture = await readyCase();
+                const control = await readyCase();
+                const active = await issueToken(fixture);
+                const before = await fixture.read();
+                const tokenBefore = await active.read();
+                const runtime = cutoffRuntime(b);
+                const failure = failTokenRevokes(b, [fixture.record.id]);
+                try {
+                    await runtime.finalizer.processDueCases(tick21);
+                    expect(failure.refuse).toHaveBeenCalledWith("COMPLETED");
+                    const after = await fixture.read();
+                    // A separate backoff write changes only the retry and update timestamps.
+                    expect(after).toEqual({
+                        ...before, updatedAt: after.updatedAt, nextAttemptAt: new Date("2099-12-21T01:00:30+09:00"),
+                    });
+                    expect(await active.read()).toEqual(tokenBefore);
+                    await expectStatuses([control], "COMPLETED");
+                } finally {
+                    failure.restore();
+                }
+            });
+
+            it("[close] (g) refuses the same caregiver save and link after close", async () => {
+                await seedCloseCutoff();
+                const fixture = await readyCase();
+                await changeDay(fixture, { answers: {} });
+                const link = await issueToken(fixture);
+                const prisma = db as unknown as PrismaService;
+                const tokens = new ServiceRecordTokenService(prisma);
+                const runtime = cutoffRuntime(db, closeCalendarService);
+                const entry = new ServiceRecordEntryService(prisma, tokens, runtime.lifecycle, closeCalendarService);
+                expect(await tokens.resolveLink(link.token.linkTokenHash)).toMatchObject({ id: link.token.id });
+                const context = await tokens.resolveAccess(link.accessToken);
+                expect(context).toMatchObject({ serviceRecordCaseId: fixture.record.id });
+                const save = () => entry.upsertSession(context!, 1, {
+                    serviceDate: "2099-12-20",
+                    answers: {},
+                    paymentConfirmed: true,
+                    momApproval: "approved",
+                    clientSignature: "synthetic",
+                }, true);
+                await expect(save()).resolves.toMatchObject({ locked: true, sessionIndex: 1 });
+                await runtime.finalizer.processDueCases(tick21);
+                await expectStatuses([fixture], "COMPLETED");
+                await expect(save()).rejects.toMatchObject({ status: 401, response: expect.objectContaining({ code: "AUTH_REQUIRED" }) });
+                await expect(tokens.resolveLink(link.token.linkTokenHash)).resolves.toBeNull();
+                await expect(tokens.resolveAccess(link.accessToken)).resolves.toBeNull();
+            });
+
+            it("[close] (h) continues to the next case after one transaction fails", async () => {
+                await seedCloseCutoff();
+                const fixture = await readyCase();
+                const control = await elapsedRetry(await readyCase());
+                const failure = failTokenRevokes(b, [fixture.record.id]);
+                try {
+                    await cutoffRuntime(b).finalizer.processDueCases(tick21);
+                    expect(failure.refuse).toHaveBeenCalledTimes(1);
+                    expect(await fixture.read()).toMatchObject({
+                        status: "READY_TO_FINALIZE", nextAttemptAt: new Date("2099-12-21T01:00:30+09:00"),
+                    });
+                    await expectStatuses([control], "COMPLETED");
+                } finally {
+                    failure.restore();
+                }
+            });
+
+            it("[close] (i) rereads client deletion before the lock", async () => {
+                await seedCloseCutoff();
+                const fixture = await readyCase();
+                const control = await elapsedRetry(await readyCase());
+                const runtime = cutoffRuntime(b);
+                const recompute = jest.spyOn(runtime.lifecycle, "recompute");
+                const pause = beforeClientLock(b, () => db.client.update({
+                    where: { id: fixture.record.clientId! }, data: { deletedAt: new Date() },
+                }));
+                try {
+                    await runtime.finalizer.processDueCases(tick21);
+                    expect(pause.beforeLock).toHaveBeenCalledTimes(1);
+                    expect(recompute.mock.calls.map(([caseId]) => caseId)).toEqual([control.record.id]);
+                    expect(await fixture.read()).toMatchObject({ status: "READY_TO_FINALIZE", nextAttemptAt: null });
+                    await expectStatuses([control], "COMPLETED");
+                } finally {
+                    pause.restore();
+                    recompute.mockRestore();
+                }
+            });
+
+            it("[close] (i) rereads baby retirement before the lock", async () => {
+                await withHouseholdFixtures(async connection => {
+                    await seedCloseCutoff(connection);
+                    const client = await closeClient(connection);
+                    const child = await baby(connection, client.id, 1);
+                    const fixture = await readyCase({ clientId: client.id, babyId: child.id }, connection);
+                    const control = await elapsedRetry(await readyCase({}, connection), connection);
+                    const runtime = cutoffRuntime(connection);
+                    const recompute = jest.spyOn(runtime.lifecycle, "recompute");
+                    const pause = beforeClientLock(connection, () => connection.client_baby.update({
+                        where: { id: child.id }, data: { active: false },
+                    }));
+                    try {
+                        await runtime.finalizer.processDueCases(tick21);
+                        expect(pause.beforeLock).toHaveBeenCalledTimes(1);
+                        expect(recompute.mock.calls.map(([caseId]) => caseId)).toEqual([control.record.id]);
+                        expect(await fixture.read()).toMatchObject({ status: "READY_TO_FINALIZE", nextAttemptAt: null });
+                        await expectStatuses([control], "COMPLETED");
+                    } finally {
+                        pause.restore();
+                        recompute.mockRestore();
+                    }
+                });
+            });
+
+            it("[close] rereads the cutoff under lock before treating a case as new", async () => {
+                await seedCloseCutoff();
+                const fixture = await readyCase({ createdAt: closeCutoff });
+                const control = await elapsedRetry(await readyCase());
+                const runtime = cutoffRuntime(b);
+                const recompute = jest.spyOn(runtime.lifecycle, "recompute");
+                const pause = beforeClientLock(b, () => db.system_setting.update({
+                    where: { key: cutoffKey }, data: { value: new Date(closeCutoff.getTime() + 1).toISOString() },
+                }));
+                try {
+                    await expect(closeOnly(runtime, tick21)).resolves.toBe(1);
+                    expect(pause.beforeLock).toHaveBeenCalledTimes(1);
+                    expect(recompute.mock.calls.map(([caseId]) => caseId)).toEqual([control.record.id]);
+                    expect(await fixture.read()).toMatchObject({ status: "READY_TO_FINALIZE", nextAttemptAt: null });
+                    await expectStatuses([control], "COMPLETED");
+                } finally {
+                    pause.restore();
+                    recompute.mockRestore();
+                }
+            });
+
+            it("[close] rereads end date, completion time and retry deadline before recompute", async () => {
+                await seedCloseCutoff();
+                const endsToday = await readyCase();
+                const completedToday = await readyCase();
+                const deferred = await readyCase();
+                const control = await elapsedRetry(await readyCase());
+                const runtime = cutoffRuntime(b);
+                const recompute = jest.spyOn(runtime.lifecycle, "recompute");
+                const pause = beforeClientLock(b, async () => {
+                    await db.service_record_case.update({ where: { id: endsToday.record.id }, data: { endDate: day21 } });
+                    await pinCompleted(completedToday, new Date("2099-12-21T00:00:15+09:00"));
+                    await db.service_record_case.update({
+                        where: { id: deferred.record.id }, data: { nextAttemptAt: new Date("2099-12-21T00:01:30+09:00") },
+                    });
+                });
+                try {
+                    await runtime.finalizer.processDueCases(tick21);
+                    expect(pause.beforeLock).toHaveBeenCalledTimes(1);
+                    expect(recompute.mock.calls.map(([caseId]) => caseId)).toEqual([control.record.id]);
+                    await expectStatuses([endsToday, completedToday, deferred], "READY_TO_FINALIZE");
+                    await expectStatuses([control], "COMPLETED");
+                    await runtime.finalizer.processDueCases(tick22);
+                    await expectStatuses([endsToday, completedToday, deferred], "COMPLETED");
+                } finally {
+                    pause.restore();
+                    recompute.mockRestore();
+                }
+            });
+
+            it("[close] (n) excludes future retries from the SQL batch and attempts them when due", async () => {
+                await seedCloseCutoff();
+                const fixture = await readyCase();
+                const control = await elapsedRetry(await readyCase());
+                const retryAt = new Date("2099-12-21T00:01:30+09:00");
+                await db.service_record_case.update({
+                    where: { id: fixture.record.id }, data: { nextAttemptAt: retryAt },
+                });
+                const runtime = cutoffRuntime();
+                const candidates = jest.spyOn(db, "$queryRaw");
+                const recompute = jest.spyOn(runtime.lifecycle, "recompute");
+                try {
+                    await runtime.finalizer.processDueCases(tick21);
+                    // A future retry sorts after due retries, so check the SQL result as well as the tick.
+                    await expect(candidates.mock.results[0]?.value).resolves.toEqual([
+                        { id: control.record.id, branchId: control.record.branchId, clientId: control.record.clientId },
+                    ]);
+                    const selection = candidates.mock.calls[0]?.[0] as Prisma.Sql;
+                    expect(selection.text.split(/\bLIMIT\b/)[0]).toMatch(/next_attempt_at\s*<=/);
+                    expect(recompute.mock.calls.map(([caseId]) => caseId)).toEqual([control.record.id]);
+                    await expectStatuses([fixture], "READY_TO_FINALIZE");
+                    await expectStatuses([control], "COMPLETED");
+                    await runtime.finalizer.processDueCases(new Date("2099-12-21T00:01:31+09:00"));
+                    expect(recompute.mock.calls.map(([caseId]) => caseId)).toEqual([control.record.id, fixture.record.id]);
+                    await expectStatuses([fixture], "COMPLETED");
+                } finally {
+                    candidates.mockRestore();
+                    recompute.mockRestore();
+                }
+            });
+
+            it("[close] applies a clientless case's quiet period only to its own days", async () => {
+                await seedCloseCutoff();
+                const fixture = await readyCase();
+                const control = await readyCase();
+                await db.service_record_case.updateMany({
+                    where: { id: { in: [fixture.record.id, control.record.id] } }, data: { clientId: null },
+                });
+                await pinDayEdit(fixture, new Date("2099-12-21T00:00:15+09:00"));
+                const { finalizer } = cutoffRuntime();
+                await finalizer.processDueCases(tick21);
+                await expectStatuses([fixture], "READY_TO_FINALIZE");
+                await expectStatuses([control], "COMPLETED");
+                await finalizer.processDueCases(new Date("2099-12-21T00:10:15+09:00"));
+                await expectStatuses([fixture], "COMPLETED");
+            });
         });
 
         it("[cutoff] freezes and dispatches only the legacy revised INITIAL", async () => {
@@ -3221,10 +4068,12 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
                 expect(await db.service_record_day.count({ where: { serviceRecordCaseId: id } })).toBe(0);
                 expect(await fixture.read()).toMatchObject({ createdAt, startDate: newStartDate });
                 await db.service_record_day.create({ data: fixture.approvedDay(newStartDate) });
-                await runtime.lifecycle.recompute(id);
+                await withRecomputeClock(referenceDate, () => runtime.lifecycle.recompute(id));
                 expect(await fixture.read()).toMatchObject({ createdAt, status: "READY_TO_FINALIZE" });
             }
-            await expect(runtime.finalizer.processDueCases(referenceDate)).resolves.toBe(1);
+            await withRecomputeClock(referenceDate, async () => {
+                await expect(runtime.finalizer.processDueCases(referenceDate)).resolves.toBe(1);
+            });
             expect(await chunksFor(legacy)).toHaveLength(1);
             expect(await chunksFor(current)).toEqual([]);
             expect(await current.read()).toMatchObject({ status: "READY_TO_FINALIZE", finalizationAttempts: 0 });

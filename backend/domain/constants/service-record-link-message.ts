@@ -28,11 +28,19 @@ export function isServiceRecordLinkManualDedupeKey(value: string): boolean {
 export const CAREGIVER_DATE_WINDOW_DAYS = 7;
 
 const KST_OFFSET = "+09:00";
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 
 export function atKstHour(date: Date, hour: number): Date {
     const ymd = date.toISOString().slice(0, 10);
     const hh = String(hour).padStart(2, "0");
     return new Date(`${ymd}T${hh}:00:00${KST_OFFSET}`);
+}
+
+/** KST's calendar date for @db.Date columns, and midnight for instant columns. */
+export function getServiceRecordKstDay(now: Date): { kstDate: Date; kstDayStart: Date } {
+    const kstDate = new Date(now.getTime() + KST_OFFSET_MS);
+    kstDate.setUTCHours(0, 0, 0, 0);
+    return { kstDate, kstDayStart: atKstHour(kstDate, 0) };
 }
 
 export function getServiceRecordLinkScheduledFor(startDate: Date): Date {
