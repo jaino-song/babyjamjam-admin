@@ -22,6 +22,7 @@ jest.mock("next/navigation", () => ({
 }));
 
 let mockOutOfPocketPrices: OutOfPocketPriceInfo[] = [];
+let mockVoucherYears = [2026];
 jest.mock("@/hooks/useVoucherData", () => {
   const prices = [{ type: "A가1형", duration: 20, fullPrice: "1000000", grant: "800000", actualPrice: "200000" }];
   return {
@@ -29,7 +30,7 @@ jest.mock("@/hooks/useVoucherData", () => {
     useAreaTemplates: () => ({ data: [], isLoading: false }),
     useOutOfPocketPriceInfos: () => ({ data: mockOutOfPocketPrices, isError: false, isLoading: false }),
     useVoucherPriceInfos: () => ({ data: prices, isLoading: false }),
-    useVoucherYears: () => ({ data: [2026], isLoading: false }),
+    useVoucherYears: () => ({ data: mockVoucherYears, isLoading: false }),
   };
 });
 
@@ -258,6 +259,7 @@ describe("ClientFormDialog end-date change", () => {
 
   beforeEach(() => {
     mockOutOfPocketPrices = [];
+    mockVoucherYears = [2026];
     HTMLElement.prototype.scrollTo = jest.fn();
     mockApiGet.mockReset().mockResolvedValue({ data: { exists: false } });
     mockPatch.mockReset().mockResolvedValue({ data: client });
@@ -424,6 +426,43 @@ describe("ClientFormDialog end-date change", () => {
       expectNoConfirmation();
     });
 
+    it("does not reuse sessionCut from a dismissed preview", async () => {
+      const secondEndDate = "2026-04-27";
+      mockPost
+        .mockResolvedValueOnce({ data: { ...trim, sessionCut } })
+        .mockResolvedValueOnce({ data: {
+          ...trim,
+          decisionKey: "trim-2",
+          period: { before, after: { startDate: before.startDate, endDate: secondEndDate } },
+          preview: recordPreview(secondEndDate),
+        } });
+      await openForm({ ...pricedClient, documentStatus: "completed" });
+      changeEnd();
+      save();
+
+      const firstPreview = await findPreview();
+      expect(within(firstPreview).getByText("서비스 일수")).toBeVisible();
+      fireEvent.click(within(firstPreview).getByText("닫기"));
+      expectNoConfirmation();
+      expect(mockPatch).not.toHaveBeenCalled();
+
+      changeEnd(secondEndDate);
+      save();
+      const secondPreview = await findPreview();
+      expect(mockPost).toHaveBeenNthCalledWith(2, "/clients/2/end-date-change/preview", {
+        endDate: secondEndDate, expectedEndDate: before.endDate,
+      });
+      expect(within(secondPreview).queryByText("서비스 일수")).not.toBeInTheDocument();
+      clickIn(secondPreview, "수정 확정");
+
+      const modal = await screen.findByRole("dialog", { name: "확인이 필요해요" });
+      const list = within(modal).getByText("계약서와 달라지는 수정 사항").closest('[data-source-component="ContractInfoChangeList"]')!;
+      const rows = Array.from(list.querySelectorAll("[data-field]"));
+      expect(rows.map((row) => row.getAttribute("data-field"))).toEqual(["endDate"]);
+      expect(rows[0].querySelector("strong")).toHaveTextContent("2026.04.27");
+      expect(mockPatch).not.toHaveBeenCalled();
+    });
+
     it("keeps the same TRIM decision through separate record document confirmation", async () => {
       mockPost.mockResolvedValue({ data: { ...trim, sessionCut } });
       await openForm({ ...pricedClient, serviceRecordCompleted: true });
@@ -492,6 +531,28 @@ describe("ClientFormDialog end-date change", () => {
       for (const field of priceFields) expect(mockPatch.mock.calls[0][1]).not.toHaveProperty(field);
     });
 
+    it("keeps the auto-filled table prices when confirming an EXTEND", async () => {
+      mockOutOfPocketPrices = [{ duration: 20, fullPrice: "1000000" }];
+      mockPost.mockResolvedValue({ data: {
+        ...trim,
+        kind: "EXTEND",
+        decisionKey: "extend-1",
+        period: { before, after: { startDate: before.startDate, endDate: extendedEnd } },
+        preview: recordPreview(extendedEnd),
+      } });
+      await openForm(client);
+      await waitFor(() => expect(screen.getByLabelText("총 서비스 금액")).toHaveValue("1,000,000"));
+      changeEnd(extendedEnd);
+      save();
+      clickIn(await findPreview(), "수정 확정");
+
+      await waitFor(() => expect(mockPatch).toHaveBeenCalledTimes(1));
+      expect(mockPatch).toHaveBeenCalledWith("/clients/2", expect.objectContaining({
+        endDate: extendedEnd, fullPrice: "1000000", actualPrice: "1000000",
+        endDateChange: { kind: "EXTEND", decisionKey: "extend-1" },
+      }));
+    });
+
     describe.each(["dialog", "panel"] as const)("%s layout", (surface) => {
       const openServiceFields = async (record: Client) => {
         if (surface === "dialog") {
@@ -540,12 +601,29 @@ describe("ClientFormDialog end-date change", () => {
         expectCutHelper();
       });
 
-      it("leaves all voucher controls editable on an older response without original fields", async () => {
-        await openServiceFields({ ...pricedClient, voucherClient: true, type: "A가1형" });
+      it.each([
+        { response: "an older response without original fields", originals: {} },
+        { response: "a response with null original fields", originals: {
+          originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+        } },
+      ])("leaves all voucher controls editable on $response", async ({ originals }) => {
+        await openServiceFields({ ...pricedClient, voucherClient: true, type: "A가1형", ...originals });
         voucherToggle().forEach((tab) => expect(tab).toBeEnabled());
         for (const [label] of voucherFields) expect(screen.getByLabelText(label)).toBeEnabled();
         expect(screen.queryByText(cutFieldMessage)).not.toBeInTheDocument();
       });
+    });
+
+    it("keeps the voucher year of a cut client when the draft end date crosses into another year", async () => {
+      mockVoucherYears = [2026, 2027];
+      await openForm(cutVoucherClient);
+      const year = screen.getByLabelText("바우처 연도");
+      expect(year).toHaveValue("2026");
+
+      changeEnd("2027-01-04");
+
+      expect(screen.getByLabelText("종료일")).toHaveValue("2027-01-04");
+      expect(year).toHaveValue("2026");
     });
 
     it("keeps a cut client's null prices empty even with a matching price table row", async () => {
