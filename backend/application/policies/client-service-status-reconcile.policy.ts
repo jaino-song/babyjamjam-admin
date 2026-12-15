@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 
-import { isAutomaticServiceStatusTransitionAllowed, resolveClientServiceState } from "domain/value-objects/service-status.vo";
-import { loadClientRecordCompletion } from "infrastructure/database/utils/client-record-completion.loader";
+import { isAutomaticServiceStatusTransitionAllowed } from "domain/value-objects/service-status.vo";
+import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
 
 export type ClientServiceStatusReconcileDb = Pick<Prisma.TransactionClient, "client" | "service_record_case">;
 export type ClientServiceStatusReconcileResult = "updated" | "unchanged" | "stale" | "skipped";
@@ -19,13 +19,15 @@ export async function reconcileClientServiceStatus(
     });
     if (!client || client.deletedAt !== null) return "skipped";
 
-    const completion = (await loadClientRecordCompletion(db, branchId, [clientId])).get(clientId) ?? "none";
     const current = client.serviceStatus;
-    const next = resolveClientServiceState(client, completion, now).status;
+    const next = await loadClientServiceStatus(db, branchId, clientId, client, now);
     if (!isAutomaticServiceStatusTransitionAllowed(current, next)) return "unchanged";
 
     const result = await db.client.updateMany({
-        where: { id: clientId, branchId, serviceStatus: current, deletedAt: null },
+        where: {
+            id: clientId, branchId, serviceStatus: current, deletedAt: null,
+            startDate: client.startDate, endDate: client.endDate, bookingConfirmedAt: client.bookingConfirmedAt,
+        },
         data: { serviceStatus: next },
     });
 

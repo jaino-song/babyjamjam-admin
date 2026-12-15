@@ -140,6 +140,35 @@ describe("ServiceRecordTokenService", () => {
             serviceRecordCaseId: CASE, babyId: null, babyRank: null, babyCount: null });
     });
 
+    it("refuses every reissue after completion and preserves the live credential through KST midnight", async () => {
+        jest.useFakeTimers().setSystemTime(new Date("2026-12-14T04:00:00Z"));
+        try {
+            const { prisma, svc } = setup();
+            const params = { branchId: BRANCH, scheduleId: 10, employeeId: 7,
+                expectedPhone: "01011112222", expiresAt: new Date("2026-12-14T15:00:00Z") };
+            const { linkToken } = await svc.issueLink(params);
+            const auth = await svc.verifyPhoneAndMintAccess(linkToken, params.expectedPhone);
+            if (!auth.ok) throw new Error("fixture verification failed");
+
+            Object.assign(prisma, { admin_audit_event: { findFirst: jest.fn().mockResolvedValue({ createdAt: new Date() }) } });
+            const reissue = { ...params, expiresAt: new Date("2026-12-20T15:00:00Z") };
+            await expect(svc.issueLink(reissue)).rejects.toThrow();
+            await expect(svc.prepareLink(reissue)).rejects.toThrow();
+            await expect(svc.reuseActiveLink(reissue)).resolves.toBeNull();
+            await expect(svc.activatePreparedLink({ ...reissue, linkToken })).resolves.toBe(false);
+            expect(prisma.__rows[0].expiresAt).toEqual(params.expiresAt);
+
+            jest.setSystemTime(new Date("2026-12-14T14:59:59.999Z"));
+            expect(await svc.resolveLink(linkToken)).not.toBeNull();
+            expect(await svc.resolveAccess(auth.accessToken)).not.toBeNull();
+            jest.setSystemTime(params.expiresAt);
+            expect(await svc.resolveLink(linkToken)).toBeNull();
+            expect(await svc.resolveAccess(auth.accessToken)).toBeNull();
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
     describe("client tombstone (deletedAt)", () => {
         const params = () => ({ branchId: BRANCH, scheduleId: 10, employeeId: 7,
             expectedPhone: "01011112222", expiresAt: future() });

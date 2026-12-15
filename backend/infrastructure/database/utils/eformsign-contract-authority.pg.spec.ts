@@ -3137,7 +3137,7 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
                 return connection.$transaction(tx => service.fitInTransaction(tx, {
                     branchId: fixture.record.branchId, clientId: fixture.record.clientId!,
                     caseId: fixture.record.id, calendar: closeCalendar,
-                }, { extendEndOnly: true }));
+                }, { actor: "provider", extendEndOnly: true }));
             }
 
             // Baby and allocation identities are append-only. Keep those fixtures in a
@@ -4059,6 +4059,10 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
                 const { branchId, clientId, startDate, id, createdAt } = fixture.record;
                 await transaction(db, tx => restart.applyInTransaction(tx, {
                     branchId, clientId: clientId!, newStartDate, calendar: KR_BUILTIN_CALENDAR, actorUserId: users[0]!,
+                    datePolicy: "slide",
+                    previousServiceDays: {
+                        allowSaturdayService: false, allowSundayService: false, allowHolidayService: false,
+                    },
                     decision: { mode: "RESTART", previousStartDate: startDate, recordedSessionCount: 1 },
                 }));
                 expect(await db.service_record_day.count({ where: { serviceRecordCaseId: id } })).toBe(0);

@@ -7,18 +7,18 @@ import { PeriodMismatchIndicator } from "@/components/app/ui/period-mismatch-ind
 import { AlertTriangle, Users } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
+  getClientAvatarBadge,
   getClientBadgeAvatarClassName,
   getClientBadges,
-  getPrimaryClientBadge,
   prioritizeClientBadges,
 } from "@/lib/client/badges";
 import { formatDashboardDueLabel, type DashboardDueInfo } from "@babyjamjam/shared/utils/dashboard-due-window";
 import { cn } from "@/lib/utils";
 import { AnimatedSlotList } from "./AnimatedSlotList";
 import { AnimatedSlotListItemContent } from "./AnimatedSlotListItemContent";
+import { ClientBadgeMark } from "./ClientListStatus";
 import { ListEmptyState } from "./ListEmptyState";
 import { ListPanel } from "./ListPanel";
-import { StatusBadge } from "./StatusBadge";
 import type { Client } from "@/lib/client/types";
 
 type RecentActivityRow = {
@@ -199,13 +199,13 @@ export function RecentActivitiesPanel({
 
                 const clientBadges = getClientBadges(item.client);
                 const sortedClientBadges = prioritizeClientBadges(clientBadges);
-                const primaryClientBadge = getPrimaryClientBadge(clientBadges);
+                const avatarClientBadge = getClientAvatarBadge(clientBadges);
 
                 return (
                   <AnimatedSlotListItemContent
                     dataComponent="desktop_dashboard_split_activities-panel_list-panel_list_item_content"
                     icon={Users}
-                    iconContainerClassName={getClientBadgeAvatarClassName(primaryClientBadge)}
+                    iconContainerClassName={getClientBadgeAvatarClassName(avatarClientBadge)}
                     title={item.client.name}
                     subtitle={formatDashboardDueLabel(item.due, asOf)}
                     status={
@@ -213,11 +213,7 @@ export function RecentActivitiesPanel({
                         <PeriodMismatchIndicator data-component="desktop_dashboard_split_activities-panel_list-panel_list_item_content-status_period-mismatch-warning" />
                       ) : sortedClientBadges.length > 0
                         ? sortedClientBadges.map((badge) => (
-                            <StatusBadge
-                              key={badge.key}
-                              status={badge.status}
-                              label={badge.label}
-                            />
+                            <ClientBadgeMark key={badge.key} badge={badge} />
                           ))
                         : null
                     }

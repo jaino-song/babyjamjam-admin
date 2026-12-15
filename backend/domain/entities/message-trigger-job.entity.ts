@@ -78,6 +78,7 @@ export interface MessageTriggerJobPayload {
     buttonUrl?: string | null;
     messageBody?: string | null;
     catchUp?: MessageTriggerCatchUpMetadata;
+    serviceRecordCompletion?: true;
     /** The staff user who triggered a manual send, when applicable. Absent for automatic jobs. */
     sentByUserId?: string | null;
     /**

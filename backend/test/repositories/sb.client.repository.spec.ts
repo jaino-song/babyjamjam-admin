@@ -91,6 +91,7 @@ describe("SbClientRepository", () => {
     let clientModel: ReturnType<typeof createMockPrismaClient>;
     let pageClientModel: Pick<typeof clientModel, "findMany" | "count">;
     let transactionCaseModel: { findMany: jest.Mock };
+    let auditEventModel: { findMany: jest.Mock };
     let eformsignDocModel: { findMany: jest.Mock };
     let transactionQueryRaw: jest.Mock;
     let prisma: PrismaService;
@@ -105,6 +106,7 @@ describe("SbClientRepository", () => {
         clientModel = createMockPrismaClient();
         pageClientModel = { findMany: jest.fn(), count: jest.fn() };
         transactionCaseModel = { findMany: jest.fn().mockResolvedValue([]) };
+        auditEventModel = { findMany: jest.fn().mockResolvedValue([]) };
         eformsignDocModel = { findMany: jest.fn().mockResolvedValue([]) };
         transactionQueryRaw = jest.fn()
             .mockResolvedValueOnce([{ id: 1 }])
@@ -112,6 +114,8 @@ describe("SbClientRepository", () => {
         prisma = {
             client: clientModel,
             eformsign_doc: eformsignDocModel,
+            service_record_case: transactionCaseModel,
+            admin_audit_event: auditEventModel,
             $queryRawUnsafe: jest.fn().mockResolvedValue([{ exists: true }]),
             $transaction: jest.fn(async (
                 callback: (transaction: unknown) => Promise<unknown>,
@@ -120,6 +124,7 @@ describe("SbClientRepository", () => {
                 callback({
                     client: options?.isolationLevel === "RepeatableRead" ? pageClientModel : clientModel,
                     service_record_case: transactionCaseModel,
+                    admin_audit_event: auditEventModel,
                     $queryRaw: transactionQueryRaw,
                     $queryRawUnsafe: prisma.$queryRawUnsafe,
                 })),
@@ -701,6 +706,42 @@ describe("SbClientRepository", () => {
                     },
                 ],
             });
+        });
+
+        it("agrees with tabs and the ending list for overdue, early-completed and latched clients", async () => {
+            const now = new Date("2026-12-09T03:00:00.000Z");
+            jest.useFakeTimers().setSystemTime(now);
+            const row = (id: number, end: string, completedAt: Date | null) => createClientRow({
+                id, branchId, deletedAt: null, serviceStatus: "active",
+                startDate: new Date("2026-12-01"), endDate: new Date(end),
+                serviceRecordCases: [{ branchId, babyId: null, status: "IN_PROGRESS", completedAt }],
+            });
+            const rows = [
+                row(1, "2026-12-08", null),
+                row(2, "2026-12-11", now),
+                row(3, "2026-12-11", null),
+                row(4, "2026-12-11", null),
+            ];
+            auditEventModel.findMany.mockResolvedValue([{ targetId: "4" }]);
+            const findMany = findManyFrom(rows);
+            const count = async (args: Parameters<typeof findMany>[0]) => (await findMany(args)).length;
+            clientModel.findMany.mockImplementation(findMany);
+            clientModel.count.mockImplementation(count);
+            pageClientModel.findMany.mockImplementation(findMany);
+            pageClientModel.count.mockImplementation(count);
+
+            const [summary, active, completed, ending] = await Promise.all([
+                repository.getListSummary(branchId),
+                repository.findAllPaginated(branchId, 1, 10, undefined, "active", now),
+                repository.findAllPaginated(branchId, 1, 10, undefined, "completed", now),
+                repository.findEndingWithinDays(branchId, 3, now),
+            ]);
+
+            expect(active.data.map(({ id }) => id)).toEqual([3]);
+            expect(completed.data.map(({ id }) => id)).toEqual([1, 2, 4]);
+            expect(summary.byTab).toMatchObject({ active: active.total, completed: completed.total });
+            expect(ending.map(({ id }) => id)).toEqual([3]);
+            expect(summary.serviceEnd.count).toBe(1);
         });
 
         it("keeps stale stored statuses in the same completed tab as the summary before lazy writeback", async () => {
@@ -1365,23 +1406,14 @@ describe("SbClientRepository", () => {
         });
 
         it.each([
-            ["open", null, "updated"],
-            ["closed", now, "stale"],
-        ] as const)("rechecks a queued completed-to-active repair when an overdue case is %s", async (_state, completedAt, result) => {
+            ["open", null],
+            ["closed", now],
+        ] as const)("rejects a queued completed-to-active repair when an overdue case is %s", async (_state, completedAt) => {
             tx.client.findFirst.mockResolvedValue(facts("completed", { endDate: new Date("2026-12-08") }));
             tx.service_record_case.findMany.mockResolvedValue([record(completedAt)]);
 
-            await expect(repository.updateServiceStatusIfCurrent(branchId, 1, "completed", "active")).resolves.toBe(result);
-
-            if (result === "updated") {
-                expect(tx.client.updateMany).toHaveBeenCalledTimes(1);
-                expect(tx.client.updateMany).toHaveBeenCalledWith({
-                    where: { id: 1, branchId, serviceStatus: "completed", deletedAt: null },
-                    data: { serviceStatus: "active" },
-                });
-            } else {
-                expect(tx.client.updateMany).not.toHaveBeenCalled();
-            }
+            await expect(repository.updateServiceStatusIfCurrent(branchId, 1, "completed", "active")).resolves.toBe("stale");
+            expect(tx.client.updateMany).not.toHaveBeenCalled();
         });
 
         it("does not open a transaction for an automatic transition into a manual status", async () => {

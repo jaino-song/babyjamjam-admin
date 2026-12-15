@@ -19,7 +19,6 @@ import {
     getClientCalendarDayRange,
     getClientDateWindow,
     getClientListDateRanges,
-    getEffectiveClientServiceStatus,
     getKstDayInstantRange,
 } from "domain/repositories/client.repository.interface";
 import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
@@ -35,6 +34,7 @@ import { configuredServiceRecordTemplateIds } from "application/utils/eformsign-
 import { getPrismaErrorCode, markPrismaTransactionBudgetExceeded } from "infrastructure/database/prisma-error.utils";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { ClientMapper } from "infrastructure/database/mapper/client.mapper";
+import { loadLatchedClientIds } from "../utils/client-service-record-completion-latch";
 import { loadClientRecordCompletion } from "../utils/client-record-completion.loader";
 import {
     hasColumn,
@@ -488,17 +488,12 @@ export class SbClientRepository implements IClientRepository {
         const matchingIds = specialSearch
             ? await this.findSpecialSearchClientIds(branchid, search)
             : undefined;
-        const baseWhere = buildClientListWhere(
-            branchid,
-            specialSearch ? undefined : search,
-            tab,
-            ranges.todayStart,
-        );
-        const where = matchingIds === undefined ? baseWhere : this.withClientIds(baseWhere, matchingIds);
-
         try {
             const select = await this.getClientSelect();
             const { clients, total, recordCompletion } = await this.prismaService.$transaction(async (transaction) => {
+                const latchIds = tab === "all" ? [] : await loadLatchedClientIds(transaction, branchid);
+                const baseWhere = buildClientListWhere(branchid, specialSearch ? undefined : search, tab, ranges.todayStart, latchIds);
+                const where = matchingIds === undefined ? baseWhere : this.withClientIds(baseWhere, matchingIds);
                 const [clients, total] = await Promise.all([
                     transaction.client.findMany({
                         where,
@@ -577,15 +572,17 @@ export class SbClientRepository implements IClientRepository {
         const baseWhere = matchingIds === undefined
             ? buildClientListWhere(branchid, search, "all", ranges.todayStart)
             : this.withClientIds(baseWhereWithoutSearch, matchingIds);
+        const latchIds = await loadLatchedClientIds(this.prismaService, branchid);
         const whereForTab = (tab: ClientListTab): Prisma.clientWhereInput => {
             const withoutSearch = buildClientListWhere(
                 branchid,
                 undefined,
                 tab,
                 ranges.todayStart,
+                latchIds,
             );
             return matchingIds === undefined
-                ? buildClientListWhere(branchid, search, tab, ranges.todayStart)
+                ? buildClientListWhere(branchid, search, tab, ranges.todayStart, latchIds)
                 : this.withClientIds(withoutSearch, matchingIds);
         };
         const withPredicate = (predicate: Prisma.clientWhereInput): Prisma.clientWhereInput => {
@@ -629,7 +626,7 @@ export class SbClientRepository implements IClientRepository {
             this.prismaService.client.count({
                 where: withPredicate({
                     AND: [
-                        clientListTabWhere(SERVICE_STATUS.ACTIVE, branchid, ranges.todayStart),
+                        clientListTabWhere(SERVICE_STATUS.ACTIVE, branchid, ranges.todayStart, undefined, latchIds),
                         {
                             endDate: {
                                 gte: ranges.todayStart,
@@ -1089,6 +1086,7 @@ export class SbClientRepository implements IClientRepository {
     ): Promise<ClientEntity[]> {
         const select = await this.getClientSelect();
         const { start, endExclusive } = getClientDateWindow(days, now);
+        const latchIds = await loadLatchedClientIds(this.prismaService, branchid);
 
         const clients = await this.prismaService.client.findMany({
             where: {
@@ -1098,6 +1096,7 @@ export class SbClientRepository implements IClientRepository {
                     gte: start,
                     lt: endExclusive,
                 },
+                AND: [clientListTabWhere(SERVICE_STATUS.ACTIVE, branchid, start, undefined, latchIds)],
             },
             select,
         });
@@ -1214,19 +1213,14 @@ export class SbClientRepository implements IClientRepository {
             clients.map((client) => client.id),
         );
 
+        const completion = await loadClientRecordCompletion(this.prismaService, branchid, clients.map(({ id }) => id));
         const skippedClientIds: number[] = [];
         const needingSend = clients.filter((client) =>
             isContractSendRequired(
                 {
                     clientId: client.id,
                     now,
-                    serviceStatus: getEffectiveClientServiceStatus(
-                        client.serviceStatus ?? null,
-                        client.startDate ?? null,
-                        client.endDate ?? null,
-                        client.bookingConfirmedAt,
-                        now,
-                    ),
+                    serviceStatus: resolveClientServiceState(client, completion.get(client.id) ?? "none", now).status,
                     startDate: client.startDate ?? null,
                     endDate: client.endDate ?? null,
                     hasActiveContractDocument: isActiveContractSignal(latestContracts.get(client.id)),

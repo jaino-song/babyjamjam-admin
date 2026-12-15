@@ -1,3 +1,4 @@
+import { isStrictIsoDate } from "@/lib/contracts/date-input";
 import type { KrBusinessDayCalendar } from "@/lib/date/business-days";
 
 export interface ServiceDateDurationCheck {
@@ -38,4 +39,22 @@ export function getServiceDateDurationCheck(
     businessDays,
     hasMismatch: businessDays !== null && hasPositiveIntegerDuration && duration !== businessDays,
   };
+}
+
+/**
+ * Calendar years the form's own dates need on top of the default window: the
+ * year of each complete date, plus the year after the start date because a
+ * period that starts in December ends in January.
+ */
+export function calendarYearsForDates(
+  startDate: string | null | undefined,
+  endDate: string | null | undefined,
+): number[] {
+  const years = new Set<number>();
+  if (startDate && isStrictIsoDate(startDate)) {
+    years.add(Number(startDate.slice(0, 4)));
+    years.add(Number(startDate.slice(0, 4)) + 1);
+  }
+  if (endDate && isStrictIsoDate(endDate)) years.add(Number(endDate.slice(0, 4)));
+  return [...years];
 }

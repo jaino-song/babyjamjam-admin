@@ -6,6 +6,7 @@ import { dashboardQueryKeys, useDashboardDue, type DashboardDueData } from "@/ho
 import { useQueryClient } from "@tanstack/react-query";
 import { useClientMessageHistory } from "@/hooks/useClientMessageHistory";
 import { ClientDetailContent } from "@/components/app/clients/client-detail";
+import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
 
 jest.mock("@/hooks/useIssueContract", () => ({ useIssueContract: () => jest.fn() }));
 
@@ -25,7 +26,7 @@ jest.mock("@/hooks/useClientMessageHistory", () => ({ useClientMessageHistory: j
 jest.mock("@/hooks/useListInfiniteScroll", () => ({ useListInfiniteScroll: () => ({ visibleCount: 8, isInitialLoad: true, hasMore: false }) }));
 jest.mock("@/components/app/clients/ClientFormDialog", () => ({ ClientFormDialog: () => null }));
 jest.mock("@/components/app/clients/client-detail", () => ({ ClientDetailContent: jest.fn(() => null) }));
-jest.mock("@/components/app/ui/MobileTwoButtonModal", () => ({ MobileTwoButtonModal: () => null }));
+jest.mock("@/components/app/ui/MobileTwoButtonModal", () => ({ MobileTwoButtonModal: jest.fn(() => null) }));
 jest.mock("@/components/app/mobile-redesign/detail-sheet", () => ({ MobileDetailSheet: ({ list, detail }: { list: ReactNode; detail: ReactNode }) => <>{list}{detail}</> }));
 
 const dueQuery = jest.mocked(useDashboardDue);
@@ -91,6 +92,20 @@ beforeEach(() => {
   } as unknown as ReturnType<typeof useQueryClient>);
   historyQuery.mockReturnValue({ notificationLogs: [], hasMore: false, isLoading: false, isError: false, isFetching: false, refetch: jest.fn() } as unknown as ReturnType<typeof useClientMessageHistory>);
   mockDue(emptyDue);
+});
+
+it("passes the full client deletion question to the dashboard modal", () => {
+  mockDue(cachedDue);
+  render(<DashboardPage />);
+  fireEvent.click(screen.getByText(cachedClient.name));
+  const props = detailContent.mock.lastCall?.[0];
+  expect(props?.onDelete).toBeDefined();
+  act(() => { props?.onDelete?.(cachedClient.id); });
+
+  expect(jest.mocked(MobileTwoButtonModal).mock.lastCall?.[0]).toMatchObject({
+    open: true,
+    description: "삭제한 고객은 목록에서 사라지고 복구할 수 없어요. 고객을 삭제하시겠어요?",
+  });
 });
 
 it("shows one first-load failure and unknown tile values, and recovers after retry", () => {

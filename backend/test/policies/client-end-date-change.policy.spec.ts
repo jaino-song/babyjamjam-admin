@@ -19,6 +19,8 @@ const baseClient = { startDate: "2026-04-03", endDate: "2026-04-30", duration: 2
 const shortEnd = "2026-04-28";
 const longEnd = "2026-05-06";
 const blocker = { code: "INCOMPLETE_VECTOR", message: "Incomplete plan" };
+const finalized = { caseId: "signed", status: "DOCUMENTS_CREATED", version: 9, sessionDates: [baseClient.endDate] };
+const finalizing = { ...finalized, status: "FINALIZING" };
 const alignedSchedule = { scheduleId: 5, startDate: baseClient.startDate, endDate: baseClient.endDate };
 
 function planned(start = "2026-04-03", count = 20, days: KrBusinessDayCalendar = calendar) {
@@ -41,7 +43,7 @@ const submitted = planned().slice(0, 3).map((entry) => ({ ...entry, submitted: t
 function input(overrides: Partial<ClientEndDateChangeInput> = {}): ClientEndDateChangeInput {
     return {
         clientId: 10, client: baseClient, requestedEndDate: shortEnd,
-        calendar, cases: [record()], finalizedCaseCount: 0, retiredSubmittedDates: [],
+        calendar, cases: [record()], finalizedCases: [], retiredSubmittedDates: [],
         archivedSubmission: false, liveSchedule: null,
         ...overrides,
     };
@@ -241,11 +243,54 @@ describe("classifyClientEndDateChange", () => {
         expect(classify(withArchive)).toMatchObject({ kind: "EXTEND", decisionKey: withoutArchive.decisionKey });
     });
 
-    it("refuses unequal stored session counts and finalized cases", () => {
-        expect(classify({ cases: [record(), record({ caseId: "b", requiredSessionCount: 18 })] }))
-            .toMatchObject({ kind: "REFUSED", refusalCode: "CLIENT_END_DATE_SESSION_COUNT_MISMATCH" });
-        expect(classify({ finalizedCaseCount: 1 }))
-            .toMatchObject({ kind: "REFUSED", refusalCode: "SERVICE_RECORD_FINALIZED" });
+    it("refuses unequal stored session counts in open cases even with a finalized sibling", () => {
+        expect(classify({
+            cases: [record(), record({ caseId: "b", requiredSessionCount: 18 })], finalizedCases: [finalized],
+        })).toMatchObject({ kind: "REFUSED", refusalCode: "CLIENT_END_DATE_SESSION_COUNT_MISMATCH" });
+    });
+
+    it("allows an admin end-date extension on a finalized client", () => {
+        expect(classify({ requestedEndDate: longEnd, finalizedCases: [finalized] })).toMatchObject({
+            kind: "EXTEND", refusalCode: null, sessionCount: 20,
+            period: { before: { endDate: baseClient.endDate }, after: { startDate: baseClient.startDate, endDate: longEnd } },
+        });
+    });
+
+    it("refuses an end date before a finalized session with SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION", () => {
+        expect(classify({ cases: [], finalizedCases: [finalized] })).toMatchObject({
+            kind: "REFUSED", refusalCode: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION", decisionKey: null, trim: null,
+        });
+    });
+
+    it("refuses a FINALIZING case with SERVICE_RECORD_FINALIZED", () => {
+        expect(classify({ requestedEndDate: longEnd, cases: [], finalizedCases: [finalizing] })).toMatchObject({
+            kind: "REFUSED", refusalCode: "SERVICE_RECORD_FINALIZED", decisionKey: null,
+        });
+    });
+
+    it.each([
+        { label: "only finalized", cases: [] },
+        { label: "with an open case without submitted sessions", cases: [record()] },
+    ])("does not slide the start of a client whose only submitted sessions are finalized ($label)", ({ cases }) => {
+        expect(classify({ cases, finalizedCases: [finalized], requestedEndDate: longEnd })).toMatchObject({
+            kind: "EXTEND", slide: null, period: { after: { startDate: baseClient.startDate, endDate: longEnd } },
+        });
+    });
+
+    it("does not slide a legacy finalized case with no session rows", () => {
+        expect(classify({
+            cases: [], finalizedCases: [{ ...finalized, sessionDates: [] }], requestedEndDate: longEnd,
+        })).toMatchObject({ kind: "EXTEND", slide: null });
+    });
+
+    it("does not trim finalized sessions when an open sibling is trimmed", () => {
+        const classification = classify({
+            cases: [record()], finalizedCases: [{ ...finalized, sessionDates: [shortEnd] }],
+        });
+        expect(classification).toMatchObject({
+            kind: "TRIM", trim: [{ caseId: "a", before: 20, after: 18, removedSessionIndexes: [19, 20] }],
+        });
+        expect(classification.trim).toHaveLength(1);
     });
 
     it("fails closed for an unsupported year or an impossible date", () => {
@@ -298,7 +343,7 @@ describe("classifyClientEndDateChange", () => {
 
         expect(classify().decisionKey).toMatch(/^[0-9a-f]{64}$/);
         expect(classify({ requestedEndDate: longEnd, cases: [a] }).decisionKey).toMatch(/^[0-9a-f]{64}$/);
-        expect(classify({ finalizedCaseCount: 1 }).decisionKey).toBeNull();
+        expect(classify({ finalizedCases: [finalizing] }).decisionKey).toBeNull();
     });
 
     it("the decision key does not depend on the live schedule", () => {
@@ -390,6 +435,22 @@ describe("classifyClientEndDateChange trim eligibility", () => {
 describe("buildClientEndDateChangeView", () => {
     const trim = classify({ cases: [record({ rows: submitted })] });
     const extend = classify({ cases: [record({ rows: submitted })], requestedEndDate: longEnd });
+
+    it("shows the period change for a client whose only case is finalized", () => {
+        const finalizedCase = caseView(finalized.caseId);
+        const classification = classify({ cases: [], finalizedCases: [finalized], requestedEndDate: longEnd });
+        const view = buildClientEndDateChangeView({
+            classification, requestedEndDate: longEnd, client: { ...baseClient, fetalConfirmation: null },
+            liveSchedule: null, cases: [], finalizedCase,
+        });
+
+        expect(view?.period).toEqual({
+            before: { startDate: baseClient.startDate, endDate: baseClient.endDate },
+            after: { startDate: baseClient.startDate, endDate: longEnd },
+        });
+        expect(view?.before.sessions).toHaveLength(20);
+        expect(view?.after).toEqual(view?.before);
+    });
 
     it("gives no view when the end precedes the live schedule start, even with a blocked projection", () => {
         const fixture = caseView("a");

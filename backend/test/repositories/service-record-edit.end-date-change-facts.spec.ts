@@ -31,14 +31,14 @@ function factsReader(
         storedClient.id === where.id && storedClient.branchId === where.branchId && storedClient.deletedAt === where.deletedAt
             ? storedClient : null);
     const findCases = jest.fn(async ({ select: { days } }: {
-        select: { days: { where: { branchId: string; locked: boolean }; orderBy: { serviceDate: "asc" | "desc" } } };
+        select: { days: { where: { branchId: string }; orderBy: { serviceDate: "asc" | "desc" } } };
     }) => [{
-        id: caseId, status: "IN_PROGRESS", babyId: null,
+        id: caseId, status: "IN_PROGRESS", version: 7, babyId: null,
         currentRevisionId: null, currentUsableRevisionId: null, currentUsableDocumentVersion: null,
         ...revisionPointers,
-        days: rows.filter((row) => row.branchId === days.where.branchId && row.locked === days.where.locked)
+        days: rows.filter((row) => row.branchId === days.where.branchId)
             .sort((a, b) => (days.orderBy.serviceDate === "asc" ? 1 : -1) * (a.serviceDate.getTime() - b.serviceDate.getTime()))
-            .map(({ serviceDate }) => ({ serviceDate })),
+            .map(({ serviceDate, locked }) => ({ serviceDate, locked })),
     }]);
     const findBabies = jest.fn().mockResolvedValue([{ id: "baby", active: true }]);
     return {
@@ -59,7 +59,8 @@ function expectFactsWhere(db: ReturnType<typeof factsReader>) {
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         select: expect.objectContaining({
             currentRevisionId: true, currentUsableRevisionId: true, currentUsableDocumentVersion: true,
-            days: { where: { branchId, locked: true }, orderBy: { serviceDate: "asc" }, select: { serviceDate: true } },
+            version: true,
+            days: { where: { branchId }, orderBy: { serviceDate: "asc" }, select: { serviceDate: true, locked: true } },
         }),
     }));
     expect(db.client_baby.findMany).toHaveBeenCalledWith(expect.objectContaining({
@@ -101,7 +102,10 @@ describe("ServiceRecordEditRepository.loadClientEndDateChangeFacts", () => {
                 allowSaturdayService: true, allowSundayService: false, allowHolidayService: false,
             },
             liveSchedule: null,
-            cases: [{ caseId, status: "IN_PROGRESS", babyId: null, documentsBlockTrim: false, submittedDates: ["2026-04-03", "2026-04-07"] }],
+            cases: [{
+                caseId, status: "IN_PROGRESS", version: 7, babyId: null, documentsBlockTrim: false,
+                submittedDates: ["2026-04-03", "2026-04-07"], sessionDates: ["2026-04-03", "2026-04-06", "2026-04-07"],
+            }],
             babies: [{ id: "baby", active: true }],
             hasArchivedSubmission: false,
         });

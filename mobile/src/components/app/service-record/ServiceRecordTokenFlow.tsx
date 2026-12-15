@@ -720,14 +720,11 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 submitModal: (
                     <ApprovalTwoButtonModal
                         pendingDisplay="text"
-                        buttonRatio="equal"
                         open={submitModalOpen}
                         onOpenChange={setSubmitModalOpen}
                         data-component="mobile_service-record_submit-modal"
                         title="제출하시겠어요?"
-                        description={editing
-                            ? `확인하면 ${day}회차 기록이 수정 제출됩니다.`
-                            : `확인하면 ${day}회차 기록이 제출됩니다.`}
+                        description={`확인하면 ${day}회차 기록이 ${editing ? "수정 제출" : "제출"}됩니다. 제출하시겠어요?`}
                         isDescriptionVisuallyHidden={false}
                         cancelLabel="취소"
                         approvalLabel="확인"
@@ -753,12 +750,11 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
                 deleteModal: (
                     <ApprovalTwoButtonModal
                         pendingDisplay="text"
-                        buttonRatio="equal"
                         data-component="mobile_service-record_wizard_delete-modal"
                         open={deleteModalOpen}
                         onOpenChange={(open) => { if (!busy) setDeleteModalOpen(open); }}
                         title={`${day}회차 기록을 삭제할까요?`}
-                        description="기록과 고객 서명이 모두 삭제됩니다."
+                        description={`기록과 고객 서명이 모두 삭제됩니다. ${day}회차 기록을 삭제할까요?`}
                         isDescriptionVisuallyHidden={false}
                         cancelLabel="취소"
                         approvalLabel="삭제"

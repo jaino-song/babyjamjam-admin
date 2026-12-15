@@ -93,7 +93,8 @@ describe("MobileTaskControls", () => {
         expect(screen.getByRole("button", { name: "검토 준비" })).toBeEnabled();
 
         fireEvent.click(screen.getByRole("button", { name: "취소" }));
-        expect(screen.getByRole("dialog")).toBeInTheDocument();
+        expect(screen.getByRole("dialog", { name: "업무 초안을 취소할까요?" }))
+            .toHaveAccessibleDescription("취소한 초안은 다시 실행할 수 없습니다. 업무 초안을 취소할까요?");
         expect(screen.getByRole("button", { name: "초안 취소" })).toBeEnabled();
     });
 

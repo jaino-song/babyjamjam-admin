@@ -1,5 +1,6 @@
 import { createKrBusinessDayCalendar, getKoreanHolidays, KR_BUILTIN_CALENDAR } from "@/lib/date/business-days";
 import {
+  calendarYearsForDates,
   getServiceDateDurationCheck,
   getServiceDateDurationPeriodKey,
 } from "./duration-mismatch";
@@ -47,5 +48,17 @@ describe("getServiceDateDurationCheck", () => {
 
     expect(changedEndDate).not.toBe(original);
     expect(changedDuration).not.toBe(original);
+  });
+});
+
+describe("calendarYearsForDates", () => {
+  it("requests each date year and the year after the start date", () => {
+    expect(calendarYearsForDates("2030-12-30", "2032-01-02")).toEqual([2030, 2031, 2032]);
+    expect(calendarYearsForDates("2030-12-30", "2031-01-02")).toEqual([2030, 2031]);
+  });
+
+  it("skips empty, partial, and invalid dates", () => {
+    expect(calendarYearsForDates("2030-12", null)).toEqual([]);
+    expect(calendarYearsForDates(undefined, "2030-02-31")).toEqual([]);
   });
 });

@@ -12,11 +12,11 @@ const PAST_END = "2026-12-05";
 const TODAY = "2026-12-09";
 const FUTURE_END = "2026-12-20";
 
-function confirmedClient(id: number, endDate: string, status = "active"): ClientEntity {
+function confirmedClient(id: number, endDate: string, status = "active", bookingConfirmedAt: Date | null = new Date("2026-11-01")): ClientEntity {
     return new ClientEntity(
         id, `Client ${id}`, null, null, "A형", 15, null, null, null,
         new Date("2026-11-10"), new Date(endDate), false, true, null, status, false, null,
-        null, null, null, BRANCH_ID, false, null, undefined, new Date("2026-11-01"),
+        null, null, null, BRANCH_ID, false, null, undefined, bookingConfirmedAt,
     );
 }
 
@@ -70,7 +70,9 @@ function createService(clients: ClientEntity[], cases: ReturnType<typeof record>
         updateServiceStatusIfCurrent: jest.fn().mockResolvedValue("updated"),
         findDashboardDueCandidates: jest.fn().mockResolvedValue(clients),
         findByIds: jest.fn().mockResolvedValue(clients),
+        findByIdForUpdate: jest.fn().mockResolvedValue(client),
     };
+    const updateClient = jest.fn().mockResolvedValue(client);
     const lifecycle = {
         validatePeriodChange: jest.fn().mockResolvedValue(undefined),
         ensureAllForClient: jest.fn().mockResolvedValue([]),
@@ -81,13 +83,13 @@ function createService(clients: ClientEntity[], cases: ReturnType<typeof record>
         { execute: jest.fn().mockResolvedValue(client) } as never,
         { execute: jest.fn().mockResolvedValue(clients) } as never,
         { execute: listPaginated } as never,
-        {} as never, {} as never,
+        { execute: updateClient } as never, {} as never,
         prisma as never, repository as never,
         {} as never, {} as never, {} as never, createHolidayCalendarStub(),
         undefined, undefined, lifecycle as never, undefined, undefined, undefined, undefined, branchLock as never,
     );
     const completionReads = () => prisma.service_record_case.findMany.mock.calls.filter(([query]) => isCompletionRead(query));
-    return { service, prisma, repository, transaction, lifecycle, listPaginated, completionReads };
+    return { service, prisma, repository, transaction, lifecycle, listPaginated, completionReads, updateClient };
 }
 
 describe("ClientService record completion", () => {
@@ -95,17 +97,17 @@ describe("ClientService record completion", () => {
     afterEach(() => jest.useRealTimers());
 
     it.each([
-        ["active", false],
-        ["completed", true],
-    ] as const)("shows overdue records as active when the stored status is %s", async (storedStatus, writesBack) => {
+        ["active", true],
+        ["completed", false],
+    ] as const)("shows completed with an overdue warning when the stored status is %s", async (storedStatus, writesBack) => {
         const client = confirmedClient(1, PAST_END, storedStatus);
         const { service, repository } = createService([client], [record(client.id)]);
 
         const [row] = await service.findAll(BRANCH_ID);
 
-        expect(row).toMatchObject({ serviceStatus: "active", serviceRecordOverdue: true });
+        expect(row).toMatchObject({ serviceStatus: "completed", serviceRecordOverdue: true });
         if (writesBack) {
-            expect(repository.updateServiceStatusIfCurrent.mock.calls).toEqual([[BRANCH_ID, client.id, "completed", "active"]]);
+            expect(repository.updateServiceStatusIfCurrent.mock.calls).toEqual([[BRANCH_ID, client.id, "active", "completed"]]);
         } else {
             expect(repository.updateServiceStatusIfCurrent).not.toHaveBeenCalled();
         }
@@ -173,7 +175,7 @@ describe("ClientService record completion", () => {
     });
 
     it.each([
-        ["active", "incomplete", NOW, true],
+        ["completed", "incomplete", NOW, true],
         ["completed", "complete", null, false],
     ] as const)("keeps a row %s when the live cases disagree with the page snapshot", async (tab, completion, liveCompletedAt, overdue) => {
         const clients = [confirmedClient(1, PAST_END)];
@@ -223,28 +225,33 @@ describe("ClientService record completion", () => {
             ? (await service.findAll(BRANCH_ID))[0]
             : await service.findById(BRANCH_ID, client.id);
 
-        expect(row).toMatchObject({ serviceStatus: "active", serviceRecordOverdue: true });
+        expect(row).toMatchObject({ serviceStatus: "completed", serviceRecordOverdue: true });
         expect(completionReads()).toHaveLength(1);
     });
 
-    it("counts overdue clients as active without adding contract reminders for them or early completions", async () => {
+    it("excludes overdue and early-completed clients from active stats and contract reminders", async () => {
         const clients = [confirmedClient(1, PAST_END), confirmedClient(2, PAST_END), confirmedClient(3, FUTURE_END)];
         const { service, prisma } = createService(clients, [record(1), record(2), record(3, NOW)]);
         prisma.client.findMany.mockResolvedValue(clients);
 
-        expect(await service.getStats(BRANCH_ID)).toMatchObject({ activeClients: 2, contractsNotSent: 0 });
+        expect(await service.getStats(BRANCH_ID)).toMatchObject({ activeClients: 0, contractsNotSent: 0 });
     });
 
-    it.each([
-        ["closed", 0, NOW],
-        ["open", 1, null],
-    ] as const)("counts a candidate with %s records in the ending window as %i", async (_state, count, completedAt) => {
-        const client = confirmedClient(1, "2026-12-11");
-        const { service } = createService([client], [record(client.id, completedAt)]);
+    it("keeps branch stats and the due count aligned with the active ending row", async () => {
+        const clients = [
+            confirmedClient(1, PAST_END),
+            confirmedClient(2, "2026-12-11"),
+            confirmedClient(3, "2026-12-11"),
+        ];
+        const { service, repository } = createService(clients, [record(1), record(2, NOW), record(3)]);
+        repository.findByIds.mockImplementation(async (_branchId: string, ids: number[]) =>
+            clients.filter(({ id }) => ids.includes(id)));
 
         const dashboard = await service.getDashboardDue(BRANCH_ID, { page: 1, limit: 10 });
 
-        expect(dashboard.counts.ending).toBe(count);
+        expect(dashboard.counts).toEqual({ starting: 0, ending: 1, total: 1 });
+        expect(dashboard.data.map(({ id, serviceStatus }) => [id, serviceStatus])).toEqual([[3, "active"]]);
+        expect(dashboard.stats.activeClients).toBe(1);
     });
 
     it("reads completion once for the due dashboard's counts, rows and stats", async () => {
@@ -338,7 +345,7 @@ describe("ClientService record completion", () => {
             ]);
         });
 
-        it("keeps a replacement alert with no end date and still scans ordinary clients with no end date", async () => {
+        it("keeps a replacement alert and excludes unbooked clients with no end date", async () => {
             const replacement = candidate(1, null, NOW, "replacement_requested");
             const ordinary = candidate(2, null, new Date("2026-12-08"));
             const { service, completionReads } = withCandidates([replacement, ordinary]);
@@ -346,7 +353,57 @@ describe("ClientService record completion", () => {
             await expect(service.getActionRequiredAlerts(BRANCH_ID, 3)).resolves.toEqual([
                 expect.objectContaining({ id: replacement.id, reason: "교체 요청" }),
             ]);
-            expect(completionReads()[0]?.[0].where).toMatchObject({ clientId: { in: [replacement.id, ordinary.id] } });
+            expect(completionReads()[0]?.[0].where).toMatchObject({ clientId: { in: [replacement.id] } });
+        });
+    });
+
+    describe("client status writes", () => {
+        it("persists completed on a date edit when all records are submitted", async () => {
+            const client = confirmedClient(1, FUTURE_END);
+            const { service, transaction } = createService([client], [record(client.id, NOW)]);
+            const endDate = "2026-12-21";
+
+            await service.update(BRANCH_ID, client.id, { endDate });
+
+            expect(transaction.client.updateMany).toHaveBeenCalledWith({
+                where: { id: client.id, branchId: BRANCH_ID },
+                data: expect.objectContaining({ endDate: new Date(endDate), serviceStatus: "completed" }),
+            });
+        });
+
+        it("persists a supplied completed status when all records are submitted", async () => {
+            const client = confirmedClient(1, FUTURE_END);
+            const { service, transaction } = createService([client], [record(client.id, NOW)]);
+
+            await service.update(BRANCH_ID, client.id, { serviceStatus: "completed" });
+
+            expect(transaction.client.updateMany).toHaveBeenCalledWith({
+                where: { id: client.id, branchId: BRANCH_ID },
+                data: expect.objectContaining({ serviceStatus: "completed" }),
+            });
+        });
+
+        it("resolves a replacement to completed when all records are submitted", async () => {
+            const client = confirmedClient(1, FUTURE_END, "replacement_requested");
+            const { service, transaction, updateClient } = createService([client], [record(client.id, NOW)]);
+
+            await service.completeReplacement(BRANCH_ID, client.id);
+
+            expect(updateClient).toHaveBeenCalledWith(
+                BRANCH_ID, client.id, { serviceStatus: "completed" }, transaction, expect.anything(),
+            );
+        });
+
+        it("confirms a booking as completed when all records are submitted", async () => {
+            const client = confirmedClient(1, FUTURE_END, "pre_booking", null);
+            const { service, transaction } = createService([client], [record(client.id, NOW)]);
+
+            await service.confirmBooking(BRANCH_ID, client.id);
+
+            expect(transaction.client.updateMany).toHaveBeenCalledWith({
+                where: { id: client.id, branchId: BRANCH_ID },
+                data: { bookingConfirmedAt: NOW, serviceStatus: "completed" },
+            });
         });
     });
 
@@ -360,8 +417,8 @@ describe("ClientService record completion", () => {
             actor: { userId: "admin-1", globalRole: "admin", branchRole: "admin" },
         };
 
-        it("reaches period validation for an overdue client with an open case", async () => {
-            const client = confirmedClient(1, PAST_END);
+        it.each([PAST_END, FUTURE_END])("reaches period validation for an open case ending %s", async (endDate) => {
+            const client = confirmedClient(1, endDate);
             const { service, lifecycle, transaction, prisma } = createService([client], [record(client.id)]);
             const stopAfterGuard = new Error("stop at period validation");
             lifecycle.validatePeriodChange.mockRejectedValue(stopAfterGuard);

@@ -1,4 +1,4 @@
-import { loadClientRecordCompletion, type ClientRecordCompletionDb } from "infrastructure/database/utils/client-record-completion.loader";
+import { loadClientRecordCompletion, loadClientServiceStatus, type ClientRecordCompletionDb } from "infrastructure/database/utils/client-record-completion.loader";
 
 describe("loadClientRecordCompletion", () => {
     const completedAt = new Date("2026-12-05T03:00:00.000Z");
@@ -45,4 +45,23 @@ describe("loadClientRecordCompletion", () => {
 
         expect(await loadClientRecordCompletion(db, "b1", [9])).toEqual(new Map([[9, "complete"]]));
     });
+});
+
+it.each([
+    ["a waiting client", "2026-12-10", "2026-12-20", "2026-12-09"],
+    ["an active client ending below the rule start", "2026-11-20", "2026-11-30", "2026-11-29"],
+])("honors the completion latch for %s", async (_label, start, end, today) => {
+    const findFirst = jest.fn().mockResolvedValue({ createdAt: new Date("2026-12-04Z") });
+    const findMany = jest.fn();
+    const db = { service_record_case: { findMany }, admin_audit_event: { findFirst } } as unknown as ClientRecordCompletionDb;
+    const facts = {
+        serviceStatus: "active", bookingConfirmedAt: new Date("2026-11-01Z"), startDate: new Date(start), endDate: new Date(end),
+    };
+
+    await expect(loadClientServiceStatus(db, "b1", 7, facts, new Date(today))).resolves.toBe("completed");
+
+    expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        where: { branchId: "b1", targetType: "client", targetId: "7", action: "client.service_record_completion" },
+    }));
+    expect(findMany).not.toHaveBeenCalled();
 });

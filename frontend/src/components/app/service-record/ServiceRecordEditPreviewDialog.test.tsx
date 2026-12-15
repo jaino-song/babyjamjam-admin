@@ -142,6 +142,16 @@ function renderSiblingSessionRows(...records: NonNullable<ServiceRecordEditPrevi
 }
 
 describe("ServiceRecordEditPreviewDialog", () => {
+    it("uses the secondary text colour on the left button", () => {
+        render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} data-component={DATA_COMPONENT}
+            preview={{ ...preview, blockingReasons: [] }} onConfirm={jest.fn()} />);
+        const confirm = screen.getByRole("button", { name: "수정 확정" });
+        const close = within(confirm.parentElement!).getByRole("button", { name: "닫기" });
+        expect(close.nextElementSibling).toBe(confirm);
+        expect(close).toHaveClass("text-v3-text-secondary");
+        expect(close).not.toHaveClass("text-v3-primary");
+    });
+
     it("lists the client period, the caregiver schedule and the other record's period", () => {
         render(<ServiceRecordEditPreviewDialog open onOpenChange={jest.fn()} data-component={DATA_COMPONENT}
             preview={{

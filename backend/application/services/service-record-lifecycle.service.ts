@@ -1,7 +1,16 @@
 import type { StartDateChangeMode } from "@babyjamjam/shared/types/start-date-change";
-import { ConflictException, Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { ConflictException, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 
+import { AgentAutomationRecordStoreService } from "application/agent/agent-automation-record-store.service";
+import { applyClientServiceRecordCompletion, isCountedServiceRecordDay } from "./service-record-client-completion.service";
+import {
+    CLIENT_RECORD_COMPLETION_ACTION, readClientRecordCompletionLatch,
+} from "infrastructure/database/utils/client-service-record-completion-latch";
+import { SERVICE_RECORD_COMPLETION_RULE_START_DATE } from "domain/value-objects/service-status.vo";
+import { FINALIZED_SERVICE_RECORD_CASE_STATUSES, REVIEW_SERVICE_RECORD_CASE_STATUSES } from "domain/repositories/client-record-completion";
+import { MessageTriggerService } from "./message-trigger.service";
+import { lockMessageAutomationBranch } from "./message-automation-branch-lock.service";
 import { GROUP_RECORD_LINK_PREFIX } from "application/policies/baby-record-provenance.policy";
 import { reconcileClientServiceStatus } from "application/policies/client-service-status-reconcile.policy";
 import {
@@ -33,8 +42,10 @@ import { UnsupportedKoreanHolidayYearError, type KrBusinessDayCalendar } from "d
 import { withClientServiceDays } from "domain/utils/client-service-days";
 import { serviceRecordSessionCount } from "domain/utils/service-record-session-count";
 import { codeOnlyProblemBody, codeOnlyProblemException } from "application/utils/problem-bodies";
+import { isTransientPrismaConnectivityError } from "infrastructure/database/prisma-error.utils";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { INITIAL_PROVIDER_SETTLE_MS } from "infrastructure/database/utils/service-record-initial-recovery-sql";
+import { captureServiceRecordError } from "infrastructure/observability/service-record-sentry";
 import {
     lockServiceRecordCaseForWrite,
     lockServiceRecordWriteSet,
@@ -68,6 +79,23 @@ export const IMMUTABLE_FINALIZATION_STATUSES = new Set<string>([
     SERVICE_RECORD_CASE_STATUS.DOCUMENTS_CREATED,
     SERVICE_RECORD_CASE_STATUS.COMPLETED,
 ]);
+
+/**
+ * Finalized cases whose period still follows a client date edit. FINALIZING is
+ * generating its documents for a few seconds, so a date edit waits for it.
+ */
+export const DATE_EDITABLE_FINALIZED_STATUSES = new Set<string>([
+    SERVICE_RECORD_CASE_STATUS.FINALIZATION_FAILED,
+    SERVICE_RECORD_CASE_STATUS.DOCUMENTS_CREATED,
+    SERVICE_RECORD_CASE_STATUS.COMPLETED,
+]);
+
+type RecomputeOptions = {
+    preserveVersion: boolean;
+    onFirstCompletion?: () => void;
+    onClientLatched?: (clientId: number) => void;
+    beforeClientCompletion?: () => void;
+};
 
 type DbClient = Prisma.TransactionClient | PrismaService;
 type InitialSnapshotTerminalOutcomeInput = {
@@ -239,27 +267,6 @@ function deriveInitialSessionCount(params: {
     }
 }
 
-function isWithinServicePeriod(serviceDate: Date, startDate: Date | null, endDate: Date | null): boolean {
-    const serviceDateIso = isoDate(serviceDate);
-    const startDateIso = isoDate(startDate);
-    const endDateIso = isoDate(endDate);
-    if (!serviceDateIso || !startDateIso || !endDateIso) return true;
-    return serviceDateIso >= startDateIso && serviceDateIso <= endDateIso;
-}
-
-function isWithinCaregiverDateWindow(serviceDate: Date, startDate: Date | null, endDate: Date | null): boolean {
-    const offset = (date: Date, days: number): Date => {
-        const copy = new Date(`${date.toISOString().slice(0, 10)}T00:00:00.000Z`);
-        copy.setUTCDate(copy.getUTCDate() + days);
-        return copy;
-    };
-    return isWithinServicePeriod(
-        new Date(`${serviceDate.toISOString().slice(0, 10)}T00:00:00.000Z`),
-        startDate ? offset(startDate, -7) : serviceDate,
-        endDate ? offset(endDate, 7) : serviceDate,
-    );
-}
-
 function hasCompleteHeader(record: {
     momName: string | null;
     momBirth: string | null;
@@ -323,6 +330,8 @@ export class ServiceRecordLifecycleService {
     constructor(
         private readonly prisma: PrismaService,
         private readonly holidayCalendar: HolidayCalendarService,
+        @Optional() private readonly automationRecords?: AgentAutomationRecordStoreService,
+        @Optional() private readonly messageTriggers?: MessageTriggerService,
     ) {}
 
     async ensureForSchedule(scheduleId: number, tx?: Prisma.TransactionClient): Promise<ServiceRecordCaseRecord | null> {
@@ -347,8 +356,9 @@ export class ServiceRecordLifecycleService {
         clientId: number,
         tx?: Prisma.TransactionClient,
         calendar?: KrBusinessDayCalendar,
+        onFirstCompletion?: () => void,
     ): Promise<ServiceRecordCaseRecord | null> {
-        const [record] = await this.ensureCases(clientId, tx, calendar, true);
+        const [record] = await this.ensureCases(clientId, tx, calendar, true, undefined, undefined, onFirstCompletion);
         return record ?? null;
     }
 
@@ -357,8 +367,9 @@ export class ServiceRecordLifecycleService {
         tx?: Prisma.TransactionClient,
         calendar?: KrBusinessDayCalendar,
         alreadyBoundCaseId?: string,
+        onFirstCompletion?: () => void,
     ): Promise<ServiceRecordCaseRecord[]> {
-        return this.ensureCases(clientId, tx, calendar, false, undefined, alreadyBoundCaseId);
+        return this.ensureCases(clientId, tx, calendar, false, undefined, alreadyBoundCaseId, onFirstCompletion);
     }
 
     private async ensureCases(
@@ -368,14 +379,15 @@ export class ServiceRecordLifecycleService {
         single: boolean,
         scheduleTarget?: { id: number; clientId: number; branchId: string | null },
         alreadyBoundCaseId?: string,
+        onFirstCompletion?: () => void,
     ): Promise<ServiceRecordCaseRecord[]> {
         if (!tx && typeof this.prisma.$transaction === "function") {
             const resolved = calendar ?? await this.resolveCalendarBeforeTransaction(clientId);
             return this.prisma.$transaction((transaction) =>
-                this.ensureForClientInTransaction(clientId, transaction, resolved, single, scheduleTarget, undefined, alreadyBoundCaseId));
+                this.ensureForClientInTransaction(clientId, transaction, resolved, single, scheduleTarget, undefined, alreadyBoundCaseId, onFirstCompletion));
         }
         return this.ensureForClientInTransaction(clientId, tx, calendar, single, scheduleTarget,
-            tx && !calendar ? callPath() : undefined, alreadyBoundCaseId);
+            tx && !calendar ? callPath() : undefined, alreadyBoundCaseId, onFirstCompletion);
     }
 
     /**
@@ -440,6 +452,7 @@ export class ServiceRecordLifecycleService {
         scheduleTarget?: { id: number; clientId: number; branchId: string | null },
         caller?: string,
         alreadyBoundCaseId?: string,
+        onFirstCompletion?: () => void,
     ): Promise<ServiceRecordCaseRecord[]> {
         const db = tx ?? this.prisma;
         const loadClient = () => db.client.findUnique({ where: { id: clientId }, select: lifecycleClientSelect });
@@ -515,6 +528,8 @@ export class ServiceRecordLifecycleService {
             : [];
         const canCreateBabyArtifacts = !!tx && !isPreBooking && !unbound;
         const records: ServiceRecordCaseRecord[] = [];
+        const latched = Boolean(await readClientRecordCompletionLatch(db, scope));
+        let becameComplete = false;
         for (const target of targets) {
             if (alreadyBoundCaseId && target.existing?.id === alreadyBoundCaseId) {
                 // First allocation has proved the original owner and period.
@@ -533,13 +548,21 @@ export class ServiceRecordLifecycleService {
                 records.push(await this.syncCase(db, tx, {
                     ...scope, ...target, client, ownedSchedules, resolveCalendar,
                     legacyArtifacts: target.babyId === null && existing.length <= 1,
-                    canCreateBabyArtifacts,
+                    canCreateBabyArtifacts, latched, onFirstCompletion: () => { becameComplete = true; },
                 }));
             } catch (error) {
                 if (target.babyId !== null && isLegacyBabyCaseKeyConflict(error)) {
                     throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "SERVICE_RECORD_CASE_KEYS_NOT_STAGED" });
                 }
                 throw error;
+            }
+        }
+        if (becameComplete) {
+            if (onFirstCompletion) onFirstCompletion();
+            else if (tx && await this.applyCompletionInTransaction(tx, scope)) {
+                const refreshed = await db.service_record_case.findMany({ where: { ...scope, id: { in: records.map(({ id }) => id) } } });
+                const byId = new Map(refreshed.map((record) => [record.id, record]));
+                return records.map((record) => byId.get(record.id) ?? record);
             }
         }
         return records;
@@ -559,13 +582,15 @@ export class ServiceRecordLifecycleService {
         legacyArtifacts: boolean;
         canCreateBabyArtifacts: boolean;
         firstAllocationAt?: Date;
+        latched: boolean;
+        onFirstCompletion: () => void;
     }): Promise<ServiceRecordCaseRecord> {
         const { branchId, clientId, babyId, existing, client, ownedSchedules, resolveCalendar, legacyArtifacts } = params;
         if (existing && (IMMUTABLE_FINALIZATION_STATUSES.has(existing.status)
             || existing.status === SERVICE_RECORD_CASE_STATUS.MIGRATION_REVIEW_REQUIRED)) return existing;
 
         const sessionCount = existing
-            ? existingCaseKeepsStoredCount(existing, client)
+            ? (params.latched || existingCaseKeepsStoredCount(existing, client))
                 ? existing.requiredSessionCount
                 : legacySessionCount(client.startDate, client.endDate, existing.requiredSessionCount, await resolveCalendar())
             : deriveInitialSessionCount({
@@ -662,7 +687,7 @@ export class ServiceRecordLifecycleService {
                 await db.service_record.createMany({ data: missing.map((scheduleId) => ({ ...caseScope, scheduleId })) });
             }
         }
-        if (client.endDate) {
+        if (client.endDate && !params.latched) {
             const tokenExpiresAt = getServiceRecordTokenExpiresAt(client.endDate);
             const { firstAllocationAt } = params;
             const expiryCandidates: Prisma.service_record_tokenWhereInput[] | undefined = firstAllocationAt ? [
@@ -701,6 +726,7 @@ export class ServiceRecordLifecycleService {
         const calendar = sessionCount === null ? await resolveCalendar() : undefined;
         return this.recompute(serviceRecordCaseId, tx, calendar, {
             preserveVersion: !!existing && !caseChanged && !assignmentChanged,
+            onFirstCompletion: params.onFirstCompletion,
         });
     }
 
@@ -766,8 +792,19 @@ export class ServiceRecordLifecycleService {
             include: { days: { select: { serviceDate: true, locked: true, caseSessionIndex: true, sessionIndex: true } } },
             orderBy: { id: "asc" },
         });
+        // One start-date mode covers the household, so a finalized sibling makes MOVE the only choice.
+        const householdFinalized = records.some((record) => DATE_EDITABLE_FINALIZED_STATUSES.has(record.status));
+        const today = todayKst(params.now ?? new Date());
+        const startDateLock = {
+            serviceStarted: records.some((record) => record.startDate != null && today >= isoDate(record.startDate)!),
+            recordedSessionCount: records.reduce((total, record) => total + record.days.length, 0),
+        };
         const decisions = records.flatMap((record) => {
-            const decision = this.validateCasePeriodChange(record, params);
+            // Finalized sessions constrain the period even when a legacy row lacks its lock bit.
+            const periodRecord = DATE_EDITABLE_FINALIZED_STATUSES.has(record.status)
+                ? { ...record, days: record.days.map((day) => ({ ...day, locked: true })) }
+                : record;
+            const decision = this.validateCasePeriodChange(periodRecord, { ...params, today, householdFinalized, startDateLock });
             return decision ? [{ caseId: record.id, ...decision }] : [];
         });
         const first = decisions[0];
@@ -786,40 +823,39 @@ export class ServiceRecordLifecycleService {
         },
         params: {
             startDate?: Date | null; endDate?: Date | null; duration?: number | null;
-            now?: Date; startDateChangeMode?: StartDateChangeMode;
+            today: string; startDateChangeMode?: StartDateChangeMode; householdFinalized: boolean;
+            startDateLock: { serviceStarted: boolean; recordedSessionCount: number };
         },
     ): StartDateChangeDecision | null {
-        const now = params.now ?? new Date();
+        const startChanged = params.startDate !== undefined && isoDate(params.startDate) !== isoDate(record.startDate);
+        const endChanged = params.endDate !== undefined && isoDate(params.endDate) !== isoDate(record.endDate);
+        const durationChanged = params.duration !== undefined && params.duration !== record.requiredSessionCount;
 
-        if (IMMUTABLE_FINALIZATION_STATUSES.has(record.status)) {
-            const dateChanged = (
-                params.startDate !== undefined && isoDate(params.startDate) !== isoDate(record.startDate)
-            ) || (
-                params.endDate !== undefined && isoDate(params.endDate) !== isoDate(record.endDate)
-            ) || (
-                params.duration !== undefined && params.duration !== record.requiredSessionCount
-            );
-            if (dateChanged) {
-                throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_FINALIZED"));
-            }
+        // Documents being generated wait for their few seconds. A finalized case keeps its N,
+        // since the session count stays the same when only the dates move.
+        if (IMMUTABLE_FINALIZATION_STATUSES.has(record.status) && (durationChanged
+            || ((startChanged || endChanged) && record.status === SERVICE_RECORD_CASE_STATUS.FINALIZING))) {
+            throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_FINALIZED"));
         }
 
         let decision: StartDateChangeDecision | null = null;
-        const serviceStarted = record.startDate != null && todayKst(now) >= isoDate(record.startDate)!;
+        const serviceStarted = record.startDate != null && params.today >= isoDate(record.startDate)!;
         const recordedSessionCount = record.days.length;
-        if (
-            params.startDate !== undefined
-            && isoDate(params.startDate) !== isoDate(record.startDate)
-            && (recordedSessionCount > 0 || serviceStarted)
-        ) {
+        if (startChanged && (recordedSessionCount > 0 || serviceStarted)) {
             const mode = params.startDateChangeMode;
-            if (!mode || (recordedSessionCount > 0 && mode !== "RESTART" && mode !== "MOVE")) {
+            // A finalized household moves its submitted and signed sessions with the new start.
+            // Starting over would delete them, so MOVE is the only way through.
+            const finalized = params.householdFinalized;
+            const allowed = finalized
+                ? mode === "MOVE"
+                : !!mode && (recordedSessionCount === 0 || mode === "RESTART" || mode === "MOVE");
+            if (!allowed) {
                 throw new ConflictException({
                     ...codeOnlyProblemBody("SERVICE_RECORD_START_DATE_LOCKED"),
-                    startDateLock: { serviceStarted, recordedSessionCount },
+                    startDateLock: { ...params.startDateLock, ...(finalized ? { finalized: true } : {}) },
                 });
             }
-            decision = { mode, previousStartDate: record.startDate, recordedSessionCount };
+            decision = { mode: mode!, previousStartDate: record.startDate, recordedSessionCount };
         }
 
         if (params.endDate === null && record.days.length > 0) {
@@ -1416,7 +1452,7 @@ export class ServiceRecordLifecycleService {
         serviceRecordCaseId: string,
         tx?: Prisma.TransactionClient,
         calendar?: KrBusinessDayCalendar,
-        options?: { preserveVersion: boolean },
+        options?: RecomputeOptions,
     ) {
         // A root recompute is itself a business write. Discover only the
         // owning identifiers before opening the transaction, then acquire the
@@ -1473,14 +1509,21 @@ export class ServiceRecordLifecycleService {
                 return this.recomputeInTransaction(serviceRecordCaseId, this.prisma, rootCalendar, options);
             }
 
-            return this.prisma.$transaction(async (transaction) => {
+            let clientLatched = false;
+            const updated = await this.prisma.$transaction(async (transaction) => {
+                await lockMessageAutomationBranch(transaction, discovered.branchId);
                 await lockServiceRecordWriteSet(transaction, {
                     branchId: discovered.branchId,
                     clientId: discoveredClientId,
-                    caseId: serviceRecordCaseId,
                 });
-                return this.recomputeInTransaction(serviceRecordCaseId, transaction, rootCalendar, options);
+                return this.recomputeInTransaction(serviceRecordCaseId, transaction, rootCalendar, {
+                    preserveVersion: options?.preserveVersion ?? false,
+                    onFirstCompletion: options?.onFirstCompletion,
+                    onClientLatched: () => { clientLatched = true; },
+                });
             });
+            if (clientLatched) await this.dispatchCompletionMessages(discovered.branchId, discoveredClientId);
+            return updated;
         }
 
         return this.recomputeInTransaction(serviceRecordCaseId, tx ?? this.prisma, calendar, options);
@@ -1495,7 +1538,7 @@ export class ServiceRecordLifecycleService {
         serviceRecordCaseId: string,
         db: DbClient,
         calendar?: KrBusinessDayCalendar,
-        options?: { preserveVersion: boolean },
+        options?: RecomputeOptions,
     ) {
         const loaded = await db.service_record_case.findUnique({
             where: { id: serviceRecordCaseId },
@@ -1550,16 +1593,18 @@ export class ServiceRecordLifecycleService {
                 ),
             );
         const usableRequired = required ?? 0;
-        const inPeriodDays = record.days.filter((day) => (
-            isWithinCaregiverDateWindow(day.serviceDate, record.startDate, record.endDate)
-            && (day.caseSessionIndex === null || day.caseSessionIndex <= usableRequired)
-        ));
+        const inPeriodDays = record.days.filter((day) => isCountedServiceRecordDay(day, record, usableRequired));
         const submitted = inPeriodDays.filter((day) => day.locked && day.momApproval === "approved").length;
         const complete = usableRequired > 0
             && inPeriodDays.length === usableRequired
             && submitted === usableRequired
             && hasCompleteHeader(record);
         const now = new Date();
+        const clientScope = typeof record.clientId === "number" && typeof record.branchId === "string"
+            ? { branchId: record.branchId, clientId: record.clientId }
+            : null;
+        const latched = clientScope && await readClientRecordCompletionLatch(db, clientScope);
+        const completedAt = complete ? (record.completedAt ?? now) : (latched ? record.completedAt : null);
         // Derive the deadline from the freshly reread end date before choosing
         // a status. A date move can leave the persisted deadline stale; using
         // that old value for the branch below would mark a future incomplete
@@ -1589,7 +1634,7 @@ export class ServiceRecordLifecycleService {
             where: { id: record.id, branchId: record.branchId },
             data: {
                 status,
-                completedAt: complete ? (record.completedAt ?? now) : null,
+                completedAt,
                 // Date edits can move a case's outer period without passing
                 // through ensureForClient. Recompute the existing policy's
                 // due instant from the freshly locked case date so a stale
@@ -1600,15 +1645,115 @@ export class ServiceRecordLifecycleService {
                 ...(!options?.preserveVersion ? { version: { increment: 1 } } : {}),
             },
         });
-        if (
-            (record.completedAt !== null) !== complete
-            && typeof record.clientId === "number"
-            && typeof record.branchId === "string"
-            && this.canReconcileClientServiceStatus(db)
-        ) {
-            await reconcileClientServiceStatus(db, { branchId: record.branchId, clientId: record.clientId }, now);
+        if (clientScope && (record.completedAt ?? null) !== completedAt && this.canReconcileClientServiceStatus(db)) {
+            if (completedAt && !latched) {
+                if (options?.onFirstCompletion) options.onFirstCompletion();
+                else if (await this.applyCompletionInTransaction(db, clientScope, now, options?.beforeClientCompletion)) {
+                    options?.onClientLatched?.(clientScope.clientId);
+                    return { ...updated, ...(await db.service_record_case.findUnique({ where: { id: record.id } })) };
+                }
+            }
+            await reconcileClientServiceStatus(db, clientScope, now);
         }
         return updated;
+    }
+
+    async applyCompletionInTransaction(
+        tx: Prisma.TransactionClient,
+        scope: { branchId: string; clientId: number },
+        now = new Date(),
+        beforeWrite?: () => void,
+    ): Promise<boolean> {
+        return applyClientServiceRecordCompletion(tx, scope, now, this.automationRecords, { beforeWrite });
+    }
+
+    async dispatchCompletionMessages(branchId: string, clientId: number): Promise<void> {
+        try {
+            await this.messageTriggers?.reconcileServiceRecordDateRules(branchId, clientId, {
+                startDate: false, endDate: true, scheduleIds: [], recordCompletion: true,
+            });
+        } catch (error) {
+            // The committed date intent remains available for the normal retry path.
+            this.logger.warn({
+                event: "service_record_completion_message_deferred",
+                clientId, errorName: error instanceof Error ? error.name : "unknown",
+            });
+        }
+    }
+
+    /** Runs before due-case processing in the leased finalization scheduler. */
+    async backfillCompletedClients(now = new Date(), limit = 100): Promise<number> {
+        const ruleStart = SERVICE_RECORD_COMPLETION_RULE_START_DATE;
+        const eligibleCase = Prisma.sql`record.status NOT IN (${Prisma.join(REVIEW_SERVICE_RECORD_CASE_STATUSES)})
+            AND (record.baby_id IS NULL OR EXISTS (
+                SELECT 1 FROM client_baby AS baby
+                WHERE baby.id = record.baby_id AND baby.branch_id = record.branch_id
+                  AND baby.client_id = record.client_id AND baby.active
+            ))`;
+        let applied = 0;
+        let afterId: number | undefined;
+        while (applied < limit) {
+            const clients = await this.prisma.$queryRaw<Array<{ branchId: string; clientId: number }>>(Prisma.sql`
+                SELECT client.branch_id AS "branchId", client.id AS "clientId"
+                FROM client
+                WHERE client.branch_id IS NOT NULL AND client.deleted_at IS NULL
+                  AND client.booking_confirmed_at IS NOT NULL AND client.start_date IS NOT NULL
+                  AND client.end_date IS NOT NULL
+                  ${afterId === undefined ? Prisma.empty : Prisma.sql`AND client.id > ${afterId}`}
+                  ${ruleStart ? Prisma.sql`AND client.end_date >= ${ruleStart}::date` : Prisma.empty}
+                  AND (client.service_status IS NULL OR client.service_status NOT IN ('terminated', 'replacement_requested'))
+                  AND EXISTS (
+                      SELECT 1 FROM service_record_case AS record
+                      WHERE record.branch_id = client.branch_id AND record.client_id = client.id
+                        AND ${eligibleCase}
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM service_record_case AS record
+                      WHERE record.branch_id = client.branch_id AND record.client_id = client.id AND ${eligibleCase}
+                        AND (record.completed_at IS NULL OR record.finalized_at IS NOT NULL
+                             OR record.status IN (${Prisma.join(FINALIZED_SERVICE_RECORD_CASE_STATUSES)}))
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM admin_audit_event AS event
+                      WHERE event.branch_id = client.branch_id AND event.action = ${CLIENT_RECORD_COMPLETION_ACTION}
+                        AND event.target_type = 'client' AND event.target_id = client.id::text
+                  )
+                ORDER BY client.id LIMIT ${limit}
+            `);
+            for (const scope of clients) {
+                let completed: boolean;
+                try {
+                    completed = await this.prisma.$transaction(async (tx) => {
+                        await lockMessageAutomationBranch(tx, scope.branchId);
+                        await lockServiceRecordWriteSet(tx, scope);
+                        return applyClientServiceRecordCompletion(tx, scope, now, this.automationRecords, { backfill: true });
+                    });
+                } catch (error) {
+                    if (isTransientPrismaConnectivityError(error)) throw error;
+                    this.logger.error({
+                        event: "service_record_completion_backfill_failed",
+                        branchId: scope.branchId,
+                        clientId: scope.clientId,
+                        errorName: error instanceof Error ? error.name : "unknown",
+                    });
+                    captureServiceRecordError(error, {
+                        operation: "auto-finalize",
+                        handled: true,
+                        clientId: scope.clientId,
+                        ...(error instanceof ConflictException ? { statusCode: error.getStatus() } : {}),
+                    });
+                    continue;
+                }
+                if (!completed) continue;
+                applied++;
+                await this.dispatchCompletionMessages(scope.branchId, scope.clientId);
+                if (applied === limit) return applied;
+            }
+            if (clients.length < limit) break;
+            // Advance past skipped candidates. Unlatched clients remain eligible on the next tick.
+            afterId = clients.at(-1)!.clientId;
+        }
+        return applied;
     }
 
     private canReconcileClientServiceStatus(db: DbClient): boolean {
@@ -1632,6 +1777,61 @@ export class ServiceRecordLifecycleService {
                 version: { increment: 1 },
             },
         });
+    }
+
+    /**
+     * Moves the client's finalized cases to the period the client now has. Lifecycle sync leaves
+     * finalized cases alone, so a client date edit calls this after it. The status, the session
+     * count and the documents stay as they are; assignments follow their schedules and record
+     * links stay open until the new end date.
+     */
+    async syncFinalizedPeriods(clientId: number, tx: Prisma.TransactionClient, branchId: string): Promise<void> {
+        const client = await tx.client.findFirst({
+            where: { id: clientId, branchId },
+            select: { startDate: true, endDate: true },
+        });
+        if (!client?.startDate || !client.endDate) return;
+        const latched = await readClientRecordCompletionLatch(tx, { branchId, clientId });
+        const records = await tx.service_record_case.findMany({
+            where: { branchId, clientId, status: { in: [...DATE_EDITABLE_FINALIZED_STATUSES] } },
+            include: { assignments: { include: { schedule: { select: { startDate: true, endDate: true } } } } },
+            orderBy: { id: "asc" },
+        });
+        for (const record of records) {
+            const caseScope = { branchId, serviceRecordCaseId: record.id };
+            let assignmentChanged = false;
+            for (const assignment of record.assignments) {
+                const schedule = assignment.schedule;
+                if (!schedule || (isoDate(assignment.startDate) === isoDate(schedule.startDate)
+                    && isoDate(assignment.endDate) === isoDate(schedule.endDate))) continue;
+                await tx.service_record_assignment.update({
+                    where: { id: assignment.id, ...caseScope },
+                    data: { startDate: schedule.startDate, endDate: schedule.endDate },
+                });
+                assignmentChanged = true;
+            }
+            const periodChanged = isoDate(record.startDate) !== isoDate(client.startDate)
+                || isoDate(record.endDate) !== isoDate(client.endDate);
+            if (periodChanged || assignmentChanged) {
+                await tx.service_record_case.update({
+                    where: { id: record.id, branchId },
+                    data: {
+                        ...(periodChanged ? {
+                            startDate: client.startDate,
+                            endDate: client.endDate,
+                            finalizationDueAt: getServiceRecordFinalizationDueAt(client.endDate),
+                        } : {}),
+                        version: { increment: 1 },
+                    },
+                });
+            }
+            if (latched) continue;
+            const tokenExpiresAt = getServiceRecordTokenExpiresAt(client.endDate);
+            await tx.service_record_token.updateMany({
+                where: { ...caseScope, active: true, revokedAt: null, expiresAt: { lt: tokenExpiresAt } },
+                data: { expiresAt: tokenExpiresAt },
+            });
+        }
     }
 
     private deriveBaseStatus(params: {

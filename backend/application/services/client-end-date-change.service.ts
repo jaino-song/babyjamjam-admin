@@ -51,10 +51,10 @@ export class ClientEndDateChangeService {
         const activeBabies = facts.babies.filter(({ active }) => active);
         const open: Array<{ caseId: string; rank: number; trimBlocked: boolean }> = [];
         const retiredSubmittedDates: string[] = [];
-        let finalizedCaseCount = 0;
+        const finalizedCases: typeof facts.cases = [];
         for (const entry of facts.cases) {
             const rank = activeBabies.findIndex(({ id }) => id === entry.babyId) + 1;
-            if (IMMUTABLE_FINALIZATION_STATUSES.has(entry.status)) finalizedCaseCount += 1;
+            if (IMMUTABLE_FINALIZATION_STATUSES.has(entry.status)) finalizedCases.push(entry);
             else if (entry.babyId !== null && rank === 0) retiredSubmittedDates.push(...entry.submittedDates);
             else open.push({
                 caseId: entry.caseId,
@@ -93,12 +93,12 @@ export class ClientEndDateChangeService {
             liveSchedule,
             requestedEndDate: endDate,
             calendar,
-            finalizedCaseCount,
+            finalizedCases,
             retiredSubmittedDates,
             archivedSubmission: facts.hasArchivedSubmission,
             cases: classificationCases,
         });
-        return { classification, facts, cases };
+        return { classification, facts, cases, finalizedCases, calendar };
     }
 
     async preview(
@@ -106,7 +106,7 @@ export class ClientEndDateChangeService {
         clientId: number,
         { endDate, expectedEndDate }: EndDateInput,
     ): Promise<ClientEndDateChangePreview> {
-        const { classification, facts, cases } = await this.classify(
+        const { classification, facts, cases, finalizedCases, calendar } = await this.classify(
             null,
             (caseId) => this.repository.loadSource(branchId, { clientId, caseId }),
             { branchId, clientId, endDate, expectedEndDate },
@@ -118,10 +118,18 @@ export class ClientEndDateChangeService {
             detail: PROBLEM_CATALOG[refusalCode].detail["ko-KR"],
         } : null;
 
+        // A finalized case can supply the display, but never the open-case trim plan.
+        const displayCase = cases.length === 0 && (kind === "TRIM" || kind === "EXTEND") ? finalizedCases[0] : undefined;
+        const source = displayCase ? await this.repository.loadSource(branchId, { clientId, caseId: displayCase.caseId }) : null;
+        if (displayCase && (!source || source.caseVersion !== displayCase.version || source.caseLifecycle.status !== displayCase.status)) {
+            throw writeTargetChanged();
+        }
+        const finalizedCase = source ? { source, projection: resolveServiceRecordScheduleProjection(source, calendar) } : undefined;
+
         return {
             kind, decisionKey, period, sessionCount, refusal,
             preview: buildClientEndDateChangeView({
-                classification, requestedEndDate: endDate, client: facts.client, liveSchedule: facts.liveSchedule, cases,
+                classification, requestedEndDate: endDate, client: facts.client, liveSchedule: facts.liveSchedule, cases, finalizedCase,
             }),
         };
     }

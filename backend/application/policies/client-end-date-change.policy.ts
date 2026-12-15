@@ -29,6 +29,8 @@ export interface ClientEndDateChangeCase {
     rows: Array<{ sessionIndex: number; serviceDate: string; submitted: boolean }>;
 }
 
+type FinalizedCase = Pick<ClientEndDateChangeFacts["cases"][number], "caseId" | "status" | "version" | "sessionDates">;
+
 export interface ClientEndDateChangeInput {
     clientId: number;
     client: ClientEndDateChangePeriod["before"] & {
@@ -38,7 +40,7 @@ export interface ClientEndDateChangeInput {
     liveSchedule: ClientEndDateChangeFacts["liveSchedule"];
     requestedEndDate: string;
     calendar: Pick<KrBusinessDayCalendar, "isBusinessDay" | "shiftBusinessDays" | "calcEndDateBusinessDays">;
-    finalizedCaseCount: number;
+    finalizedCases: FinalizedCase[];
     retiredSubmittedDates: string[];
     archivedSubmission: boolean;
     cases: ClientEndDateChangeCase[];
@@ -110,7 +112,9 @@ function decisionKey(
 ): string {
     const { startDate, endDate, duration, serviceDays } = input.client;
     const afterCounts = new Map(trim?.map(({ caseId, after }) => [caseId, after]));
-    const sortedCases = [...input.cases].sort((a, b) => a.caseId < b.caseId ? -1 : a.caseId > b.caseId ? 1 : 0);
+    const byCaseId = (a: { caseId: string }, b: { caseId: string }) => a.caseId < b.caseId ? -1 : a.caseId > b.caseId ? 1 : 0;
+    const sortedCases = [...input.cases].sort(byCaseId);
+    const finalizedCases = [...input.finalizedCases].sort(byCaseId).map(({ caseId, version, status }) => [caseId, version, status]);
     const tuple = [
         1, input.clientId, startDate, endDate, duration,
         serviceDays.saturday ? 1 : 0, serviceDays.sunday ? 1 : 0, serviceDays.holiday ? 1 : 0,
@@ -122,11 +126,13 @@ function decisionKey(
         ]),
         [...input.retiredSubmittedDates].sort(),
     ];
+    // Keep existing preview keys valid for clients without finalized cases.
+    if (finalizedCases.length > 0) tuple.push(finalizedCases);
     return createHash("sha256").update(JSON.stringify(tuple)).digest("hex");
 }
 
 export function classifyClientEndDateChange(input: ClientEndDateChangeInput): ClientEndDateChangeClassification {
-    const { client, liveSchedule, cases, calendar, finalizedCaseCount, retiredSubmittedDates, requestedEndDate } = input;
+    const { client, liveSchedule, cases, calendar, finalizedCases, retiredSubmittedDates, requestedEndDate } = input;
     const { startDate, endDate } = client;
     const count = cases[0] ? cases[0].requiredSessionCount : client.duration;
     const before = { startDate, endDate };
@@ -141,7 +147,7 @@ export function classifyClientEndDateChange(input: ClientEndDateChangeInput): Cl
     if (startDate === null || endDate === null || count === null
         || cases.some(({ requiredSessionCount }) => requiredSessionCount === null)) return none;
     if (endDate === requestedEndDate) return none;
-    if (finalizedCaseCount > 0) return refuse("SERVICE_RECORD_FINALIZED");
+    if (finalizedCases.some(({ status }) => status === "FINALIZING")) return refuse("SERVICE_RECORD_FINALIZED");
 
     const decide = (
         kind: ClientEndDateChangeDecisionKind,
@@ -161,8 +167,8 @@ export function classifyClientEndDateChange(input: ClientEndDateChangeInput): Cl
 
         const submittedDates = cases.flatMap(({ rows }) =>
             rows.filter(({ submitted }) => submitted).map(({ serviceDate }) => serviceDate));
-        submittedDates.push(...retiredSubmittedDates);
-        if (submittedDates.length === 0 && !input.archivedSubmission) {
+        submittedDates.push(...retiredSubmittedDates, ...finalizedCases.flatMap(({ sessionDates }) => sessionDates));
+        if (submittedDates.length === 0 && finalizedCases.length === 0 && !input.archivedSubmission) {
             const nextStart = calcStartDateBusinessDays(calendar, requestedEndDate, count);
             if (!nextStart) return refuse("CLIENT_SERVICE_PERIOD_UNCOMPUTABLE");
             if (nextStart === startDate
@@ -238,20 +244,21 @@ function trimFields(trim: TrimCase | undefined): Pick<ServiceRecordEditPreviewVi
 }
 
 export function buildClientEndDateChangeView({
-    classification, requestedEndDate, client, liveSchedule, cases,
+    classification, requestedEndDate, client, liveSchedule, cases, finalizedCase,
 }: {
     classification: ClientEndDateChangeClassification;
     requestedEndDate: string;
     client: ClientEndDateChangePeriod["before"] & { fetalConfirmation: string | null };
     liveSchedule: ClientEndDateChangeInput["liveSchedule"];
     cases: ClientEndDateChangeCaseViewInput[];
+    finalizedCase?: ClientEndDateChangeCaseViewInput;
 }): ServiceRecordEditPreviewView | null {
-    const primary = cases[0];
+    const primary = cases[0] ?? finalizedCase;
     const { startDate, endDate } = client;
     if (!primary || startDate === null || endDate === null) return null;
 
     const count = primary.source.requiredSessionCount;
-    const conflictCases = classification.kind === "REFUSED" && classification.refusalCode === "REQUEST_CONFLICT"
+    const conflictCases = cases.length > 0 && classification.kind === "REFUSED" && classification.refusalCode === "REQUEST_CONFLICT"
         ? cases.map(clientEndDateChangeCase) : null;
     // A start-date conflict wins before any trim check. Otherwise, only a
     // projection blocker as the first failing trim check in rank order gives a view.

@@ -1,6 +1,7 @@
 "use client";
 import { normalizeBirthdayIsoDate } from "@babyjamjam/shared/utils/birthday";
 import { formatIsoDateInput } from "@babyjamjam/shared/utils/date-input";
+import { getStartDateChangeStep, type StartDateChangeStep } from "@babyjamjam/shared/utils/start-date-change-step";
 import {
   getUserErrorMessage,
   normalizeApiError,
@@ -84,6 +85,14 @@ import {
   hasServicePeriodChange,
   type ClientUpdateFormFields,
 } from "@/components/app/clients/client-update-payload";
+import {
+  ClientDocumentConfirmation,
+  ClientServicePeriodConfirmation,
+  useClientDocumentConfirmation,
+} from "@/components/app/clients/client-save-confirmations";
+import {
+  getDocumentConfirmationForSave,
+} from "@/components/app/clients/contract-info-changes";
 import { EmployeeFormDialog } from "@/components/app/employees/EmployeeFormDialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button, ButtonLoadingContent } from "@/components/ui/button";
@@ -120,7 +129,8 @@ import {
   type SlotTone,
 } from "@/lib/validations/field-message";
 import { resolveVoucherLookupYear } from "./voucher-year";
-import { getServiceDateDurationCheck } from "./duration-mismatch";
+import { calendarYearsForDates, getServiceDateDurationCheck } from "@/components/app/clients/duration-mismatch";
+import { holdServicePeriod, matchesStoredServiceDayCount, slideServicePeriodEnd, type HeldServicePeriod } from "@/components/app/clients/service-period-slide";
 import {
   CLIENT_WIZARD_ERROR_SUMMARY_ID,
   getClientWizardFieldId,
@@ -230,7 +240,8 @@ interface StartDateConfirmation {
   dto: UpdateClientDto;
   firstAllocationToken?: FirstAllocationSaveToken;
   lock: NonNullable<NonNullable<NormalizedApiError["problem"]>["startDateLock"]>;
-  step: "started" | "records";
+  /** A finalized household always has written sessions, so it goes straight to "records". */
+  step: StartDateChangeStep;
 }
 
 const formatPrice = (price: number | string): string => {
@@ -244,21 +255,6 @@ const formatPrice = (price: number | string): string => {
 const parsePrice = (value: string | null | undefined): string => {
   if (!value) return "";
   return value.replace(/,/g, "");
-};
-
-/**
- * Calendar years the form's own dates need on top of the default window: the
- * year of each complete date, plus the year after the start date because a
- * period that starts in December ends in January.
- */
-const calendarYearsForDates = (startDate: string, endDate: string): number[] => {
-  const years = new Set<number>();
-  if (isStrictIsoDate(startDate)) {
-    years.add(Number(startDate.slice(0, 4)));
-    years.add(Number(startDate.slice(0, 4)) + 1);
-  }
-  if (isStrictIsoDate(endDate)) years.add(Number(endDate.slice(0, 4)));
-  return [...years];
 };
 
 /** The wizard holds these as YYYY-MM-DD; an incomplete one is sent as null. */
@@ -423,10 +419,14 @@ export default function NewClientPage() {
   );
   const serviceDaysKey = `${serviceDays.saturday ? 1 : 0}${serviceDays.sunday ? 1 : 0}${serviceDays.holiday ? 1 : 0}`;
   const serviceCalendar = useMemo(() => calendar.withServiceDays(serviceDays), [calendar, serviceDays]);
-  const calendarRef = useRef(serviceCalendar);
-  calendarRef.current = serviceCalendar;
-  const endDateCalcSkippedRef = useRef(false);
+  const calendarRef = useRef({ base: calendar, service: serviceCalendar, serviceDays });
+  calendarRef.current = { base: calendar, service: serviceCalendar, serviceDays };
+  const endDateCalcSkippedRef = useRef<"start" | "duration" | "service-days" | null>(null);
   const autoEndDateRef = useRef<string | null>(null);
+  const heldServicePeriodRef = useRef<HeldServicePeriod | null>(null);
+  const autoDayCountRef = useRef<number | null>(null);
+  const [isSaveInProgress, setIsSaveInProgress] = useState(false);
+  const [isRefreshingEndDateDecision, setIsRefreshingEndDateDecision] = useState(false);
   const [calendarSaveFailed, setCalendarSaveFailed] = useState(false);
   const [calendarSaveMessage, setCalendarSaveMessage] = useState<string | null>(null);
   // The auto calculation reached a year the branch calendar does not cover. The end date is
@@ -459,6 +459,7 @@ export default function NewClientPage() {
     endDateDecisionDraftRef.current = null;
     dismissEndDatePreview();
   }, [dismissEndDatePreview]);
+  const documentEndDateDecisionRef = useRef<(EndDateDecision & { draftSignature: string }) | undefined>(undefined);
   const startDateRetryInFlightRef = useRef(false);
   const [isRetryingStartDate, setIsRetryingStartDate] = useState(false);
   const mountedRef = useRef(false);
@@ -469,10 +470,19 @@ export default function NewClientPage() {
   const [pendingDurationConfirmation, setPendingDurationConfirmation] = useState<string | null>(null);
   const [pendingBabyRetirement, setPendingBabyRetirement] = useState<string | null>(null);
   const confirmedBabyRetirementRef = useRef<string | null>(null);
-  const [pendingUnavailableEmployeeConfirmation, setPendingUnavailableEmployeeConfirmation] = useState<{
+  const {
+    pending: pendingDocumentConfirmation,
+    shown: shownDocumentConfirmation,
+    setPending: setPendingDocumentConfirmation,
+  } = useClientDocumentConfirmation();
+  const [unavailableEmployeeConfirmation, setUnavailableEmployeeConfirmation] = useState<{
+    open: boolean;
     employees: Array<{ id: number; name: string }>;
     confirmedPeriod?: string;
-  } | null>(null);
+  }>({ open: false, employees: [] });
+  const closeUnavailableEmployeeConfirmation = useCallback(() => {
+    setUnavailableEmployeeConfirmation((current) => current.open ? { ...current, open: false } : current);
+  }, []);
   const [errorState, setErrorState] = useState<NormalizedApiError | null>(null);
   const endDatePreviewErrorRef = useRef<NormalizedApiError | null>(null);
   const [allocationSaveMessage, setAllocationSaveMessage] = useState<string | null>(null);
@@ -502,6 +512,7 @@ export default function NewClientPage() {
     serviceDaysKey: string;
   } | null>(null);
   const submissionInFlightRef = useRef(false);
+  const leavingFormRef = useRef(false);
   const errorSummaryRef = useRef<HTMLDivElement>(null);
 
   const phoneDigits = useMemo(() => store.phone.replace(/\D/g, ""), [store.phone]);
@@ -551,8 +562,15 @@ export default function NewClientPage() {
     setOpenedClient(undefined);
     openingTablePricesRef.current = null;
     previousServicePeriodRef.current = null;
+    heldServicePeriodRef.current = null;
+    autoDayCountRef.current = null;
     submissionInFlightRef.current = false;
+    leavingFormRef.current = false;
+    setIsSaveInProgress(false);
+    setIsRefreshingEndDateDecision(false);
     setPendingDurationConfirmation(null);
+    setPendingDocumentConfirmation(null);
+    closeUnavailableEmployeeConfirmation();
     setPendingBabyRetirement(null);
     confirmedBabyRetirementRef.current = null;
     setStartDateConfirmation(null);
@@ -567,7 +585,7 @@ export default function NewClientPage() {
     setHasUnknownMutationOutcome(false);
     reset();
     resetFieldMessages();
-  }, [formSessionKey, reset, resetFieldMessages, dismiss]);
+  }, [formSessionKey, reset, resetFieldMessages, setPendingDocumentConfirmation, closeUnavailableEmployeeConfirmation, dismiss]);
 
   useEffect(() => {
     if (!prefillName) return;
@@ -592,6 +610,8 @@ export default function NewClientPage() {
     hasUserEditedServicePeriodRef.current = false;
     serviceDaysEditedRef.current = false;
     previousServicePeriodRef.current = null;
+    heldServicePeriodRef.current = null;
+    autoDayCountRef.current = null;
     setPendingDurationConfirmation(null);
     dismiss();
     reset();
@@ -650,7 +670,9 @@ export default function NewClientPage() {
     hasUserEditedServicePeriodRef.current = false;
     serviceDaysEditedRef.current = false;
     previousServicePeriodRef.current = null;
-    const baseline: ClientUpdateFormFields = {
+    heldServicePeriodRef.current = null;
+    autoDayCountRef.current = null;
+    const baseline = {
       name: editingClient.name,
       // Normalized exactly like getClientUpdateForm, so an untouched field compares equal.
       birthday: (normalizeBirthdayIsoDate(editingClient.birthday) ?? editingClient.birthday ?? "") || null,
@@ -675,9 +697,14 @@ export default function NewClientPage() {
       allowHolidayService: editingClient.allowHolidayService ?? false,
       serviceStatus: editingClient.serviceStatus ?? "pre_booking",
       areaId: editingClient.areaId ?? "",
-    };
+    } satisfies ClientUpdateFormFields;
 
     editBaselineRef.current = baseline;
+    heldServicePeriodRef.current = holdServicePeriod(baseline.startDate, baseline.endDate, {
+      saturday: baseline.allowSaturdayService,
+      sunday: baseline.allowSundayService,
+      holiday: baseline.allowHolidayService,
+    });
     setOpeningEditBaseline(baseline);
 
     setField("name", editingClient.name);
@@ -735,6 +762,7 @@ export default function NewClientPage() {
   useEffect(() => {
     latestProviderCapacity.current = providerCapacity;
   }, [providerCapacity]);
+
   useEffect(() => {
     if (phoneDigits.length !== 11) {
       return;
@@ -886,6 +914,7 @@ export default function NewClientPage() {
   // change clears it, so it can never be a stale leftover.
   const storedDuration = store.duration != null && store.duration > 0 ? store.duration : null;
   const chosenDuration = effectiveDuration ?? storedDuration;
+  const autoEndDateDurationTrigger = isEditMode ? chosenDuration : effectiveDuration;
   const { gate, select, retry, beginSave, isSaveCurrent, recheck, offerOptOut, endSave, isBusy } = useFirstAllocation({
     isFirstAllocation: isFirstMultiBabyAllocation({
       isEditMode,
@@ -993,48 +1022,67 @@ export default function NewClientPage() {
 
   // 시작일(YYYY-MM-DD) + 바우처 기간이 정해지면 평일(주말+지점 휴일 캘린더 기준 공휴일 제외)로 종료일 자동 계산.
   // 사용자가 종료일을 수동 편집해도 startDate/duration이 다시 바뀌어야만 덮어쓴다.
-  // 재계산 시점은 가격표 기준 기간(effectiveDuration) 변화로 감지하고, 계산에는 저장될 기간(chosenDuration)을 쓴다:
-  // 현재 가격표에 없는 기존 기간도 서비스 요일 변경에 따라 재계산되어야 한다.
+  // 편집에서는 가격표를 다시 불러와도 선택한 기간이 그대로면 재계산하지 않는다.
+  // 생성에서는 가격표가 처음 준비됐을 때도 재계산한다.
   // 종료일은 저장되는 값이라 지점 캘린더가 로드된 뒤에만 계산한다. 로드 중에 건너뛴 계산은
   // 캘린더가 준비되는 순간 한 번만 실행하고, 캘린더 객체/버전이 바뀌어도 다시 계산하지 않는다.
   useEffect(() => {
     const previousServicePeriod = previousServicePeriodRef.current;
-    const servicePeriodChanged = previousServicePeriod === null
-      || previousServicePeriod.startDate !== store.startDate
-      || previousServicePeriod.duration !== effectiveDuration
-      || previousServicePeriod.serviceDaysKey !== serviceDaysKey;
+    const pending = endDateCalcSkippedRef.current;
+    const reason = previousServicePeriod === null || previousServicePeriod.duration !== autoEndDateDurationTrigger || pending === "duration"
+      ? "duration"
+      : previousServicePeriod.startDate !== store.startDate
+        ? "start"
+        : pending ?? (previousServicePeriod.serviceDaysKey !== serviceDaysKey ? "service-days" : null);
     previousServicePeriodRef.current = {
       startDate: store.startDate,
-      duration: effectiveDuration,
+      duration: autoEndDateDurationTrigger,
       serviceDaysKey,
     };
-    if (!servicePeriodChanged && !endDateCalcSkippedRef.current) return;
+    if (!reason) return;
+    // Hydration can also produce a "duration" reason, but its loaded period is authoritative.
+    if (isEditMode && reason === "duration" && hasUserEditedServicePeriodRef.current) {
+      heldServicePeriodRef.current = null;
+      autoDayCountRef.current = null;
+    }
     if (!store.startDate || !chosenDuration) {
-      endDateCalcSkippedRef.current = false;
+      endDateCalcSkippedRef.current = null;
       setEndDateUnsupported(false);
       return;
     }
     // Only once the whole date has been typed — a half-entered one would
     // otherwise keep recomputing the end date under the user's cursor.
     if (!isStrictIsoDate(store.startDate)) {
-      endDateCalcSkippedRef.current = false;
+      endDateCalcSkippedRef.current = null;
       setEndDateUnsupported(false);
       return;
     }
     // Existing and explicitly prefilled periods are authoritative until the
     // operator changes the start date or duration in this form.
     if (!hasUserEditedServicePeriodRef.current && !serviceDaysEditedRef.current && store.endDate) {
-      endDateCalcSkippedRef.current = false;
+      endDateCalcSkippedRef.current = null;
       return;
     }
     if (!calendarReady) {
-      endDateCalcSkippedRef.current = true;
+      endDateCalcSkippedRef.current = reason;
       return;
     }
-    endDateCalcSkippedRef.current = false;
-    let endIso: string | null = null;
+    endDateCalcSkippedRef.current = null;
+    const { base, service, serviceDays } = calendarRef.current;
+    const held = heldServicePeriodRef.current;
+    let days = isEditMode && reason === "service-days" ? autoDayCountRef.current ?? chosenDuration : chosenDuration;
+    let endIso: string;
     try {
-      endIso = calendarRef.current.calcEndDateBusinessDays(store.startDate, chosenDuration);
+      const slid = isEditMode && reason === "start" && held
+        ? slideServicePeriodEnd({
+          heldCalendar: base.withServiceDays(held.serviceDays),
+          calendar: service,
+          held,
+          nextStartDate: store.startDate,
+        })
+        : null;
+      days = slid?.days ?? days;
+      endIso = slid?.endDate ?? service.calcEndDateBusinessDays(store.startDate, days);
     } catch {
       // A year the branch calendar does not cover: clear the end date instead of keeping the
       // previous one, and leave it to the user (the server validates a typed date).
@@ -1045,9 +1093,14 @@ export default function NewClientPage() {
     setEndDateUnsupported(false);
     if (!endIso) return;
     autoEndDateRef.current = endIso;
+    const nextHeld = holdServicePeriod(store.startDate, endIso, serviceDays);
+    if (nextHeld) {
+      heldServicePeriodRef.current = nextHeld;
+      autoDayCountRef.current = days;
+    }
     if (store.endDate === endIso) return;
     setField("endDate", endIso);
-  }, [calendarReady, chosenDuration, effectiveDuration, serviceDaysKey, setField, store.endDate, store.startDate]);
+  }, [autoEndDateDurationTrigger, calendarReady, chosenDuration, isEditMode, serviceDaysKey, setField, store.endDate, store.startDate]);
 
   useEffect(() => {
     if (pendingDurationConfirmation === null) return;
@@ -1201,6 +1254,8 @@ export default function NewClientPage() {
     confirmedPeriod?: string,
     submitted?: ClientAllocationWrite,
     firstAllocationToken?: FirstAllocationSaveToken,
+    confirmedDocumentChanges = false,
+    confirmedDurationMismatch = false,
   ): Promise<NormalizedApiError | null> => {
     const responseData = (err as { response?: { data?: unknown } } | null)?.response?.data;
     if (
@@ -1221,7 +1276,8 @@ export default function NewClientPage() {
           : [];
       });
       if (unavailableEmployees.length > 0) {
-        setPendingUnavailableEmployeeConfirmation({
+        setUnavailableEmployeeConfirmation({
+          open: true,
           employees: unavailableEmployees,
           ...(confirmedPeriod ? { confirmedPeriod } : {}),
         });
@@ -1262,16 +1318,12 @@ export default function NewClientPage() {
     ) {
       if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return null;
       setErrorState(null);
-      if (!lock.serviceStarted && lock.recordedSessionCount === 0) {
+      const otherConfirmationShown = confirmedDurationMismatch || confirmedDocumentChanges;
+      const step = getStartDateChangeStep(lock, editingClient?.endDate, { otherConfirmationShown });
+      if (step === null) {
         await retryStartDateChange("CONFIRM_STARTED", { id: editingClientId, dto: updateDto, firstAllocationToken });
       } else {
-        setStartDateConfirmation({
-          id: editingClientId,
-          dto: updateDto,
-          firstAllocationToken,
-          lock,
-          step: lock.serviceStarted ? "started" : "records",
-        });
+        setStartDateConfirmation({ id: editingClientId, dto: updateDto, firstAllocationToken, lock, step });
       }
       return null;
     }
@@ -1466,9 +1518,11 @@ export default function NewClientPage() {
   const handleComplete = async (
     confirmedPeriod?: string,
     confirmedUnavailableEmployeeIds?: number[],
+    confirmedContractKey?: string,
+    confirmedRecordKey?: string,
     decision?: EndDateDecision & { draftSignature: string },
   ) => {
-    if (submissionInFlightRef.current || hasUnknownMutationOutcome
+    if (submissionInFlightRef.current || leavingFormRef.current || hasUnknownMutationOutcome
       || startDateConfirmation || startDateRetryInFlightRef.current
       || hasStaleAllocation || isLoadingEditForm) return;
     setAllocationSaveMessage(null);
@@ -1477,17 +1531,18 @@ export default function NewClientPage() {
     if (!calendarReady || endDateUnsupported) {
       // Close the confirmations so they do not hide the calendar notice.
       setPendingDurationConfirmation(null);
-      setPendingUnavailableEmployeeConfirmation(null);
+      setPendingDocumentConfirmation(null);
+      closeUnavailableEmployeeConfirmation();
       return;
     }
     if (!validateStep(currentStep)) return;
     if (currentStep !== 1 && !validateStep(1)) {
       setPendingDurationConfirmation(null);
-      setPendingUnavailableEmployeeConfirmation(null);
+      closeUnavailableEmployeeConfirmation();
       return;
     }
 
-    setPendingUnavailableEmployeeConfirmation(null);
+    closeUnavailableEmployeeConfirmation();
     const submittedAllocation = shouldWriteAllocation ? resolvedDraft.payload : undefined;
     if (shouldWriteAllocation && (!submittedAllocation || (isEditMode && !allocationVersion))) {
       setPendingDurationConfirmation(null);
@@ -1519,21 +1574,30 @@ export default function NewClientPage() {
     const firstAllocationToken = beginSave();
     let endDateGuardSent = false;
     let updateDto: UpdateClientDto | undefined;
+    let confirmedDocumentChanges = false;
+    let confirmedDurationMismatch = false;
     let appliedDecision: EndDateDecision | undefined;
     let requestedPreview = false;
     const capturedKey = formSessionKey;
     const capturedDraft = decision?.draftSignature ?? getDraftSignature();
-    const isCurrent = () => getDraftSignature() === capturedDraft;
+    const isFormCurrent = () => mountedRef.current && !leavingFormRef.current
+      && lastInitializedFormKeyRef.current === capturedKey;
+    const isCurrent = () => isFormCurrent() && getDraftSignature() === capturedDraft;
 
     try {
+      // A pending end-date decision can be abandoned while its calendar is checked.
+      // Save still owns the submission slot, so another press cannot start a write.
+      if (decision) setIsRefreshingEndDateDecision(true);
+      else setIsSaveInProgress(true);
       const fresh = await refreshForSave();
-      if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
+      if (!isFormCurrent()) return;
       if (firstAllocationToken.saveKey !== null && !isSaveCurrent(firstAllocationToken)) return;
       if (decision && !isCurrent()) return;
       setCalendarSaveFailed(!fresh.ok);
       if (!fresh.ok) {
         // Close the duration dialog so it does not hide the calendar notice.
         setPendingDurationConfirmation(null);
+        setPendingDocumentConfirmation(null);
         return;
       }
       let recalculatedEnd = store.endDate;
@@ -1542,23 +1606,30 @@ export default function NewClientPage() {
         && (hasUserEditedServicePeriodRef.current || serviceDaysEditedRef.current)
         && store.startDate && chosenDuration) {
         try {
-          recalculatedEnd = freshServiceCalendar.calcEndDateBusinessDays(store.startDate, chosenDuration) ?? store.endDate;
+          const days = isEditMode ? autoDayCountRef.current ?? chosenDuration : chosenDuration;
+          recalculatedEnd = freshServiceCalendar.calcEndDateBusinessDays(store.startDate, days) ?? store.endDate;
         } catch {
           setEndDateUnsupported(true);
           setPendingDurationConfirmation(null);
+          setPendingDocumentConfirmation(null);
           return;
         }
       }
       if (fresh.changed || recalculatedEnd !== store.endDate) {
         if (recalculatedEnd !== store.endDate) {
           autoEndDateRef.current = recalculatedEnd;
+          const held = holdServicePeriod(store.startDate, recalculatedEnd, serviceDays);
+          if (held) heldServicePeriodRef.current = held;
           setField("endDate", recalculatedEnd);
         }
         setCalendarSaveMessage(CALENDAR_CHANGED_FOR_SAVE_MESSAGE);
         setPendingDurationConfirmation(null);
+        setPendingDocumentConfirmation(null);
         return;
       }
       setCalendarSaveMessage(null);
+      setIsRefreshingEndDateDecision(false);
+      setIsSaveInProgress(true);
       const currentForm = getClientUpdateForm(store, chosenDuration);
       const storedBaseline = editingClientId !== null ? editBaselineRef.current : null;
       // Until staff touch a price or anything the price table is looked up by, the prices the form filled in
@@ -1572,6 +1643,7 @@ export default function NewClientPage() {
       if (editingClientId !== null && !editBaseline) {
         // The client has not been loaded into the form yet; there is nothing to compare against.
         setPendingDurationConfirmation(null);
+        setPendingDocumentConfirmation(null);
         return;
       }
       const allocation = submittedAllocation && allocationVersion
@@ -1596,25 +1668,41 @@ export default function NewClientPage() {
             locale,
             isCurrent,
           });
+          if (!isFormCurrent()) return;
           // A replacement preview must not resume a confirmed save without its decision, even for NONE.
           if (!await handleEndDatePreviewResult(result, capturedKey, capturedDraft, capturedPreviewError) || decision) return;
+          if (!isCurrent()) return;
         }
       }
       if (decision && !appliedDecision && !requestedPreview) return;
-      const { hasMismatch: periodMismatch, periodKey } = getServiceDateDurationCheck(
+      const { hasMismatch: periodMismatch, periodKey, businessDays } = getServiceDateDurationCheck(
         isoOrNull(store.startDate), isoOrNull(store.endDate), chosenDuration, freshServiceCalendar,
       );
       // An edit that leaves the service period alone sends no period field, so a period whose length
       // differs from its business days (a delayed client) needs no confirmation to save an address.
       const hasMismatch = periodMismatch && !appliedDecision
         && (!editBaseline || hasServicePeriodChange(editBaseline, currentForm));
-      if (hasMismatch && confirmedPeriod !== periodKey) {
+      confirmedDurationMismatch = hasMismatch && confirmedPeriod === periodKey;
+      if (hasMismatch && !confirmedDurationMismatch &&
+        !matchesStoredServiceDayCount(fresh.calendar, storedBaseline, chosenDuration, businessDays)) {
+        setPendingDocumentConfirmation(null);
         setPendingDurationConfirmation(periodKey);
         return;
       }
       setPendingDurationConfirmation(null);
-      const durationConfirmation = hasMismatch && confirmedPeriod === periodKey
+      const durationConfirmation = hasMismatch
         ? { allowBusinessDayMismatch: true } : {};
+      if (editingClient && editBaseline) {
+        const documentConfirmation = getDocumentConfirmationForSave(
+          editingClient, editBaseline, currentForm,
+          confirmedPeriod, confirmedContractKey, confirmedRecordKey,
+        );
+        documentEndDateDecisionRef.current = documentConfirmation.pending && appliedDecision
+          ? { ...appliedDecision, draftSignature: capturedDraft } : undefined;
+        setPendingDocumentConfirmation(documentConfirmation.pending);
+        if (documentConfirmation.pending) return;
+        confirmedDocumentChanges = documentConfirmation.confirmed;
+      }
       const createFields = {
         name: store.name,
         birthday: store.birthday || null,
@@ -1658,7 +1746,7 @@ export default function NewClientPage() {
               : !historicalStaff?.[1] && providerCapacity === 1 && !hasSavedAllocation ? null
                 : editBaseline.secondaryEmployeeId,
           },
-          allowBusinessDayMismatch: hasMismatch && confirmedPeriod === periodKey,
+          allowBusinessDayMismatch: hasMismatch,
           allocation,
         });
         if (appliedDecision) {
@@ -1710,10 +1798,11 @@ export default function NewClientPage() {
       startNavigation();
       router.push(clientsReturnHref);
     } catch (err: unknown) {
+      if (!isFormCurrent()) return;
       if (editingClientId !== null && appliedDecision && normalizeApiError(err).problem?.code === "CLIENT_END_DATE_CHANGE_STALE") {
-        if (!mountedRef.current || lastInitializedFormKeyRef.current !== capturedKey) return;
         markStale(appliedDecision.decisionKey, err);
         const capturedPreviewError = endDatePreviewErrorRef.current;
+        setIsSaveInProgress(false);
         const result = await request({
           clientId: editingClientId,
           endDate: appliedDecision.endDate,
@@ -1721,6 +1810,7 @@ export default function NewClientPage() {
           locale,
           isCurrent,
         });
+        if (!isFormCurrent()) return;
         await handleEndDatePreviewResult(result, capturedKey, capturedDraft, capturedPreviewError);
         return;
       }
@@ -1736,11 +1826,15 @@ export default function NewClientPage() {
       }
       await handleMutationError(
         err, endDateGuardSent, !firstAllocationToken.optsOut, capturedKey, updateDto, confirmedPeriod,
-        submittedAllocation, firstAllocationToken,
+        submittedAllocation, firstAllocationToken, confirmedDocumentChanges, confirmedDurationMismatch,
       );
     } finally {
       endSave(firstAllocationToken);
-      submissionInFlightRef.current = false;
+      if (mountedRef.current && lastInitializedFormKeyRef.current === capturedKey) {
+        setIsSaveInProgress(false);
+        setIsRefreshingEndDateDecision(false);
+        submissionInFlightRef.current = false;
+      }
     }
   };
 
@@ -1762,7 +1856,8 @@ export default function NewClientPage() {
   });
   const isBookingUnconfirmed = !isEditMode || editingClient?.bookingConfirmedAt == null;
   const clientsReturnHref = editingClientId !== null ? `/clients?id=${editingClientId}` : "/clients";
-  const isSaving = createClient.isPending || updateClient.isPending || isNavigationPending || isRetryingStartDate || isChecking || isBusy;
+  const isSaving = createClient.isPending || updateClient.isPending || isNavigationPending || isRetryingStartDate || isBusy || isSaveInProgress;
+  const isSaveButtonBusy = isSaving || isChecking || isRefreshingEndDateDecision;
   const saveProblemMessage = errorState?.message ?? allocationSaveMessage;
   const structuredErrors = useMemo(
     () => presentClientWizardErrors(errorState?.problem?.errors ?? [], locale, failedAllocation)
@@ -1865,7 +1960,9 @@ export default function NewClientPage() {
   };
 
   const goBackToClients = () => {
-    if (isSaving) return;
+    if (isSaving || leavingFormRef.current) return;
+    leavingFormRef.current = true;
+    dismiss();
     router.push(clientsReturnHref);
   };
 
@@ -1883,7 +1980,7 @@ export default function NewClientPage() {
     handleStepChange(activeStep + 1);
   };
 
-  const isPrimaryDisabled = isSaving || isLoadingEditForm || hasUnknownMutationOutcome
+  const isPrimaryDisabled = isSaveButtonBusy || isLoadingEditForm || hasUnknownMutationOutcome
     || (isLastStep && (hasStaleAllocation || !calendarReady || endDateUnsupported));
   const fetalTypeMessage = allocationMessage("fetalType")
     ?? (resolvedDraft.minimumCount === undefined ? allocationMessage("babyCount") : null);
@@ -2492,9 +2589,13 @@ export default function NewClientPage() {
                           hasUserEditedServicePeriodRef.current = true;
                           // A manual end date wins over a calculation that was waiting for the calendar.
                           autoEndDateRef.current = null;
-                          endDateCalcSkippedRef.current = false;
+                          autoDayCountRef.current = null;
+                          endDateCalcSkippedRef.current = null;
                           setEndDateUnsupported(false);
-                          setField("endDate", formatIsoDateInput(e.target.value));
+                          const endDate = formatIsoDateInput(e.target.value);
+                          const held = holdServicePeriod(store.startDate, endDate, serviceDays);
+                          if (held) heldServicePeriodRef.current = held;
+                          setField("endDate", endDate);
                         }}
                         {...fieldMessages.bind("endDate")}
                         inputMode="numeric"
@@ -2522,12 +2623,12 @@ export default function NewClientPage() {
               <button
                 type="button"
                 onClick={handleNext}
-                disabled={isSaving || isPrimaryDisabled}
-                aria-busy={isSaving || undefined}
-                data-loading={isSaving ? "" : undefined}
-                className={cn(isSaving && "relative", styles.wizardButton, styles.primaryButton)}
+                disabled={isPrimaryDisabled}
+                aria-busy={isSaveButtonBusy || undefined}
+                data-loading={isSaveButtonBusy ? "" : undefined}
+                className={cn(isSaveButtonBusy && "relative", styles.wizardButton, styles.primaryButton)}
               >
-                <ButtonLoadingContent loading={isSaving} loadingLabel={isEditMode ? "저장 중" : "등록 중"}>
+                <ButtonLoadingContent loading={isSaveButtonBusy} loadingLabel={isEditMode ? "저장 중" : "등록 중"}>
                   {isLastStep ? (isEditMode ? "저장" : "등록") : "다음"}
                 </ButtonLoadingContent>
               </button>
@@ -2558,12 +2659,7 @@ export default function NewClientPage() {
         onOpenChange={(isOpen) => { if (!isOpen) dismissStartDateConfirmation(); }}
         onCancel={dismissStartDateConfirmation}
         onConfirm={() => {
-          if (!startDateConfirmation || startDateRetryInFlightRef.current) return;
-          if (startDateConfirmation.lock.recordedSessionCount > 0) {
-            setStartDateConfirmation({ ...startDateConfirmation, step: "records" });
-          } else {
-            void retryStartDateChange("CONFIRM_STARTED");
-          }
+          void retryStartDateChange("CONFIRM_STARTED");
         }}
       />
       <MobileTwoButtonModal
@@ -2572,6 +2668,8 @@ export default function NewClientPage() {
         title="제공기록지 회차 처리"
         description="이미 제출된 제공기록지 기록이 있어요. 새로운 시작일을 기준으로 1회차부터 작성된 회차까지 모두 옮길까요?"
         cancelLabel="처음부터 시작"
+        // Starting over would delete a finalized household's signed sessions, so it only moves them.
+        cancelDisabled={startDateConfirmation?.lock.finalized === true}
         confirmLabel="모두 옮기기"
         confirmVariant="default"
         actionOrder="cancel-confirm"
@@ -2615,23 +2713,33 @@ export default function NewClientPage() {
           </ul>
         ) : null}
       </MobileTwoButtonModal>
-      <MobileTwoButtonModal
+      <ClientServicePeriodConfirmation
         data-component="mobile_clients-new_screen_root_duration-confirmation"
         open={pendingDurationConfirmation !== null}
-        title="서비스 기간 확인"
-        description="평일 기준으로 서비스 기간이 맞지 않아요. 그래도 저장할까요?"
-        cancelLabel="취소"
-        confirmLabel="확인"
-        confirmVariant="default"
-        actionOrder="cancel-confirm"
         loading={isSaving}
-        onOpenChange={(open) => {
-          if (!open) setPendingDurationConfirmation(null);
-        }}
         onCancel={() => setPendingDurationConfirmation(null)}
         onConfirm={() => {
           if (pendingDurationConfirmation !== null) {
             void handleComplete(pendingDurationConfirmation);
+          }
+        }}
+      />
+      <ClientDocumentConfirmation
+        data-component="mobile_clients-new_screen_root_document-change-confirmation"
+        open={pendingDocumentConfirmation !== null}
+        locale={locale}
+        pending={shownDocumentConfirmation}
+        loading={isSaving}
+        onCancel={() => setPendingDocumentConfirmation(null)}
+        onConfirm={() => {
+          if (pendingDocumentConfirmation) {
+            void handleComplete(
+              pendingDocumentConfirmation.confirmedPeriod,
+              undefined,
+              pendingDocumentConfirmation.contractKey,
+              pendingDocumentConfirmation.recordKey,
+              documentEndDateDecisionRef.current,
+            );
           }
         }}
       />
@@ -2644,30 +2752,30 @@ export default function NewClientPage() {
           const draftSignature = endDateDecisionDraftRef.current;
           endDateDecisionDraftRef.current = null;
           if (decision && draftSignature === getDraftSignature()) {
-            void handleComplete(undefined, undefined, { ...decision, draftSignature });
+            void handleComplete(undefined, undefined, undefined, undefined, { ...decision, draftSignature });
           }
         }}
         onDismiss={dismiss}
       />
       <MobileTwoButtonModal
         data-component="mobile_clients-new_screen_root_unavailable-employee-confirmation"
-        open={pendingUnavailableEmployeeConfirmation !== null}
+        open={unavailableEmployeeConfirmation.open}
         title="제공인력 배정 확인"
-        description={`${pendingUnavailableEmployeeConfirmation?.employees.map((employee) => employee.name).join(", ") ?? "선택한"} 제공인력은 현재 배정이 불가한 상태입니다. 배정 가능 상태로 전환하고 배정을 진행할까요?`}
+        description={`${unavailableEmployeeConfirmation.employees.map((employee) => employee.name).join(", ")} 제공인력은 현재 배정이 불가한 상태입니다. 배정 가능 상태로 전환하고 배정을 진행할까요?`}
         cancelLabel="취소"
         confirmLabel="확인"
         confirmVariant="default"
         actionOrder="cancel-confirm"
         loading={isSaving}
         onOpenChange={(open) => {
-          if (!open) setPendingUnavailableEmployeeConfirmation(null);
+          if (!open) closeUnavailableEmployeeConfirmation();
         }}
-        onCancel={() => setPendingUnavailableEmployeeConfirmation(null)}
+        onCancel={closeUnavailableEmployeeConfirmation}
         onConfirm={() => {
-          if (pendingUnavailableEmployeeConfirmation !== null) {
+          if (unavailableEmployeeConfirmation.open) {
             void handleComplete(
-              pendingUnavailableEmployeeConfirmation.confirmedPeriod,
-              pendingUnavailableEmployeeConfirmation.employees.map((employee) => employee.id),
+              unavailableEmployeeConfirmation.confirmedPeriod,
+              unavailableEmployeeConfirmation.employees.map((employee) => employee.id),
             );
           }
         }}

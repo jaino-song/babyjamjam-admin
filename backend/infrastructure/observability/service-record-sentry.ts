@@ -84,6 +84,7 @@ export interface ServiceRecordErrorContext extends PublicProblemContext {
     statusCode?: number;
     requestId?: string;
     caseId?: string;
+    clientId?: number;
     scheduleId?: number;
     retryCount?: number;
     smokeTest?: boolean;
@@ -716,6 +717,7 @@ export function captureServiceRecordError(
         scope.setContext("serviceRecord", {
             operation: context.operation,
             caseId: context.caseId,
+            clientId: context.clientId,
             scheduleId: context.scheduleId,
             retryCount: context.retryCount,
         });

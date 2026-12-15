@@ -52,8 +52,8 @@ function matchingTabs(row: ClientRow, ruleStartDate: ClientCalendarDate | null):
 }
 
 function fixtureCompletion(row: ClientRow): ClientRecordCompletion {
-    const countable = (row.serviceRecordCases ?? []).filter(({ baby, status }) =>
-        (baby === null || baby.active) && status !== "TERMINATED_REVIEW_REQUIRED" && status !== "MIGRATION_REVIEW_REQUIRED");
+    const countable = (row.serviceRecordCases ?? []).filter(({ baby, status, branchId }) =>
+        branchId === BRANCH && (baby === null || baby.active) && status !== "TERMINATED_REVIEW_REQUIRED" && status !== "MIGRATION_REVIEW_REQUIRED");
     if (countable.length === 0) return "none";
 
     const finalizedStatuses = ["FINALIZING", "FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"];
@@ -64,8 +64,8 @@ function fixtureCompletion(row: ClientRow): ClientRecordCompletion {
 
 describe("clientListTabWhere record completion", () => {
     const scenarios: [string, ClientRow, ServiceStatusType, ClientCalendarDate | null][] = [
-        ["keeps overdue open records active", clientRow([open]), "active", null],
-        ["keeps overdue open records active despite a stored completed status", clientRow([open], "12-05", { serviceStatus: "completed" }), "active", null],
+        ["completes overdue service with open records", clientRow([open]), "completed", null],
+        ["keeps overdue service completed with open records and a stored completed status", clientRow([open], "12-05", { serviceStatus: "completed" }), "completed", null],
         ["completes overdue closed records", clientRow([closed]), "completed", null],
         ["counts finalized status as closed even without completedAt", clientRow([finalized]), "completed", null],
         ["completes ended service with no records", clientRow([]), "completed", null],
@@ -74,7 +74,7 @@ describe("clientListTabWhere record completion", () => {
         ["keeps open records before the end date active", clientRow([open], "12-20"), "active", null],
         ["keeps service with no records active before the end date", clientRow([], "12-20"), "active", null],
         ["keeps service with no records active on the end date", clientRow([], "12-09"), "active", null],
-        ["counts an open case of an active baby", clientRow([closed, activeBabyOpen]), "active", null],
+        ["counts an open case of an active baby", clientRow([closed, activeBabyOpen], "12-20"), "active", null],
         ["ignores an open case of a retired baby alongside a closed case", clientRow([closed, retiredBabyOpen]), "completed", null],
         ["uses dates when the only case belongs to a retired baby", clientRow([retiredBabyOpen]), "completed", null],
         ["ignores termination review alongside a closed case", clientRow([closed, terminationReview]), "completed", null],
@@ -84,12 +84,23 @@ describe("clientListTabWhere record completion", () => {
         ["preserves waiting with closed records", clientRow([closed], "12-24", { startDate: day("12-10") }), "waiting", null],
         ["preserves pre-booking with closed records", clientRow([closed], "12-05", { bookingConfirmedAt: null }), "pre_booking", null],
         ["uses dates for open records ending before D", clientRow([open], "11-30", { startDate: day("11-02") }), "completed", D],
-        ["applies the completion rule when service ends on D", clientRow([open], "12-01", { startDate: day("11-02") }), "active", D],
+        ["applies the completion rule when service ends on D", clientRow([open], "12-01", { startDate: day("11-02") }), "completed", D],
         ["uses dates for closed records ending before D", clientRow([closed], "11-30", { startDate: day("11-02") }), "completed", D],
     ];
 
     it.each(scenarios)("%s", (_name, row, expected, ruleStartDate) => {
         expect(matchingTabs(row, ruleStartDate)).toEqual([expected]);
+    });
+
+    it.each([
+        { startDate: day("11-10"), endDate: day("12-20"), serviceStatus: "active" },
+        { startDate: day("12-10"), endDate: day("12-20"), serviceStatus: "waiting" },
+        { startDate: day("11-10"), endDate: day("11-29"), serviceStatus: "completed" },
+    ])("keeps a latched client with an open sibling exclusively in the completed tab", (facts) => {
+        const row = { id: 17, ...clientRow([closed, activeBabyOpen], "12-20", facts) };
+        const matched = tabs.filter((tab) => matchesWhere(row, clientListTabWhere(tab, BRANCH, todayStart, D, [row.id])));
+        expect(matched).toEqual(["completed"]);
+        expect(resolveClientServiceState(row, "latched", NOW)).toEqual({ status: "completed", serviceRecordOverdue: false });
     });
 
     it("partitions the generated matrix the same way as resolveClientServiceState", () => {
@@ -125,7 +136,7 @@ describe("clientListTabWhere record completion", () => {
 
     it.each([
         ["11-30", "completed"],
-        ["12-01", "active"],
+        ["12-01", "completed"],
     ] as const)("puts a client ending %s with an open case only in the %s tab by default", (end, expected) => {
         const row = clientRow([open], end);
         const matched = (["active", "completed"] as const).filter((tab) =>
@@ -143,8 +154,8 @@ describe("clientListTabWhere record completion", () => {
         expect(matchesWhere(row, clientListTabWhere("completed", BRANCH, todayStart, D))).toBe(true);
     });
 
-    it("keeps an ended client active when only another branch's case is closed", () => {
-        const row = clientRow([open, { ...closed, branchId: OTHER_BRANCH }], "12-08");
+    it("keeps an in-period client active when only another branch's case is closed", () => {
+        const row = clientRow([open, { ...closed, branchId: OTHER_BRANCH }], "12-10");
 
         expect(matchesWhere(row, buildClientListWhere(BRANCH, undefined, "active", todayStart))).toBe(true);
         expect(matchesWhere(row, buildClientListWhere(BRANCH, undefined, "completed", todayStart))).toBe(false);
@@ -160,7 +171,7 @@ describe("clientListTabWhere record completion", () => {
 
         for (const tab of ["active", "completed"] as const) {
             const predicates = collectCasePredicates(clientRecordCompletionTabWhere(tab, BRANCH, todayStart, ruleStartDate));
-            expect(predicates).toHaveLength(tab === "active" ? 2 : 3);
+            expect(predicates).toHaveLength(2);
             for (const predicate of predicates) expect(predicate).toMatchObject({ branchId: BRANCH });
         }
     });

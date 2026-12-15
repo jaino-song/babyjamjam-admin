@@ -67,6 +67,13 @@ const client: Client = {
 
 const getRow = () => screen.getByRole("button", { name: /QA 고객/ });
 const badgeSelector = '[data-component$="_row_badges"]';
+const clientWithMismatch: Client = {
+  ...client,
+  badges: [
+    ...(client.badges ?? []),
+    { key: "contract_info_mismatch", status: "review", label: "정보 불일치", tone: "warning" },
+  ],
+};
 
 function setClient(row: Client) {
   jest.mocked(useInfiniteClients).mockReturnValue({
@@ -91,8 +98,8 @@ beforeEach(() => {
   } as ReturnType<typeof useServiceRecordMissingClients>);
 });
 
-it("replaces the badges with an accessible caution symbol and still selects the row when tapped", () => {
-  setClient({ ...client, serviceRecordOverdue: true });
+it("shows only the overdue triangle when the contract info also mismatches and still selects the row when tapped", () => {
+  setClient({ ...clientWithMismatch, serviceRecordOverdue: true });
   render(<ClientsPage />);
 
   const row = getRow();
@@ -104,6 +111,7 @@ it("replaces the badges with an accessible caution symbol and still selects the 
   expect(symbol).toHaveAttribute("data-slot", "warning-triangle-icon");
   expect(symbol).toHaveAttribute("title", "제공기록지가 완료되지 않았습니다");
   expect(row.querySelector(badgeSelector)).not.toBeInTheDocument();
+  expect(row).not.toHaveTextContent("정보 불일치");
   expect(row).not.toHaveTextContent("제공기록지가 완료되지 않았습니다");
 
   expect(mockController).toHaveBeenLastCalledWith(expect.objectContaining({ client: null }));
@@ -113,13 +121,23 @@ it("replaces the badges with an accessible caution symbol and still selects the 
   }));
 });
 
-it("gives the period mismatch indicator priority when both flags are true", () => {
-  setClient({ ...client, servicePeriodMismatch: true, serviceRecordOverdue: true });
+it("gives the period mismatch indicator priority when all three signals apply", () => {
+  setClient({ ...clientWithMismatch, servicePeriodMismatch: true, serviceRecordOverdue: true });
   render(<ClientsPage />);
 
   const row = within(getRow());
   expect(row.getByRole("img", { name: "서비스 기간 밖에 기록된 회차가 있어요" })).toBeInTheDocument();
   expect(row.queryByRole("img", { name: "제공기록지가 완료되지 않았습니다" })).not.toBeInTheDocument();
+  expect(getRow().querySelector(badgeSelector)).not.toBeInTheDocument();
+});
+
+it("keeps the service status and includes the contract mismatch in the badge overflow without either warning", () => {
+  setClient(clientWithMismatch);
+  render(<ClientsPage />);
+
+  const row = getRow();
+  expect(row.querySelector(badgeSelector)).toHaveTextContent("진행중+2");
+  expect(within(row).queryByRole("img")).not.toBeInTheDocument();
 });
 
 it("renders identical badge markup when the overdue flag is false or absent", () => {

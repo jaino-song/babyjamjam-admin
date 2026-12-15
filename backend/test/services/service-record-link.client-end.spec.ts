@@ -18,7 +18,8 @@ const today = new Date("2026-12-09T00:00:00.000Z");
 const scheduleEnd = new Date("2026-12-20T00:00:00.000Z");
 
 describe("canSendRecordLinkGroup at the client's service end", () => {
-    const source = (endDate: Date, serviceStatus = "active", fetalConfirmation = "CONFIRMED") => ({
+    const source = (endDate: Date, serviceStatus = "active", fetalConfirmation = "CONFIRMED", recordCompletion = "none") => ({
+        recordCompletion,
         schedule: {
             endDate: scheduleEnd,
             client: { serviceStatus, startDate, endDate, bookingConfirmedAt, fetalConfirmation },
@@ -45,10 +46,17 @@ describe("canSendRecordLinkGroup at the client's service end", () => {
     });
 
     it("refuses automatic sends but allows manual sends when records were completed early", () => {
-        const group = source(scheduleEnd, "completed");
+        const group = source(scheduleEnd, "active", "CONFIRMED", "complete");
 
         expect(canSendRecordLinkGroup(group, false, now)).toBe(false);
         expect(canSendRecordLinkGroup(group, true, now)).toBe(true);
+    });
+
+    it("refuses manual and automatic sends for a latched client with a future end date", () => {
+        const group = source(scheduleEnd, "active", "CONFIRMED", "latched");
+
+        expect(canSendRecordLinkGroup(group, true, now)).toBe(false);
+        expect(canSendRecordLinkGroup(group, false, now)).toBe(false);
     });
 
     it.each([
@@ -131,6 +139,16 @@ describe("fenceRecordLinkAttempt at the client's service end", () => {
             where: expect.objectContaining({ id: job.id, branchId: job.branchId, status: "pending" }),
             data: expect.objectContaining({ status: "canceled", canceledAt: now, cancelReason: SERVICE_RECORD_LINK_ENDED_REASON }),
         });
+    });
+
+    it("cancels a pending automatic link when records complete before the end date", async () => {
+        const { attempt, job, tx } = createFenceFixture(scheduleEnd);
+        tx.service_record_case.findMany.mockResolvedValueOnce([{ clientId: job.clientId, completedAt: now, status: "IN_PROGRESS" }]);
+
+        await expect(attempt()).resolves.toEqual({ kind: "stale", reason: SERVICE_RECORD_LINK_ENDED_REASON });
+        expect(tx.message_trigger_job.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+            data: expect.objectContaining({ status: "canceled", cancelReason: SERVICE_RECORD_LINK_ENDED_REASON }),
+        }));
     });
 
     it("allows a pending automatic link on the client's end date", async () => {

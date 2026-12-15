@@ -5,14 +5,21 @@ import { Prisma, type service_record_case, type service_record_day } from "@pris
 import { randomUUID } from "node:crypto";
 import { AgentAutomationRecordStoreService } from "application/agent/agent-automation-record-store.service";
 import { assertNoActiveEmployeeScheduleOverlap } from "application/policies/employee-schedule-invariants.policy";
+import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
+import { lockMessageAutomationBranch } from "./message-automation-branch-lock.service";
 import { lockServiceRecordWriteSet } from "application/policies/service-record-write-lock.policy";
 import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
 import { getServiceRecordFinalizationDueAt } from "domain/constants/service-record-link-message";
 import { type KrBusinessDayCalendar, UnsupportedKoreanHolidayYearError } from "domain/utils/business-days";
 import { withClientServiceDays } from "domain/utils/client-service-days";
 import { serviceRecordSessionCount } from "domain/utils/service-record-session-count";
-import { computeServiceStatus } from "domain/value-objects/service-status.vo";
-import { IMMUTABLE_FINALIZATION_STATUSES, SERVICE_RECORD_CASE_STATUS, ServiceRecordLifecycleService } from "./service-record-lifecycle.service";
+import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
+import {
+    DATE_EDITABLE_FINALIZED_STATUSES,
+    IMMUTABLE_FINALIZATION_STATUSES,
+    SERVICE_RECORD_CASE_STATUS,
+    ServiceRecordLifecycleService,
+} from "./service-record-lifecycle.service";
 import { parsePlannedVector, persistReevaluationIntents, refreshTokenExpiry } from "./service-record-schedule-realignment.service";
 
 export const PERIOD_MISMATCH_FIT_TRANSACTION_OPTIONS = { maxWait: 5_000, timeout: 20_000 } as const;
@@ -32,11 +39,14 @@ interface PeriodParams {
     calendar: KrBusinessDayCalendar;
 }
 
+type PeriodActor = "admin" | "provider";
+
 interface PeriodFitResult {
     startDate: string | null;
     endDate: string | null;
     changed: boolean;
     scheduleIds: number[];
+    clientLatched?: true;
 }
 
 type PeriodFitDay = Pick<service_record_day, "locked" | "caseSessionIndex" | "sessionIndex" | "serviceDate" | "periodMismatchKeptAt">;
@@ -111,7 +121,11 @@ export class ServiceRecordPeriodMismatchService {
         @Optional() private readonly agentAutomationRecordStore?: AgentAutomationRecordStoreService,
     ) {}
 
-    private async loadLocked(tx: Prisma.TransactionClient, params: PeriodParams, options?: { extendEndOnly: boolean; householdLock: boolean }) {
+    private async loadLocked(
+        tx: Prisma.TransactionClient,
+        params: PeriodParams,
+        { actor, extendEndOnly = false, householdLock = false }: { actor: PeriodActor; extendEndOnly?: boolean; householdLock?: boolean },
+    ) {
         const { branchId, clientId } = params;
         const scope = { branchId, clientId, caseId: params.caseId };
         const selected = await resolveAdminServiceRecordTarget(tx, scope, "write");
@@ -125,7 +139,7 @@ export class ServiceRecordPeriodMismatchService {
         // Shared order: client -> employees -> cases -> schedules/assignments/days.
         // Re-read the full target set after waiting for the lock, before any write.
         await lockServiceRecordWriteSet(tx, {
-            branchId, clientId, ...(options?.householdLock ? {} : { caseId: discovered.id }),
+            branchId, clientId, ...(householdLock ? {} : { caseId: discovered.id }),
             scheduleIds: schedules.map((schedule) => schedule.id),
             expectedScheduleIds: schedules.map((schedule) => schedule.id),
             employeeIds: schedules.flatMap((schedule) => [schedule.primaryEmployeeId, schedule.secondaryEmployeeId]),
@@ -136,7 +150,9 @@ export class ServiceRecordPeriodMismatchService {
         if (!record || record.id !== discovered.id || current.kind !== "resolved" || current.caseId !== discovered.id || !client) {
             throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
         }
-        if (IMMUTABLE_FINALIZATION_STATUSES.has(record.status)) {
+        // Staff may correct finalized periods, but provider submission cannot reopen them.
+        if (IMMUTABLE_FINALIZATION_STATUSES.has(record.status)
+            && (actor !== "admin" || !DATE_EDITABLE_FINALIZED_STATUSES.has(record.status))) {
             throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_FINALIZED"));
         }
         const currentSchedules = await tx.employee_schedule.findMany({ where, orderBy: { id: "asc" } });
@@ -147,12 +163,12 @@ export class ServiceRecordPeriodMismatchService {
             where: { branchId, serviceRecordCaseId: record.id, locked: true },
             orderBy: { caseSessionIndex: "asc" },
         });
-        const outOfPeriod = days.filter((day) => isOutOfPeriodDay(day, record, total, options?.extendEndOnly));
+        const outOfPeriod = days.filter((day) => isOutOfPeriodDay(day, record, total, extendEndOnly));
         return { record, client, schedules: currentSchedules, outOfPeriod, calendar, total };
     }
 
     async keepInTransaction(tx: Prisma.TransactionClient, params: PeriodParams & { sessionIndexes: number[] }): Promise<{ keptSessionIndexes: number[] }> {
-        const { record, outOfPeriod } = await this.loadLocked(tx, params);
+        const { record, outOfPeriod } = await this.loadLocked(tx, params, { actor: "admin" });
         const indexes = params.sessionIndexes;
         if (!Array.isArray(indexes) || indexes.length === 0 || new Set(indexes).size !== indexes.length
             || indexes.some((index) => !Number.isInteger(index) || index < 1
@@ -200,14 +216,16 @@ export class ServiceRecordPeriodMismatchService {
     async fitInTransaction(
         tx: Prisma.TransactionClient,
         params: PeriodParams,
-        { extendEndOnly = false }: { extendEndOnly?: boolean } = {},
+        { actor, extendEndOnly = false }: { actor: PeriodActor; extendEndOnly?: boolean },
     ): Promise<PeriodFitResult> {
         const { branchId, clientId } = params;
+        await lockMessageAutomationBranch(tx, branchId);
         const { record, client, schedules, outOfPeriod, calendar, total } = await this.loadLocked(tx, params, {
-            extendEndOnly, householdLock: true,
+            actor, extendEndOnly, householdLock: true,
         });
         const unchanged = { startDate: isoDate(record.startDate), endDate: isoDate(record.endDate), changed: false, scheduleIds: [] as number[] };
-        if (!unchanged.endDate || (!extendEndOnly && !unchanged.startDate)) return unchanged;
+        if (!unchanged.endDate || (!extendEndOnly && !unchanged.startDate)
+            || (actor === "provider" && await readClientRecordCompletionLatch(tx, { branchId, clientId }))) return unchanged;
         const singleton = await resolveAdminServiceRecordTarget(tx, { branchId, clientId }, "overview");
         // 한 기록으로 좁힐 수 없는 가구는 기존 기록의 기간을 줄이지 않고 함께 맞춘다.
         const household = singleton?.caseId !== record.id
@@ -282,13 +300,20 @@ export class ServiceRecordPeriodMismatchService {
             data: {
                 ...(setClientStart ? { startDate: newStart } : {}),
                 endDate: newClientEnd,
-                serviceStatus: computeServiceStatus(client.serviceStatus, setClientStart ? newStart : client.startDate,
-                    newClientEnd, client.bookingConfirmedAt),
+                serviceStatus: await loadClientServiceStatus(tx, branchId, clientId, {
+                    serviceStatus: client.serviceStatus,
+                    startDate: setClientStart ? newStart : client.startDate,
+                    endDate: newClientEnd,
+                    bookingConfirmedAt: client.bookingConfirmedAt,
+                }),
             },
         });
-        // Let lifecycle compare the old case periods with the new client dates before restoring N.
+        // Apply a completion only after the fit has finished writing the case periods and counts.
+        let recordBecameComplete = false;
+        const onFirstCompletion = () => { recordBecameComplete = true; };
+        const recomputeOptions = { preserveVersion: false, onFirstCompletion };
         if (household) {
-            const synced = await this.lifecycleService.ensureAllForClient(clientId, tx, calendar);
+            const synced = await this.lifecycleService.ensureAllForClient(clientId, tx, calendar, undefined, onFirstCompletion);
             const previousCounts = new Map(household.syncRecords.map(({ id, requiredSessionCount }) => [id, requiredSessionCount]));
             const existingIds = new Set(household.records.map(({ id }) => id));
             const syncedTarget = previousCounts.has(record.id) ? synced.find(({ id }) => id === record.id) : undefined;
@@ -301,7 +326,7 @@ export class ServiceRecordPeriodMismatchService {
                         where: { id: sibling.id, branchId }, data: { requiredSessionCount: previousCount },
                     });
                     // Recompute would derive a new count for a legacy null N.
-                    if (previousCount !== null) await this.lifecycleService.recompute(sibling.id, tx, calendar, { preserveVersion: true });
+                    if (previousCount !== null) await this.lifecycleService.recompute(sibling.id, tx, calendar, { preserveVersion: true, onFirstCompletion });
                 }
                 await refreshTokenExpiry(tx, branchId, sibling.id, newEnd, { raiseOnly: true });
             }
@@ -313,23 +338,37 @@ export class ServiceRecordPeriodMismatchService {
                 },
             });
             if (syncedTarget?.requiredSessionCount !== total) {
-                await this.lifecycleService.recompute(record.id, tx, calendar, { preserveVersion: true });
+                await this.lifecycleService.recompute(record.id, tx, calendar, { preserveVersion: true, onFirstCompletion });
+            }
+            // The household fallback already writes the finalized target's due date and version.
+            if (DATE_EDITABLE_FINALIZED_STATUSES.has(record.status)) {
+                await this.lifecycleService.syncFinalizedPeriods(clientId, tx, branchId);
             }
         } else {
-            const syncedRecord = await this.lifecycleService.ensureForClient(clientId, tx, calendar);
+            const syncedRecord = await this.lifecycleService.ensureForClient(clientId, tx, calendar, onFirstCompletion);
             if (syncedRecord && syncedRecord.requiredSessionCount !== total) {
                 await tx.service_record_case.update({
                     where: { id: record.id, branchId }, data: { requiredSessionCount: total },
                 });
-                if (!extendEndOnly) await this.lifecycleService.recompute(record.id, tx, calendar);
+                if (!extendEndOnly) await this.lifecycleService.recompute(record.id, tx, calendar, recomputeOptions);
+            }
+            // Compare the old case period with the new client dates to update the due date and version.
+            if (DATE_EDITABLE_FINALIZED_STATUSES.has(record.status)) {
+                await this.lifecycleService.syncFinalizedPeriods(clientId, tx, branchId);
             }
             await tx.service_record_case.update({
                 where: { id: record.id, branchId }, data: { startDate: newStart, endDate: newEnd },
             });
-            if (extendEndOnly) await this.lifecycleService.recompute(record.id, tx, calendar);
+            if (extendEndOnly) await this.lifecycleService.recompute(record.id, tx, calendar, recomputeOptions);
         }
         await refreshTokenExpiry(tx, branchId, record.id, newEnd, { raiseOnly: true });
         await persistReevaluationIntents(tx, { branchId, clientId, scheduleIds, intentAt: new Date() });
+        if (recordBecameComplete && await this.lifecycleService.applyCompletionInTransaction(tx, { branchId, clientId })) {
+            const completed = await tx.client.findFirst({
+                where: { branchId, id: clientId }, select: { endDate: true },
+            });
+            return { startDate, endDate: isoDate(completed?.endDate ?? newEnd), changed: true, scheduleIds, clientLatched: true };
+        }
         return { startDate, endDate, changed: true, scheduleIds };
     }
 }

@@ -13,6 +13,7 @@ import { useClientWizardStore } from "@/stores/client-wizard-store";
 import NewClientPage from "./page";
 
 const mockUpdateClient = jest.fn();
+const mockPush = jest.fn();
 const mockSearchParams = new URLSearchParams("clientId=7");
 const mockEmployees = [
   { id: 11, name: "박주", phone: "01000000011", workArea: [] },
@@ -35,7 +36,7 @@ jest.mock("@/hooks/useGetAuthUser", () => ({
   }),
 }));
 jest.mock("next/navigation", () => ({
-  useRouter: () => ({ push: jest.fn() }),
+  useRouter: () => ({ push: mockPush }),
   useSearchParams: () => mockSearchParams,
 }));
 jest.mock("@/hooks/useClients", () => ({
@@ -493,11 +494,20 @@ describe("end-date preview draft ownership", () => {
 
     await click(saveButton());
     expectPreviewRequest();
+    expect(mockUpdateClient).not.toHaveBeenCalled();
+    const duration = screen.getByRole("dialog", { name: "서비스 기간 확인" });
+    await click(within(duration).getByRole("button", { name: "확인" }));
     expect(mockUpdateClient).toHaveBeenCalledTimes(1);
     expect(mockUpdateClient).toHaveBeenCalledWith({
       id: 7,
-      dto: expect.objectContaining({ startDate: "2026-11-03", expectedEndDate: before.endDate }),
+      dto: expect.objectContaining({
+        startDate: "2026-11-03",
+        endDate: before.endDate,
+        expectedEndDate: before.endDate,
+        allowBusinessDayMismatch: true,
+      }),
     });
+    expect(useClientWizardStore.getState().endDate).toBe(before.endDate);
     expect(mockUpdateClient.mock.calls[0][0].dto).not.toHaveProperty("endDateChange");
   });
 
@@ -686,12 +696,41 @@ describe("end-date preview draft ownership", () => {
       await confirmSlide();
       expect(refresh).toHaveBeenCalledTimes(2);
       expect(screen.getByRole("button", { name: "이전" })).toBeEnabled();
-      expectDiscardedPreview();
+      expect(screen.getByRole("button", { name: "고객 목록으로 돌아가기" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "고객 정보 수정 닫기" })).toBeEnabled();
+      const busySave = screen.getByRole("button", { name: "저장 중" });
+      expect(busySave).toBeDisabled();
+      await click(busySave);
+      expect(refresh).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(mockUpdateClient).not.toHaveBeenCalled();
 
       act(() => useClientWizardStore.getState().setField("primaryEmployeeId", 15));
       await act(async () => finishRefresh());
       expectPreviewRequest();
       expectDiscardedPreview();
+    } finally {
+      restore();
+    }
+  });
+
+  it("leaves a decision refresh without saving when Close is pressed", async () => {
+    const { refresh, refreshCalendar, restore } = trackCalendarRefresh();
+    try {
+      let finishRefresh: () => void = () => { throw new Error("Calendar refresh was not started"); };
+      refresh.mockImplementationOnce(refreshCalendar).mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => { finishRefresh = resolve; });
+        return refreshCalendar();
+      });
+      await open(confirmed());
+      await changeEndAndSave();
+      await confirmSlide();
+      expect(refresh).toHaveBeenCalledTimes(2);
+
+      await click(screen.getByRole("button", { name: "고객 정보 수정 닫기" }));
+      expect(mockPush).toHaveBeenCalledWith("/clients?id=7");
+      await act(async () => finishRefresh());
+      expect(mockUpdateClient).not.toHaveBeenCalled();
     } finally {
       restore();
     }

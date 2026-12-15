@@ -1177,12 +1177,18 @@ describe("ServiceRecordEditRepository", () => {
         ];
         const toggles = { saturday: true, sunday: false, holiday: false };
 
-        async function confirmMaterialized(materialize: { plannedSessions: unknown; endDate: string | null }, finalizationDueAt?: string, projectedCaseEnd?: string) {
+        async function confirmMaterialized(
+            materialize: { plannedSessions: unknown; endDate: string | null },
+            finalizationDueAt?: string,
+            projectedCaseEnd?: string,
+            latched = false,
+        ) {
             const source = futureSource();
             if (projectedCaseEnd) source.endDate = projectedCaseEnd;
             const activeDraft = draftRow({ sourceCaseVersion: source.caseVersion });
             const tx = {
                 ...automationDelegates(),
+                admin_audit_event: { findFirst: jest.fn().mockResolvedValue(latched ? { createdAt: new Date() } : null) },
                 $queryRaw: jest.fn().mockResolvedValue([]),
                 service_record_edit_draft: {
                     findFirst: jest.fn().mockResolvedValue(activeDraft),
@@ -1305,6 +1311,22 @@ describe("ServiceRecordEditRepository", () => {
             expect(tx.service_record_revision.create).not.toHaveBeenCalled();
         });
 
+        it("materializes a latched client's vector without moving the client or case end", async () => {
+            const { tx } = await confirmMaterialized(
+                { plannedSessions: vector, endDate: "2026-09-05" }, "2026-09-05T11:00:00.000Z", undefined, true,
+            );
+
+            expect(tx.service_record_case.update).toHaveBeenCalledWith({
+                where: { id: caseId },
+                data: { plannedSessions: vector, version: { increment: 1 } },
+                select: { version: true },
+            });
+            expect(tx.client.updateMany.mock.calls.map(([call]) => call.data)).toEqual([
+                { allowSaturdayService: true, allowSundayService: false, allowHolidayService: false },
+            ]);
+            expect(tx.service_record_token.updateMany).not.toHaveBeenCalled();
+        });
+
         it("leaves the end dates alone where they already match", async () => {
             const { tx, source } = await confirmMaterialized({ plannedSessions: vector, endDate: futureSource().endDate });
             expect(tx.service_record_case.update).toHaveBeenCalledWith({
@@ -1328,7 +1350,7 @@ describe("ServiceRecordEditRepository", () => {
 
         async function confirmWith(
             planOverrides: Partial<ServiceRecordEditConfirmPlan>,
-            options: { tokens?: FakeToken[]; failOn?: "token" | "assignment" | "schedule" } = {},
+            options: { tokens?: FakeToken[]; failOn?: "token" | "assignment" | "schedule"; latched?: boolean } = {},
         ) {
             const source = futureSource();
             const activeDraft = draftRow({ sourceCaseVersion: source.caseVersion });
@@ -1338,6 +1360,7 @@ describe("ServiceRecordEditRepository", () => {
                 : null);
             const tx = {
                 $queryRaw: jest.fn().mockResolvedValue([]),
+                admin_audit_event: { findFirst: jest.fn().mockResolvedValue(options.latched ? { createdAt: new Date() } : null) },
                 service_record_edit_draft: {
                     findFirst: jest.fn().mockResolvedValue(activeDraft),
                     updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -1499,6 +1522,20 @@ describe("ServiceRecordEditRepository", () => {
             const where = tx.service_record_token.updateMany.mock.calls[0]![0].where as Record<string, unknown>;
             expect("expiresAt" in where).toBe(false);
             expect(tokens[0]!.expiresAt).toEqual(GOLDEN_NEW_EXPIRY);
+        });
+
+        it("keeps the active token expiry when an admin confirms a latched client's period edit", async () => {
+            const expiry = new Date("2026-10-23T15:00:00.000Z");
+            const tokens: FakeToken[] = [{ id: "active", active: true, revokedAt: null, expiresAt: expiry }];
+            const { tx, confirmed } = await confirmWith({}, { tokens, latched: true });
+
+            await expect(confirmed).resolves.toMatchObject({ status: "confirmed" });
+
+            expect(tx.service_record_case.update).toHaveBeenCalledWith(expect.objectContaining({
+                data: expect.objectContaining({ endDate: new Date("2026-11-02") }),
+            }));
+            expect(tx.service_record_token.updateMany).not.toHaveBeenCalled();
+            expect(tokens[0]!.expiresAt).toEqual(expiry);
         });
 
         describe("a no_changes plan", () => {
@@ -2983,6 +3020,28 @@ describe("ServiceRecordEditRepository household confirmation locks", () => {
             }]]);
         },
     );
+
+    it("writes completed with the new client period when all records are submitted", async () => {
+        const { tx, source, householdPlan, confirmHousehold } = householdWritesFixture();
+        householdPlan.endDate = "2026-12-20";
+        const completedAt = new Date("2026-09-06T03:00:00Z");
+        tx.service_record_case.findMany.mockImplementation(async (query: Prisma.service_record_caseFindManyArgs) =>
+            query.select?.completedAt
+                ? caseRows.map(() => ({ clientId: source.client.id, completedAt, status: "IN_PROGRESS" }))
+                : caseRows,
+        );
+        jest.useFakeTimers({ now: new Date("2026-12-09T03:00:00Z") });
+        try {
+            await confirmHousehold();
+        } finally {
+            jest.useRealTimers();
+        }
+
+        expect(tx.client.updateMany).toHaveBeenCalledWith({
+            where: { id: source.client.id, branchId },
+            data: { ...dbPeriod("2026-09-01", "2026-12-20"), serviceStatus: "completed" },
+        });
+    });
 
     it("writes the sibling's period, deadline and version under its snapshot version", async () => {
         const { tx, source, sibling, siblingPlan, confirmHousehold } = householdWritesFixture();

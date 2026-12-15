@@ -83,119 +83,21 @@ describe("clientRecordCompletionTabWhere", () => {
     const branchId = "branch-1";
     const todayStart = new Date("2026-12-09T00:00:00.000Z");
     const ruleStartDate = "2026-12-01";
-    const ruleStart = new Date("2026-12-01T00:00:00.000Z");
 
-    it("matches the active tab without a rule-start date", () => {
-        expect(clientRecordCompletionTabWhere("active", branchId, todayStart, null)).toEqual({
-            OR: [
-                { serviceRecordCases: { some: { branchId, AND: [
-                    {
-                        status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
-                        OR: [{ babyId: null }, { baby: { is: { active: true } } }],
-                    },
-                    { completedAt: null, status: { notIn: ["FINALIZING", "FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"] } },
-                ] } } },
-                { AND: [
-                    { serviceRecordCases: { none: {
-                        branchId,
-                        status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
-                        OR: [{ babyId: null }, { baby: { is: { active: true } } }],
-                    } } },
-                    { endDate: { gte: todayStart } },
-                ] },
+    it.each([null, ruleStartDate] as const)("combines date and record completion for rule start %s", (startDate) => {
+        const countable = countableServiceRecordCaseWhere();
+        const completedByRecords = {
+            ...(startDate === null ? {} : { endDate: { gte: new Date(`${startDate}T00:00:00.000Z`) } }),
+            AND: [
+                { serviceRecordCases: { some: { ...countable, branchId } } },
+                { serviceRecordCases: { none: { branchId, AND: [countable, openServiceRecordCaseWhere()] } } },
             ],
+        };
+        expect(clientRecordCompletionTabWhere("active", branchId, todayStart, startDate)).toEqual({
+            endDate: { gte: todayStart }, NOT: completedByRecords,
         });
-    });
-
-    it("matches the completed tab without a rule-start date", () => {
-        expect(clientRecordCompletionTabWhere("completed", branchId, todayStart, null)).toEqual({
-            OR: [
-                { AND: [
-                    { serviceRecordCases: { some: {
-                        branchId,
-                        status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
-                        OR: [{ babyId: null }, { baby: { is: { active: true } } }],
-                    } } },
-                    { serviceRecordCases: { none: { branchId, AND: [
-                        {
-                            status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
-                            OR: [{ babyId: null }, { baby: { is: { active: true } } }],
-                        },
-                        { completedAt: null, status: { notIn: ["FINALIZING", "FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"] } },
-                    ] } } },
-                ] },
-                { AND: [
-                    { serviceRecordCases: { none: {
-                        branchId,
-                        status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
-                        OR: [{ babyId: null }, { baby: { is: { active: true } } }],
-                    } } },
-                    { endDate: { lt: todayStart } },
-                ] },
-            ],
-        });
-    });
-
-    it("matches the active tab with a rule-start date", () => {
-        expect(clientRecordCompletionTabWhere("active", branchId, todayStart, ruleStartDate)).toEqual({
-            OR: [
-                { AND: [
-                    { endDate: { gte: ruleStart } },
-                    { serviceRecordCases: { some: { branchId, AND: [
-                        {
-                            status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
-                            OR: [{ babyId: null }, { baby: { is: { active: true } } }],
-                        },
-                        { completedAt: null, status: { notIn: ["FINALIZING", "FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"] } },
-                    ] } } },
-                ] },
-                { AND: [
-                    { endDate: { gte: todayStart } },
-                    { OR: [
-                        { serviceRecordCases: { none: {
-                            branchId,
-                            status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
-                            OR: [{ babyId: null }, { baby: { is: { active: true } } }],
-                        } } },
-                        { endDate: { lt: ruleStart } },
-                    ] },
-                ] },
-            ],
-        });
-    });
-
-    it("matches the completed tab with a rule-start date", () => {
-        expect(clientRecordCompletionTabWhere("completed", branchId, todayStart, ruleStartDate)).toEqual({
-            OR: [
-                { AND: [
-                    { endDate: { gte: ruleStart } },
-                    { AND: [
-                        { serviceRecordCases: { some: {
-                            branchId,
-                            status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
-                            OR: [{ babyId: null }, { baby: { is: { active: true } } }],
-                        } } },
-                        { serviceRecordCases: { none: { branchId, AND: [
-                            {
-                                status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
-                                OR: [{ babyId: null }, { baby: { is: { active: true } } }],
-                            },
-                            { completedAt: null, status: { notIn: ["FINALIZING", "FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"] } },
-                        ] } } },
-                    ] },
-                ] },
-                { AND: [
-                    { endDate: { lt: todayStart } },
-                    { OR: [
-                        { serviceRecordCases: { none: {
-                            branchId,
-                            status: { notIn: ["TERMINATED_REVIEW_REQUIRED", "MIGRATION_REVIEW_REQUIRED"] },
-                            OR: [{ babyId: null }, { baby: { is: { active: true } } }],
-                        } } },
-                        { endDate: { lt: ruleStart } },
-                    ] },
-                ] },
-            ],
+        expect(clientRecordCompletionTabWhere("completed", branchId, todayStart, startDate)).toEqual({
+            OR: [{ endDate: { lt: todayStart } }, completedByRecords],
         });
     });
 

@@ -44,7 +44,7 @@ export function HolidayReviewConfirmDialog({
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" className="text-v3-text-secondary" onClick={() => onOpenChange(false)}>
             취소
           </Button>
           <Button

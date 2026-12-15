@@ -1,3 +1,4 @@
+import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
 import { readBackfilledScalarHousehold } from "application/policies/baby-record-provenance.policy";
 import { resolveAdminServiceRecordTarget } from "./admin-service-record-target";
 import { IMMUTABLE_FINALIZATION_STATUSES, SERVICE_RECORD_CASE_STATUS } from "./service-record-lifecycle.service";
@@ -196,15 +197,20 @@ export class AdminServiceRecordService {
     async fitPeriodMismatch(branchId: string, clientId: number, caseId?: string): Promise<{ startDate: string | null; endDate: string | null }> {
         if (!branchId) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
         const calendar = await this.holidayCalendar.forBranch(branchId, { fresh: true });
-        let committed: { scheduleIds: number[] } | undefined;
+        let committed: { scheduleIds: number[]; clientLatched?: true } | undefined;
         try {
             const result = await this.prisma.$transaction((tx) => this.periodMismatchService!.fitInTransaction(tx, {
                 branchId, clientId, caseId, calendar,
-            }), PERIOD_MISMATCH_FIT_TRANSACTION_OPTIONS);
-            if (result.changed) committed = { scheduleIds: result.scheduleIds };
+            }, { actor: "admin" }), PERIOD_MISMATCH_FIT_TRANSACTION_OPTIONS);
+            if (result.changed) committed = result;
             return { startDate: result.startDate, endDate: result.endDate };
         } finally {
             if (committed) {
+                if (committed.clientLatched) {
+                    await this.messageTriggerService.reconcileServiceRecordDateRules(branchId, clientId, {
+                        startDate: false, endDate: true, scheduleIds: [], recordCompletion: true,
+                    }).catch((error) => this.logger.error("Failed to reconcile completion notices after period fit", error));
+                }
                 for (const scheduleId of committed.scheduleIds) {
                     await this.messageTriggerService.syncEmployeeAssignmentRulesForSchedule(branchId, scheduleId, true)
                         .catch((error) => this.logger.error("Failed to resync assignment trigger rules after period fit", error));
@@ -248,7 +254,7 @@ export class AdminServiceRecordService {
         };
         const branchCalendar = await this.holidayCalendar.forBranch(branchId);
         const calendar = branchCalendar.withServiceDays(serviceDays);
-        const [caseRows, babies, activeOwners, currentSchedule] = await Promise.all([
+        const [caseRows, babies, activeOwners, currentSchedule, completionLatch] = await Promise.all([
             this.prisma.service_record_case.findMany({
                 where: { ...scope, client: { branchId, deletedAt: null } },
                 include: { _count: { select: { days: { where: { branchId, locked: true } } } } },
@@ -276,9 +282,10 @@ export class AdminServiceRecordService {
                     primaryEmployee: { select: { id: true, branchId: true, deletedAt: true } },
                 },
             }),
+            readClientRecordCompletionLatch(this.prisma, scope),
         ]);
         const activeBabies = babies.filter(({ active }) => active);
-        const canUseCurrentSchedule = Boolean(currentSchedule) && client.serviceStatus !== "terminated";
+        const canUseCurrentSchedule = Boolean(currentSchedule) && !completionLatch && client.serviceStatus !== "terminated";
         const isWritable = (record: Pick<typeof caseRows[number], "status" | "completedAt" | "finalizedAt">) =>
             !record.completedAt && !record.finalizedAt && !IMMUTABLE_FINALIZATION_STATUSES.has(record.status)
             && record.status !== SERVICE_RECORD_CASE_STATUS.TERMINATED_REVIEW_REQUIRED

@@ -25,8 +25,9 @@ describe("reconcileClientServiceStatus", () => {
     });
 
     it.each([[1, "updated"], [0, "stale"]])(
-        "reports a reopen with %i affected row(s) as %s",
+        "reports overdue completion with %i affected row(s) as %s",
         async (count, expected) => {
+            findFirst.mockResolvedValue({ ...OVERDUE_CLIENT, serviceStatus: "active" });
             updateMany.mockResolvedValue({ count });
 
             expect(await reconcileClientServiceStatus(db, TARGET, NOON)).toBe(expected);
@@ -42,14 +43,15 @@ describe("reconcileClientServiceStatus", () => {
                     bookingConfirmedAt: true,
                 },
             });
-            expect(findMany).toHaveBeenCalledTimes(1);
-            expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
-                where: expect.objectContaining({ branchId: "b1", clientId: { in: [5] } }),
-            }));
+            expect(findMany).not.toHaveBeenCalled();
             expect(updateMany).toHaveBeenCalledTimes(1);
             expect(updateMany).toHaveBeenCalledWith({
-                where: { id: 5, branchId: "b1", serviceStatus: "completed", deletedAt: null },
-                data: { serviceStatus: "active" },
+                where: {
+                    id: 5, branchId: "b1", serviceStatus: "active", deletedAt: null,
+                    startDate: OVERDUE_CLIENT.startDate, endDate: OVERDUE_CLIENT.endDate,
+                    bookingConfirmedAt: OVERDUE_CLIENT.bookingConfirmedAt,
+                },
+                data: { serviceStatus: "completed" },
             });
         },
     );
@@ -80,7 +82,7 @@ describe("reconcileClientServiceStatus", () => {
         expect(updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { serviceStatus: "completed" } }));
     });
 
-    it.each(["active", "terminated"])("does not write when the stored status stays %s", async (serviceStatus) => {
+    it.each(["completed", "terminated"])("does not write when the stored status stays %s", async (serviceStatus) => {
         findFirst.mockResolvedValue({ ...OVERDUE_CLIENT, serviceStatus });
 
         expect(await reconcileClientServiceStatus(db, TARGET, NOON)).toBe("unchanged");

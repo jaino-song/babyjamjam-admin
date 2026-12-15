@@ -1,3 +1,4 @@
+import { readClientRecordCompletionLatch } from "../utils/client-service-record-completion-latch";
 import { resolveAdminServiceRecordTarget } from "application/services/admin-service-record-target";
 import { ConflictException, Injectable } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
@@ -85,7 +86,7 @@ import { sha256CanonicalJson } from "application/services/eformsign-document-job
 import { selectCurrentContractDocument } from "application/utils/current-contract-document";
 import { codeOnlyProblemBody } from "application/utils/problem-bodies";
 import { readServiceRecordCutoff } from "application/services/service-record-cutoff";
-import { computeServiceStatus } from "domain/value-objects/service-status.vo";
+import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
 import {
     persistClientDateMessageAutomationIntent,
     persistScheduleMessageAutomationIntent,
@@ -1999,10 +2000,12 @@ async function findClientOwnedLegacyDocumentIds(
 async function writeActiveTokenExpiry(
     tx: Prisma.TransactionClient,
     branchId: string,
+    clientId: number,
     serviceRecordCaseId: string,
     endDate: string,
     mode: ServiceRecordEditConfirmPlan["tokenExpiryMode"],
 ): Promise<void> {
+    if (await readClientRecordCompletionLatch(tx, { branchId, clientId })) return;
     const expiresAt = getServiceRecordTokenExpiresAt(dateValue(endDate)!);
     await tx.service_record_token.updateMany({
         where: {
@@ -2335,12 +2338,12 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 where: { ...scope, client: { branchId, deletedAt: null } },
                 orderBy: [{ createdAt: "asc" }, { id: "asc" }],
                 select: {
-                    id: true, status: true, babyId: true,
+                    id: true, status: true, version: true, babyId: true,
                     currentRevisionId: true, currentUsableRevisionId: true, currentUsableDocumentVersion: true,
                     days: {
-                        where: { branchId, locked: true },
+                        where: { branchId },
                         orderBy: { serviceDate: "asc" },
-                        select: { serviceDate: true },
+                        select: { serviceDate: true, locked: true },
                     },
                 },
             }),
@@ -2378,13 +2381,14 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 startDate: liveSchedule.startDate.toISOString().slice(0, 10),
                 endDate: liveSchedule.endDate.toISOString().slice(0, 10),
             } : null,
-            cases: await Promise.all(cases.map(async ({ id, status, babyId, days, currentRevisionId, currentUsableRevisionId, currentUsableDocumentVersion }) => ({
-                caseId: id, status, babyId,
+            cases: await Promise.all(cases.map(async ({ id, status, version, babyId, days, currentRevisionId, currentUsableRevisionId, currentUsableDocumentVersion }) => ({
+                caseId: id, status, version, babyId,
                 documentsBlockTrim: currentUsableRevisionId !== null || currentUsableDocumentVersion !== null
                     || (currentRevisionId !== null && (await lockBlockingRevisionDocumentStates(
                         db, { ...scope, serviceRecordCaseId: id }, { lock: false },
                     )).length > 0),
-                submittedDates: days.flatMap(({ serviceDate }) => dateOnly(serviceDate) ?? []),
+                submittedDates: days.flatMap(({ serviceDate, locked }) => locked ? dateOnly(serviceDate) ?? [] : []),
+                sessionDates: days.flatMap(({ serviceDate }) => dateOnly(serviceDate) ?? []),
             }))),
             babies,
             hasArchivedSubmission,
@@ -4228,7 +4232,8 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 // the dates the admin kept. Store that vector, and move the stored end dates to
                 // its last date where they differ. No revision, document or start-date change.
                 const materialized = plan.materializedPlannedSessions;
-                const materializedEnd = dateValue(materialized.endDate);
+                const latched = await readClientRecordCompletionLatch(tx, { branchId: input.branchId, clientId: source.client.id });
+                const materializedEnd = latched ? null : dateValue(materialized.endDate);
                 const materializedCase = await tx.service_record_case.update({
                     where: { id: source.caseId },
                     data: {
@@ -4277,7 +4282,7 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             // caregiver's link still expires on the old end date. The raise is idempotent (it only
             // matches a token that expires earlier) and is not a business change: no revision, no
             // document, no case version bump. It shares this transaction with the draft closure.
-            await writeActiveTokenExpiry(tx, input.branchId, source.caseId, plan.endDate, "raise_only");
+            await writeActiveTokenExpiry(tx, input.branchId, source.client.id, source.caseId, plan.endDate, "raise_only");
         }
         const siblings: NonNullable<ServiceRecordEditConfirmResponse["siblings"]> = [];
         if (plan.status === "confirmed") {
@@ -4353,7 +4358,9 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                         data: {
                             startDate,
                             endDate,
-                            serviceStatus: computeServiceStatus(client.serviceStatus, startDate, endDate, client.bookingConfirmedAt),
+                            serviceStatus: await loadClientServiceStatus(tx, input.branchId, source.client.id, {
+                                ...client, startDate, endDate,
+                            }, now),
                         },
                     });
                     if (written.count !== 1) throw new ServiceRecordEditConflictError();
@@ -4441,12 +4448,12 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 }
             }
             if (!contentOnly && plan.endDate) {
-                await writeActiveTokenExpiry(tx, input.branchId, source.caseId, plan.endDate, plan.tokenExpiryMode);
+                await writeActiveTokenExpiry(tx, input.branchId, source.client.id, source.caseId, plan.endDate, plan.tokenExpiryMode);
             }
             if (householdPlan) {
                 for (const { participant, stored } of participants) {
                     if (stored.caseId !== source.caseId && participant.endDate !== stored.endDate) {
-                        await writeActiveTokenExpiry(tx, input.branchId, stored.caseId, householdPlan.endDate, plan.tokenExpiryMode);
+                        await writeActiveTokenExpiry(tx, input.branchId, source.client.id, stored.caseId, householdPlan.endDate, plan.tokenExpiryMode);
                     }
                 }
             }

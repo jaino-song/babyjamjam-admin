@@ -17,6 +17,8 @@ import {
     type StartDateChangeMode,
 } from "@babyjamjam/shared";
 import { isValidBirthdayIsoDate, normalizeBirthdayIsoDate } from "@babyjamjam/shared/utils/birthday";
+import { SERVICE_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION } from "@babyjamjam/shared/utils/contract-info-changes";
+import { getStartDateChangeStep, type StartDateChangeStep } from "@babyjamjam/shared/utils/start-date-change-step";
 import {
     isClientEndDateChangeDecisionKind,
     type ClientEndDateChangeDecision,
@@ -30,6 +32,7 @@ import {
 import { useCreateClient, useUpdateClient } from "@/hooks/useClients";
 import { useClientPhoneDuplicateCheck } from "@/hooks/useClientPhoneDuplicateCheck";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
+import { holdServicePeriod, matchesStoredServiceDayCount, slideServicePeriodEnd, type HeldServicePeriod } from "./service-period-slide";
 import { CalendarLoadNotice } from "@/components/app/holidays/CalendarLoadNotice";
 import { useFieldInputStates } from "@/hooks/useFieldInputStates";
 import {
@@ -58,7 +61,22 @@ import {
     type ClientBabyField, type ClientProviderField, type ClientProviderIds,
 } from "./client-baby-allocation";
 import { ClientBabyRecordOwners, ClientBabyRetirementList, ClientSavedProviderInput } from "./ClientBabyRecordOwners";
-import { getStartDateLock } from "./start-date-lock";
+import { getStartDateLock, type StartDateLock } from "./start-date-lock";
+import {
+    getContractInfoChangeKey,
+    getContractInfoChanges,
+    getServiceRecordDocumentChanges,
+    isContractLocked,
+    type ContractInfoChangeRow,
+} from "./contract-info-changes";
+import {
+    CONTRACT_AND_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION,
+    CONTRACT_INFO_CHANGE_CONFIRM_DESCRIPTION,
+    CONTRACT_INFO_CHANGE_CONFIRM_TITLE,
+    ContractInfoChangeList,
+    ContractInfoChangeListGroup,
+    SERVICE_RECORD_DOCUMENT_CHANGE_LIST_TITLE,
+} from "@/components/app/v3/ContractInfoMismatch";
 import { EmployeeAutocomplete } from "./EmployeeAutocomplete";
 import { EmployeeFormDialog } from "@/components/app/employees/EmployeeFormDialog";
 import { useClientDialogStore } from "@/stores/client-dialog-store";
@@ -142,6 +160,15 @@ export type { ClientFormData };
 
 /** Static guidance shown in a field's label-row slot while nothing more urgent applies. */
 const AREA_FIELD_GUIDANCE = "자동문자 입금 계좌에 쓰여요";
+const START_DATE_STARTED_TITLE = "서비스 시작 후 변경";
+const START_DATE_STARTED_DESCRIPTION = "서비스가 이미 시작되었어요. 그래도 변경할까요?";
+const START_DATE_RECORDS_TITLE = "제공기록지 회차 처리";
+const START_DATE_RECORDS_DESCRIPTION =
+    "이미 제출된 제공기록지 기록이 있어요. 새로운 시작일을 기준으로 1회차부터 작성된 회차까지 모두 옮길까요?";
+// Mirrors DATE_EDITABLE_FINALIZED_STATUSES in service-record-lifecycle.service.ts: such a case only
+// moves its sessions with the new start, since starting over would delete the signed ones.
+const FINALIZED_SERVICE_RECORD_STATUSES = new Set<string>(["FINALIZATION_FAILED", "DOCUMENTS_CREATED", "COMPLETED"]);
+
 const OUT_OF_POCKET_PRICE_ERROR = "자부담 요금을 불러오지 못했어요";
 const CLIENT_END_DATE_CHANGED_MESSAGE =
     "그동안 서비스 종료일이 바뀌어 저장하지 않았어요. 창을 닫고 다시 열어 최신 정보로 수정해 주세요.";
@@ -531,24 +558,23 @@ function resolveAutoEndDate(
     duration: number | null | undefined,
     startDate: string,
     calendar: KrBusinessDayCalendar,
-): { endDate: string; unsupported: boolean } {
-    if (!duration || !isRealIsoDate(startDate)) return { endDate: "", unsupported: false };
+    slide?: () => ReturnType<typeof slideServicePeriodEnd>,
+): { endDate: string; days: number | null; unsupported: boolean } {
+    if (!duration || !isRealIsoDate(startDate)) return { endDate: "", days: null, unsupported: false };
 
     try {
+        const slid = slide?.();
         return {
-            endDate: normalizeDateForDisplayState(calendar.calcEndDateBusinessDays(startDate, duration)),
+            endDate: normalizeDateForDisplayState(slid?.endDate ?? calendar.calcEndDateBusinessDays(startDate, duration)),
+            days: slid?.days ?? duration,
             unsupported: false,
         };
     } catch {
-        return { endDate: "", unsupported: true };
+        return { endDate: "", days: null, unsupported: true };
     }
 }
 
-// 시작일과 서비스 기간으로 종료일을 다시 계산한 폼 값이에요.
-function withAutoEndDate(prev: ClientFormData, calendar: KrBusinessDayCalendar): ClientFormData {
-    const { endDate } = resolveAutoEndDate(prev.duration, prev.startDate ?? "", calendar);
-    return (prev.endDate ?? "") === endDate ? prev : { ...prev, endDate };
-}
+type EndDateCalculation = "start" | "duration" | "service-days";
 
 function ClientFormContent({
     surface,
@@ -681,10 +707,28 @@ function ClientFormContent({
     const fields = useFieldInputStates<ClientInputField>();
     const resetFieldStates = fields.reset;
     const [error, setError] = useState<ClientFormErrorState | null>(null);
-    const [hasEndDateServerError, setHasEndDateServerError] = useState(false);
+    const [endDateServerError, setEndDateServerError] = useState<string | null>(null);
     // Fields whose server error the user already edited away; set again by each new error.
     const [editedServerErrorFields, setEditedServerErrorFields] = useState<ClientFormField[]>([]);
     const [pendingDurationConfirmation, setPendingDurationConfirmation] = useState<string | null>(null);
+    // A save that changes a field the completed contract carries waits for this confirmation.
+    // It remembers the period confirmation already given so confirming does not ask for it again.
+    const [pendingContractInfoChange, setPendingContractInfoChange] = useState<{
+        confirmedPeriod?: string;
+        confirmedEndDateChange?: { endDate: string; decision: ClientEndDateChangeDecision; draftSignature: string };
+        key: string;
+        rows: ContractInfoChangeRow[];
+        /** Set when the service-record document is completed too: one question covers both. */
+        recordDocument?: { key: string; rows: ContractInfoChangeRow[] };
+    } | null>(null);
+    // A completed service-record document keeps the old name and dates. When the contract is not
+    // completed, a save that changes them asks this on its own, remembering the period answer.
+    const [pendingRecordDocumentChange, setPendingRecordDocumentChange] = useState<{
+        confirmedPeriod?: string;
+        confirmedEndDateChange?: { endDate: string; decision: ClientEndDateChangeDecision; draftSignature: string };
+        contractInfoChangeKey?: string;
+        key: string;
+    } | null>(null);
     const [pendingEndDateChange, setPendingEndDateChange] = useState<{
         endDate: string;
         answer: ClientEndDateChangePreview;
@@ -694,8 +738,8 @@ function ClientFormContent({
         id: number;
         dto: UpdateClientDto;
         firstAllocationKey: string | null;
-        lock: { serviceStarted: boolean; recordedSessionCount: number };
-        step: "started" | "records";
+        lock: StartDateLock;
+        step: StartDateChangeStep;
     } | null>(null);
     const submissionInFlightRef = useRef(false);
     const summaryRef = useRef<HTMLDivElement>(null);
@@ -809,11 +853,11 @@ function ClientFormContent({
     }, [activeStep, fieldFocusTargetRef, surface]);
 
     useEffect(() => {
-        if (!hasEndDateServerError) return;
+        if (!endDateServerError) return;
 
         // Scroll after the message renders and any pending panel focus is applied.
         document.getElementById(fieldMessageId("endDate"))?.scrollIntoView?.({ block: "nearest" });
-    }, [hasEndDateServerError, fieldMessageId]);
+    }, [endDateServerError, fieldMessageId]);
 
     // Track if prices were manually edited
     const [pricesManuallyEdited, setPricesManuallyEdited] = useState(false);
@@ -984,52 +1028,82 @@ function ClientFormContent({
     } = useBusinessDayCalendar({
         extraYears: getClientCalendarYears(formData.startDate ?? "", formData.endDate ?? ""),
     });
-    // 달력을 기다리는 동안 건너뛴 자동 계산이 있는지. 달력이 준비되면 한 번만 다시 계산해요(달력 객체가 바뀌어도 다시 계산하지 않아요).
-    const pendingAutoEndDateRef = useRef(false);
+    // 달력을 기다리는 동안 보류한 자동 계산의 이유예요. 달력이 준비되면 한 번만 다시 계산해요.
+    const pendingAutoEndDateRef = useRef<EndDateCalculation | null>(null);
     const autoEndDateOwnedRef = useRef(false);
+    const heldServicePeriodRef = useRef<HeldServicePeriod | null>(null);
+    const autoDayCountRef = useRef<number | null>(null);
     const [calendarRefreshFailed, setCalendarRefreshFailed] = useState(false);
     // 고객이 허용한 토·일·공휴일을 서비스일로 보는 달력이에요. 종료일·회차 계산은 모두 이 달력으로 해요.
     const allowSaturdayService = formData.allowSaturdayService ?? false;
     const allowSundayService = formData.allowSundayService ?? false;
     const allowHolidayService = formData.allowHolidayService ?? false;
+    const serviceDays = useMemo(() => ({
+        saturday: allowSaturdayService,
+        sunday: allowSundayService,
+        holiday: allowHolidayService,
+    }), [allowSaturdayService, allowSundayService, allowHolidayService]);
     const serviceCalendar = useMemo(
-        () => businessDayCalendar.withServiceDays({
-            saturday: allowSaturdayService,
-            sunday: allowSundayService,
-            holiday: allowHolidayService,
-        }),
-        [businessDayCalendar, allowSaturdayService, allowSundayService, allowHolidayService],
+        () => businessDayCalendar.withServiceDays(serviceDays),
+        [businessDayCalendar, serviceDays],
     );
-    const businessDayCalendarRef = useRef(serviceCalendar);
-    businessDayCalendarRef.current = serviceCalendar;
 
     // 자동 계산이 달력이 지원하지 않는 연도에 닿아 종료일을 비웠는지. 안내를 보여 주고 저장을 막아요.
     const [isEndDateUnsupported, setIsEndDateUnsupported] = useState(false);
-    const autoEndDateInputsRef = useRef({ duration: formData.duration, startDate: formData.startDate ?? "" });
-    autoEndDateInputsRef.current = { duration: formData.duration, startDate: formData.startDate ?? "" };
+    const autoEndDateInputs = {
+        duration: formData.duration, startDate: formData.startDate ?? "",
+        businessDayCalendar, serviceCalendar, serviceDays, isEditMode,
+    };
+    const autoEndDateInputsRef = useRef(autoEndDateInputs);
+    autoEndDateInputsRef.current = autoEndDateInputs;
+    const previousAutoEndDateInputsRef = useRef<{ duration: typeof formData.duration; startDate: string } | null>(null);
 
-    const recalculateEndDate = useCallback(() => {
-        const calendar = businessDayCalendarRef.current;
-        const { duration, startDate } = autoEndDateInputsRef.current;
+    const recalculateEndDate = useCallback((reason: EndDateCalculation) => {
+        const { duration, startDate, businessDayCalendar, serviceCalendar, serviceDays, isEditMode } = autoEndDateInputsRef.current;
         autoEndDateOwnedRef.current = Boolean(duration) && isRealIsoDate(startDate);
         queueMicrotask(() => {
-            setIsEndDateUnsupported(resolveAutoEndDate(duration, startDate, calendar).unsupported);
-            setFormData(prev => withAutoEndDate(prev, calendar));
+            const held = heldServicePeriodRef.current;
+            const slide = isEditMode && reason === "start" && held
+                ? () => slideServicePeriodEnd({
+                    heldCalendar: businessDayCalendar.withServiceDays(held.serviceDays),
+                    calendar: serviceCalendar,
+                    held,
+                    nextStartDate: startDate,
+                })
+                : undefined;
+            const days = isEditMode && reason === "service-days" ? autoDayCountRef.current ?? duration : duration;
+            const next = resolveAutoEndDate(days, startDate, serviceCalendar, slide);
+            const nextHeld = holdServicePeriod(startDate, next.endDate, serviceDays);
+            if (nextHeld) {
+                heldServicePeriodRef.current = nextHeld;
+                autoDayCountRef.current = next.days;
+            }
+            setIsEndDateUnsupported(next.unsupported);
+            setFormData(prev => (prev.endDate ?? "") === next.endDate ? prev : { ...prev, endDate: next.endDate });
         });
     }, []);
 
     useEffect(() => {
+        const startDate = formData.startDate ?? "";
+        const previous = previousAutoEndDateInputsRef.current;
+        previousAutoEndDateInputsRef.current = { duration: formData.duration, startDate };
         if (skipNextEndDateRecalculationRef.current) {
             autoEndDateOwnedRef.current = false;
             skipNextEndDateRecalculationRef.current = false;
-            pendingAutoEndDateRef.current = false;
+            pendingAutoEndDateRef.current = null;
             return;
         }
+        const reason = previous && previous.duration === formData.duration && previous.startDate !== startDate
+            && pendingAutoEndDateRef.current !== "duration" ? "start" : "duration";
+        if (isEditMode && reason === "duration") {
+            heldServicePeriodRef.current = null;
+            autoDayCountRef.current = null;
+        }
         // 기간이나 시작일이 비면 종료일을 비우는 일이라 달력이 필요 없어요.
-        const needsCalendar = Boolean(formData.duration) && isRealIsoDate(formData.startDate ?? "");
-        pendingAutoEndDateRef.current = needsCalendar && !isCalendarReady;
+        const needsCalendar = Boolean(formData.duration) && isRealIsoDate(startDate);
+        pendingAutoEndDateRef.current = needsCalendar && !isCalendarReady ? reason : null;
         if (pendingAutoEndDateRef.current) return;
-        recalculateEndDate();
+        recalculateEndDate(reason);
         // 입력(기간·시작일)이 바뀔 때만 다시 계산한다. 달력 준비 여부는 아래 effect가 따로 본다.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [formData.duration, formData.startDate]);
@@ -1040,20 +1114,24 @@ function ClientFormContent({
     useEffect(() => {
         if (previousServiceDayKeyRef.current === serviceDayKey) return;
         previousServiceDayKeyRef.current = serviceDayKey;
-        if (!autoEndDateOwnedRef.current && !pendingAutoEndDateRef.current) return;
+        const pending = pendingAutoEndDateRef.current;
+        if (!autoEndDateOwnedRef.current && !pending) return;
+        const reason = pending ?? "service-days";
         if (!isCalendarReady) {
-            pendingAutoEndDateRef.current = true;
+            pendingAutoEndDateRef.current = reason;
             return;
         }
-        recalculateEndDate();
+        pendingAutoEndDateRef.current = null;
+        recalculateEndDate(reason);
         // 서비스일 선택이 바뀔 때만 다시 계산한다.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [serviceDayKey]);
 
     useEffect(() => {
-        if (!isCalendarReady || !pendingAutoEndDateRef.current) return;
-        pendingAutoEndDateRef.current = false;
-        recalculateEndDate();
+        const reason = pendingAutoEndDateRef.current;
+        if (!isCalendarReady || !reason) return;
+        pendingAutoEndDateRef.current = null;
+        recalculateEndDate(reason);
     }, [isCalendarReady, recalculateEndDate]);
 
     // Reset duration/prices when the voucher year changes (same semantics as handleTypeChange)
@@ -1223,6 +1301,14 @@ function ClientFormContent({
             }
             queueMicrotask(() => {
                 formDataBaselineRef.current = nextFormData;
+                heldServicePeriodRef.current = client
+                    ? holdServicePeriod(nextFormData.startDate ?? "", nextFormData.endDate ?? "", {
+                        saturday: nextFormData.allowSaturdayService ?? false,
+                        sunday: nextFormData.allowSundayService ?? false,
+                        holiday: nextFormData.allowHolidayService ?? false,
+                    })
+                    : null;
+                autoDayCountRef.current = null;
                 priceBaselineFrozenRef.current = false;
                 openingTablePricesRef.current = null;
                 setFormData(nextFormData);
@@ -1243,10 +1329,12 @@ function ClientFormContent({
                 setLegacyRecordChoice(null);
                 setEditedServerErrorFields([]);
                 setError(null);
-                setHasEndDateServerError(false);
+                setEndDateServerError(null);
                 resetFieldStates();
                 pendingFieldFocusRef.current = null;
                 setPendingDurationConfirmation(null);
+                setPendingContractInfoChange(null);
+                setPendingRecordDocumentChange(null);
                 setPendingEndDateChange(null);
                 setPendingStartDateChange(null);
             });
@@ -1562,9 +1650,12 @@ function ClientFormContent({
     const handleInputChange = (field: ClientInputField, value: string) => {
         if (field === "endDate") {
             autoEndDateOwnedRef.current = false;
-            pendingAutoEndDateRef.current = false;
+            pendingAutoEndDateRef.current = null;
+            autoDayCountRef.current = null;
+            const held = holdServicePeriod(formData.startDate ?? "", value, serviceDays);
+            if (held) heldServicePeriodRef.current = held;
             setIsEndDateUnsupported(false);
-            setHasEndDateServerError(false);
+            setEndDateServerError(null);
         }
         fields.onChange(field, inputValueOf(field), value);
         handleChange(field, value);
@@ -1642,8 +1733,8 @@ function ClientFormContent({
     const inputFieldMessages = Object.fromEntries(
         CLIENT_INPUT_FIELDS.map((field) => [
             field,
-            field === "endDate" && hasEndDateServerError
-                ? { tone: "error", text: t(locale, "clients.form.error-end-date-before-submitted-record") }
+            field === "endDate" && endDateServerError
+                ? { tone: "error", text: endDateServerError }
                 : (isClientFormField(field) ? serverFieldMessages[field] : undefined) ?? resolveInputFieldMessage(field),
         ]),
     ) as Record<ClientInputField, FieldMessageView | null>;
@@ -1657,7 +1748,7 @@ function ClientFormContent({
         dataComponent: string,
         placement: "above" | "underneath" = "above",
     ) => {
-        const messagePlacement = field === "endDate" && hasEndDateServerError ? "underneath" : "above";
+        const messagePlacement = field === "endDate" && endDateServerError ? "underneath" : "above";
         if (placement !== messagePlacement) return null;
         const message = inputFieldMessages[field];
         return message ? (
@@ -1937,7 +2028,7 @@ function ClientFormContent({
         });
 
         if (normalized.status === 409 && normalized.problem?.code === "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION") {
-            setHasEndDateServerError(true);
+            setEndDateServerError(normalized.problem.title);
             focusField("endDate");
             return;
         }
@@ -2086,10 +2177,12 @@ function ClientFormContent({
         return false;
     };
 
-    const handleSubmit = async (confirmedPeriod?: string, confirmedEndDateChange?: {
-        endDate: string;
-        decision: ClientEndDateChangeDecision;
-    }) => {
+    const handleSubmit = async (
+        confirmedPeriod?: string,
+        confirmedContractInfoChangeKey?: string,
+        confirmedRecordDocumentChangeKey?: string,
+        confirmedEndDateChange?: { endDate: string; decision: ClientEndDateChangeDecision; draftSignature: string },
+    ) => {
         // Match the draft used to build the PATCH, even if the calendar refresh waits.
         const submittedDraftSignature = endDateDraftSignature;
         const session = formSessionRef.current;
@@ -2098,7 +2191,7 @@ function ClientFormContent({
             || (wantsAllocation && !canEditAllocation)
             || !canWriteInSession(session)) return;
         clearFormError();
-        setHasEndDateServerError(false);
+        setEndDateServerError(null);
 
         if (isLegacyNoopEdit && client) {
             submissionInFlightRef.current = true;
@@ -2182,21 +2275,28 @@ function ClientFormContent({
             if (firstAllocationSaveKey !== null && !isFirstAllocationSaveCurrent(firstAllocationSaveKey, session)) return;
             setCalendarRefreshFailed(!fresh.ok);
             if (!fresh.ok) return;
-            const freshServiceCalendar = fresh.calendar.withServiceDays({
-                saturday: allowSaturdayService,
-                sunday: allowSundayService,
-                holiday: allowHolidayService,
-            });
+            const freshServiceCalendar = fresh.calendar.withServiceDays(serviceDays);
             let recalculated = false;
             if (autoEndDateOwnedRef.current || pendingAutoEndDateRef.current) {
-                const next = resolveAutoEndDate(formData.duration, formData.startDate ?? "", freshServiceCalendar);
+                const days = isEditMode ? autoDayCountRef.current ?? formData.duration : formData.duration;
+                const startDate = formData.startDate ?? "";
+                const next = resolveAutoEndDate(days, startDate, freshServiceCalendar);
                 setIsEndDateUnsupported(next.unsupported);
                 recalculated = next.endDate !== (formData.endDate ?? "");
-                if (recalculated) setFormData(previous => ({ ...previous, endDate: next.endDate }));
+                if (recalculated) {
+                    const held = holdServicePeriod(startDate, next.endDate, serviceDays);
+                    if (held) {
+                        heldServicePeriodRef.current = held;
+                        autoDayCountRef.current = next.days;
+                    }
+                    setFormData(previous => ({ ...previous, endDate: next.endDate }));
+                }
                 if (next.unsupported) return;
             }
             if (fresh.changed || recalculated) {
                 setPendingDurationConfirmation(null);
+                setPendingContractInfoChange(null);
+                setPendingRecordDocumentChange(null);
                 setPendingEndDateChange(null);
                 setErrorAndScroll(t(locale, "common.calendar-changed-before-save"));
                 return;
@@ -2218,6 +2318,7 @@ function ClientFormContent({
             const needsEndDatePreview = isEditMode && client
                 && isEndDateOnlyChange(baseline, formData) && !(allocation && allocationVersion);
             const endDateChange = needsEndDatePreview && confirmedEndDateChange?.endDate === normalizedEndDate
+                && confirmedEndDateChange.draftSignature === submittedDraftSignature
                 ? confirmedEndDateChange.decision : undefined;
             const requestEndDatePreview = async (id: number, stale?: {
                 cause: unknown;
@@ -2254,7 +2355,7 @@ function ClientFormContent({
                 setPendingDurationConfirmation(null);
                 if (answer.kind === "REFUSED" && !answer.preview) {
                     if (answer.refusal?.code === "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION") {
-                        setHasEndDateServerError(true);
+                        setEndDateServerError(answer.refusal.title);
                         focusField("endDate");
                     } else if (answer.refusal) setErrorAndScroll(`${answer.refusal.title}. ${answer.refusal.detail}`);
                     else setErrorAndScroll(normalizeApiError(null, { operation: "read" }).message);
@@ -2270,20 +2371,62 @@ function ClientFormContent({
                 && Number.isSafeInteger(formData.duration)
                 && (formData.duration ?? 0) > 0
                 && formData.duration !== businessDays;
-            // Bind confirmation to these exact values. A changed period or a new
-            // save must be confirmed again; prefill never carries consent.
+            // A new mismatch needs confirmation bound to the exact dates and duration.
             const periodKey = JSON.stringify([normalizedStartDate, normalizedEndDate, formData.duration]);
-            if (hasDurationMismatch && confirmedPeriod !== periodKey) {
+            const confirmedDurationMismatch = hasDurationMismatch && confirmedPeriod === periodKey;
+            if (hasDurationMismatch && !confirmedDurationMismatch &&
+                !matchesStoredServiceDayCount(fresh.calendar, isEditMode && client ? baseline : null, formData.duration, businessDays)) {
                 setPendingDurationConfirmation(periodKey);
                 return;
             }
-            const durationConfirmation = hasDurationMismatch && confirmedPeriod === periodKey
+            const durationConfirmation = hasDurationMismatch
                 ? { allowBusinessDayMismatch: true }
                 : {};
             setPendingDurationConfirmation(null);
             setPendingEndDateChange(null);
 
             if (isEditMode && client) {
+                // A completed contract or service-record document can no longer change, so saving one
+                // of its fields leaves the client and that document disagreeing. Ask first, bound to
+                // these exact values. The service record carries only contract fields, so when both
+                // documents are completed a save that touches the service record asks once, showing
+                // both lists.
+                const documentBaseline = getEffectiveBaseline();
+                const contractInfoChanges = isContractLocked(client.documentStatus)
+                    ? getContractInfoChanges(documentBaseline, formData)
+                    : [];
+                const contractInfoChangeKey = getContractInfoChangeKey(contractInfoChanges);
+                const recordDocumentChanges = client.serviceRecordCompleted === true
+                    ? getServiceRecordDocumentChanges(documentBaseline, formData)
+                    : [];
+                const recordDocumentChangeKey = getContractInfoChangeKey(recordDocumentChanges);
+                const asksRecordDocument = recordDocumentChanges.length > 0
+                    && confirmedRecordDocumentChangeKey !== recordDocumentChangeKey;
+                if (contractInfoChanges.length > 0 && confirmedContractInfoChangeKey !== contractInfoChangeKey) {
+                    setPendingContractInfoChange({
+                        confirmedPeriod,
+                        confirmedEndDateChange,
+                        key: contractInfoChangeKey,
+                        rows: contractInfoChanges,
+                        recordDocument: asksRecordDocument
+                            ? { key: recordDocumentChangeKey, rows: recordDocumentChanges }
+                            : undefined,
+                    });
+                    return;
+                }
+                setPendingContractInfoChange(null);
+                if (asksRecordDocument) {
+                    setPendingRecordDocumentChange({
+                        confirmedPeriod,
+                        confirmedEndDateChange,
+                        contractInfoChangeKey: confirmedContractInfoChangeKey,
+                        key: recordDocumentChangeKey,
+                    });
+                    return;
+                }
+                setPendingRecordDocumentChange(null);
+                const otherConfirmationShown = confirmedDurationMismatch
+                    || contractInfoChanges.length > 0 || recordDocumentChanges.length > 0;
                 // Send only what the user changed since the form was opened. The backend moves the
                 // end date by itself (a delayed session extends it), so a full snapshot would roll
                 // that back. A save that touches the service period carries the end date this form
@@ -2291,7 +2434,7 @@ function ClientFormContent({
                 const updateDto = buildClientUpdatePayload({
                     baseline,
                     current: formData,
-                    allowBusinessDayMismatch: hasDurationMismatch && confirmedPeriod === periodKey,
+                    allowBusinessDayMismatch: hasDurationMismatch,
                     allocation: allocation && allocationVersion ? {
                         ...allocation,
                         expectedAllocationVersion: allocationVersion,
@@ -2316,18 +2459,21 @@ function ClientFormContent({
                     }
                     const { record } = overview;
                     if (record && Array.isArray(record.sessions) && (record.startDate ?? "") !== (updateDto.startDate ?? "")) {
-                        const lock = {
+                        const finalized = client.serviceRecordFinalized === true
+                            || FINALIZED_SERVICE_RECORD_STATUSES.has(record.status);
+                        const lock: StartDateLock = {
                             serviceStarted: Boolean(record.startDate && isoDateInKorea() >= record.startDate),
                             recordedSessionCount: record.sessions.length,
+                            ...(finalized ? { finalized: true as const } : {}),
                         };
-                        if (lock.serviceStarted || lock.recordedSessionCount > 0) {
-                            setPendingStartDateChange({
-                                id: client.id,
-                                dto: updateDto,
-                                firstAllocationKey: firstAllocationSaveKey,
-                                lock,
-                                step: lock.serviceStarted ? "started" : "records",
-                            });
+                        const step = getStartDateChangeStep(lock, normalizeDateForDisplayState(client.endDate), { otherConfirmationShown });
+                        if (step) {
+                            setPendingStartDateChange({ id: client.id, dto: updateDto, firstAllocationKey: firstAllocationSaveKey, lock, step });
+                            return;
+                        }
+                        if (lock.serviceStarted) {
+                            // The server still needs the started mode when there is no question to show.
+                            await retryStartDateChangeCore(client.id, updateDto, "CONFIRM_STARTED", session, firstAllocationSaveKey);
                             return;
                         }
                     }
@@ -2352,17 +2498,12 @@ function ClientFormContent({
                         setMutationError(cause, { endDateGuardSent, allocation, rejectedBindingDraft });
                         return;
                     }
-                    if (!lock.serviceStarted && lock.recordedSessionCount === 0) {
+                    const step = getStartDateChangeStep(lock, normalizeDateForDisplayState(client.endDate), { otherConfirmationShown });
+                    if (step === null) {
                         await retryStartDateChangeCore(client.id, updateDto, "CONFIRM_STARTED", session, firstAllocationSaveKey);
                         return;
                     }
-                    setPendingStartDateChange({
-                        id: client.id,
-                        dto: updateDto,
-                        firstAllocationKey: firstAllocationSaveKey,
-                        lock,
-                        step: lock.serviceStarted ? "started" : "records",
-                    });
+                    setPendingStartDateChange({ id: client.id, dto: updateDto, firstAllocationKey: firstAllocationSaveKey, lock, step });
                     return;
                 }
                 if (!isCurrentSession(session)) return;
@@ -2553,6 +2694,8 @@ function ClientFormContent({
         }
 
         setPendingDurationConfirmation(null);
+        setPendingContractInfoChange(null);
+        setPendingRecordDocumentChange(null);
         setPendingEndDateChange(null);
         setPendingStartDateChange(null);
         setPendingBabyRetirement(null);
@@ -3569,50 +3712,77 @@ function ClientFormContent({
     );
 
     const durationConfirmationDialog = (
-        <Dialog
+        <TwoButtonModal
+            data-component={`${base}_duration-confirmation`}
             open={open && !isBranchBlockingSubmit && pendingDurationConfirmation !== null}
             onOpenChange={(isOpen) => { if (!isOpen) setPendingDurationConfirmation(null); }}
+            size="review"
+            layout="question"
+            onCloseAutoFocus={(event) => {
+                if (!endDateServerError) return;
+                event.preventDefault();
+                endDateInputRef.current?.focus();
+            }}
+            title="서비스 기간 확인"
+            description="평일 기준으로 서비스 기간이 맞지 않아요. 그래도 저장할까요?"
+            cancelLabel="취소"
+            approvalLabel="확인"
+            approvalDisabled={isSubmitting || isUnknownOutcome}
+            onApprove={() => {
+                if (pendingDurationConfirmation !== null) {
+                    void handleSubmit(pendingDurationConfirmation);
+                }
+            }}
+        />
+    );
+
+    const toChangeListRows = (rows: ContractInfoChangeRow[]) => rows.map((row) => ({
+        key: row.field,
+        label: t(locale, row.labelKey),
+        previous: row.previous,
+        next: row.next,
+    }));
+    const contractInfoChangeConfirmationDialog = (
+        <TwoButtonModal
+            data-component={`${base}_contract-info-change-confirmation`}
+            open={open && !isBranchBlockingSubmit && pendingContractInfoChange !== null}
+            onOpenChange={(isOpen) => { if (!isOpen) setPendingContractInfoChange(null); }}
+            size="review"
+            layout="question"
+            title={CONTRACT_INFO_CHANGE_CONFIRM_TITLE}
+            description={pendingContractInfoChange?.recordDocument
+                ? CONTRACT_AND_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION
+                : CONTRACT_INFO_CHANGE_CONFIRM_DESCRIPTION}
+            cancelLabel="취소"
+            approvalLabel="수정"
+            approvalDisabled={isSubmitting || isUnknownOutcome}
+            onApprove={() => {
+                if (pendingContractInfoChange !== null) {
+                    void handleSubmit(
+                        pendingContractInfoChange.confirmedPeriod,
+                        pendingContractInfoChange.key,
+                        pendingContractInfoChange.recordDocument?.key,
+                        pendingContractInfoChange.confirmedEndDateChange,
+                    );
+                }
+            }}
         >
-            <FormDialogShell
-                data-component={`${base}_duration-confirmation`}
-                size="compact"
-                title="서비스 기간 확인"
-                description="평일 기준으로 서비스 기간이 맞지 않아요. 그래도 저장할까요?"
-                onCloseAutoFocus={(event) => {
-                    if (!hasEndDateServerError) return;
-                    event.preventDefault();
-                    endDateInputRef.current?.focus();
-                }}
-                footer={(
-                    <>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            data-component={`${base}_duration-confirmation_cancel`}
-                            onClick={() => setPendingDurationConfirmation(null)}
-                        >
-                            취소
-                        </Button>
-                        <Button
-                            type="button"
-                            data-component={`${base}_duration-confirmation_confirm`}
-                            disabled={isSubmitting || isUnknownOutcome}
-                            onClick={() => {
-                                if (pendingDurationConfirmation !== null) {
-                                    void handleSubmit(pendingDurationConfirmation);
-                                }
-                            }}
-                        >
-                            확인
-                        </Button>
-                    </>
-                )}
-            >
-                <p data-component={`${base}_duration-confirmation_message`}>
-                    평일 기준으로 서비스 기간이 맞지 않습니다. 그래도 저장할까요?
-                </p>
-            </FormDialogShell>
-        </Dialog>
+            {pendingContractInfoChange ? (
+                <ContractInfoChangeListGroup data-component={`${base}_contract-info-change-confirmation_body_lists`}>
+                    <ContractInfoChangeList
+                        data-component={`${base}_contract-info-change-confirmation_body_changes`}
+                        rows={toChangeListRows(pendingContractInfoChange.rows)}
+                    />
+                    {pendingContractInfoChange.recordDocument ? (
+                        <ContractInfoChangeList
+                            data-component={`${base}_contract-info-change-confirmation_body_record-document-changes`}
+                            title={SERVICE_RECORD_DOCUMENT_CHANGE_LIST_TITLE}
+                            rows={toChangeListRows(pendingContractInfoChange.recordDocument.rows)}
+                        />
+                    ) : null}
+                </ContractInfoChangeListGroup>
+            ) : null}
+        </TwoButtonModal>
     );
 
     const closeEndDateChange = (isOpen: boolean) => {
@@ -3624,7 +3794,7 @@ function ClientFormContent({
         if (!isClientEndDateChangeDecisionKind(kind) || decisionKey === null) return;
         setPendingEndDateChange(null);
         if (endDateDraftSignature !== draftSignature) return;
-        void handleSubmit(undefined, { endDate, decision: { kind, decisionKey } });
+        void handleSubmit(undefined, undefined, undefined, { endDate, decision: { kind, decisionKey }, draftSignature });
     };
     const answer = pendingEndDateChange?.answer;
     const slide = answer?.kind === "SLIDE" ? answer : null;
@@ -3715,99 +3885,81 @@ function ClientFormContent({
         </Dialog>
     );
 
+    const recordDocumentChangeConfirmationDialog = (
+        <TwoButtonModal
+            data-component={`${base}_record-document-change-confirmation`}
+            open={open && !isBranchBlockingSubmit && pendingRecordDocumentChange !== null}
+            onOpenChange={(isOpen) => { if (!isOpen) setPendingRecordDocumentChange(null); }}
+            size="review"
+            layout="question"
+            title={CONTRACT_INFO_CHANGE_CONFIRM_TITLE}
+            description={SERVICE_RECORD_DOCUMENT_CHANGE_CONFIRM_DESCRIPTION}
+            cancelLabel="취소"
+            approvalLabel="수정"
+            approvalDisabled={isSubmitting || isUnknownOutcome}
+            onApprove={() => {
+                if (pendingRecordDocumentChange !== null) {
+                    void handleSubmit(
+                        pendingRecordDocumentChange.confirmedPeriod,
+                        pendingRecordDocumentChange.contractInfoChangeKey,
+                        pendingRecordDocumentChange.key,
+                        pendingRecordDocumentChange.confirmedEndDateChange,
+                    );
+                }
+            }}
+        />
+    );
+
     const startDateStartedConfirmationDialog = (
-        <Dialog
+        <TwoButtonModal
+            data-component={`${base}_start-date-started-confirmation`}
             open={open && !isBranchBlockingSubmit && pendingStartDateChange?.step === "started"}
             onOpenChange={(isOpen) => { if (!isOpen) setPendingStartDateChange(null); }}
-        >
-            <FormDialogShell
-                data-component={`${base}_start-date-started-confirmation`}
-                size="compact"
-                title="서비스 시작 후 변경"
-                description="서비스가 이미 시작되었어요. 그래도 변경할까요?"
-                onCloseAutoFocus={(event) => {
-                    if (!hasEndDateServerError) return;
-                    event.preventDefault();
-                    endDateInputRef.current?.focus();
-                }}
-                footer={(
-                    <>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            data-component={`${base}_start-date-started-confirmation_cancel`}
-                            disabled={isSubmitting}
-                            onClick={() => setPendingStartDateChange(null)}
-                        >
-                            취소
-                        </Button>
-                        <Button
-                            type="button"
-                            data-component={`${base}_start-date-started-confirmation_proceed`}
-                            disabled={isSubmitting}
-                            onClick={() => {
-                                if (!pendingStartDateChange) return;
-                                if (pendingStartDateChange.lock.recordedSessionCount > 0) {
-                                    setPendingStartDateChange({ ...pendingStartDateChange, step: "records" });
-                                } else {
-                                    void retryStartDateChange("CONFIRM_STARTED");
-                                }
-                            }}
-                        >
-                            진행
-                        </Button>
-                    </>
-                )}
-            >
-                <p data-component={`${base}_start-date-started-confirmation_message`}>
-                    서비스가 이미 시작되었어요. 그래도 변경할까요?
-                </p>
-            </FormDialogShell>
-        </Dialog>
+            onCloseAutoFocus={(event) => {
+                if (!endDateServerError) return;
+                event.preventDefault();
+                endDateInputRef.current?.focus();
+            }}
+            size="review"
+            layout="question"
+            title={START_DATE_STARTED_TITLE}
+            description={START_DATE_STARTED_DESCRIPTION}
+            cancelLabel="취소"
+            cancelDisabled={isSubmitting}
+            cancelButtonDataComponent={`${base}_start-date-started-confirmation_cancel`}
+            approvalLabel="진행"
+            approvalDisabled={isSubmitting}
+            approvalButtonDataComponent={`${base}_start-date-started-confirmation_proceed`}
+            onApprove={() => {
+                void retryStartDateChange("CONFIRM_STARTED");
+            }}
+        />
     );
 
     const startDateRecordsConfirmationDialog = (
-        <Dialog
+        <TwoButtonModal
+            data-component={`${base}_start-date-records-confirmation`}
             open={open && !isBranchBlockingSubmit && pendingStartDateChange?.step === "records"}
             onOpenChange={(isOpen) => { if (!isOpen) setPendingStartDateChange(null); }}
-        >
-            <FormDialogShell
-                data-component={`${base}_start-date-records-confirmation`}
-                size="compact"
-                title="제공기록지 회차 처리"
-                description="이미 제출된 제공기록지 기록이 있어요. 새로운 시작일을 기준으로 1회차부터 작성된 회차까지 모두 옮길까요?"
-                onCloseAutoFocus={(event) => {
-                    if (!hasEndDateServerError) return;
-                    event.preventDefault();
-                    endDateInputRef.current?.focus();
-                }}
-                footer={(
-                    <>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            data-component={`${base}_start-date-records-confirmation_restart`}
-                            disabled={isSubmitting}
-                            onClick={() => void retryStartDateChange("RESTART")}
-                        >
-                            처음부터 시작
-                        </Button>
-                        <Button
-                            type="button"
-                            data-component={`${base}_start-date-records-confirmation_move`}
-                            disabled={isSubmitting}
-                            onClick={() => void retryStartDateChange("MOVE")}
-                        >
-                            모두 옮기기
-                        </Button>
-                    </>
-                )}
-            >
-                <p data-component={`${base}_start-date-records-confirmation_message`}>
-                    이미 제출된 제공기록지 기록이 있어요. 새로운 시작일을 기준으로 1회차부터 작성된 회차까지 모두 옮길까요?
-                </p>
-            </FormDialogShell>
-        </Dialog>
+            onCloseAutoFocus={(event) => {
+                if (!endDateServerError) return;
+                event.preventDefault();
+                endDateInputRef.current?.focus();
+            }}
+            size="review"
+            layout="question"
+            title={START_DATE_RECORDS_TITLE}
+            description={START_DATE_RECORDS_DESCRIPTION}
+            cancelLabel="처음부터 시작"
+            onCancel={() => void retryStartDateChange("RESTART")}
+            // Starting over would delete a finalized household's signed sessions, so it only moves them.
+            cancelDisabled={isSubmitting || pendingStartDateChange?.lock.finalized === true}
+            cancelButtonDataComponent={`${base}_start-date-records-confirmation_restart`}
+            approvalLabel="모두 옮기기"
+            approvalDisabled={isSubmitting}
+            approvalButtonDataComponent={`${base}_start-date-records-confirmation_move`}
+            onApprove={() => void retryStartDateChange("MOVE")}
+        />
     );
 
     const panelFooter = panelFormActions;
@@ -3841,6 +3993,8 @@ function ClientFormContent({
                 {endDateChangeSlideDialog}
                 {endDateChangePreviewDialog}
                 {babyRetirementDialog}
+                {contractInfoChangeConfirmationDialog}
+                {recordDocumentChangeConfirmationDialog}
                 {startDateStartedConfirmationDialog}
                 {startDateRecordsConfirmationDialog}
             </>
@@ -3869,6 +4023,8 @@ function ClientFormContent({
             {endDateChangeSlideDialog}
             {endDateChangePreviewDialog}
             {babyRetirementDialog}
+            {contractInfoChangeConfirmationDialog}
+            {recordDocumentChangeConfirmationDialog}
             {startDateStartedConfirmationDialog}
             {startDateRecordsConfirmationDialog}
         </>

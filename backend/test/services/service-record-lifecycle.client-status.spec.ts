@@ -134,7 +134,7 @@ describe("ServiceRecordLifecycleService client status reconciliation", () => {
         expect(prisma.$transaction).toHaveBeenCalledTimes(1);
         expect(client.updateMany).toHaveBeenCalledTimes(1);
         expect(client.updateMany).toHaveBeenCalledWith({
-            where: { id: clientId, branchId, serviceStatus: "active", deletedAt: null },
+            where: expect.objectContaining({ id: clientId, branchId, serviceStatus: "active", deletedAt: null }),
             data: { serviceStatus: "completed" },
         });
         expect(transaction.service_record_case.update.mock.invocationCallOrder[0])
@@ -146,7 +146,7 @@ describe("ServiceRecordLifecycleService client status reconciliation", () => {
         expect(updated.completedAt).toEqual(new Date(now));
     });
 
-    it("returns an overdue client to active when its completed case is reopened", async () => {
+    it("keeps an overdue client completed when its completed case is reopened", async () => {
         const { service, client } = setup({
             completedAt: date("2026-12-04"),
             caseStatus: CASE_STATUS.READY_TO_FINALIZE,
@@ -158,11 +158,7 @@ describe("ServiceRecordLifecycleService client status reconciliation", () => {
         const updated = await service.recompute(caseId);
 
         expect(updated.completedAt).toBeNull();
-        expect(client.updateMany).toHaveBeenCalledTimes(1);
-        expect(client.updateMany).toHaveBeenCalledWith({
-            where: { id: clientId, branchId, serviceStatus: "completed", deletedAt: null },
-            data: { serviceStatus: "active" },
-        });
+        expect(client.updateMany).not.toHaveBeenCalled();
     });
 
     it("leaves the client active when another countable case is still open", async () => {
@@ -172,7 +168,8 @@ describe("ServiceRecordLifecycleService client status reconciliation", () => {
 
         expect(updated.completedAt).toEqual(new Date(now));
         expect(client.findFirst).toHaveBeenCalledTimes(1);
-        expect(transaction.service_record_case.findMany).toHaveBeenCalledTimes(1);
+        expect(transaction.service_record_case.findMany).toHaveBeenCalledTimes(2);
+        expect(transaction.service_record_case.findMany).toHaveBeenNthCalledWith(1, { where: { branchId, clientId }, select: { id: true } });
         expect(client.updateMany).not.toHaveBeenCalled();
     });
 
@@ -218,7 +215,8 @@ describe("ServiceRecordLifecycleService client status reconciliation", () => {
         await expect(service.recompute(caseId)).resolves.toMatchObject({ completedAt: new Date(now) });
 
         expect(transaction.service_record_case.update).toHaveBeenCalledTimes(1);
-        expect(transaction.service_record_case.findMany).not.toHaveBeenCalled();
+        expect(transaction.service_record_case.findMany).toHaveBeenCalledTimes(1);
+        expect(transaction.service_record_case.findMany).toHaveBeenCalledWith({ where: { branchId, clientId }, select: { id: true } });
     });
 
     it("updates the case without reconciling when client.updateMany is missing", async () => {
@@ -254,7 +252,7 @@ describe("ServiceRecordLifecycleService client status reconciliation", () => {
 
         expect(client.updateMany).toHaveBeenCalledTimes(1);
         expect(client.updateMany).toHaveBeenCalledWith({
-            where: { id: clientId, branchId, serviceStatus: "completed", deletedAt: null },
+            where: expect.objectContaining({ id: clientId, branchId, serviceStatus: "completed", deletedAt: null }),
             data: { serviceStatus: "waiting" },
         });
     });
@@ -269,7 +267,7 @@ describe("ServiceRecordLifecycleService client status reconciliation", () => {
         expect(prisma.client.updateMany).not.toHaveBeenCalled();
         expect(client.updateMany).toHaveBeenCalledTimes(1);
         expect(client.updateMany).toHaveBeenCalledWith({
-            where: { id: clientId, branchId, serviceStatus: "active", deletedAt: null },
+            where: expect.objectContaining({ id: clientId, branchId, serviceStatus: "active", deletedAt: null }),
             data: { serviceStatus: "completed" },
         });
     });

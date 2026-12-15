@@ -2369,6 +2369,7 @@ export const ContractCreationForm = ({
             <Button
               type="button"
               variant="neutral"
+              className="text-v3-text-secondary"
               data-component="desktop_contracts_creation_client-diff-dialog_contract-only"
               onClick={() => resolveClientDiffDecision("contract-only")}
             >

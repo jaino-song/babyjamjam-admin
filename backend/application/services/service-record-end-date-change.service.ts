@@ -97,7 +97,12 @@ export class ServiceRecordEndDateChangeService {
         const endDate = endDateOnlyTarget(input);
         if (!endDate) return false;
 
-        const { classification } = await this.classifyInTransaction(tx, input, endDate);
+        const { classification, finalizedCases } = await this.classifyInTransaction(tx, input, endDate);
+        const requestedEnd = endDate.toISOString().slice(0, 10);
+        if (classification.refusalCode === "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION"
+            && finalizedCases.some(({ sessionDates }) => sessionDates.some((date) => date > requestedEnd))) {
+            throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION"));
+        }
         return classification.kind !== "NONE";
     }
 

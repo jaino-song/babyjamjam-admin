@@ -1029,72 +1029,83 @@ it("shows the stale message and refetches the client on a 409 for expectedAlloca
   expect(store.getState().name).toBe("테스트 고객");
 });
 
-async function openStartDateRetryForAllocation(client = confirmed()) {
-  mockUpdateClient.mockRejectedValueOnce({
-    response: {
-      status: 409,
-      data: {
-        ...createProblemDetails({ code: "SERVICE_RECORD_START_DATE_LOCKED", requestId: "req-allocation-lock" }),
-        startDateLock: { serviceStarted: true, recordedSessionCount: 0 },
+describe("start-date retries with allocation", () => {
+  beforeEach(() => {
+    // The started question is shown only while the saved service is running.
+    jest.useFakeTimers({
+      now: new Date("2026-11-05T12:00:00+09:00"),
+      doNotFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "queueMicrotask", "setImmediate", "clearImmediate", "nextTick"],
+    });
+  });
+  afterEach(() => jest.useRealTimers());
+
+  async function openStartDateRetryForAllocation(client = confirmed()) {
+    mockUpdateClient.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: {
+          ...createProblemDetails({ code: "SERVICE_RECORD_START_DATE_LOCKED", requestId: "req-allocation-lock" }),
+          startDateLock: { serviceStarted: true, recordedSessionCount: 0 },
+        },
       },
-    },
+    });
+    await open(client);
+    go(1);
+    choose(provider(1), "15");
+    go(2);
+    choose(field("startDate"), "2026-11-03");
+    choose(field("endDate"), "2026-11-16");
+    save();
+    return screen.findByRole("dialog", { name: "서비스 시작 후 변경" });
+  }
+
+  it("retries a start-date lock with the providers body intact", async () => {
+    const modal = await openStartDateRetryForAllocation();
+    expect(dto()).toMatchObject({
+      providers: [{ slot: 0, employeeId: 11 }, { slot: 1, employeeId: 15 }],
+      expectedAllocationVersion: "opening-version",
+      expectedEndDate: "2026-11-13",
+      startDate: "2026-11-03",
+    });
+    fireEvent.click(within(modal).getByRole("button", { name: "진행" }));
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(2));
+    expect(mockUpdateClient.mock.calls[1][0]).toEqual({ id: 7, dto: { ...dto(), startDateChangeMode: "CONFIRM_STARTED" } });
   });
-  await open(client);
-  go(1);
-  choose(provider(1), "15");
-  go(2);
-  choose(field("startDate"), "2026-11-03");
-  choose(field("endDate"), "2026-11-16");
-  save();
-  return screen.findByRole("dialog", { name: "서비스 시작 후 변경" });
-}
 
-it("retries a start-date lock with the providers body intact", async () => {
-  const modal = await openStartDateRetryForAllocation();
-  expect(dto()).toMatchObject({
-    providers: [{ slot: 0, employeeId: 11 }, { slot: 1, employeeId: 15 }],
-    expectedAllocationVersion: "opening-version",
-    expectedEndDate: "2026-11-13",
-    startDate: "2026-11-03",
+  it("refuses an oversized start-date retry and closes the confirmation", async () => {
+    allocationBodySizeCheck.mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const dialog = await openStartDateRetryForAllocation(quadruplets());
+    expect(mockUpdateClient).toHaveBeenCalledTimes(1);
+    expect(allocationBodySizeCheck).toHaveBeenCalledTimes(1);
+    expect(allocationBodySizeCheck).toHaveBeenNthCalledWith(1, dto());
+    fireEvent.click(within(dialog).getByRole("button", { name: "진행" }));
+
+    await expectSizeRefusal(1);
+    expect(screen.queryByRole("dialog", { name: "서비스 시작 후 변경" })).not.toBeInTheDocument();
+    expect(allocationBodySizeCheck).toHaveBeenCalledTimes(2);
+    expect(allocationBodySizeCheck).toHaveBeenNthCalledWith(2, { ...dto(), startDateChangeMode: "CONFIRM_STARTED" });
   });
-  fireEvent.click(within(modal).getByRole("button", { name: "진행" }));
-  await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(2));
-  expect(mockUpdateClient.mock.calls[1][0]).toEqual({ id: 7, dto: { ...dto(), startDateChangeMode: "CONFIRM_STARTED" } });
-});
 
-it("refuses an oversized start-date retry and closes the confirmation", async () => {
-  allocationBodySizeCheck.mockReturnValueOnce(false).mockReturnValueOnce(true);
-  const dialog = await openStartDateRetryForAllocation(quadruplets());
-  expect(mockUpdateClient).toHaveBeenCalledTimes(1);
-  expect(allocationBodySizeCheck).toHaveBeenCalledTimes(1);
-  expect(allocationBodySizeCheck).toHaveBeenNthCalledWith(1, dto());
-  fireEvent.click(within(dialog).getByRole("button", { name: "진행" }));
+  it("maps a rejected start-date retry to the submitted secondary provider field", async () => {
+    const modal = await openStartDateRetryForAllocation();
+    const data = createProblemDetails({
+      code: "VALIDATION_FAILED",
+      requestId: "req-allocation-retry",
+      outcome: "NOT_APPLIED",
+      errors: [{
+        pointer: "/providers/1/employeeId",
+        code: "INVALID_VALUE",
+        detail: "보조 제공인력 배정을 확인해 주세요.",
+        location: "body",
+      }],
+    });
+    mockUpdateClient.mockRejectedValueOnce({ response: { status: 400, data } });
+    fireEvent.click(within(modal).getByRole("button", { name: "진행" }));
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(2));
 
-  await expectSizeRefusal(1);
-  expect(screen.queryByRole("dialog", { name: "서비스 시작 후 변경" })).not.toBeInTheDocument();
-  expect(allocationBodySizeCheck).toHaveBeenCalledTimes(2);
-  expect(allocationBodySizeCheck).toHaveBeenNthCalledWith(2, { ...dto(), startDateChangeMode: "CONFIRM_STARTED" });
-});
-
-it("maps a rejected start-date retry to the submitted secondary provider field", async () => {
-  const modal = await openStartDateRetryForAllocation();
-  const data = createProblemDetails({
-    code: "VALIDATION_FAILED",
-    requestId: "req-allocation-retry",
-    outcome: "NOT_APPLIED",
-    errors: [{
-      pointer: "/providers/1/employeeId",
-      code: "INVALID_VALUE",
-      detail: "보조 제공인력 배정을 확인해 주세요.",
-      location: "body",
-    }],
+    const secondary = await screen.findByRole("combobox", { name: "보조 제공인력 1" });
+    expect(secondary).toHaveAccessibleDescription("허용되지 않는 값이에요.");
   });
-  mockUpdateClient.mockRejectedValueOnce({ response: { status: 400, data } });
-  fireEvent.click(within(modal).getByRole("button", { name: "진행" }));
-  await waitFor(() => expect(mockUpdateClient).toHaveBeenCalledTimes(2));
-
-  const secondary = await screen.findByRole("combobox", { name: "보조 제공인력 1" });
-  expect(secondary).toHaveAccessibleDescription("허용되지 않는 값이에요.");
 });
 
 it("returns to the allocation field without sending a PATCH when a version is missing", async () => {

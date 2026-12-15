@@ -76,8 +76,14 @@ jest.mock("@/components/app/mobile-redesign/MessageTriggerList", () => ({
 }));
 
 jest.mock("@/components/app/mobile-redesign/MessageTriggerEditor", () => ({
-  MessageTriggerEditor: ({ "data-component": dataComponent }: { "data-component": string }) => (
-    <div data-component={dataComponent}>규칙 편집 화면</div>
+  MessageTriggerEditor: ({ "data-component": dataComponent, onDirtyChange }: {
+    "data-component": string;
+    onDirtyChange: (dirty: boolean) => void;
+  }) => (
+    <>
+      <div data-component={dataComponent}>규칙 편집 화면</div>
+      <button type="button" onClick={() => onDirtyChange(true)}>규칙 수정</button>
+    </>
   ),
 }));
 
@@ -208,6 +214,20 @@ describe("MessagesTriggersPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "자동 전송 목록으로 돌아가기" }));
 
     expect(mockBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks in one paragraph before leaving a dirty rule", () => {
+    mockRules = [createRule()];
+    mockSearchParams = new URLSearchParams({ item: "rule-1" });
+    render(<MessagesTriggersPage />);
+    fireEvent.click(screen.getByRole("button", { name: "규칙 수정" }));
+    fireEvent.click(screen.getByRole("button", { name: "자동 전송 목록으로 돌아가기" }));
+
+    const dialog = screen.getByRole("dialog", { name: "변경 내용을 취소할까요?" });
+    expect(dialog).toHaveAccessibleDescription("저장하지 않은 변경 내용은 취소됩니다. 변경 내용을 취소할까요?");
+    expect(screen.getByText("저장하지 않은 변경 내용은 취소됩니다. 변경 내용을 취소할까요?")).toHaveClass("text-balance");
+    expect(mockBack).not.toHaveBeenCalled();
+    expect(mockReplace).not.toHaveBeenCalled();
   });
 
   it.each(["new", "rule-1"])(

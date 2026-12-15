@@ -22,6 +22,7 @@ const slideStart = "2026-04-01";
 function sourceFor(caseId: string, startDate: string | null = "2026-04-03", hasDay = false) {
     return {
         caseId,
+        caseVersion: 3,
         startDate,
         requiredSessionCount: 20,
         sessions: hasDay ? [{ sessionIndex: 1, serviceDate: startDate, locked: false }] : [],
@@ -70,10 +71,15 @@ describe("ServiceRecordEndDateChangeService", () => {
                 },
                 liveSchedule: null,
                 babies: [],
-                cases: sources.map(({ caseId }) => ({ caseId, status: "IN_PROGRESS", babyId: null, documentsBlockTrim: false, submittedDates: [] })),
+                cases: sources.map(({ caseId, caseVersion }) => ({
+                    caseId, status: "IN_PROGRESS", version: caseVersion, babyId: null, documentsBlockTrim: false,
+                    submittedDates: [], sessionDates: [],
+                })),
                 hasArchivedSubmission: false,
             },
             cases: sources.map((source) => ({ source, projection: { entries: [], blockingReasons: [], source: "legacy" } })),
+            finalizedCases: [],
+            calendar: KR_BUILTIN_CALENDAR,
         });
         return classification;
     }

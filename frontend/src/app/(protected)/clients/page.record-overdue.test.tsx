@@ -46,6 +46,14 @@ const client: Client = {
   ],
 };
 const overdueLabel = "제공기록지가 완료되지 않았습니다";
+const mismatchLabel = "계약서와 정보가 달라요";
+const clientWithMismatch: Client = {
+  ...client,
+  badges: [
+    ...(client.badges ?? []),
+    { key: "contract_info_mismatch", status: "review", label: "정보 불일치", tone: "warning", priority: 5 },
+  ],
+};
 const statusPath = "desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_status";
 
 afterEach(() => queryClient.clear());
@@ -65,8 +73,8 @@ function clientRow() {
   return screen.getByRole("button", { name: /고객 김하늘/ });
 }
 
-it("replaces the status badge and overflow with a caution symbol that still selects the row", () => {
-  renderPage({ ...client, serviceRecordOverdue: true });
+it("shows only the overdue triangle when the contract info also mismatches and still selects the row", () => {
+  renderPage({ ...clientWithMismatch, serviceRecordOverdue: true });
 
   const row = clientRow();
   const symbol = within(row).getByRole("img", { name: overdueLabel });
@@ -76,6 +84,7 @@ it("replaces the status badge and overflow with a caution symbol that still sele
   expect(symbol).toHaveTextContent(/^$/);
   expect(symbol.parentElement).toHaveAttribute("data-component", statusPath);
   expect(symbol.parentElement?.children).toHaveLength(1);
+  expect(within(row).queryByRole("img", { name: mismatchLabel })).not.toBeInTheDocument();
   expect(row.querySelector('[data-slot="status-badge"]')).not.toBeInTheDocument();
   expect(within(row).queryByText(/^\+\d+$/)).not.toBeInTheDocument();
 
@@ -84,12 +93,24 @@ it("replaces the status badge and overflow with a caution symbol that still sele
   expect(row).toHaveAttribute("aria-pressed", "true");
 });
 
-it("shows only the period-mismatch warning when both flags are true", () => {
-  renderPage({ ...client, servicePeriodMismatch: true, serviceRecordOverdue: true });
+it("shows the ClientListStatus mismatch icon and badge overflow when only the contract info mismatches", () => {
+  renderPage(clientWithMismatch);
+
+  const row = within(clientRow());
+  const icon = row.getByRole("img", { name: mismatchLabel });
+  const status = icon.closest('[data-source-component="ClientListStatus"]');
+  expect(status).toHaveAttribute("data-component", `${statusPath}_badges`);
+  expect(status).toContainElement(row.getByText("+2"));
+  expect(row.queryByRole("img", { name: overdueLabel })).not.toBeInTheDocument();
+});
+
+it("shows only the period-mismatch warning when all three signals apply", () => {
+  renderPage({ ...clientWithMismatch, servicePeriodMismatch: true, serviceRecordOverdue: true });
 
   const row = within(clientRow());
   expect(row.getByRole("img", { name: "서비스 기간 밖에 기록된 회차가 있어요" })).toBeInTheDocument();
   expect(row.queryByRole("img", { name: overdueLabel })).not.toBeInTheDocument();
+  expect(row.queryByRole("img", { name: mismatchLabel })).not.toBeInTheDocument();
 });
 
 it("keeps the same badge and overflow markup when the overdue flag is false or absent", () => {
@@ -98,7 +119,7 @@ it("keeps the same badge and overflow markup when the overdue flag is false or a
   function expectExistingStatus() {
     const row = clientRow();
     expect(within(row).getByText("진행중")).toHaveAttribute("data-slot", "status-badge");
-    expect(within(row).getByText("+1")).toHaveAttribute("data-component", `${statusPath}-more`);
+    expect(within(row).getByText("+1")).toHaveAttribute("data-component", `${statusPath}_badges_more`);
     expect(within(row).queryByRole("img", { name: overdueLabel })).not.toBeInTheDocument();
     return row.outerHTML;
   }

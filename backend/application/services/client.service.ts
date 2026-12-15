@@ -24,6 +24,7 @@ import {
 import { resolveEformsignDocDisplayStatus } from "application/utils/eformsign-doc-display-status";
 import { findMissingServiceRecordAlertsWithProgress } from "application/policies/missing-service-record-alert.policy";
 import { EformsignDocumentSnapshotService } from "application/services/eformsign-document-snapshot.service";
+import { ClientNoteService, type ContractInfoSnapshot } from "application/services/client-note.service";
 import {
     configuredServiceRecordTemplateIds,
     isServiceRecordEformsignDocument,
@@ -52,6 +53,7 @@ import {
     PRE_BOOKING_REPLACEMENT_REFUSAL_DETAIL,
     resolveSavedServiceStatus,
 } from "application/usecases/client/client-write-validation";
+import { requestedClientDurationChange } from "application/usecases/client/client-write-normalization";
 import {
     assertEmployeeAssignmentShape,
     assertStaffEligibility,
@@ -82,6 +84,7 @@ import {
     CLIENT_REPOSITORY,
     ClientListSummary,
     ClientListTab,
+    clientListTabWhere,
     getClientListDateRanges,
     getEffectiveClientServiceStatus,
     IClientRepository,
@@ -96,9 +99,8 @@ import {
     type DashboardDueInfo,
 } from "domain/utils/dashboard-due-window";
 import { PrismaService } from "infrastructure/database/prisma.service";
-import { loadClientRecordCompletion } from "infrastructure/database/utils/client-record-completion.loader";
+import { loadClientRecordCompletion, loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
 import {
-    computeServiceStatus,
     isAutomaticServiceStatusTransitionAllowed,
     resolveClientServiceState,
     SERVICE_STATUS,
@@ -121,7 +123,11 @@ import {
 import { MessageTriggerService } from "./message-trigger.service";
 import { MessageAutomationIntentService } from "./message-automation-intent.service";
 import { ServiceRecordLinkService } from "./service-record-link.service";
-import { IMMUTABLE_FINALIZATION_STATUSES, ServiceRecordLifecycleService } from "./service-record-lifecycle.service";
+import {
+    IMMUTABLE_FINALIZATION_STATUSES,
+    SERVICE_RECORD_CASE_STATUS,
+    ServiceRecordLifecycleService,
+} from "./service-record-lifecycle.service";
 import {
     hasAuthoritativeServiceRecordCount,
     isOutOfPeriodDay,
@@ -136,6 +142,7 @@ import { MessageAutomationBranchLockService } from "./message-automation-branch-
 import {
     manualScheduleConflict,
     persistReevaluationIntents,
+    writeClientSchedulePeriod,
 } from "./service-record-schedule-realignment.service";
 import { AgentAutomationRecordStoreService } from "../agent/agent-automation-record-store.service";
 import { CLIENT_AUTOMATION_IMPACT, type ClientAutomationImpactPort } from "domain/ports/client-automation-impact.port";
@@ -200,7 +207,13 @@ export type DocumentStatusType = 'created' | 'opened' | 'completed' | 'requested
 // deleted/no document at all) is a dead document and falls back to the "발송 필요" check.
 // `voided` (계약 파기) is dead too: it is deliberately absent from this set.
 const ACTIVE_DOCUMENT_STATUSES = new Set<DocumentStatusType>(["created", "requested", "revoke_requested", "opened", "completed"]);
-export type ClientBadgeKey = "contract_required" | "contract_status" | "breast_pump" | "service_status" | "care_center";
+export type ClientBadgeKey =
+    | "contract_info_mismatch"
+    | "contract_required"
+    | "contract_status"
+    | "breast_pump"
+    | "service_status"
+    | "care_center";
 export type ClientBadgeTone = "danger" | "success" | "primary" | "warning" | "neutral";
 export type ClientBadgeStatus =
     | "active"
@@ -257,8 +270,12 @@ export interface ClientWithEmployees extends Partial<ClientAllocationProjection>
     latestContractDocumentId?: string | null;
     badges: ClientBadge[];
     actionRequired: ClientActionRequired | null;
-    /** 서비스 기록이 확정 단계라 시작일·종료일·서비스 기간을 바꿀 수 없어요. */
+    /** 제공기록지 문서를 만드는 몇 초 동안이라 시작일·종료일·서비스 기간을 잠시 바꿀 수 없어요. */
     serviceRecordPeriodLocked?: boolean;
+    /** 제공기록지가 확정 단계예요. 시작일을 옮기면 제출·서명된 회차도 새 시작일로 함께 옮겨요. */
+    serviceRecordFinalized?: boolean;
+    /** 제공기록지 전자문서가 기관 검토 중이거나 완료됐어요. 이름·시작일·종료일을 고쳐도 그 문서는 바뀌지 않아요. */
+    serviceRecordCompleted?: boolean;
     /** 기간 밖에 제출됐고 아직 유지하지 않은 회차가 있는 편집 가능 기록지가 있어요. */
     servicePeriodMismatch: boolean;
     /** 종료일이 지났는데 제공기록지가 모두 제출되지 않았어요 (상태는 진행중으로 남아요). */
@@ -339,6 +356,7 @@ export class ClientService {
         @Optional() private readonly agentAutomationRecordStore?: AgentAutomationRecordStoreService,
         @Optional() private readonly messageAutomationBranchLockService?: MessageAutomationBranchLockService,
         @Optional() private readonly serviceRecordStartDateChangeService?: ServiceRecordStartDateChangeService,
+        @Optional() private readonly clientNoteService?: ClientNoteService,
         @Optional() private readonly adminAudit?: AdminAuditEventWriter,
         @Optional() private readonly serviceRecordEndDateChangeService?: ServiceRecordEndDateChangeService,
     ) {}
@@ -1072,7 +1090,61 @@ export class ClientService {
         return this.computeContractActionRequired(params, calendar);
     }
 
+    /**
+     * A completed contract can no longer change, so an edit to a field the contract
+     * holds leaves the two apart. Keep that on a client note for the 정보 불일치 badge.
+     */
+    private async recordContractInfoChangeInTransaction(
+        transaction: Prisma.TransactionClient,
+        branchid: string,
+        clientId: number,
+        before: ContractInfoSnapshot,
+        actorUserId: string | null | undefined,
+    ): Promise<void> {
+        if (!this.clientNoteService) return;
+        const after = await this.readContractInfoInTransaction(transaction, clientId);
+        if (!after) return;
+        const latestContract = (await findLatestContractSignalsByClientId(
+            transaction,
+            configuredServiceRecordTemplateIds(this.configService),
+            [clientId],
+        )).get(clientId);
+        await this.clientNoteService.recordContractInfoChangeInTransaction(transaction, {
+            branchId: branchid,
+            clientId,
+            latestContract,
+            before,
+            after,
+            actorUserId,
+        });
+    }
+
+    /** The client's contract fields (eformsign prefill) as stored inside the caller's transaction. */
+    private async readContractInfoInTransaction(
+        transaction: Prisma.TransactionClient,
+        clientId: number,
+    ): Promise<ContractInfoSnapshot | null> {
+        if (typeof transaction.client?.findUnique !== "function") return null;
+        return transaction.client.findUnique({
+            where: { id: clientId },
+            select: {
+                name: true,
+                phone: true,
+                address: true,
+                birthday: true,
+                startDate: true,
+                endDate: true,
+                duration: true,
+                fullPrice: true,
+                grant: true,
+                actualPrice: true,
+            },
+        });
+    }
+
     private buildClientBadges(params: {
+        /** An open note says the client's info changed after its current contract was completed. */
+        contractInfoMismatch?: boolean;
         contractActionRequired: ClientActionRequired | null;
         /** The current contract is 040/045 (철회 요청됨): still live, cancellation only requested. */
         contractRevokeRequested: boolean;
@@ -1081,6 +1153,18 @@ export class ClientService {
         careCenter: boolean | null;
     }): ClientBadge[] {
         const badges: ClientBadge[] = [];
+
+        // First, so the list card shows its warning icon in the status slot: the
+        // completed contract can no longer change and staff must check it by hand.
+        if (params.contractInfoMismatch) {
+            badges.push({
+                key: "contract_info_mismatch",
+                status: "review",
+                label: "정보 불일치",
+                tone: "warning",
+                priority: 5,
+            });
+        }
 
         if (params.contractActionRequired) {
             badges.push({
@@ -1756,6 +1840,17 @@ export class ClientService {
         return snapshot ? Object.assign(client, allocationProjection(snapshot)) : client;
     }
 
+    private async attachUpdatedClient(branchId: string, client: ClientEntity) {
+        const [{ finalizedClientIds, completedClientIds }, allocation] = await Promise.all([
+            this.loadClientServiceRecordStatus([client.id]),
+            this.attachAllocation(branchId, client),
+        ]);
+        return Object.assign(allocation, {
+            serviceRecordFinalized: finalizedClientIds.has(client.id),
+            serviceRecordCompleted: completedClientIds.has(client.id),
+        });
+    }
+
     async findAll(branchid: string): Promise<ClientWithEmployees[]> {
         const clients = await this.listClientsUsecase.execute(branchid);
         return this.attachEmployeesToClients(clients, branchid);
@@ -1807,6 +1902,7 @@ export class ClientService {
     }
 
     async findByFilter(branchid: string, filter: string): Promise<ClientWithEmployees[]> {
+        const now = new Date();
         let clients: ClientEntity[];
 
         switch (filter) {
@@ -1819,7 +1915,8 @@ export class ClientService {
             case 'ending-soon':
                 clients = await this.clientRepository.findEndingWithinDays(
                     branchid,
-                    FILTER_DAYS_THRESHOLD
+                    FILTER_DAYS_THRESHOLD,
+                    now,
                 );
                 break;
             case 'incomplete-contracts':
@@ -1840,7 +1937,24 @@ export class ClientService {
                 clients = [];
         }
 
-        return this.attachEmployeesToClients(clients, branchid);
+        return this.attachEmployeesToClients(clients, branchid, { now });
+    }
+
+    private async loadClientServiceRecordStatus(clientIds: number[]) {
+        const cases = await this.prismaService.service_record_case.findMany({
+            where: { clientId: { in: clientIds }, status: { in: [...IMMUTABLE_FINALIZATION_STATUSES] } },
+            select: { clientId: true, status: true },
+        });
+        const clientIdsWithCaseStatus = (...statuses: string[]) => new Set(cases
+            .filter(record => statuses.length === 0 || statuses.includes(record.status))
+            .map(record => record.clientId));
+        return {
+            periodLockedClientIds: clientIdsWithCaseStatus(SERVICE_RECORD_CASE_STATUS.FINALIZING),
+            finalizedClientIds: clientIdsWithCaseStatus(),
+            completedClientIds: clientIdsWithCaseStatus(
+                SERVICE_RECORD_CASE_STATUS.DOCUMENTS_CREATED, SERVICE_RECORD_CASE_STATUS.COMPLETED,
+            ),
+        };
     }
 
     /**
@@ -1875,15 +1989,14 @@ export class ClientService {
         const schedulesById = new Map(schedules.map(s => [s.id, s]));
         const allocations = await loadClientAllocations(this.prismaService, branchid, clientIds);
 
-        // 확정 단계 서비스 기록은 계약 기간을 바꿀 수 없으니 고객 목록과 같은 조회 범위에서 한 번에 확인해요.
-        const finalizedServiceRecordCases = await this.prismaService.service_record_case.findMany({
-            where: { clientId: { in: clientIds }, status: { in: [...IMMUTABLE_FINALIZATION_STATUSES] } },
-            select: { clientId: true },
-        });
-        const periodLockedClientIds = new Set(finalizedServiceRecordCases.map(record => record.clientId));
+        const { periodLockedClientIds, finalizedClientIds, completedClientIds } =
+            await this.loadClientServiceRecordStatus(clientIds);
 
         // 현재 페이지 고객의 계약 문서만 한 번에 조회하고, 고객별 최신 상태를 사용한다.
         const latestContractMap = await this.findLatestContractByClientId(clientIds);
+        const contractInfoMismatchClientIds = await this.clientNoteService
+            ?.findContractInfoMismatchClientIds(this.prismaService, latestContractMap)
+            ?? new Set<number>();
 
         // Display-only: the cached branch calendar is enough for badges and period warnings.
         const calendar = await this.holidayCalendar.forBranch(branchid);
@@ -1937,6 +2050,7 @@ export class ClientService {
                 now,
             };
             const badges = this.buildClientBadges({
+                contractInfoMismatch: contractInfoMismatchClientIds.has(client.id),
                 contractActionRequired: this.computeContractActionRequired(contractSignals, calendar),
                 contractRevokeRequested: documentStatus === "revoke_requested",
                 serviceStatus: computedStatus,
@@ -1981,6 +2095,8 @@ export class ClientService {
                     badges,
                     actionRequired,
                     serviceRecordPeriodLocked: periodLockedClientIds.has(client.id),
+                    serviceRecordFinalized: finalizedClientIds.has(client.id),
+                    serviceRecordCompleted: completedClientIds.has(client.id),
                     servicePeriodMismatch: periodMismatchClientIds.has(client.id),
                     serviceRecordOverdue: serviceState.serviceRecordOverdue,
                     ...(allocation ? allocationProjection(allocation) : {}),
@@ -2242,7 +2358,10 @@ export class ClientService {
             allowHolidayService: boolean;
         };
     }, beforeWrite?: (transaction: Prisma.TransactionClient) => Promise<void>,
-    legacyRecordBinding?: { selection: LegacyRecordBinding; actor: ServiceRecordAdminActor }): Promise<ClientEntity> {
+    legacyRecordBinding?: { selection: LegacyRecordBinding; actor: ServiceRecordAdminActor }): Promise<ClientEntity & {
+        serviceRecordFinalized: boolean;
+        serviceRecordCompleted: boolean;
+    }> {
         // Keep invalid phone input from reaching lifecycle/provider work or a
         // transaction that could partially mutate schedule state.
         assertClientPhoneInput(params.phone);
@@ -2286,7 +2405,7 @@ export class ClientService {
             if (existingPhone) {
                 await this.linkContractDocumentsByPhone(branchid, existingClient, existingPhone);
             }
-            return this.attachAllocation(branchid, existingClient);
+            return this.attachUpdatedClient(branchid, existingClient);
         }
         if (decided && !this.serviceRecordEndDateChangeService) {
             throw new InternalServerErrorException(uncertainProblemBody("INTERNAL_ERROR"));
@@ -2420,6 +2539,7 @@ export class ClientService {
         let assignmentIntentAt: Date | undefined;
         let identicalAllocationRetry = false;
         let configuredPreBooking = false;
+        let clientLatched = false;
 
         const writeTransaction = async (transaction: Prisma.TransactionClient): Promise<void> => {
             if (params.eDocId !== undefined) await this.lockPointerWriteClients(transaction, branchid, id, [], [], params.eDocId);
@@ -2551,14 +2671,13 @@ export class ClientService {
                 suppliedServiceStatus: params.serviceStatus,
             });
             const lockedHasDateUpdate = params.startDate !== undefined || params.endDate !== undefined;
-            const savedServiceStatus = lockedHasDateUpdate
-                ? computeServiceStatus(
-                    validatedServiceStatus ?? currentClient.serviceStatus ?? null,
-                    lockedMergedServicePeriod.startDate,
-                    lockedMergedServicePeriod.endDate,
-                    currentClient.bookingConfirmedAt ?? null,
-                )
-                : validatedServiceStatus;
+            const savedServiceStatus = lockedHasDateUpdate || validatedServiceStatus !== undefined
+                ? await loadClientServiceStatus(transaction, branchid, id, {
+                    ...lockedMergedServicePeriod,
+                    serviceStatus: validatedServiceStatus ?? currentClient.serviceStatus ?? null,
+                    bookingConfirmedAt: currentClient.bookingConfirmedAt,
+                })
+                : undefined;
             const lockedDerivedDuration = deriveClientDuration(
                 lockedMergedServicePeriod.startDate,
                 lockedMergedServicePeriod.endDate,
@@ -2597,14 +2716,10 @@ export class ClientService {
                     : undefined;
             if (legacyRecordBinding) {
                 const completion = (await loadClientRecordCompletion(transaction, branchid, [currentClient.id])).get(currentClient.id) ?? "none";
+                const serviceState = resolveClientServiceState(currentClient, completion);
                 if (
                     lockedClient?.branchId !== branchid
-                    || resolveClientServiceState({
-                        serviceStatus: currentClient.serviceStatus ?? null,
-                        startDate: currentClient.startDate,
-                        endDate: currentClient.endDate,
-                        bookingConfirmedAt: currentClient.bookingConfirmedAt,
-                    }, completion).status !== SERVICE_STATUS.ACTIVE
+                    || (serviceState.status !== SERVICE_STATUS.ACTIVE && !serviceState.serviceRecordOverdue)
                     || (savedServiceStatus !== undefined && savedServiceStatus !== currentClient.serviceStatus)
                     || (startDateUpdate !== undefined && startDateUpdate?.getTime() !== currentClient.startDate?.getTime())
                     || (endDateUpdate !== undefined && endDateUpdate?.getTime() !== currentClient.endDate?.getTime())
@@ -2620,7 +2735,7 @@ export class ClientService {
                     clientId: id,
                     startDate: startDateUpdate,
                     endDate: endDateUpdate,
-                    duration,
+                    duration: requestedClientDurationChange(currentClient.duration, params.duration),
                     startDateChangeMode: params.startDateChangeMode,
                 }, transaction);
             if (startDateChangeDecision && !this.serviceRecordStartDateChangeService) {
@@ -2809,9 +2924,7 @@ export class ClientService {
                 await this.agentAutomationRecordStore?.appendScheduleWriteFence(transaction, {
                     ...scope, mutationId: ordinaryMutationId, scheduleIds: [currentSchedule.id],
                 });
-                await transaction.employee_schedule.updateMany({
-                    where: { ...scope, id: currentSchedule.id }, data: alignment,
-                });
+                await writeClientSchedulePeriod(transaction, scope, currentSchedule.id, alignment);
                 if (!configuredPreBooking && !allocation) {
                     await persistReevaluationIntents(transaction, {
                         ...scope, scheduleIds: [currentSchedule.id], intentAt: new Date(),
@@ -2892,6 +3005,11 @@ export class ClientService {
             };
             const reevaluationScheduleIds: (number | null)[] = [];
             const deferDateIntents = !!startDateChangeDecision && configured && !!allocation && !allocation.unchanged;
+            const previousServiceDays = {
+                allowSaturdayService: currentClient.allowSaturdayService,
+                allowSundayService: currentClient.allowSundayService,
+                allowHolidayService: currentClient.allowHolidayService,
+            };
             const serviceDays = mergeServiceDayPolicy(currentClient, params);
             let finalPeriod = requestedPeriod;
             if (!deferDateIntents) await writeClientFields();
@@ -2899,9 +3017,11 @@ export class ClientService {
                 ? await this.serviceRecordStartDateChangeService?.applyInTransaction(transaction, {
                     ...scope,
                     decision: startDateChangeDecision,
+                    datePolicy: resolved?.kind === "SLIDE" ? "consecutive" : "slide",
                     newStartDate: startDateUpdate ?? null,
                     actorUserId: params.actorUserId,
                     calendar,
+                    previousServiceDays,
                     ...(resolved?.kind === "SLIDE" ? {
                         validateCorrectedPeriods: (periods) =>
                             assertCorrectedSchedulePeriodsDoNotOverlap(transaction, { ...scope, periods }),
@@ -2959,9 +3079,15 @@ export class ClientService {
             }
             // Service-day flags follow the ordinary lifecycle sync; existing session
             // dates and any explicitly supplied end date are not re-laid.
-            const syncedRecords = (lockedBinding
-                ? await this.serviceRecordLifecycleService?.ensureAllForClient(id, transaction, calendar, lockedBinding.caseId)
-                : await this.serviceRecordLifecycleService?.ensureAllForClient(id, transaction, calendar)) ?? [];
+            let recordBecameComplete = false;
+            const deferCompletion = () => { recordBecameComplete = true; };
+            const syncedRecords = (await this.serviceRecordLifecycleService?.ensureAllForClient(
+                id, transaction, calendar, lockedBinding?.caseId, deferCompletion,
+            )) ?? [];
+            // Lifecycle sync leaves finalized cases alone, so a date edit moves them here.
+            if (lockedHasDateUpdate) {
+                await this.serviceRecordLifecycleService?.syncFinalizedPeriods?.(id, transaction, branchid);
+            }
             for (const record of syncedRecords) {
                 const required = resolved?.sessionCounts.get(record.id)
                     ?? startDateChange?.restoreByCase?.get(record.id)
@@ -2971,7 +3097,9 @@ export class ClientService {
                         where: { id: record.id, branchId: branchid },
                         data: { requiredSessionCount: required },
                     });
-                    await this.serviceRecordLifecycleService?.recompute(record.id, transaction, calendar);
+                    await this.serviceRecordLifecycleService?.recompute(record.id, transaction, calendar, {
+                        preserveVersion: false, onFirstCompletion: deferCompletion,
+                    });
                 }
             }
             if (
@@ -2993,6 +3121,10 @@ export class ClientService {
                     });
                 }
             }
+            await this.recordContractInfoChangeInTransaction(transaction, branchid, id, currentClient, params.actorUserId);
+            if (recordBecameComplete) {
+                clientLatched = await this.serviceRecordLifecycleService?.applyCompletionInTransaction(transaction, scope) ?? false;
+            }
             await this.serviceRecordLinkService?.recordClientTransitionInTransaction?.(transaction, branchid, id, priorStatusInputs);
         };
 
@@ -3002,6 +3134,7 @@ export class ClientService {
             await this.prismaService.$transaction(writeTransaction);
         }
 
+        if (clientLatched) await this.serviceRecordLifecycleService?.dispatchCompletionMessages(branchid, id);
         if (replacedScheduleId !== null) {
             await this.revokeServiceRecordLinkAfterCommit(id, replacedScheduleId);
         }
@@ -3009,7 +3142,7 @@ export class ClientService {
         if (!updatedClient) {
             throw new NotFoundException(clientCodeOnlyProblemBody("RESOURCE_NOT_FOUND", "고객을 찾을 수 없습니다."));
         }
-        if (identicalAllocationRetry) return this.attachAllocation(branchid, updatedClient);
+        if (identicalAllocationRetry) return this.attachUpdatedClient(branchid, updatedClient);
         const updatedPhone = normalizePhone(updatedClient.phone);
         if (updatedPhone) {
             await this.linkContractDocumentsByPhone(branchid, updatedClient, updatedPhone);
@@ -3049,7 +3182,7 @@ export class ClientService {
             }
         }
         await this.recheckRecordLinkTransition(branchid, id, priorStatusInputs, updatedClient);
-        return this.attachAllocation(branchid, updatedClient);
+        return this.attachUpdatedClient(branchid, updatedClient);
     }
 
     /**
@@ -3103,11 +3236,13 @@ export class ClientService {
      * Sets serviceStatus to 'terminated' and ends the service immediately
      * @param clientId - The client ID
      * @param reason - Optional termination reason for logging
+     * @param actorUserId - Who terminated, recorded on a contract-info note
      */
     async terminateService(
         branchid: string,
         clientId: number,
-        reason?: string
+        reason?: string,
+        actorUserId?: string | null,
     ): Promise<ClientEntity> {
         const client = await this.findClientByIdUsecase.execute(branchid, clientId);
         if (!client) {
@@ -3168,11 +3303,20 @@ export class ClientService {
             }, transaction);
             const before = this.serviceRecordLinkService?.recordClientTransitionInTransaction
                 ? await this.clientRepository.findByIdForUpdate(branchid, clientId, transaction) : null;
+            // Termination moves the end date, a contract field: a completed
+            // contract gets the same note as an edit-form change.
+            const contractInfoBefore = this.clientNoteService
+                ? await this.readContractInfoInTransaction(transaction, clientId) ?? client : null;
             const updated = await this.updateClientUsecase.execute(branchid, clientId, {
                 serviceStatus: SERVICE_STATUS.TERMINATED,
                 endDate: terminationEndDate,
             }, transaction, calendar);
             if (before) await this.serviceRecordLinkService?.recordClientTransitionInTransaction(transaction, branchid, clientId, before);
+            if (contractInfoBefore) {
+                await this.recordContractInfoChangeInTransaction(
+                    transaction, branchid, clientId, contractInfoBefore, actorUserId,
+                );
+            }
             const snapshot = (await loadClientAllocations(transaction, branchid, [clientId])).get(clientId);
             const currentSchedule = snapshot?.employeeSchedules[0];
             if (currentSchedule) await closeScheduleAllocation(transaction, { branchId: branchid, clientId }, currentSchedule.id);
@@ -3456,12 +3600,9 @@ export class ClientService {
             if (lockedClient.serviceStatus !== SERVICE_STATUS.REPLACEMENT_REQUESTED) {
                 throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
             }
-            const computedStatus = computeServiceStatus(
-                null,
-                lockedClient.startDate,
-                lockedClient.endDate,
-                lockedClient.bookingConfirmedAt,
-            );
+            const computedStatus = await loadClientServiceStatus(transaction, branchid, clientId, {
+                ...lockedClient, serviceStatus: null,
+            });
             const updated = await this.updateClientUsecase.execute(branchid, clientId, {
                 serviceStatus: computedStatus,
             }, transaction, calendar);
@@ -3564,7 +3705,10 @@ export class ClientService {
                 where: { id: clientId, branchId: branchid },
                 data: {
                     bookingConfirmedAt: now,
-                    serviceStatus: computeServiceStatus(null, lockedClient.startDate, lockedClient.endDate, now, now),
+                    serviceStatus: await loadClientServiceStatus(transaction, branchid, clientId, {
+                        startDate: lockedClient.startDate, endDate: lockedClient.endDate,
+                        serviceStatus: null, bookingConfirmedAt: now,
+                    }, now),
                 },
             });
             if (updateResult.count === 0) {
@@ -3872,13 +4016,12 @@ export class ClientService {
                 OR: [
                     { serviceStatus: SERVICE_STATUS.REPLACEMENT_REQUESTED },
                     {
-                        OR: [
-                            { serviceStatus: null },
-                            { serviceStatus: { notIn: [SERVICE_STATUS.COMPLETED, SERVICE_STATUS.TERMINATED, SERVICE_STATUS.REPLACEMENT_REQUESTED] } },
-                        ],
-                        bookingConfirmedAt: { not: null },
                         startDate: startDateBound,
-                        AND: [{ OR: [{ endDate: null }, { endDate: { gte: todayStart } }] }],
+                        endDate: { gte: todayStart },
+                        OR: [
+                            clientListTabWhere(SERVICE_STATUS.WAITING, branchid, todayStart),
+                            clientListTabWhere(SERVICE_STATUS.ACTIVE, branchid, todayStart),
+                        ],
                     },
                 ],
             },
