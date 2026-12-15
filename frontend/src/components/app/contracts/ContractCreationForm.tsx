@@ -1397,6 +1397,13 @@ export const ContractCreationForm = ({
   }개 입력됨`;
   const canSelectVoucherDuration = Boolean(voucherType && voucherPriceInfos.length > 0);
   const hasVoucherPricingSelection = Boolean(voucherType && voucherDuration);
+  const voucherDurationOptions = voucherPriceInfos.map((price) => ({
+    value: String(price.duration),
+    label: `${price.duration}일`,
+  }));
+  if (voucherDuration && !voucherDurationOptions.some(({ value }) => value === voucherDuration)) {
+    voucherDurationOptions.push({ value: voucherDuration, label: `${voucherDuration}일` });
+  }
 
   // 기존 고객을 골라 저장값이 있을 때만 필드별 힌트와 저장값 placeholder를 보여줘요. 새 고객·자동 등록 고객·고객 미선택이면 없어요.
   const registeredSnapshot = clientId !== null && registeredBaseline?.id === clientId
@@ -1960,10 +1967,7 @@ export const ContractCreationForm = ({
                 aria-describedby={getSlotDescribedBy(voucherDurationMessage, "contract-creation-voucher-duration-message", "duration")}
                 aria-invalid={voucherDurationMessage ? true : undefined}
                 placeholder={registeredPlaceholder("duration", t(locale, "price-info-msg.duration-label"), (duration) => `${duration}일`)}
-                options={voucherPriceInfos.map((v) => ({
-                  value: String(v.duration),
-                  label: `${v.duration}일`,
-                }))}
+                options={voucherDurationOptions}
               />
             </div>
           </div>

@@ -1986,7 +1986,7 @@ function ClientFormContent({
 
     const areaFieldMessage = withGuidance(null, AREA_FIELD_GUIDANCE);
     const areaMessageId = `clients-form-${surface}-area-helper`;
-    const durationFieldMessage: FieldMessageView | null = !formData.voucherClient && isOutOfPocketPriceError
+    const durationFieldMessage: FieldMessageView | null = !isCut && !formData.voucherClient && isOutOfPocketPriceError
         ? { tone: "error", text: OUT_OF_POCKET_PRICE_ERROR }
         : null;
     const durationMessageId = `clients-form-${surface}-duration-helper`;

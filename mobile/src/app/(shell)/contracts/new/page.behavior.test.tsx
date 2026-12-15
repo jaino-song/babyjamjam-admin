@@ -42,6 +42,7 @@ const defaultClients = [{
 } as Client];
 let mockClients = defaultClients;
 let mockAreaTemplates: Array<{ areaId: string; templateName: string }> = [];
+let mockVoucherPrices: Array<{ duration: string; fullPrice: number; grant: number; actualPrice: number }> = [];
 
 jest.mock("@/hooks/useBusinessDayCalendar");
 
@@ -59,7 +60,7 @@ jest.mock("@/stores/form-store", () => ({
 
 jest.mock("@/hooks", () => ({
   useVoucherYears: () => ({ data: [2026] }),
-  useVoucherPriceInfos: () => ({ data: [] }),
+  useVoucherPriceInfos: (type: string) => ({ data: type === "A가1형" ? mockVoucherPrices : [] }),
   useAreaTemplates: () => ({ data: mockAreaTemplates }),
   useAllVoucherPrices: () => ({ data: [] }),
 }));
@@ -304,6 +305,7 @@ beforeEach(() => {
   mockUseFormStore.mockReset();
   mockClients = defaultClients;
   mockAreaTemplates = [];
+  mockVoucherPrices = [];
   installEventSourceStub();
   installFormState();
   mockCreateClient.mockResolvedValue({ id: 8 });
@@ -312,6 +314,35 @@ beforeEach(() => {
   mockAdoptDocument.mockResolvedValue({ documentId: "doc-adopted" });
   mockGenerateDocument.mockResolvedValue({ mode: { type: "01" } });
   mockSupersedeDocument.mockResolvedValue(undefined);
+});
+
+describe("stored voucher duration", () => {
+  it.each([
+    { duration: 18, options: ["", "5", "10", "15", "18", "20"] },
+    { duration: 10, options: ["", "5", "10", "15", "20"] },
+  ])("selects the stored $duration days and renders each duration once", async ({ duration, options }) => {
+    const { useFormStore } = jest.requireActual<typeof import("@/stores/form-store")>("@/stores/form-store");
+    useFormStore.getState().resetAll();
+    mockUseFormStore.mockImplementation(useFormStore);
+    const client = { ...defaultClients[0], voucherClient: true, duration };
+    mockClients = [client];
+    mockAreaTemplates = [{ areaId: "Namdonggu", templateName: "남동구 산모 계약서" }];
+    const { default: ContractCreationPage } = await import("./page");
+    const view = render(<ContractCreationPage />);
+    act(() => mockSelectClient(client.id, client));
+    fireEvent.click(screen.getByRole("button", { name: "다음" }));
+    fireEvent.click(screen.getByRole("button", { name: "다음" }));
+
+    mockVoucherPrices = ["20", "5", "15", "10"].map((days) => ({
+      duration: days, fullPrice: 100000, grant: 50000, actualPrice: 50000,
+    }));
+    view.rerender(<ContractCreationPage />);
+
+    const select = (await screen.findByRole("option", { name: "5일" })).closest("select")!;
+    expect(select).toHaveValue(String(duration));
+    expect(select.selectedOptions[0]).toHaveTextContent(`${duration}일`);
+    expect(Array.from(select.options, (option) => option.value)).toEqual(options);
+  });
 });
 
 describe("contract creation mutation lifecycle", () => {
