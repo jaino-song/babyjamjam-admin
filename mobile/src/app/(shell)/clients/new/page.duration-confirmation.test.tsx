@@ -187,6 +187,7 @@ describe("mobile client service date confirmation", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "등록" }));
     const modal = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
+    expect(within(modal).getByText("서비스 제공 일수 기준으로 서비스 기간이 맞지 않아요. 그래도 저장할까요?")).toBeVisible();
 
     expect(mockCreateClient).not.toHaveBeenCalled();
     fireEvent.click(within(modal).getByRole("button", { name: "취소" }));

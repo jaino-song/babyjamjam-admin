@@ -290,7 +290,7 @@ describe("ClientFormDialog start-date confirmation", () => {
         fireEvent.click(button("저장"));
 
         const question = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
-        expect(question).toHaveTextContent("평일 기준으로 서비스 기간이 맞지 않아요. 그래도 저장할까요?");
+        expect(question).toHaveTextContent("서비스 제공 일수 기준으로 서비스 기간이 맞지 않아요. 그래도 저장할까요?");
         expect(updateMutateAsync).not.toHaveBeenCalled();
         fireEvent.click(within(question).getByRole("button", { name: "확인" }));
         await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
