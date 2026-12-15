@@ -447,6 +447,28 @@ describe("ServiceRecordPeriodMismatchService", () => {
         expect(w.lifecycle.recompute).toHaveBeenCalledTimes(1);
     });
 
+    it("does not cut the client when fitting restores a temporarily lowered legacy count", async () => {
+        const w = world([day(6, "2026-11-16")]);
+        w.record.requiredSessionCount = 7;
+        Object.assign(w.client, {
+            duration: 7, fullPrice: "700000", grant: "0", actualPrice: "700000",
+            originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+        });
+        w.lifecycle.ensureForClient.mockImplementationOnce(async () => w.tx.service_record_case.update({
+            where: { id: caseId, branchId },
+            data: { startDate: w.client.startDate, endDate: w.client.endDate, requiredSessionCount: 6 },
+        }));
+
+        await expect(w.fit()).resolves.toMatchObject({ endDate: "2026-11-16", changed: true });
+
+        expect(w.record.requiredSessionCount).toBe(7);
+        expect(w.tx.client.updateMany).toHaveBeenCalledTimes(1);
+        expect(w.client).toMatchObject({
+            duration: 7, fullPrice: "700000", grant: "0", actualPrice: "700000",
+            originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+        });
+    });
+
     it("reuses overview's derived total when legacy N is null", async () => {
         const w = world([day(5, "2026-11-16"), day(6, "2026-11-17")]);
         w.record.requiredSessionCount = null;
@@ -464,7 +486,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
         expect(w.schedules[0]!.startDate).toEqual(date("2026-11-06"));
         expect(w.schedules[1]!.startDate).toEqual(date("2026-11-10"));
         expect(w.schedules[0]!.endDate).toEqual(date("2026-11-10"));
-        expect(w.lifecycle.ensureForClient).toHaveBeenCalledWith(clientId, w.tx, expect.anything(), expect.any(Function));
+        expect(w.lifecycle.ensureForClient).toHaveBeenCalledWith(clientId, w.tx, expect.anything(), expect.any(Function), { deferSessionCut: true });
     });
 
     it("copies the shared lock, overlap, fence, writes, lifecycle order, then syncs only after commit", async () => {
@@ -821,7 +843,7 @@ describe("ServiceRecordPeriodMismatchService", () => {
             expect(w.fence.appendScheduleWriteFence).toHaveBeenCalledWith(w.tx, expect.objectContaining({ branchId, clientId, scheduleIds: [10] }));
             expect(w.lifecycle.ensureForClient).not.toHaveBeenCalled();
             expect(w.lifecycle.ensureAllForClient).toHaveBeenCalledTimes(1);
-            expect(w.lifecycle.ensureAllForClient).toHaveBeenCalledWith(clientId, w.tx, expect.anything(), undefined, expect.any(Function));
+            expect(w.lifecycle.ensureAllForClient).toHaveBeenCalledWith(clientId, w.tx, expect.anything(), undefined, expect.any(Function), { deferSessionCut: true });
             expect(w.tx.client.updateMany.mock.invocationCallOrder[0]).toBeLessThan(w.lifecycle.ensureAllForClient.mock.invocationCallOrder[0]!);
             for (const [id, requiredSessionCount] of [[caseId, 5], [siblingId, 3]] as const) {
                 expect(w.tx.service_record_case.update).toHaveBeenCalledWith({

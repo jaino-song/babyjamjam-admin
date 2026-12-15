@@ -70,6 +70,8 @@ const no = (): boolean => false;
 const COLUMNS: Record<string, Record<string, () => unknown>> = {
     client: {
         id: nul, branchId: nul, name: nul, duration: nul, startDate: nul, endDate: nul, serviceStatus: nul,
+        fullPrice: nul, grant: nul, actualPrice: nul,
+        originalDuration: nul, originalFullPrice: nul, originalGrant: nul, originalActualPrice: nul,
         bookingConfirmedAt: nul, birthDate: nul, eDocId: nul, deletedAt: nul, fetalConfirmation: nul,
         allowSaturdayService: no, allowSundayService: no, allowHolidayService: no,
     },
@@ -164,7 +166,8 @@ type Kind = "string" | "int" | "boolean" | "datetime" | "json";
 
 const KIND_COLUMNS: Record<string, Partial<Record<Kind, string>>> = {
     client: {
-        int: "id duration", string: "branchId name serviceStatus eDocId fetalConfirmation",
+        int: "id duration originalDuration",
+        string: "branchId name serviceStatus eDocId fetalConfirmation fullPrice grant actualPrice originalFullPrice originalGrant originalActualPrice",
         datetime: "startDate endDate bookingConfirmedAt birthDate deletedAt",
         boolean: "allowSaturdayService allowSundayService allowHolidayService",
     },

@@ -14,6 +14,7 @@ import { type KrBusinessDayCalendar, UnsupportedKoreanHolidayYearError } from "d
 import { withClientServiceDays } from "domain/utils/client-service-days";
 import { serviceRecordSessionCount } from "domain/utils/service-record-session-count";
 import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
+import { readClientCaseSessionCounts, reconcileClientSessionCut } from "./client-session-cut";
 import {
     DATE_EDITABLE_FINALIZED_STATUSES,
     IMMUTABLE_FINALIZATION_STATUSES,
@@ -295,6 +296,8 @@ export class ServiceRecordPeriodMismatchService {
         for (const { schedule, data } of writes) {
             await tx.employee_schedule.updateMany({ where: { id: schedule.id, branchId, clientId }, data });
         }
+        const scope = { branchId, clientId };
+        const beforeCounts = await readClientCaseSessionCounts(tx, scope);
         await tx.client.updateMany({
             where: { id: clientId, branchId },
             data: {
@@ -313,7 +316,9 @@ export class ServiceRecordPeriodMismatchService {
         const onFirstCompletion = () => { recordBecameComplete = true; };
         const recomputeOptions = { preserveVersion: false, onFirstCompletion };
         if (household) {
-            const synced = await this.lifecycleService.ensureAllForClient(clientId, tx, calendar, undefined, onFirstCompletion);
+            const synced = await this.lifecycleService.ensureAllForClient(
+                clientId, tx, calendar, undefined, onFirstCompletion, { deferSessionCut: true },
+            );
             const previousCounts = new Map(household.syncRecords.map(({ id, requiredSessionCount }) => [id, requiredSessionCount]));
             const existingIds = new Set(household.records.map(({ id }) => id));
             const syncedTarget = previousCounts.has(record.id) ? synced.find(({ id }) => id === record.id) : undefined;
@@ -345,7 +350,9 @@ export class ServiceRecordPeriodMismatchService {
                 await this.lifecycleService.syncFinalizedPeriods(clientId, tx, branchId);
             }
         } else {
-            const syncedRecord = await this.lifecycleService.ensureForClient(clientId, tx, calendar, onFirstCompletion);
+            const syncedRecord = await this.lifecycleService.ensureForClient(
+                clientId, tx, calendar, onFirstCompletion, { deferSessionCut: true },
+            );
             if (syncedRecord && syncedRecord.requiredSessionCount !== total) {
                 await tx.service_record_case.update({
                     where: { id: record.id, branchId }, data: { requiredSessionCount: total },
@@ -361,6 +368,7 @@ export class ServiceRecordPeriodMismatchService {
             });
             if (extendEndOnly) await this.lifecycleService.recompute(record.id, tx, calendar, recomputeOptions);
         }
+        await reconcileClientSessionCut(tx, scope, beforeCounts);
         await refreshTokenExpiry(tx, branchId, record.id, newEnd, { raiseOnly: true });
         await persistReevaluationIntents(tx, { branchId, clientId, scheduleIds, intentAt: new Date() });
         if (recordBecameComplete && await this.lifecycleService.applyCompletionInTransaction(tx, { branchId, clientId })) {

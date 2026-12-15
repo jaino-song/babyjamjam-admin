@@ -197,6 +197,10 @@ export class ClientEntity {
         public allowSundayService: boolean = false,
         public allowHolidayService: boolean = false,
         public readonly copaymentReceivedDate: string | null = null,
+        public readonly originalDuration: number | null = null,
+        public readonly originalFullPrice: string | null = null,
+        public readonly originalGrant: string | null = null,
+        public readonly originalActualPrice: string | null = null,
     ) {}
 
     isGoingToCareCenter(): boolean {
@@ -376,6 +380,10 @@ export class ClientEntity {
         allowSundayService: boolean = false,
         allowHolidayService: boolean = false,
         copaymentReceivedDate: string | null = null,
+        originalDuration: number | null = null,
+        originalFullPrice: string | null = null,
+        originalGrant: string | null = null,
+        originalActualPrice: string | null = null,
     ): ClientEntity {
         return new ClientEntity(
             id,
@@ -412,6 +420,10 @@ export class ClientEntity {
             allowSundayService,
             allowHolidayService,
             copaymentReceivedDate,
+            originalDuration,
+            normalizeKoreanWon(originalFullPrice?.trim() || null),
+            normalizeKoreanWon(originalGrant?.trim() || null),
+            normalizeKoreanWon(originalActualPrice?.trim() || null),
         );
     }
 }

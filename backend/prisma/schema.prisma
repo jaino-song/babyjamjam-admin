@@ -257,6 +257,10 @@ model client {
   fullPrice              String?                   @map("full_price")
   grant                  String?
   actualPrice            String?                   @map("actual_price")
+  originalDuration       Int?                      @map("original_duration") @db.SmallInt
+  originalFullPrice      String?                   @map("original_full_price")
+  originalGrant          String?                   @map("original_grant")
+  originalActualPrice    String?                   @map("original_actual_price")
   copaymentReceivedDate  DateTime?                 @map("copayment_received_date") @db.Date
   startDate              DateTime?                 @map("start_date") @db.Date
   endDate                DateTime?                 @map("end_date") @db.Date

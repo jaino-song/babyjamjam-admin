@@ -3,6 +3,7 @@ import { ConflictException, Injectable, Logger, NotFoundException, Optional } fr
 import { Prisma } from "@prisma/client";
 
 import { AgentAutomationRecordStoreService } from "application/agent/agent-automation-record-store.service";
+import { reconcileClientSessionCut } from "./client-session-cut";
 import { applyClientServiceRecordCompletion, isCountedServiceRecordDay } from "./service-record-client-completion.service";
 import {
     CLIENT_RECORD_COMPLETION_ACTION, readClientRecordCompletionLatch,
@@ -98,6 +99,7 @@ type RecomputeOptions = {
 };
 
 type DbClient = Prisma.TransactionClient | PrismaService;
+type SessionCutOptions = { deferSessionCut?: boolean };
 type InitialSnapshotTerminalOutcomeInput = {
     branchId: string;
     documentId: string;
@@ -357,8 +359,9 @@ export class ServiceRecordLifecycleService {
         tx?: Prisma.TransactionClient,
         calendar?: KrBusinessDayCalendar,
         onFirstCompletion?: () => void,
+        options?: SessionCutOptions,
     ): Promise<ServiceRecordCaseRecord | null> {
-        const [record] = await this.ensureCases(clientId, tx, calendar, true, undefined, undefined, onFirstCompletion);
+        const [record] = await this.ensureCases(clientId, tx, calendar, true, undefined, undefined, onFirstCompletion, options);
         return record ?? null;
     }
 
@@ -368,8 +371,9 @@ export class ServiceRecordLifecycleService {
         calendar?: KrBusinessDayCalendar,
         alreadyBoundCaseId?: string,
         onFirstCompletion?: () => void,
+        options?: SessionCutOptions,
     ): Promise<ServiceRecordCaseRecord[]> {
-        return this.ensureCases(clientId, tx, calendar, false, undefined, alreadyBoundCaseId, onFirstCompletion);
+        return this.ensureCases(clientId, tx, calendar, false, undefined, alreadyBoundCaseId, onFirstCompletion, options);
     }
 
     private async ensureCases(
@@ -380,14 +384,15 @@ export class ServiceRecordLifecycleService {
         scheduleTarget?: { id: number; clientId: number; branchId: string | null },
         alreadyBoundCaseId?: string,
         onFirstCompletion?: () => void,
+        options?: SessionCutOptions,
     ): Promise<ServiceRecordCaseRecord[]> {
         if (!tx && typeof this.prisma.$transaction === "function") {
             const resolved = calendar ?? await this.resolveCalendarBeforeTransaction(clientId);
             return this.prisma.$transaction((transaction) =>
-                this.ensureForClientInTransaction(clientId, transaction, resolved, single, scheduleTarget, undefined, alreadyBoundCaseId, onFirstCompletion));
+                this.ensureForClientInTransaction(clientId, transaction, resolved, single, scheduleTarget, undefined, alreadyBoundCaseId, onFirstCompletion, options));
         }
         return this.ensureForClientInTransaction(clientId, tx, calendar, single, scheduleTarget,
-            tx && !calendar ? callPath() : undefined, alreadyBoundCaseId, onFirstCompletion);
+            tx && !calendar ? callPath() : undefined, alreadyBoundCaseId, onFirstCompletion, options);
     }
 
     /**
@@ -453,6 +458,7 @@ export class ServiceRecordLifecycleService {
         caller?: string,
         alreadyBoundCaseId?: string,
         onFirstCompletion?: () => void,
+        options?: SessionCutOptions,
     ): Promise<ServiceRecordCaseRecord[]> {
         const db = tx ?? this.prisma;
         const loadClient = () => db.client.findUnique({ where: { id: clientId }, select: lifecycleClientSelect });
@@ -527,7 +533,9 @@ export class ServiceRecordLifecycleService {
             })
             : [];
         const canCreateBabyArtifacts = !!tx && !isPreBooking && !unbound;
-        const records: ServiceRecordCaseRecord[] = [];
+        let records: ServiceRecordCaseRecord[] = [];
+        const beforeCounts = options?.deferSessionCut ? null
+            : new Map(existing.map(({ id, requiredSessionCount }) => [id, requiredSessionCount]));
         const latched = Boolean(await readClientRecordCompletionLatch(db, scope));
         let becameComplete = false;
         for (const target of targets) {
@@ -562,9 +570,10 @@ export class ServiceRecordLifecycleService {
             else if (tx && await this.applyCompletionInTransaction(tx, scope)) {
                 const refreshed = await db.service_record_case.findMany({ where: { ...scope, id: { in: records.map(({ id }) => id) } } });
                 const byId = new Map(refreshed.map((record) => [record.id, record]));
-                return records.map((record) => byId.get(record.id) ?? record);
+                records = records.map((record) => byId.get(record.id) ?? record);
             }
         }
+        if (beforeCounts) await reconcileClientSessionCut(db, scope, beforeCounts);
         return records;
     }
 

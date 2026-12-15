@@ -2968,7 +2968,9 @@ describe("ClientService", () => {
                 expect(prismaService.employee_schedule.update).not.toHaveBeenCalled();
                 expect(prismaService.employee_schedule.updateMany).not.toHaveBeenCalled();
                 expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledTimes(1);
-                expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(1, prismaService, expect.anything(), undefined, expect.any(Function));
+                expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(
+                    1, prismaService, expect.anything(), undefined, expect.any(Function), { deferSessionCut: true },
+                );
                 expect(callOrder(prismaService.client.updateMany))
                     .toBeLessThan(callOrder(serviceRecordLifecycleService.ensureAllForClient));
             });
@@ -3342,7 +3344,7 @@ describe("ClientService", () => {
                 expect((holidayCalendar.forBranch as jest.Mock).mock.invocationCallOrder[0]!)
                     .toBeLessThan((prismaService.$transaction as jest.Mock).mock.invocationCallOrder[0]!);
                 expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(
-                    existingClient.id, expect.anything(), calendar, undefined, expect.any(Function),
+                    existingClient.id, expect.anything(), calendar, undefined, expect.any(Function), { deferSessionCut: true },
                 );
             });
 
@@ -5236,6 +5238,33 @@ describe("ClientService", () => {
                 expect(resolveInTransaction).not.toHaveBeenCalled();
             });
 
+            it("defers the cut when a start-date move restores a legacy count lowered by sync", async () => {
+                const record = { id: caseId, requiredSessionCount: 20 };
+                prismaService.service_record_case.findMany.mockImplementation(async ({ select }) =>
+                    select?.requiredSessionCount ? [{ ...record }] : []);
+                serviceRecordLifecycleService.validatePeriodChange.mockResolvedValue({
+                    ...startDateChangeDecision, mode: "MOVE",
+                });
+                applyInTransaction.mockResolvedValue({ restoreRequiredSessionCount: 20 });
+                serviceRecordLifecycleService.ensureAllForClient.mockImplementation(async () => {
+                    record.requiredSessionCount = 18;
+                    return [{ ...record }];
+                });
+                prismaService.service_record_case.update.mockImplementation(async ({ data }) => Object.assign(record, data));
+
+                await withEndDateChange.update(branchId, 1, { startDate: "2026-04-01", startDateChangeMode: "MOVE" });
+
+                expect(serviceRecordLifecycleService.ensureAllForClient).toHaveBeenCalledWith(
+                    1, prismaService, expect.anything(), undefined, expect.any(Function), { deferSessionCut: true },
+                );
+                expect(prismaService.service_record_case.update).toHaveBeenCalledWith({
+                    where: { id: caseId, branchId }, data: { requiredSessionCount: 20 },
+                });
+                expect(record.requiredSessionCount).toBe(20);
+                expect(prismaService.client.updateMany).toHaveBeenCalledTimes(1);
+                expect(prismaService.client.updateMany.mock.calls[0]![0].data).not.toHaveProperty("originalDuration");
+            });
+
             it("accepts a slid end before the stored start", async () => {
                 const startDate = new Date("2026-03-06");
                 const endDate = "2026-04-02";
@@ -5609,6 +5638,87 @@ describe("ClientService", () => {
                     });
                     expect(serviceRecordLifecycleService.recompute).toHaveBeenCalledWith(caseId, tx, KR_BUILTIN_CALENDAR, expect.objectContaining({ onFirstCompletion: expect.any(Function) }));
                     expect(applyInTransaction).not.toHaveBeenCalled();
+                });
+
+                it("writes the cut in the trim transaction after count updates and before the contract comparison", async () => {
+                    const storedClient = { ...client, branchId, fullPrice: "1000000", grant: "0", actualPrice: "1000000" };
+                    tx.client.findUnique.mockImplementation(async () => ({ ...storedClient }));
+                    const findFirst = jest.fn(async () => ({ ...storedClient }));
+                    Object.assign(tx.client, { findFirst });
+                    tx.client.updateMany.mockImplementation(async ({ data }) => {
+                        for (const [field, value] of Object.entries(data)) {
+                            if (value !== undefined) Object.assign(storedClient, { [field]: value });
+                        }
+                        return { count: 1 };
+                    });
+                    const record = { id: caseId, requiredSessionCount: 20 };
+                    tx.service_record_case.findMany.mockImplementation(async ({ select }) =>
+                        select?.requiredSessionCount ? [{ ...record }] : []);
+                    applyTrimInTransaction.mockImplementation(async () => { record.requiredSessionCount = 18; });
+                    serviceRecordLifecycleService.ensureAllForClient.mockImplementation(async () => {
+                        record.requiredSessionCount = 19;
+                        return [{ ...record }];
+                    });
+                    tx.service_record_case.update.mockImplementation(async ({ data }) => Object.assign(record, data));
+                    const recordContractInfoChangeInTransaction = jest.fn();
+                    const clientNoteService = { recordContractInfoChangeInTransaction } as unknown as ClientNoteService;
+                    withEndDateChange = createServiceWith({ clientNoteService }, { resolveInTransaction, applyTrimInTransaction });
+
+                    await withEndDateChange.update(branchId, 1, { endDate: shortEnd, endDateChange: trim });
+
+                    const cut = {
+                        duration: 18, fullPrice: "900000", grant: "0", actualPrice: "900000",
+                        originalDuration: 20, originalFullPrice: "1000000", originalGrant: "0", originalActualPrice: "1000000",
+                    };
+                    expect(tx.client.updateMany).toHaveBeenCalledTimes(2);
+                    expect(tx.client.updateMany).toHaveBeenLastCalledWith({ where: { id: 1, branchId }, data: cut });
+                    const [capture] = tx.service_record_case.findMany.mock.calls.flatMap(([args], index) =>
+                        args.select?.requiredSessionCount ? [tx.service_record_case.findMany.mock.invocationCallOrder[index]] : []);
+                    const cutOrder = tx.client.updateMany.mock.invocationCallOrder[1]!;
+                    expect(capture).toBeLessThan(applyTrimInTransaction.mock.invocationCallOrder[0]!);
+                    expect(serviceRecordLifecycleService.recompute.mock.invocationCallOrder[0]).toBeLessThan(cutOrder);
+                    expect(cutOrder).toBeLessThan(recordContractInfoChangeInTransaction.mock.invocationCallOrder[0]!);
+                    expect(recordContractInfoChangeInTransaction).toHaveBeenCalledWith(tx, expect.objectContaining({
+                        before: expect.objectContaining({ duration: 20, fullPrice: "1000000", grant: "0", actualPrice: "1000000" }),
+                        after: expect.objectContaining({ duration: 18, fullPrice: "900000", grant: "0", actualPrice: "900000" }),
+                    }));
+                    expect(recordContractInfoChangeInTransaction.mock.invocationCallOrder[0])
+                        .toBeLessThan(commitTransaction.mock.invocationCallOrder[0]!);
+                });
+
+                it.each([
+                    [slide, slideResult, shortEnd],
+                    [extend, extendResult, longEnd],
+                ] as const)("keeps days, prices and originals when a $kind keeps the stored count", async (decision, result, endDate) => {
+                    const record = { id: caseId, requiredSessionCount: 20 };
+                    tx.service_record_case.findMany.mockImplementation(async ({ select }) =>
+                        select?.requiredSessionCount ? [{ ...record }] : []);
+                    serviceRecordLifecycleService.ensureAllForClient.mockResolvedValue([record]);
+                    resolveInTransaction.mockResolvedValue(result);
+
+                    await withEndDateChange.update(branchId, 1, { endDate, endDateChange: decision });
+
+                    expect(tx.service_record_case.update).not.toHaveBeenCalled();
+                    expect(tx.client.updateMany).toHaveBeenCalledTimes(1);
+                    const data = tx.client.updateMany.mock.calls[0]![0].data;
+                    expect(data).toMatchObject({ duration: undefined, fullPrice: undefined, grant: undefined, actualPrice: undefined });
+                    expect(Object.keys(data).filter((key) => key.startsWith("original"))).toEqual([]);
+                });
+
+                it("keeps days, prices and originals when the trim reports REQUEST_CONFLICT", async () => {
+                    const record = { id: caseId, requiredSessionCount: 20 };
+                    tx.service_record_case.findMany.mockImplementation(async ({ select }) =>
+                        select?.requiredSessionCount ? [{ ...record }] : []);
+                    const conflict = new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+                    applyTrimInTransaction.mockRejectedValue(conflict);
+
+                    await expect(withEndDateChange.update(branchId, 1, { endDate: shortEnd, endDateChange: trim })).rejects.toBe(conflict);
+
+                    expect(tx.client.updateMany).toHaveBeenCalledTimes(1);
+                    const data = tx.client.updateMany.mock.calls[0]![0].data;
+                    expect(data).toMatchObject({ duration: undefined, fullPrice: undefined, grant: undefined, actualPrice: undefined });
+                    expect(Object.keys(data).filter((key) => key.startsWith("original"))).toEqual([]);
+                    expect(commitTransaction).not.toHaveBeenCalled();
                 });
 
                 it.each([
@@ -7931,6 +8041,20 @@ describe("ClientService", () => {
     });
 
     describe("findById", () => {
+        it.each([
+            [undefined, { originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null }],
+            [{
+                originalDuration: 20, originalFullPrice: "1,000,000원", originalGrant: "", originalActualPrice: "1,000,000",
+            }, {
+                originalDuration: 20, originalFullPrice: "1000000", originalGrant: null, originalActualPrice: "1000000",
+            }],
+        ])("returns the original fields in the client detail response (%j)", async (originals, expected) => {
+            const row = { ...createClientEntity(), copaymentReceivedDate: null, ...originals };
+            findClientByIdUsecase.execute.mockResolvedValue(ClientMapper.toDomain(row));
+
+            await expect(service.findById(branchId, 1)).resolves.toMatchObject(expected);
+        });
+
         it("should delegate to findClientByIdUsecase and attach employee info", async () => {
             // Arrange
             const mockClient = createClientEntity();

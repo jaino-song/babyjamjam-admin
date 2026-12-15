@@ -25,6 +25,7 @@ import { resolveEformsignDocDisplayStatus } from "application/utils/eformsign-do
 import { findMissingServiceRecordAlertsWithProgress } from "application/policies/missing-service-record-alert.policy";
 import { EformsignDocumentSnapshotService } from "application/services/eformsign-document-snapshot.service";
 import { ClientNoteService, type ContractInfoSnapshot } from "application/services/client-note.service";
+import { readClientCaseSessionCounts, reconcileClientSessionCut } from "application/services/client-session-cut";
 import {
     configuredServiceRecordTemplateIds,
     isServiceRecordEformsignDocument,
@@ -247,6 +248,10 @@ export interface ClientWithEmployees extends Partial<ClientAllocationProjection>
     fullPrice: string | null;
     grant: string | null;
     actualPrice: string | null;
+    originalDuration: number | null;
+    originalFullPrice: string | null;
+    originalGrant: string | null;
+    originalActualPrice: string | null;
     readonly copaymentReceivedDate: string | null;
     startDate: Date | null;
     endDate: Date | null;
@@ -2070,6 +2075,10 @@ export class ClientService {
                     fullPrice: client.fullPrice,
                     grant: client.grant,
                     actualPrice: client.actualPrice,
+                    originalDuration: client.originalDuration,
+                    originalFullPrice: client.originalFullPrice,
+                    originalGrant: client.originalGrant,
+                    originalActualPrice: client.originalActualPrice,
                     copaymentReceivedDate: client.copaymentReceivedDate,
                     startDate: client.startDate,
                     endDate: client.endDate,
@@ -2632,9 +2641,9 @@ export class ClientService {
             ) {
                 throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
             }
+            const scope = { branchId: branchid, clientId: id };
             const endDateChangeInput = {
-                branchId: branchid,
-                clientId: id,
+                ...scope,
                 currentClient,
                 requested,
                 calendar,
@@ -2653,6 +2662,7 @@ export class ClientService {
                 : await this.serviceRecordEndDateChangeService!.resolveInTransaction(transaction, {
                     ...endDateChangeInput, decision: params.endDateChange,
                 });
+            const beforeCounts = await readClientCaseSessionCounts(transaction, scope);
             const endDateOnly = resolved != null && resolved.kind !== "SLIDE";
             const startDateUpdate = endDateOnly ? undefined : resolved?.startDate ?? requestedStartDate;
             const endDateUpdate = requestedEndDate;
@@ -2758,7 +2768,6 @@ export class ClientService {
             const snapshot = configured || (
                 lockedClient?.fetalConfirmation === "CONFIRMED" && (legacyAllocationWrite || lockedHasDateUpdate)
             ) ? (await loadClientAllocations(transaction, branchid, [id])).get(id) : undefined;
-            const scope = { branchId: branchid, clientId: id };
             const voucherClient = params.voucherClient ?? currentClient.voucherClient;
             if (configured && !voucherClient) allocationConflict("/voucherClient");
             // Self-pay pricing leaves the confirmed household and its ownership in place.
@@ -3082,7 +3091,7 @@ export class ClientService {
             let recordBecameComplete = false;
             const deferCompletion = () => { recordBecameComplete = true; };
             const syncedRecords = (await this.serviceRecordLifecycleService?.ensureAllForClient(
-                id, transaction, calendar, lockedBinding?.caseId, deferCompletion,
+                id, transaction, calendar, lockedBinding?.caseId, deferCompletion, { deferSessionCut: true },
             )) ?? [];
             // Lifecycle sync leaves finalized cases alone, so a date edit moves them here.
             if (lockedHasDateUpdate) {
@@ -3102,6 +3111,7 @@ export class ClientService {
                     });
                 }
             }
+            await reconcileClientSessionCut(transaction, scope, beforeCounts);
             if (
                 automationImpact
                 && automationImpact.availability === "available"
