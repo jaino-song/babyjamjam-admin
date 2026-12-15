@@ -8055,17 +8055,6 @@ describe("ClientService", () => {
             await expect(service.findById(branchId, 1)).resolves.toMatchObject(expected);
         });
 
-        it("returns the signed own share stored by a cut when the grant exceeds the total", async () => {
-            const row = {
-                ...createClientEntity(), copaymentReceivedDate: null,
-                duration: 1, fullPrice: "500", grant: "1000", actualPrice: "-500",
-                originalDuration: 2, originalFullPrice: "1000", originalGrant: "2000", originalActualPrice: "0",
-            };
-            findClientByIdUsecase.execute.mockResolvedValue(ClientMapper.toDomain(row));
-
-            await expect(service.findById(branchId, 1)).resolves.toMatchObject({ actualPrice: "-500", originalActualPrice: "0" });
-        });
-
         it("should delegate to findClientByIdUsecase and attach employee info", async () => {
             // Arrange
             const mockClient = createClientEntity();

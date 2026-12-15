@@ -38,15 +38,21 @@ describe("applySessionCut", () => {
             originalDuration: 2, originalFullPrice: "9007199254740995", originalGrant: "0", originalActualPrice: "9007199254740995",
         }],
         ["grant above total", client(2, "1000", "2000", "0"), 1, {
-            duration: 1, fullPrice: "500", grant: "1000", actualPrice: "-500",
+            duration: 1, fullPrice: "500", grant: "1000", actualPrice: "0",
             originalDuration: 2, originalFullPrice: "1000", originalGrant: "2000", originalActualPrice: "0",
+        }],
+        ["grant above total, own share missing", client(2, "1000", "2000", null), 1, {
+            duration: 1, fullPrice: "500", grant: "1000", actualPrice: null,
+            originalDuration: 2, originalFullPrice: "1000", originalGrant: "2000", originalActualPrice: null,
         }],
         ["formatted total and missing share", client(20, "1,000,000", null, null), 18, {
             duration: 18, fullPrice: "1,000,000", grant: null, actualPrice: null,
             originalDuration: 20, originalFullPrice: "1,000,000", originalGrant: null, originalActualPrice: null,
         }],
     ] as const)("prorates %s and saves the raw originals", (_name, input, count, expected) => {
-        expect(applySessionCut(input, count)).toEqual(expected);
+        const result = applySessionCut(input, count);
+        expect(result).toEqual(expected);
+        expect(result?.actualPrice ?? "").not.toMatch(/^-/);
     });
 
     it.each([

@@ -35,8 +35,10 @@ export function applySessionCut(client: SessionCutFields, newCount: number): Ses
 
     const fullPrice = prorate(originals.originalFullPrice, client.fullPrice);
     const grant = prorate(originals.originalGrant, client.grant);
-    const actualPrice = isNumericAmount(fullPrice) && isNumericAmount(grant)
-        ? (BigInt(fullPrice) - BigInt(grant)).toString()
+    const numericFullPrice = isNumericAmount(fullPrice) ? BigInt(fullPrice) : null;
+    const numericGrant = isNumericAmount(grant) ? BigInt(grant) : null;
+    const actualPrice = numericFullPrice !== null && numericGrant !== null && numericGrant <= numericFullPrice
+        ? (numericFullPrice - numericGrant).toString()
         : prorate(originals.originalActualPrice, client.actualPrice);
 
     return { ...originals, duration: newCount, fullPrice, grant, actualPrice };

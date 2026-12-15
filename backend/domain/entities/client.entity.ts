@@ -385,11 +385,6 @@ export class ClientEntity {
         originalGrant: string | null = null,
         originalActualPrice: string | null = null,
     ): ClientEntity {
-        // A session cut can store a negative own share when the grant exceeds the total.
-        const storedActualPrice = actualPrice?.trim() || null;
-        const normalizedActualPrice = originalDuration !== null && storedActualPrice && /^-[1-9]\d*$/.test(storedActualPrice)
-            ? storedActualPrice
-            : normalizeKoreanWon(storedActualPrice);
         return new ClientEntity(
             id,
             name,
@@ -403,7 +398,7 @@ export class ClientEntity {
             // was not entered; preserve that absence instead of inventing zero.
             normalizeKoreanWon(fullPrice?.trim() || null),
             normalizeKoreanWon(grant?.trim() || null),
-            normalizedActualPrice,
+            normalizeKoreanWon(actualPrice?.trim() || null),
             startDate,
             endDate,
             careCenter,
