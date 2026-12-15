@@ -115,3 +115,71 @@ it("linked contract projection remains alongside pending entries", () => {
   expect(screen.getAllByText("서비스 계약서").length).toBeGreaterThan(0);
   expect(screen.getByText("계약서 A")).toBeInTheDocument();
 });
+
+describe("client detail service cut values", () => {
+  const nonVoucher = { ...client, duration: 18, fullPrice: "900000", grant: "0", actualPrice: "900000" };
+
+  function serviceRow(label: string) {
+    const card = screen.getByRole("heading", { name: "서비스 정보" }).parentElement!;
+    const row = Array.from(card.children).find((child) => child.firstChild?.textContent === label);
+    if (!row) throw new Error(`Missing service row ${label}`);
+    return row;
+  }
+
+  function expectCut(label: string, before: string, after: string, rowName: string) {
+    const row = serviceRow(label);
+    const original = row.querySelector('[data-slot="original"]');
+    const current = row.querySelector('[data-slot="current"]');
+    const base = `mobile_clients_detail-sheet_content_tab-panel_basic_service-card_${rowName}_value_session-cut`;
+    expect(original?.parentElement).toHaveAttribute("data-component", base);
+    expect(original?.parentElement).toHaveAttribute("data-source-component", "SessionCutValue");
+    expect(original).toHaveAttribute("data-component", `${base}_original`);
+    expect(current).toHaveAttribute("data-component", `${base}_current`);
+    expect(original).toHaveClass("text-v3-text-muted", "line-through");
+    expect(original?.textContent).toBe(`변경 전 ${before}`);
+    expect(current?.textContent).toBe(`변경 후 ${after}`);
+  }
+
+  it("shows cut days and changed amounts while leaving the zero grant plain", () => {
+    mount({ activeTab: "basic", client: {
+      ...nonVoucher, originalDuration: 20, originalFullPrice: "1000000", originalGrant: "0", originalActualPrice: "1000000",
+    } });
+
+    expectCut("서비스 기간", "20일", "18일", "service-period");
+    expect(serviceRow("서비스 기간")).toHaveTextContent("20일 → 변경 후 18일");
+    expectCut("총 서비스 금액", "1,000,000원", "900,000원", "full-price");
+    expectCut("본인부담금", "1,000,000원", "900,000원", "actual-price");
+    expect(serviceRow("정부지원금").textContent).toBe("정부지원금0원");
+    expect(serviceRow("정부지원금").querySelector('[data-slot="original"]')).toBeNull();
+  });
+
+  it("shows all three original voucher amounts and their current values", () => {
+    mount({ activeTab: "basic", client: {
+      ...client, voucherClient: true, type: "A통합1형", duration: 14, fullPrice: "2049600", grant: "1216133", actualPrice: "833467",
+      originalDuration: 15, originalFullPrice: "2196000", originalGrant: "1303000", originalActualPrice: "893000",
+    } });
+
+    expectCut("서비스 기간", "15일", "14일", "service-period");
+    expectCut("총 서비스 금액", "2,196,000원", "2,049,600원", "full-price");
+    expectCut("정부지원금", "1,303,000원", "1,216,133원", "grant");
+    expectCut("본인부담금", "893,000원", "833,467원", "actual-price");
+  });
+
+  it("keeps the exact plain row text for a client without originals", () => {
+    const { container } = mount({ activeTab: "basic", client: nonVoucher });
+
+    expect(container.querySelector('[data-slot="original"]')).toBeNull();
+    expect(serviceRow("서비스 기간").textContent).toBe("서비스 기간18일");
+    expect(serviceRow("총 서비스 금액").textContent).toBe("총 서비스 금액900,000원");
+    expect(serviceRow("정부지원금").textContent).toBe("정부지원금0원");
+    expect(serviceRow("본인부담금").textContent).toBe("본인부담금900,000원");
+  });
+
+  it("keeps the total plain when only the original duration is known", () => {
+    mount({ activeTab: "basic", client: { ...nonVoucher, originalDuration: 20, originalFullPrice: null } });
+
+    expectCut("서비스 기간", "20일", "18일", "service-period");
+    expect(serviceRow("총 서비스 금액").textContent).toBe("총 서비스 금액900,000원");
+    expect(serviceRow("총 서비스 금액").querySelector('[data-slot="original"]')).toBeNull();
+  });
+});

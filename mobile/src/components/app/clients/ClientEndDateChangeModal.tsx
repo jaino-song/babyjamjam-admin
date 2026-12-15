@@ -6,6 +6,7 @@ import type { ClientEndDateChangePreview } from "@babyjamjam/shared/types/servic
 import { weekdayIndex } from "@/components/app/holidays/holiday-format";
 import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
 import { InfoRow } from "@/components/app/v3/InfoRow";
+import { formatPrice } from "./SessionCutValue";
 import type { PendingClientEndDateChange } from "./use-client-end-date-change";
 
 interface ClientEndDateChangeModalProps {
@@ -56,22 +57,41 @@ function getRows(answer: ClientEndDateChangePreview): Row[] {
         { slot: "period", label: "서비스 기간", before: formatPeriod(before), after: formatPeriod(after) },
     ];
     const preview = answer.preview;
-    if (answer.kind !== "TRIM" || !preview) return rows;
+    if (answer.kind !== "TRIM") return rows;
 
-    if (preview.removedSessionIndexes?.length) {
-        if (preview.sessionCount) {
+    if (preview?.removedSessionIndexes?.length && preview.sessionCount) {
+        rows.push({
+            slot: "session-count", label: "회차 수",
+            before: `${preview.sessionCount.before}회`, after: `${preview.sessionCount.after}회`,
+        });
+    }
+
+    const cut = answer.sessionCut;
+    if (cut) {
+        if (cut.duration.before !== cut.duration.after) {
             rows.push({
-                slot: "session-count", label: "회차 수",
-                before: `${preview.sessionCount.before}회`, after: `${preview.sessionCount.after}회`,
+                slot: "service-days", label: "서비스 일수",
+                before: `${cut.duration.before}일`, after: `${cut.duration.after}일`,
             });
         }
+        const amountRows = [
+            { ...cut.fullPrice, slot: "full-price", label: "총 서비스 금액" },
+            { ...cut.grant, slot: "grant", label: "정부지원금" },
+            { ...cut.actualPrice, slot: "actual-price", label: "본인부담금" },
+        ];
+        for (const { before, after, slot, label } of amountRows) {
+            if (before !== after) rows.push({ slot, label, before: formatPrice(before), after: formatPrice(after) });
+        }
+    }
+
+    if (preview?.removedSessionIndexes?.length) {
         const dates = new Map(preview.before.sessions.map(({ sessionIndex, serviceDate }) => [sessionIndex, serviceDate]));
         for (const index of [...preview.removedSessionIndexes].sort((a, b) => a - b)) {
             rows.push({ slot: `removed-session-${index}`, text: `${index}회차 ${formatRemovedDate(dates.get(index))} 삭제` });
         }
     }
 
-    for (const sibling of preview.household?.records ?? []) {
+    for (const sibling of preview?.household?.records ?? []) {
         if (sibling.edited !== false || !sibling.removedSessionIndexes?.length) continue;
         const { caseId, babyName } = sibling.record;
         const label = `${babyName?.trim() || "다른 아기"} 기록지`;
