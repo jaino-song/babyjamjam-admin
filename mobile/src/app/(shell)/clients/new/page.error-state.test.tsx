@@ -63,7 +63,10 @@ jest.mock("@/providers/LocaleProvider", () => ({
 }));
 
 jest.mock("@/lib/i18n/translations", () => ({
-  t: (_locale: string, key: string) => {
+  t: (locale: string, key: string) => {
+    if (key.startsWith("validation.")) {
+      return jest.requireActual("@/lib/i18n/translations").t(locale, key);
+    }
     const labels: Record<string, string> = {
       "clients.form.name": "이름",
       "clients.form.phone": "연락처",
@@ -196,6 +199,25 @@ function validationProblem() {
   });
 }
 
+async function getLinkAfterFailedCreate(field: "endDate" | "name") {
+  mockCreateClient.mockRejectedValueOnce({
+    response: {
+      status: 400,
+      data: createProblemDetails({
+        code: "VALIDATION_FAILED",
+        requestId: "request-bjj-704-wizard-jump",
+        outcome: "NOT_APPLIED",
+        errors: [{ pointer: `/${field}`, code: "REQUIRED", detail: "Required", location: "body" }],
+      }),
+    },
+  });
+  renderCreate();
+  clickSubmit();
+  return screen.findByRole("link", {
+    name: field === "endDate" ? /^종료일:/ : /^이름:/,
+  });
+}
+
 describe("mobile client wizard mutation error presentation", () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -238,6 +260,69 @@ describe("mobile client wizard mutation error presentation", () => {
     );
     expect(getPhoneInput()).toHaveAttribute("aria-invalid", "true");
     expect(getPhoneInput()).toHaveValue(initialForm.phone);
+  });
+
+  it.each([
+    ["address", "주소", "주소를 입력해 주세요"],
+    ["name", "이름", "이름을 입력해 주세요"],
+  ] as const)("blocks a forward error link when %s is cleared and follows it after correction", async (field, label, message) => {
+    const endDateLink = await getLinkAfterFailedCreate("endDate");
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    const input = screen.getByRole("textbox", { name: new RegExp(`^${label}`) });
+    expect(input).toHaveValue(initialForm[field]);
+    fireEvent.change(input, { target: { value: "" } });
+
+    fireEvent.click(endDateLink);
+
+    expect(screen.getByRole("heading", { name: "기본 정보" })).toBeVisible();
+    expect(useClientWizardStore.getState().currentStep).toBe(0);
+    expect(input).toHaveAccessibleDescription(message);
+    expect(input).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "등록" })).not.toBeInTheDocument();
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(input, { target: { value: initialForm[field] } });
+    fireEvent.click(endDateLink);
+
+    const endDate = await screen.findByRole("textbox", { name: "종료일" });
+    await waitFor(() => expect(endDate).toHaveFocus());
+    expect(useClientWizardStore.getState().currentStep).toBe(2);
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the skipped allocation step and focuses its error when allocation is invalid", async () => {
+    const endDateLink = await getLinkAfterFailedCreate("endDate");
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    fireEvent.click(screen.getByRole("tab", { name: "바우처 고객" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "바우처 유형" }), {
+      target: { value: "B가2형" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    expect(screen.getByRole("heading", { name: "기본 정보" })).toBeVisible();
+
+    fireEvent.click(endDateLink);
+
+    expect(screen.getByRole("heading", { name: "서비스 설정" })).toBeVisible();
+    expect(useClientWizardStore.getState().currentStep).toBe(1);
+    const voucherType = screen.getByRole("combobox", { name: "바우처 유형" });
+    expect(voucherType).toHaveAccessibleDescription("해당 연도에 등록된 바우처 유형을 선택해 주세요.");
+    await waitFor(() => expect(voucherType).toHaveFocus());
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
+  });
+
+  it("follows a backward error link even when the current step is invalid", async () => {
+    const nameLink = await getLinkAfterFailedCreate("name");
+    const endDate = screen.getByRole("textbox", { name: "종료일" });
+    fireEvent.change(endDate, { target: { value: "2026-09-01" } });
+    expect(endDate).toHaveValue("2026-09-01");
+
+    fireEvent.click(nameLink);
+
+    const nameInput = await screen.findByRole("textbox", { name: /^이름/ });
+    await waitFor(() => expect(nameInput).toHaveFocus());
+    expect(useClientWizardStore.getState().currentStep).toBe(0);
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
   });
 
   it.each([

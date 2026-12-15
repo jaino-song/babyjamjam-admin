@@ -1958,27 +1958,27 @@ export default function NewClientPage() {
   const focusWizardField = (fieldId: ClientWizardFieldId) => {
     // A fixed-count reduction has no numeric control. The fetal type drives its count.
     if (fieldId === "babyCount" && resolvedDraft.minimumCount === undefined) fieldId = "fetalType";
-    const focusTarget = () => {
-      const element = document.getElementById(fieldId);
-      const target = element?.matches("input,select,button,textarea,[tabindex]")
-        ? element
-        : element?.querySelector<HTMLElement>("input,select,button,textarea,[tabindex]");
-      if (target?.matches(":disabled")) {
-        const row = target.closest<HTMLElement>('[data-slot="form-row"]');
-        window.setTimeout(() => row?.focus(), 0);
-      } else {
-        target?.focus();
-      }
-    };
 
     const targetStep = getClientWizardFieldStep(fieldId);
-    if (targetStep !== activeStep) {
-      setCurrentStep(targetStep);
-      window.setTimeout(focusTarget, 0);
-      return;
+    const sourceStep = Math.min(useClientWizardStore.getState().currentStep, WIZARD_STEPS.length - 1);
+    // Mark a skipped step current before validation to prevent recursive allocation validation.
+    for (let step = sourceStep; step < targetStep; step += 1) {
+      if (step > sourceStep) setCurrentStep(step);
+      if (!validateStep(step)) return;
     }
+    if (targetStep !== sourceStep) setCurrentStep(targetStep);
 
-    focusTarget();
+    const focusTarget = () => {
+      const selector = "input,select,button,textarea,[tabindex]";
+      const element = document.getElementById(fieldId);
+      const target = element?.matches(selector) ? element : element?.querySelector<HTMLElement>(selector);
+      if (!target?.matches(":disabled")) return target?.focus();
+      const row = target.closest<HTMLElement>('[data-slot="form-row"]');
+      window.setTimeout(() => row?.focus(), 0);
+    };
+
+    if (targetStep !== activeStep) window.setTimeout(focusTarget, 0);
+    else focusTarget();
   };
 
   const goBackToClients = () => {
