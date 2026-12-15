@@ -199,7 +199,12 @@ function validationProblem() {
   });
 }
 
-async function getLinkAfterFailedCreate(field: "endDate" | "name") {
+async function getLinkAfterFailedCreate(field: "endDate" | "fullPrice" | "name") {
+  const linkNames = {
+    endDate: /^종료일:/,
+    fullPrice: /^총 서비스 금액:/,
+    name: /^이름:/,
+  };
   mockCreateClient.mockRejectedValueOnce({
     response: {
       status: 400,
@@ -213,9 +218,7 @@ async function getLinkAfterFailedCreate(field: "endDate" | "name") {
   });
   renderCreate();
   clickSubmit();
-  return screen.findByRole("link", {
-    name: field === "endDate" ? /^종료일:/ : /^이름:/,
-  });
+  return screen.findByRole("link", { name: linkNames[field] });
 }
 
 describe("mobile client wizard mutation error presentation", () => {
@@ -288,6 +291,31 @@ describe("mobile client wizard mutation error presentation", () => {
     const endDate = await screen.findByRole("textbox", { name: "종료일" });
     await waitFor(() => expect(endDate).toHaveFocus());
     expect(useClientWizardStore.getState().currentStep).toBe(2);
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks a forward error link to the middle step until the address is corrected", async () => {
+    const fullPriceLink = await getLinkAfterFailedCreate("fullPrice");
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    fireEvent.click(screen.getByRole("button", { name: "이전" }));
+    const address = screen.getByRole("textbox", { name: /^주소/ });
+    fireEvent.change(address, { target: { value: "" } });
+
+    fireEvent.click(fullPriceLink);
+
+    expect(useClientWizardStore.getState().currentStep).toBe(0);
+    expect(screen.getByRole("heading", { name: "기본 정보" })).toBeVisible();
+    expect(address).toHaveAccessibleDescription("주소를 입력해 주세요");
+    expect(address).toHaveFocus();
+    expect(mockCreateClient).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(address, { target: { value: initialForm.address } });
+    fireEvent.click(fullPriceLink);
+
+    expect(useClientWizardStore.getState().currentStep).toBe(1);
+    expect(screen.getByRole("heading", { name: "서비스 설정" })).toBeVisible();
+    const fullPrice = screen.getByRole("textbox", { name: "총 서비스 금액" });
+    await waitFor(() => expect(fullPrice).toHaveFocus());
     expect(mockCreateClient).toHaveBeenCalledTimes(1);
   });
 
