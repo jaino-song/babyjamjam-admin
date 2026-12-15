@@ -237,6 +237,15 @@ export class MockClientRepository implements IClientRepository {
             client.birthDate,
             client.phoneNormalized,
             client.bookingConfirmedAt,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            client.originalDuration,
+            client.originalFullPrice,
+            client.originalGrant,
+            client.originalActualPrice,
         );
         this.clients.set(id, newClient);
         return newClient;
