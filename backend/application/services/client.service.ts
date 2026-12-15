@@ -92,6 +92,7 @@ import {
 } from "domain/repositories/client.repository.interface";
 import { EformsignApiDocumentResponse } from "domain/repositories/eformsign.client.interface";
 import { normalizeClientPricing } from "domain/services/client-pricing";
+import { changedSessionCutFields } from "domain/services/client-session-cut";
 import { isoDateInKorea, type KrBusinessDayCalendar } from "domain/utils/business-days";
 import { withClientServiceDays } from "domain/utils/client-service-days";
 import {
@@ -2549,11 +2550,12 @@ export class ClientService {
         let identicalAllocationRetry = false;
         let configuredPreBooking = false;
         let clientLatched = false;
+        const deferClaimForCutCheck = hasPricingUpdate || decided;
 
         const writeTransaction = async (transaction: Prisma.TransactionClient): Promise<void> => {
             if (params.eDocId !== undefined) await this.lockPointerWriteClients(transaction, branchid, id, [], [], params.eDocId);
             // Internal callers can claim their source decision atomically with a valid write.
-            if (!preflightPeriodError) await beforeWrite?.(transaction);
+            if (!preflightPeriodError && !deferClaimForCutCheck) await beforeWrite?.(transaction);
             // Always serialize client-owned service-record state before any
             // update write. The policy rereads historical schedules after the
             // client lock and locks their complete employee union, plus any
@@ -2581,6 +2583,7 @@ export class ClientService {
                         phone: true,
                         type: true,
                         duration: true,
+                        originalDuration: true,
                         fullPrice: true,
                         grant: true,
                         actualPrice: true,
@@ -2662,6 +2665,17 @@ export class ClientService {
                 : await this.serviceRecordEndDateChangeService!.resolveInTransaction(transaction, {
                     ...endDateChangeInput, decision: params.endDateChange,
                 });
+            if ((currentClient.originalDuration != null || resolved?.kind === "TRIM") && changedSessionCutFields(currentClient, {
+                duration: params.duration !== undefined ? params.duration : currentClient.duration,
+                voucherClient: params.voucherClient !== undefined ? params.voucherClient : currentClient.voucherClient,
+                type: params.type !== undefined ? params.type : currentClient.type,
+                fullPrice: params.fullPrice !== undefined ? params.fullPrice : currentClient.fullPrice,
+                grant: params.grant !== undefined ? params.grant : currentClient.grant,
+                actualPrice: params.actualPrice !== undefined ? params.actualPrice : currentClient.actualPrice,
+            }).length > 0) {
+                throw new ConflictException(codeOnlyProblemBody("CLIENT_SESSION_CUT_FIELDS_LOCKED"));
+            }
+            if (deferClaimForCutCheck) await beforeWrite?.(transaction);
             const beforeCounts = await readClientCaseSessionCounts(transaction, scope);
             const endDateOnly = resolved != null && resolved.kind !== "SLIDE";
             const startDateUpdate = endDateOnly ? undefined : resolved?.startDate ?? requestedStartDate;

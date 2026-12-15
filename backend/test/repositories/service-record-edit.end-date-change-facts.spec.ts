@@ -11,6 +11,8 @@ const end = new Date("2026-04-30T00:00:00Z");
 const client = {
     id: clientId, branchId, deletedAt: null, name: "Customer",
     duration: 20, startDate: start, endDate: end, fetalConfirmation: "CONFIRMED",
+    fullPrice: "2049600", grant: "1216133", actualPrice: "833467",
+    originalDuration: 21, originalFullPrice: "2196000", originalGrant: "1303000", originalActualPrice: "893000",
     allowSaturdayService: true, allowHolidayService: null, serviceStatus: null, eDocId: null,
 };
 const rows = [
@@ -53,7 +55,13 @@ function factsReader(
 }
 
 function expectFactsWhere(db: ReturnType<typeof factsReader>) {
-    expect(db.client.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: clientId, branchId, deletedAt: null } }));
+    expect(db.client.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: clientId, branchId, deletedAt: null },
+        select: expect.objectContaining({
+            fullPrice: true, grant: true, actualPrice: true,
+            originalDuration: true, originalFullPrice: true, originalGrant: true, originalActualPrice: true,
+        }),
+    }));
     expect(db.service_record_case.findMany).toHaveBeenCalledWith(expect.objectContaining({
         where: { branchId, clientId, client: { branchId, deletedAt: null } },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
@@ -99,6 +107,8 @@ describe("ServiceRecordEditRepository.loadClientEndDateChangeFacts", () => {
         expect(facts).toEqual({
             client: {
                 startDate: "2026-04-03", endDate: "2026-04-30", duration: 20, fetalConfirmation: "CONFIRMED",
+                fullPrice: "2049600", grant: "1216133", actualPrice: "833467",
+                originalDuration: 21, originalFullPrice: "2196000", originalGrant: "1303000", originalActualPrice: "893000",
                 allowSaturdayService: true, allowSundayService: false, allowHolidayService: false,
             },
             liveSchedule: null,

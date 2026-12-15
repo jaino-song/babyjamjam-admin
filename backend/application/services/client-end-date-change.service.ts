@@ -16,6 +16,7 @@ import {
     type IServiceRecordEditRepository,
     type ServiceRecordEditSource,
 } from "domain/repositories/service-record-edit.repository.interface";
+import { applySessionCut } from "domain/services/client-session-cut";
 import type { KrBusinessDayCalendar } from "domain/utils/business-days";
 import { withClientServiceDays } from "domain/utils/client-service-days";
 import { HolidayCalendarService } from "./holiday-calendar.service";
@@ -81,9 +82,7 @@ export class ClientEndDateChangeService {
         const classification = classifyClientEndDateChange({
             clientId,
             client: {
-                startDate: client.startDate,
-                endDate: client.endDate,
-                duration: client.duration,
+                ...client,
                 serviceDays: {
                     saturday: client.allowSaturdayService,
                     sunday: client.allowSundayService,
@@ -126,8 +125,20 @@ export class ClientEndDateChangeService {
         }
         const finalizedCase = source ? { source, projection: resolveServiceRecordScheduleProjection(source, calendar) } : undefined;
 
+        const { client } = facts;
+        const loweredCounts = kind === "TRIM"
+            ? classification.trim?.filter(({ before, after }) => after < before).map(({ after }) => after) ?? []
+            : [];
+        const cut = loweredCounts.length > 0 ? applySessionCut(client, Math.min(...loweredCounts)) : null;
+        const sessionCut = cut && cut.duration !== null && client.duration !== null ? {
+            duration: { before: client.duration, after: cut.duration },
+            fullPrice: { before: client.fullPrice, after: cut.fullPrice },
+            grant: { before: client.grant, after: cut.grant },
+            actualPrice: { before: client.actualPrice, after: cut.actualPrice },
+        } : null;
+
         return {
-            kind, decisionKey, period, sessionCount, refusal,
+            kind, decisionKey, period, sessionCount, refusal, sessionCut,
             preview: buildClientEndDateChangeView({
                 classification, requestedEndDate: endDate, client: facts.client, liveSchedule: facts.liveSchedule, cases, finalizedCase,
             }),

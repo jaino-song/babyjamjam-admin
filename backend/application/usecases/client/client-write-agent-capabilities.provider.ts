@@ -1,3 +1,4 @@
+import { PROBLEM_CATALOG } from "@babyjamjam/shared/errors/problem-details";
 import { isValidBirthdayIsoDate } from "@babyjamjam/shared/utils/birthday";
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
@@ -160,6 +161,16 @@ function sameClientValue(actual: unknown, expected: unknown): boolean {
         return actual.toISOString() === parseClientDate(expected, "startDate")?.toISOString();
     }
     return JSON.stringify(actual) === JSON.stringify(expected);
+}
+
+function rethrowClientUpdateFailure(error: unknown): never {
+    if (error instanceof ConflictException) {
+        const response = error.getResponse();
+        if (typeof response === "object" && "code" in response && response.code === "CLIENT_SESSION_CUT_FIELDS_LOCKED") {
+            throw new AgentActionCertainFailureError(PROBLEM_CATALOG.CLIENT_SESSION_CUT_FIELDS_LOCKED.detail["ko-KR"]);
+        }
+    }
+    throw error;
 }
 
 function validationErrorMessage(error: BadRequestException | ConflictException): string {
@@ -506,7 +517,8 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                         const branchId = context.principal.branchId;
                         const { client, before } = await this.withRecordLinkWrite(branchId, async (transaction) => {
                             const before = await this.readRecordLinkStatusBeforeWrite(transaction, branchId, id, existing);
-                            const client = await this.updateClient.execute(branchId, id, parsedUpdates, transaction, calendar);
+                            const client = await this.updateClient.execute(branchId, id, parsedUpdates, transaction, calendar)
+                                .catch(rethrowClientUpdateFailure);
                             await this.serviceRecordLinkService?.recordClientTransitionInTransaction?.(transaction, branchId, id, before);
                             await this.serviceRecordLifecycleService.ensureAllForClient(client.id, transaction, calendar);
                             return { client, before };
@@ -559,7 +571,7 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                                     expectedTargetVersion,
                                     transaction,
                                     calendar,
-                                );
+                                ).catch(rethrowClientUpdateFailure);
                                 await this.serviceRecordLinkService?.recordClientTransitionInTransaction?.(transaction, branchId, id, before);
                                 await this.serviceRecordLifecycleService.ensureAllForClient(client.id, transaction, calendar);
                                 updatedClient = client;
@@ -716,7 +728,7 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                             expectedTargetVersion,
                             transaction,
                             calendar,
-                        );
+                        ).catch(rethrowClientUpdateFailure);
                         client = updated;
                         if (before) {
                             // Persist the exit even when the task declined SMS, so a later

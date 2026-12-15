@@ -18,6 +18,7 @@ import {
     type resolveServiceRecordScheduleProjection,
 } from "./service-record-edit-preview.policy";
 import { serviceRecordHouseholdRecordFingerprint } from "./service-record-household-edit.policy";
+import type { SessionCutFields } from "domain/services/client-session-cut";
 
 export interface ClientEndDateChangeCase {
     caseId: string;
@@ -33,8 +34,7 @@ type FinalizedCase = Pick<ClientEndDateChangeFacts["cases"][number], "caseId" | 
 
 export interface ClientEndDateChangeInput {
     clientId: number;
-    client: ClientEndDateChangePeriod["before"] & {
-        duration: number | null;
+    client: ClientEndDateChangePeriod["before"] & SessionCutFields & {
         serviceDays: { saturday: boolean; sunday: boolean; holiday: boolean };
     };
     liveSchedule: ClientEndDateChangeFacts["liveSchedule"];
@@ -110,13 +110,14 @@ function decisionKey(
     slide: ClientEndDateChangeClassification["slide"],
     trim: ClientEndDateChangeClassification["trim"],
 ): string {
-    const { startDate, endDate, duration, serviceDays } = input.client;
+    const { startDate, endDate, duration, fullPrice, grant, actualPrice, serviceDays } = input.client;
     const afterCounts = new Map(trim?.map(({ caseId, after }) => [caseId, after]));
     const byCaseId = (a: { caseId: string }, b: { caseId: string }) => a.caseId < b.caseId ? -1 : a.caseId > b.caseId ? 1 : 0;
     const sortedCases = [...input.cases].sort(byCaseId);
     const finalizedCases = [...input.finalizedCases].sort(byCaseId).map(({ caseId, version, status }) => [caseId, version, status]);
     const tuple = [
-        1, input.clientId, startDate, endDate, duration,
+        kind === "TRIM" ? 2 : 1, input.clientId, startDate, endDate, duration,
+        ...(kind === "TRIM" ? [fullPrice, grant, actualPrice] : []),
         serviceDays.saturday ? 1 : 0, serviceDays.sunday ? 1 : 0, serviceDays.holiday ? 1 : 0,
         input.requestedEndDate, kind, slide?.startDate ?? null,
         sortedCases.map(({ caseId, version, rows }) => [

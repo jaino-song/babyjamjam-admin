@@ -1,10 +1,14 @@
 import { Prisma } from "@prisma/client";
 import { ConflictException } from "@nestjs/common";
 
-import { AgentActionCertainFailureError } from "application/agent/action-coordinator.service";
+import { ActionCoordinatorService, AgentActionCertainFailureError } from "application/agent/action-coordinator.service";
+import { clientAgentTargetVersion } from "./client-agent-target";
+import { UpdateClientUsecase } from "./update-client.usecase";
 import { ClientWriteAgentCapabilitiesProvider } from "./client-write-agent-capabilities.provider";
 import { createKrBusinessDayCalendar, KOREAN_HOLIDAY_CALENDAR, KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
 import { createHolidayCalendarStub } from "../../../test/utils/holiday-calendar.stub";
+import { MockClientRepository } from "../../../test/utils";
+import { cutClientEntity } from "../../../test/utils/session-cut-fixture";
 
 describe("ClientWriteAgentCapabilitiesProvider", () => {
     function setup(holidayCalendar = createHolidayCalendarStub()) {
@@ -95,6 +99,101 @@ describe("ClientWriteAgentCapabilitiesProvider", () => {
             capabilities: provider.getCapabilities(),
         };
     }
+
+    describe("session cut field lock", () => {
+        const context = {
+            principal: { userId: "user-a", branchId: "branch-a", globalRole: "admin", branchRole: "admin" },
+            sessionId: "session-a", traceId: "trace-a", locale: "ko",
+        } as const;
+        const input = { id: 1, fullPrice: "950000" };
+
+        function arrange() {
+            const arranged = setup();
+            const client = cutClientEntity();
+            const repository = new MockClientRepository();
+            repository.setData([client]);
+            const write = jest.spyOn(repository, "update");
+            const usecase = new UpdateClientUsecase(repository, arranged.holidayCalendar);
+            arranged.findClient.execute.mockResolvedValue(client);
+            arranged.clientRepository.findByIdForUpdate.mockResolvedValue(client);
+            arranged.updateClient.execute.mockImplementation(usecase.execute.bind(usecase));
+            arranged.updateClient.executeApprovedTarget.mockImplementation(usecase.executeApprovedTarget.bind(usecase));
+            return { ...arranged, client, write, targetVersion: clientAgentTargetVersion(client) };
+        }
+
+        it.each(["execute", "executeApprovedTarget"] as const)("reports a certain failure through %s", async (entry) => {
+            const { capabilities, client, write, targetVersion, transaction, serviceRecordLifecycle } = arrange();
+            const update = capabilities.find(({ meta }) => meta.name === "clients.update")!;
+            const result = entry === "execute"
+                ? update.execute(context, input)
+                : update.executeApprovedTarget!(context, input, targetVersion);
+            await expect(result).rejects.toBeInstanceOf(AgentActionCertainFailureError);
+            await expect(result).rejects.toThrow("회차 조정으로 바뀐 서비스 일수·금액은 바꿀 수 없어요.");
+            expect(client).toMatchObject({ fullPrice: "900000", actualPrice: "900000", duration: 18 });
+            expect(write).not.toHaveBeenCalled();
+            expect(serviceRecordLifecycle.ensureAllForClient).not.toHaveBeenCalled();
+            expect(transaction.agent_action.updateMany).not.toHaveBeenCalled();
+
+            const action = {
+                id: "action-a", ...context.principal, sessionId: context.sessionId, capability: update.meta.name,
+                capabilityVersion: update.meta.version, risk: update.meta.risk, proposal: { input },
+                proposalRevision: "revision-a", authorizationContext: {}, status: "proposed",
+                expiresAt: new Date(Date.now() + 60_000),
+                targetVersion: entry === "execute" ? null : targetVersion,
+            };
+            const actions = {
+                findFirst: jest.fn(async () => ({ ...action })),
+                updateMany: jest.fn(async ({ data }: { data: Record<string, unknown> }) => {
+                    Object.assign(action, data);
+                    return { count: 1 };
+                }),
+            };
+            const sessions = { upsertActionResultMessage: jest.fn().mockResolvedValue(true) };
+            const coordinator = new ActionCoordinatorService(
+                { agent_action: actions } as never, { get: () => update } as never,
+                { isCapabilityEnabled: async () => true } as never, undefined as never,
+                sessions as never, undefined as never, undefined as never,
+            );
+            await expect(coordinator.approve(action.id, context.principal, action.proposalRevision)).rejects.toBeInstanceOf(ConflictException);
+            expect(action).toMatchObject({ status: "failed", error: { code: "execution_failed" } });
+            expect(sessions.upsertActionResultMessage).toHaveBeenCalledTimes(1);
+        });
+
+        it("reports a certain failure inside an approval-bound task without staging side effects", async () => {
+            const arranged = arrange();
+            const impact = {
+                availability: "available", effects: [], complete: true,
+                clientIdentity: "1".repeat(64), sourceGuard: "f".repeat(64), affectedJobs: [],
+            };
+            const stage = jest.fn();
+            const records = {
+                runTaskMutation: jest.fn(async (_context: unknown, _artifact: unknown, prepare: (tx: typeof arranged.transaction) => Promise<unknown>) => {
+                    await prepare(arranged.transaction);
+                    stage();
+                }),
+            };
+            const provider = new ClientWriteAgentCapabilitiesProvider(
+                arranged.createClient as never, arranged.updateClient as never, arranged.findClient as never,
+                arranged.clientRepository as never, arranged.prisma as never, arranged.serviceRecordLifecycle as never,
+                arranged.holidayCalendar, undefined, arranged.triggerService as never, arranged.messageAutomationIntentService as never,
+                { planClientWriteInTransaction: jest.fn().mockResolvedValue(impact) } as never, records as never,
+            );
+            const update = provider.getCapabilities().find(({ meta }) => meta.name === "clients.update")!;
+            const result = update.executeApprovedTarget!({
+                ...context, actionId: "action-a",
+                taskAutomation: {
+                    capability: "clients.update", taskId: "task-a", branchId: "branch-a", targetClientId: 1,
+                    targetVersion: arranged.targetVersion, impact, consent: { choice: "no", binding: null }, noSend: false,
+                },
+            } as never, input, arranged.targetVersion);
+            await expect(result).rejects.toBeInstanceOf(AgentActionCertainFailureError);
+            await expect(result).rejects.toThrow("회차 조정으로 바뀐 서비스 일수·금액은 바꿀 수 없어요.");
+            expect(arranged.client).toMatchObject({ fullPrice: "900000", actualPrice: "900000", duration: 18 });
+            expect(arranged.write).not.toHaveBeenCalled();
+            expect(arranged.serviceRecordLifecycle.ensureAllForClient).not.toHaveBeenCalled();
+            expect(stage).not.toHaveBeenCalled();
+        });
+    });
 
     it("infers a voucher client and replaces model pricing from the canonical service row before hashing", async () => {
         const { capabilities, voucherServiceSelection } = setup();

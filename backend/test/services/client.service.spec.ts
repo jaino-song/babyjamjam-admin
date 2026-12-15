@@ -6,7 +6,7 @@ import { CreateClientDto, UpdateClientDto } from "interface/dto/client.dto";
 import { ServiceRecordStartDateChangeService } from "application/services/service-record-start-date-change.service";
 import { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
 import { ServiceRecordEndDateChangeService } from "application/services/service-record-end-date-change.service";
-import type { ClientEndDateChangeFacts, IServiceRecordEditRepository } from "domain/repositories/service-record-edit.repository.interface";
+import type { ClientEndDateChangeFacts, IServiceRecordEditRepository, ServiceRecordEditSource } from "domain/repositories/service-record-edit.repository.interface";
 import {
     CLIENT_LIVE_SCHEDULE_ORDER,
     clientLiveScheduleWhere,
@@ -50,6 +50,7 @@ import type { Prisma } from "@prisma/client";
 import { PrismaService } from "../../infrastructure/database/prisma.service";
 import { createKrBusinessDayCalendar, KOREAN_HOLIDAY_CALENDAR, KR_BUILTIN_CALENDAR } from "../../domain/utils/business-days";
 import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
+import { cutNonVoucher, cutVoucher, neverCut } from "../utils/session-cut-fixture";
 import { findManyFrom, matchesWhere } from "../utils/prisma-where-evaluator";
 import { SbClientRepository } from "infrastructure/database/repositories/sb.client.repository";
 import { ClientMapper } from "infrastructure/database/mapper/client.mapper";
@@ -5088,6 +5089,8 @@ describe("ClientService", () => {
                         client: {
                             startDate: "2026-04-03", endDate: "2026-04-30", duration: 20, fetalConfirmation: null,
                             allowSaturdayService: false, allowSundayService: false, allowHolidayService: false,
+                            fullPrice: null, grant: null, actualPrice: null,
+                            originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
                         },
                         liveSchedule: null,
                         cases: [{
@@ -5611,6 +5614,221 @@ describe("ClientService", () => {
                     withEndDateChange = createServiceWith({ startDateChange: { applyInTransaction } }, {
                         resolveInTransaction, applyTrimInTransaction,
                     });
+                });
+
+                function storedCutClient(fields: Partial<ClientEntity> = {}, fetalConfirmation: "CONFIRMED" | null = null) {
+                    // Keep the preflight and locked reads distinct, as they are in production.
+                    client = Object.assign(client, cutNonVoucher, fields);
+                    const row = { ...client, branchId, fetalConfirmation, employeeSchedules: [] };
+                    tx.client.findUnique.mockImplementation(async () => ({ ...row }));
+                    tx.$queryRaw.mockImplementation(async (query: Prisma.Sql) =>
+                        query.sql.includes('FROM "service_record_case"') ? [{ id: query.values[0] }] : [{ id: 1 }]);
+                    Object.assign(tx.client, { findFirst: jest.fn(async () => ({ ...row })) });
+                    tx.client.updateMany.mockImplementation(async ({ data }) => {
+                        for (const [field, value] of Object.entries(data)) {
+                            if (value !== undefined) Object.assign(row, { [field]: value });
+                        }
+                        return { count: 1 };
+                    });
+                    return row;
+                }
+
+                function storedTrimCase(before: number, after: number) {
+                    const record = { id: caseId, requiredSessionCount: before };
+                    tx.service_record_case.findMany.mockResolvedValue([record]);
+                    applyTrimInTransaction.mockImplementation(async () => { record.requiredSessionCount = after; });
+                    resolveInTransaction.mockResolvedValue({
+                        ...trimResult,
+                        sessionCounts: new Map([[caseId, after]]),
+                        classification: { trim: [{ caseId, before, after, removedSessionIndexes: [after + 1, before] }] },
+                    });
+                    return record;
+                }
+
+                async function expectLockedFields(result: Promise<unknown>) {
+                    await expect(result).rejects.toBeInstanceOf(ConflictException);
+                    await expect(result).rejects.toMatchObject({
+                        status: 409, response: { code: "CLIENT_SESSION_CUT_FIELDS_LOCKED" },
+                    });
+                    expect(tx.client.updateMany).not.toHaveBeenCalled();
+                    expect(tx.service_record_case.update).not.toHaveBeenCalled();
+                    expect(applyTrimInTransaction).not.toHaveBeenCalled();
+                }
+
+                it("refuses a changed cut client total from the locked reread before any write", async () => {
+                    storedCutClient();
+                    findClientByIdUsecase.execute.mockResolvedValue({ ...client, ...neverCut });
+                    const claim = jest.fn();
+                    await expectLockedFields(withEndDateChange.update(branchId, 1, { fullPrice: "950000" }, claim));
+                    expect(claim).not.toHaveBeenCalled();
+                });
+
+                it("accepts the same normalized cut client prices and writes an unlocked change", async () => {
+                    const row = storedCutClient();
+                    await withEndDateChange.update(branchId, 1, {
+                        type: "A통합1형", fullPrice: "900,000", address: "Updated address",
+                    });
+                    expect(row).toMatchObject({ ...cutNonVoucher, address: "Updated address" });
+                    expect(tx.client.updateMany).toHaveBeenCalledTimes(1);
+                });
+
+                it.each([
+                    [cutVoucher, { type: "A통합2형" }],
+                    [cutVoucher, { voucherClient: false }],
+                    [cutNonVoucher, { duration: 17 }],
+                ])("refuses a changed locked field %j %j", async (fields, patch) => {
+                    storedCutClient(fields);
+                    await expectLockedFields(withEndDateChange.update(branchId, 1, patch));
+                });
+
+                it.each([{ duration: 18 }, { grant: "0" }, { grant: "100000" }])(
+                    "accepts %j without treating a legacy null grant as a price change",
+                    async (patch) => {
+                        const row = storedCutClient({ grant: null });
+                        await withEndDateChange.update(branchId, 1, { ...patch, address: "Updated address" });
+                        expect(row).toMatchObject({ ...cutNonVoucher, address: "Updated address" });
+                    },
+                );
+
+                it("refuses a total change even when the stored grant is legacy null", async () => {
+                    storedCutClient({ grant: null });
+                    await expectLockedFields(withEndDateChange.update(branchId, 1, { fullPrice: "950000" }));
+                });
+
+                it("refuses a price change in the same save as a decided TRIM for a never-cut client", async () => {
+                    storedCutClient({ ...neverCut, duration: 20, fullPrice: "1000000", actualPrice: "1000000" });
+                    const record = storedTrimCase(20, 18);
+                    await expectLockedFields(withEndDateChange.update(branchId, 1, {
+                        endDate: shortEnd, endDateChange: trim, fullPrice: "2000000",
+                    }));
+                    expect(record.requiredSessionCount).toBe(20);
+                });
+
+                it("accepts the stored duration in a decided TRIM with a legacy null grant", async () => {
+                    const row = storedCutClient({ ...neverCut, duration: 20, fullPrice: "1000000", grant: null, actualPrice: "1000000" });
+                    storedTrimCase(20, 18);
+                    await withEndDateChange.update(branchId, 1, { endDate: shortEnd, endDateChange: trim, duration: 20 });
+                    expect(row).toMatchObject({ duration: 18, fullPrice: "900000", actualPrice: "900000" });
+                });
+
+                it.each([
+                    [cutNonVoucher, { fullPrice: "950000" }, { fullPrice: "950000", actualPrice: "950000" }],
+                    [cutNonVoucher, { fullPrice: "900,000", type: "A통합1형" }, { fullPrice: "900000", type: null }],
+                    [cutVoucher, { type: "A통합2형" }, { type: "A통합2형" }],
+                    [cutVoucher, { voucherClient: false }, { voucherClient: false, type: null, grant: "0", actualPrice: "2049600" }],
+                    [cutNonVoucher, { duration: 17 }, { duration: 17 }],
+                ])("keeps ordinary updates available before any cut (%j %j)", async (fields, patch, expected) => {
+                    const row = storedCutClient({ ...fields, ...neverCut });
+                    await withEndDateChange.update(branchId, 1, patch);
+                    expect(row).toMatchObject({ ...neverCut, ...expected });
+                    expect(tx.client.updateMany).toHaveBeenCalledTimes(1);
+                });
+
+                it("cuts stored values again when unchanged values accompany a second TRIM", async () => {
+                    const row = storedCutClient({ endDate: new Date(shortEnd) });
+                    storedTrimCase(18, 16);
+                    await withEndDateChange.update(branchId, 1, {
+                        endDate: "2026-04-24", endDateChange: trim, duration: 18,
+                        type: null, voucherClient: false, fullPrice: "900000", grant: "0", actualPrice: "900000",
+                    });
+                    expect(row).toMatchObject({
+                        duration: 16, fullPrice: "800000", grant: "0", actualPrice: "800000",
+                        originalDuration: 20, originalFullPrice: "1000000", originalGrant: "0", originalActualPrice: "1000000",
+                    });
+                });
+
+                it.each([true, false])("stores exactly the previewed cut with a second baby (active %s)", async (secondActive) => {
+                    const row = storedCutClient({
+                        ...neverCut, duration: 20, fullPrice: "1000000", actualPrice: "1000000",
+                    }, "CONFIRMED");
+                    const babies = [{ id: "baby-1", active: true }, { id: "baby-2", active: secondActive }];
+                    const records = babies.map(({ id }, index) => ({
+                        id: `case-${index + 1}`, babyId: id, status: "IN_PROGRESS", version: 7,
+                        startDate: storedStart, endDate: storedEnd, requiredSessionCount: 20,
+                        currentRevisionId: null, currentUsableRevisionId: null, currentUsableDocumentVersion: null,
+                        plannedSessions: null as ServiceRecordEditSource["plannedSessions"],
+                    }));
+                    const startDate = "2026-04-03";
+                    const endDate = "2026-04-30";
+                    const sources: ServiceRecordEditSource[] = records.map((record) => {
+                        const assignmentId = `assignment-${record.id}`;
+                        let date = startDate;
+                        const plannedSessions = Array.from({ length: 20 }, (_, index) => {
+                            const serviceDate = date;
+                            date = KR_BUILTIN_CALENDAR.nextBusinessDay(date);
+                            return {
+                                sessionIndex: index + 1, serviceDate, originalDate: serviceDate, assignmentId,
+                                scheduleId: 9, employeeId: 5, provenanceVersion: "case-7",
+                            };
+                        });
+                        return {
+                            caseId: record.id, caseVersion: 7, formVersion: 1, requiredSessionCount: 20, startDate, endDate,
+                            client: {
+                                id: 1, branchId, name: row.name, duration: 20, startDate, endDate, serviceStatus: row.serviceStatus,
+                            },
+                            header: { momName: null, momBirth: null, babyName: null, babyBirth: null, deliveryType: null, babyWeight: null },
+                            caseLifecycle: {
+                                status: "IN_PROGRESS", completedAt: null, finalizationDueAt: null,
+                                finalizationStartedAt: null, finalizedAt: null, documentsCompletedAt: null,
+                            },
+                            plannedSessions,
+                            assignments: [{
+                                id: assignmentId, branchId, serviceRecordCaseId: record.id, scheduleId: 9, employeeId: 5,
+                                employeeName: "Caregiver", startDate, endDate, replaced: false,
+                                scheduleStartDate: startDate, scheduleEndDate: endDate, scheduleTerminatedAt: null,
+                                primaryEmployeeId: 5, secondaryEmployeeId: null, primaryEmployeeName: "Caregiver",
+                            }],
+                            sessions: [],
+                        };
+                    });
+                    const facts: ClientEndDateChangeFacts = {
+                        client: { ...row, startDate, endDate },
+                        liveSchedule: null, babies, hasArchivedSubmission: true,
+                        cases: records.map(({ id, babyId, status, version }) => ({
+                            caseId: id, babyId, status, version, documentsBlockTrim: false, submittedDates: [], sessionDates: [],
+                        })),
+                    };
+                    const loadSource = jest.fn(async (_branch: string, target: { caseId: string }) =>
+                        sources.find(({ caseId }) => caseId === target.caseId) ?? null);
+                    const repository = {
+                        loadClientEndDateChangeFacts: jest.fn(async () => facts),
+                        loadSource,
+                        loadSourceInTransaction: jest.fn(async (_tx, branchId, target) => loadSource(branchId, target)),
+                    } as unknown as IServiceRecordEditRepository;
+                    const previewService = new ClientEndDateChangeService(holidayCalendar, repository);
+                    const save = createServiceWith({}, new ServiceRecordEndDateChangeService(previewService, repository));
+                    const lifecycle = new ServiceRecordLifecycleService(prismaService as unknown as PrismaService, holidayCalendar);
+                    serviceRecordLifecycleService.ensureAllForClient.mockImplementation(lifecycle.ensureAllForClient.bind(lifecycle));
+                    jest.spyOn(lifecycle, "recompute").mockImplementation(async (id) => records.find((record) => record.id === id)! as never);
+                    Object.assign(tx, {
+                        client_baby: { findMany: jest.fn(async () => babies.filter(({ active }) => active)) },
+                        service_record_baby_assignment: { findMany: jest.fn().mockResolvedValue([]) },
+                        service_record_token: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+                    });
+                    Object.assign(tx.service_record_case, {
+                        findFirst: jest.fn(async ({ where }) => records.find(({ id }) => id === where.id) ?? null),
+                        findUnique: jest.fn(async ({ where }) => records.find(({ id }) => id === where.id) ?? null),
+                    });
+                    tx.service_record_case.findMany.mockResolvedValue(records);
+                    tx.service_record_case.update.mockImplementation(async ({ where, data }) =>
+                        Object.assign(records.find(({ id }) => id === where.id)!, data));
+
+                    const preview = await previewService.preview(branchId, 1, { endDate: shortEnd });
+                    expect(preview).toMatchObject({
+                        kind: "TRIM",
+                        sessionCut: {
+                            duration: { before: 20, after: 18 },
+                            fullPrice: { before: "1000000", after: "900000" },
+                            grant: { before: "0", after: "0" },
+                            actualPrice: { before: "1000000", after: "900000" },
+                        },
+                    });
+                    await save.update(branchId, 1, { endDate: shortEnd, endDateChange: { kind: "TRIM", decisionKey: preview.decisionKey! } });
+                    expect(row).toMatchObject({ duration: 18, fullPrice: "900000", grant: "0", actualPrice: "900000" });
+                    expect(records.map(({ requiredSessionCount }) => requiredSessionCount)).toEqual([18, secondActive ? 18 : 20]);
+                    if (!secondActive) {
+                        expect(tx.service_record_case.update.mock.calls.every(([{ where }]) => where.id !== "case-2")).toBe(true);
+                    }
                 });
 
                 it("applies a trim after the client row and before the record sync", async () => {
