@@ -1256,6 +1256,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                     data-component={`${CLIENT_FORM_DIALOG_BASE}_content_birthday-field`}
                                     htmlFor="birthday"
                                     label={t(locale, "clients.form.birthday")}
+                                    required
                                     message={fieldMessages.slot("birthday")}
                                 />
                                 <Input
@@ -1296,6 +1297,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                     data-component={`${CLIENT_FORM_DIALOG_BASE}_content_phone-field`}
                                     htmlFor="phone"
                                     label={t(locale, "clients.form.phone")}
+                                    required
                                     message={fieldMessages.slot("phone")}
                                 />
                                 <Input
@@ -1315,6 +1317,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                     data-component={`${CLIENT_FORM_DIALOG_BASE}_content_address-field`}
                                     htmlFor="address"
                                     label={t(locale, "clients.form.address")}
+                                    required
                                     message={fieldMessages.slot("address")}
                                 />
                                 <Input
