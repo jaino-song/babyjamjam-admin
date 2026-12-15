@@ -295,9 +295,12 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
             expect(input("fullPrice")).toHaveValue("");
         });
 
-        it("leaves all six never-cut voucher fields editable", async () => {
+        it.each([
+            ["omitted", {}],
+            ["null", { originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null }],
+        ])("leaves all six never-cut voucher fields editable with %s originals", async (_label, originals) => {
             (useVoucherPriceInfos as jest.Mock).mockReturnValue({ data: [{ duration: 15 }], isLoading: false });
-            await renderDialog(storedClient({ voucherClient: true, type: "A통합1형", duration: 15 }));
+            await renderDialog(storedClient({ voucherClient: true, type: "A통합1형", duration: 15, ...originals }));
 
             for (const tab of within(screen.getByRole("tablist")).getAllByRole("tab")) expect(tab).toBeEnabled();
             for (const field of ["type", "duration", "fullPrice", "grant", "actualPrice"]) expect(input(field)).toBeEnabled();

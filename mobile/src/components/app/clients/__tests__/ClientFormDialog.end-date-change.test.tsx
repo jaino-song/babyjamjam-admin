@@ -157,11 +157,11 @@ function holdPreview() {
 // tests that isolate NONE, rather than confirming a mismatch unrelated to the test.
 const clientMatchingEndEdit = { ...client, duration: 18 };
 
-async function renderEdit(editingClient = client) {
+async function renderEdit(editingClient = client, endDate = after.endDate) {
     const props = { open: true, client: editingClient, onClose: jest.fn() };
     const view = render(<ClientFormDialog {...props} />);
     await waitFor(() => expect(input("endDate")).toHaveValue(before.endDate));
-    fireEvent.change(input("endDate"), { target: { value: after.endDate } });
+    fireEvent.change(input("endDate"), { target: { value: endDate } });
     return { ...view, props };
 }
 
@@ -253,6 +253,7 @@ describe("ClientFormDialog end-date changes", () => {
 
     describe("session cut saves", () => {
         const priced = { ...client, fullPrice: "1000000", grant: "0", actualPrice: "1000000" };
+        const unpriced = { ...client, fullPrice: null, grant: null, actualPrice: null };
         const sessionCut = {
             duration: { before: 20, after: 18 },
             fullPrice: { before: "1000000", after: "900000" },
@@ -261,9 +262,15 @@ describe("ClientFormDialog end-date changes", () => {
         };
         const guard = "종료일을 앞당겨 회차가 줄어드는 저장에서는 금액·바우처 정보를 함께 바꿀 수 없어요. 금액·바우처 변경을 먼저 저장한 뒤 종료일을 바꿔 주세요.";
 
-        const trimDialog = () => screen.findByRole("dialog", { name: "수정 내용 확인" });
-        async function confirmTrim() {
-            const button = within(await trimDialog()).getByRole("button", { name: "수정 확정" });
+        function mockTwentyDayPrice() {
+            (useOutOfPocketPriceInfos as jest.Mock).mockReturnValue({
+                data: [{ id: 1, duration: 20, fullPrice: "1000000" }], isLoading: false, isError: false,
+            });
+        }
+
+        const recordChangeDialog = () => screen.findByRole("dialog", { name: "수정 내용 확인" });
+        async function confirmRecordChange() {
+            const button = within(await recordChangeDialog()).getByRole("button", { name: "수정 확정" });
             await act(async () => { fireEvent.click(button); });
         }
 
@@ -271,7 +278,7 @@ describe("ClientFormDialog end-date changes", () => {
             preview.mockResolvedValue({ data: hasSessionCut ? { ...trim, sessionCut } : trim });
             await renderEdit({ ...priced, documentStatus: "completed" });
             await act(async () => { save(); });
-            await confirmTrim();
+            await confirmRecordChange();
 
             const confirmation = await screen.findByRole("dialog", { name: "확인이 필요해요" });
             expect(within(confirmation).getByText("계약서와 달라지는 수정 사항")).toBeVisible();
@@ -298,6 +305,38 @@ describe("ClientFormDialog end-date changes", () => {
             expect(screen.queryByRole("dialog", { name: "확인이 필요해요" })).not.toBeInTheDocument();
         });
 
+        it("drops the dismissed trim's session cut from the next contract confirmation", async () => {
+            const endDate = "2026-04-29";
+            const secondTrim = {
+                ...trim, decisionKey: "second-trim-key", period: { before, after: { ...after, endDate } }, preview: null,
+            };
+            preview.mockResolvedValueOnce({ data: { ...trim, sessionCut } }).mockResolvedValueOnce({ data: secondTrim });
+            await renderEdit({ ...priced, documentStatus: "completed" });
+            await act(async () => { save(); });
+
+            const firstConfirmation = within(await recordChangeDialog());
+            expect(firstConfirmation.getByText("서비스 일수")).toBeVisible();
+            fireEvent.click(firstConfirmation.getByRole("button", { name: "취소" }));
+            expect(screen.queryByRole("dialog", { name: "수정 내용 확인" })).not.toBeInTheDocument();
+            expect(updateMutateAsync).not.toHaveBeenCalled();
+
+            fireEvent.change(input("endDate"), { target: { value: endDate } });
+            await act(async () => { save(); });
+            await confirmRecordChange();
+
+            const confirmation = within(await screen.findByRole("dialog", { name: "확인이 필요해요" }));
+            expect(confirmation.getByText("계약서와 달라지는 수정 사항")).toBeVisible();
+            expect(confirmation.getByText("종료일")).toBeVisible();
+            expect(confirmation.queryByText("서비스 기간")).not.toBeInTheDocument();
+            expect(updateMutateAsync).not.toHaveBeenCalled();
+
+            await act(async () => { fireEvent.click(confirmation.getByRole("button", { name: "수정" })); });
+            await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
+            expect(preview).toHaveBeenCalledTimes(2);
+            expect(preview).toHaveBeenNthCalledWith(2, priced.id, { ...previewBody, endDate });
+            expect(calledDto()).toMatchObject({ endDate, endDateChange: { kind: "TRIM", decisionKey: secondTrim.decisionKey } });
+        });
+
         it.each([true, false])("opens the trim modal only without a manual price change (price edited: %s)", async (editPrice) => {
             const held = holdPreview();
             preview.mockReturnValueOnce(held.response);
@@ -313,32 +352,57 @@ describe("ClientFormDialog end-date changes", () => {
                 expect(screen.queryByRole("dialog", { name: "수정 내용 확인", hidden: true })).not.toBeInTheDocument();
                 expect(screen.getByRole("alert")).toHaveTextContent(guard);
             } else {
-                expect(await trimDialog()).toBeInTheDocument();
+                expect(await recordChangeDialog()).toBeInTheDocument();
                 expect(screen.queryByText(guard)).not.toBeInTheDocument();
             }
             expect(updateMutateAsync).not.toHaveBeenCalled();
         });
 
         it("omits table-filled amounts when confirming a trim for a client without stored prices", async () => {
-            (useOutOfPocketPriceInfos as jest.Mock).mockReturnValue({
-                data: [{ id: 1, duration: 20, fullPrice: "1000000" }], isLoading: false, isError: false,
-            });
+            mockTwentyDayPrice();
             const emptyAmount = { before: null, after: null };
             preview.mockResolvedValue({ data: { ...trim, sessionCut: {
                 duration: sessionCut.duration, fullPrice: emptyAmount, grant: emptyAmount, actualPrice: emptyAmount,
             } } });
-            await renderEdit({ ...client, fullPrice: null, grant: null, actualPrice: null });
+            await renderEdit(unpriced);
             await waitFor(() => expect(input("fullPrice")).toHaveValue("1,000,000"));
 
             await act(async () => { save(); });
-            expect(await trimDialog()).toBeInTheDocument();
+            expect(await recordChangeDialog()).toBeInTheDocument();
             expect(screen.queryByText(guard)).not.toBeInTheDocument();
-            await confirmTrim();
+            await confirmRecordChange();
 
             await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
             expect(calledDto()).toEqual({
                 startDate: before.startDate, ...previewBody, duration: 20,
                 endDateChange: { kind: "TRIM", decisionKey: "trim-key" },
+            });
+        });
+
+        it.each(["SLIDE", "EXTEND"] as const)("keeps table-filled amounts when confirming %s", async (kind) => {
+            mockTwentyDayPrice();
+            const endDate = kind === "SLIDE" ? after.endDate : "2026-05-06";
+            const decision = kind === "SLIDE" ? slide : {
+                ...none,
+                kind,
+                decisionKey: "extend-key",
+                period: { before, after: { ...before, endDate } },
+                sessionCount: 20,
+            };
+            preview.mockResolvedValue({ data: decision });
+            await renderEdit(unpriced, endDate);
+            await waitFor(() => expect(input("fullPrice")).toHaveValue("1,000,000"));
+
+            await act(async () => { save(); });
+            if (kind === "SLIDE") await confirmSlide();
+            else await confirmRecordChange();
+
+            await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
+            expect(calledDto()).toMatchObject({
+                endDate,
+                endDateChange: { kind, decisionKey: decision.decisionKey },
+                fullPrice: "1000000",
+                actualPrice: "1000000",
             });
         });
 
@@ -348,7 +412,7 @@ describe("ClientFormDialog end-date changes", () => {
                 ...client, duration: 18, originalDuration: 20, originalFullPrice: "1000000", originalGrant: "0", originalActualPrice: "1000000",
             });
             await act(async () => { save(); });
-            await confirmTrim();
+            await confirmRecordChange();
 
             await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
             expect(calledDto()).toEqual({
