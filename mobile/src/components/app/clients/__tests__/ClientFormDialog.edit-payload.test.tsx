@@ -231,6 +231,104 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
         });
     });
 
+    describe("session cut fields", () => {
+        const helper = "회차 조정으로 바뀐 값이에요";
+        const nonVoucherCut = {
+            duration: 18, originalDuration: 20, originalFullPrice: "1000000", originalGrant: "0", originalActualPrice: "1000000",
+        };
+        const unpricedCut = {
+            duration: 10, originalDuration: 15, fullPrice: null, grant: null, actualPrice: null,
+            originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+        };
+
+        function mockPriceTable() {
+            (useOutOfPocketPriceInfos as jest.Mock).mockReturnValue({
+                data: [
+                    { id: 1, duration: 5, fullPrice: "500000" },
+                    { id: 2, duration: 10, fullPrice: "1000000" },
+                    { id: 3, duration: 15, fullPrice: "1500000" },
+                ],
+                isLoading: false,
+                isError: false,
+            });
+        }
+
+        it("disables all six cut voucher fields, showing stored days and amounts", async () => {
+            (useVoucherPriceInfos as jest.Mock).mockReturnValue({ data: [{ duration: 15 }], isLoading: false });
+            await renderDialog(storedClient({
+                voucherClient: true, type: "A통합1형", duration: 14, fullPrice: "2049600", grant: "1216133", actualPrice: "833467",
+                originalDuration: 15, originalFullPrice: "2196000", originalGrant: "1303000", originalActualPrice: "893000",
+            }));
+
+            for (const tab of within(screen.getByRole("tablist")).getAllByRole("tab")) expect(tab).toBeDisabled();
+            expect(input("type")).toBeDisabled();
+            expect(input("duration")).toBeDisabled();
+            expect(input("duration")).toHaveTextContent(/^14일$/);
+            expect(input("duration")).toHaveAccessibleDescription(helper);
+            expect(input("fullPrice")).toBeDisabled();
+            expect(input("fullPrice")).toHaveValue("2,049,600");
+            expect(input("grant")).toBeDisabled();
+            expect(input("grant")).toHaveValue("1,216,133");
+            expect(input("actualPrice")).toBeDisabled();
+            expect(input("actualPrice")).toHaveValue("833,467");
+            expect(screen.getAllByText(helper)).toHaveLength(1);
+            expect(input("startDate")).toBeEnabled();
+            expect(input("endDate")).toBeEnabled();
+        });
+
+        it("shows the disabled cut non-voucher fields even when the price lookup fails", async () => {
+            (useOutOfPocketPriceInfos as jest.Mock).mockReturnValue({ isLoading: false, isError: true });
+            await renderDialog(storedClient(nonVoucherCut));
+
+            for (const tab of within(screen.getByRole("tablist")).getAllByRole("tab")) expect(tab).toBeDisabled();
+            expect(input("duration")).toBeDisabled();
+            expect(input("duration")).toHaveTextContent(/^18일$/);
+            expect(input("fullPrice")).toBeDisabled();
+            expect(input("fullPrice")).toHaveValue("900,000");
+        });
+
+        it("keeps a missing cut price empty even with a matching table row", async () => {
+            mockPriceTable();
+            await renderDialog(storedClient(unpricedCut));
+
+            expect(input("fullPrice")).toBeDisabled();
+            expect(input("fullPrice")).toHaveValue("");
+        });
+
+        it("leaves all six never-cut voucher fields editable", async () => {
+            (useVoucherPriceInfos as jest.Mock).mockReturnValue({ data: [{ duration: 15 }], isLoading: false });
+            await renderDialog(storedClient({ voucherClient: true, type: "A통합1형", duration: 15 }));
+
+            for (const tab of within(screen.getByRole("tablist")).getAllByRole("tab")) expect(tab).toBeEnabled();
+            for (const field of ["type", "duration", "fullPrice", "grant", "actualPrice"]) expect(input(field)).toBeEnabled();
+            expect(screen.queryByText(helper)).not.toBeInTheDocument();
+        });
+
+        it("omits all locked values when saving only a cut client's address", async () => {
+            await renderDialog(storedClient(nonVoucherCut));
+
+            fireEvent.change(input("address"), { target: { value: "인천시 연수구" } });
+            save();
+
+            await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
+            expect(calledDto()).toEqual({ address: "인천시 연수구" });
+        });
+
+        it("omits null cut prices when moving the start date after the price table has loaded", async () => {
+            mockPriceTable();
+            await renderDialog(storedClient(unpricedCut));
+
+            fireEvent.change(input("startDate"), { target: { value: "2026-11-03" } });
+            await waitFor(() => expect(input("endDate")).toHaveValue("2026-11-16"));
+            save();
+
+            await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
+            expect(calledDto()).toEqual({
+                startDate: "2026-11-03", endDate: "2026-11-16", expectedEndDate: "2026-11-13", duration: 10,
+            });
+        });
+    });
+
     describe("prices", () => {
         const PRICE_TABLE = [{ id: 1, duration: 10, fullPrice: "1,000,000" }];
 
