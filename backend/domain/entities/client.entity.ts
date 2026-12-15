@@ -197,6 +197,10 @@ export class ClientEntity {
         public allowSundayService: boolean = false,
         public allowHolidayService: boolean = false,
         public readonly copaymentReceivedDate: string | null = null,
+        public readonly originalDuration: number | null = null,
+        public readonly originalFullPrice: string | null = null,
+        public readonly originalGrant: string | null = null,
+        public readonly originalActualPrice: string | null = null,
     ) {}
 
     isGoingToCareCenter(): boolean {
@@ -376,7 +380,16 @@ export class ClientEntity {
         allowSundayService: boolean = false,
         allowHolidayService: boolean = false,
         copaymentReceivedDate: string | null = null,
+        originalDuration: number | null = null,
+        originalFullPrice: string | null = null,
+        originalGrant: string | null = null,
+        originalActualPrice: string | null = null,
     ): ClientEntity {
+        // A session cut can store a negative own share when the grant exceeds the total.
+        const storedActualPrice = actualPrice?.trim() || null;
+        const normalizedActualPrice = originalDuration !== null && storedActualPrice && /^-[1-9]\d*$/.test(storedActualPrice)
+            ? storedActualPrice
+            : normalizeKoreanWon(storedActualPrice);
         return new ClientEntity(
             id,
             name,
@@ -390,7 +403,7 @@ export class ClientEntity {
             // was not entered; preserve that absence instead of inventing zero.
             normalizeKoreanWon(fullPrice?.trim() || null),
             normalizeKoreanWon(grant?.trim() || null),
-            normalizeKoreanWon(actualPrice?.trim() || null),
+            normalizedActualPrice,
             startDate,
             endDate,
             careCenter,
@@ -412,6 +425,10 @@ export class ClientEntity {
             allowSundayService,
             allowHolidayService,
             copaymentReceivedDate,
+            originalDuration,
+            normalizeKoreanWon(originalFullPrice?.trim() || null),
+            normalizeKoreanWon(originalGrant?.trim() || null),
+            normalizeKoreanWon(originalActualPrice?.trim() || null),
         );
     }
 }
