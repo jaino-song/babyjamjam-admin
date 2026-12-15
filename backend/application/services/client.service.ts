@@ -3256,14 +3256,16 @@ export class ClientService {
         const terminationAt = new Date();
         const kstToday = getKstCalendarDate(terminationAt, 0);
         const startDate = client.startDate?.toISOString().slice(0, 10);
-        const terminationEndDate = new Date(startDate && startDate > kstToday ? startDate : kstToday);
+        const terminatesBeforeStart = startDate !== undefined && startDate > kstToday;
+        const terminationEndDate = new Date(terminatesBeforeStart ? startDate : kstToday);
+        const scope = { branchId: branchid, clientId };
         const ordinaryMutationId = randomUUID();
         // SAVED computation (the update re-derives the persisted duration):
         // read the branch calendar before the transaction opens, never inside
         // it, so the locked client row does not wait on a second pooled
         // connection.
         const calendar = await this.holidayCalendar.forBranch(branchid, { fresh: true });
-        const updatedClient = await this.withRecordLinkWrite(branchid, async (transaction) => {
+        await this.withRecordLinkWrite(branchid, async (transaction) => {
             const schedules = transaction.employee_schedule?.findMany
                 ? await transaction.employee_schedule.findMany({
                     where: { clientId, branchId: branchid },
@@ -3285,44 +3287,50 @@ export class ClientService {
                     schedule.secondaryEmployeeId,
                 ]),
             });
-            await this.agentAutomationRecordStore?.appendScheduleWriteFence(transaction, {
-                branchId: branchid,
-                clientId,
-                mutationId: ordinaryMutationId,
-                scheduleIds: schedules.map((schedule) => schedule.id),
-            });
             // Revalidate after the client and dependent rows are locked. The
             // initial existence lookup is only a fast preflight.
             await this.serviceRecordLifecycleService?.validatePeriodChange({
-                branchId: branchid,
-                clientId,
+                ...scope,
                 endDate: terminationEndDate,
             }, transaction);
+            const beforeCounts = this.serviceRecordLifecycleService
+                ? await readClientCaseSessionCounts(transaction, scope) : null;
+            await this.agentAutomationRecordStore?.appendScheduleWriteFence(transaction, {
+                ...scope,
+                mutationId: ordinaryMutationId,
+                scheduleIds: schedules.map((schedule) => schedule.id),
+            });
             const before = this.serviceRecordLinkService?.recordClientTransitionInTransaction
                 ? await this.clientRepository.findByIdForUpdate(branchid, clientId, transaction) : null;
             // Termination moves the end date, a contract field: a completed
             // contract gets the same note as an edit-form change.
             const contractInfoBefore = this.clientNoteService
                 ? await this.readContractInfoInTransaction(transaction, clientId) ?? client : null;
-            const updated = await this.updateClientUsecase.execute(branchid, clientId, {
+            await this.updateClientUsecase.execute(branchid, clientId, {
                 serviceStatus: SERVICE_STATUS.TERMINATED,
                 endDate: terminationEndDate,
             }, transaction, calendar);
             if (before) await this.serviceRecordLinkService?.recordClientTransitionInTransaction(transaction, branchid, clientId, before);
-            if (contractInfoBefore) {
-                await this.recordContractInfoChangeInTransaction(
-                    transaction, branchid, clientId, contractInfoBefore, actorUserId,
-                );
-            }
             const snapshot = (await loadClientAllocations(transaction, branchid, [clientId])).get(clientId);
             const currentSchedule = snapshot?.employeeSchedules[0];
-            if (currentSchedule) await closeScheduleAllocation(transaction, { branchId: branchid, clientId }, currentSchedule.id);
+            if (currentSchedule) await closeScheduleAllocation(transaction, scope, currentSchedule.id);
             await transaction.employee_schedule.updateMany({
                 where: { clientId, branchId: branchid, replaced: false, terminatedAt: null },
                 data: { terminatedAt: terminationAt },
             });
             await this.serviceRecordLifecycleService?.markTerminated(clientId, transaction, branchid);
-            return updated;
+            // Only sync clients that already have a case. Sync can create one after pre-booking ends.
+            if (this.serviceRecordLifecycleService && beforeCounts?.size) {
+                await this.serviceRecordLifecycleService.ensureAllForClient(
+                    clientId, transaction, calendar, undefined, undefined, { deferSessionCut: true },
+                );
+                if (!terminatesBeforeStart) await reconcileClientSessionCut(transaction, scope, beforeCounts);
+            }
+            if (contractInfoBefore) {
+                await this.recordContractInfoChangeInTransaction(
+                    transaction, branchid, clientId, contractInfoBefore, actorUserId,
+                );
+            }
         });
         if (this.triggerService) {
             await this.triggerService.syncClientRulesForClient(branchid, clientId, false).catch((error) => {
@@ -3342,6 +3350,10 @@ export class ClientService {
         });
         for (const activeSchedule of activeSchedules) {
             await this.revokeServiceRecordLinkAfterCommit(clientId, activeSchedule.id);
+        }
+        const updatedClient = await this.findClientByIdUsecase.execute(branchid, clientId);
+        if (!updatedClient) {
+            throw new NotFoundException(clientCodeOnlyProblemBody("RESOURCE_NOT_FOUND", "고객을 찾을 수 없습니다."));
         }
         return this.attachAllocation(branchid, updatedClient);
     }
