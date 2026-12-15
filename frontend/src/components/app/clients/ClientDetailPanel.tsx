@@ -22,6 +22,7 @@ import {
 } from "@babyjamjam/shared";
 import { formatBirthdayYYMMDD } from "@babyjamjam/shared/utils/birthday";
 import { isRealIsoDate } from "@babyjamjam/shared/utils/field-validation-message";
+import { sessionCutOriginal } from "@babyjamjam/shared/client/session-cut-display";
 
 import { Button } from "@/components/ui/button";
 import { SelectableItemFrame } from "@/components/ui/selectable-item";
@@ -103,6 +104,7 @@ import {
     linkConfirmationsQueryKey,
 } from "@/components/app/clients/contract-link-confirm";
 import { SERVICE_RECORD_OVERDUE_NOTICE } from "@/components/app/clients/service-record-overdue";
+import { SessionCutValue } from "./SessionCutValue";
 import { CalendarClock, TriangleAlert, Users } from "lucide-react";
 
 const SOURCE_COMPONENT = "ClientDetailPanel";
@@ -1576,6 +1578,34 @@ function ClientDetailPanelBody({
         </>
     ) : null;
 
+    const originalDuration = sessionCutOriginal(client, "duration");
+    const subtitle = originalDuration === null ? getClientDetailSubtitle(client) : (
+        <>
+            {getClientDisplayLabel(client.type || "일반")} ·{" "}
+            <SessionCutValue
+                data-component={`${dataComponentPrefix}_header_title-group_subtitle_session-cut`}
+                original={`${originalDuration}일`}
+                current={client.duration === null ? "-" : `${client.duration}일`}
+            />
+        </>
+    );
+    const serviceCardBase = `${dataComponentPrefix}_content_basic_grid_service-card`;
+    const formatDuration = (duration: number) => client.voucherClient
+        ? formatVoucherDurationLabel(duration, availableVoucherDurations)
+        : `${duration}일`;
+    const currentDuration = client.duration ? formatDuration(client.duration) : "-";
+    const durationRowBase = `${serviceCardBase}_duration`;
+    const priceRow = (field: "fullPrice" | "grant" | "actualPrice", row: string) => {
+        const original = sessionCutOriginal(client, field);
+        const current = formatPrice(client[field]);
+        if (original === null) return { value: current };
+        const rowBase = `${serviceCardBase}_${row}`;
+        return {
+            "data-component": rowBase,
+            value: <SessionCutValue data-component={`${rowBase}_value_session-cut`} original={formatPrice(original)} current={current} stacked />,
+        };
+    };
+
     return (
         <ClientMessageDetailSlide
             isMessageDetailActive={isMessageHistoryDetailVisible && selectedClientMessageDetailRecord !== null}
@@ -1636,7 +1666,7 @@ function ClientDetailPanelBody({
                             ))}
                     </>
                 }
-                subtitle={getClientDetailSubtitle(client)}
+                subtitle={subtitle}
                 headerNotice={hasContractInfoMismatch
                     ? getContractInfoMismatchNotice()
                     : client.serviceRecordOverdue === true
@@ -1726,20 +1756,21 @@ function ClientDetailPanelBody({
                                         />
                                     </InfoCard>
 
-                                    <InfoCard data-component={`${dataComponentPrefix}_content_basic_grid_service-card`} title="서비스 정보" className={cn("content-start", basicInfoColumns === 2 && "col-start-2 row-start-1 row-end-5")}>
+                                    <InfoCard data-component={serviceCardBase} title="서비스 정보" className={cn("content-start", basicInfoColumns === 2 && "col-start-2 row-start-1 row-end-5")}>
                                         <InfoRow
                                             label={t(locale, "clients.form.voucher-type")}
                                             value={client.type ? getClientDisplayLabel(client.type) : "-"}
                                         />
                                         <InfoRow
                                             label={t(locale, "clients.form.duration")}
-                                            value={
-                                                client.duration
-                                                    ? client.voucherClient
-                                                        ? formatVoucherDurationLabel(client.duration, availableVoucherDurations)
-                                                        : `${client.duration}일`
-                                                    : "-"
-                                            }
+                                            data-component={originalDuration === null ? undefined : durationRowBase}
+                                            value={originalDuration === null ? currentDuration : (
+                                                <SessionCutValue
+                                                    data-component={`${durationRowBase}_value_session-cut`}
+                                                    original={formatDuration(originalDuration)}
+                                                    current={currentDuration}
+                                                />
+                                            )}
                                         />
                                         <InfoRow
                                             label={t(locale, "clients.form.start-date")}
@@ -1751,19 +1782,15 @@ function ClientDetailPanelBody({
                                         />
                                         <InfoRow
                                             label={t(locale, "clients.form.full-price")}
-                                            value={formatPrice(
-                                                client.fullPrice
-                                            )}
+                                            {...priceRow("fullPrice", "full-price")}
                                         />
                                         <InfoRow
                                             label={t(locale, "clients.form.grant")}
-                                            value={formatPrice(client.grant)}
+                                            {...priceRow("grant", "grant")}
                                         />
                                         <InfoRow
                                             label={t(locale, "clients.form.actual-price")}
-                                            value={formatPrice(
-                                                client.actualPrice
-                                            )}
+                                            {...priceRow("actualPrice", "actual-price")}
                                         />
                                     </InfoCard>
                                 </div>
