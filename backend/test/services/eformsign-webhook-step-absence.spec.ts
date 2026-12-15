@@ -116,7 +116,6 @@ function createService(prisma: unknown) {
     const service = new EformsignWebhookService(
         new UpdateEformsignDocStatusUsecase(repository),
         { execute: async () => undefined } as never,
-        {} as never,
         { emit: () => undefined } as never,
         { sendToBranchUsers: async () => ({ sent: 0, failed: 0 }) } as never,
         {} as never,
