@@ -558,23 +558,29 @@ describe("mobile client wizard session cuts", () => {
   });
 
   it("keeps the voucher year and its table pinned to the stored end date", async () => {
-    setVoucherTables();
-    await openEdit(makeClient(cutVoucher));
-    goToStep(1);
+    // An unnormalized end date falls back to the current year.
+    jest.useFakeTimers({ now: new Date("2027-01-01T12:00:00.000Z") });
+    try {
+      setVoucherTables();
+      await openEdit(makeClient(cutVoucher));
+      goToStep(1);
 
-    expect(field("voucherYear")).toHaveDisplayValue("2026년");
-    expect(field("duration")).toHaveDisplayValue("14일");
-    expect(within(field("duration")).getByRole("option", { name: "15일" })).toBeInTheDocument();
-    goToStep(2);
-    expect(field("startDate")).toBeEnabled();
-    expect(field("endDate")).toBeEnabled();
-    moveEndDate("2027-01-08");
-    expect(field("endDate")).toHaveValue("2027-01-08");
-    goToStep(1);
+      expect(field("voucherYear")).toHaveDisplayValue("2026년");
+      expect(field("duration")).toHaveDisplayValue("14일");
+      expect(within(field("duration")).getByRole("option", { name: "15일" })).toBeInTheDocument();
+      goToStep(2);
+      expect(field("startDate")).toBeEnabled();
+      expect(field("endDate")).toBeEnabled();
+      moveEndDate("2027-01-08");
+      expect(field("endDate")).toHaveValue("2027-01-08");
+      goToStep(1);
 
-    expect(field("voucherYear")).toHaveDisplayValue("2026년");
-    expect(within(field("duration")).getByRole("option", { name: "15일" })).toBeInTheDocument();
-    expect(within(field("duration")).queryByRole("option", { name: "20일" })).not.toBeInTheDocument();
+      expect(field("voucherYear")).toHaveDisplayValue("2026년");
+      expect(within(field("duration")).getByRole("option", { name: "15일" })).toBeInTheDocument();
+      expect(within(field("duration")).queryByRole("option", { name: "20일" })).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("sends only the address when a cut client's address changes", async () => {
