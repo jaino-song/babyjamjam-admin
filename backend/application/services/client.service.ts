@@ -92,6 +92,7 @@ import {
 } from "domain/repositories/client.repository.interface";
 import { EformsignApiDocumentResponse } from "domain/repositories/eformsign.client.interface";
 import { normalizeClientPricing } from "domain/services/client-pricing";
+import { changedSessionCutFields } from "domain/services/client-session-cut";
 import { isoDateInKorea, type KrBusinessDayCalendar } from "domain/utils/business-days";
 import { withClientServiceDays } from "domain/utils/client-service-days";
 import {
@@ -2581,6 +2582,7 @@ export class ClientService {
                         phone: true,
                         type: true,
                         duration: true,
+                        originalDuration: true,
                         fullPrice: true,
                         grant: true,
                         actualPrice: true,
@@ -2662,6 +2664,16 @@ export class ClientService {
                 : await this.serviceRecordEndDateChangeService!.resolveInTransaction(transaction, {
                     ...endDateChangeInput, decision: params.endDateChange,
                 });
+            if ((currentClient.originalDuration != null || resolved?.kind === "TRIM") && changedSessionCutFields(currentClient, {
+                duration: params.duration !== undefined ? params.duration : currentClient.duration,
+                voucherClient: params.voucherClient !== undefined ? params.voucherClient : currentClient.voucherClient,
+                type: params.type !== undefined ? params.type : currentClient.type,
+                fullPrice: params.fullPrice !== undefined ? params.fullPrice : currentClient.fullPrice,
+                grant: params.grant !== undefined ? params.grant : currentClient.grant,
+                actualPrice: params.actualPrice !== undefined ? params.actualPrice : currentClient.actualPrice,
+            }).length > 0) {
+                throw new ConflictException(codeOnlyProblemBody("CLIENT_SESSION_CUT_FIELDS_LOCKED"));
+            }
             const beforeCounts = await readClientCaseSessionCounts(transaction, scope);
             const endDateOnly = resolved != null && resolved.kind !== "SLIDE";
             const startDateUpdate = endDateOnly ? undefined : resolved?.startDate ?? requestedStartDate;

@@ -20,6 +20,8 @@ const retired = { caseId: "retired", status: "IN_PROGRESS", version: 3, babyId: 
 const storedClient: ClientEndDateChangeFacts["client"] = {
     startDate, endDate, duration: 4, fetalConfirmation: "CONFIRMED",
     allowSaturdayService: false, allowSundayService: false, allowHolidayService: false,
+    fullPrice: null, grant: null, actualPrice: null,
+    originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
 };
 
 function fixture(caseId: string, overrides: Partial<ServiceRecordEditSource> = {}): ServiceRecordEditSource {
@@ -83,6 +85,47 @@ function errorOf(type: typeof ConflictException | typeof NotFoundException, code
 }
 
 describe("ClientEndDateChangeService", () => {
+    it.each([
+        [20, "2026-04-30", "2026-04-28", "1000000", "0", "1000000", {
+            duration: { before: 20, after: 18 },
+            fullPrice: { before: "1000000", after: "900000" },
+            grant: { before: "0", after: "0" },
+            actualPrice: { before: "1000000", after: "900000" },
+        }],
+        [15, "2026-04-23", "2026-04-22", "2196000", "1303000", "893000", {
+            duration: { before: 15, after: 14 },
+            fullPrice: { before: "2196000", after: "2049600" },
+            grant: { before: "1303000", after: "1216133" },
+            actualPrice: { before: "893000", after: "833467" },
+        }],
+    ])("previews the proposed session cut for a %i-day client", async (duration, endDate, end, fullPrice, grant, actualPrice, sessionCut) => {
+        const client = { ...storedClient, duration, endDate, fullPrice, grant, actualPrice };
+        const source = fixture(primary.caseId);
+        const assignment = { ...source.assignments[0]!, endDate, scheduleEndDate: endDate };
+        let serviceDate = startDate;
+        const plannedSessions = Array.from({ length: duration }, (_, index) => {
+            const date = serviceDate;
+            serviceDate = KR_BUILTIN_CALENDAR.nextBusinessDay(date);
+            return {
+                sessionIndex: index + 1, serviceDate: date, originalDate: date, assignmentId: assignment.id,
+                scheduleId: 21, employeeId: 31, provenanceVersion: "case-3",
+            };
+        });
+        const { service } = harness({ client, cases: [primary] }, [{
+            ...source, endDate, client: { ...source.client, ...client },
+            requiredSessionCount: duration, assignments: [assignment], plannedSessions,
+        }]);
+        await expect(service.preview(branchId, clientId, { endDate: end }))
+            .resolves.toMatchObject({ kind: "TRIM", sessionCut });
+    });
+
+    it.each(["EXTEND", "SLIDE"] as const)("returns no session cut for %s", async (kind) => {
+        const cases = kind === "EXTEND" ? [primary] : [sibling];
+        const { service } = harness({ cases });
+        await expect(service.preview(branchId, clientId, { endDate: "2026-04-09" }))
+            .resolves.toMatchObject({ kind, sessionCut: null });
+    });
+
     it("previews a twin trim in baby rank order and passes null to the facts reader", async () => {
         const { service, repository, holidayCalendar } = harness();
         const preview = await service.preview(branchId, clientId, { endDate: trimDate, expectedEndDate: endDate });

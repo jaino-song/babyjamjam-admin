@@ -29493,6 +29493,55 @@
       "spec_mapping_note": "Releases claim and rethrows for requeue; caller owns retry, result state must stay explicit"
     },
     {
+      "id": "owner-ba2bbbf0f75d",
+      "path": "backend/application/services/client-session-cut.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "Throws only the registered RESOURCE_NOT_FOUND problem body for a client row missing inside the cut transaction.",
+      "seams": [
+        {
+          "line": 1,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "raw_http_exception",
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "1.1.01",
+      "spec_ids": [
+        "EM-ARCH-01",
+        "EM-CAT-01",
+        "EM-MAP-03"
+      ],
+      "public_codes": [
+        "RESOURCE_NOT_FOUND"
+      ],
+      "outcome_evidence": null,
+      "consumer_paths": [
+        "Client session cut reconciliation"
+      ],
+      "test_evidence": [
+        "backend/test/services/client-session-cut.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "Missing client after a count reduction rejects the transaction with RESOURCE_NOT_FOUND and NOT_APPLIED."
+    },
+    {
       "id": "owner-3572d865314f",
       "path": "backend/application/services/client.service.ts",
       "root": "backend/application/",

@@ -1,4 +1,5 @@
-import { applySessionCut, type SessionCutFields } from "domain/services/client-session-cut";
+import { applySessionCut, changedSessionCutFields, type SessionCutFields } from "domain/services/client-session-cut";
+import { cutNonVoucher, cutVoucher } from "../utils/session-cut-fixture";
 
 function client(duration: number | null, fullPrice: string | null, grant: string | null, actualPrice: string | null): SessionCutFields {
     return {
@@ -45,6 +46,10 @@ describe("applySessionCut", () => {
             duration: 1, fullPrice: "500", grant: "1000", actualPrice: null,
             originalDuration: 2, originalFullPrice: "1000", originalGrant: "2000", originalActualPrice: null,
         }],
+        ["grant equals total, own share missing", client(2, "1000", "1000", null), 1, {
+            duration: 1, fullPrice: "500", grant: "500", actualPrice: "0",
+            originalDuration: 2, originalFullPrice: "1000", originalGrant: "1000", originalActualPrice: null,
+        }],
         ["formatted total and missing share", client(20, "1,000,000", null, null), 18, {
             duration: 18, fullPrice: "1,000,000", grant: null, actualPrice: null,
             originalDuration: 20, originalFullPrice: "1,000,000", originalGrant: null, originalActualPrice: null,
@@ -69,4 +74,28 @@ describe("applySessionCut", () => {
         "does nothing when the duration is %s and the requested count is %s",
         (duration, count) => expect(applySessionCut(client(duration, "1000000", "0", "1000000"), count)).toBeNull(),
     );
+});
+
+describe("changedSessionCutFields", () => {
+    it.each([
+        [cutVoucher, { duration: 13 }, ["duration"]],
+        [cutVoucher, { voucherClient: false }, ["voucherClient", "type", "grant", "actualPrice"]],
+        [cutVoucher, { type: "A통합2형" }, ["type"]],
+        [cutVoucher, { fullPrice: "2100000" }, ["fullPrice"]],
+        [cutVoucher, { grant: "1200000" }, ["grant"]],
+        [cutVoucher, { actualPrice: "800000" }, ["actualPrice"]],
+        [cutNonVoucher, { duration: 17 }, ["duration"]],
+        [cutNonVoucher, { voucherClient: true }, ["voucherClient"]],
+        [cutNonVoucher, { fullPrice: "950000" }, ["fullPrice", "actualPrice"]],
+        [cutNonVoucher, { type: "A통합1형" }, []],
+        [cutNonVoucher, { grant: "100000" }, []],
+        [cutNonVoucher, { actualPrice: "950000" }, []],
+        [{ ...cutVoucher, fullPrice: null, type: null }, { fullPrice: "", type: "" }, []],
+        [{ ...cutNonVoucher, grant: null }, { grant: "0" }, []],
+        [{ ...cutNonVoucher, fullPrice: "900,000" }, { fullPrice: "900000" }, []],
+        [{ ...cutVoucher, grant: "legacy" }, { grant: "legacy", fullPrice: "2,049,600" }, []],
+        [{ ...cutVoucher, grant: "legacy" }, { grant: "1200000", fullPrice: "2,049,600" }, ["grant"]],
+    ])("compares %j with its patch %j", (stored, patch, expected) => {
+        expect(changedSessionCutFields(stored, { ...stored, ...patch })).toEqual(expected);
+    });
 });

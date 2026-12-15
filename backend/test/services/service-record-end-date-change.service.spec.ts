@@ -68,6 +68,8 @@ describe("ServiceRecordEndDateChangeService", () => {
                 client: {
                     ...before, duration: 20, allowSaturdayService: false, allowSundayService: false,
                     allowHolidayService: false, fetalConfirmation: null,
+                    fullPrice: "1000000", grant: "0", actualPrice: "1000000",
+                    originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
                 },
                 liveSchedule: null,
                 babies: [],

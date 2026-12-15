@@ -1,7 +1,9 @@
-import { BadRequestException, NotFoundException } from "@nestjs/common";
-import { UpdateClientUsecase } from "application/usecases/client/update-client.usecase";
+import { BadRequestException, ConflictException, NotFoundException } from "@nestjs/common";
+import { clientAgentTargetVersion } from "application/usecases/client/client-agent-target";
+import { UpdateClientUsecase, type UpdateClientParams } from "application/usecases/client/update-client.usecase";
 import { MockClientRepository, ClientFactory } from "../../utils";
 import { createHolidayCalendarStub } from "../../utils/holiday-calendar.stub";
+import { cutClientEntity } from "../../utils/session-cut-fixture";
 import { createKrBusinessDayCalendar, KOREAN_HOLIDAY_CALENDAR } from "domain/utils/business-days";
 
 /** A 2026 branch calendar: the built-in public holidays plus the given branch-added days off. */
@@ -22,6 +24,47 @@ describe("UpdateClientUsecase", () => {
 
     afterEach(() => {
         mockRepository.reset();
+    });
+
+    describe.each(["execute", "executeApprovedTarget"] as const)("%s on a cut client", (method) => {
+        function arrange(grant: string | null = "0") {
+            const client = cutClientEntity(grant);
+            mockRepository.setData([client]);
+            const persist = jest.spyOn(mockRepository, "update");
+            const transaction = {} as never;
+            const save = (updates: UpdateClientParams) => method === "execute"
+                ? usecase.execute(branchId, client.id, updates, transaction)
+                : usecase.executeApprovedTarget(branchId, client.id, updates, clientAgentTargetVersion(client), transaction);
+            return { client, persist, save };
+        }
+
+        it.each([{ fullPrice: "950000" }, { duration: 17 }])("refuses %j before mutating the loaded entity", async (patch) => {
+            const { client, persist, save } = arrange();
+            const before = { ...client };
+            const result = save({ ...patch, name: "Attempted name change" });
+            await expect(result).rejects.toBeInstanceOf(ConflictException);
+            await expect(result).rejects.toMatchObject({
+                status: 409, response: { code: "CLIENT_SESSION_CUT_FIELDS_LOCKED" },
+            });
+            expect(mockRepository.getAllData()[0]).toBe(client);
+            expect(client).toEqual(before);
+            expect(client).toMatchObject({ duration: 18, fullPrice: "900000" });
+            expect(persist).not.toHaveBeenCalled();
+        });
+
+        it.each(["0", null])("accepts the same normalized values for a stored grant of %s", async (grant) => {
+            const { save } = arrange(grant);
+            await expect(save({
+                name: "Updated name", duration: 18, type: null, voucherClient: false,
+                fullPrice: "900000", grant: "0", actualPrice: "900000",
+            })).resolves.toMatchObject({ name: "Updated name", duration: 18, fullPrice: "900000", grant: "0" });
+        });
+
+        it("persists the normalized non-voucher values when called with a raw patch", async () => {
+            const { save } = arrange();
+            await expect(save({ type: "A통합1형", grant: "100000", actualPrice: "950000", fullPrice: "900,000" }))
+                .resolves.toMatchObject({ type: null, fullPrice: "900000", grant: "0", actualPrice: "900000" });
+        });
     });
 
     describe("execute", () => {
