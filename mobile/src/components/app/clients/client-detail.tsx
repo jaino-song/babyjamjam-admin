@@ -9,6 +9,7 @@ import { isAxiosError } from "axios";
 import { Client } from "@/lib/client/types";
 import { getMobileClientBadges } from "@/lib/client/badges";
 import { getClientDocumentStatusMeta } from "@babyjamjam/shared/constants/client-document-status";
+import { sessionCutOriginal } from "@babyjamjam/shared/client/session-cut-display";
 import {
   CONTRACT_DOC_DISPLAY_STATUS_LABELS,
   CONTRACT_VOID_COPY,
@@ -84,6 +85,7 @@ import { useResendMessageTriggerJob, useRetryMessageHistory } from "@/features/m
 import { canRetryFailedHistory, getResendableJobId, retryMessageHistory } from "@/features/message-triggers/retry-history";
 
 import { ContractLinkConfirmSheet } from "./contract-link-confirm-sheet";
+import { formatPrice, SessionCutValue } from "./SessionCutValue";
 import { SERVICE_RECORD_OVERDUE_NOTICE } from "./service-record-overdue";
 
 type UnknownRecord = Record<string, unknown>;
@@ -278,13 +280,6 @@ function formatDate(dateStr: string | null | undefined): string {
   const date = new Date(normalized);
   if (Number.isNaN(date.getTime())) return dateStr;
   return formatDateForDisplay(date, dateStr);
-}
-
-function formatPrice(price: string | null): string {
-  if (!price) return "-";
-  const amount = Number(price.replace(/,/g, ""));
-  if (Number.isNaN(amount)) return price;
-  return `${amount.toLocaleString("ko-KR")}원`;
 }
 
 function contractDateValue(
@@ -1157,6 +1152,14 @@ export function ClientDetailContent({
     numericText(documentFieldValue(contractDocument, ["본인부담금", "실결제금액", "actualPrice"])),
   );
   const servicePeriodLabel = serviceDuration ? `${serviceDuration}일` : "-";
+  const originalDuration = sessionCutOriginal(client, "duration");
+  const serviceCardComponent = `${dataComponent}_tab-panel_basic_service-card`;
+  const servicePeriodComponent = `${serviceCardComponent}_service-period`;
+  const amountRows = [
+    { field: "fullPrice", label: "총 서비스 금액", slot: "full-price", price: fullPrice },
+    { field: "grant", label: "정부지원금", slot: "grant", price: grant },
+    { field: "actualPrice", label: "본인부담금", slot: "actual-price", price: actualPrice },
+  ] as const;
 
   return (
     <MobileDetailPage
@@ -1375,14 +1378,43 @@ export function ClientDetailContent({
             value={secondaryEmployeePhone ? formatKoreanPhoneNumber(secondaryEmployeePhone) : "-"}
           />
         </InfoCard>
-        <InfoCard data-component={`${dataComponent}_tab-panel_basic_service-card`} title="서비스 정보" delay={120}>
+        <InfoCard data-component={serviceCardComponent} title="서비스 정보" delay={120}>
           <InfoRow label="바우처 유형" value={serviceType ?? "-"} />
-          <InfoRow label="서비스 기간" value={servicePeriodLabel} />
+          <InfoRow
+            data-component={originalDuration === null ? undefined : servicePeriodComponent}
+            label="서비스 기간"
+            value={originalDuration === null ? servicePeriodLabel : (
+              <SessionCutValue
+                data-component={`${servicePeriodComponent}_value_session-cut`}
+                original={`${originalDuration}일`}
+                current={servicePeriodLabel}
+              />
+            )}
+          />
           <InfoRow label="시작일" value={formatDate(serviceStartDate)} />
           <InfoRow label="종료일" value={formatDate(serviceEndDate)} />
-          <InfoRow label="총 서비스 금액" value={formatPrice(fullPrice)} />
-          <InfoRow label="정부지원금" value={formatPrice(grant)} />
-          <InfoRow label="본인부담금" value={formatPrice(actualPrice)} />
+          {amountRows.map(({ field, label, slot, price }) => {
+            const original = sessionCutOriginal(client, field);
+            const current = formatPrice(price);
+            if (original === null) return <InfoRow key={field} label={label} value={current} />;
+
+            const rowComponent = `${serviceCardComponent}_${slot}`;
+            return (
+              <InfoRow
+                key={field}
+                data-component={rowComponent}
+                label={label}
+                value={(
+                  <SessionCutValue
+                    data-component={`${rowComponent}_value_session-cut`}
+                    original={formatPrice(original)}
+                    current={current}
+                    stacked
+                  />
+                )}
+              />
+            );
+          })}
         </InfoCard>
       </MobileDetailTabPanel>
 

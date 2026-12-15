@@ -140,6 +140,42 @@ describe("ClientEndDateChangeModal", () => {
         expect(screen.queryByText(/첫째 기록지|넷째 기록지/)).not.toBeInTheDocument();
     });
 
+    it("lists changed service days and amounts after the session count", () => {
+        show({ ...trim, sessionCut: {
+            duration: { before: 20, after: 18 },
+            fullPrice: { before: "1000000", after: "900000" },
+            grant: { before: "0", after: "0" },
+            actualPrice: { before: "1000000", after: "900000" },
+        } });
+
+        expectChange("service-days", "서비스 일수", "20일", "18일");
+        expectChange("full-price", "총 서비스 금액", "1,000,000원", "900,000원");
+        expectChange("actual-price", "본인부담금", "1,000,000원", "900,000원");
+        expect(screen.queryByText("정부지원금")).not.toBeInTheDocument();
+        expect(rows().map((row) => row.getAttribute("data-slot"))).toEqual([
+            "period", "session-count", "service-days", "full-price", "actual-price", "removed-session-19", "removed-session-20",
+        ]);
+    });
+
+    it("does not add service days or price rows to a legacy trim answer", () => {
+        show(trim);
+
+        expect(screen.queryByText(/서비스 일수|총 서비스 금액|정부지원금|본인부담금/)).not.toBeInTheDocument();
+    });
+
+    it("uses a dash for either missing side of a changed amount", () => {
+        show({ ...trim, sessionCut: {
+            duration: { before: 20, after: 18 },
+            fullPrice: { before: "1000000", after: null },
+            grant: { before: null, after: "100000" },
+            actualPrice: { before: null, after: null },
+        } });
+
+        expectChange("full-price", "총 서비스 금액", "1,000,000원", "-");
+        expectChange("grant", "정부지원금", "-", "100,000원");
+        expect(screen.queryByText("본인부담금")).not.toBeInTheDocument();
+    });
+
     it("shows only the period when a trim removes nothing", () => {
         show({ ...trim, preview: basePreview });
 

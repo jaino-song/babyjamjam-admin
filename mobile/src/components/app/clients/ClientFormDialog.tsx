@@ -1,6 +1,8 @@
 "use client";
 
 import { normalizeBirthdayIsoDate } from "@babyjamjam/shared/utils/birthday";
+import { isSessionCutClient } from "@babyjamjam/shared/client/session-cut-display";
+import type { ClientEndDateChangePreview } from "@babyjamjam/shared/types/service-record";
 import { formatIsoDateInput } from "@babyjamjam/shared/utils/date-input";
 import { getStartDateChangeStep, type StartDateChangeStep } from "@babyjamjam/shared/utils/start-date-change-step";
 import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
@@ -36,8 +38,8 @@ import { getDocumentConfirmationForSave } from "./contract-info-changes";
 import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { CALENDAR_CHANGED_FOR_SAVE_MESSAGE } from "@/hooks/calendar-save-message";
 import { CalendarLoadNotice } from "@/components/app/holidays/calendar-load-notice";
-import { isEndDateOnlyChange } from "./end-date-change";
-import { useClientEndDateChange } from "./use-client-end-date-change";
+import { hasTrimPricingChange, isEndDateOnlyChange, TRIM_PRICING_CHANGE_MESSAGE } from "./end-date-change";
+import { useClientEndDateChange, type EndDateDecision } from "./use-client-end-date-change";
 import { ClientEndDateChangeModal } from "./ClientEndDateChangeModal";
 import { useClientDialogStore } from "@/stores/client-dialog-store";
 import type { Employee } from "@/hooks/useEmployees";
@@ -102,8 +104,6 @@ interface ClientFormDialogProps {
     client?: Client | null; // null/undefined for create mode, Client for edit mode
     onSuccess?: (client: Client) => void; // Optional callback when client is created/updated
 }
-
-type EndDateDecision = NonNullable<UpdateClientDto["endDateChange"]> & { endDate: string };
 
 // Fields that are the price fields or that the price table is looked up by.
 const PRICE_BASELINE_FREEZING_FIELDS: ReadonlySet<keyof CreateClientDto> = new Set<keyof CreateClientDto>([
@@ -272,6 +272,7 @@ type EndDateCalculation = "start" | "duration" | "service-days";
 export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFormDialogProps) {
     const locale = useLocale();
     const isEditMode = !!client;
+    const isCut = client != null && isSessionCutClient(client);
 
     // Read pre-filled name from Zustand store (when opened from ClientAutocomplete)
     const prefillName = useClientDialogStore((state) => state.prefillName);
@@ -434,14 +435,17 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     }, [formData.duration, formData.voucherClient, outOfPocketPriceInfos, voucherPriceInfos]);
 
     const durationOptions = useMemo(() => {
-        if (!formData.voucherClient) {
-            return (outOfPocketPriceInfos ?? []).map((priceInfo) => ({
+        const options = formData.voucherClient
+            ? availableDurations.map((days) => ({ value: String(days), label: `${days}일` }))
+            : (outOfPocketPriceInfos ?? []).map((priceInfo) => ({
                 value: String(priceInfo.duration),
                 label: formatOutOfPocketDurationLabel(priceInfo.duration),
             }));
+        if (isCut && duration != null && !options.some(({ value }) => value === String(duration))) {
+            options.push({ value: String(duration), label: `${duration}일` });
         }
-        return availableDurations.map((duration) => ({ value: String(duration), label: `${duration}일` }));
-    }, [availableDurations, formData.voucherClient, outOfPocketPriceInfos]);
+        return options;
+    }, [availableDurations, duration, formData.voucherClient, isCut, outOfPocketPriceInfos]);
 
     const arePriceInputsLocked = formData.voucherClient
         ? !formData.type || !formData.duration || isPriceLoading
@@ -449,8 +453,10 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
 
     // Auto-fill prices when type and duration are selected (only if not manually edited)
     useEffect(() => {
-        if (selectedPriceInfo && !pricesManuallyEdited) {
+        if (!isCut && selectedPriceInfo && !pricesManuallyEdited) {
+            let active = true;
             queueMicrotask(() => {
+                if (!active) return;
                 setFormData(prev => {
                     const next = prev.voucherClient
                         ? {
@@ -478,8 +484,9 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                     return next;
                 });
             });
+            return () => { active = false; };
         }
-    }, [isEditMode, selectedPriceInfo, pricesManuallyEdited]);
+    }, [isCut, isEditMode, selectedPriceInfo, pricesManuallyEdited]);
 
     const requestEndDateCalculation = (reason: EndDateCalculation) => {
         if (isEditMode && reason === "duration") {
@@ -494,6 +501,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
 
     // Reset duration when type changes
     const handleTypeChange = (newType: string) => {
+        if (isCut) return;
         priceBaselineFrozenRef.current = true;
         if (duration != null) requestEndDateCalculation("duration");
         setFormData(prev => ({
@@ -510,6 +518,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     };
 
     const handleVoucherClientChange = (voucherClient: boolean) => {
+        if (isCut) return;
         priceBaselineFrozenRef.current = true;
         if (duration != null) requestEndDateCalculation("duration");
         setPricesManuallyEdited(false);
@@ -683,6 +692,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
 
     // Handle manual price changes
     const handlePriceChange = (field: "fullPrice" | "grant" | "actualPrice", value: string) => {
+        if (isCut) return;
         setPricesManuallyEdited(true);
         handleChange(field, value);
     };
@@ -887,6 +897,12 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         let updateDto: UpdateClientDto | undefined;
         let appliedDecision: EndDateDecision | undefined;
         const isCurrent = () => session === formSessionRef.current && liveDraftSignatureRef.current === draftSignature;
+        const getConfirmationBlock = (answer: ClientEndDateChangePreview) => {
+            const baseline = formDataBaselineRef.current;
+            if (answer.kind === "TRIM" && baseline && hasTrimPricingChange(baseline, formData, pricesManuallyEdited)) {
+                return TRIM_PRICING_CHANGE_MESSAGE;
+            }
+        };
         let confirmedDocumentChanges = false;
         let confirmedDurationMismatch = false;
         submissionInFlightRef.current = true;
@@ -951,6 +967,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                             expectedEndDate: storedBaseline?.endDate || null,
                             locale,
                             isCurrent,
+                            getConfirmationBlock,
                         });
                         if (!await handleEndDatePreviewResult(result, draftSignature)) return;
                     }
@@ -974,6 +991,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             if (client && baseline) {
                 const documentConfirmation = getDocumentConfirmationForSave(
                     client, baseline, formData, confirmedPeriod, confirmedContractKey, confirmedRecordKey,
+                    appliedDecision?.kind === "TRIM" ? appliedDecision.sessionCut : undefined,
                 );
                 documentEndDateDecisionRef.current = documentConfirmation.pending && appliedDecision
                     ? { ...appliedDecision, draftSignature } : undefined;
@@ -984,6 +1002,14 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                 if (appliedDecision) {
                     const { kind, decisionKey } = appliedDecision;
                     updateDto.endDateChange = { kind, decisionKey };
+                }
+                // The preview and server apply the trim to the stored prices, even if the form auto-filled them.
+                if (isCut || appliedDecision?.kind === "TRIM") {
+                    delete updateDto.fullPrice;
+                    delete updateDto.grant;
+                    delete updateDto.actualPrice;
+                    delete updateDto.voucherClient;
+                    delete updateDto.type;
                 }
                 endDateGuardSent = updateDto.expectedEndDate !== undefined;
                 const updatedClient = await updateClient.mutateAsync({ id: client.id, dto: updateDto });
@@ -1030,6 +1056,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                     expectedEndDate: updateDto?.expectedEndDate ?? null,
                     locale,
                     isCurrent,
+                    getConfirmationBlock,
                 });
                 await handleEndDatePreviewResult(result, draftSignature);
                 return;
@@ -1363,6 +1390,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                 data-component={`${CLIENT_FORM_DIALOG_BASE}_content_customer-type-toggle-field_toggle`}
                                 value={formData.voucherClient}
                                 onValueChange={handleVoucherClientChange}
+                                disabled={isCut}
                                 leftLabel={t(locale, "clients.form.voucher-client")}
                                 rightLabel={t(locale, "clients.form.self-pay-client")}
                                 ariaLabel={t(locale, "clients.form.customer-type")}
@@ -1379,6 +1407,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                 <Select
                                     value={formData.type || ""}
                                     onValueChange={handleTypeChange}
+                                    disabled={isCut}
                                 >
                                     <SelectTrigger id="type" aria-describedby={messageIdFor("type")}>
                                         <SelectValue placeholder={t(locale, "clients.form.voucher-type")} />
@@ -1402,7 +1431,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                     data-component={`${CLIENT_FORM_DIALOG_BASE}_content_duration-field`}
                                     htmlFor="duration"
                                     label={t(locale, "clients.form.duration")}
-                                    message={!formData.voucherClient && isOutOfPocketPriceError
+                                    message={!isCut && !formData.voucherClient && isOutOfPocketPriceError
                                         ? { text: "요금 정보를 불러오지 못했어요", tone: "err" }
                                         : null}
                                 />
@@ -1410,15 +1439,19 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                     <Select
                                         value={formData.duration?.toString() || ""}
                                         onValueChange={(value) => {
+                                            if (isCut) return;
                                             handleChange("duration", value ? Number(value) : null);
                                             // Reset manual edit flag when duration changes to allow auto-fill
                                             setPricesManuallyEdited(false);
                                         }}
-                                        disabled={formData.voucherClient
+                                        disabled={isCut || (formData.voucherClient
                                             ? !formData.type || isPriceLoading
-                                            : isOutOfPocketPriceLoading || isOutOfPocketPriceError}
+                                            : isOutOfPocketPriceLoading || isOutOfPocketPriceError)}
                                     >
-                                        <SelectTrigger id="duration" aria-describedby={messageIdFor("duration")}>
+                                        <SelectTrigger
+                                            id="duration"
+                                            aria-describedby={isCut ? "duration-cut-help" : messageIdFor("duration")}
+                                        >
                                             <SelectValue placeholder={t(locale, "clients.form.duration")} />
                                         </SelectTrigger>
                                         <SelectContent>
@@ -1429,7 +1462,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                             ))}
                                         </SelectContent>
                                     </Select>
-                                    {(formData.voucherClient ? isPriceLoading : isOutOfPocketPriceLoading) && (
+                                    {!isCut && (formData.voucherClient ? isPriceLoading : isOutOfPocketPriceLoading) && (
                                         <LoadingState
                                             inline
                                             size="sm"
@@ -1439,6 +1472,15 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                         />
                                     )}
                                 </div>
+                                {isCut && (
+                                    <p
+                                        id="duration-cut-help"
+                                        className="text-[0.75rem] leading-snug text-v3-text-muted"
+                                        data-component={`${CLIENT_FORM_DIALOG_BASE}_content_duration-field_cut-helper`}
+                                    >
+                                        회차 조정으로 바뀐 값이에요
+                                    </p>
+                                )}
                             </div>
                         </div>
                     </div>
@@ -1451,7 +1493,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                             <h4 className="text-sm font-medium text-primary">
                                 {t(locale, "clients.form.section-pricing")}
                             </h4>
-                            {selectedPriceInfo && !pricesManuallyEdited && (
+                            {!isCut && selectedPriceInfo && !pricesManuallyEdited && (
                                 <StatusBadge variant="doc_requested" size="sm">
                                     {t(locale, "clients.form.auto-filled")}
                                 </StatusBadge>
@@ -1470,9 +1512,9 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                         id="fullPrice"
                                         aria-describedby={messageIdFor("fullPrice")}
                                         placeholder="0"
-                                        value={arePriceInputsLocked ? "" : formatPrice(formData.fullPrice || "")}
+                                        value={arePriceInputsLocked && !isCut ? "" : formatPrice(formData.fullPrice || "")}
                                         onChange={(e) => handlePriceChange("fullPrice", e.target.value.replace(/,/g, ""))}
-                                        disabled={arePriceInputsLocked}
+                                        disabled={arePriceInputsLocked || isCut}
                                         className="pr-8"
                                     />
                                     <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
@@ -1493,6 +1535,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                         placeholder="0"
                                         value={formatPrice(formData.grant || "")}
                                         onChange={(e) => handlePriceChange("grant", e.target.value.replace(/,/g, ""))}
+                                        disabled={isCut}
                                         className="pr-8"
                                     />
                                     <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
@@ -1513,6 +1556,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                         placeholder="0"
                                         value={formatPrice(formData.actualPrice || "")}
                                         onChange={(e) => handlePriceChange("actualPrice", e.target.value.replace(/,/g, ""))}
+                                        disabled={isCut}
                                         className="pr-8"
                                     />
                                     <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">

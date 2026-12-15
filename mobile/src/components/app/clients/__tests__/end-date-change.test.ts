@@ -1,5 +1,5 @@
 import type { ClientUpdateFormFields } from "../client-update-payload";
-import { isEndDateOnlyChange } from "../end-date-change";
+import { hasTrimPricingChange, isEndDateOnlyChange } from "../end-date-change";
 
 const baseline: ClientUpdateFormFields = {
     name: "테스트 고객",
@@ -40,5 +40,26 @@ describe("isEndDateOnlyChange", () => {
         { endDate: null },
     ])("rejects %o", (override) => {
         expect(isEndDateOnlyChange(baseline, { ...changed, ...override })).toBe(false);
+    });
+});
+
+describe("hasTrimPricingChange", () => {
+    const stored = { ...baseline, type: "A통합1형", voucherClient: true, fullPrice: "1000000", grant: "400000", actualPrice: "600000" };
+
+    it.each<[Partial<ClientUpdateFormFields>, boolean, boolean]>([
+        [{ voucherClient: false }, true, true],
+        [{ voucherClient: false }, false, true],
+        [{ type: "A통합2형" }, true, true],
+        [{ type: "A통합2형" }, false, true],
+        [{ fullPrice: "900000" }, true, true],
+        [{ fullPrice: "900000" }, false, false],
+        [{ grant: "350000" }, true, true],
+        [{ grant: "350000" }, false, false],
+        [{ actualPrice: "550000" }, true, true],
+        [{ actualPrice: "550000" }, false, false],
+        [{}, true, false],
+        [{}, false, false],
+    ])("compares %o with manual price edit %s", (override, manuallyEdited, expected) => {
+        expect(hasTrimPricingChange(stored, { ...stored, ...override }, manuallyEdited)).toBe(expected);
     });
 });
