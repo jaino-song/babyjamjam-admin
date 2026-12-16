@@ -105,9 +105,6 @@ describeReal("service-record-link recovery through customer writes (PostgreSQL)"
         jest.useRealTimers();
         jest.restoreAllMocks();
         for (const branchId of branchIds) {
-            await db.raw.admin_audit_event.deleteMany({
-                where: { branchId, source: "client-termination" },
-            });
             await db.raw.message_occurrence_manual_attempt.deleteMany({ where: { branchId } });
             await db.raw.message_occurrence_claim.deleteMany({ where: { branchId } });
             await db.raw.message_log.deleteMany({ where: { branchId } });

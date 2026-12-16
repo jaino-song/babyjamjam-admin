@@ -9179,6 +9179,7 @@ describe("ClientService", () => {
         });
 
         it("captures binding and snapshot first and appends the marker last in the core", async () => {
+            jest.useFakeTimers().setSystemTime(new Date("2026-12-10T06:00:01.000Z"));
             const client = markerClient();
             const { db, audit, jobs } = arrangeTermination(client);
             const appendScheduleWriteFence = jest.fn();
@@ -9189,7 +9190,7 @@ describe("ClientService", () => {
                 { ...schedule, id: 39 },
                 { ...schedule, id: 40, replaced: true },
                 { ...schedule, id: 41, terminatedAt: earlierStamp },
-                schedule,
+                { ...schedule },
                 { ...schedule, id: 43, terminatedAt: earlierStamp },
                 { ...schedule, id: 44, replaced: true },
             ];
@@ -9239,6 +9240,7 @@ describe("ClientService", () => {
                 audit.create.mock.invocationCallOrder[0],
             ];
             expect(order).toEqual([...order].sort((a, b) => a! - b!));
+            expect(prismaService.employee_schedule.updateMany.mock.calls[0][0].data).toEqual({ terminatedAt: now });
             expect(serviceRecordLifecycleService.markTerminated).toHaveBeenCalledWith(1, db, windowBranchId);
             expect(audit.create).toHaveBeenCalledWith({ data: {
                 branchId: windowBranchId, tenantId: windowBranchId, targetType: "client", targetId: "1",
@@ -9262,6 +9264,39 @@ describe("ClientService", () => {
                     cases: [{ id: unboundCase.id, status: "IN_PROGRESS", version: 7, count: 10 }],
                 },
             } });
+        });
+
+        it("captures only active team slots and current owners in the snapshot", async () => {
+            const { db } = arrangeTermination(markerClient());
+            const teamSlot = { branchId: windowBranchId, employeeId: 8, active: true };
+            const teamSlots = [teamSlot, { ...teamSlot, employeeId: 9, active: false }];
+            const owner = { branchId: windowBranchId, babyId: "baby-a", employeeId: 8, activeOwner: true, endedAt: null };
+            const assignments = [
+                owner,
+                { ...owner, employeeId: 9, endedAt: earlierStamp },
+                { ...owner, employeeId: 10, activeOwner: false },
+            ];
+            prismaService.employee_schedule.findMany.mockImplementation(async ({ select }) => {
+                const { where: slotWhere } = select.recordTeamSlots;
+                const { where: ownerWhere } = select.recordBabyAssignments;
+                return [{
+                    ...schedule,
+                    recordTeamSlots: teamSlots.filter((row) => row.branchId === slotWhere.branchId
+                        && (slotWhere.active === undefined || row.active === slotWhere.active)),
+                    recordBabyAssignments: assignments.filter((row) => row.branchId === ownerWhere.branchId
+                        && (ownerWhere.activeOwner === undefined || row.activeOwner === ownerWhere.activeOwner)
+                        && (ownerWhere.endedAt === undefined || row.endedAt === ownerWhere.endedAt)),
+                }];
+            });
+
+            const result = await service.terminateInTransaction(db, scope, actor, now);
+
+            expect(result).toMatchObject({
+                alreadyTerminated: false,
+                marker: { snapshot: { schedules: [{
+                    id: schedule.id, teamSlotEmployeeIds: [8], ownerAssignments: ["baby-a:8"],
+                }] } },
+            });
         });
 
         it("captures only eligible baby owners, without adding the primary for twins", async () => {
@@ -9318,6 +9353,25 @@ describe("ClientService", () => {
                 alreadyTerminated: false, marker: { window: { scheduleId: 42, employeeIds: conflict ? [] : [12] } },
             });
             expect(owners.findFirst).toHaveBeenCalledTimes(1);
+        });
+
+        it("excludes the primary from the record window when the unbound case is finalized", async () => {
+            const { db } = arrangeTermination(markerClient());
+            const finalizedCase = {
+                ...unboundCase, finalizedAt: earlierStamp, status: "COMPLETED", version: 7, requiredSessionCount: 10,
+            };
+            prismaService.employee_schedule.findFirst.mockResolvedValue(schedule);
+            prismaService.service_record_case.findMany.mockResolvedValue([finalizedCase]);
+            prismaService.service_record_case.findFirst.mockResolvedValue({ finalizedAt: finalizedCase.finalizedAt });
+
+            const result = await service.terminateInTransaction(db, scope, actor, now);
+
+            expect(prismaService.service_record_case.findFirst).toHaveBeenCalledWith({
+                where: { ...scope, id: finalizedCase.id }, select: { finalizedAt: true },
+            });
+            expect(result).toMatchObject({
+                alreadyTerminated: false, marker: { window: { scheduleId: schedule.id, employeeIds: [] } },
+            });
         });
 
         it("writes a marker with no record window when there is no live schedule", async () => {
