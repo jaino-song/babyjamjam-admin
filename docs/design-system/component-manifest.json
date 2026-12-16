@@ -1680,12 +1680,13 @@
         ]
       },
       {
-        "name": "useGlintUiScaleStyle",
+        "name": "useGlintUiScaleRoot",
         "layer": "hook",
         "import": "@/components/app/v3/useGlintUiScale",
         "file": "frontend/src/components/app/v3/useGlintUiScale.ts",
         "exports": [
-          "useGlintUiScaleStyle"
+          "useGlintUiScaleRoot",
+          "useGlintUiScaleValue"
         ]
       },
       {

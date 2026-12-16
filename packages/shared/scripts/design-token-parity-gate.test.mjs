@@ -173,6 +173,34 @@ test("rejects a changed desktop first-paint scale fallback", () => {
   rejects(changed, 3, "--glint-ui-viewport-scale", frontendGlobals);
 });
 
+const viewportGuard = `@supports (scale: calc(100vw / 1600px)) {
+  @media (min-width: 768px) {
+    :root {
+      --glint-ui-viewport-scale: clamp(0.765, calc(100vw / 1600px), 0.99);
+    }
+  }
+}`;
+const desktopBody = `${desktopScale} body {
+  font-size: calc(1rem * var(--glint-ui-scale));
+}`;
+
+for (const [kind, original, replacement, rule] of [
+  ["a missing viewport guard", viewportGuard, "", "@supports (scale: calc(100vw / 1600px))"],
+  ["a changed viewport guard width", viewportGuard, viewportGuard.replace("1600px", "1440px"), "@supports (scale: calc(100vw / 1600px))"],
+  ["a changed viewport clamp minimum", viewportGuard, viewportGuard.replace("0.765", "0.8"), "@supports (scale: calc(100vw / 1600px))"],
+  ["a duplicate viewport guard", viewportGuard, `${viewportGuard}\n${viewportGuard}`, "@supports (scale: calc(100vw / 1600px))"],
+  ["a missing viewport scale default", "  --glint-ui-viewport-scale: 1;\n", "", ":root --glint-ui-viewport-scale"],
+  ["a missing desktop body rule", desktopBody, "", `${desktopScale} body`],
+  ["a changed desktop body multiplier", desktopBody, desktopBody.replace("var(--glint-ui-scale)", "0.8"), `${desktopScale} body`],
+  ["a duplicate desktop body rule", desktopBody, `${desktopBody}\n${desktopBody}`, `${desktopScale} body`],
+  ["an extra desktop body declaration", desktopBody, desktopBody.replace("\n}", "\n  color: red;\n}"), `${desktopScale} body`],
+]) {
+  test(`rejects ${kind} in the first-paint CSS`, () => {
+    const changed = withSource(frontendGlobals, (source) => source.replace(original, replacement));
+    rejects(changed, 3, rule, frontendGlobals);
+  });
+}
+
 test("rejects an extra desktop scale token", () => {
   const changed = withSource(frontendGlobals, (source) =>
     source.replace(`${desktopScale} {`, `$&\n  --radius: calc(8px * var(--glint-ui-scale));`),
@@ -222,6 +250,35 @@ for (const [kind, file, writer] of [
     rejects(changed, 3, "written outside", file);
   });
 }
+
+for (const [kind, file, writer] of [
+  ["@apply arbitrary property", frontendGlobals, ".x { @apply [--glint-ui-scale:0.5]; }"],
+  ["computed key with a cast", frontendLayout, 'const style = { ["--glint-ui-scale" as string]: 0.5 };'],
+  ["computed template key", frontendLayout, "const style = { [`--glint-ui-scale`]: 0.5 };"],
+  ["cssText assignment", frontendLayout, 'el.style.cssText = "--glint-ui-scale: 0.5";'],
+  ["nested desktop scale declaration", frontendGlobals, `@media (pointer: coarse) { ${desktopScale} { --glint-ui-scale: 1; } }`],
+]) {
+  test(`rejects a desktop scale write via ${kind}`, () => {
+    const changed = withSource(file, (source) => `${source}\n${writer}\n`);
+    rejects(changed, 3, "--glint-ui-scale written outside", file);
+  });
+}
+
+test("rejects a second write in the top-level desktop scale block", () => {
+  const changed = withSource(frontendGlobals, (source) =>
+    source.replace("--glint-ui-scale: var(--glint-ui-viewport-scale, 1);", "$&\n  $&"),
+  );
+  rejects(changed, 3, "--glint-ui-scale written outside", frontendGlobals);
+});
+
+test("accepts desktop scale reads, comments, and longer variable names", () => {
+  const changed = withSource(frontendLayout, (source) => `${source}
+// el.style.setProperty("--glint-ui-scale", "0.5");
+const scale = getComputedStyle(el).getPropertyValue("--glint-ui-scale");
+const classes = "p-[calc(4px*var(--glint-ui-scale,1))] [--glint-ui-scale-extra:0.5] [--glint-ui-scaled:0.5]";
+`);
+  assert.deepEqual(validateDesignTokens({ sources: changed }), []);
+});
 
 test("rejects a radius mismatch in the apps' plain @theme blocks", () => {
   const changed = withSource(mobileGlobals, (source) =>

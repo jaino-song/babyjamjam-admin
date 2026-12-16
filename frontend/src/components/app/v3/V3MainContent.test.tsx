@@ -27,4 +27,36 @@ describe("V3MainContent agent height", () => {
         expect(screen.getByRole("main")).not.toHaveAttribute("data-glint-ui-scale-root");
         expect(screen.queryByTestId("quick-actions")).not.toBeInTheDocument();
     });
+    it("clears the root scale when navigating from a shell route to excluded routes", () => {
+        const { innerWidth, outerWidth } = window;
+        try {
+            window.innerWidth = 1280;
+            window.outerWidth = 1280;
+            const content = () => <V3MainContent data-component="desktop_chrome_main">내용</V3MainContent>;
+            const rootStyle = document.documentElement.style;
+            mockPathname = "/clients";
+            const { rerender } = render(content());
+
+            expect(screen.getByRole("main")).toHaveAttribute("data-glint-ui-scale-root", "");
+            expect(rootStyle.getPropertyValue("--glint-ui-scale")).toBe("0.8");
+
+            mockPathname = "/select-branch";
+            rerender(content());
+            expect(screen.getByRole("main")).not.toHaveAttribute("data-glint-ui-scale-root");
+            expect(rootStyle.getPropertyValue("--glint-ui-scale")).toBe("");
+
+            mockPathname = "/clients";
+            rerender(content());
+            expect(screen.getByRole("main")).toHaveAttribute("data-glint-ui-scale-root", "");
+            expect(rootStyle.getPropertyValue("--glint-ui-scale")).toBe("0.8");
+
+            mockPathname = "/admin/branches";
+            rerender(content());
+            expect(screen.getByRole("main")).not.toHaveAttribute("data-glint-ui-scale-root");
+            expect(rootStyle.getPropertyValue("--glint-ui-scale")).toBe("");
+        } finally {
+            window.innerWidth = innerWidth;
+            window.outerWidth = outerWidth;
+        }
+    });
 });

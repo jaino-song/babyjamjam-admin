@@ -24,6 +24,8 @@ const THEME_BLOCK = "@theme inline";
 const THEME_BLOCKS = [THEME_BLOCK, "@theme"];
 const DESKTOP_SCALE_SELECTOR = "html:has(main[data-glint-ui-scale-root])";
 const DESKTOP_SCALE_VAR = "--glint-ui-scale";
+const DESKTOP_VIEWPORT_SCALE_VAR = "--glint-ui-viewport-scale";
+const DESKTOP_BODY_SCALE_VAR = DESKTOP_SCALE_VAR;
 const DESKTOP_SCALE_HOOK = "frontend/src/components/app/v3/useGlintUiScale.ts";
 const SCRIPT_FILE = /\.(?:ts|tsx|js|mjs)$/;
 const APP_SOURCE = /\.(?:css|ts|tsx|js|mjs)$/;
@@ -153,7 +155,7 @@ function* topLevelCss(css) {
         start = index + 1;
       }
     } else if (token === ";" && depth === 0 && parentheses === 0) {
-      yield { header: css.slice(start, index).trim() };
+      yield { header: css.slice(start, index).trim(), start };
       start = index + 1;
     }
   }
@@ -372,7 +374,7 @@ function checkDesktopScope(frontend, shared, errors) {
     if (scope.has(name)) errors.push(`Check 3: Duplicate ${name} in ${location}.`);
     scope.set(name, normalize(value));
   }
-  const fallback = "var(--glint-ui-viewport-scale,1)";
+  const fallback = `var(${DESKTOP_VIEWPORT_SCALE_VAR},1)`;
   if (scope.get(DESKTOP_SCALE_VAR) !== fallback) {
     errors.push(`Check 3: ${DESKTOP_SCALE_VAR} in ${location} must be ${fallback}.`);
   }
@@ -406,8 +408,58 @@ function checkDesktopScope(frontend, shared, errors) {
   }
 }
 
+function normalizeFirstPaintCss(css) {
+  return normalize(css).replace(/\s*([{}:;])\s*/g, "$1").replace(/;(?=}|$)/g, "");
+}
+
+function checkDesktopFirstPaint(frontend, errors) {
+  const { css, file, blocks } = frontend;
+  if (blocks.get(":root")?.get(DESKTOP_VIEWPORT_SCALE_VAR) !== "1") {
+    errors.push(`Check 3: :root ${DESKTOP_VIEWPORT_SCALE_VAR} in ${file} must be 1.`);
+  }
+
+  const rules = [...topLevelCss(css)].filter(({ bodyStart }) => bodyStart !== undefined);
+  for (const [header, body] of [
+    [
+      "@supports (scale: calc(100vw / 1600px))",
+      `@media (min-width: 768px) { :root { ${DESKTOP_VIEWPORT_SCALE_VAR}: clamp(0.765, calc(100vw / 1600px), 0.99); } }`,
+    ],
+    [
+      `${DESKTOP_SCALE_SELECTOR} body`,
+      `font-size: calc(1rem * var(${DESKTOP_BODY_SCALE_VAR}));`,
+    ],
+  ]) {
+    const matches = rules.filter((rule) => normalize(rule.header) === header);
+    const [match] = matches;
+    const actual = match ? css.slice(match.bodyStart, match.end) : "";
+    if (matches.length !== 1 || normalizeFirstPaintCss(actual) !== normalizeFirstPaintCss(body)) {
+      errors.push(`Check 3: Expected one top-level ${header} in ${file} with only ${body}`);
+    }
+  }
+}
+
+function desktopScaleDeclarationIndex(css) {
+  const [block] = desktopScaleBlocks(css);
+  if (!block) return -1;
+
+  const body = css.slice(block.bodyStart, block.end);
+  const declaration = new RegExp(String.raw`^${DESKTOP_SCALE_VAR}\s*:`);
+  // Include a final declaration even when it omits the optional semicolon.
+  for (const { header, start, bodyStart } of topLevelCss(body + ";")) {
+    if (bodyStart === undefined && declaration.test(header)) {
+      return block.bodyStart + body.indexOf(DESKTOP_SCALE_VAR, start);
+    }
+  }
+  return -1;
+}
+
 function checkScaleWriters(frontend, sources, errors) {
-  const scriptWrite = /--glint-ui-scale\s*:|\bsetProperty\s*\(\s*(["'`])--glint-ui-scale\1|(["'`])--glint-ui-scale\2\s*\]?\s*:/;
+  const scaleUsage = new RegExp(
+    String.raw`(?<![\w-])var\(\s*${DESKTOP_SCALE_VAR}(?=\s*[,)])|` +
+    String.raw`(?<![\w$])getPropertyValue\s*\(\s*(["'\x60])${DESKTOP_SCALE_VAR}\1\s*(?:,\s*)?\)|` +
+    String.raw`(?<other>${DESKTOP_SCALE_VAR})(?![-\p{L}])`,
+    "gu",
+  );
   for (const [file, source] of sources) {
     const appSource = APPS.some((app) => file.startsWith(app + "/src/"));
     const sharedCss = file.endsWith(".css") && SHARED_CSS_ROOTS.some((root) => file.startsWith(root + "/"));
@@ -418,13 +470,11 @@ function checkScaleWriters(frontend, sources, errors) {
     if (file === DESKTOP_SCALE_HOOK || !source.includes(DESKTOP_SCALE_VAR)) continue;
 
     const text = withoutComments(source, file);
-    const allowedBlocks = file === frontend.file ? desktopScaleBlocks(text) : [];
-    const hasStrayWrite = file.endsWith(".css")
-      ? [...text.matchAll(CSS_DECLARATION)].some(({ 1: name, index }) =>
-        name === DESKTOP_SCALE_VAR && !allowedBlocks.some(({ bodyStart, end }) => index >= bodyStart && index < end))
-      : scriptWrite.test(text);
-    if (hasStrayWrite) {
+    const declarationIndex = file === frontend.file ? desktopScaleDeclarationIndex(text) : -1;
+    for (const { groups, index } of text.matchAll(scaleUsage)) {
+      if (!groups.other || index === declarationIndex) continue;
       errors.push(`Check 3: ${DESKTOP_SCALE_VAR} written outside its root hook or desktop scale block in ${file}.`);
+      break;
     }
   }
 }
@@ -746,6 +796,7 @@ export function validateDesignTokens({ sources }) {
   checkRoleNames(sources, shared, errors);
   compareApps(apps, errors);
   checkDesktopScope(apps[0], shared, errors);
+  checkDesktopFirstPaint(apps[0], errors);
   checkScaleWriters(apps[0], sources, errors);
   checkBackground(apps, errors);
   checkDocsReferences(docsSources, errors);
