@@ -3,12 +3,15 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import ts from "typescript";
+
 const scriptPath = fileURLToPath(import.meta.url);
 const defaultRepoRoot = path.resolve(path.dirname(scriptPath), "../../..");
 const APPS = ["frontend", "mobile"];
 const DOCS_ROOT = "docs/design-system";
 const SHARED_CSS_ROOTS = ["packages/shared/src", "packages/service-record-ui/src"];
 const SHARED_ROLES = "packages/shared/src/tokens/roles.css";
+const ROLE_NAMES = "packages/shared/src/tokens/roles.ts";
 const DOCS_ROLES = DOCS_ROOT + "/tokens/roles.css";
 const DOCS_COLORS = DOCS_ROOT + "/tokens/colors.css";
 const DOCS_SPACING = DOCS_ROOT + "/tokens/spacing.css";
@@ -19,6 +22,10 @@ const APP_ROLE_IMPORT = "@babyjamjam/shared/tokens/roles.css";
 const COLOR_BLOCKS = [":root", ".dark"];
 const THEME_BLOCK = "@theme inline";
 const GLINT_SCOPE = ".glint-ui-scale-scope";
+const SCRIPT_FILE = /\.(?:ts|tsx|js|mjs)$/;
+const APP_SOURCE = /\.(?:css|ts|tsx|js|mjs)$/;
+const DOCS_SOURCE = /\.(?:css|html|js|mjs|ts|tsx|json|md|svg)$/;
+const ROLE_FAMILIES = ["text", "radius", "shadow", "control-height"];
 
 const scopedGlintDivergences = ["--spacing", "--text-*", "--radius-*"].map((name) => ({
   name,
@@ -48,9 +55,10 @@ const UNSCOPED_DIVERGENCES = APP_DIVERGENCE_ALLOWLIST.filter((entry) =>
   !scopedGlintDivergences.includes(entry),
 );
 const UNDEFINED_VAR_NAMES = new Set(UNDEFINED_VAR_ALLOWLIST.map(({ name }) => name));
-const APP_RADIUS_SIZES = ["sm", "md", "lg", "xl", "2xl", "3xl", "pill"];
+const APP_RADIUS_SIZES = ["xs", "sm", "md", "lg", "xl", "2xl", "3xl", "pill"];
 const TEXT_SIZES = ["xs", "sm", "base", "lg", "xl", "2xl", "3xl"];
-const CSS_DECLARATION = /(?:^|(?<=[;{}]))\s*(--[A-Za-z0-9_-]+)\s*:\s*([^;{}]+)/g;
+const CSS_DECLARATION = /(?:^|(?<=[;{}]))\s*(--[A-Za-z0-9_-]+)\s*:\s*([^;{}]*)/g;
+const CSS_QUOTED_OR_ESCAPED = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\\[\s\S]/.source;
 const DOCS_SCALE_NAME = /--(?:radius-(?:xs|sm|md|lg|xl|2xl)|text-(?:2xs|xs|sm|md|base|lg|xl|2xl|3xl))/.source;
 const CSS_NUMBER = /[+-]?(?:\d*\.\d+|\d+)/.source;
 const LENGTH = new RegExp(`^(${CSS_NUMBER})(px|rem)$`);
@@ -78,13 +86,11 @@ function tailwindSourcePath(app) {
 export function readRepositorySources(repoRoot = defaultRepoRoot) {
   const sources = new Map();
   for (const app of APPS) {
-    collectSources(path.join(repoRoot, app, "src"), repoRoot, /\.(?:ts|tsx|css)$/, sources);
+    collectSources(path.join(repoRoot, app, "src"), repoRoot, APP_SOURCE, sources);
   }
-  collectSources(path.join(repoRoot, DOCS_ROOT), repoRoot, /\.(?:css|html|js)$/, sources);
-  const colorSourcesFile = path.join(repoRoot, DOCS_COLOR_SOURCES);
-  if (existsSync(colorSourcesFile)) {
-    sources.set(DOCS_COLOR_SOURCES, readFileSync(colorSourcesFile, "utf8"));
-  }
+  collectSources(path.join(repoRoot, DOCS_ROOT), repoRoot, DOCS_SOURCE, sources);
+  const roleNamesFile = path.join(repoRoot, ROLE_NAMES);
+  if (existsSync(roleNamesFile)) sources.set(ROLE_NAMES, readFileSync(roleNamesFile, "utf8"));
   for (const directory of SHARED_CSS_ROOTS) {
     collectSources(path.join(repoRoot, directory), repoRoot, /\.css$/, sources);
   }
@@ -98,12 +104,16 @@ export function readRepositorySources(repoRoot = defaultRepoRoot) {
       continue;
     }
     sources.set(tailwindSourcePath(app), readFileSync(themeFile, "utf8"));
-    break;
   }
   return sources;
 }
 
-function withoutComments(source = "") {
+function withoutComments(source = "", file = "") {
+  if (SCRIPT_FILE.test(file)) {
+    const scriptText = /("(?:\\[\s\S]|[^"\\\r\n])*"|'(?:\\[\s\S]|[^'\\\r\n])*'|`(?:\\[\s\S]|[^`\\])*`|https?:\/\/[^\s"'<>\x60]+)|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g;
+    return source.replace(scriptText, (match, literal) => literal ?? match.replace(/[^\r\n]/g, " "));
+  }
+  if (/\.(?:html|md|svg)$/.test(file)) source = source.replace(/<!--[\s\S]*?-->/g, " ");
   return source.replace(/\/\*[\s\S]*?\*\//g, " ");
 }
 
@@ -116,23 +126,62 @@ function declarations(css) {
   return new Map([...matches].map(([, name, value]) => [name, normalize(value)]));
 }
 
+function* topLevelCss(css) {
+  const pattern = new RegExp(`${CSS_QUOTED_OR_ESCAPED}|[{};()]`, "g");
+  let start = 0;
+  let bodyStart;
+  let nested;
+  let depth = 0;
+  let parentheses = 0;
+  for (const { 0: token, index } of css.matchAll(pattern)) {
+    if (token === "(") parentheses++;
+    if (token === ")") parentheses--;
+    if (token === "{") {
+      if (depth === 0) {
+        bodyStart = index + 1;
+        nested = false;
+      } else {
+        nested = true;
+      }
+      depth++;
+    } else if (token === "}" && depth > 0) {
+      depth--;
+      if (depth === 0) {
+        yield { header: css.slice(start, bodyStart - 1).trim(), bodyStart, end: index, nested };
+        start = index + 1;
+      }
+    } else if (token === ";" && depth === 0 && parentheses === 0) {
+      yield { header: css.slice(start, index).trim() };
+      start = index + 1;
+    }
+  }
+}
+
+function* selectors(header) {
+  const pattern = new RegExp(`${CSS_QUOTED_OR_ESCAPED}|[,()[\\]]`, "g");
+  let start = 0;
+  let depth = 0;
+  for (const { 0: token, index } of header.matchAll(pattern)) {
+    if (token === "(" || token === "[") depth++;
+    if (token === ")" || token === "]") depth--;
+    if (token === "," && depth === 0) {
+      yield header.slice(start, index).trim();
+      start = index + 1;
+    }
+  }
+  yield header.slice(start).trim();
+}
+
 function tokenBlocks(css) {
   const blocks = new Map();
-  // Track braces outside strings and escapes. A matched flat block is already balanced.
-  const quotedOrEscaped = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\\[\s\S]/.source;
-  const selector = /:root|\.dark|@theme\s+inline|\.glint-ui-scale-scope/.source;
-  const body = String.raw`(?:${quotedOrEscaped}|[^{}"'\\])*`;
-  const flatBlock = String.raw`(?:^|(?<=[;{}]))\s*(${selector})\s*\{(${body})\}`;
-  const pattern = new RegExp(`${flatBlock}|${quotedOrEscaped}|[{}]`, "g");
-  let depth = 0;
-  for (const [token, matchedSelector, declarationsText] of css.matchAll(pattern)) {
-    if (token === "{") {
-      depth++;
-    } else if (token === "}") {
-      depth--;
-    } else if (matchedSelector && depth === 0) {
-      const name = normalize(matchedSelector);
-      blocks.set(name, new Map([...(blocks.get(name) ?? []), ...declarations(declarationsText)]));
+  for (const { header, bodyStart, end, nested } of topLevelCss(css)) {
+    if (bodyStart === undefined || nested) continue;
+    const name = normalize(header);
+    const names = name === THEME_BLOCK || name === GLINT_SCOPE
+      ? [name]
+      : [...selectors(header)].filter((selector) => COLOR_BLOCKS.includes(selector));
+    for (const selector of names) {
+      blocks.set(selector, new Map([...(blocks.get(selector) ?? []), ...declarations(css.slice(bodyStart, end))]));
     }
   }
   return blocks;
@@ -162,6 +211,34 @@ function compareRoles(shared, docs, errors) {
   }
 }
 
+function checkRoleNames(sources, shared, errors) {
+  if (!sources.has(ROLE_NAMES)) {
+    errors.push(`Check 1: ${ROLE_NAMES} is missing from sources.`);
+    return;
+  }
+  const source = withoutComments(sources.get(ROLE_NAMES), ROLE_NAMES);
+  for (const family of ROLE_FAMILIES) {
+    const arrayName = "ROLE_" + family.toUpperCase().replaceAll("-", "_");
+    const arrayPattern = new RegExp(String.raw`\bexport\s+const\s+${arrayName}\s*=\s*\[([^\]]*)\]\s+as\s+const\b`);
+    const items = source.match(arrayPattern)?.[1].trim().replace(/,$/, "").split(",");
+    const names = items?.map((item) => item.trim().match(/^(['"])([a-z0-9-]+)\1$/)?.[2]);
+    if (!names || names.includes(undefined)) {
+      errors.push(`Check 1: ${arrayName} in ${ROLE_NAMES} must be a literal array of role names.`);
+      continue;
+    }
+    const prefix = "--" + family + "-";
+    const cssNames = new Set([...shared.keys()].filter((name) =>
+      name.startsWith(prefix) && !name.slice(prefix.length).includes("--"),
+    ));
+    const tsNames = new Set(names.map((name) => prefix + name));
+    for (const name of new Set([...cssNames, ...tsNames])) {
+      if (cssNames.has(name) !== tsNames.has(name)) {
+        errors.push(`Check 1: ${name} must appear in both ${arrayName} in ${ROLE_NAMES} and ${SHARED_ROLES}.`);
+      }
+    }
+  }
+}
+
 function intentionallyDiverges(name) {
   return UNSCOPED_DIVERGENCES.some(({ name: allowed }) =>
     allowed.endsWith("*") ? name.startsWith(allowed.slice(0, -1)) : name === allowed,
@@ -183,12 +260,16 @@ function compareApps([frontend, mobile], errors) {
   }
 }
 
+function isDesktopScopeRole(name) {
+  return /^--text-(?:(?!--)[\w-])+(?:--line-height)?$/.test(name) ||
+    name === "--control-height-sm" || name === "--control-height-md";
+}
+
 function checkDesktopScope(frontend, shared, errors) {
   const scope = frontend.blocks.get(GLINT_SCOPE);
   let checked = 0;
   for (const [name, base] of shared) {
-    const isTextSize = name.startsWith("--text-") && !name.endsWith("--font-weight");
-    if (!isTextSize && name !== "--control-height-sm" && name !== "--control-height-md") continue;
+    if (!isDesktopScopeRole(name)) continue;
 
     checked++;
     const expected = `calc(${base} * var(--glint-ui-scope-scale))`;
@@ -212,15 +293,23 @@ function checkBackground(apps, errors) {
   }
 }
 
-function checkDocsScaleReferences(docsSources, errors) {
+function checkDocsReferences(docsSources, errors) {
+  const definitions = new Set(docsSources
+    .filter(([file]) => path.posix.dirname(file) === DOCS_ROOT + "/tokens" && file.endsWith(".css"))
+    .flatMap(([, css]) => [...declarations(css).keys()]));
   const scaleName = new RegExp(`^${DOCS_SCALE_NAME}$`);
-  const scaleReference = new RegExp(String.raw`\bvar\(\s*(${DOCS_SCALE_NAME})\s*[,)]`, "g");
+  const roleOrScale = new RegExp(String.raw`\bvar\(\s*(--(?:${ROLE_FAMILIES.join("|")})-[A-Za-z0-9_-]+)\s*([,)])`, "g");
   for (const [file, source] of docsSources) {
     const uses = file === DOCS_SPACING || file === DOCS_TYPOGRAPHY
       ? source.replace(CSS_DECLARATION, (declaration, name) => scaleName.test(name) ? "" : declaration)
       : source;
-    for (const [, name] of uses.matchAll(scaleReference)) {
-      errors.push(`Check 5: ${name} in ${file} references a scale token. Use a role token.`);
+    for (const [, name, end] of uses.matchAll(roleOrScale)) {
+      if (scaleName.test(name)) {
+        errors.push(`Check 5: ${name} in ${file} references a scale token. Use a role token.`);
+      }
+      if (end === ")" && !definitions.has(name)) {
+        errors.push(`Check 5: ${name} in ${file} references an undefined docs role or scale token without a fallback.`);
+      }
     }
   }
 }
@@ -251,37 +340,36 @@ function compareScale(name, docsValue, docsFile, appPixels, appFile, errors) {
   }
 }
 
-function checkScale(apps, sources, tailwind, errors) {
+function checkScale(apps, sources, errors) {
   const spacing = declarations(withoutComments(sources.get(DOCS_SPACING)));
   const typography = declarations(withoutComments(sources.get(DOCS_TYPOGRAPHY)));
-  for (const { file, blocks } of apps) {
+  for (const { file, blocks, css, tailwind } of apps) {
+    if (!tailwind) {
+      errors.push(
+        `Check 6: --radius-xs and --text-xs…--text-3xl require ${TAILWIND_THEME}, which could not be resolved for ${file}.`,
+      );
+      continue;
+    }
     const radius = blocks.get(":root")?.get("--radius");
-    const theme = blocks.get(THEME_BLOCK);
+    const theme = declarations(tailwind);
+    for (const { header, bodyStart, end, nested } of topLevelCss(css)) {
+      if (bodyStart === undefined || nested || !/^@theme(?:\s|$)/.test(header)) continue;
+      for (const [name, value] of declarations(css.slice(bodyStart, end))) theme.set(name, value);
+    }
     for (const size of APP_RADIUS_SIZES) {
       const name = "--radius-" + size;
-      compareScale(name, spacing.get(name), DOCS_SPACING, appRadiusInPixels(theme?.get(name), radius), file, errors);
+      compareScale(name, spacing.get(name), DOCS_SPACING, appRadiusInPixels(theme.get(name), radius), file, errors);
     }
-  }
-
-  if (!tailwind) {
-    errors.push(
-      `Check 6: --radius-xs and --text-xs…--text-3xl require ${TAILWIND_THEME}, which could not be resolved ` +
-      "from frontend/package.json or mobile/package.json.",
-    );
-    return;
-  }
-
-  const theme = declarations(tailwind.source);
-  compareScale("--radius-xs", spacing.get("--radius-xs"), DOCS_SPACING, lengthInPixels(theme.get("--radius-xs")), tailwind.file, errors);
-  for (const size of TEXT_SIZES) {
-    const name = "--text-" + size;
-    compareScale(name, typography.get(name), DOCS_TYPOGRAPHY, lengthInPixels(theme.get(name)), tailwind.file, errors);
+    for (const size of TEXT_SIZES) {
+      const name = "--text-" + size;
+      compareScale(name, typography.get(name), DOCS_TYPOGRAPHY, lengthInPixels(theme.get(name)), file, errors);
+    }
   }
 }
 
 function normalizeHsl(value) {
   if (value === undefined) return undefined;
-  const components = value.replace(/^hsla?\((.*)\)$/, "$1").replace(/\s*[,/]\s*/g, " ").trim();
+  const components = value.replace(/^hsla?\((.*)\)$/i, "$1").replace(/\s*[,/]\s*/g, " ").trim();
   const parts = components.match(HSL_COMPONENTS);
   if (!parts) return undefined;
   const [, hue, saturation, lightness, alpha = "1", percent] = parts;
@@ -331,6 +419,10 @@ function checkColors(frontend, sources, errors) {
     const appPalette = frontend.blocks.get(selector) ?? new Map();
     for (const [name, appName] of Object.entries(mapping)) {
       const actual = docsPalette.get(name);
+      if (actual !== undefined && !/^hsla?\(/i.test(actual.trim())) {
+        errors.push(`Check 7: ${name} in ${selector} of ${DOCS_COLORS} must use hsl() or hsla(); found ${describe(actual)}.`);
+        continue;
+      }
       const expected = appColor(appName, appPalette, frontend.blocks.get(THEME_BLOCK));
       const normalized = normalizeHsl(actual);
       if (normalized === undefined || normalized !== normalizeHsl(expected)) {
@@ -349,35 +441,91 @@ function checkColors(frontend, sources, errors) {
   }
 }
 
-function runtimeDefinitions(source) {
-  const pattern = /(["'])(--[A-Za-z0-9_-]+)\1\s*:|(?:\bsetProperty\s*\(\s*|\bvariable\s*:\s*)(["'])(--[A-Za-z0-9_-]+)\3/g;
-  return [...source.matchAll(pattern)].map((match) => match[2] ?? match[4]);
+function isCssProperties(type) {
+  return type && ts.isTypeReferenceNode(type) && /^(?:React\.)?CSSProperties$/.test(type.typeName.getText());
 }
 
-function checkUndefinedVariables(sources, tailwind, errors) {
-  const sharedDefinitions = new Set(declarations(tailwind?.source ?? "").keys());
+function isStyleObject(object) {
+  let expression = object;
+  while (ts.isParenthesizedExpression(expression.parent)) expression = expression.parent;
+  const { parent } = expression;
+  return (ts.isAsExpression(parent) && isCssProperties(parent.type)) ||
+    (ts.isVariableDeclaration(parent) && isCssProperties(parent.type)) ||
+    (ts.isJsxExpression(parent) && ts.isJsxAttribute(parent.parent) && parent.parent.name.getText() === "style");
+}
+
+function runtimeDefinitions(source, file) {
+  const names = new Set();
+  if (!/["']--/.test(source)) return names;
+
+  // Parse script syntax so data keys and type members cannot stand in for CSS setters.
+  const script = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const fonts = new Set();
+  for (const statement of script.statements) {
+    if (!ts.isImportDeclaration(statement) || !/^next\/font\/(?:local|google)$/.test(statement.moduleSpecifier.text)) continue;
+    const clause = statement.importClause;
+    if (!clause || clause.isTypeOnly) continue;
+    if (clause.name) fonts.add(clause.name.text);
+    if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+      for (const binding of clause.namedBindings.elements) {
+        if (!binding.isTypeOnly) fonts.add(binding.name.text);
+      }
+    }
+  }
+
+  function record(node) {
+    if (node && ts.isStringLiteral(node) && /^--[A-Za-z0-9_-]+$/.test(node.text)) names.add(node.text);
+  }
+
+  function visit(node) {
+    if (ts.isObjectLiteralExpression(node) && isStyleObject(node)) {
+      for (const property of node.properties) {
+        if (ts.isPropertyAssignment(property)) record(property.name);
+      }
+    }
+    if (ts.isCallExpression(node)) {
+      const { expression, arguments: [first] } = node;
+      const callee = ts.isPropertyAccessExpression(expression) ? expression.name : expression;
+      if (ts.isIdentifier(callee) && callee.text === "setProperty") record(first);
+      if (ts.isIdentifier(expression) && fonts.has(expression.text) && first && ts.isObjectLiteralExpression(first)) {
+        for (const property of first.properties) {
+          if (ts.isPropertyAssignment(property) && property.name.getText().replace(/^['"]|['"]$/g, "") === "variable") {
+            record(property.initializer);
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(script);
+  return names;
+}
+
+function checkUndefinedVariables(sources, apps, errors) {
+  const sharedDefinitions = new Set();
   for (const [file, source] of sources) {
     if (file.endsWith(".css") && SHARED_CSS_ROOTS.some((directory) => file.startsWith(directory + "/"))) {
       for (const name of declarations(withoutComments(source)).keys()) sharedDefinitions.add(name);
     }
   }
 
-  for (const app of APPS) {
-    const definitions = new Set(sharedDefinitions);
+  for (const { app, tailwind } of apps) {
+    const definitions = new Set([...sharedDefinitions, ...declarations(tailwind ?? "").keys()]);
     const appSources = [];
     for (const [file, source] of sources) {
-      if (!file.startsWith(app + "/src/") || !/\.(?:ts|tsx|css)$/.test(file)) continue;
+      if (!file.startsWith(app + "/src/") || !APP_SOURCE.test(file)) continue;
       const css = file.endsWith(".css");
-      const text = withoutComments(source);
+      const text = withoutComments(source, file);
       appSources.push([file, text]);
-      const names = css ? declarations(text).keys() : runtimeDefinitions(text);
+      const names = css ? declarations(text).keys() : runtimeDefinitions(source, file);
       for (const name of names) definitions.add(name);
     }
 
     for (const [file, source] of appSources) {
       // Both var(--name) and the Tailwind shorthand end at the closing parenthesis.
       // A comma (fallback) or template interpolation does not match.
-      for (const [, name] of source.matchAll(/\(\s*(--[A-Za-z0-9_-]+)\s*\)/g)) {
+      for (const [, name] of source.matchAll(/\(\s*(?:[A-Za-z][A-Za-z0-9-]*:\s*)?(--[A-Za-z0-9_-]+)\s*\)/g)) {
         if (!definitions.has(name) && !UNDEFINED_VAR_NAMES.has(name) && !/^--(?:tw|radix)-/.test(name)) {
           errors.push(`Check 8: ${name} in ${file} has no definition available to ${app}.`);
         }
@@ -386,15 +534,42 @@ function checkUndefinedVariables(sources, tailwind, errors) {
   }
 }
 
-function checkDuplicateDocsRoles(docsSources, shared, errors) {
-  for (const [file, css] of docsSources) {
-    if (!file.endsWith(".css") || file === DOCS_ROLES) continue;
-    for (const name of declarations(css).keys()) {
-      if (shared.has(name)) {
-        errors.push(`Check 9: ${name} in ${file} duplicates a role owned by ${DOCS_ROLES}.`);
+function checkDuplicateRoles(docsSources, apps, sources, shared, errors) {
+  for (const [file, source] of docsSources) {
+    if (file === DOCS_ROLES) continue;
+    const inlineStyles = Array.from(source.matchAll(/\bstyle\s*=\s*(["'])(.*?)\1/gs), (match) => match[2]);
+    for (const css of [source, ...inlineStyles]) {
+      for (const name of declarations(css).keys()) {
+        if (shared.has(name)) errors.push(`Check 9: ${name} in ${file} duplicates a role owned by ${DOCS_ROLES}.`);
       }
     }
   }
+
+  const desktopFile = apps[0].file;
+  for (const [file, source] of sources) {
+    if (!file.endsWith(".css") || !APPS.some((app) => file.startsWith(app + "/src/"))) continue;
+    const css = withoutComments(source);
+    const desktopScopes = file === desktopFile
+      ? [...topLevelCss(css)].filter(({ header, bodyStart, nested }) =>
+        header === GLINT_SCOPE && bodyStart !== undefined && !nested)
+      : [];
+    for (const { 1: name, index } of css.matchAll(CSS_DECLARATION)) {
+      if (!shared.has(name)) continue;
+      if (isDesktopScopeRole(name) && desktopScopes.some(({ bodyStart, end }) => index >= bodyStart && index < end)) continue;
+      errors.push(
+        `Check 9: ${name} in ${file} duplicates a role owned by ${SHARED_ROLES}; only Check 3 desktop scale overrides may redeclare roles.`,
+      );
+    }
+  }
+}
+
+function hasLegalImport(css, importPath) {
+  for (const { header, bodyStart } of topLevelCss(css)) {
+    if (bodyStart !== undefined || !/^@(?:charset|layer|import)\s/i.test(header)) return false;
+    const url = header.match(/^@import\s+(?:"([^"]+)"|'([^']+)'|url\(\s*(?:"([^"]+)"|'([^']+)'|([^\s)]+))\s*\))(?:\s|$)/i);
+    if (url?.slice(1).includes(importPath)) return true;
+  }
+  return false;
 }
 
 function checkImports(apps, sources, errors) {
@@ -403,9 +578,8 @@ function checkImports(apps, sources, errors) {
     ...apps.map(({ file, css }) => [file, css, APP_ROLE_IMPORT]),
     [docsStyles, withoutComments(sources.get(docsStyles)), "./tokens/roles.css"],
   ]) {
-    const imports = [...css.matchAll(/(?:^|(?<=;))\s*@import\s+(["'])([^"']+)\1\s*;/g)];
-    if (!imports.some(([, , value]) => value === importPath)) {
-      errors.push(`Check 10: ${file} must import ${importPath}.`);
+    if (!hasLegalImport(css, importPath)) {
+      errors.push(`Check 10: ${file} must import ${importPath} in the legal import region before style rules and block at-rules.`);
     }
   }
 }
@@ -415,25 +589,26 @@ export function validateDesignTokens({ sources }) {
   const apps = APPS.map((app) => {
     const file = app + "/src/app/globals.css";
     const css = withoutComments(sources.get(file));
-    return { file, css, blocks: tokenBlocks(css) };
+    const tailwindSource = sources.get(tailwindSourcePath(app));
+    const tailwind = tailwindSource === undefined ? undefined : withoutComments(tailwindSource);
+    return { app, file, css, blocks: tokenBlocks(css), tailwind };
   });
   const docsSources = [...sources]
-    .filter(([file]) => file.startsWith(DOCS_ROOT + "/") && /\.(?:css|html|js)$/.test(file))
-    .map(([file, source]) => [file, withoutComments(source)]);
-  const tailwindFile = APPS.map(tailwindSourcePath).find((file) => sources.has(file));
-  const tailwind = tailwindFile && { file: tailwindFile, source: withoutComments(sources.get(tailwindFile)) };
+    .filter(([file]) => file.startsWith(DOCS_ROOT + "/") && DOCS_SOURCE.test(file))
+    .map(([file, source]) => [file, withoutComments(source, file)]);
   const shared = readRoles(sources, SHARED_ROLES, errors);
   const docs = readRoles(sources, DOCS_ROLES, errors);
 
   compareRoles(shared, docs, errors);
+  checkRoleNames(sources, shared, errors);
   compareApps(apps, errors);
   checkDesktopScope(apps[0], shared, errors);
   checkBackground(apps, errors);
-  checkDocsScaleReferences(docsSources, errors);
-  checkScale(apps, sources, tailwind, errors);
+  checkDocsReferences(docsSources, errors);
+  checkScale(apps, sources, errors);
   checkColors(apps[0], sources, errors);
-  checkUndefinedVariables(sources, tailwind, errors);
-  checkDuplicateDocsRoles(docsSources, shared, errors);
+  checkUndefinedVariables(sources, apps, errors);
+  checkDuplicateRoles(docsSources, apps, sources, shared, errors);
   checkImports(apps, sources, errors);
   return [...new Set(errors)];
 }

@@ -103,6 +103,12 @@ test("aggregate evaluator accepts only completed-success jobs and selects all ch
     assert.deepEqual(evaluateGateRuns(selected, runs).ok, true);
 });
 
+test("a design-system docs-only change selects Shared Contracts CI", async () => {
+    const { requiredGatesForFiles } = await import("./aggregate-gate.mjs");
+    const selected = requiredGatesForFiles(["docs/design-system/docs/index.html"]);
+    assert.ok(selected.some(({ workflow }) => workflow === "Shared Contracts CI"));
+});
+
 test("native workflow definition changes select only their matching native gate", async () => {
     const { requiredGatesForFiles } = await import("./aggregate-gate.mjs");
 

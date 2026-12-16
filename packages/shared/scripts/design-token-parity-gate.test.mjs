@@ -4,11 +4,14 @@ import { test } from "node:test";
 import { readRepositorySources, validateDesignTokens } from "./design-token-parity-gate.mjs";
 
 const sharedRoles = "packages/shared/src/tokens/roles.css";
+const roleNames = "packages/shared/src/tokens/roles.ts";
 const docsRoles = "docs/design-system/tokens/roles.css";
 const docsColors = "docs/design-system/tokens/colors.css";
 const docsColorSources = "docs/design-system/tokens/color-sources.json";
 const docsSpacing = "docs/design-system/tokens/spacing.css";
 const docsTypography = "docs/design-system/tokens/typography.css";
+const docsStyles = "docs/design-system/styles.css";
+const radiusGuideline = "docs/design-system/guidelines/radius.html";
 const frontendGlobals = "frontend/src/app/globals.css";
 const mobileGlobals = "mobile/src/app/globals.css";
 const frontendLayout = "frontend/src/app/layout.tsx";
@@ -49,6 +52,34 @@ test("rejects a role missing from docs", () => {
   rejects(changed, 1, "--text-stat", docsRoles);
 });
 
+test("rejects a docs-only role", () => {
+  const changed = withSource(docsRoles, (source) =>
+    source.replace(":root {", ":root {\n  --radius-audit: 4px;"),
+  );
+  rejects(changed, 1, "--radius-audit", docsRoles);
+});
+
+test("rejects a role absent from the roles.ts array", () => {
+  const changed = withSource(roleNames, (source) => source.replace('    "stat",\n', ""));
+  rejects(changed, 1, "--text-stat", roleNames);
+});
+
+test("rejects a control-height role absent from the roles.ts array", () => {
+  const changed = withSource(roleNames, (source) => source.replace(', "touch"', ""));
+  rejects(changed, 1, "--control-height-touch", roleNames);
+});
+
+test("rejects a missing roles.ts source", () => {
+  const changed = new Map(sources);
+  assert.ok(changed.delete(roleNames));
+  rejects(changed, 1, "missing", roleNames);
+});
+
+test("rejects an unparsable roles.ts array", () => {
+  const changed = withSource(roleNames, (source) => source.replace('["sm", "md", "touch"]', "names"));
+  rejects(changed, 1, "ROLE_CONTROL_HEIGHT", roleNames);
+});
+
 test("rejects both roles files when they contain no declarations", () => {
   const empty = () => "/* No role declarations. */\n";
   const changed = withSource(docsRoles, empty, withSource(sharedRoles, empty));
@@ -71,6 +102,27 @@ test("rejects a new frontend-only :root token", () => {
   rejects(changed, 2, "--foo", frontendGlobals);
 });
 
+test("rejects a mobile-only :root token", () => {
+  const changed = withSource(mobileGlobals, (source) =>
+    source.replace(":root {", ":root {\n  --audit-mobile: 1px;"),
+  );
+  rejects(changed, 2, "--audit-mobile", mobileGlobals);
+});
+
+test("rejects a frontend-only @theme inline token", () => {
+  const changed = withSource(frontendGlobals, (source) =>
+    source.replace("@theme inline {", "@theme inline {\n  --audit-theme: 1px;"),
+  );
+  rejects(changed, 2, "--audit-theme", frontendGlobals);
+});
+
+test("rejects a mobile .dark override in a selector list", () => {
+  const changed = withSource(mobileGlobals, (source) =>
+    `${source}\n.dark, [data-theme="dark"] { --border: 0 70% 40%; }\n`,
+  );
+  rejects(changed, 2, "--border", mobileGlobals);
+});
+
 test("rejects a new frontend-only .dark token", () => {
   const changed = withSource(frontendGlobals, (source) =>
     source.replace(".dark {", ".dark {\n  --dark-only: 1px;"),
@@ -83,6 +135,13 @@ test("rejects a missing desktop scope override", () => {
     source.replace("  --text-body--line-height: calc(20px * var(--glint-ui-scope-scale));\n", ""),
   );
   rejects(changed, 3, "--text-body--line-height", frontendGlobals);
+});
+
+test("rejects a desktop scope override with the wrong base", () => {
+  const changed = withSource(frontendGlobals, (source) =>
+    source.replace("--text-body: calc(14px *", "--text-body: calc(15px *"),
+  );
+  rejects(changed, 3, "--text-body", frontendGlobals);
 });
 
 test("rejects a desktop scope check with zero scoped roles", () => {
@@ -106,6 +165,15 @@ test("rejects frontend .dark without --v3-bg", () => {
   rejects(changed, 4, "--v3-bg", frontendGlobals);
 });
 
+for (const [kind, value] of [["alias", "var(--v3-bg-light)"], ["wrong literal", "220 15% 16%"]]) {
+  test(`rejects a .dark --v3-bg ${kind}`, () => {
+    const changed = withSource(mobileGlobals, (source) =>
+      source.replace("--v3-bg: 220 15% 15%;", `--v3-bg: ${value};`),
+    );
+    rejects(changed, 4, "--v3-bg", mobileGlobals);
+  });
+}
+
 test("rejects frontend :root when --v3-bg is defined only inside @media", () => {
   const changed = withSource(frontendGlobals, (source) => {
     const withoutTopLevel = source.replace("  --v3-bg: 220 20% 97%;\n", "");
@@ -128,6 +196,20 @@ test("rejects a docs scale reference", () => {
   const file = "docs/design-system/tokens/base.css";
   const changed = withSource(file, (source) => `${source}\n.x{border-radius:var(--radius-md)}\n`);
   rejects(changed, 5, "--radius-md", file);
+});
+
+test("rejects an undefined docs role reference", () => {
+  const changed = withSource(radiusGuideline, (source) =>
+    source.replace("var(--radius-control)", "var(--radius-field)"),
+  );
+  rejects(changed, 5, "--radius-field", radiusGuideline);
+});
+
+test("accepts an undefined docs role reference with a fallback", () => {
+  const changed = withSource(radiusGuideline, (source) =>
+    source.replace("var(--radius-control)", "var(--radius-field, var(--radius-control))"),
+  );
+  assert.deepEqual(validateDesignTokens({ sources: changed }), []);
 });
 
 test("rejects a docs scale reference in a non-scale typography declaration", () => {
@@ -239,9 +321,75 @@ test("rejects an undefined Tailwind shorthand reference", () => {
   rejects(changed, 8, "--control-height-lg", frontendLayout);
 });
 
+test("rejects an undefined typed Tailwind shorthand reference", () => {
+  const changed = withSource(frontendLayout, (source) =>
+    `${source}\nconst c = <div className="text-(length:--audit-missing)" />;\n`,
+  );
+  rejects(changed, 8, "--audit-missing", frontendLayout);
+});
+
+test("accepts typed Tailwind shorthand with a fallback", () => {
+  const changed = withSource(frontendLayout, (source) =>
+    `${source}\nconst c = <div className="text-(length:--audit-missing,14px)" />;\n`,
+  );
+  assert.deepEqual(validateDesignTokens({ sources: changed }), []);
+});
+
+for (const [kind, definition] of [
+  ["a line comment", '// "--audit-missing": 1'],
+  ["an unrelated object key", 'const x = { "--audit-missing": 1 };'],
+  ["a TypeScript type member", 'type X = { "--audit-missing": string; };'],
+  ["an unrelated variable option", 'const x = { variable: "--audit-missing" };'],
+]) {
+  test(`rejects a var defined only by ${kind}`, () => {
+    const changed = withSource(frontendLayout, (source) =>
+      `${source}\n${definition}\nconst c = "w-[var(--audit-missing)]";\n`,
+    );
+    rejects(changed, 8, "--audit-missing", frontendLayout);
+  });
+}
+
+test("ignores undefined var references in script line comments", () => {
+  const changed = withSource(frontendLayout, (source) =>
+    `${source}\n// w-[var(--audit-missing)]\n`,
+  );
+  assert.deepEqual(validateDesignTokens({ sources: changed }), []);
+});
+
+test("accepts variables defined by CSSProperties annotations and casts", () => {
+  const changed = withSource(frontendLayout, (source) => `${source}
+const annotated: CSSProperties = { "--audit-annotation": 1 };
+const cast = { "--audit-cast": 1 } as React.CSSProperties;
+const classes = "w-(--audit-annotation) h-(--audit-cast)";
+`);
+  assert.deepEqual(validateDesignTokens({ sources: changed }), []);
+});
+
+test("rejects undefined vars inside strings containing URLs", () => {
+  const changed = withSource(frontendLayout, (source) =>
+    `${source}\nconst c = "https://example.test w-[var(--audit-missing)]";\n`,
+  );
+  rejects(changed, 8, "--audit-missing", frontendLayout);
+});
+
 test("rejects a docs dark color that drifts from an explicit app dark value", () => {
   const changed = withSource(docsColors, (source) =>
     source.replace("--border: hsl(217 32% 18%);", "--border: hsl(217 32% 19%);"),
+  );
+  rejects(changed, 7, "--border", docsColors);
+});
+
+test("rejects a bare HSL triple in docs dark colors", () => {
+  const changed = withSource(docsColors, (source) =>
+    source.replace("--border: hsl(217 32% 18%);", "--border: 217 32% 18%;"),
+  );
+  rejects(changed, 7, "--border", docsColors);
+  rejects(changed, 7, "hsl() or hsla()", docsColors);
+});
+
+test("rejects a docs .dark override in a selector list", () => {
+  const changed = withSource(docsColors, (source) =>
+    `${source}\n.dark, [data-theme="dark"] { --border: hsl(0 70% 40%); }\n`,
   );
   rejects(changed, 7, "--border", docsColors);
 });
@@ -252,6 +400,19 @@ test("rejects stale docs scale when both apps change --radius", () => {
   rejects(changed, 6, "--radius-md", docsSpacing);
 });
 
+test("rejects stale docs scale when only mobile changes --radius", () => {
+  const changed = withSource(mobileGlobals, (source) =>
+    source.replace("--radius: 0.5rem;", "--radius: 0.75rem;"),
+  );
+  rejects(changed, 6, "--radius-md", mobileGlobals);
+});
+
+test("rejects a text scale override shared by both apps", () => {
+  const override = (source) => source.replace("@theme inline {", "@theme inline {\n  --text-sm: 19px;");
+  const changed = withSource(mobileGlobals, override, withSource(frontendGlobals, override));
+  rejects(changed, 6, "--text-sm", docsTypography);
+});
+
 test("rejects a duplicate role declaration in another docs stylesheet", () => {
   const changed = withSource(docsSpacing, (source) =>
     source.replace(":root {", ":root {\n  --shadow-card: none;"),
@@ -259,10 +420,45 @@ test("rejects a duplicate role declaration in another docs stylesheet", () => {
   rejects(changed, 9, "--shadow-card", docsSpacing);
 });
 
+for (const file of [frontendGlobals, mobileGlobals]) {
+  test(`rejects a role redeclared in ${file}`, () => {
+    const changed = withSource(file, (source) =>
+      source.replace(":root {", ":root {\n  --radius-control: 25px;"),
+    );
+    rejects(changed, 9, "--radius-control", file);
+  });
+}
+
+test("rejects a font-weight role in the desktop scale scope", () => {
+  const changed = withSource(frontendGlobals, (source) =>
+    source.replace(".glint-ui-scale-scope {", ".glint-ui-scale-scope {\n  --text-body--font-weight: 700;"),
+  );
+  rejects(changed, 9, "--text-body--font-weight", frontendGlobals);
+});
+
+test("rejects a role declaration in an inline docs stylesheet", () => {
+  const changed = withSource(radiusGuideline, (source) =>
+    source.replace("<style>", "<style>\n:root { --radius-control: 25px; }"),
+  );
+  rejects(changed, 9, "--radius-control", radiusGuideline);
+});
+
+test("rejects a roles.css import following a style rule", () => {
+  const changed = withSource(docsStyles, (source) => `.audit-probe { display: block; }\n${source}`);
+  rejects(changed, 10, "./tokens/roles.css", docsStyles);
+});
+
+test("accepts charset, layer statements, comments and imports before roles.css", () => {
+  const changed = withSource(docsStyles, (source) =>
+    `@charset "UTF-8";\n/* Imports */\n@layer reset, tokens;\n@import url(data:text/css;charset=utf-8,);\n${source}`,
+  );
+  assert.deepEqual(validateDesignTokens({ sources: changed }), []);
+});
+
 for (const [file, importPath] of [
   [frontendGlobals, "@babyjamjam/shared/tokens/roles.css"],
   [mobileGlobals, "@babyjamjam/shared/tokens/roles.css"],
-  ["docs/design-system/styles.css", "./tokens/roles.css"],
+  [docsStyles, "./tokens/roles.css"],
 ]) {
   test(`rejects a missing roles.css import in ${file}`, () => {
     const changed = withSource(file, (source) => source.replace(`@import "${importPath}";\n`, ""));

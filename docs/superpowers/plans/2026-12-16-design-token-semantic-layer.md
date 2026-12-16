@@ -202,3 +202,12 @@ Checks (each error message names the check, the token and the file):
 ## Out of scope (later phases)
 
 Phase 2: one glint scale mechanism (`--glint-ui-scale` vs `--glint-ui-scope-scale`), `@theme inline` radii ignoring the scope, portal content outside the scope, mobile's inert `--glint-ui-scale`/`--v3-ui-scale`, `--font-geist-*`. Phase 3: migrating components to role tokens with a comparison catalog, deciding modal radius (24 vs 28) and `--ring`, consolidating the typography ladder.
+
+## Phase 1 audit — deferred items
+
+- Audit #6: the `docsOnlyDark` proposals are checked only by name. Re-validate one when its app source gains a `.dark` value.
+- `--text-input-touch` is scaled in the desktop scope, so it renders about 12–16px at 768–1584px, which defeats the iOS 16px floor. Decide in Phase 3 before first use.
+- Role text classes set `font-weight` via `var(--tw-font-weight, <role weight>)`, and `--tw-font-weight` does not inherit. A `text-body` inside `font-bold` renders at 400. Phase 3 migration must check bold contexts.
+- `--v3-text-muted` on `--v3-bg` measures 3.22:1 in light and 4.49:1 in dark, so it is below AA in both modes for 14px text. The light value was already below AA before this change; the muted color itself is pre-existing. Decide in Phase 3 together with the color audit.
+- `UNDEFINED_VAR_ALLOWLIST` `--v3-ui-scale` is unused because every use has a fallback. Remove or narrow it in Phase 2.
+- Parser limits: unquoted `url(a{b)`, and a nested `@keyframes` inside `@theme`.
