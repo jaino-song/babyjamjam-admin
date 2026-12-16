@@ -213,6 +213,13 @@ for (const [kind, original, replacement, rule] of [
   });
 }
 
+test("rejects the coarse-pointer override before the desktop scale block", () => {
+  const changed = withSource(frontendGlobals, (source) =>
+    source.replace(coarseTouch, "").replace(`${desktopScale} {\n  --glint-ui-scale:`, `${coarseTouch}\n\n$&`),
+  );
+  rejects(changed, 3, "@media (pointer: coarse) must follow", frontendGlobals);
+});
+
 for (const [name, original, replacement] of [
   ["--glint-ui-text-min-scale", "0.875", "0.8"],
   ["--glint-ui-text-scale", "max(var(--glint-ui-scale), var(--glint-ui-text-min-scale))", "var(--glint-ui-scale)"],
@@ -336,23 +343,67 @@ for (const [kind, file, mutation] of [
   });
 }
 
+for (const [kind, file, variable, writer] of [
+  ["a later media rule", frontendGlobals, "--glint-ui-text-min-scale",
+    `@media (min-width: 0px) { ${desktopScale} { --glint-ui-text-min-scale: 0.5; } }`],
+  ["an arbitrary property", frontendLayout, "--glint-ui-text-scale",
+    'const floorFixture = <div className="[--glint-ui-text-scale:1]" />;'],
+  ["a setProperty call", frontendLayout, "--glint-ui-touch-scale",
+    'el.style.setProperty("--glint-ui-touch-scale", "1");'],
+  ["a fine-pointer media rule", frontendGlobals, "--glint-ui-touch-scale",
+    `@media (pointer: fine) { ${desktopScale} { --glint-ui-touch-scale: 1; } }`],
+]) {
+  test(`rejects a write to ${variable} via ${kind}`, () => {
+    const changed = withSource(file, (source) => `${source}\n${writer}\n`);
+    rejects(changed, 3, `${variable} written outside`, file);
+  });
+}
+
+test("accepts a getPropertyValue read of --glint-ui-text-scale", () => {
+  const changed = withSource(frontendLayout, (source) =>
+    `${source}\nconst textScale = getComputedStyle(el).getPropertyValue("--glint-ui-text-scale");\n`,
+  );
+  assert.deepEqual(validateDesignTokens({ sources: changed }), []);
+});
+
 for (const [kind, utility, message] of [
   ["text on the box scale", "text-[calc(14px*var(--glint-ui-scale,1))]", "--glint-ui-text-scale"],
   ["leading on the box scale", "leading-[calc(20px*var(--glint-ui-scale,1))]", "--glint-ui-text-scale"],
   ["tracking on the box scale", "tracking-[calc(-1px*var(--glint-ui-scale,1))]", "--glint-ui-text-scale"],
   ["fixed px text", "min-[900px]:text-[14px]", "Fixed min-[900px]:text-[14px]"],
   ["fixed rem leading", "data-[state=open]:leading-[1.25rem]", "Fixed data-[state=open]:leading-[1.25rem]"],
+  ["fixed px text with a type hint", "text-[length:13px]", "Fixed text-[length:13px]"],
+  ["fixed rem leading with a type hint", "leading-[length:1.25rem]", "Fixed leading-[length:1.25rem]"],
   ["fixed typography after a quoted variant", "[&_[data-component='heading']]:!text-[1.72rem]", "must use --glint-ui-text-scale"],
   ["fixed text with a bracketed line-height modifier", "text-[14px]/[1.2]", "Fixed text-[14px]/[1.2]"],
   ["the retired scale", "px-[calc(12px*var(--v3-ui-scale,1))]", "--v3-ui-scale is retired"],
   ["a 44px hit area on the box scale", "data-[state=open]:before:min-w-[calc(44px*var(--glint-ui-scale,1))]", "--glint-ui-touch-scale"],
   ["an unscaled 44px hit area", "after:size-[44px]", "--glint-ui-touch-scale"],
+  ["an after hit area using spacing 11", "after:size-11", "44px hit area after:size-11"],
+  ["a before hit area using spacing 11", "before:min-h-11", "44px hit area before:min-h-11"],
+  ["an unscaled 2.75rem hit area", "after:h-[2.75rem]", "44px hit area after:h-[2.75rem]"],
+  ["a 2.75rem hit area on the box scale", "after:w-[calc(2.75rem*var(--glint-ui-scale,1))]", "44px hit area after:w-[calc(2.75rem*var(--glint-ui-scale,1))]"],
+  ["a touch-scaled hit area without a fallback", "after:w-[calc(44px*var(--glint-ui-touch-scale))]", "44px hit area after:w-[calc(44px*var(--glint-ui-touch-scale))]"],
 ]) {
   test(`rejects ${kind} in desktop utilities`, () => {
     const changed = withSource(frontendLayout, (source) =>
       `${source}\nconst scaleFixture = <div className="${utility}" />;\n`,
     );
     rejects(changed, 3, message, frontendLayout);
+  });
+}
+
+for (const [kind, utilities] of [
+  ["type-hinted text on the text scale", "text-[length:calc(13px*var(--glint-ui-text-scale,1))]"],
+  ["a touch-scaled 2.75rem hit area", "after:w-[calc(2.75rem*var(--glint-ui-touch-scale,1))]"],
+  ["spacing 11 without a pseudo-element", "size-11"],
+  ["pseudo-element spacing values longer than 11", "after:size-110 before:min-h-11.5"],
+]) {
+  test(`accepts ${kind} in desktop utilities`, () => {
+    const changed = withSource(frontendLayout, (source) =>
+      `${source}\nconst scaleFixture = <div className="${utilities}" />;\n`,
+    );
+    assert.deepEqual(validateDesignTokens({ sources: changed }), []);
   });
 }
 

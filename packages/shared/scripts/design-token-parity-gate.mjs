@@ -81,6 +81,8 @@ const CSS_QUOTED_OR_ESCAPED = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\\[
 const DOCS_SCALE_NAME = /--(?:radius-(?:xs|sm|md|lg|xl|2xl)|text-(?:2xs|xs|sm|md|base|lg|xl|2xl|3xl))/.source;
 const CSS_NUMBER = /[+-]?(?:\d*\.\d+|\d+)/.source;
 const LENGTH = new RegExp(`^(${CSS_NUMBER})(px|rem)$`);
+const HIT_AREA_FAMILY = /(?:min-[hw]|[hw]|size)/.source;
+const HIT_AREA_SPACING_UTILITY = new RegExp(`^!?(${HIT_AREA_FAMILY})-11!?[;,)]*$`);
 const HSL_COMPONENTS = new RegExp(
   `^(${CSS_NUMBER}) (${CSS_NUMBER})% (${CSS_NUMBER})%(?: (${CSS_NUMBER})(%)?)?$`,
 );
@@ -300,6 +302,12 @@ function cssBlocks(css, selector, parent = { bodyStart: 0, end: css.length }) {
   return blocks;
 }
 
+function desktopCoarseScaleBlocks(css) {
+  return cssBlocks(css, DESKTOP_COARSE_MEDIA).flatMap((media) =>
+    cssBlocks(css, DESKTOP_SCALE_SELECTOR, media).filter(({ nested }) => !nested),
+  );
+}
+
 // CSS lengths retain separate coefficients so equal values at 16px/rem cannot hide unit drift.
 function multiply(value, factor) {
   return typeof value === "number" ? value * factor : value.map((term) => term * factor);
@@ -453,6 +461,7 @@ function checkDesktopFirstPaint(frontend, errors) {
     errors.push(`Check 3: :root ${DESKTOP_VIEWPORT_SCALE_VAR} in ${file} must be 1.`);
   }
 
+  const [scaleBlock] = desktopScaleBlocks(css);
   const coarseValues = [...DESKTOP_COARSE_VALUES].map(([name, value]) => `${name}: ${value};`).join(" ");
   for (const [header, body] of [
     [
@@ -473,6 +482,8 @@ function checkDesktopFirstPaint(frontend, errors) {
     const actual = match ? css.slice(match.bodyStart, match.end) : "";
     if (matches.length !== 1 || normalizeFirstPaintCss(actual) !== normalizeFirstPaintCss(body)) {
       errors.push(`Check 3: Expected one top-level ${header} in ${file} with only ${body}`);
+    } else if (header === DESKTOP_COARSE_MEDIA && scaleBlock && match.bodyStart <= scaleBlock.end) {
+      errors.push(`Check 3: ${header} must follow the top-level ${DESKTOP_SCALE_SELECTOR} in ${file}.`);
     }
   }
 }
@@ -504,6 +515,8 @@ function scaleUsage(variable, allowStyleRead = false) {
 
 function checkScaleWriters(frontend, sources, errors) {
   const { css } = frontend;
+  const [scaleBlock] = desktopScaleBlocks(css);
+  const [coarseScaleBlock] = desktopCoarseScaleBlocks(css);
   const viewportDefault = cssBlocks(css, ":root")
     .filter(({ nested }) => !nested)
     .map((block) => cssDeclarationIndex(css, block, DESKTOP_VIEWPORT_SCALE_VAR))
@@ -516,7 +529,7 @@ function checkScaleWriters(frontend, sources, errors) {
     {
       variable: DESKTOP_SCALE_VAR,
       usage: scaleUsage(DESKTOP_SCALE_VAR, true),
-      indices: [cssDeclarationIndex(css, desktopScaleBlocks(css)[0], DESKTOP_SCALE_VAR)],
+      indices: [cssDeclarationIndex(css, scaleBlock, DESKTOP_SCALE_VAR)],
       location: "its root hook or desktop scale block",
     },
     {
@@ -526,6 +539,17 @@ function checkScaleWriters(frontend, sources, errors) {
       location: "its :root default or viewport guard",
     },
   ];
+  for (const variable of DESKTOP_FLOOR_VARS.keys()) {
+    const indices = [cssDeclarationIndex(css, scaleBlock, variable)];
+    const touchScale = variable === DESKTOP_TOUCH_SCALE_VAR;
+    if (touchScale) indices.push(cssDeclarationIndex(css, coarseScaleBlock, variable));
+    rules.push({
+      variable,
+      usage: scaleUsage(variable, true),
+      indices,
+      location: touchScale ? `the desktop scale block or ${DESKTOP_COARSE_MEDIA} rule` : "the desktop scale block",
+    });
+  }
   for (const [file, source] of sources) {
     const appSource = APPS.some((app) => file.startsWith(app + "/src/"));
     const sharedCss = file.endsWith(".css") && SHARED_CSS_ROOTS.some((root) => file.startsWith(root + "/"));
@@ -561,7 +585,13 @@ function desktopUtility(token) {
     utilityStart = index + 1;
     valueEnd = -1;
   }
-  if (brackets !== 0 || valueEnd < utilityStart) return undefined;
+  if (brackets !== 0) return undefined;
+  if (valueEnd === -1) {
+    const spacing = token.slice(utilityStart).match(HIT_AREA_SPACING_UTILITY);
+    if (!pseudoElement || !spacing) return undefined;
+    // Tailwind spacing step 11 is 2.75rem (44px at the default root size).
+    return { family: spacing[1], value: "2.75rem", pseudoElement };
+  }
   if (!/^(?:\/\S+)?!?[;,)]*$/.test(token.slice(valueEnd + 1))) return undefined;
   const match = token.slice(utilityStart, valueEnd + 1).match(/^!?-?([\w-]+)-\[(.+)\]$/);
   if (!match) return undefined;
@@ -593,11 +623,13 @@ function checkDesktopUtilities(sources, errors) {
   const sizeFamilies = new Set(["h", "w", "size", "min-h", "min-w"]);
   const boxScale = /--glint-ui-scale(?![-\w])/;
   const retiredScale = /--v3-ui-scale(?![-\w])/;
-  const hitLength = /(?<![a-z\d.])0*44(?:\.0+)?px(?![a-z\d.])/i;
-  const scaledHitLength = /^calc\(0*44(?:\.0+)?px\*var\(--glint-ui-touch-scale(?:,1)?\)\)$/;
+  const hitLength = /(?<![a-z\d.])(?:0*44(?:\.0+)?px|0*2\.750*rem)(?![a-z\d.])/i;
+  const scaledHitLength = /^calc\((?:44px|2\.75rem)\*var\(--glint-ui-touch-scale,1\)\)$/;
+  const typeHint = /[a-z-]+:/.source;
+  const leadingTypeHint = new RegExp(`^${typeHint}`, "i");
   const candidate = new RegExp(
-    `(?:text|leading|tracking)-\\[(?:${CSS_NUMBER}(?:px|rem)\\]|[^\\]\\r\\n]*${boxScale.source})|` +
-    `(?:h|w|size|min-h|min-w)-\\[[^\\]\\r\\n]*${hitLength.source}`,
+    `(?:text|leading|tracking)-\\[(?:(?:${typeHint})?${CSS_NUMBER}(?:px|rem)\\]|[^\\]\\r\\n]*${boxScale.source})|` +
+    `${HIT_AREA_FAMILY}-\\[[^\\]\\r\\n]*${hitLength.source}|:!?${HIT_AREA_FAMILY}-11(?![\\w.-])`,
     "i",
   );
   for (const [file, source] of sources) {
@@ -617,7 +649,7 @@ function checkDesktopUtilities(sources, errors) {
           if (boxScale.test(value)) {
             errors.push(`Check 3: ${token} in ${file} must use ${DESKTOP_BODY_SCALE_VAR} for text.`);
           }
-          if (family !== "tracking" && LENGTH.test(value)) {
+          if (family !== "tracking" && LENGTH.test(value.replace(leadingTypeHint, ""))) {
             errors.push(`Check 3: Fixed ${token} in ${file} must use ${DESKTOP_BODY_SCALE_VAR}.`);
           }
         }
@@ -899,11 +931,7 @@ function checkDuplicateRoles(docsSources, apps, sources, shared, errors) {
     if (!file.endsWith(".css") || !APPS.some((app) => file.startsWith(app + "/src/"))) continue;
     const css = withoutComments(source);
     const desktopScopes = file === desktopFile ? desktopScaleBlocks(css).slice(0, 1) : [];
-    const coarseScopes = file === desktopFile
-      ? cssBlocks(css, DESKTOP_COARSE_MEDIA).flatMap((media) =>
-        cssBlocks(css, DESKTOP_SCALE_SELECTOR, media).filter(({ nested }) => !nested),
-      ).slice(0, 1)
-      : [];
+    const coarseScopes = file === desktopFile ? desktopCoarseScaleBlocks(css).slice(0, 1) : [];
     for (const { 1: name, index } of css.matchAll(CSS_DECLARATION)) {
       if (!shared.has(name)) continue;
       const scopes = DESKTOP_COARSE_VALUES.has(name) ? [...desktopScopes, ...coarseScopes] : desktopScopes;
