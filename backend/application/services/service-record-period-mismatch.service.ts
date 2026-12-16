@@ -225,8 +225,9 @@ export class ServiceRecordPeriodMismatchService {
             actor, extendEndOnly, householdLock: true,
         });
         const unchanged = { startDate: isoDate(record.startDate), endDate: isoDate(record.endDate), changed: false, scheduleIds: [] as number[] };
-        if (!unchanged.endDate || (!extendEndOnly && !unchanged.startDate)
-            || (actor === "provider" && await readClientRecordCompletionLatch(tx, { branchId, clientId }))) return unchanged;
+        if (!unchanged.endDate || (!extendEndOnly && !unchanged.startDate)) return unchanged;
+        if (actor === "provider"
+            && (client.serviceStatus === "terminated" || await readClientRecordCompletionLatch(tx, { branchId, clientId }))) return unchanged;
         const singleton = await resolveAdminServiceRecordTarget(tx, { branchId, clientId }, "overview");
         // 한 기록으로 좁힐 수 없는 가구는 기존 기록의 기간을 줄이지 않고 함께 맞춘다.
         const household = singleton?.caseId !== record.id
