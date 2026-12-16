@@ -1678,6 +1678,36 @@ describe("SmsRetryService", () => {
             },
         );
 
+        it.each([
+            [MessageTriggerEventType.SERVICE_START, "active"],
+            [MessageTriggerEventType.SERVICE_START, "waiting"],
+            [MessageTriggerEventType.SERVICE_END, "active"],
+            [MessageTriggerEventType.SERVICE_END, "waiting"],
+        ] as const)("allows an automatic %s retry for a client with %s status", async (eventType, serviceStatus) => {
+            const { source, transaction, clientFindFirst } = harness(
+                { targetClientStatus: "all", retryOnFailure: true, clientId: 7,
+                    eventType, recipientType: MessageTriggerRecipientType.CLIENT },
+                { serviceStatus },
+            );
+            const { errorMessage, nextRetryAt } = source;
+            aligoService.sendSms.mockResolvedValue({
+                request: { receiver: source.receiver },
+                response: { result_code: 1, message: "success", msg_id: 123, success_cnt: 1, error_cnt: 0 },
+            });
+
+            const result = await service.retry(source, "automatic");
+
+            expect(clientFindFirst).toHaveBeenCalledTimes(1);
+            expect(clientFindFirst).toHaveBeenCalledWith({
+                where: { branchId: source.branchId, id: 7, deletedAt: null },
+                select: { serviceStatus: true },
+            });
+            expect(source).toMatchObject({ errorMessage, nextRetryAt });
+            expect(logRepository.startRetryAttempt).toHaveBeenCalledTimes(1);
+            expect(logRepository.startRetryAttempt).toHaveBeenCalledWith(source, expect.any(MessageLogEntity), "automatic", transaction);
+            expect(result).toMatchObject({ status: "sent" });
+        });
+
         it("sends a staff-requested receipt retry for a terminated client", async () => {
             const { source, activation, clientFindFirst } = harness(
                 { targetClientStatus: "all", retryOnFailure: true, clientId: 7, eventType: MessageTriggerEventType.SERVICE_END },
@@ -1696,21 +1726,23 @@ describe("SmsRetryService", () => {
             expect(aligoService.sendSms).toHaveBeenCalledTimes(1);
         });
 
-        it("supersedes a quiet automatic retry when it becomes due after termination", async () => {
+        const quietRetryHarness = (serviceStatus: "terminated" | "active" | "waiting") => {
             const { source, transaction, activation, clientFindFirst } = harness(
-                { targetClientStatus: "all", retryOnFailure: true, clientId: 7, eventType: MessageTriggerEventType.SERVICE_END },
-                stateFacts.terminated, SERVICE_END_NOTICE_SMS_LOG_TEMPLATE_KEY,
+                { targetClientStatus: "all", retryOnFailure: true, clientId: 7,
+                    eventType: MessageTriggerEventType.SERVICE_END, recipientType: MessageTriggerRecipientType.CLIENT },
+                { serviceStatus }, SERVICE_END_NOTICE_SMS_LOG_TEMPLATE_KEY,
             );
-            clientFindFirst.mockResolvedValueOnce({ phone: source.receiver });
+            clientFindFirst.mockImplementation(async ({ select }) => select.phone ? { phone: source.receiver } : { serviceStatus });
             const tx = Object.assign(transaction, { system_setting: { findUnique: jest.fn().mockResolvedValue({ value: "true" }) } });
             const releaseAt = new Date("2026-11-03T23:00:00Z");
+            const originalScheduledFor = new Date("2026-11-03T12:00:00Z");
             nowSpy.mockReturnValue(releaseAt.getTime());
             const retry = Object.assign(createSmsRetryLog(source.templateKey, 78), {
                 triggerJobId: source.triggerJobId, status: "pending", nextRetryAt: releaseAt,
                 providerAcceptanceKey: "quiet-retry-key", providerAcceptanceFingerprint: "quiet-retry-fingerprint",
                 providerAcceptanceState: "prepared",
                 variables: { ...source.variables, ...messageQuietHoldVariables({
-                    releaseAt, originalScheduledFor: new Date("2026-11-03T12:00:00Z"),
+                    releaseAt, originalScheduledFor,
                     policyRevision: "test-revision", reason: "message_quiet_hours:DEFER",
                 }), retrySafety: "quiet-deferred", retryOfLogId: String(source.id),
                 retryInvocation: "automatic", retrySenderIdentity: "test-sender" },
@@ -1721,7 +1753,13 @@ describe("SmsRetryService", () => {
                     work: (decision: MessageQuietHoursDecision, transaction: typeof tx) => Promise<unknown>) =>
                     work({ action: "ALLOW", reevaluateAt: null }, tx) },
                 defaultSender: { read: () => ({ availability: "available", identityDigest: "test-sender" }) },
+                jobRepository: { findByIdInBranch: jest.fn().mockResolvedValue({ scheduledFor: originalScheduledFor }) },
             });
+            return { source, retry, tx, activation, clientFindFirst };
+        };
+
+        it("supersedes a quiet automatic retry when it becomes due after termination", async () => {
+            const { retry, tx, activation } = quietRetryHarness("terminated");
 
             await expect(service.retry(retry, "automatic")).resolves.toMatchObject({
                 id: retry.id, status: "failed", errorMessage: "서비스 중단으로 취소", nextRetryAt: null,
@@ -1730,6 +1768,27 @@ describe("SmsRetryService", () => {
             expect(logRepository.update).toHaveBeenCalledWith(retry, tx);
             expect(logRepository.startRetryAttempt).not.toHaveBeenCalled();
             expect(aligoService.sendSms).not.toHaveBeenCalled();
+        });
+
+        it.each(["active", "waiting"] as const)("resumes a quiet automatic SERVICE_END retry for a client with %s status", async serviceStatus => {
+            const { source, retry, clientFindFirst } = quietRetryHarness(serviceStatus);
+            const { errorMessage, nextRetryAt } = source;
+            aligoService.sendSms.mockResolvedValue({
+                request: { receiver: source.receiver },
+                response: { result_code: 1, message: "success", msg_id: 123, success_cnt: 1, error_cnt: 0 },
+            });
+
+            const result = await service.retry(retry, "automatic");
+
+            const statusReads = clientFindFirst.mock.calls.filter(([{ select }]) => select?.serviceStatus);
+            expect(statusReads).toEqual([[{
+                where: { branchId: source.branchId, id: 7, deletedAt: null },
+                select: { serviceStatus: true },
+            }]]);
+            expect(source).toMatchObject({ errorMessage, nextRetryAt });
+            expect(logRepository.startRetryAttempt).not.toHaveBeenCalled();
+            expect(aligoService.sendSms).toHaveBeenCalledTimes(1);
+            expect(result).toMatchObject({ id: retry.id, status: "sent" });
         });
 
         it.each([
