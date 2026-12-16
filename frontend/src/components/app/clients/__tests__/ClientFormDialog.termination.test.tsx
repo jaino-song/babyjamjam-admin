@@ -3,9 +3,14 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient } from "@tanstack/react-query";
 import { createProblemDetails, PROBLEM_CATALOG } from "@babyjamjam/shared";
 import type { ClientTerminationPreview } from "@babyjamjam/shared/types/service-record";
+import { Button } from "@/components/ui/button";
+import type { ClientFormData } from "@/features/clients/types";
+import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { api } from "@/lib/api/client";
 import type { Client } from "@/lib/client/types";
+import { createKrBusinessDayCalendar, KR_BUILTIN_HOLIDAYS } from "@/lib/date/business-days";
 import { render } from "@/test-utils/render-client-form";
+import { hasOtherClientTerminationEdits } from "../client-termination-edits";
 import { ClientFormDialog, ClientFormPanel } from "../ClientFormDialog";
 
 jest.mock("@/hooks/useBusinessDayCalendar");
@@ -24,13 +29,23 @@ jest.mock("@/stores/client-dialog-store", () => {
     return { useClientDialogStore: (selector: (value: typeof state) => unknown) => selector(state) };
 });
 jest.mock("@/providers/LocaleProvider", () => ({ useLocale: () => "ko" }));
-jest.mock("../EmployeeAutocomplete", () => ({ EmployeeAutocomplete: () => null }));
+jest.mock("../EmployeeAutocomplete", () => ({
+    EmployeeAutocomplete: ({ value, onChange, label, "data-component": base }: {
+        value: number | null; onChange: (id: number | null) => void; label: string; "data-component": string;
+    }) => value === null ? null : (
+        <Button type="button" data-component={`${base}_clear`} onClick={() => onChange(null)}>
+            {label} 선택 해제
+        </Button>
+    ),
+}));
 jest.mock("@/components/app/employees/EmployeeFormDialog", () => ({ EmployeeFormDialog: () => null }));
 jest.mock("@/lib/api/client", () => ({ api: { get: jest.fn(), patch: jest.fn(), post: jest.fn() } }));
 
 const mockGet = jest.mocked(api.get);
 const mockPatch = jest.mocked(api.patch);
 const mockPost = jest.mocked(api.post);
+const mockCalendar = jest.mocked(useBusinessDayCalendar);
+const defaultCalendar = mockCalendar.getMockImplementation()!;
 const mockPrices = [{ id: 1, duration: 10, fullPrice: "2100000" }];
 const voucherPrice = { id: 2, type: "D가1형", duration: "10", fullPrice: "2100000", grant: "1200000", actualPrice: "900000" };
 const client: Client = {
@@ -43,6 +58,9 @@ const client: Client = {
     type: null, fullPrice: "2100000", grant: "0", actualPrice: "2100000",
 };
 const terminated: Client = { ...client, serviceStatus: "terminated" };
+const clientWithProvider: Client = {
+    ...client, primaryEmployee: { id: 11, name: "테스트 제공인력" }, providers: [{ slot: 0, employeeId: 11 }],
+};
 const estimate: Extract<ClientTerminationPreview, { state: "estimate" }> = {
     state: "estimate",
     terminatedOn: "2026-12-17",
@@ -86,7 +104,7 @@ async function openForm(record = client, surface: "dialog" | "panel" = "dialog")
         return surface === "panel" ? <ClientFormPanel {...props} activeStep={3} /> : <ClientFormDialog {...props} />;
     }
     const view = render(<StrictMode><Form /></StrictMode>);
-    await waitFor(() => expect(screen.getByRole("button", { name: "저장" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByLabelText("계약 상태")).toHaveValue(record.serviceStatus));
     return { onClose, onSuccess, onDirtyChange, show: (props: { current?: Client; open?: boolean }) =>
         view.rerender(<StrictMode><Form {...props} /></StrictMode>) };
 }
@@ -117,6 +135,7 @@ function expectCopyInOrder(modal: HTMLElement, texts: string[]) {
 
 describe("client form termination", () => {
     beforeEach(() => {
+        mockCalendar.mockImplementation(defaultCalendar);
         mockGet.mockReset().mockResolvedValue({ data: { exists: false } });
         mockPatch.mockReset().mockResolvedValue({ data: terminated });
         mockPost.mockReset().mockResolvedValue({ data: estimate });
@@ -171,10 +190,85 @@ describe("client form termination", () => {
         expect(mockPatch).not.toHaveBeenCalled();
     });
 
+    it("blocks clearing the primary provider together with termination", async () => {
+        await openForm(clientWithProvider);
+        const clearProvider = screen.getByRole("button", { name: /선택 해제/ });
+        fireEvent.click(clearProvider);
+        expect(clearProvider).not.toBeInTheDocument();
+        requestTermination();
+
+        expect(screen.getByText(mixed)).toBeVisible();
+        expect(status()).toHaveAccessibleDescription(mixed);
+        expect(screen.queryByRole("dialog", { name: title })).not.toBeInTheDocument();
+        expect(mockPost).not.toHaveBeenCalled();
+        expect(mockPatch).not.toHaveBeenCalled();
+    });
+
+    it("counts edits to and from fields serialized as undefined, null or an empty string", () => {
+        const baseline: ClientFormData = { ...client, primaryEmployeeId: 11, birthDate: "2026-11-30" };
+        const emptyFields = [{ primaryEmployeeId: null }, { birthDate: null }, { name: "" }];
+
+        for (const fields of emptyFields) {
+            const cleared = { ...baseline, ...fields };
+            expect(hasOtherClientTerminationEdits(baseline, { ...cleared, serviceStatus: "terminated" })).toBe(true);
+            expect(hasOtherClientTerminationEdits(cleared, { ...baseline, serviceStatus: "terminated" })).toBe(true);
+        }
+        expect(hasOtherClientTerminationEdits(baseline, { ...baseline, serviceStatus: "terminated" })).toBe(false);
+    });
+
+    describe.each(["dialog", "panel"] as const)("%s save", (surface) => {
+        it("opens termination while the calendar is not ready and blocks other saves", async () => {
+            const refreshForSave = jest.fn();
+            mockCalendar.mockImplementation((options) => ({ ...defaultCalendar(options), ready: false, refreshForSave }));
+            await openForm(client, surface);
+            expect(screen.getByRole("status", { name: "공휴일 정보를 불러오는 중이에요" })).toBeInTheDocument();
+
+            const saveButton = screen.getByRole("button", { name: "저장" });
+            selectStatus("pre_booking");
+            expect(saveButton).toBeDisabled();
+            selectStatus("terminated");
+            expect(saveButton).toBeEnabled();
+            save();
+
+            await readyConfirmation();
+            expect(mockPost).toHaveBeenCalledWith("/clients/2/terminate/preview");
+            expect(mockPatch).not.toHaveBeenCalled();
+            expect(refreshForSave).not.toHaveBeenCalled();
+        });
+
+        it("opens termination with an unsupported end-date year and blocks other saves", async () => {
+            const calendar = createKrBusinessDayCalendar(KR_BUILTIN_HOLIDAYS, {
+                version: "termination-test-2026",
+                supportedYears: [2026],
+            });
+            mockCalendar.mockImplementation((options) => ({ ...defaultCalendar(options), calendar, version: calendar.version }));
+            const startDate = "2026-12-28";
+            await openForm({ ...client, startDate, endDate: null }, surface);
+
+            const start = screen.getByLabelText("시작일");
+            // Recalculate across the year boundary and restore the original draft before stopping service.
+            fireEvent.change(start, { target: { value: "2026-12-29" } });
+            await screen.findByText("이 기간의 공휴일 정보가 아직 없어요. 종료일을 계산할 수 없어요.");
+            await act(async () => { fireEvent.change(start, { target: { value: startDate } }); });
+
+            const saveButton = screen.getByRole("button", { name: "저장" });
+            selectStatus("pre_booking");
+            expect(saveButton).toBeDisabled();
+            selectStatus("terminated");
+            expect(saveButton).toBeEnabled();
+            save();
+
+            await readyConfirmation();
+            expect(mockPost).toHaveBeenCalledWith("/clients/2/terminate/preview");
+            expect(mockPatch).not.toHaveBeenCalled();
+        });
+    });
+
     it("loads one bodyless preview, disables approval while loading and shows the settlement estimate in order", async () => {
         let respond!: (value: { data: ClientTerminationPreview }) => void;
         mockPost.mockReturnValueOnce(new Promise((resolve) => { respond = resolve; }));
-        await openForm();
+        await openForm(clientWithProvider);
+        expect(screen.getByRole("button", { name: /선택 해제/ })).toBeVisible();
         requestTermination();
 
         const loading = await screen.findByRole("dialog", { name: title });
@@ -187,7 +281,7 @@ describe("client form termination", () => {
         const { modal } = await readyConfirmation();
         expect(modal).toHaveAttribute("data-component", "desktop_clients_form-dialog_termination-confirmation");
         expectCopyInOrder(modal, [nowLine, openWindowLine, midnightLine, manualEditLine, "지금 기준 예상",
-            "종료일", "2026-12-17", "일수", "4일", "총금액", "1,993,600원", "정부지원금", "1,173,500원", "본인부담금", "820,100원",
+            "종료일", "2026.12.17", "일수", "4일", "총금액", "1,993,600원", "정부지원금", "1,173,500원", "본인부담금", "820,100원",
             closedSchedulesLine]);
     });
 

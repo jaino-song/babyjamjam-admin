@@ -4,8 +4,7 @@ import { serializeClientUpdateFields } from "./client-update-payload";
 export function hasOtherClientTerminationEdits(baseline: ClientFormData, current: ClientFormData): boolean {
     const before = serializeClientUpdateFields(baseline);
     const after = serializeClientUpdateFields(current);
+    const fields = Object.keys({ ...before, ...after }) as Array<keyof UpdateClientDto>;
 
-    return (Object.keys(after) as Array<keyof UpdateClientDto>).some((field) =>
-        field !== "serviceStatus" && after[field] !== undefined && after[field] !== before[field],
-    );
+    return fields.some((field) => field !== "serviceStatus" && after[field] !== before[field]);
 }

@@ -8,6 +8,7 @@ import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
 import { clientsApi } from "@/features/clients/api/clients.api";
 import type { Client } from "@/features/clients/types";
 import { clientQueryKeys, useTerminateClient } from "@/hooks/useClients";
+import { formatDateForDisplay } from "@/lib/date/format-date-for-display";
 
 const TITLE = "서비스를 중단할까요?";
 const NOW = "지금: 상태가 '중단'으로 바뀌고 남은 제공인력 일정이 닫혀요. 서비스 종료 문자(영수증·설문)는 보내지 않아요.";
@@ -39,7 +40,7 @@ function formatWon(amount: string | null) {
 
 function estimateRows({ endDate, sessionCount, sessionCut }: TerminationEstimate) {
     const rows = [
-        { slot: "end-date", label: "종료일", value: endDate.estimate ?? UNDECIDED },
+        { slot: "end-date", label: "종료일", value: formatDateForDisplay(endDate.estimate, UNDECIDED) },
         { slot: "days", label: "일수", value: sessionCount.estimate === null ? UNDECIDED : `${sessionCount.estimate}일` },
     ];
     if (sessionCut) {

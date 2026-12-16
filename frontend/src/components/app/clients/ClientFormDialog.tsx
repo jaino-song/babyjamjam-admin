@@ -2190,9 +2190,9 @@ function ClientFormContent({
         setTimeout(scrollToTop, 0);
     };
 
-    // 서비스 기간 검증은 지점 달력으로 하므로 달력이 준비되기 전에는 저장하지 않아요. (빈 갱신만 보내는 옛 고객 수정은 달력을 쓰지 않아요.)
-    // 종료일을 계산하지 못한 채(지원하지 않는 연도)로도 저장하지 않아요. 직접 입력하거나 기간을 바꾸면 풀려요.
-    const isCalendarBlockingSubmit = (!isCalendarReady || isEndDateUnsupported) && !isLegacyNoopEdit;
+    // 서비스 기간을 검증하려면 지점 달력과 지원하는 연도가 필요해요. 중단과 빈 갱신은 달력을 쓰지 않아요.
+    const isCalendarBlockingSubmit = !isRequestingTermination && !isLegacyNoopEdit
+        && (!isCalendarReady || isEndDateUnsupported);
 
     function isCurrentSession(session: ClientFormSession): session is ClientFormSession & ClientRegistrationScope {
         if (!session.open || session !== formSessionRef.current || !session.branchId || session.branchChanged) return false;
