@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { CLIENT_TERMINATION_MESSAGE_CANCEL_REASON, TERMINATION_MESSAGE_EVENTS } from "domain/constants/message-automation-policy";
+import { CLIENT_TERMINATION_MESSAGE_CANCEL_REASON, isClientServiceDateMessageRule, TERMINATION_MESSAGE_EVENTS } from "domain/constants/message-automation-policy";
 import { MessageTriggerRecipientType } from "domain/constants/message-trigger-catalog";
 import { isManualMessageTriggerJob } from "domain/constants/message-trigger-job-ownership";
 
@@ -14,6 +14,16 @@ interface TerminationCoveredJob {
     dedupeKey: string;
     status: string;
     updatedAt: Date;
+}
+
+export function isTerminationCoveredJob(
+    job: Parameters<typeof isManualMessageTriggerJob>[0] & { employeeScheduleId: number | null; status: string },
+    rule: Parameters<typeof isClientServiceDateMessageRule>[0],
+): boolean {
+    return job.employeeScheduleId === null
+        && (job.status === "pending" || job.status === "needs_setup")
+        && isClientServiceDateMessageRule(rule)
+        && !isManualMessageTriggerJob(job);
 }
 
 function terminationCoveredJobWhere(scope: ClientScope): Prisma.message_trigger_jobWhereInput {
