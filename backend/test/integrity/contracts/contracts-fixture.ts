@@ -13,7 +13,6 @@ import { SbEformsignWebhookEventRepository } from "infrastructure/database/repos
 import { EformsignWebhookService } from "application/services/eformsign-webhook.service";
 import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
 import { LinkDocumentToClientUsecase } from "application/usecases/eformsign-doc/link-document-to-client.usecase";
-import { SyncClientEndDateUsecase } from "application/usecases/eformsign-doc/sync-client-end-date.usecase";
 import { UpdateEformsignDocStatusUsecase } from "application/usecases/eformsign-doc/update-eformsign-doc-status.usecase";
 import { EformsignWebhookEventWriter } from "application/services/eformsign-webhook-event.service";
 import { KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
@@ -225,7 +224,6 @@ export function buildWebhookHarness(
     const service = new EformsignWebhookService(
         new UpdateEformsignDocStatusUsecase(docRepository),
         new LinkDocumentToClientUsecase(docRepository, clientRepository, calendarStub),
-        new SyncClientEndDateUsecase(eformsignApiClient, docRepository, clientRepository, calendarStub),
         eventBus as never,
         notificationService as never,
         eformsignApiClient,

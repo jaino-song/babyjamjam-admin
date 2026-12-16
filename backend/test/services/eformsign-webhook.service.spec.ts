@@ -1,13 +1,15 @@
 import { Logger } from "@nestjs/common";
 import { EformsignWebhookService } from "application/services/eformsign-webhook.service";
 import { LinkDocumentToClientUsecase } from "application/usecases/eformsign-doc/link-document-to-client.usecase";
+import { EFORMSIGN_END_DATE_FIELD_IDS } from "application/usecases/eformsign-doc/eformsign-end-date-field-ids";
+import { ReconcileCompletedMirroredEformsignDocUsecase } from "application/usecases/eformsign-doc/reconcile-completed-mirrored-eformsign-doc.usecase";
 import { UpdateEformsignDocStatusUsecase } from "application/usecases/eformsign-doc/update-eformsign-doc-status.usecase";
 import {
     EformsignDocMappingError,
     EformsignDocOwnershipConflictError,
 } from "domain/repositories/eformsign-doc.repository.interface";
 import { ClientEntity } from "domain/entities/client.entity";
-import { EformsignDocEntity } from "domain/entities/eformsign-doc.entity";
+import { EformsignDocEntity, EFORMSIGN_DOCUMENT_KIND, type EformsignDocumentKind } from "domain/entities/eformsign-doc.entity";
 import { EformsignDocMapper } from "infrastructure/database/mapper/eformsign-doc.mapper";
 import { EformsignWebhookPayloadDto } from "interface/dto/eformsign-webhook.dto";
 import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
@@ -17,6 +19,8 @@ describe("EformsignWebhookService", () => {
     const documentId = "doc-123";
 
     const createDocEntity = (overrides: Partial<{
+        documentId: string;
+        documentKind: EformsignDocumentKind;
         clientId: number | null;
         documentName: string | null;
         statusType: string;
@@ -28,7 +32,8 @@ describe("EformsignWebhookService", () => {
     }> = {}): EformsignDocEntity =>
         EformsignDocEntity.reconstitute({
             id: 1,
-            documentId,
+            documentId: overrides.documentId ?? documentId,
+            documentKind: overrides.documentKind,
             documentName: overrides.documentName ?? null,
             templateName: overrides.templateName ?? "기존 템플릿명",
             customerName: "기존 고객명",
@@ -119,10 +124,6 @@ describe("EformsignWebhookService", () => {
     const linkDocumentUsecase = {
         execute: jest.fn(),
     };
-    const syncClientEndDateUsecase = {
-        execute: jest.fn(),
-        executeFromDocument: jest.fn(),
-    };
     const eformsignApiClient = {
         getAccessToken: jest.fn(),
         getDocument: jest.fn(),
@@ -139,6 +140,7 @@ describe("EformsignWebhookService", () => {
     };
     const clientRepository = {
         findById: jest.fn(),
+        update: jest.fn(),
     };
     const eformsignDocRepository = {
         findByDocumentId: jest.fn(),
@@ -163,7 +165,6 @@ describe("EformsignWebhookService", () => {
         events$: { subscribe: jest.fn() },
     };
     const serviceRecordLifecycle = {
-        syncEndDateFromContract: jest.fn(),
         completeServiceRecordSnapshotIfReady: jest.fn(),
     };
     const documentSnapshotService = {
@@ -180,11 +181,13 @@ describe("EformsignWebhookService", () => {
         reconcileServiceRecordSnapshotCompletion: jest.fn(),
     };
 
-    const createServiceWithCompletedMirrorReconciler = () =>
+    const createServiceWithCompletedMirrorReconciler = (
+        lifecycle: Pick<typeof serviceRecordLifecycle, "completeServiceRecordSnapshotIfReady"> = serviceRecordLifecycle,
+        reconciler: Pick<ReconcileCompletedMirroredEformsignDocUsecase, "reconcileServiceRecordSnapshotCompletion"> = completedMirrorReconciler,
+    ) =>
         new EformsignWebhookService(
             updateStatusUsecase as never,
             linkDocumentUsecase as never,
-            syncClientEndDateUsecase as never,
             eventBus as never,
             notificationService as never,
             eformsignApiClient as never,
@@ -195,11 +198,25 @@ describe("EformsignWebhookService", () => {
             employeeRepository as never,
             mirrorUnassignedDocUsecase as never,
             undefined,
-            serviceRecordLifecycle as never,
+            lifecycle as never,
             documentSnapshotService as never,
             documentMirrorService as never,
-            completedMirrorReconciler as never,
+            reconciler as never,
         );
+
+    function createPeriodRegressionService(periodWrite: jest.Mock) {
+        const lifecycle = new Proxy(serviceRecordLifecycle, {
+            get: (target, key) => key === "completeServiceRecordSnapshotIfReady"
+                ? target.completeServiceRecordSnapshotIfReady
+                : periodWrite,
+        });
+        const reconciler = new ReconcileCompletedMirroredEformsignDocUsecase(
+            {} as never,
+            {} as never,
+            lifecycle as never,
+        );
+        return createServiceWithCompletedMirrorReconciler(lifecycle, reconciler);
+    }
 
     let service: EformsignWebhookService;
 
@@ -207,7 +224,6 @@ describe("EformsignWebhookService", () => {
         service = new EformsignWebhookService(
             updateStatusUsecase as never,
             linkDocumentUsecase as never,
-            syncClientEndDateUsecase as never,
             eventBus as never,
             notificationService as never,
             eformsignApiClient as never,
@@ -238,8 +254,6 @@ describe("EformsignWebhookService", () => {
             }),
         );
         linkDocumentUsecase.execute.mockResolvedValue(undefined);
-        syncClientEndDateUsecase.execute.mockResolvedValue(undefined);
-        syncClientEndDateUsecase.executeFromDocument.mockResolvedValue(undefined);
         serviceRecordLifecycle.completeServiceRecordSnapshotIfReady.mockResolvedValue(false);
         completedMirrorReconciler.reconcileServiceRecordSnapshotCompletion.mockResolvedValue(true);
         eformsignApiClient.getAccessToken.mockResolvedValue({
@@ -277,102 +291,79 @@ describe("EformsignWebhookService", () => {
         jest.clearAllMocks();
     });
 
-    it("should call link and sync usecases for DOC_COMPLETE document events", async () => {
-        const target = {
-            clientId: 9,
-            endDate: new Date("2026-07-31T00:00:00.000Z"),
+    it.each([
+        ["with a mirrored document", true],
+        ["without a mirrored document", false],
+    ] as const)("preserves the client period on completion %s", async (_label, withMirror) => {
+        const client = createClientEntity();
+        const clientEndDate = new Date("2026-05-20T00:00:00.000Z");
+        clientRepository.findById.mockResolvedValue(client);
+        const contract = {
+            id: documentId,
+            document_number: "DOC-123",
+            template: { id: "template-1", name: "계약서" },
+            document_name: "산모신생아건강관리서비스 계약서",
+            creator: { recipient_type: "01", id: "staff", name: "담당자" },
+            created_date: Date.parse("2026-05-01T00:00:00.000Z"),
+            updated_date: Date.parse("2026-05-02T00:00:00.000Z"),
+            current_status: {
+                status_type: "050", step_type: "06", step_index: "3",
+                step_name: "완료", step_recipients: [], step_group: 3,
+            },
+            fields: [
+                { id: EFORMSIGN_END_DATE_FIELD_IDS.year, value: "2026", type: "text" },
+                { id: EFORMSIGN_END_DATE_FIELD_IDS.month, value: "05", type: "text" },
+                { id: EFORMSIGN_END_DATE_FIELD_IDS.day, value: "29", type: "text" },
+            ],
         };
-        syncClientEndDateUsecase.execute.mockResolvedValue(target);
+        eformsignApiClient.getDocument.mockResolvedValue(contract);
+        const periodWrite = jest.fn().mockResolvedValue(true);
+        const regressionService = createPeriodRegressionService(periodWrite);
 
+        await regressionService.processWebhook(createDocumentPayload(), withMirror ? { mirroredDocument: contract } : {});
+        expect(linkDocumentUsecase.execute).toHaveBeenCalledWith(branchId, documentId);
+        expect(eventBus.emit).toHaveBeenCalledWith({ branchId, documentId, reason: "doc:doc_complete" });
+        expect(serviceRecordLifecycle.completeServiceRecordSnapshotIfReady).not.toHaveBeenCalled();
+
+        const snapshotId = "snapshot-123";
+        const snapshot = createDocEntity({ documentId: snapshotId, documentKind: EFORMSIGN_DOCUMENT_KIND.SERVICE_RECORD_SNAPSHOT });
+        eformsignDocRepository.findByDocumentIdUnscoped.mockResolvedValueOnce({ branchId, document: snapshot });
+        eformsignDocRepository.findByDocumentId.mockResolvedValueOnce(snapshot);
+        const snapshotEvent = createDocumentPayload();
+        if (!snapshotEvent.document) throw new Error("document payload is required");
+        snapshotEvent.document.id = snapshotId;
+        await regressionService.processWebhook(snapshotEvent);
+        expect(serviceRecordLifecycle.completeServiceRecordSnapshotIfReady).toHaveBeenCalledWith({ branchId, documentId: snapshotId });
+        expect(linkDocumentUsecase.execute).toHaveBeenCalledTimes(1);
+
+        expect(periodWrite).not.toHaveBeenCalled();
+        expect(clientRepository.update).not.toHaveBeenCalled();
+        expect(client.endDate).toEqual(clientEndDate);
+    });
+
+    it("should link the client for DOC_COMPLETE document events", async () => {
         await expect(service.processWebhook(createDocumentPayload())).resolves.toBeUndefined();
 
         expect(linkDocumentUsecase.execute).toHaveBeenCalledWith(branchId, documentId);
-        expect(syncClientEndDateUsecase.execute).toHaveBeenCalledWith(
-            branchId,
-            documentId,
-            "test-access-token",
-            expect.objectContaining({ persist: expect.any(Function) }),
-        );
-        const options = syncClientEndDateUsecase.execute.mock.calls[0][3] as {
-            persist: (value: typeof target) => Promise<void>;
-        };
-        await options.persist(target);
-        expect(serviceRecordLifecycle.syncEndDateFromContract).toHaveBeenCalledWith({
-            branchId,
-            clientId: 9,
-            endDate: target.endDate,
-        });
     });
 
     it("stops delayed completion effects after the locked current-contract fence loses", async () => {
         const currentContractCheck = jest.fn().mockResolvedValue(false);
         (eformsignDocRepository as { isCurrentContractDocument?: typeof currentContractCheck })
             .isCurrentContractDocument = currentContractCheck;
-        syncClientEndDateUsecase.execute.mockResolvedValue({
-            clientId: 9,
-            endDate: new Date("2026-07-31T00:00:00.000Z"),
-        });
 
         try {
             await expect(service.processWebhook(createDocumentPayload())).resolves.toBeUndefined();
 
             expect(linkDocumentUsecase.execute).toHaveBeenCalledWith(branchId, documentId);
             expect(currentContractCheck).toHaveBeenCalledWith(branchId, documentId);
-            expect(syncClientEndDateUsecase.execute).not.toHaveBeenCalled();
-            expect(syncClientEndDateUsecase.executeFromDocument).not.toHaveBeenCalled();
-            expect(serviceRecordLifecycle.syncEndDateFromContract).not.toHaveBeenCalled();
         } finally {
             delete (eformsignDocRepository as { isCurrentContractDocument?: unknown })
                 .isCurrentContractDocument;
         }
     });
 
-    it("uses the document-fenced lifecycle seam when the current contract is still owned", async () => {
-        const fencedSync = jest.fn().mockResolvedValue(true);
-        (serviceRecordLifecycle as {
-            syncEndDateFromCurrentContract?: typeof fencedSync;
-        }).syncEndDateFromCurrentContract = fencedSync;
-        syncClientEndDateUsecase.execute.mockResolvedValue({
-            clientId: 9,
-            endDate: new Date("2026-07-31T00:00:00.000Z"),
-        });
-
-        try {
-            await expect(service.processWebhook(createDocumentPayload())).resolves.toBeUndefined();
-
-            const options = syncClientEndDateUsecase.execute.mock.calls[0][3] as {
-                persist: (value: { clientId: number; endDate: Date }) => Promise<void>;
-            };
-            await options.persist({
-                clientId: 9,
-                endDate: new Date("2026-07-31T00:00:00.000Z"),
-            });
-            expect(fencedSync).toHaveBeenCalledWith({
-                branchId,
-                clientId: 9,
-                endDate: new Date("2026-07-31T00:00:00.000Z"),
-                documentId,
-            });
-            expect(serviceRecordLifecycle.syncEndDateFromContract).not.toHaveBeenCalled();
-        } finally {
-            delete (serviceRecordLifecycle as {
-                syncEndDateFromCurrentContract?: unknown;
-            }).syncEndDateFromCurrentContract;
-        }
-    });
-
     it.each([
-        {
-            label: "end-date synchronization",
-            arrange: () => {
-                syncClientEndDateUsecase.execute.mockRejectedValue(
-                    new Error(
-                        "Bearer vendor-token access_token=secret-token 010-1234-5678",
-                    ),
-                );
-            },
-            expectedPrefix: `Failed to sync end date for document ${documentId}:`,
-        },
         {
             label: "document linking",
             arrange: () => {
@@ -420,12 +411,10 @@ describe("EformsignWebhookService", () => {
             expect.objectContaining({ documentId }),
         );
         expect(linkDocumentUsecase.execute).not.toHaveBeenCalled();
-        expect(syncClientEndDateUsecase.execute).not.toHaveBeenCalled();
-        expect(syncClientEndDateUsecase.executeFromDocument).not.toHaveBeenCalled();
         expect(eventBus.emit).not.toHaveBeenCalled();
     });
 
-    it("uses the already mirrored detail for completion side effects without another vendor fetch", async () => {
+    it("processes completion with mirrored detail without another vendor fetch", async () => {
         const mirroredDocument = {
             id: documentId,
             document_number: "DOC-123",
@@ -449,18 +438,11 @@ describe("EformsignWebhookService", () => {
             mirroredDocument,
         })).resolves.toBeUndefined();
 
-        expect(syncClientEndDateUsecase.executeFromDocument).toHaveBeenCalledWith(
-            branchId,
-            documentId,
-            mirroredDocument,
-            expect.objectContaining({ persist: expect.any(Function) }),
-        );
-        expect(syncClientEndDateUsecase.execute).not.toHaveBeenCalled();
         expect(eformsignApiClient.getAccessToken).not.toHaveBeenCalled();
         expect(eformsignApiClient.getDocument).not.toHaveBeenCalled();
     });
 
-    it("delegates mirrored completion persistence without changing completion claim or event ownership", async () => {
+    it("claims, links and publishes a mirrored completion with a reconciler configured", async () => {
         const mirroredDocument = {
             id: documentId,
             document_number: "DOC-123",
@@ -479,30 +461,7 @@ describe("EformsignWebhookService", () => {
             },
             fields: [],
         };
-        const completedMirrorReconciler = {
-            syncLinkedContract: jest.fn().mockResolvedValue(undefined),
-        };
-        const serviceWithReconciler = new EformsignWebhookService(
-            updateStatusUsecase as never,
-            linkDocumentUsecase as never,
-            syncClientEndDateUsecase as never,
-            eventBus as never,
-            notificationService as never,
-            eformsignApiClient as never,
-            credentialBoundary as never,
-            clientRepository as never,
-            eformsignDocRepository as never,
-            employeeScheduleRepository as never,
-            employeeRepository as never,
-            mirrorUnassignedDocUsecase as never,
-            undefined,
-            serviceRecordLifecycle as never,
-            documentSnapshotService as never,
-            documentMirrorService as never,
-            completedMirrorReconciler as never,
-        );
-
-        await expect(serviceWithReconciler.processWebhook(createDocumentPayload(), {
+        await expect(createServiceWithCompletedMirrorReconciler().processWebhook(createDocumentPayload(), {
             mirroredDocument,
         })).resolves.toBeUndefined();
 
@@ -511,12 +470,6 @@ describe("EformsignWebhookService", () => {
             expect.objectContaining({ documentId }),
         );
         expect(linkDocumentUsecase.execute).toHaveBeenCalledWith(branchId, documentId);
-        expect(completedMirrorReconciler.syncLinkedContract).toHaveBeenCalledWith({
-            branchId,
-            documentId,
-            detail: mirroredDocument,
-        });
-        expect(syncClientEndDateUsecase.executeFromDocument).not.toHaveBeenCalled();
         expect(eventBus.emit).toHaveBeenCalledWith({
             branchId,
             documentId,
@@ -524,7 +477,7 @@ describe("EformsignWebhookService", () => {
         });
     });
 
-    it("uses the lifecycle service for a completed service-record snapshot without contract end-date sync", async () => {
+    it("uses the lifecycle service for a completed service-record snapshot", async () => {
         const previousTemplateId = process.env["EFORMSIGN_SERVICE_RECORD_TEMPLATE_ID"];
         process.env["EFORMSIGN_SERVICE_RECORD_TEMPLATE_ID"] = "service-record-template";
         const payload = createDocumentPayload();
@@ -543,8 +496,6 @@ describe("EformsignWebhookService", () => {
 
         expect(serviceRecordLifecycle.completeServiceRecordSnapshotIfReady)
             .toHaveBeenCalledWith({ branchId, documentId });
-        expect(syncClientEndDateUsecase.execute).not.toHaveBeenCalled();
-        expect(syncClientEndDateUsecase.executeFromDocument).not.toHaveBeenCalled();
     });
 
     it("reconciles a service-record lifecycle after the deferred status claim", async () => {
@@ -687,7 +638,6 @@ describe("EformsignWebhookService", () => {
         expect(eformsignDocRepository.claimCompletionStatus).not.toHaveBeenCalled();
         expect(updateStatusUsecase.executeWithOutcome).not.toHaveBeenCalled();
         expect(linkDocumentUsecase.execute).not.toHaveBeenCalled();
-        expect(syncClientEndDateUsecase.execute).not.toHaveBeenCalled();
         expect(notificationService.sendToBranchUsers).not.toHaveBeenCalled();
         expect(eventBus.emit).not.toHaveBeenCalled();
     });
@@ -711,7 +661,6 @@ describe("EformsignWebhookService", () => {
             expect.objectContaining({ documentId, statusType: "050" }),
         );
         expect(linkDocumentUsecase.execute).toHaveBeenCalledWith(branchId, documentId);
-        expect(syncClientEndDateUsecase.execute).toHaveBeenCalled();
         expect(eventBus.emit).toHaveBeenCalledWith({
             branchId,
             documentId,
@@ -754,7 +703,6 @@ describe("EformsignWebhookService", () => {
         );
         expect(updateStatusUsecase.executeWithOutcome).not.toHaveBeenCalled();
         expect(linkDocumentUsecase.execute).not.toHaveBeenCalled();
-        expect(syncClientEndDateUsecase.execute).not.toHaveBeenCalled();
         expect(notificationService.sendToBranchUsers).not.toHaveBeenCalled();
         expect(eventBus.emit).not.toHaveBeenCalled();
         expect(documentSnapshotService.bumpCompanyEpoch).toHaveBeenCalledTimes(1);
@@ -788,7 +736,6 @@ describe("EformsignWebhookService", () => {
         );
         expect(eformsignDocRepository.claimCompletionStatus).not.toHaveBeenCalled();
         expect(linkDocumentUsecase.execute).not.toHaveBeenCalled();
-        expect(syncClientEndDateUsecase.execute).not.toHaveBeenCalled();
         expect(notificationService.sendToBranchUsers).not.toHaveBeenCalled();
         expect(eventBus.emit).not.toHaveBeenCalled();
     });
@@ -1064,7 +1011,6 @@ describe("EformsignWebhookService", () => {
         );
         expect(eformsignDocRepository.claimCompletionStatus).not.toHaveBeenCalled();
         expect(linkDocumentUsecase.execute).toHaveBeenCalledWith(branchId, documentId);
-        expect(syncClientEndDateUsecase.execute).not.toHaveBeenCalled();
         expect(notificationService.sendToBranchUsers).not.toHaveBeenCalled();
         expect(eventBus.emit).toHaveBeenCalledWith({
             branchId,
@@ -1462,48 +1408,13 @@ describe("EformsignWebhookService", () => {
         );
         expect(updateStatusUsecase.executeWithOutcome).not.toHaveBeenCalled();
         expect(linkDocumentUsecase.execute).not.toHaveBeenCalled();
-        expect(syncClientEndDateUsecase.execute).not.toHaveBeenCalled();
         expect(eventBus.emit).not.toHaveBeenCalled();
     });
 
-    it("should keep processing document events when sync throws", async () => {
-        syncClientEndDateUsecase.execute.mockRejectedValue(new Error("sync failed"));
-
-        await expect(service.processWebhook(createDocumentPayload())).resolves.toBeUndefined();
-
-        expect(linkDocumentUsecase.execute).toHaveBeenCalledWith(branchId, documentId);
-        expect(syncClientEndDateUsecase.execute).toHaveBeenCalledWith(
-            branchId,
-            documentId,
-            "test-access-token",
-            expect.objectContaining({ persist: expect.any(Function) }),
-        );
-    });
-
-    it("should call link and sync usecases for DOC_COMPLETE ready_document_pdf events", async () => {
+    it("should link the client for DOC_COMPLETE ready_document_pdf events", async () => {
         await expect(service.processWebhook(createReadyPdfPayload())).resolves.toBeUndefined();
 
         expect(linkDocumentUsecase.execute).toHaveBeenCalledWith(branchId, documentId);
-        expect(syncClientEndDateUsecase.execute).toHaveBeenCalledWith(
-            branchId,
-            documentId,
-            "test-access-token",
-            expect.objectContaining({ persist: expect.any(Function) }),
-        );
-    });
-
-    it("should keep processing ready_document_pdf events when sync throws", async () => {
-        syncClientEndDateUsecase.execute.mockRejectedValue(new Error("sync failed"));
-
-        await expect(service.processWebhook(createReadyPdfPayload())).resolves.toBeUndefined();
-
-        expect(linkDocumentUsecase.execute).toHaveBeenCalledWith(branchId, documentId);
-        expect(syncClientEndDateUsecase.execute).toHaveBeenCalledWith(
-            branchId,
-            documentId,
-            "test-access-token",
-            expect.objectContaining({ persist: expect.any(Function) }),
-        );
     });
 
     it("should notify branch users when a reviewer request reaches the review stage", async () => {
@@ -1677,7 +1588,6 @@ describe("EformsignWebhookService", () => {
             new EformsignWebhookService(
                 updateStatusUsecase as never,
                 linkDocumentUsecase as never,
-                syncClientEndDateUsecase as never,
                 eventBus as never,
                 notificationService as never,
                 eformsignApiClient as never,
@@ -1929,7 +1839,6 @@ describe("EformsignWebhookService", () => {
                 statefulClientRepository as never,
                 createHolidayCalendarStub(),
             ),
-            syncClientEndDateUsecase as never,
             eventBus as never,
             notificationService as never,
             eformsignApiClient as never,
@@ -2188,7 +2097,7 @@ describe("EformsignWebhookService", () => {
             expect(eventBus.emit).not.toHaveBeenCalled();
         });
 
-        it("claims the completion of a voided document but runs no link or end-date sync", async () => {
+        it("claims the completion of a voided document but does not link it", async () => {
             eformsignDocRepository.findByDocumentId.mockResolvedValue(
                 createDocEntity({ clientId: 9, voidedAt, voidedBy: "user-1" }),
             );
@@ -2197,9 +2106,6 @@ describe("EformsignWebhookService", () => {
 
             expect(eformsignDocRepository.claimCompletionStatus).toHaveBeenCalledTimes(1);
             expect(linkDocumentUsecase.execute).not.toHaveBeenCalled();
-            expect(syncClientEndDateUsecase.execute).not.toHaveBeenCalled();
-            expect(syncClientEndDateUsecase.executeFromDocument).not.toHaveBeenCalled();
-            expect(serviceRecordLifecycle.syncEndDateFromContract).not.toHaveBeenCalled();
             expect(eventBus.emit).toHaveBeenCalledWith({
                 branchId,
                 documentId,
@@ -2286,7 +2192,6 @@ describe("EformsignWebhookService", () => {
         await expect(service.processWebhook(createDocumentPayload())).resolves.toBeUndefined();
 
         expect(linkDocumentUsecase.execute).toHaveBeenCalledTimes(1);
-        expect(syncClientEndDateUsecase.execute).toHaveBeenCalledTimes(1);
         expect(eventBus.emit).toHaveBeenCalledTimes(1);
     });
 
@@ -2396,7 +2301,6 @@ describe("EformsignWebhookService", () => {
         const serviceWithRealUsecase = new EformsignWebhookService(
             realUpdateStatusUsecase as never,
             linkDocumentUsecase as never,
-            syncClientEndDateUsecase as never,
             eventBus as never,
             notificationService as never,
             eformsignApiClient as never,
