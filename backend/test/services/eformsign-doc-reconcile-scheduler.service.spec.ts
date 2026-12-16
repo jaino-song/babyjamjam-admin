@@ -554,6 +554,8 @@ describe("EformsignDocReconcileSchedulerService with completed contracts", () =>
             await expect(execute.mock.results[0]?.value).resolves.toMatchObject({ fetched: 1, updated: 1, failed: 0 });
             expect(mirrorRepository.saveDetail).toHaveBeenCalledTimes(newer ? 1 : 0);
             expect(downloadDocumentFile.mock.calls.map(([, , fileType]) => fileType)).toEqual(expectedDownloads);
+            // Missing table delegates send the linker down a branch production never takes.
+            expect(recorder.prisma.employee_schedule.findMany).toHaveBeenCalled();
             expect(recorder.writes).toEqual([{
                 via: "client.updateMany",
                 args: {
