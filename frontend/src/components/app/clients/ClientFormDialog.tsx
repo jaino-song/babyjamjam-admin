@@ -11,6 +11,7 @@ import {
     resolveProblemPresentation,
     isMutationFailureMessage,
     normalizeApiError,
+    resolveProblemMessage,
     type ProblemError,
     type ProblemOutcome,
     type ProviderSlot,
@@ -53,6 +54,8 @@ import { readServiceRecordScheduleCode } from "@/features/service-records/types/
 import { serviceRecordsApi } from "@/features/service-records/api/service-records.api";
 import { serviceRecordKeys } from "@/features/service-records/hooks/keys";
 import { buildClientUpdatePayload, hasServicePeriodChange, splitEmployeeChangeFromStartDateChange } from "./client-update-payload";
+import { hasOtherClientTerminationEdits } from "./client-termination-edits";
+import { ClientTerminationConfirmation } from "./ClientTerminationConfirmation";
 import { hasTrimPricingEdits, isEndDateOnlyChange } from "./end-date-change";
 import { endDatePreviewDraftSignature } from "./end-date-preview-draft";
 import { readFirstAllocationRecord } from "./first-allocation-record";
@@ -329,6 +332,7 @@ const CLIENT_FORM_FIELDS: readonly ClientFormField[] = [
     "legacy-record-baby", ...CLIENT_PROVIDER_FIELDS,
 ];
 const SERVICE_STATUS_SAVE_ERROR = "이 상태로는 저장할 수 없습니다. 예약 상태는 [예약 확정]으로만 바꿀 수 있습니다.";
+const MIXED_TERMINATION_EDIT = "중단은 다른 수정과 함께 저장할 수 없어요. 다른 수정을 먼저 저장한 뒤 중단해 주세요.";
 const BOOKING_STATUS_GUIDANCE = "대기·진행·완료는 고객 상세의 [예약 확정]으로 바뀝니다.";
 
 const isClientFormField = (field: string): field is ClientFormField =>
@@ -719,6 +723,12 @@ function ClientFormContent({
     const [endDateServerError, setEndDateServerError] = useState<string | null>(null);
     // Fields whose server error the user already edited away; set again by each new error.
     const [editedServerErrorFields, setEditedServerErrorFields] = useState<ClientFormField[]>([]);
+    const [mixedTerminationDraft, setMixedTerminationDraft] = useState<string | null>(null);
+    const [pendingTermination, setPendingTermination] = useState<{
+        clientId: number;
+        session: ClientFormSession;
+        draftSignature: string;
+    } | null>(null);
     const [pendingDurationConfirmation, setPendingDurationConfirmation] = useState<string | null>(null);
     // A save that changes a field the completed contract carries waits for this confirmation.
     // It remembers the period confirmation already given so confirming does not ask for it again.
@@ -951,12 +961,11 @@ function ClientFormContent({
         return options;
     }, [availableDurations, cutDuration, formData.voucherClient, outOfPocketPriceInfos]);
 
-    // A new client's status is chosen freely; only an existing unconfirmed
-    // client waits for [예약 확정] to leave 예약 전.
+    // Only an existing client's service can be terminated.
     const isBookingUnconfirmed = isEditMode && client?.bookingConfirmedAt == null;
     const serviceStatusOptions = useMemo(
         () => SERVICE_STATUS_OPTIONS.filter((status) => {
-            if (!isEditMode) return true;
+            if (!isEditMode) return status.value !== "terminated";
             if (status.value === client?.serviceStatus) return true;
             return isBookingUnconfirmed
                 ? status.value === "pre_booking" || status.value === "terminated"
@@ -1353,6 +1362,8 @@ function ClientFormContent({
                 setPendingRecordDocumentChange(null);
                 setPendingEndDateChange(null);
                 setPendingStartDateChange(null);
+                setMixedTerminationDraft(null);
+                setPendingTermination(null);
             });
         }
     }, [clearPrefillName, client, open, prefillName, readAuth, resetFieldStates]);
@@ -1589,6 +1600,12 @@ function ClientFormContent({
     useLayoutEffect(() => {
         endDateDraftSignatureRef.current = endDateDraftSignature;
     }, [endDateDraftSignature]);
+
+    const isRequestingTermination = Boolean(client && client.serviceStatus !== "terminated" && formData.serviceStatus === "terminated");
+    const showMixedTerminationError = mixedTerminationDraft !== null && mixedTerminationDraft === endDateDraftSignature;
+    if (mixedTerminationDraft !== null && !showMixedTerminationError) setMixedTerminationDraft(null);
+    if (pendingTermination && (!open || branchChanged || client?.id !== pendingTermination.clientId ||
+        pendingTermination.draftSignature !== endDateDraftSignature)) setPendingTermination(null);
 
     const firstAllocationNeedsAttention = recordCheckClientId !== null &&
         (isFirstAllocationRecordLoading || isFirstAllocationRecordUnavailable || (legacyRecord && !legacyRecordBinding && !optsOut));
@@ -1979,9 +1996,16 @@ function ClientFormContent({
     const serviceStatusMessage = serverFieldMessages.serviceStatus ?? null;
     const serviceStatusMessageId = `clients-form-${surface}-service-status-error`;
     const serviceStatusGuidanceId = `clients-form-${surface}-service-status-guidance`;
+    const mixedTerminationMessageId = `clients-form-${surface}-mixed-termination-error`;
     const serviceStatusDescribedBy = combineAriaDescribedBy(
         serviceStatusMessage ? serviceStatusMessageId : undefined,
         isBookingUnconfirmed ? serviceStatusGuidanceId : undefined,
+        showMixedTerminationError ? mixedTerminationMessageId : undefined,
+    );
+    const renderMixedTerminationMessage = (dataComponent: string) => showMixedTerminationError && (
+        <FieldMessageText id={mixedTerminationMessageId} data-component={dataComponent} tone="error" placement="underneath">
+            {MIXED_TERMINATION_EDIT}
+        </FieldMessageText>
     );
 
     const areaFieldMessage = withGuidance(null, AREA_FIELD_GUIDANCE);
@@ -2051,13 +2075,14 @@ function ClientFormContent({
     };
 
     const setMutationError = (cause: unknown, options: {
+        operation?: "read" | "mutation";
         endDateGuardSent?: boolean;
         allocation?: ClientAllocationWrite;
         rejectedBindingDraft?: object;
     } = {}) => {
         const normalized = normalizeApiError(cause, {
             locale: locale === "en" ? "en-US" : "ko-KR",
-            operation: "mutation",
+            operation: options.operation ?? "mutation",
         });
 
         if (normalized.status === 409 && normalized.problem?.code === "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION") {
@@ -2223,8 +2248,20 @@ function ClientFormContent({
             || (isEditMode && initializedEditClientId !== client?.id)
             || (wantsAllocation && !canEditAllocation)
             || !canWriteInSession(session)) return;
+        if (pendingTermination) return;
         clearFormError();
         setEndDateServerError(null);
+
+        if (client && isRequestingTermination) {
+            if (allocationWasEdited || legacyRecordBinding || optsOut || hasOtherClientTerminationEdits(getEffectiveBaseline(), formData)) {
+                setMixedTerminationDraft(submittedDraftSignature);
+                focusField("serviceStatus");
+                return;
+            }
+            setMixedTerminationDraft(null);
+            setPendingTermination({ clientId: client.id, session, draftSignature: submittedDraftSignature });
+            return;
+        }
 
         if (isLegacyNoopEdit && client) {
             submissionInFlightRef.current = true;
@@ -2711,7 +2748,9 @@ function ClientFormContent({
         || isAwaitingEditInit
         || (!isLegacyNoopEdit && isPhoneCheckBlockingSubmit);
     // 달력은 마지막 단계의 저장 버튼만 막아요. 다음 단계로 가는 것은 달력과 무관해요.
-    const isPanelSubmitBlocked = isPanelActionBlocked || isCalendarBlockingSubmit || isBranchBlockingSubmit;
+    const isSaveBlocked = isSubmitting || isUnknownOutcome || pendingTermination !== null
+        || isCalendarBlockingSubmit || isBranchBlockingSubmit
+        || (!isRequestingTermination && !isLegacyNoopEdit && isPhoneCheckBlockingSubmit);
     const calendarLoadNotice = isCalendarReady && !isEndDateUnsupported && !calendarRefreshFailed ? null : (
         <CalendarLoadNotice
             indicator="spinner"
@@ -2754,6 +2793,7 @@ function ClientFormContent({
         setPendingRecordDocumentChange(null);
         setPendingEndDateChange(null);
         setPendingStartDateChange(null);
+        setPendingTermination(null);
         setPendingBabyRetirement(null);
         if (searchParams.get("openClientForm") === "1") {
             router.replace("/clients");
@@ -2782,8 +2822,7 @@ function ClientFormContent({
                 variant="positive"
                 size="sm"
                 onClick={() => void handleSubmit()}
-                disabled={isSubmitting || isUnknownOutcome || isCalendarBlockingSubmit || isBranchBlockingSubmit
-                    || (!isLegacyNoopEdit && isPhoneCheckBlockingSubmit)}
+                disabled={isSaveBlocked}
                 loading={isSubmitting}
                 loadingLabel={isEditMode ? "저장 중" : "등록 중"}
                 data-component={`${base}_submit`}
@@ -2841,7 +2880,7 @@ function ClientFormContent({
                         type="button"
                         size="sm"
                         onClick={() => void handleSubmit()}
-                        disabled={isPanelSubmitBlocked}
+                        disabled={isSaveBlocked || isAwaitingEditInit}
                         loading={isSubmitting}
                         loadingLabel={isEditMode ? "저장 중" : "등록 중"}
                         data-component={`${base}_submit`}
@@ -3196,13 +3235,14 @@ function ClientFormContent({
                                 id="clients-form-contract-status"
                                 value={formData.serviceStatus || "pre_booking"}
                                 options={serviceStatusOptions}
-                                aria-invalid={serviceStatusMessage ? true : undefined}
+                                aria-invalid={Boolean(serviceStatusMessage) || showMixedTerminationError || undefined}
                                 aria-describedby={serviceStatusDescribedBy}
                                 onValueChange={(value) => handleChange("serviceStatus", value)}
                                 wrapDataComponent={`${base}_contract-grid_field-contract-status_select-wrap`}
                                 selectDataComponent={`${base}_contract-grid_field-contract-status_select`}
                                 iconDataComponent={`${base}_contract-grid_field-contract-status_select-icon`}
                             />
+                            {renderMixedTerminationMessage(`${base}_contract-grid_field-contract-status_mixed-termination-error`)}
                         </FormField>
                         {isBookingUnconfirmed ? (
                             <FormHelperText id={serviceStatusGuidanceId} data-component={`${base}_contract-grid_booking-guidance`}>
@@ -3592,13 +3632,14 @@ function ClientFormContent({
                         id="clients-form-panel-contract-status"
                         value={formData.serviceStatus || "pre_booking"}
                         options={serviceStatusOptions}
-                        aria-invalid={serviceStatusMessage ? true : undefined}
+                        aria-invalid={Boolean(serviceStatusMessage) || showMixedTerminationError || undefined}
                         aria-describedby={serviceStatusDescribedBy}
                         onValueChange={(value) => handleChange("serviceStatus", value)}
                         wrapDataComponent={`${base}_contract-status-field_select-wrap`}
                         selectDataComponent={`${base}_contract-status-field_select`}
                         iconDataComponent={`${base}_contract-status-field_select-icon`}
                     />
+                    {renderMixedTerminationMessage(`${base}_contract-status-field_mixed-termination-error`)}
                 </FormField>
                 {isBookingUnconfirmed ? (
                     <FormHelperText id={serviceStatusGuidanceId} data-component={`${base}_booking-guidance`}>
@@ -3837,6 +3878,39 @@ function ClientFormContent({
         </TwoButtonModal>
     );
 
+    const terminationConfirmation = pendingTermination && (
+        <ClientTerminationConfirmation
+            clientId={pendingTermination.clientId}
+            data-component={`${base}_termination-confirmation`}
+            isCurrent={() => isCurrentSession(pendingTermination.session)
+                && endDateDraftSignatureRef.current === pendingTermination.draftSignature}
+            beginSubmit={() => {
+                if (submissionInFlightRef.current || !canWriteInSession(pendingTermination.session) ||
+                    endDateDraftSignatureRef.current !== pendingTermination.draftSignature) return false;
+                submissionInFlightRef.current = true;
+                return true;
+            }}
+            endSubmit={() => { submissionInFlightRef.current = false; }}
+            onDone={(updated) => {
+                if (!isCurrentSession(pendingTermination.session)) return;
+                setPendingTermination(null);
+                onSuccess?.(updated);
+                onClose();
+                onDirtyChange?.(false);
+            }}
+            onError={(cause, operation) => {
+                if (!isCurrentSession(pendingTermination.session)) return;
+                setPendingTermination(null);
+                setMutationError(cause, { operation });
+            }}
+            onStale={() => {
+                setPendingTermination(null);
+                setErrorAndScroll(resolveProblemMessage("REQUEST_CONFLICT", locale === "en" ? "en-US" : "ko-KR"));
+            }}
+            onCancel={() => { if (!submissionInFlightRef.current) setPendingTermination(null); }}
+        />
+    );
+
     const closeEndDateChange = (isOpen: boolean) => {
         if (!isOpen) setPendingEndDateChange(null);
     };
@@ -4043,6 +4117,7 @@ function ClientFormContent({
                 {panelLayout}
                 {employeeRegistrationDialog}
                 {durationConfirmationDialog}
+                {terminationConfirmation}
                 {endDateChangeSlideDialog}
                 {endDateChangePreviewDialog}
                 {babyRetirementDialog}
@@ -4073,6 +4148,7 @@ function ClientFormContent({
             </Dialog>
             {employeeRegistrationDialog}
             {durationConfirmationDialog}
+            {terminationConfirmation}
             {endDateChangeSlideDialog}
             {endDateChangePreviewDialog}
             {babyRetirementDialog}
