@@ -130,4 +130,5 @@ export interface ConfirmDraftBody {
 
 export interface ConfirmUpdateBody {
     changes: Record<string, string | number | boolean | null>;
+    confirmTermination?: true;
 }

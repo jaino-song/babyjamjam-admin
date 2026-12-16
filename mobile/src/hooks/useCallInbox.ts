@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import {
     keepPreviousData,
     useInfiniteQuery,
@@ -8,8 +8,11 @@ import {
 } from "@tanstack/react-query";
 
 import { api } from "@/lib/api/client";
+import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
 import { clientQueryKeys } from "@/hooks/useClients";
-import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
+import { dashboardQueryKeys, invalidateDashboardAfterClientWrite } from "@/hooks/useDashboardDue";
+import { employeeQueryKeys } from "@/hooks/useEmployees";
+import { serviceRecordQueryKeys } from "@/hooks/useServiceRecords";
 import type {
     CallCategory,
     CallRecordDetail,
@@ -187,12 +190,30 @@ export function useConfirmDraft(id: string) {
             const { data } = await api.post(`/client-drafts/${id}/confirm`, body);
             return data as { clientId: number };
         },
-        onSuccess: () => {
+        onSuccess: ({ clientId }, body) => {
             queryClient.invalidateQueries({ queryKey: callInboxKeys.all });
             queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
+            if ("confirmTermination" in body && body.confirmTermination === true) {
+                void queryClient.invalidateQueries({ queryKey: clientQueryKeys.detail(clientId) });
+                void queryClient.invalidateQueries({ queryKey: employeeQueryKeys.all });
+                void queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(clientId) });
+                void queryClient.invalidateQueries({ queryKey: messageTriggerKeys.all });
+                void queryClient.invalidateQueries({ queryKey: ["messages", "logs"] });
+                invalidateDashboardAfterClientWrite(queryClient);
+                return;
+            }
             queryClient.invalidateQueries({ queryKey: dashboardQueryKeys.dueAll() });
         },
     });
+}
+
+export function useCallInboxTerminationRefresh(): (clientId: number) => void {
+    const queryClient = useQueryClient();
+    return useCallback((clientId: number) => {
+        void queryClient.invalidateQueries({ queryKey: callInboxKeys.all });
+        void queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
+        void queryClient.invalidateQueries({ queryKey: clientQueryKeys.detail(clientId) });
+    }, [queryClient]);
 }
 
 export function useDiscardDraft(id: string) {

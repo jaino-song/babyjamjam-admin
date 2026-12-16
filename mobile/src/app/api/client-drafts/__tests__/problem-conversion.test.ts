@@ -96,6 +96,24 @@ describe("client-drafts BFF problem conversion (BJJ-319 6h2)", () => {
         await expect(response.json()).resolves.toEqual({ items: [] });
     });
 
+    it.each([
+        ["forwards the termination flag", { changes: { serviceStatus: "terminated" }, confirmTermination: true }],
+        ["forwards an ordinary update unchanged", { changes: { name: "QA-고객" } }],
+    ])("%s in the backend confirm body", async (_name, body) => {
+        mockPost.mockResolvedValue({ status: 200, data: { clientId: 7 } });
+
+        const response = await confirmDraft(
+            authedRequest("/api/client-drafts/draft-1/confirm", {
+                method: "POST",
+                body: JSON.stringify(body),
+            }),
+            idParams,
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockPost).toHaveBeenCalledWith("/client-drafts/draft-1/confirm", body, expect.anything());
+    });
+
     it("preserves a backend conflict on confirm through the shared problem boundary", async () => {
         mockPost.mockRejectedValue({
             response: {
