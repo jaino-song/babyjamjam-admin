@@ -1,4 +1,4 @@
-import { ConflictException } from "@nestjs/common";
+import { ConflictException, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import type { Prisma } from "@prisma/client";
 import { buildTerminationSnapshot } from "application/policies/client-termination-snapshot.policy";
@@ -148,6 +148,7 @@ function terminationHarness(
         facts?: Partial<ClientTerminationFacts> | null;
         marker?: Parameters<typeof requestMarker>[4];
         schedules?: ReturnType<typeof stampedSchedule>[];
+        refusedClientWrite?: "end date" | "cut";
     } = {},
 ) {
     const events: string[] = [];
@@ -200,7 +201,9 @@ function terminationHarness(
                 return Promise.resolve(data.client && { ...data.client });
             }),
             updateMany: jest.fn(({ data: fields }: { data: Partial<ReturnType<typeof storedClient>> }) => {
-                trackWrite(fields.endDate !== undefined ? "end date" : "cut");
+                const write = fields.endDate !== undefined ? "end date" : "cut";
+                trackWrite(write);
+                if (write === options.refusedClientWrite) return Promise.resolve({ count: 0 });
                 Object.assign(data.client!, fields);
                 return Promise.resolve({ count: 1 });
             }),
@@ -340,6 +343,23 @@ function expectOnlyClose(h: Harness, reason: string, markerId = "latest") {
     expect(note).not.toHaveBeenCalled();
 }
 
+function expectSettlementRollback(h: Harness) {
+    expect(h.events.at(-1)).toBe("rollback");
+    expect(h.committedWrites).toEqual([]);
+    expect(h.resolutions).toEqual([]);
+    expect(h.data.client).toEqual(h.pressed);
+    expect(h.records.get("a")).toEqual({ count: 10, endDate: h.pressed.endDate });
+    expect(h.tx.service_record_baby_assignment.updateMany).not.toHaveBeenCalled();
+    expect(h.links.revoke).not.toHaveBeenCalled();
+}
+
+function expectCountRestoredAfterEnsure(h: Harness, caseId: string, count: number) {
+    expect(h.records.get(caseId)?.count).toBe(count);
+    const ensureIndex = h.committedWrites.indexOf("ensure");
+    expect(ensureIndex).toBeGreaterThanOrEqual(0);
+    expect(h.committedWrites.indexOf(`count:${caseId}:${count}`)).toBeGreaterThan(ensureIndex);
+}
+
 function olderOpen(h: Harness, stamped = [20]) {
     h.schedules.unshift(stampedSchedule(20));
     h.requests[0] = requestMarker("latest", h.pressed, h.schedules, [terminationCase("a")]);
@@ -437,6 +457,23 @@ describe("ClientTerminationSettleService", () => {
         expect(h.links.revoke).toHaveBeenCalledTimes(1);
     });
 
+    it("keeps the settlement committed and logs a link cleanup failure", async () => {
+        const h = terminationHarness();
+        h.links.revoke.mockImplementationOnce(async (scheduleId) => {
+            h.events.push(`cleanup:${scheduleId}`);
+            throw new Error("revoke failed");
+        });
+        const logError = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+        try {
+            await expect(h.service.settleClient(scope, terminationClosesAt)).resolves.toEqual({ kind: "settled", basis: "SETTLE" });
+            expect(h.events.slice(-2)).toEqual(["commit", "cleanup:21"]);
+            expectSettlement(h);
+            expect(logError).toHaveBeenCalledWith("Failed to clean up service-record link jobs for schedule 21");
+        } finally {
+            logError.mockRestore();
+        }
+    });
+
     it("S11 keeps the count of a twin with a usable signed document", async () => {
         const h = terminationHarness([
             terminationCase("a", 6, { babyId: "baby-a", documentsBlockTrim: true }),
@@ -451,6 +488,7 @@ describe("ClientTerminationSettleService", () => {
         expect(h.trim.applyTrimInTransaction).toHaveBeenCalledWith(h.tx, expect.objectContaining({
             trim: [expect.objectContaining({ caseId: "b" })],
         }));
+        expectCountRestoredAfterEnsure(h, "a", 10);
     });
 
     it.each([terminationActor, null])("S12 acts on a revision-backed case with actor %s", async (actorUserId) => {
@@ -466,6 +504,7 @@ describe("ClientTerminationSettleService", () => {
             expect(h.resolutions[0]).toMatchObject({ afterPayload: {
                 clientCount: 10, cases: [{ caseId: "a", before: 10, result: "KEPT", reason: "NO_ACTOR" }],
             } });
+            expectCountRestoredAfterEnsure(h, "a", 10);
         }
     });
 
@@ -570,6 +609,7 @@ describe("ClientTerminationSettleService", () => {
         expect(h.resolutions[0]).toMatchObject({ afterPayload: {
             clientCount: 10, cases: [{ caseId: "a", before: 10, result: "KEPT", reason: "MIGRATION_REVIEW" }],
         } });
+        expectCountRestoredAfterEnsure(h, "a", 10);
     });
 
     it("uses a retired twin's last date but excludes it from the billed count", async () => {
@@ -651,6 +691,30 @@ describe("ClientTerminationSettleService", () => {
         expect(h.trim.applyTrimInTransaction).toHaveBeenCalledTimes(2);
         expect(h.resolutions).toHaveLength(1);
         expect(capture).toHaveBeenCalledTimes(1);
+    });
+
+    describe.each([
+        { refusedClientWrite: "end date", countWriteAttempts: 0 },
+        { refusedClientWrite: "cut", countWriteAttempts: 1 },
+    ] as const)("when the $refusedClientWrite write matches no client", ({ refusedClientWrite, countWriteAttempts }) => {
+        it("rejects with a 409 and rolls back the settlement", async () => {
+            const h = terminationHarness(undefined, { refusedClientWrite });
+            await expect(h.service.settleClient(scope, terminationClosesAt)).rejects.toMatchObject({
+                status: 409,
+                response: { code: "SERVICE_RECORD_WRITE_TARGET_CHANGED" },
+            });
+            expect(h.events.slice(-2)).toEqual([refusedClientWrite, "rollback"]);
+            expect(h.tx.service_record_case.update).toHaveBeenCalledTimes(countWriteAttempts);
+            expectSettlementRollback(h);
+        });
+
+        it("reports a retry without capturing the error or writing a failure marker", async () => {
+            const h = terminationHarness(undefined, { refusedClientWrite });
+            await expect(h.service.settleDue(terminationClosesAt)).resolves.toEqual(result({ retried: 1 }));
+            expectSettlementRollback(h);
+            expect(capture).not.toHaveBeenCalled();
+            expect(h.appendFailure).not.toHaveBeenCalled();
+        });
     });
 
     it("retries a stale write next run and alerts only once if it persists for an hour", async () => {
