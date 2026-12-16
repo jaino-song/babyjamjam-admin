@@ -308,7 +308,7 @@ At 1600px and wider the scale is 0.99 (the existing cap), so parts that were at 
   - The `--font-geist-*` entries stay, with their reason changed to "Phase 3 catalog decides the font stacks".
 - [ ] **Step 3: Verify.**
   - Run the mobile `test`, `tsc`, `lint`, `build` and `lint:ui-architecture --platform mobile` (re-anchor), the shared tests and `lint:design-tokens`.
-  - Build the mobile CSS before any edit, and again after. Normalize every before rule by removing the factors and unwrapping single-length `calc()`. Normalize every after rule the same way. Then key each rule by its at-rule context, selector and declarations. The two key sets must be equal, apart from the deleted `[--v3-ui-scale:…]` setter rule.
+  - Build the mobile CSS before any edit, and again after. Normalize every before rule by removing the factors and unwrapping single-length `calc()`. Normalize every after rule the same way. On both sides, fold constant `calc()` and expand box shorthands into longhands. Without the `var()`, the minifier folds Tailwind's `calc(14px * -1)` to `-14px` and merges `top`/`right`/`bottom`/`left` into `inset`. Then key each rule by its at-rule context, selector and declarations. The two key sets must be equal, apart from the deleted `[--v3-ui-scale:…]` setter rule.
 - [ ] **Step 4: Commit.** `chore(design-tokens): drop unused scale references from mobile`
 
 ### Phase close
