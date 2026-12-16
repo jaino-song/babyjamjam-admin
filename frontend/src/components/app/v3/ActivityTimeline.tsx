@@ -28,7 +28,7 @@ const variantStyles: Record<
 export function ActivityTimeline({
   "data-component": dataComponent,
   items,
-  maxHeight = "400px",
+  maxHeight = "calc(400px*var(--glint-ui-scale,1))",
 }: ActivityTimelineProps) {
   return (
     <div

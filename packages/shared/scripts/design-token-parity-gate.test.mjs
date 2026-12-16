@@ -497,6 +497,30 @@ test("accepts globals.css exemptions, scaled functions and box lengths under 3px
   assert.deepEqual(validateDesignTokens({ sources: changed }), []);
 });
 
+for (const selector of [
+  '.x:not([data-layout="mobile"])',
+  '.x:has([data-layout="mobile"])',
+  '.x:has(:where(.y, [data-slot=")"]), [data-layout="mobile"])',
+  ':is([data-layout="mobile"], .x)',
+  `[data-label='[data-layout="mobile"]'] .x`,
+]) {
+  test(`rejects fixed globals.css padding for ${selector}`, () => {
+    const changed = withSource(frontendGlobals, (source) => `${source}\n${selector} { padding: 12px; }\n`);
+    rejects(changed, 3, `Fixed padding: 12px in ${selector}`, frontendGlobals);
+  });
+}
+
+for (const selector of [
+  '[data-slot="y"][data-layout="mobile"] .x',
+  ':is(:where([data-layout="mobile"]), [data-layout="mobile"].y) .x',
+  '.x:not(:is(.y, .z))[data-layout="mobile"]',
+]) {
+  test(`exempts fixed globals.css padding for ${selector}`, () => {
+    const changed = withSource(frontendGlobals, (source) => `${source}\n${selector} { padding: 12px; }\n`);
+    assert.deepEqual(validateDesignTokens({ sources: changed }), []);
+  });
+}
+
 test("rejects a radius mismatch in the apps' plain @theme blocks", () => {
   const changed = withSource(mobileGlobals, (source) =>
     source.replace("  --radius-xl: 24px;", "  --radius-xl: 25px;"),

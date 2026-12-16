@@ -96,7 +96,7 @@ const DESKTOP_CSS_EXEMPTIONS = [
   { selector: /^:root$/, reason: "Root design tokens." },
   { selector: /^\.dark$/, reason: "Dark theme design tokens." },
   { selector: (value) => value.startsWith(DESKTOP_SCALE_SELECTOR), reason: "Pinned desktop scale and first-paint rules." },
-  { selector: /\[data-layout\s*=\s*(['"])mobile\1\s*\]/, reason: "Desktop app's mobile layout." },
+  { selector: targetsMobileLayout, reason: "Desktop app's mobile layout." },
   { selector: /^\[data-chat-workspace-controls\]/, reason: "Chat controls retain readable text and 44px hit areas." },
   { selector: /^\.chat-workspace\s+\[data-slot="chat-workspace-(?:agent-message|user-text|assistant-prose)"\]/, reason: "Chat conversation text stays at design size." },
   { selector: /\.markdown-content(?![\w-])/, reason: "Markdown renders only in chat." },
@@ -738,6 +738,34 @@ function checkDesktopUtilities(sources, errors) {
       }
     }
   }
+}
+
+function targetsMobileLayout(selector) {
+  const pattern = new RegExp(
+    String.raw`\[(?:${CSS_QUOTED_OR_ESCAPED}|[^\]"'\\])*\]|${CSS_QUOTED_OR_ESCAPED}|:[\w-]+\(|[(),]`,
+    "g",
+  );
+  const mobileAttribute = /^\[\s*data-layout\s*=\s*(?:mobile|(['"])mobile\1)\s*\]$/;
+  const groups = [{ acceptsAttribute: true, branchMatches: false, previousBranchesMatch: true }];
+
+  for (const [token] of selector.matchAll(pattern)) {
+    const group = groups.at(-1);
+    if (token === "(" || token.startsWith(":")) {
+      // Only :is() and :where() let their arguments qualify the selected element.
+      const acceptsAttribute = group.acceptsAttribute && /^:(?:is|where)\($/i.test(token);
+      groups.push({ acceptsAttribute, branchMatches: false, previousBranchesMatch: true });
+    } else if (token === ")" && groups.length > 1) {
+      groups.pop();
+      if (group.previousBranchesMatch && group.branchMatches) groups.at(-1).branchMatches = true;
+    } else if (token === ",") {
+      group.previousBranchesMatch &&= group.branchMatches;
+      group.branchMatches = false;
+    } else if (group.acceptsAttribute && mobileAttribute.test(token)) {
+      group.branchMatches = true;
+    }
+  }
+  const [root] = groups;
+  return root.previousBranchesMatch && root.branchMatches;
 }
 
 function mobileOnlyMedia(header) {

@@ -243,7 +243,7 @@ export function DocumentsTable() {
                 key: "createdAt",
                 header: "등록일",
                 align: "center",
-                width: "110px",
+                width: "calc(110px*var(--glint-ui-scale,1))",
                 render: (row: DocumentRow) => (
                     <span className="text-sm text-muted-foreground">
                         {formatDate(row.raw.createdAt)}
@@ -257,7 +257,7 @@ export function DocumentsTable() {
                 key: "categoryId",
                 header: "카테고리",
                 align: "center",
-                width: "120px",
+                width: "calc(120px*var(--glint-ui-scale,1))",
                 render: (row: DocumentRow) => {
                     const category = categories.find((c) => c.id === row.raw.categoryId);
                     const label = getCategoryLabel(row.raw.categoryId, categories);

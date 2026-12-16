@@ -2235,7 +2235,7 @@ export function ContractDetail({
               <ActivityTimeline
                 data-component={`${dataComponent}_dialogs_activity_body_timeline_activity-timeline`}
                 items={activityItems}
-                maxHeight="360px"
+                maxHeight="calc(360px*var(--glint-ui-scale,1))"
               />
             </div>
           </div>
