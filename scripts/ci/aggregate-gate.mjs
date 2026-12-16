@@ -79,6 +79,7 @@ export const COMPONENT_GATES = Object.freeze([
         jobs: ["shared contracts · type-check · test"],
         paths: [
             "packages/shared/**",
+            "packages/service-record-ui/**",
             "frontend/**",
             "mobile/**",
             "backend/**",

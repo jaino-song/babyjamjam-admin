@@ -44,12 +44,6 @@ export const UNDEFINED_VAR_ALLOWLIST = [
   { name: "--v3-ui-scale", reason: "Frontend has no setter. Address in Phase 2." },
 ];
 
-const { root, dark, docsOnly: DOCS_ONLY_COLORS, docsOnlyDark: DOCS_ONLY_DARK_COLORS } = JSON.parse(
-  readFileSync(path.join(defaultRepoRoot, DOCS_COLOR_SOURCES), "utf8"),
-);
-export const DOC_COLOR_TO_APP = { root, dark };
-export { DOCS_ONLY_COLORS, DOCS_ONLY_DARK_COLORS };
-
 const UNSCOPED_DIVERGENCES = APP_DIVERGENCE_ALLOWLIST.filter((entry) =>
   !scopedGlintDivergences.includes(entry),
 );
@@ -57,6 +51,7 @@ const UNDEFINED_VAR_NAMES = new Set(UNDEFINED_VAR_ALLOWLIST.map(({ name }) => na
 const APP_RADIUS_SIZES = ["sm", "md", "lg", "xl", "2xl", "3xl", "pill"];
 const TEXT_SIZES = ["xs", "sm", "base", "lg", "xl", "2xl", "3xl"];
 const CSS_DECLARATION = /(?:^|(?<=[;{}]))\s*(--[A-Za-z0-9_-]+)\s*:\s*([^;{}]+)/g;
+const DOCS_SCALE_NAME = /--(?:radius-(?:xs|sm|md|lg|xl|2xl)|text-(?:2xs|xs|sm|md|base|lg|xl|2xl|3xl))/.source;
 const CSS_NUMBER = /[+-]?(?:\d*\.\d+|\d+)/.source;
 const LENGTH = new RegExp(`^(${CSS_NUMBER})(px|rem)$`);
 const HSL_COMPONENTS = new RegExp(
@@ -86,6 +81,10 @@ export function readRepositorySources(repoRoot = defaultRepoRoot) {
     collectSources(path.join(repoRoot, app, "src"), repoRoot, /\.(?:ts|tsx|css)$/, sources);
   }
   collectSources(path.join(repoRoot, DOCS_ROOT), repoRoot, /\.(?:css|html|js)$/, sources);
+  const colorSourcesFile = path.join(repoRoot, DOCS_COLOR_SOURCES);
+  if (existsSync(colorSourcesFile)) {
+    sources.set(DOCS_COLOR_SOURCES, readFileSync(colorSourcesFile, "utf8"));
+  }
   for (const directory of SHARED_CSS_ROOTS) {
     collectSources(path.join(repoRoot, directory), repoRoot, /\.css$/, sources);
   }
@@ -119,17 +118,37 @@ function declarations(css) {
 
 function tokenBlocks(css) {
   const blocks = new Map();
-  // These selectors own flat declarations. A stylesheet can repeat a selector.
-  const pattern = /(?:^|(?<=[;{}]))\s*(:root|\.dark|@theme\s+inline|\.glint-ui-scale-scope)\s*\{([^{}]*)\}/g;
-  for (const [, selector, body] of css.matchAll(pattern)) {
-    const name = normalize(selector);
-    blocks.set(name, new Map([...(blocks.get(name) ?? []), ...declarations(body)]));
+  // Track braces outside strings and escapes. A matched flat block is already balanced.
+  const quotedOrEscaped = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\\[\s\S]/.source;
+  const selector = /:root|\.dark|@theme\s+inline|\.glint-ui-scale-scope/.source;
+  const body = String.raw`(?:${quotedOrEscaped}|[^{}"'\\])*`;
+  const flatBlock = String.raw`(?:^|(?<=[;{}]))\s*(${selector})\s*\{(${body})\}`;
+  const pattern = new RegExp(`${flatBlock}|${quotedOrEscaped}|[{}]`, "g");
+  let depth = 0;
+  for (const [token, matchedSelector, declarationsText] of css.matchAll(pattern)) {
+    if (token === "{") {
+      depth++;
+    } else if (token === "}") {
+      depth--;
+    } else if (matchedSelector && depth === 0) {
+      const name = normalize(matchedSelector);
+      blocks.set(name, new Map([...(blocks.get(name) ?? []), ...declarations(declarationsText)]));
+    }
   }
   return blocks;
 }
 
 function describe(value) {
   return value === undefined ? "missing" : JSON.stringify(value);
+}
+
+function readRoles(sources, file, errors) {
+  const roles = declarations(withoutComments(sources.get(file)));
+  if (roles.size === 0) {
+    const reason = sources.has(file) ? "contains no role declarations" : "is missing from sources";
+    errors.push(`Check 1: Role stylesheet ${file} ${reason}.`);
+  }
+  return roles;
 }
 
 function compareRoles(shared, docs, errors) {
@@ -166,15 +185,20 @@ function compareApps([frontend, mobile], errors) {
 
 function checkDesktopScope(frontend, shared, errors) {
   const scope = frontend.blocks.get(GLINT_SCOPE);
+  let checked = 0;
   for (const [name, base] of shared) {
     const isTextSize = name.startsWith("--text-") && !name.endsWith("--font-weight");
     if (!isTextSize && name !== "--control-height-sm" && name !== "--control-height-md") continue;
 
+    checked++;
     const expected = `calc(${base} * var(--glint-ui-scope-scale))`;
     const actual = scope?.get(name)?.replace(/\s*\*\s*/g, " * ");
     if (actual !== expected) {
       errors.push(`Check 3: ${name} in ${GLINT_SCOPE} of ${frontend.file} must be ${expected}.`);
     }
+  }
+  if (checked === 0) {
+    errors.push(`Check 3: No roles from ${SHARED_ROLES} to check in ${GLINT_SCOPE} of ${frontend.file}.`);
   }
 }
 
@@ -189,10 +213,11 @@ function checkBackground(apps, errors) {
 }
 
 function checkDocsScaleReferences(docsSources, errors) {
-  const scaleReference = /\bvar\(\s*(--(?:radius-(?:xs|sm|md|lg|xl|2xl)|text-(?:2xs|xs|sm|md|base|lg|xl|2xl|3xl)))\s*[,)]/g;
+  const scaleName = new RegExp(`^${DOCS_SCALE_NAME}$`);
+  const scaleReference = new RegExp(String.raw`\bvar\(\s*(${DOCS_SCALE_NAME})\s*[,)]`, "g");
   for (const [file, source] of docsSources) {
     const uses = file === DOCS_SPACING || file === DOCS_TYPOGRAPHY
-      ? source.replace(CSS_DECLARATION, "")
+      ? source.replace(CSS_DECLARATION, (declaration, name) => scaleName.test(name) ? "" : declaration)
       : source;
     for (const [, name] of uses.matchAll(scaleReference)) {
       errors.push(`Check 5: ${name} in ${file} references a scale token. Use a role token.`);
@@ -270,11 +295,37 @@ function appColor(name, palette, theme) {
   return base ? base + " / " + (alias[2] ?? "1").trim() : undefined;
 }
 
-function checkColors(frontend, source, errors) {
-  const docs = tokenBlocks(source);
+function checkColors(frontend, sources, errors) {
+  const source = sources.get(DOCS_COLOR_SOURCES);
+  if (source === undefined) {
+    errors.push(`Check 7: ${DOCS_COLOR_SOURCES} is missing from sources.`);
+    return;
+  }
+
+  let colorSources;
+  try {
+    colorSources = JSON.parse(source);
+  } catch {
+    errors.push(`Check 7: ${DOCS_COLOR_SOURCES} contains invalid JSON.`);
+    return;
+  }
+  const { root, dark, docsOnly, docsOnlyDark } = colorSources ?? {};
+  const hasMappings = [root, dark].every((mapping) =>
+    mapping && typeof mapping === "object" && !Array.isArray(mapping) &&
+    Object.values(mapping).every((name) => typeof name === "string"),
+  );
+  const hasProposals = [docsOnly, docsOnlyDark].every((list) =>
+    Array.isArray(list) && list.every((entry) => typeof entry?.name === "string"),
+  );
+  if (!hasMappings || !hasProposals) {
+    errors.push(`Check 7: ${DOCS_COLOR_SOURCES} requires root and dark mappings and docsOnly and docsOnlyDark lists.`);
+    return;
+  }
+
+  const docs = tokenBlocks(withoutComments(sources.get(DOCS_COLORS)));
   for (const [selector, mapping, docsOnlyColors] of [
-    [":root", DOC_COLOR_TO_APP.root, DOCS_ONLY_COLORS],
-    [".dark", DOC_COLOR_TO_APP.dark, DOCS_ONLY_DARK_COLORS],
+    [":root", root, docsOnly],
+    [".dark", dark, docsOnlyDark],
   ]) {
     const docsPalette = docs.get(selector) ?? new Map();
     const appPalette = frontend.blocks.get(selector) ?? new Map();
@@ -371,8 +422,8 @@ export function validateDesignTokens({ sources }) {
     .map(([file, source]) => [file, withoutComments(source)]);
   const tailwindFile = APPS.map(tailwindSourcePath).find((file) => sources.has(file));
   const tailwind = tailwindFile && { file: tailwindFile, source: withoutComments(sources.get(tailwindFile)) };
-  const shared = declarations(withoutComments(sources.get(SHARED_ROLES)));
-  const docs = declarations(withoutComments(sources.get(DOCS_ROLES)));
+  const shared = readRoles(sources, SHARED_ROLES, errors);
+  const docs = readRoles(sources, DOCS_ROLES, errors);
 
   compareRoles(shared, docs, errors);
   compareApps(apps, errors);
@@ -380,7 +431,7 @@ export function validateDesignTokens({ sources }) {
   checkBackground(apps, errors);
   checkDocsScaleReferences(docsSources, errors);
   checkScale(apps, sources, tailwind, errors);
-  checkColors(apps[0], withoutComments(sources.get(DOCS_COLORS)), errors);
+  checkColors(apps[0], sources, errors);
   checkUndefinedVariables(sources, tailwind, errors);
   checkDuplicateDocsRoles(docsSources, shared, errors);
   checkImports(apps, sources, errors);
