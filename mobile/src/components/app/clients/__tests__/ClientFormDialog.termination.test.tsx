@@ -118,7 +118,8 @@ function previewResponse(data: ClientTerminationPreview) {
 const status = () => screen.getByLabelText("계약 상태");
 const address = () => screen.getByLabelText(/주소/);
 const selectStatus = (value: string) => fireEvent.change(status(), { target: { value } });
-const save = () => fireEvent.click(screen.getByRole("button", { name: "저장" }));
+const saveButton = () => screen.getByRole("button", { name: "저장" });
+const save = () => fireEvent.click(saveButton());
 const confirmation = () => screen.findByRole("dialog", { name: TITLE });
 
 function conflict() {
@@ -139,13 +140,17 @@ async function renderForm(overrides: Partial<Client> = {}) {
     return { ...view, props, onClose, onSuccess };
 }
 
+function mockCalendar(ready: boolean) {
+    jest.mocked(useBusinessDayCalendar).mockReturnValue({
+        calendar: KR_BUILTIN_CALENDAR, ready, error: null, retry: jest.fn(),
+        refreshForSave: mockCalendarRefresh, version: KR_BUILTIN_CALENDAR.version,
+    });
+}
+
 beforeEach(() => {
     jest.clearAllMocks();
     mockCalendarRefresh.mockResolvedValue({ ok: true, calendar: KR_BUILTIN_CALENDAR, changed: false });
-    jest.mocked(useBusinessDayCalendar).mockReturnValue({
-        calendar: KR_BUILTIN_CALENDAR, ready: true, error: null, retry: jest.fn(),
-        refreshForSave: mockCalendarRefresh, version: KR_BUILTIN_CALENDAR.version,
-    });
+    mockCalendar(true);
     (useOutOfPocketPriceInfos as jest.Mock).mockReturnValue({ data: [], isLoading: false, isError: false });
     preview.mockResolvedValue(previewResponse(estimate));
     mockTerminate.mockResolvedValue({ ...client, serviceStatus: "terminated" });
@@ -222,6 +227,50 @@ it("blocks a termination if the primary provider was cleared", async () => {
     expect(status()).toHaveAccessibleDescription(MIXED_MESSAGE);
     expect(preview).not.toHaveBeenCalled();
     expect(mockTerminate).not.toHaveBeenCalled();
+});
+
+it("previews a status-only termination with both providers unchanged", async () => {
+    await renderForm({
+        primaryEmployee: { id: 42, name: "주 제공인력" },
+        secondaryEmployee: { id: 43, name: "보조 제공인력" },
+    });
+
+    selectStatus("terminated");
+    save();
+
+    expect(screen.queryByText(MIXED_MESSAGE)).not.toBeInTheDocument();
+    const modal = await confirmation();
+    await within(modal).findByText("지금 기준 예상");
+    expect(preview).toHaveBeenCalledTimes(1);
+});
+
+it("previews a status-only termination with no stored birthday or address", async () => {
+    await renderForm({ birthday: null, address: null });
+
+    selectStatus("terminated");
+    save();
+
+    const modal = await confirmation();
+    await within(modal).findByText("지금 기준 예상");
+    expect(preview).toHaveBeenCalledTimes(1);
+});
+
+it("allows termination but disables ordinary saves while the calendar is loading", async () => {
+    mockCalendar(false);
+    await renderForm();
+
+    selectStatus("completed");
+    expect(status()).toHaveValue("completed");
+    expect(saveButton()).toBeDisabled();
+
+    selectStatus("terminated");
+    expect(saveButton()).toBeEnabled();
+    save();
+
+    const modal = await confirmation();
+    await within(modal).findByText("지금 기준 예상");
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(mockCalendarRefresh).not.toHaveBeenCalled();
 });
 
 it("shows no provider window and the NO_RECORD sentence without an estimate block", async () => {
