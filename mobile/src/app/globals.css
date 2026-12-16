@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "@babyjamjam/shared/tokens/skeleton.css";
+@import "@babyjamjam/shared/tokens/roles.css";
 @import "@babyjamjam/service-record-ui/styles.css";
 
 /* ========================================
@@ -116,6 +117,7 @@
   --v3-purple: 270 50% 50%;
   --v3-teal: 180 50% 40%;
   --v3-dim-white: 220 20% 97%;
+  --v3-bg: 220 20% 97%;
   --v3-primary-medium: 214 70% 88%;
   --v3-primary-hover: 214 100% 28%;
   --v3-green-light: 137 40% 93%;
@@ -232,6 +234,7 @@
   --v3-primary: 214 100% 50%;
   --v3-primary-light: 214 30% 20%;
   --v3-dim-white: 220 15% 15%;
+  --v3-bg: 220 15% 15%;
 }
 
 /* ========================================

@@ -12,6 +12,8 @@
         "./agent": "./src/agent/index.ts",
         "./file-storage": "./src/file-storage/capabilities.ts",
         "./tokens/skeleton.css": "./src/tokens/skeleton.css",
+        "./tokens/roles.css": "./src/tokens/roles.css",
+        "./tokens/roles": "./src/tokens/roles.ts",
         "./tokens/status-badge": "./src/tokens/status-badge.ts",
         "./client/badges": "./src/client/badges.ts",
         "./eformsign/display-name": "./src/eformsign/display-name.ts",

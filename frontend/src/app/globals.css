@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "@babyjamjam/shared/tokens/skeleton.css";
+@import "@babyjamjam/shared/tokens/roles.css";
 @import "@babyjamjam/service-record-ui/styles.css";
 
 /* ========================================
@@ -100,6 +101,7 @@
   --v3-purple: 270 50% 50%;
   --v3-teal: 180 50% 40%;
   --v3-dim-white: 220 20% 97%;
+  --v3-bg: 220 20% 97%;
   --v3-primary-medium: 214 70% 88%;
   --v3-primary-hover: 214 100% 28%;
   --v3-green-light: 137 40% 93%;
@@ -218,6 +220,7 @@
   --v3-primary-light: 214 30% 20%;
   --v3-selectable-border: 214 16% 42%;
   --v3-dim-white: 220 15% 15%;
+  --v3-bg: 220 15% 15%;
 }
 
 /* ========================================
@@ -711,6 +714,29 @@
   --radius-3xl: calc(32px * var(--glint-ui-scope-scale));
   --radius-pill: calc(50px * var(--glint-ui-scope-scale));
   font-size: calc(16px * var(--glint-ui-scope-scale));
+
+  --text-badge: calc(10px * var(--glint-ui-scope-scale));
+  --text-badge--line-height: calc(12px * var(--glint-ui-scope-scale));
+  --text-caption: calc(11px * var(--glint-ui-scope-scale));
+  --text-caption--line-height: calc(16px * var(--glint-ui-scope-scale));
+  --text-label: calc(12px * var(--glint-ui-scope-scale));
+  --text-label--line-height: calc(16px * var(--glint-ui-scope-scale));
+  --text-body-sm: calc(13px * var(--glint-ui-scope-scale));
+  --text-body-sm--line-height: calc(20px * var(--glint-ui-scope-scale));
+  --text-body: calc(14px * var(--glint-ui-scope-scale));
+  --text-body--line-height: calc(20px * var(--glint-ui-scope-scale));
+  --text-title-panel: calc(18px * var(--glint-ui-scope-scale));
+  --text-title-panel--line-height: calc(26px * var(--glint-ui-scope-scale));
+  --text-title-detail: calc(20px * var(--glint-ui-scope-scale));
+  --text-title-detail--line-height: calc(28px * var(--glint-ui-scope-scale));
+  --text-stat: calc(24px * var(--glint-ui-scope-scale));
+  --text-stat--line-height: calc(32px * var(--glint-ui-scope-scale));
+  --text-title-page: calc(28px * var(--glint-ui-scope-scale));
+  --text-title-page--line-height: calc(36px * var(--glint-ui-scope-scale));
+  --text-input-touch: calc(16px * var(--glint-ui-scope-scale));
+  --text-input-touch--line-height: calc(24px * var(--glint-ui-scope-scale));
+  --control-height-sm: calc(36px * var(--glint-ui-scope-scale));
+  --control-height-md: calc(40px * var(--glint-ui-scope-scale));
 }
 
 /* V3: animate direct children of a container (used for page sections and SplitLayout). */
