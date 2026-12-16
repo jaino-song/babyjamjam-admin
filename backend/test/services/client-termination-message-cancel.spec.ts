@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import {
     cancelTerminatedClientAutomaticJobsInTransaction,
+    isTerminationCoveredJob,
     selectTerminationCoveredJobsInTransaction,
 } from "application/services/client-termination-message-cancel";
 import { SERVICE_END_NOTICE_RULE_ID } from "domain/constants/service-end-notice-message";
@@ -57,6 +58,28 @@ function fixtures() {
     };
     return { tx: { message_trigger_job: jobs } as unknown as Prisma.TransactionClient, jobs, rows };
 }
+
+it.each([
+    { name: "pending SERVICE_END", changes: {}, matchesWhere: true, covered: true },
+    { name: "pending SERVICE_START", changes: { rule: { ...automaticReceipt.rule, eventType: "SERVICE_START" } }, matchesWhere: true, covered: true },
+    { name: "needs setup", changes: { status: "needs_setup" }, matchesWhere: true, covered: true },
+    { name: "processing", changes: { status: "processing" }, matchesWhere: false, covered: false },
+    { name: "employee schedule", changes: { employeeScheduleId: 4 }, matchesWhere: false, covered: false },
+    { name: "other event", changes: { rule: { ...automaticReceipt.rule, eventType: "CLIENT_CREATED" } }, matchesWhere: false, covered: false },
+    { name: "other recipient", changes: { rule: { ...automaticReceipt.rule, recipientType: "PRIMARY_EMPLOYEE" } }, matchesWhere: false, covered: false },
+    { name: "서비스 종료 안내 (수동 발송)", changes: { ruleId: SERVICE_END_NOTICE_RULE_ID,
+        dedupeKey: "system:service_end_notice:client:7:manual:70000000-0000-4000-8000-000000000001" }, matchesWhere: true, covered: false },
+])("agrees with the B6 SQL selection and manual filter for $name", async ({ changes, matchesWhere, covered }) => {
+    const { tx, jobs, rows } = fixtures();
+    const row = { ...automaticReceipt, ...changes };
+    rows.splice(0, rows.length, row);
+
+    const selected = await selectTerminationCoveredJobsInTransaction(tx, scope);
+    const sqlRows = await jobs.findMany.mock.results[0]!.value;
+    expect(sqlRows).toHaveLength(matchesWhere ? 1 : 0);
+    expect(selected).toHaveLength(covered ? 1 : 0);
+    expect(isTerminationCoveredJob(row, row.rule)).toBe(covered);
+});
 
 it("selects and cancels the same pending or needs-setup jobs even with no current recipe", async () => {
     const { tx, jobs, rows } = fixtures();
