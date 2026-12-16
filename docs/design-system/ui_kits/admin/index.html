@@ -44,12 +44,12 @@ const contracts = [
 
 function ClientRow({ c, selected, onClick }) {
   return (
-    <div onClick={onClick} role="button" style={{display:"flex", alignItems:"center", gap:12, padding:"12px 14px", borderRadius:"var(--radius-lg)", cursor:"pointer",
+    <div onClick={onClick} role="button" style={{display:"flex", alignItems:"center", gap:12, padding:"12px 14px", borderRadius:"var(--radius-card)", cursor:"pointer",
       background:selected ? "var(--primary-light)" : "transparent", transition:"background 200ms var(--ease-standard)"}}>
       <B.Avatar name={c.name}/>
       <div style={{minWidth:0, flex:1}}>
-        <div style={{fontSize:"var(--text-base)", fontWeight:600, color:"var(--dark)"}}>{c.name}</div>
-        <div style={{fontSize:"var(--text-xs)", color:"var(--text-muted)", whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis"}}>{c.phone} · {c.region}</div>
+        <div style={{fontSize:"var(--text-body)", fontWeight:600, color:"var(--dark)"}}>{c.name}</div>
+        <div style={{fontSize:"var(--text-caption)", color:"var(--text-muted)", whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis"}}>{c.phone} · {c.region}</div>
       </div>
       <B.StatusBadge status={c.status}/>
     </div>

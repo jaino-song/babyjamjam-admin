@@ -8,11 +8,11 @@
 .bjj-mobile .bjj-input{height:44px;font-size:1rem;}
 .bjj-mobile .bjj-textarea{min-height:96px;font-size:1rem;}
 .bjj-mobile .bjj-select__trigger{height:44px;font-size:1rem;}
-.bjj-mobile .bjj-select__item{padding:12px;font-size:var(--text-base);}
-.bjj-mobile .bjj-dropdown__item{padding:12px;font-size:var(--text-base);}
-.bjj-mobile .bjj-checkbox{gap:10px;font-size:var(--text-base);min-height:44px;}
+.bjj-mobile .bjj-select__item{padding:12px;font-size:var(--text-body);}
+.bjj-mobile .bjj-dropdown__item{padding:12px;font-size:var(--text-body);}
+.bjj-mobile .bjj-checkbox{gap:10px;font-size:var(--text-body);min-height:44px;}
 .bjj-mobile .bjj-checkbox__box{width:20px;height:20px;}
-.bjj-mobile .bjj-radio{gap:10px;font-size:var(--text-base);min-height:44px;}
+.bjj-mobile .bjj-radio{gap:10px;font-size:var(--text-body);min-height:44px;}
 .bjj-mobile .bjj-radio__dot{width:20px;height:20px;}
 .bjj-mobile .bjj-radio__dot::after{width:12px;height:12px;}
 .bjj-mobile .bjj-switch{width:52px;height:30px;}

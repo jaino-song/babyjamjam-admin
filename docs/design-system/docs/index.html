@@ -9,15 +9,15 @@
 html,body,#root{height:100%;}body{margin:0;overflow:hidden;}
 .doc-side{width:280px;flex-shrink:0;height:100%;overflow-y:auto;background:var(--card);box-shadow:var(--shadow-card);padding:24px 16px 40px;box-sizing:border-box;scrollbar-width:thin;}
 .doc-main{flex:1;min-width:0;height:100%;overflow-y:auto;padding:48px 56px 96px;box-sizing:border-box;}
-.doc-navitem{display:block;width:100%;text-align:left;border:none;background:transparent;border-radius:var(--radius-md);padding:7px 12px;font-size:var(--text-md);font-weight:500;color:var(--text);cursor:pointer;font-family:var(--font-sans);transition:background 150ms var(--ease-standard);}
+.doc-navitem{display:block;width:100%;text-align:left;border:none;background:transparent;border-radius:var(--radius-control);padding:7px 12px;font-size:var(--text-body-sm);font-weight:500;color:var(--text);cursor:pointer;font-family:var(--font-sans);transition:background 150ms var(--ease-standard);}
 .doc-navitem:hover{background:var(--surface);color:var(--dark);}
 .doc-navitem.active{background:var(--primary-light);color:var(--primary);font-weight:600;}
-.doc-group{font-size:var(--text-2xs);font-weight:600;letter-spacing:0.13em;text-transform:uppercase;color:var(--text-muted);margin:20px 0 6px;padding:0 12px;}
-table.props{width:100%;border-collapse:collapse;font-size:var(--text-sm);}
-table.props th{text-align:left;padding:8px 12px;color:var(--text-muted);font-weight:600;border-bottom:1px solid var(--border);font-size:var(--text-xs);text-transform:uppercase;letter-spacing:0.08em;}
+.doc-group{font-size:var(--text-badge);font-weight:600;letter-spacing:0.13em;text-transform:uppercase;color:var(--text-muted);margin:20px 0 6px;padding:0 12px;}
+table.props{width:100%;border-collapse:collapse;font-size:var(--text-label);}
+table.props th{text-align:left;padding:8px 12px;color:var(--text-muted);font-weight:600;border-bottom:1px solid var(--border);font-size:var(--text-caption);text-transform:uppercase;letter-spacing:0.08em;}
 table.props td{padding:9px 12px;border-bottom:1px solid var(--border);vertical-align:top;color:var(--text);}
 table.props tr:last-child td{border-bottom:none;}
-table.props code{font-family:var(--font-mono);font-size:var(--text-xs);background:var(--surface);border-radius:var(--radius-sm);padding:2px 6px;color:var(--dark);white-space:nowrap;}
+table.props code{font-family:var(--font-mono);font-size:var(--text-caption);background:var(--surface);border-radius:var(--radius-chip);padding:2px 6px;color:var(--dark);white-space:nowrap;}
 table.props td:first-child code{color:var(--primary);background:var(--primary-light);}
 </style>
 </head><body>
@@ -46,28 +46,28 @@ const ViewCtx = React.createContext("desktop");
 function Preview({ column, children }){
   const mode = React.useContext(ViewCtx);
   if (mode === "mobile") {
-    return <div style={{background:"var(--card)", border:"1px solid var(--border)", borderRadius:"var(--radius-lg)", padding:24, display:"flex", justifyContent:"center", marginBottom:12}}>
+    return <div style={{background:"var(--card)", border:"1px solid var(--border)", borderRadius:"var(--radius-card)", padding:24, display:"flex", justifyContent:"center", marginBottom:12}}>
       <div style={{width:390, maxWidth:"100%", background:"var(--background)", borderRadius:28, border:"6px solid var(--dark)", boxSizing:"border-box", overflow:"hidden"}}>
         <div style={{height:26, display:"flex", alignItems:"center", justifyContent:"center"}}><div style={{width:72, height:8, borderRadius:"var(--radius-pill)", background:"var(--dark)"}}/></div>
         <div className="bjj-mobile" style={{padding:"8px 12px 16px", overflowX:"auto", display:"flex", flexDirection:column ? "column" : "row", flexWrap:"wrap", gap:14, alignItems:column ? "stretch" : "center"}}>{children}</div>
       </div>
     </div>;
   }
-  return <div style={{background:"var(--card)", border:"1px solid var(--border)", borderRadius:"var(--radius-lg)", padding:24,
+  return <div style={{background:"var(--card)", border:"1px solid var(--border)", borderRadius:"var(--radius-card)", padding:24,
     display:"flex", flexDirection:column ? "column" : "row", flexWrap:"wrap", gap:14,
     alignItems:column ? "stretch" : "center", marginBottom:12}}>{children}</div>;
 }
 function Code({ children }){
-  return <pre style={{background:"var(--surface)", borderRadius:"var(--radius-md)", padding:"14px 18px", fontSize:"var(--text-sm)",
+  return <pre style={{background:"var(--surface)", borderRadius:"var(--radius-control)", padding:"14px 18px", fontSize:"var(--text-label)",
     fontFamily:"var(--font-mono)", overflowX:"auto", color:"var(--dark)", lineHeight:1.8, margin:"0 0 28px"}}>{children}</pre>;
 }
 function Props({ rows }){
-  return <div style={{background:"var(--card)", border:"1px solid var(--border)", borderRadius:"var(--radius-lg)", overflow:"hidden", marginTop:8}}>
+  return <div style={{background:"var(--card)", border:"1px solid var(--border)", borderRadius:"var(--radius-card)", overflow:"hidden", marginTop:8}}>
     <table className="props"><thead><tr><th>Prop</th><th>Type</th><th>Default</th><th>Description</th></tr></thead>
     <tbody>{rows.map(r => <tr key={r[0]}><td><code>{r[0]}</code></td><td><code>{r[1]}</code></td><td>{r[2] ? <code>{r[2]}</code> : <span style={{color:"var(--text-muted)"}}>—</span>}</td><td>{r[3]}</td></tr>)}</tbody></table></div>;
 }
-function H2({ children }){ return <h2 style={{fontSize:"var(--text-base)", fontWeight:700, color:"var(--dark)", margin:"32px 0 12px"}}>{children}</h2>; }
-const F = (src, h) => <iframe src={src} style={{width:"100%", height:h, border:"1px solid var(--border)", borderRadius:"var(--radius-lg)", background:"#fff", marginBottom:16, display:"block"}}/>;
+function H2({ children }){ return <h2 style={{fontSize:"var(--text-body)", fontWeight:700, color:"var(--dark)", margin:"32px 0 12px"}}>{children}</h2>; }
+const F = (src, h) => <iframe src={src} style={{width:"100%", height:h, border:"1px solid var(--border)", borderRadius:"var(--radius-card)", background:"#fff", marginBottom:16, display:"block"}}/>;
 
 /* ============ interactive demo wrappers ============ */
 function SelectDemo(){ const [v,setV]=React.useState("active"); return <div style={{width:220}}><B.Select value={v} onChange={setV} options={[{label:"진행중",value:"active"},{label:"대기",value:"pending"},{label:"완료",value:"done"}]}/></div>; }
@@ -110,8 +110,8 @@ function AdminExample(){
     return ()=>ro.disconnect();
   },[]);
   return <div>
-    <p style={{margin:"0 0 12px"}}><a href="../ui_kits/admin/index.html" target="_blank" style={{fontSize:"var(--text-md)",fontWeight:600}}>새 탭에서 열기 ↗</a></p>
-    <div ref={ref} style={{width:"100%", height:900*scale, overflow:"hidden", borderRadius:"var(--radius-lg)", border:"1px solid var(--border)"}}>
+    <p style={{margin:"0 0 12px"}}><a href="../ui_kits/admin/index.html" target="_blank" style={{fontSize:"var(--text-body-sm)",fontWeight:600}}>새 탭에서 열기 ↗</a></p>
+    <div ref={ref} style={{width:"100%", height:900*scale, overflow:"hidden", borderRadius:"var(--radius-card)", border:"1px solid var(--border)"}}>
       <iframe src="../ui_kits/admin/index.html" style={{width:1440, height:900, border:"none", transform:"scale("+scale+")", transformOrigin:"top left"}}/>
     </div>
   </div>;
@@ -125,25 +125,25 @@ const LVL = {
 };
 function Anno({level, name, block, right, children, style}){
   const l = LVL[level];
-  return <div style={{position:"relative", display:block?"block":"inline-flex", outline:"1.5px dashed "+l.color, outlineOffset:5, borderRadius:"var(--radius-sm)", ...style}}>
-    <span style={{position:"absolute", top:-17, ...(right?{right:-6}:{left:-6}), zIndex:6, fontSize:"var(--text-2xs)", fontWeight:700, fontFamily:"var(--font-mono)", lineHeight:1, background:l.color, color:"#fff", padding:"3px 7px", borderRadius:"var(--radius-pill)", whiteSpace:"nowrap"}}>{name}</span>
+  return <div style={{position:"relative", display:block?"block":"inline-flex", outline:"1.5px dashed "+l.color, outlineOffset:5, borderRadius:"var(--radius-chip)", ...style}}>
+    <span style={{position:"absolute", top:-17, ...(right?{right:-6}:{left:-6}), zIndex:6, fontSize:"var(--text-badge)", fontWeight:700, fontFamily:"var(--font-mono)", lineHeight:1, background:l.color, color:"#fff", padding:"3px 7px", borderRadius:"var(--radius-pill)", whiteSpace:"nowrap"}}>{name}</span>
     {children}
   </div>;
 }
 function AnatomyLegend(){
   return <div style={{display:"flex", gap:10, flexWrap:"wrap", marginBottom:20}}>
-    {Object.entries(LVL).map(([k,l]) => <span key={k} style={{display:"inline-flex", alignItems:"center", gap:7, fontSize:"var(--text-xs)", fontWeight:600, color:"var(--text)", background:"var(--surface)", borderRadius:"var(--radius-pill)", padding:"6px 13px"}}><span style={{width:8, height:8, borderRadius:"50%", background:l.color, flexShrink:0}}/>{l.label}</span>)}
+    {Object.entries(LVL).map(([k,l]) => <span key={k} style={{display:"inline-flex", alignItems:"center", gap:7, fontSize:"var(--text-caption)", fontWeight:600, color:"var(--text)", background:"var(--surface)", borderRadius:"var(--radius-pill)", padding:"6px 13px"}}><span style={{width:8, height:8, borderRadius:"50%", background:l.color, flexShrink:0}}/>{l.label}</span>)}
   </div>;
 }
 function AnatomyCard(){
-  return <div style={{background:"var(--background)", border:"1px solid var(--border)", borderRadius:"var(--radius-lg)", padding:"36px 28px 28px", display:"flex", justifyContent:"center", marginBottom:12}}>
+  return <div style={{background:"var(--background)", border:"1px solid var(--border)", borderRadius:"var(--radius-card)", padding:"36px 28px 28px", display:"flex", justifyContent:"center", marginBottom:12}}>
     <Anno level="organism" name="Card (organism)" right block style={{maxWidth:430, width:"100%"}}>
       <B.Card style={{display:"grid", gap:26, boxSizing:"border-box", padding:"28px 26px 26px"}}>
         <div style={{display:"flex", alignItems:"center", gap:16}}>
           <Anno level="atom" name="Avatar"><B.Avatar name="김서연" size="lg"/></Anno>
           <div style={{flex:1, minWidth:0}}>
-            <div style={{fontSize:"var(--text-lg)", fontWeight:700, color:"var(--dark)"}}>김서연</div>
-            <div style={{fontSize:"var(--text-sm)", color:"var(--text-muted)"}}>010-1234-5678 · 인천시 연수구</div>
+            <div style={{fontSize:"var(--text-title-panel)", fontWeight:700, color:"var(--dark)"}}>김서연</div>
+            <div style={{fontSize:"var(--text-label)", color:"var(--text-muted)"}}>010-1234-5678 · 인천시 연수구</div>
           </div>
           <Anno level="atom" name="StatusBadge" right><B.StatusBadge status="active"/></Anno>
         </div>
@@ -164,7 +164,7 @@ function AnatomyCard(){
 function AnatomyTree(){
   const C = (lv,t) => <span style={{color:LVL[lv].color, fontWeight:700}}>{t}</span>;
   const M = (t) => <span style={{color:"var(--text-muted)"}}>{t}</span>;
-  return <pre style={{background:"var(--surface)", borderRadius:"var(--radius-md)", padding:"16px 20px", fontSize:"var(--text-sm)", fontFamily:"var(--font-mono)", color:"var(--dark)", lineHeight:2, margin:"0 0 28px", overflowX:"auto"}}>
+  return <pre style={{background:"var(--surface)", borderRadius:"var(--radius-control)", padding:"16px 20px", fontSize:"var(--text-label)", fontFamily:"var(--font-mono)", color:"var(--dark)", lineHeight:2, margin:"0 0 28px", overflowX:"auto"}}>
 {C("organism","Card")}{M("  — 셸: radius·shadow·padding만 담당")}{"\n"}
 {"├─ header "}{M("(flex glue — raw markup은 레이아웃만)")}{"\n"}
 {"│   ├─ "}{C("atom","Avatar")}{"\n"}
@@ -187,7 +187,7 @@ function OrganismTable(){
     ["shortcutgrid","ShortcutGrid","QuickActionButton ×N"],
     ["statsbar","StatsBar","StatMini ×N"],
   ];
-  return <div style={{background:"var(--card)", border:"1px solid var(--border)", borderRadius:"var(--radius-lg)", overflow:"hidden", marginTop:8}}>
+  return <div style={{background:"var(--card)", border:"1px solid var(--border)", borderRadius:"var(--radius-card)", overflow:"hidden", marginTop:8}}>
     <table className="props"><thead><tr><th>Organism</th><th>Molecules / atoms inside</th></tr></thead>
     <tbody>{rows.map(r => <tr key={r[0]}><td><a href={"#"+r[0]} style={{fontWeight:600}}>{r[1]}</a></td><td style={{color:"var(--text-muted)"}}>{r[2]}</td></tr>)}</tbody></table>
   </div>;
@@ -210,8 +210,8 @@ function InfiniteDemo(){
           <div key={c.id} data-list-row style={{display:"flex",alignItems:"center",gap:12}}>
             <B.Avatar name={c.name} size="sm"/>
             <div style={{flex:1,minWidth:0}}>
-              <div style={{fontSize:"var(--text-md)",fontWeight:600,color:"var(--dark)"}}>{c.name}</div>
-              <div style={{fontSize:"var(--text-xs)",color:"var(--text-muted)"}}>{c.phone}</div>
+              <div style={{fontSize:"var(--text-body-sm)",fontWeight:600,color:"var(--dark)"}}>{c.name}</div>
+              <div style={{fontSize:"var(--text-caption)",color:"var(--text-muted)"}}>{c.phone}</div>
             </div>
             <B.StatusBadge status={c.status}/>
           </div>)}
@@ -225,22 +225,22 @@ function InfiniteDemo(){
 
 /* ============ spec helpers ============ */
 function Tbl({head, rows, mono}){
-  return <div style={{background:"var(--card)", border:"1px solid var(--border)", borderRadius:"var(--radius-lg)", overflow:"hidden", margin:"8px 0 20px"}}>
+  return <div style={{background:"var(--card)", border:"1px solid var(--border)", borderRadius:"var(--radius-card)", overflow:"hidden", margin:"8px 0 20px"}}>
     <table className="props"><thead><tr>{head.map(h=><th key={h}>{h}</th>)}</tr></thead>
     <tbody>{rows.map((r,i)=><tr key={i}>{r.map((c,j)=><td key={j} style={j===0?{whiteSpace:"nowrap"}:null}>{mono&&j===0?<code>{c}</code>:c}</td>)}</tr>)}</tbody></table></div>;
 }
-function Mchip({children,style}){ return <span style={{position:"absolute",zIndex:5,fontSize:"var(--text-2xs)",fontWeight:700,fontFamily:"var(--font-mono)",background:"var(--dark)",color:"var(--card)",padding:"3px 7px",borderRadius:"var(--radius-pill)",whiteSpace:"nowrap",lineHeight:1,...style}}>{children}</span>; }
+function Mchip({children,style}){ return <span style={{position:"absolute",zIndex:5,fontSize:"var(--text-badge)",fontWeight:700,fontFamily:"var(--font-mono)",background:"var(--dark)",color:"var(--card)",padding:"3px 7px",borderRadius:"var(--radius-pill)",whiteSpace:"nowrap",lineHeight:1,...style}}>{children}</span>; }
 const X_SVG = <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>;
 function DialogSpec(){
-  return <div style={{background:"var(--background)",borderRadius:"var(--radius-lg)",padding:"52px 24px 44px",display:"flex",justifyContent:"center",marginBottom:12}}>
+  return <div style={{background:"var(--background)",borderRadius:"var(--radius-card)",padding:"52px 24px 44px",display:"flex",justifyContent:"center",marginBottom:12}}>
     <div style={{width:"100%",maxWidth:480,position:"relative"}}>
       <Mchip style={{top:-30,left:0}}>width: confirm 340 · md 480 · form 640</Mchip>
       <Mchip style={{top:-30,right:0}}>radius 2xl(24) · --z-modal</Mchip>
-      <div style={{borderRadius:"var(--radius-2xl)",background:"var(--surface)",boxShadow:"var(--shadow-float)",position:"relative"}}>
-        <div style={{borderRadius:"var(--radius-2xl) var(--radius-2xl) 0 0",background:"var(--card)",borderBottom:"1px solid var(--border)",padding:16,display:"flex",alignItems:"flex-start",justifyContent:"space-between",gap:16}}>
+      <div style={{borderRadius:"var(--radius-modal)",background:"var(--surface)",boxShadow:"var(--shadow-float)",position:"relative"}}>
+        <div style={{borderRadius:"var(--radius-modal) var(--radius-modal) 0 0",background:"var(--card)",borderBottom:"1px solid var(--border)",padding:16,display:"flex",alignItems:"flex-start",justifyContent:"space-between",gap:16}}>
           <div>
             <div style={{fontSize:"1rem",fontWeight:700,color:"var(--dark)"}}>고객 등록</div>
-            <div style={{fontSize:"var(--text-sm)",color:"var(--text-muted)",marginTop:6}}>새 산모 정보를 입력하세요</div>
+            <div style={{fontSize:"var(--text-label)",color:"var(--text-muted)",marginTop:6}}>새 산모 정보를 입력하세요</div>
           </div>
           <div style={{position:"relative",flexShrink:0}}>
             <div style={{width:32,height:32,borderRadius:"50%",border:"1px solid var(--border)",background:"var(--card)",color:"var(--text-muted)",display:"flex",alignItems:"center",justifyContent:"center",outline:"1.5px dashed var(--primary)",outlineOffset:4}}>{X_SVG}</div>
@@ -251,7 +251,7 @@ function DialogSpec(){
           <B.InputField label="이름" required placeholder="이름을 입력하세요"/>
           <Mchip style={{top:-11,left:16}}>body pad 16 · gap 12</Mchip>
         </div>
-        <div style={{borderTop:"1px solid var(--border)",background:"var(--card)",padding:16,display:"flex",justifyContent:"flex-end",gap:8,borderRadius:"0 0 var(--radius-2xl) var(--radius-2xl)",position:"relative"}}>
+        <div style={{borderTop:"1px solid var(--border)",background:"var(--card)",padding:16,display:"flex",justifyContent:"flex-end",gap:8,borderRadius:"0 0 var(--radius-modal) var(--radius-modal)",position:"relative"}}>
           <B.Button variant="neutral" size="sm">취소</B.Button><B.Button size="sm">저장</B.Button>
           <Mchip style={{bottom:-16,right:0}}>footer 우측 정렬 · [취소] → [primary] · gap 8</Mchip>
         </div>
@@ -260,14 +260,14 @@ function DialogSpec(){
   </div>;
 }
 function ScaffoldSpec(){
-  const box={background:"var(--card)",borderRadius:"var(--radius-md)",boxShadow:"var(--shadow-content)"};
-  return <div style={{background:"var(--background)",border:"1px solid var(--border)",borderRadius:"var(--radius-lg)",padding:"40px 24px 28px",marginBottom:12}}>
+  const box={background:"var(--card)",borderRadius:"var(--radius-control)",boxShadow:"var(--shadow-content)"};
+  return <div style={{background:"var(--background)",border:"1px solid var(--border)",borderRadius:"var(--radius-card)",padding:"40px 24px 28px",marginBottom:12}}>
     <div style={{display:"flex",gap:12,height:300,position:"relative"}}>
       <div style={{width:140,flexShrink:0,...box,position:"relative",padding:10,display:"grid",gap:6,alignContent:"start"}}>
         <Mchip style={{top:-28,left:0}}>Sidebar 280 고정</Mchip>
-        {[0,1,2,3].map(i=><div key={i} style={{height:14,borderRadius:"var(--radius-sm)",background:i===0?"var(--primary-light)":"var(--surface)"}}/>)}
+        {[0,1,2,3].map(i=><div key={i} style={{height:14,borderRadius:"var(--radius-chip)",background:i===0?"var(--primary-light)":"var(--surface)"}}/>)}
       </div>
-      <div style={{flex:1,position:"relative",display:"flex",flexDirection:"column",gap:12,border:"1.5px dashed var(--primary)",borderRadius:"var(--radius-md)",padding:12}}>
+      <div style={{flex:1,position:"relative",display:"flex",flexDirection:"column",gap:12,border:"1.5px dashed var(--primary)",borderRadius:"var(--radius-control)",padding:12}}>
         <Mchip style={{top:-28,left:0}}>main — padding 24 · 스크롤은 여기서만</Mchip>
         <div style={{height:36,...box,position:"relative"}}><Mchip style={{top:9,left:10}}>PageHeader — 아래 24 gap</Mchip></div>
         <div style={{flex:1,display:"flex",gap:12,position:"relative"}}>
@@ -281,10 +281,10 @@ function ScaffoldSpec(){
 }
 function TabsSpec(){
   const [t,setT]=React.useState("info");
-  return <div style={{background:"var(--background)",borderRadius:"var(--radius-lg)",padding:"36px 24px 40px",display:"flex",justifyContent:"center",marginBottom:12}}>
-    <div style={{width:"100%",maxWidth:520,background:"var(--card)",borderRadius:"var(--radius-lg)",boxShadow:"var(--shadow-card)",position:"relative"}}>
+  return <div style={{background:"var(--background)",borderRadius:"var(--radius-card)",padding:"36px 24px 40px",display:"flex",justifyContent:"center",marginBottom:12}}>
+    <div style={{width:"100%",maxWidth:520,background:"var(--card)",borderRadius:"var(--radius-card)",boxShadow:"var(--shadow-card)",position:"relative"}}>
       <div style={{padding:"24px 24px 0",position:"relative"}}>
-        <div style={{fontSize:"var(--text-lg)",fontWeight:700,color:"var(--dark)"}}>김서연</div>
+        <div style={{fontSize:"var(--text-title-panel)",fontWeight:700,color:"var(--dark)"}}>김서연</div>
         <Mchip style={{top:20,right:16}}>header pad 24·24·0</Mchip>
         <div style={{marginTop:12,position:"relative"}}>
           <B.Tabs tabs={[{key:"info",label:"기본 정보"},{key:"contracts",label:"계약"},{key:"schedule",label:"일정"}]} activeTab={t} onTabChange={setT}/>
@@ -318,7 +318,7 @@ function MobileHeaderDemo(){
 function MobileNavDemo(){
   const [a,setA]=React.useState("home");
   return <PhoneShell height={230}>
-    <div style={{position:"absolute",inset:0,display:"flex",alignItems:"center",justifyContent:"center",color:"var(--text-muted)",fontSize:"var(--text-sm)",paddingBottom:60}}>탭을 눌러보세요</div>
+    <div style={{position:"absolute",inset:0,display:"flex",alignItems:"center",justifyContent:"center",color:"var(--text-muted)",fontSize:"var(--text-label)",paddingBottom:60}}>탭을 눌러보세요</div>
     <B.MobileBottomNav fixed={false} items={MNAV_ITEMS.map(i=>i.id==="chat"?{...i,accent:true}:i)} activeId={a} onNavigate={setA}/>
   </PhoneShell>;
 }
@@ -334,8 +334,8 @@ function MobileScreenDemo(){
           <div style={{display:"flex",alignItems:"center",gap:12}}>
             <B.Avatar name={c.name} size="sm"/>
             <div style={{flex:1,minWidth:0}}>
-              <div style={{fontSize:"var(--text-md)",fontWeight:600,color:"var(--dark)"}}>{c.name}</div>
-              <div style={{fontSize:"var(--text-xs)",color:"var(--text-muted)"}}>{c.phone}</div>
+              <div style={{fontSize:"var(--text-body-sm)",fontWeight:600,color:"var(--dark)"}}>{c.name}</div>
+              <div style={{fontSize:"var(--text-caption)",color:"var(--text-muted)"}}>{c.phone}</div>
             </div>
             <B.StatusBadge status={c.status}/>
           </div>
@@ -347,8 +347,8 @@ function MobileScreenDemo(){
     <div style={{display:"flex",alignItems:"center",gap:12}}>
       <B.Avatar name={sel.name} size="lg"/>
       <div style={{flex:1,minWidth:0}}>
-        <div style={{fontSize:"var(--text-lg)",fontWeight:700,color:"var(--dark)"}}>{sel.name}</div>
-        <div style={{fontSize:"var(--text-sm)",color:"var(--text-muted)"}}>{sel.phone}</div>
+        <div style={{fontSize:"var(--text-title-panel)",fontWeight:700,color:"var(--dark)"}}>{sel.name}</div>
+        <div style={{fontSize:"var(--text-label)",color:"var(--text-muted)"}}>{sel.phone}</div>
       </div>
       <B.StatusBadge status={sel.status}/>
     </div>
@@ -363,13 +363,13 @@ function MobileScreenDemo(){
   </PhoneShell>;
 }
 function MobileScaffoldSpec(){
-  const box={background:"var(--card)",borderRadius:"var(--radius-sm)",boxShadow:"var(--shadow-content)"};
-  return <div style={{background:"var(--background)",border:"1px solid var(--border)",borderRadius:"var(--radius-lg)",padding:"40px 24px 40px",display:"flex",justifyContent:"center",marginBottom:12}}>
+  const box={background:"var(--card)",borderRadius:"var(--radius-chip)",boxShadow:"var(--shadow-content)"};
+  return <div style={{background:"var(--background)",border:"1px solid var(--border)",borderRadius:"var(--radius-card)",padding:"40px 24px 40px",display:"flex",justifyContent:"center",marginBottom:12}}>
     <div style={{width:230,height:420,border:"1.5px dashed var(--primary)",borderRadius:24,position:"relative",display:"flex",flexDirection:"column",gap:8,padding:10,boxSizing:"border-box"}}>
       <div style={{height:40,...box,position:"relative"}}><Mchip style={{top:-26,left:-4}}>MobileHeader 56 고정</Mchip></div>
       <div style={{flex:1,...box,position:"relative"}}><Mchip style={{top:8,left:8}}>main — pad 16 · pt/pb 80</Mchip></div>
       <div style={{height:44,...box,margin:"0 4px 4px",borderRadius:16,position:"relative",display:"flex",alignItems:"center",justifyContent:"space-around"}}>
-        {[0,1,2,3].map(i=><div key={i} style={{width:20,height:20,borderRadius:"var(--radius-xs)",background:i===0?"var(--primary-light)":"var(--surface)"}}/>)}
+        {[0,1,2,3].map(i=><div key={i} style={{width:20,height:20,borderRadius:"var(--radius-checkbox)",background:i===0?"var(--primary-light)":"var(--surface)"}}/>)}
         <Mchip style={{bottom:-30,left:-4}}>BottomNav 플로팅 필 — inset 16 + safe-area</Mchip>
       </div>
     </div>
@@ -389,7 +389,7 @@ function ProgressDemo(){
     <div style={{display:"flex",gap:8,alignItems:"center"}}>
       <B.Button height="sm" variant="neutral" onClick={()=>setV(Math.max(0,v-20))}>-20</B.Button>
       <B.Button height="sm" variant="neutral" onClick={()=>setV(Math.min(100,v+20))}>+20</B.Button>
-      <code style={{fontFamily:"var(--font-mono)",fontSize:"var(--text-sm)",color:"var(--text-muted)"}}>{v}%</code>
+      <code style={{fontFamily:"var(--font-mono)",fontSize:"var(--text-label)",color:"var(--text-muted)"}}>{v}%</code>
     </div>
   </div>;
 }
@@ -416,7 +416,7 @@ function ListPanelDemo(){
   const rows = t==="all" ? tableRows : tableRows.filter(r=>r.status==="active");
   return <div style={{height:340, width:360, maxWidth:"100%"}}>
     <B.ListPanel title="고객" subtitle={rows.length+"명"} tabs={[{key:"all",label:"전체"},{key:"active",label:"진행중"}]} activeTab={t} onTabChange={setT} headerActions={<B.HeaderActionButton icon={Ic(P.plus,14)} label="추가"/>}>
-      <div style={{display:"grid",gap:8}}>{rows.map(c=><div key={c.name} style={{display:"flex",alignItems:"center",gap:12}}><B.Avatar name={c.name} size="sm"/><div style={{flex:1,minWidth:0}}><div style={{fontSize:"var(--text-md)",fontWeight:600,color:"var(--dark)"}}>{c.name}</div><div style={{fontSize:"var(--text-xs)",color:"var(--text-muted)"}}>{c.phone}</div></div><B.StatusBadge status={c.status}/></div>)}</div>
+      <div style={{display:"grid",gap:8}}>{rows.map(c=><div key={c.name} style={{display:"flex",alignItems:"center",gap:12}}><B.Avatar name={c.name} size="sm"/><div style={{flex:1,minWidth:0}}><div style={{fontSize:"var(--text-body-sm)",fontWeight:600,color:"var(--dark)"}}>{c.name}</div><div style={{fontSize:"var(--text-caption)",color:"var(--text-muted)"}}>{c.phone}</div></div><B.StatusBadge status={c.status}/></div>)}</div>
     </B.ListPanel>
   </div>;
 }
@@ -436,7 +436,7 @@ function DataTableDemo(){
   const [sel,setSel]=React.useState(null);
   return <div style={{width:"100%"}}>
     <B.DataTable pageSize={5} columns={[{key:"name",header:"이름"},{key:"phone",header:"연락처"},{key:"due",header:"출산 예정일"},{key:"status",header:"상태",render:(r)=><B.StatusBadge status={r.status}/>}]} data={data} onRowClick={(r)=>setSel(r.name)}/>
-    <div style={{marginTop:10,fontSize:"var(--text-sm)",color:"var(--text-muted)"}}>{sel ? "선택된 행: "+sel : "행을 클릭해 보세요 · 하단 페이저로 이동"}</div>
+    <div style={{marginTop:10,fontSize:"var(--text-label)",color:"var(--text-muted)"}}>{sel ? "선택된 행: "+sel : "행을 클릭해 보세요 · 하단 페이저로 이동"}</div>
   </div>;
 }
 function ToastDemo(){
@@ -456,10 +456,10 @@ function UiScaleDemo(){
   return <div>
     <div style={{display:"flex",alignItems:"center",gap:14,marginBottom:14}}>
       <input type="range" min="960" max="2560" step="32" value={w} onChange={e=>setW(+e.target.value)} style={{flex:1,accentColor:"var(--primary)"}}/>
-      <code style={{fontFamily:"var(--font-mono)",fontSize:"var(--text-xs)",color:"var(--text-muted)",whiteSpace:"nowrap"}}>{w}×1080 → --ui-scale {scale}</code>
+      <code style={{fontFamily:"var(--font-mono)",fontSize:"var(--text-caption)",color:"var(--text-muted)",whiteSpace:"nowrap"}}>{w}×1080 → --ui-scale {scale}</code>
     </div>
-    <div style={{"--ui-scale":scale,background:"var(--background)",borderRadius:"var(--radius-lg)",padding:24,display:"flex",justifyContent:"center",minHeight:190,alignItems:"center"}}>
-      <div style={{width:px(340),background:"var(--card)",borderRadius:"var(--radius-lg)",boxShadow:"var(--shadow-card)",padding:px(24),display:"grid",gap:px(14)}}>
+    <div style={{"--ui-scale":scale,background:"var(--background)",borderRadius:"var(--radius-card)",padding:24,display:"flex",justifyContent:"center",minHeight:190,alignItems:"center"}}>
+      <div style={{width:px(340),background:"var(--card)",borderRadius:"var(--radius-card)",boxShadow:"var(--shadow-card)",padding:px(24),display:"grid",gap:px(14)}}>
         <div style={{display:"flex",alignItems:"center",gap:px(12)}}>
           <div style={{width:px(40),height:px(40),borderRadius:"50%",background:"var(--primary-light)",color:"var(--primary)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:px(14),fontWeight:700,flexShrink:0}}>김</div>
           <div style={{flex:1,minWidth:0}}>
@@ -520,7 +520,7 @@ function CardAnatomyDemo(){
             </B.CardFooter>
           </div>
         </B.Card>
-        <div style={{display:"flex",gap:14,marginTop:12,fontSize:"var(--text-xs)",flexWrap:"wrap"}}>
+        <div style={{display:"flex",gap:14,marginTop:12,fontSize:"var(--text-caption)",flexWrap:"wrap"}}>
           {[["Header","var(--primary)"],["Body","var(--status-warning-fg)"],["Footer","var(--status-success-fg)"]].map(([l,c])=>
             <span key={l} style={{display:"inline-flex",alignItems:"center",gap:6,color:"var(--text-muted)"}}><span style={{width:14,height:0,borderTop:"2px dashed "+c}}/>{l}</span>)}
         </div>
@@ -539,7 +539,7 @@ const PAGES = [
     <H2>Setup</H2>
     <Code>{'<link rel="stylesheet" href="styles.css">\n<script type="text/babel" src="_ds_bundle.js"><\/script>\n\nconst B = window.BJJ;   // 63 exports\n// real repo: import { Button } from "components/primitives/Button.jsx"'}</Code>
     <H2>Sources</H2>
-    <p style={{fontSize:"var(--text-base)",color:"var(--text)",lineHeight:1.8,maxWidth:"64ch"}}>Reverse-engineered from <code style={{fontFamily:"var(--font-mono)",fontSize:"var(--text-sm)"}}>jaino-song/babyjamjam-admin@dev</code> (V3 layer). 세 겹의 레거시 토큰(--v3-*, shadcn base, MUI)을 하나의 시맨틱 레이어로 통합했고, primary는 브랜드 블루 <b>#004AAD</b>로 통일. 각 컴포넌트는 <code style={{fontFamily:"var(--font-mono)",fontSize:"var(--text-sm)"}}>.jsx</code> + <code style={{fontFamily:"var(--font-mono)",fontSize:"var(--text-sm)"}}>.d.ts</code> + <code style={{fontFamily:"var(--font-mono)",fontSize:"var(--text-sm)"}}>.prompt.md</code>로 제공됩니다. 자세한 규칙은 <b>readme.md</b>와 <b>SKILL.md</b> 참고.</p>
+    <p style={{fontSize:"var(--text-body)",color:"var(--text)",lineHeight:1.8,maxWidth:"64ch"}}>Reverse-engineered from <code style={{fontFamily:"var(--font-mono)",fontSize:"var(--text-label)"}}>jaino-song/babyjamjam-admin@dev</code> (V3 layer). 세 겹의 레거시 토큰(--v3-*, shadcn base, MUI)을 하나의 시맨틱 레이어로 통합했고, primary는 브랜드 블루 <b>#004AAD</b>로 통일. 각 컴포넌트는 <code style={{fontFamily:"var(--font-mono)",fontSize:"var(--text-label)"}}>.jsx</code> + <code style={{fontFamily:"var(--font-mono)",fontSize:"var(--text-label)"}}>.d.ts</code> + <code style={{fontFamily:"var(--font-mono)",fontSize:"var(--text-label)"}}>.prompt.md</code>로 제공됩니다. 자세한 규칙은 <b>readme.md</b>와 <b>SKILL.md</b> 참고.</p>
   </div>},
   {id:"example-admin", title:"Example: Admin App", desc:"Dashboard + clients master-detail composed 100% from the component set.", body:()=><AdminExample/>},
 ]},
@@ -612,7 +612,7 @@ const PAGES = [
       ["히트타겟","최소 44px (BottomNav 탭 ≈ 52px)"],
       ["Toast","BottomNav 위 — bottom 96 오프셋 · 나머지 규격 동일"]]}/>
     <H2>Density — .bjj-mobile 레이어</H2>
-    <p style={{fontSize:"var(--text-base)",color:"var(--text)",margin:"0 0 10px"}}>같은 컴포넌트가 모바일 값으로 전환됩니다 — useIsMobile()일 때 앱 루트에 <code>class="bjj-mobile"</code> 1회. 사이드바의 '모바일' 토글이 프리뷰에 이 레이어를 적용합니다.</p>
+    <p style={{fontSize:"var(--text-body)",color:"var(--text)",margin:"0 0 10px"}}>같은 컴포넌트가 모바일 값으로 전환됩니다 — useIsMobile()일 때 앱 루트에 <code>class="bjj-mobile"</code> 1회. 사이드바의 '모바일' 토글이 프리뷰에 이 레이어를 적용합니다.</p>
     <Code>{'const isMobile = useIsMobile();\n<div className={isMobile ? "bjj-mobile" : undefined}>…앱 전체…</div>'}</Code>
     <Tbl head={["컨트롤","데스크톱","모바일(.bjj-mobile)"]} rows={[
       ["Button sm / default / lg / icon","36 / 40 / 48 / 40","44 / 44 / 52 / 44"],
@@ -625,7 +625,7 @@ const PAGES = [
       ["Dialog","calc(100vw−24) · max 480","calc(100vw−32) · X 버튼 40"],
       ["DataTable 행","td 16px 패딩","td 18px · th 52 (가능하면 카드 리스트로 전환)"]]}/>
     <H2>실제 동작 — 컴포넌트 3종으로 구성</H2>
-    <p style={{fontSize:"var(--text-base)",color:"var(--text)",margin:"0 0 14px"}}><a href="#mobileheader">MobileHeader</a> · <a href="#mobilebottomnav">MobileBottomNav</a> · <a href="#mobilestack">MobileStack</a> — 아래는 세 컴포넌트를 조립한 화면입니다. 고객을 눌러 push, back으로 복귀.</p>
+    <p style={{fontSize:"var(--text-body)",color:"var(--text)",margin:"0 0 14px"}}><a href="#mobileheader">MobileHeader</a> · <a href="#mobilebottomnav">MobileBottomNav</a> · <a href="#mobilestack">MobileStack</a> — 아래는 세 컴포넌트를 조립한 화면입니다. 고객을 눌러 push, back으로 복귀.</p>
     <MobileScreenDemo/>
   </div>},
   {id:"spec-dialog", title:"Dialog 규격", desc:"닫기 버튼 위치부터 footer 버튼 순서까지 — 모든 다이얼로그가 같은 해부 구조를 공유합니다.", body:()=><div>
@@ -735,23 +735,23 @@ const PAGES = [
     <Preview>{[["primary","계약 발송"],["destructive","삭제"],["neutral","취소"],["subtle","고객 추가"],["outline","내보내기"],["ghost","더보기"],["link","자세히"],["kakao","카카오 로그인"]].map(([v,l])=>
       <div key={v} style={{display:"flex",flexDirection:"column",alignItems:"center",gap:6}}>
         <B.Button variant={v} icon={v==="subtle"?Ic(P.plus):null}>{l}</B.Button>
-        <code style={{fontFamily:"var(--font-mono)",fontSize:"var(--text-2xs)",color:"var(--text-muted)"}}>{v}</code>
+        <code style={{fontFamily:"var(--font-mono)",fontSize:"var(--text-badge)",color:"var(--text-muted)"}}>{v}</code>
       </div>)}</Preview>
     <H2>height — 세로 크기 4종 (구 size)</H2>
     <Preview>{[["sm","36px"],["default","40px"],["lg","48px"],["icon","40×40"]].map(([h,px])=>
       <div key={h} style={{display:"flex",flexDirection:"column",alignItems:"center",gap:6}}>
         <B.Button height={h} icon={h==="icon"?Ic(P.bell):null}>{h==="icon"?null:"저장"}</B.Button>
-        <code style={{fontFamily:"var(--font-mono)",fontSize:"var(--text-2xs)",color:"var(--text-muted)"}}>{h} · {px}</code>
+        <code style={{fontFamily:"var(--font-mono)",fontSize:"var(--text-badge)",color:"var(--text-muted)"}}>{h} · {px}</code>
       </div>)}</Preview>
     <H2>width — 컨테이너 대비 가로 3종</H2>
     <Preview column>{[["(생략)","내용 크기 hug"],["sm","25%"],["md","50%"],["lg","100%"]].map(([w,pct])=>
       <div key={w} style={{position:"relative",border:"1.5px dashed var(--border)",borderRadius:"var(--radius-pill)",padding:4}}>
         <B.Button width={w==="(생략)"?undefined:w}>계약 발송</B.Button>
-        <code style={{position:"absolute",right:12,top:"50%",transform:"translateY(-50%)",fontFamily:"var(--font-mono)",fontSize:"var(--text-2xs)",color:"var(--text-muted)"}}>width="{w}" · {pct}</code>
+        <code style={{position:"absolute",right:12,top:"50%",transform:"translateY(-50%)",fontFamily:"var(--font-mono)",fontSize:"var(--text-badge)",color:"var(--text-muted)"}}>width="{w}" · {pct}</code>
       </div>)}</Preview>
     <H2>기타 상태</H2>
     <Preview>{[["icon 포함",<B.Button variant="subtle" icon={Ic(P.plus)}>고객 추가</B.Button>],["disabled",<B.Button disabled>저장</B.Button>]].map(([l,el])=>
-      <div key={l} style={{display:"flex",flexDirection:"column",alignItems:"center",gap:6}}>{el}<code style={{fontFamily:"var(--font-mono)",fontSize:"var(--text-2xs)",color:"var(--text-muted)"}}>{l}</code></div>)}</Preview>
+      <div key={l} style={{display:"flex",flexDirection:"column",alignItems:"center",gap:6}}>{el}<code style={{fontFamily:"var(--font-mono)",fontSize:"var(--text-badge)",color:"var(--text-muted)"}}>{l}</code></div>)}</Preview>
     <Code>{'<Button>저장</Button>\n<Button variant="neutral" height="sm">취소</Button>\n<Button variant="destructive" height="sm">삭제</Button>\n<Button width="lg">계약 발송</Button>  // 컨테이너 100%'}</Code>
     <Props rows={[["variant",'"primary" | "destructive" | "neutral" | "subtle" | "outline" | "ghost" | "link" | "kakao"','"primary"',"Visual role"],["height",'"sm" | "default" | "lg" | "icon"','"default"',"36 / 40 / 48 / 40×40 px (구 size — alias 유지)"],["width",'"sm" | "md" | "lg"',"","25% / 50% / 100% of container · 생략 = hug (구 fullWidth = lg)"],["icon","ReactNode","","Leading 16px Lucide icon"]]}/>
   </div>},
@@ -787,7 +787,7 @@ const PAGES = [
     <Props rows={[["size",'"sm" | "default" | "lg"','"default"',"16 / 24 / 32 px"]]}/>
   </div>},
   {id:"separator", title:"Separator", desc:"1px hairline divider using --border.", body:()=><div>
-    <Preview column><span style={{fontSize:"var(--text-md)"}}>기본 정보</span><B.Separator/><span style={{fontSize:"var(--text-md)"}}>서비스 정보</span></Preview>
+    <Preview column><span style={{fontSize:"var(--text-body-sm)"}}>기본 정보</span><B.Separator/><span style={{fontSize:"var(--text-body-sm)"}}>서비스 정보</span></Preview>
     <Code>{'<Separator />\n<Separator orientation="vertical" />'}</Code>
     <Props rows={[["orientation",'"horizontal" | "vertical"','"horizontal"',""]]}/>
   </div>},
@@ -856,7 +856,7 @@ const PAGES = [
 ]},
 {group:"Cards", pages:[
   {id:"card", title:"Card", desc:"White borderless card — shadow does the work. Never add borders to elevated cards.", body:()=><div>
-    <Preview><B.Card style={{width:170}}><div style={{fontSize:"var(--text-md)",fontWeight:700,color:"var(--dark)"}}>elevated</div><div style={{fontSize:"var(--text-xs)",color:"var(--text-muted)"}}>20px radius</div></B.Card><B.Card variant="content" style={{width:170}}><div style={{fontSize:"var(--text-md)",fontWeight:700,color:"var(--dark)"}}>content</div><div style={{fontSize:"var(--text-xs)",color:"var(--text-muted)"}}>16px radius</div></B.Card><B.Card variant="muted" style={{width:170}}><div style={{fontSize:"var(--text-md)",fontWeight:700,color:"var(--dark)"}}>muted</div><div style={{fontSize:"var(--text-xs)",color:"var(--text-muted)"}}>surface fill</div></B.Card><B.Card hover style={{width:170}}><div style={{fontSize:"var(--text-md)",fontWeight:700,color:"var(--dark)"}}>hover</div><div style={{fontSize:"var(--text-xs)",color:"var(--text-muted)"}}>lifts -4px</div></B.Card></Preview>
+    <Preview><B.Card style={{width:170}}><div style={{fontSize:"var(--text-body-sm)",fontWeight:700,color:"var(--dark)"}}>elevated</div><div style={{fontSize:"var(--text-caption)",color:"var(--text-muted)"}}>20px radius</div></B.Card><B.Card variant="content" style={{width:170}}><div style={{fontSize:"var(--text-body-sm)",fontWeight:700,color:"var(--dark)"}}>content</div><div style={{fontSize:"var(--text-caption)",color:"var(--text-muted)"}}>16px radius</div></B.Card><B.Card variant="muted" style={{width:170}}><div style={{fontSize:"var(--text-body-sm)",fontWeight:700,color:"var(--dark)"}}>muted</div><div style={{fontSize:"var(--text-caption)",color:"var(--text-muted)"}}>surface fill</div></B.Card><B.Card hover style={{width:170}}><div style={{fontSize:"var(--text-body-sm)",fontWeight:700,color:"var(--dark)"}}>hover</div><div style={{fontSize:"var(--text-caption)",color:"var(--text-muted)"}}>lifts -4px</div></B.Card></Preview>
     <Code>{'<Card>…</Card>\n<Card variant="muted" padding={16}>…</Card>\n<Card hover>clickable card</Card>'}</Code>
     <Props rows={[["variant",'"elevated" | "content" | "muted" | "outlined" | "surface"','"elevated"',""],["hover","boolean","","Lift + stronger shadow"],["padding","number | string","24",""]]}/>
   </div>},
@@ -878,8 +878,8 @@ const PAGES = [
     <H2>고정 규격</H2>
     <Tbl head={["항목","고정 값"]} rows={[
       ["padding","20·20·16 (상·좌우·하) · 모바일 16·16·14"],
-      ["title","--text-lg / 700 / --dark · line-height 1.3"],
-      ["subtitle","--text-sm / 500 / --text-muted · title과 gap 4"],
+      ["title","--text-title-panel / 700 / --dark · line-height 1.3"],
+      ["subtitle","--text-label / 500 / --text-muted · title과 gap 4"],
       ["divider","하단 hairline (1px --border) 항상"],
       ["trailing","우측 정렬 · 내부 gap 8"]]}/>
     <H2>가변 — props (내용만)</H2>
@@ -1008,7 +1008,7 @@ const PAGES = [
     <Props rows={[["open","boolean","",""],["title","string","",""],["description","string","",""],["confirmLabel","string",'"확인"',""],["cancelLabel","string",'"취소"',""],["confirmVariant",'"primary" | "destructive"','"destructive"',""],["onConfirm / onCancel","() => void","",""]]}/>
   </div>},
   {id:"tooltip", title:"Tooltip", desc:"Hover tooltip above the trigger.", body:()=><div>
-    <Preview><B.Tooltip content="알림톡 발송"><B.Button size="icon" variant="neutral" icon={Ic(P.bell)}/></B.Tooltip><span style={{fontSize:"var(--text-sm)",color:"var(--text-muted)"}}>← hover</span></Preview>
+    <Preview><B.Tooltip content="알림톡 발송"><B.Button size="icon" variant="neutral" icon={Ic(P.bell)}/></B.Tooltip><span style={{fontSize:"var(--text-label)",color:"var(--text-muted)"}}>← hover</span></Preview>
     <Code>{'<Tooltip content="알림톡 발송">\n  <Button size="icon" variant="ghost" icon={<Bell size={16}/>} />\n</Tooltip>'}</Code>
     <Props rows={[["content","ReactNode","",""]]}/>
   </div>},
@@ -1070,7 +1070,7 @@ const PAGES = [
   </div>},
   {id:"splitlayout", title:"SplitLayout", desc:"Master-detail grid: fixed-width ListPanel + fluid DetailPanel — THE core admin pattern. Unselected state → EmptyState.", body:()=><div>
     <Code>{'<SplitLayout\n  list={<ListPanel …/>}\n  detail={selected ? <DetailPanel …/> : <EmptyState message="고객을 선택해 주세요"/>} />'}</Code>
-    <p style={{fontSize:"var(--text-base)",color:"var(--text)"}}>동작 예시는 <a href="#example-admin">Example: Admin App</a>의 고객 관리 화면 참고.</p>
+    <p style={{fontSize:"var(--text-body)",color:"var(--text)"}}>동작 예시는 <a href="#example-admin">Example: Admin App</a>의 고객 관리 화면 참고.</p>
     <Props rows={[["list","ReactNode","",""],["detail","ReactNode","","Omit → list full-width"],["listWidth","number","380",""],["gap","number","24",""]]}/>
   </div>},
   {id:"quickactionbutton", title:"QuickActionButton", desc:"Shortcut tile: tinted 40px icon chip over a bold micro label; lifts on hover.", body:()=><div>
@@ -1117,16 +1117,16 @@ function App(){
     <div style={{display:"flex", height:"100%", background:"var(--background)"}}>
       <aside className="doc-side">
         <div style={{display:"flex", alignItems:"center", gap:10, padding:"0 8px 16px"}}>
-          <img src="../assets/logo.svg" style={{width:36, height:36, borderRadius:"var(--radius-md)"}} alt=""/>
+          <img src="../assets/logo.svg" style={{width:36, height:36, borderRadius:"var(--radius-control)"}} alt=""/>
           <div>
-            <div style={{fontSize:"var(--text-base)", fontWeight:700, color:"var(--dark)"}}>아가잼잼 관리자</div>
-            <div style={{fontSize:"var(--text-2xs)", color:"var(--text-muted)", letterSpacing:"0.1em", textTransform:"uppercase"}}>Design System</div>
+            <div style={{fontSize:"var(--text-body)", fontWeight:700, color:"var(--dark)"}}>아가잼잼 관리자</div>
+            <div style={{fontSize:"var(--text-badge)", color:"var(--text-muted)", letterSpacing:"0.1em", textTransform:"uppercase"}}>Design System</div>
           </div>
         </div>
-        <B.Input pill placeholder="컴포넌트 검색..." value={q} onChange={(e)=>setQ(e.target.value)} style={{height:34, fontSize:"var(--text-sm)"}}/>
+        <B.Input pill placeholder="컴포넌트 검색..." value={q} onChange={(e)=>setQ(e.target.value)} style={{height:34, fontSize:"var(--text-label)"}}/>
         <div style={{display:"flex", gap:4, background:"var(--surface)", borderRadius:"var(--radius-pill)", padding:4, margin:"10px 0 2px"}}>
           {[["desktop","데스크톱"],["mobile","모바일"]].map(([m,l]) =>
-            <button key={m} onClick={()=>setMode(m)} style={{flex:1, border:"none", cursor:"pointer", fontFamily:"var(--font-sans)", fontWeight:600, fontSize:"var(--text-xs)", padding:"6px 0", borderRadius:"var(--radius-pill)", background:mode===m?"var(--card)":"transparent", color:mode===m?"var(--primary)":"var(--text-muted)", boxShadow:mode===m?"var(--shadow-content)":"none", transition:"all 200ms var(--ease-standard)"}}>{l}</button>)}
+            <button key={m} onClick={()=>setMode(m)} style={{flex:1, border:"none", cursor:"pointer", fontFamily:"var(--font-sans)", fontWeight:600, fontSize:"var(--text-caption)", padding:"6px 0", borderRadius:"var(--radius-pill)", background:mode===m?"var(--card)":"transparent", color:mode===m?"var(--primary)":"var(--text-muted)", boxShadow:mode===m?"var(--shadow-content)":"none", transition:"all 200ms var(--ease-standard)"}}>{l}</button>)}
         </div>
         {PAGES.map(g => {
           const items = g.pages.filter(p => !ql || p.title.toLowerCase().includes(ql) || p.id.includes(ql));
@@ -1139,9 +1139,9 @@ function App(){
       </aside>
       <main className="doc-main" ref={mainRef}>
         <div style={{maxWidth:820}}>
-          <div style={{fontSize:"var(--text-2xs)", fontWeight:600, letterSpacing:"0.13em", textTransform:"uppercase", color:"var(--text-muted)", marginBottom:8}}>{page.group}</div>
-          <h1 style={{fontSize:"var(--text-3xl)", fontWeight:800, color:"var(--dark)", margin:"0 0 8px", letterSpacing:"-0.01em"}}>{page.title}</h1>
-          <p style={{fontSize:"var(--text-base)", color:"var(--text)", lineHeight:1.7, margin:"0 0 28px", maxWidth:"68ch"}}>{page.desc}</p>
+          <div style={{fontSize:"var(--text-badge)", fontWeight:600, letterSpacing:"0.13em", textTransform:"uppercase", color:"var(--text-muted)", marginBottom:8}}>{page.group}</div>
+          <h1 style={{fontSize:"var(--text-title-page)", fontWeight:800, color:"var(--dark)", margin:"0 0 8px", letterSpacing:"-0.01em"}}>{page.title}</h1>
+          <p style={{fontSize:"var(--text-body)", color:"var(--text)", lineHeight:1.7, margin:"0 0 28px", maxWidth:"68ch"}}>{page.desc}</p>
           {page.body()}
         </div>
       </main>

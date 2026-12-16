@@ -25,6 +25,12 @@
 7. **섹션 페이지와 목록+상세(`SplitLayout`) 화면은 [`docs/ui-rules.md`](../ui-rules.md)의 절차·스캐폴드를 그대로 따른다.**
    §8 레시피의 prop 규칙과 "자주 나는 실수" 목록에 걸리면 리뷰에서 반려된다.
 
+## 역할 토큰
+
+- 모서리는 `rounded-control`, `rounded-card`, `rounded-modal` 등, 글자는 `text-body`, `text-label`, `text-caption` 등 역할 유틸리티를 사용한다.
+- 그림자는 `shadow-card`, `shadow-popover` 등을, 컨트롤 높이는 `h-(--control-height-md)`처럼 `h-(--control-height-*)`를 사용한다.
+- 역할 스타일에 `rounded-[Npx]`, `text-[Npx]`를 쓰지 않는다. 컴포넌트 마이그레이션은 Phase 3에 예정되어 있으며, 현재 마이그레이션된 컴포넌트는 없다.
+
 ## Loading and icon buttons
 
 - 로딩은 글자 없이 Spinner만 표시한다. 버튼은 `Button loading loadingLabel="처리 중"`을 쓰고 idle children을 유지한다. `loadingLabel`(기본 `"처리 중"`)은 sr-only 안내이며, 로딩 중에는 버튼이 비활성화된다. `asChild`에서는 loading을 무시한다.

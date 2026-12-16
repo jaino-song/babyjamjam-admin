@@ -2,15 +2,64 @@
 <!DOCTYPE html>
 <html lang="ko"><head><meta charset="utf-8"><title>Radius</title>
 <link rel="stylesheet" href="../styles.css">
-<style>body{padding:24px;background:var(--background);margin:0;}
-.sw-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;}
-.sw{border-radius:16px;overflow:hidden;box-shadow:var(--shadow-content);background:var(--card);}
-.sw__chip{height:64px;}
-.sw__meta{padding:10px 12px;}
-.sw__name{font-size:0.75rem;font-weight:700;color:var(--dark);}
-.sw__val{font-size:0.65rem;color:var(--text-muted);font-family:var(--font-mono);}
-h2.sec{font-size:0.7rem;font-weight:600;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);margin:20px 0 10px;}
-h2.sec:first-child{margin-top:0;}
+<style>
+body { padding: 24px; background: var(--background); }
+h2, caption { color: var(--text-muted); text-align: left; font-size: var(--text-caption); font-weight: 600; }
+h2 { margin: 0 0 10px; }
+caption { margin: 0 0 6px; }
+table { width: 100%; border-collapse: collapse; background: var(--card); }
+th, td { text-align: left; }
+th { font-weight: 600; }
+code { font-family: var(--font-mono); }
+.app-scale { margin-top: 16px; font-size: var(--text-caption); }
+.app-scale th, .app-scale td { padding: 3px 8px; border-bottom: 1px solid var(--border); }
+
+.radius-ladder { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; }
+.radius-ladder li { display: grid; justify-items: center; gap: 3px; text-align: center; font-size: var(--text-caption); color: var(--text-muted); }
+.radius-ladder code { color: var(--dark); font-weight: 700; }
+.radius-swatch { width: 86px; height: 48px; border: 1px solid var(--border); background: var(--card); box-shadow: var(--shadow-content); }
 </style></head><body>
-<h2 class="sec">Radius ladder</h2><div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;"><div style="text-align:center;"><div style="width:86px;height:64px;background:var(--card);border:1px solid var(--border);border-radius:var(--radius-xs);box-shadow:var(--shadow-content);"></div><div style="font-size:0.65rem;font-weight:700;color:var(--dark);margin-top:6px;">--radius-xs</div><div style="font-size:0.6rem;color:var(--text-muted);">4px · checkboxes</div></div><div style="text-align:center;"><div style="width:86px;height:64px;background:var(--card);border:1px solid var(--border);border-radius:var(--radius-sm);box-shadow:var(--shadow-content);"></div><div style="font-size:0.65rem;font-weight:700;color:var(--dark);margin-top:6px;">--radius-sm</div><div style="font-size:0.6rem;color:var(--text-muted);">8px · chips · tooltips</div></div><div style="text-align:center;"><div style="width:86px;height:64px;background:var(--card);border:1px solid var(--border);border-radius:var(--radius-md);box-shadow:var(--shadow-content);"></div><div style="font-size:0.65rem;font-weight:700;color:var(--dark);margin-top:6px;">--radius-md</div><div style="font-size:0.6rem;color:var(--text-muted);">12px · inputs · menus</div></div><div style="text-align:center;"><div style="width:86px;height:64px;background:var(--card);border:1px solid var(--border);border-radius:var(--radius-lg);box-shadow:var(--shadow-content);"></div><div style="font-size:0.65rem;font-weight:700;color:var(--dark);margin-top:6px;">--radius-lg</div><div style="font-size:0.6rem;color:var(--text-muted);">16px · cards · nav</div></div><div style="text-align:center;"><div style="width:86px;height:64px;background:var(--card);border:1px solid var(--border);border-radius:var(--radius-xl);box-shadow:var(--shadow-content);"></div><div style="font-size:0.65rem;font-weight:700;color:var(--dark);margin-top:6px;">--radius-xl</div><div style="font-size:0.6rem;color:var(--text-muted);">20px · elevated cards</div></div><div style="text-align:center;"><div style="width:86px;height:64px;background:var(--card);border:1px solid var(--border);border-radius:var(--radius-2xl);box-shadow:var(--shadow-content);"></div><div style="font-size:0.65rem;font-weight:700;color:var(--dark);margin-top:6px;">--radius-2xl</div><div style="font-size:0.6rem;color:var(--text-muted);">24px · dialogs</div></div><div style="text-align:center;"><div style="width:86px;height:64px;background:var(--card);border:1px solid var(--border);border-radius:var(--radius-pill);box-shadow:var(--shadow-content);"></div><div style="font-size:0.65rem;font-weight:700;color:var(--dark);margin-top:6px;">--radius-pill</div><div style="font-size:0.6rem;color:var(--text-muted);">999 · buttons · badges</div></div></div>
+<h2>Radius roles</h2>
+<ul class="radius-ladder" data-component="desktop_radius_role-ladder" data-slot="radius-ladder">
+  <li>
+    <div class="radius-swatch" data-slot="radius-swatch" style="border-radius:var(--radius-checkbox)" aria-hidden="true"></div>
+    <code>--radius-checkbox</code>
+    <span>4px · Checkboxes</span>
+  </li>
+  <li>
+    <div class="radius-swatch" data-slot="radius-swatch" style="border-radius:var(--radius-chip)" aria-hidden="true"></div>
+    <code>--radius-chip</code>
+    <span>8px · Chips, tooltips, alerts</span>
+  </li>
+  <li>
+    <div class="radius-swatch" data-slot="radius-swatch" style="border-radius:var(--radius-control)" aria-hidden="true"></div>
+    <code>--radius-control</code>
+    <span>12px · Inputs, selects, menu items</span>
+  </li>
+  <li>
+    <div class="radius-swatch" data-slot="radius-swatch" style="border-radius:var(--radius-card)" aria-hidden="true"></div>
+    <code>--radius-card</code>
+    <span>16px · Cards, panels, popovers</span>
+  </li>
+  <li>
+    <div class="radius-swatch" data-slot="radius-swatch" style="border-radius:var(--radius-card-elevated)" aria-hidden="true"></div>
+    <code>--radius-card-elevated</code>
+    <span>20px · Elevated cards</span>
+  </li>
+  <li>
+    <div class="radius-swatch" data-slot="radius-swatch" style="border-radius:var(--radius-modal)" aria-hidden="true"></div>
+    <code>--radius-modal</code>
+    <span>24px · Dialogs, surface cards</span>
+  </li>
+</ul>
+<table class="app-scale" data-component="desktop_radius_app-scale" data-slot="app-scale">
+  <caption>Tailwind scale (app) — not for role styling</caption>
+  <thead><tr><th scope="col">Token</th><th scope="col">Size</th><th scope="col">Token</th><th scope="col">Size</th></tr></thead>
+  <tbody>
+    <tr><th scope="row"><code>--radius-xs</code></th><td>2px</td><td><code>--radius-xl</code></td><td>24px</td></tr>
+    <tr><th scope="row"><code>--radius-sm</code></th><td>4px</td><td><code>--radius-2xl</code></td><td>28px</td></tr>
+    <tr><th scope="row"><code>--radius-md</code></th><td>6px</td><td><code>--radius-3xl</code></td><td>32px</td></tr>
+    <tr><th scope="row"><code>--radius-lg</code></th><td>8px</td><td><code>--radius-pill</code></td><td>50px</td></tr>
+  </tbody>
+</table>
 </body></html>

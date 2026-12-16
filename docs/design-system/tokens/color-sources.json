@@ -1,0 +1,226 @@
+{
+  "root": {
+    "--background": "--background",
+    "--foreground": "--foreground",
+    "--card": "--card",
+    "--card-foreground": "--card-foreground",
+    "--popover": "--popover",
+    "--popover-foreground": "--popover-foreground",
+    "--surface": "--v3-dim-white",
+    "--primary": "--primary",
+    "--primary-foreground": "--primary-foreground",
+    "--primary-light": "--v3-primary-light",
+    "--primary-medium": "--v3-primary-medium",
+    "--primary-hover": "--v3-primary-hover",
+    "--secondary": "--secondary",
+    "--secondary-foreground": "--secondary-foreground",
+    "--accent": "--accent",
+    "--accent-foreground": "--accent-foreground",
+    "--dark": "--v3-dark",
+    "--text": "--v3-text",
+    "--text-muted": "--v3-text-muted",
+    "--text-secondary": "--v3-text-secondary",
+    "--muted": "--muted",
+    "--muted-foreground": "--muted-foreground",
+    "--border": "--v3-border",
+    "--selectable-border": "--v3-selectable-border",
+    "--input": "--v3-border",
+    "--ring": "--ring",
+    "--green": "--v3-green",
+    "--green-light": "--v3-green-light",
+    "--orange": "--v3-orange",
+    "--orange-light": "--v3-orange-light",
+    "--burgundy": "--v3-burgundy",
+    "--burgundy-light": "--v3-burgundy-light",
+    "--purple": "--v3-purple",
+    "--purple-light": "--v3-purple-light",
+    "--teal": "--v3-teal",
+    "--teal-light": "--v3-teal-light",
+    "--gold": "--v3-gold",
+    "--gold-light": "--v3-gold-light",
+    "--success": "--success",
+    "--warning": "--warning",
+    "--warning-deep": "--status-warning-fg",
+    "--destructive": "--destructive",
+    "--info": "--info",
+    "--status-neutral-bg": "--status-neutral",
+    "--status-neutral-border": "--status-neutral-line",
+    "--status-neutral-fg": "--status-neutral-fg",
+    "--status-info-bg": "--status-info",
+    "--status-info-border": "--status-info-line",
+    "--status-info-fg": "--status-info-fg",
+    "--status-success-bg": "--status-success",
+    "--status-success-border": "--status-success-line",
+    "--status-success-fg": "--status-success-fg",
+    "--status-warning-bg": "--status-warning",
+    "--status-warning-border": "--color-status-warning-line",
+    "--status-warning-fg": "--status-warning-fg",
+    "--status-danger-bg": "--status-danger",
+    "--status-danger-border": "--color-status-danger-line",
+    "--status-danger-fg": "--status-danger-fg",
+    "--status-danger-solid-bg": "--status-danger-solid",
+    "--status-danger-solid-fg": "--status-danger-solid-fg",
+    "--chart-1": "--chart-1",
+    "--chart-2": "--chart-2",
+    "--chart-3": "--chart-3",
+    "--chart-4": "--chart-4",
+    "--chart-5": "--chart-5",
+    "--kakao": "--kakao",
+    "--kakao-foreground": "--kakao-foreground",
+    "--google": "--google",
+    "--google-foreground": "--google-foreground"
+  },
+  "dark": {
+    "--background": "--background",
+    "--foreground": "--foreground",
+    "--card": "--card",
+    "--card-foreground": "--card-foreground",
+    "--popover": "--popover",
+    "--popover-foreground": "--popover-foreground",
+    "--surface": "--v3-dim-white",
+    "--primary": "--primary",
+    "--primary-foreground": "--primary-foreground",
+    "--primary-light": "--v3-primary-light",
+    "--secondary": "--secondary",
+    "--secondary-foreground": "--secondary-foreground",
+    "--accent": "--accent",
+    "--accent-foreground": "--accent-foreground",
+    "--muted": "--muted",
+    "--muted-foreground": "--muted-foreground",
+    "--border": "--border",
+    "--selectable-border": "--v3-selectable-border",
+    "--input": "--input",
+    "--ring": "--ring",
+    "--green": "--green",
+    "--orange": "--orange",
+    "--burgundy": "--burgundy",
+    "--destructive": "--destructive"
+  },
+  "docsOnly": [],
+  "docsOnlyDark": [
+    {
+      "name": "--primary-medium",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--primary-hover",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--dark",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--text",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--text-muted",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--green-light",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--orange-light",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--burgundy-light",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--purple",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--purple-light",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--teal",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--teal-light",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--gold",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--gold-light",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--status-neutral-bg",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--status-neutral-border",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--status-neutral-fg",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--status-info-bg",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--status-info-border",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--status-info-fg",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--status-success-bg",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--status-success-border",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--status-success-fg",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--status-warning-bg",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--status-warning-border",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--status-warning-fg",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--status-danger-bg",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--status-danger-border",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--status-danger-fg",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--status-danger-solid-bg",
+      "reason": "App has no dark value; docs value is a design proposal."
+    },
+    {
+      "name": "--status-danger-solid-fg",
+      "reason": "App has no dark value; docs value is a design proposal."
+    }
+  ]
+}
