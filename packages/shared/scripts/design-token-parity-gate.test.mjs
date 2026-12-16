@@ -489,6 +489,12 @@ for (const [kind, utility] of [
   ["plain parentheses and an uppercase exponent with a sign", "text-sm/[(2E+1px)]"],
   ["a fractional mantissa", "text-sm/[.2e2px]"],
   ["a leading plus sign inside calc", "text-sm/[calc(+20px)]"],
+  ["a leading underscore space before pixels", "text-sm/[_20px]"],
+  ["a leading underscore space before rems", "text-sm/[_1.25rem]"],
+  ["underscore spaces inside calc with rems", "text-xs/[calc(_1.25rem_)]"],
+  ["underscore spaces inside calc with pixels", "text-sm/[calc(_20px_)]"],
+  ["a length hint and an underscore space", "text-sm/[length:_20px]"],
+  ["an extra closing parenthesis", "text-sm/[calc(20px))]"],
 ]) {
   test(`rejects a constant desktop slash line height with ${kind}`, () => {
     rejects(withStatMiniUtility(utility), 3, `Fixed ${utility} in ${statMini} must use --glint-ui-text-scale.`, statMini);
@@ -496,7 +502,7 @@ for (const [kind, utility] of [
 }
 
 test("accepts scaled and relative desktop slash line heights", () => {
-  const changed = withStatMiniUtility("text-sm/[calc(20px*var(--glint-ui-text-scale,1))] text-sm/[1.5] text-sm/[calc(125%)]");
+  const changed = withStatMiniUtility("text-sm/[calc(20px*var(--glint-ui-text-scale,1))] text-sm/[1.5] text-sm/[calc(125%)] text-sm/[_1.5] text-sm/[calc(_125%_)]");
   assert.deepEqual(validateDesignTokens({ sources: changed }), []);
 });
 

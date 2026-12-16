@@ -705,7 +705,7 @@ function checkDesktopUtilities(sources, errors) {
   const typeHint = /[a-z-]+:/.source;
   const leadingTypeHint = new RegExp(`^${typeHint}`, "i");
   const fixedLengthCandidate = `(?:${typeHint})?${CSS_NUMBER}(?:px|rem)\\]`;
-  const slashLength = String.raw`(?:${typeHint})?((?:\s*(?:calc)?\()*)\s*${CSS_NUMBER}(?:e[+-]?\d+)?(?:px|rem)((?:\s*\))*)\s*`;
+  const slashLength = String.raw`(?:${typeHint})?(?:[\s_]*(?:calc)?\()*[\s_]*${CSS_NUMBER}(?:e[+-]?\d+)?(?:px|rem)(?:[\s_]*\))*[\s_]*`;
   const fixedSlashLength = new RegExp(`^${slashLength}$`, "i");
   // Keep whitespace inside a fixed slash modifier with its utility token.
   const utilityTokens = new RegExp(String.raw`\S*?/\[${slashLength}\]\S*|\S+`, "gi");
@@ -739,8 +739,7 @@ function checkDesktopUtilities(sources, errors) {
           if (wrongTextScale.test(value) || wrongTextScale.test(modifier)) {
             errors.push(`Check 3: ${token} in ${file} must use ${DESKTOP_BODY_SCALE_VAR} for text.`);
           }
-          const slash = family === "text" && modifier.match(fixedSlashLength);
-          const fixedLineHeight = slash && slash[1].split("(").length === slash[2].split(")").length;
+          const fixedLineHeight = family === "text" && fixedSlashLength.test(modifier);
           if ((family !== "tracking" && LENGTH.test(unhinted)) || fixedLineHeight) {
             errors.push(`Check 3: Fixed ${token} in ${file} must use ${DESKTOP_BODY_SCALE_VAR}.`);
           }
