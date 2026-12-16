@@ -5,20 +5,30 @@ import { PROBLEM_CATALOG } from "@babyjamjam/shared/errors/problem-details";
 
 import { ActionCoordinatorService, AgentActionCertainFailureError } from "application/agent/action-coordinator.service";
 import { createAgentAutomationQuestion } from "application/agent/agent-automation-question";
-import type { AgentAutomationRecordStoreService } from "application/agent/agent-automation-record-store.service";
+import type { AgentAutomationRecordStoreService, AgentAutomationTaskMutation } from "application/agent/agent-automation-record-store.service";
 import type { AgentContext } from "application/agent/agent-context";
 import { ClientNoteService } from "application/services/client-note.service";
 import { clientAgentTargetVersion } from "./client-agent-target";
 import { CreateClientUsecase } from "./create-client.usecase";
-import { UpdateClientUsecase } from "./update-client.usecase";
+import { ClientTargetVersionMismatchError, UpdateClientUsecase } from "./update-client.usecase";
 import { ClientWriteAgentCapabilitiesProvider } from "./client-write-agent-capabilities.provider";
 import { createKrBusinessDayCalendar, KOREAN_HOLIDAY_CALENDAR, KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
 import { createHolidayCalendarStub } from "../../../test/utils/holiday-calendar.stub";
 import { MockClientRepository } from "../../../test/utils";
 import { cutClientEntity } from "../../../test/utils/session-cut-fixture";
+import { lockServiceRecordWriteSet } from "application/policies/service-record-write-lock.policy";
+
+jest.mock("application/policies/service-record-write-lock.policy", () => ({
+    ...jest.requireActual("application/policies/service-record-write-lock.policy"),
+    lockServiceRecordWriteSet: jest.fn().mockResolvedValue({ scheduleIds: [], employeeIds: [] }),
+}));
 
 describe("ClientWriteAgentCapabilitiesProvider", () => {
-    function setup(holidayCalendar = createHolidayCalendarStub()) {
+    function setup(holidayCalendar = createHolidayCalendarStub(), options: {
+        withoutClientService?: boolean;
+        automationImpact?: unknown;
+        automationRecords?: unknown;
+    } = {}) {
         const createClient = { execute: jest.fn().mockResolvedValue({ id: 1, name: "홍길동" }) };
         const updateClient = {
             execute: jest.fn().mockResolvedValue({ id: 1, name: "홍길동" }),
@@ -44,13 +54,25 @@ describe("ClientWriteAgentCapabilitiesProvider", () => {
             findByPhone: jest.fn().mockResolvedValue(null),
             findByIdForUpdate: jest.fn().mockResolvedValue(existingClient),
         };
-        const transaction = { agent_action: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) } };
+        const transaction = {
+            client: { findFirst: jest.fn().mockResolvedValue({ id: 1, createdAt: new Date("2024-01-01") }) },
+            employee_schedule: {
+                findMany: jest.fn().mockResolvedValue([{ id: 18, primaryEmployeeId: 2, secondaryEmployeeId: null }]),
+            },
+            agent_action: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        };
+        const clientService = {
+            terminateInTransaction: jest.fn().mockResolvedValue({ alreadyTerminated: false }),
+            resolvePendingTerminationInTransaction: jest.fn().mockResolvedValue(true),
+        };
+        const endDateChangeService = { previewTermination: jest.fn() };
         const serviceRecordLifecycle = {
             validatePeriodChange: jest.fn().mockResolvedValue(undefined),
             ensureAllForClient: jest.fn().mockResolvedValue([]),
         };
         const triggerService = {
             syncEmployeeAssignmentRulesForClient: jest.fn().mockResolvedValue(undefined),
+            syncClientRulesForClient: jest.fn().mockResolvedValue(undefined),
         };
         const messageAutomationIntentService = {
             persistScheduleIntent: jest.fn().mockResolvedValue(undefined),
@@ -85,9 +107,14 @@ describe("ClientWriteAgentCapabilitiesProvider", () => {
             holidayCalendar, voucherServiceSelection as never,
             triggerService as never,
             messageAutomationIntentService as never,
-            undefined,
-            undefined,
+            options.automationImpact as never,
+            options.automationRecords as never,
             serviceRecordLinkService as never,
+            undefined,
+            undefined,
+            undefined,
+            options.withoutClientService ? undefined : clientService as never,
+            endDateChangeService as never,
         );
         return {
             holidayCalendar,
@@ -95,6 +122,8 @@ describe("ClientWriteAgentCapabilitiesProvider", () => {
             updateClient,
             findClient,
             clientRepository,
+            clientService,
+            endDateChangeService,
             existingClient,
             prisma,
             transaction,
@@ -106,6 +135,260 @@ describe("ClientWriteAgentCapabilitiesProvider", () => {
             capabilities: provider.getCapabilities(),
         };
     }
+
+    describe("terminating an existing client", () => {
+        const context = {
+            principal: { userId: "user-a", branchId: "branch-a", globalRole: "admin", branchRole: "admin" },
+            sessionId: "session-a", traceId: "trace-a", locale: "ko", actionId: "action-a",
+        } as const;
+        const scope = { branchId: "branch-a", clientId: 1 };
+        const input = { id: 1, serviceStatus: "terminated" };
+        const mixed = "중단은 다른 수정과 함께 저장할 수 없어요. 다른 수정을 먼저 저장한 뒤 중단해 주세요.";
+        const result = { id: 1, name: "홍길동", status: "updated" };
+        const estimate = {
+            state: "estimate",
+            recordWindowClosesAt: "2026-12-17T15:00:00.000Z",
+            endDate: { estimate: "2026-12-16", basis: "SETTLE" },
+            sessionCount: { estimate: 5 },
+        };
+        const lock = jest.mocked(lockServiceRecordWriteSet);
+        const capability = (fixture: ReturnType<typeof setup>, name = "clients.update") =>
+            fixture.capabilities.find((entry) => entry.meta.name === name)!;
+
+        beforeEach(() => lock.mockClear());
+
+        function arrangeTask(kind: "create" | "update" = "update") {
+            const impact = {
+                availability: "none", effects: [], complete: true,
+                clientIdentity: kind === "create" ? null : "1".repeat(64), sourceGuard: "f".repeat(64),
+                affectedJobs: kind === "create" ? [] : [{ id: "00000000-0000-4000-8000-000000000001", version: "a".repeat(64) }],
+            };
+            const automationImpact = {
+                planClientWrite: jest.fn().mockResolvedValue(impact),
+                planClientWriteInTransaction: jest.fn().mockResolvedValue(impact),
+            };
+            const prepared = jest.fn();
+            const staged = jest.fn();
+            const automationRecords = {
+                runTaskMutation: jest.fn(async (
+                    _context: unknown,
+                    _artifact: unknown,
+                    prepare: (tx: ReturnType<typeof setup>["transaction"]) => Promise<AgentAutomationTaskMutation>,
+                    stage: (tx: ReturnType<typeof setup>["transaction"], batch: { authorities: []; coverages: [] }) => Promise<void>,
+                ) => {
+                    const transaction = fixture.transaction;
+                    const mutation = await prepare(transaction);
+                    prepared(mutation);
+                    await stage(transaction, { authorities: [], coverages: [] });
+                    staged();
+                    return { result: mutation.result };
+                }),
+            };
+            const fixture = setup(createHolidayCalendarStub(), { automationImpact, automationRecords });
+            const version = clientAgentTargetVersion(fixture.existingClient as never);
+            const taskContext = {
+                ...context,
+                taskAutomation: {
+                    capability: `clients.${kind}`, taskId: "task-a", branchId: scope.branchId,
+                    targetClientId: kind === "update" ? scope.clientId : null, targetVersion: version, impact,
+                    consent: { choice: "no", binding: null }, noSend: false,
+                },
+            } as unknown as AgentContext;
+            return { fixture, taskContext, version, impact, automationImpact, prepared, staged };
+        }
+
+        it("reviews the status-only proposal with the caller's estimate, and falls back when preview fails", async () => {
+            const fixture = setup();
+            const update = capability(fixture);
+            fixture.endDateChangeService.previewTermination.mockResolvedValueOnce(estimate).mockRejectedValueOnce(new Error("preview unavailable"));
+
+            const inspection = await update.inspect!(context, input);
+            expect(inspection).toMatchObject({
+                title: "산모 홍길동(#1)의 서비스를 중단할까요?",
+                targetSnapshot: { id: 1, name: "홍길동", serviceStatus: "active" },
+                targetVersion: clientAgentTargetVersion(fixture.existingClient as never),
+                summary: expect.stringContaining("지금 기준 예상: 종료일 2026-12-16, 일수 5일"),
+            });
+            expect(inspection.summary).toContain("오늘 23:59까지: 담당 제공인력이 오늘까지의 제공기록지를 제출할 수 있어요.");
+            expect(fixture.endDateChangeService.previewTermination).toHaveBeenCalledWith(
+                scope.branchId, scope.clientId, { actorUserId: "user-a", now: expect.any(Date) },
+            );
+
+            const fallback = await update.inspect!(context, input);
+            expect(fallback.title).toBe(inspection.title);
+            expect(fallback.summary).toBe(inspection.summary!.split("\n")
+                .filter((line) => !line.startsWith("오늘 23:59까지") && !line.startsWith("지금 기준 예상")).join("\n"));
+        });
+
+        it.each(["inspect", "execute", "executeApprovedTarget"] as const)("rejects mixed termination in %s before any other lookup or write", async (entry) => {
+            const fixture = setup();
+            const update = capability(fixture);
+            const invalid = { ...input, name: "다른 이름" };
+            const rejected = entry === "executeApprovedTarget"
+                ? update.executeApprovedTarget!(context, invalid, "approved-target")
+                : update[entry]!(context, invalid);
+
+            await expect(rejected).rejects.toBeInstanceOf(AgentActionCertainFailureError);
+            await expect(rejected).rejects.toThrow(mixed);
+            expect(fixture.findClient.execute).toHaveBeenCalledTimes(1);
+            expect(fixture.endDateChangeService.previewTermination).not.toHaveBeenCalled();
+            expect(fixture.serviceRecordLifecycle.validatePeriodChange).not.toHaveBeenCalled();
+            expect(fixture.prisma.$transaction).not.toHaveBeenCalled();
+        });
+
+        it("counts a raw requested key even if the schema strips it", async () => {
+            const fixture = setup();
+            await expect(capability(fixture).inspect!(context, { ...input, unexpectedField: null })).rejects.toThrow(mixed);
+        });
+
+        it("keeps the ordinary proposal and approved write for an already terminated client", async () => {
+            const fixture = setup();
+            fixture.existingClient.serviceStatus = "terminated";
+            const update = capability(fixture);
+            const changes = { ...input, name: "다른 이름" };
+            const version = clientAgentTargetVersion(fixture.existingClient as never);
+
+            await expect(update.inspect!(context, changes)).resolves.toEqual({
+                targetVersion: version,
+                targetSnapshot: { id: 1, name: "홍길동", serviceStatus: "terminated" },
+                summary: "홍길동 고객의 name, serviceStatus 항목을 변경합니다.",
+            });
+            await update.executeApprovedTarget!(context, changes, version);
+            expect(fixture.updateClient.executeApprovedTarget).toHaveBeenCalledTimes(1);
+            expect(fixture.endDateChangeService.previewTermination).not.toHaveBeenCalled();
+            expect(fixture.clientService.terminateInTransaction).not.toHaveBeenCalled();
+        });
+
+        it("keeps the canonical status-only input free of derived client edits", async () => {
+            const fixture = setup();
+            const proposed = { ...input, targetVersion: "approved-target" };
+            await expect(capability(fixture).canonicalizeInput!(context, proposed)).resolves.toStrictEqual(proposed);
+        });
+
+        it("locks the write set, presses with the approved version, records the effect and syncs rules after commit", async () => {
+            const fixture = setup();
+            const { clientService, clientRepository, transaction, serviceRecordLifecycle, serviceRecordLinkService, triggerService } = fixture;
+            const committed = jest.fn();
+            fixture.prisma.$transaction.mockImplementationOnce(async (operation) => {
+                const output = await operation(transaction);
+                committed();
+                return output;
+            });
+
+            await expect(capability(fixture).executeApprovedTarget!(context, input, "approved-target")).resolves.toEqual(result);
+
+            expect(transaction.employee_schedule.findMany).toHaveBeenCalledWith({
+                where: scope, select: { id: true, primaryEmployeeId: true, secondaryEmployeeId: true }, orderBy: { id: "asc" },
+            });
+            expect(lock).toHaveBeenCalledWith(transaction, { ...scope, expectedScheduleIds: [18], scheduleIds: [18], employeeIds: [2, null] });
+            expect(clientService.terminateInTransaction).toHaveBeenCalledWith(
+                transaction, scope, { userId: "user-a" }, expect.any(Date), { expectedClientVersion: "approved-target" },
+            );
+            expect(lock.mock.invocationCallOrder[0]).toBeLessThan(clientService.terminateInTransaction.mock.invocationCallOrder[0]!);
+            expect(transaction.agent_action.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+                data: expect.objectContaining({ effectReceipt: expect.objectContaining({ result }) }),
+            }));
+            expect(transaction.agent_action.updateMany.mock.invocationCallOrder[0]).toBeLessThan(committed.mock.invocationCallOrder[0]!);
+            expect(triggerService.syncClientRulesForClient).toHaveBeenCalledWith(scope.branchId, scope.clientId, false);
+            expect(committed.mock.invocationCallOrder[0]).toBeLessThan(triggerService.syncClientRulesForClient.mock.invocationCallOrder[0]!);
+            expect(triggerService.syncEmployeeAssignmentRulesForClient).not.toHaveBeenCalled();
+            expect(fixture.updateClient.executeApprovedTarget).not.toHaveBeenCalled();
+            expect(clientRepository.findByIdForUpdate).not.toHaveBeenCalled();
+            expect(serviceRecordLifecycle.validatePeriodChange).not.toHaveBeenCalled();
+            expect(serviceRecordLifecycle.ensureAllForClient).not.toHaveBeenCalled();
+            expect(serviceRecordLinkService.recordClientTransitionInTransaction).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["a stale client version", () => { throw new ClientTargetVersionMismatchError(); }, "Client changed after approval"],
+            ["the defensive already terminated response", () => ({ alreadyTerminated: true }), "이미 중단된 고객이에요."],
+        ] as const)("rejects %s without recording an effect or syncing rules", async (_label, press, message) => {
+            const fixture = setup();
+            fixture.clientService.terminateInTransaction.mockImplementationOnce(async () => press());
+            const rejected = capability(fixture).executeApprovedTarget!(context, input, "approved-target");
+
+            await expect(rejected).rejects.toBeInstanceOf(AgentActionCertainFailureError);
+            await expect(rejected).rejects.toThrow(message);
+            expect(fixture.transaction.agent_action.updateMany).not.toHaveBeenCalled();
+            expect(fixture.triggerService.syncClientRulesForClient).not.toHaveBeenCalled();
+            expect(fixture.updateClient.executeApprovedTarget).not.toHaveBeenCalled();
+        });
+
+        it("checks the task hash, locks the write set and presses with caller-owned jobs before staging", async () => {
+            const { fixture, taskContext, version, automationImpact, impact, prepared, staged } = arrangeTask();
+            const press = fixture.clientService.terminateInTransaction;
+
+            await expect(capability(fixture).executeApprovedTarget!(taskContext, input, version)).resolves.toEqual(result);
+
+            expect(automationImpact.planClientWriteInTransaction).toHaveBeenCalledTimes(1);
+            expect(lock).toHaveBeenCalledWith(fixture.transaction, { ...scope, expectedScheduleIds: [18], scheduleIds: [18], employeeIds: [2, null] });
+            expect(press).toHaveBeenCalledWith(
+                fixture.transaction, scope, { userId: "user-a" }, expect.any(Date),
+                { expectedClientVersion: version, messages: "caller" },
+            );
+            expect(automationImpact.planClientWriteInTransaction.mock.invocationCallOrder[0]).toBeLessThan(lock.mock.invocationCallOrder[0]!);
+            expect(lock.mock.invocationCallOrder[0]).toBeLessThan(press.mock.invocationCallOrder[0]!);
+            expect(press.mock.invocationCallOrder[0]).toBeLessThan(staged.mock.invocationCallOrder[0]!);
+            expect(prepared).toHaveBeenCalledWith(expect.objectContaining({
+                clientId: 1, result, affectedJobs: impact.affectedJobs, coverages: expect.any(Array),
+            }));
+            expect(fixture.updateClient.executeApprovedTarget).not.toHaveBeenCalled();
+            expect(fixture.serviceRecordLifecycle.validatePeriodChange).not.toHaveBeenCalled();
+            expect(fixture.serviceRecordLifecycle.ensureAllForClient).not.toHaveBeenCalled();
+            expect(fixture.clientRepository.findByIdForUpdate).not.toHaveBeenCalled();
+            expect(fixture.triggerService.syncClientRulesForClient).not.toHaveBeenCalled();
+        });
+
+        it("refuses task termination before the write-set lock when the reviewed impact has changed", async () => {
+            const { fixture, taskContext, version, automationImpact, impact, staged } = arrangeTask();
+            automationImpact.planClientWriteInTransaction.mockResolvedValueOnce({ ...impact, sourceGuard: "b".repeat(64) });
+
+            await expect(capability(fixture).executeApprovedTarget!(taskContext, input, version)).rejects.toThrow("Automation changed");
+            expect(lock).not.toHaveBeenCalled();
+            expect(fixture.clientService.terminateInTransaction).not.toHaveBeenCalled();
+            expect(staged).not.toHaveBeenCalled();
+        });
+
+        it("does not stage changes when the core detects a stale task approval", async () => {
+            const { fixture, taskContext, version, staged } = arrangeTask();
+            fixture.clientService.terminateInTransaction.mockRejectedValueOnce(new ClientTargetVersionMismatchError());
+            const rejected = capability(fixture).executeApprovedTarget!(taskContext, input, version);
+
+            await expect(rejected).rejects.toBeInstanceOf(AgentActionCertainFailureError);
+            await expect(rejected).rejects.toThrow("Client changed after approval");
+            expect(staged).not.toHaveBeenCalled();
+            expect(fixture.triggerService.syncClientRulesForClient).not.toHaveBeenCalled();
+        });
+
+        it.each(["create", "update"] as const)("passes serviceStatus to the %s planner at review and execution", async (kind) => {
+            const { fixture, taskContext, version, automationImpact } = arrangeTask(kind);
+            const write = capability(fixture, `clients.${kind}`);
+            const request = kind === "create"
+                ? { name: "홍길동", phone: "01012345678", serviceStatus: "waiting" }
+                : { ...input, targetVersion: version };
+            const planned = expect.objectContaining({
+                kind, values: expect.objectContaining({ serviceStatus: request.serviceStatus }),
+            });
+
+            await write.planAutomationImpact!(taskContext, request, "task-a");
+            if (kind === "create") await write.execute(taskContext, request);
+            else await write.executeApprovedTarget!(taskContext, request, version);
+
+            expect(automationImpact.planClientWrite).toHaveBeenCalledWith(scope.branchId, planned);
+            expect(automationImpact.planClientWriteInTransaction).toHaveBeenCalledWith(fixture.transaction, scope.branchId, planned);
+        });
+
+        it.each(["terminated", "waiting"])("fails before any write to %s if ClientService is absent", async (serviceStatus) => {
+            const fixture = setup(createHolidayCalendarStub(), { withoutClientService: true });
+            if (serviceStatus === "waiting") fixture.existingClient.serviceStatus = "terminated";
+            const rejected = capability(fixture).executeApprovedTarget!(context, { ...input, serviceStatus }, "approved-target");
+
+            await expect(rejected).rejects.toBeInstanceOf(AgentActionCertainFailureError);
+            expect(lock).not.toHaveBeenCalled();
+            expect(fixture.updateClient.executeApprovedTarget).not.toHaveBeenCalled();
+            expect(fixture.transaction.agent_action.updateMany).not.toHaveBeenCalled();
+        });
+    });
 
     describe("creating a client as terminated", () => {
         const context = {
@@ -1966,6 +2249,14 @@ describe("ClientWriteAgentCapabilitiesProvider", () => {
         } as const;
         // The default existing client is confirmed, with a 2024 period: its date-derived status is "completed".
         const unconfirmed = { bookingConfirmedAt: null, serviceStatus: "pre_booking" };
+        const lock = jest.mocked(lockServiceRecordWriteSet);
+        const revertScope = { branchId: "branch-a", clientId: 1 };
+        const revertLockCallOrder = (transaction: object) => {
+            const callIndex = lock.mock.calls.findIndex(([tx, scope]) =>
+                tx === transaction && scope.branchId === revertScope.branchId && scope.clientId === revertScope.clientId,
+            );
+            return lock.mock.invocationCallOrder[callIndex];
+        };
 
         type Setup = ReturnType<typeof setup>;
         type Entry = "inspect" | "execute" | "executeApprovedTarget";
@@ -2027,6 +2318,14 @@ describe("ClientWriteAgentCapabilitiesProvider", () => {
             await run(arranged, entry, { id: 1, serviceStatus: "waiting" });
 
             expect(writtenUpdates(arranged, entry)).toMatchObject({ serviceStatus: "completed" });
+            const write = entry === "execute" ? arranged.updateClient.execute : arranged.updateClient.executeApprovedTarget;
+            const revert = arranged.clientService.resolvePendingTerminationInTransaction;
+            expect(lock).toHaveBeenCalledWith(arranged.transaction, revertScope);
+            expect(revert).toHaveBeenCalledWith(
+                arranged.transaction, revertScope, "reverted", { userId: "user-a" }, expect.any(Date),
+            );
+            expect(revertLockCallOrder(arranged.transaction)).toBeLessThan(revert.mock.invocationCallOrder[0]!);
+            expect(revert.mock.invocationCallOrder[0]).toBeLessThan(write.mock.invocationCallOrder[0]!);
         });
 
         it.each(["execute", "executeApprovedTarget"] as const)("%s drops a serviceStatus equal to the effective one and treats null as the derived one (rows 2 and 3)", async (entry) => {
@@ -2042,14 +2341,53 @@ describe("ClientWriteAgentCapabilitiesProvider", () => {
             Object.assign(terminated.existingClient, { serviceStatus: "terminated" });
             await run(terminated, entry, { id: 1, serviceStatus: null });
             expect(writtenUpdates(terminated, entry)).toMatchObject({ serviceStatus: "completed" });
+            expect(terminated.clientService.resolvePendingTerminationInTransaction).toHaveBeenCalledTimes(1);
         });
 
-        it.each(["execute", "executeApprovedTarget"] as const)("%s keeps today's behaviour for terminated (row 10)", async (entry) => {
+        it("sends an approved terminated write to the core and refuses an unapproved write (row 10)", async () => {
             const arranged = setup();
+            const input = { id: 1, serviceStatus: "terminated" };
 
-            await run(arranged, entry, { id: 1, serviceStatus: "terminated" });
+            const unapproved = run(arranged, "execute", input);
+            await expect(unapproved).rejects.toBeInstanceOf(AgentActionCertainFailureError);
+            await expect(unapproved).rejects.toThrow("승인된 고객 정보로만 중단할 수 있어요.");
+            expect(arranged.prisma.$transaction).not.toHaveBeenCalled();
 
-            expect(writtenUpdates(arranged, entry)).toMatchObject({ serviceStatus: "terminated" });
+            await expect(run(arranged, "executeApprovedTarget", input)).resolves.toMatchObject({ status: "updated" });
+            expect(arranged.clientService.terminateInTransaction).toHaveBeenCalledTimes(1);
+            expect(arranged.updateClient.execute).not.toHaveBeenCalled();
+            expect(arranged.updateClient.executeApprovedTarget).not.toHaveBeenCalled();
+        });
+
+        it("execute refuses an unapproved termination that becomes new on the locked read", async () => {
+            const arranged = setup();
+            Object.assign(arranged.existingClient, { serviceStatus: "terminated" });
+            arranged.clientRepository.findByIdForUpdate.mockResolvedValueOnce({
+                ...arranged.existingClient, serviceStatus: "active",
+            });
+
+            const execution = run(arranged, "execute", { id: 1, serviceStatus: "terminated" });
+
+            await expect(execution).rejects.toBeInstanceOf(AgentActionCertainFailureError);
+            await expect(execution).rejects.toThrow("승인된 고객 정보로만 중단할 수 있어요.");
+            expect(arranged.clientRepository.findByIdForUpdate).toHaveBeenCalledWith("branch-a", 1, arranged.transaction);
+            expect(arranged.clientService.terminateInTransaction).not.toHaveBeenCalled();
+            expect(arranged.updateClient.execute).not.toHaveBeenCalled();
+        });
+
+        it("execute refuses a status update when the locked status differs from the earlier read", async () => {
+            const arranged = setup();
+            arranged.clientRepository.findByIdForUpdate.mockResolvedValueOnce({
+                ...arranged.existingClient, serviceStatus: "terminated",
+            });
+
+            const execution = run(arranged, "execute", { id: 1, serviceStatus: "waiting" });
+
+            await expect(execution).rejects.toBeInstanceOf(AgentActionCertainFailureError);
+            await expect(execution).rejects.toThrow("Client changed since the update was prepared");
+            expect(arranged.clientRepository.findByIdForUpdate).toHaveBeenCalledWith("branch-a", 1, arranged.transaction);
+            expect(arranged.clientService.resolvePendingTerminationInTransaction).not.toHaveBeenCalled();
+            expect(arranged.updateClient.execute).not.toHaveBeenCalled();
         });
 
         it("applies the same rule on the task-automation branch of executeApprovedTarget", async () => {
@@ -2073,6 +2411,7 @@ describe("ClientWriteAgentCapabilitiesProvider", () => {
                 setupResult.messageAutomationIntentService as never,
                 { planClientWriteInTransaction: jest.fn().mockResolvedValue(impact) } as never,
                 records as never,
+                undefined, undefined, undefined, undefined, setupResult.clientService as never,
             );
             const update = provider.getCapabilities().find((entry) => entry.meta.name === "clients.update")!;
             const taskContext = {
@@ -2092,6 +2431,13 @@ describe("ClientWriteAgentCapabilitiesProvider", () => {
             expect(setupResult.updateClient.executeApprovedTarget).toHaveBeenCalledWith(
                 "branch-a", 1, expect.objectContaining({ serviceStatus: "completed" }), "approved-target", transaction, expect.anything(),
             );
+            const revert = setupResult.clientService.resolvePendingTerminationInTransaction;
+            expect(lock).toHaveBeenCalledWith(transaction, revertScope);
+            expect(revert).toHaveBeenCalledWith(
+                transaction, revertScope, "reverted", { userId: "user-a" }, expect.any(Date),
+            );
+            expect(revertLockCallOrder(transaction)).toBeLessThan(revert.mock.invocationCallOrder[0]!);
+            expect(revert.mock.invocationCallOrder[0]).toBeLessThan(setupResult.updateClient.executeApprovedTarget.mock.invocationCallOrder[0]!);
         });
 
         describe("reconcile", () => {

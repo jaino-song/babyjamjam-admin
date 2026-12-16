@@ -61,6 +61,11 @@ import { MessageAutomationIntentService } from "application/services/message-aut
 import { CLIENT_AUTOMATION_IMPACT, type ClientAutomationImpactPort, type ClientAutomationWriteValues } from "domain/ports/client-automation-impact.port";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import type { KrBusinessDayCalendar } from "domain/utils/business-days";
+import { ClientService } from "application/services/client.service";
+import { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
+import { buildClientTerminationConfirmation } from "application/services/client-termination-confirmation";
+import { lockServiceRecordWriteSet } from "application/policies/service-record-write-lock.policy";
+import { CAPABILITY_CATALOG_BY_NAME } from "application/agent/capability-catalog";
 
 const DateOnlyInput = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
     const parsed = new Date(`${value}T00:00:00Z`);
@@ -320,6 +325,19 @@ type ClientStatusInputs = {
     endDate?: Date | null;
 };
 
+function isNewTermination(existing: ClientStatusInputs, updates: Pick<ClientAutomationWriteValues, "serviceStatus">): boolean {
+    // Normalization preserves an explicit terminated status, so we can reject
+    // mixed requests before normalizing their other fields.
+    return existing.serviceStatus !== SERVICE_STATUS.TERMINATED && updates.serviceStatus === SERVICE_STATUS.TERMINATED;
+}
+
+function assertStatusOnlyTermination(rawInput: unknown): void {
+    const requestedKeys = Object.keys(rawInput as UpdateClientInput);
+    if (requestedKeys.some((key) => key !== "id" && key !== "targetVersion" && key !== "serviceStatus")) {
+        throw new AgentActionCertainFailureError("중단은 다른 수정과 함께 저장할 수 없어요. 다른 수정을 먼저 저장한 뒤 중단해 주세요.");
+    }
+}
+
 @Injectable()
 @AgentCapabilityProvider()
 export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProviderContract {
@@ -343,6 +361,8 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
         @Optional() private readonly messageAutomationBranchLock?: MessageAutomationBranchLockService,
         @Optional() private readonly clientNoteService?: ClientNoteService,
         @Optional() private readonly configService?: ConfigService,
+        @Optional() private readonly clientService?: ClientService,
+        @Optional() private readonly clientEndDateChangeService?: ClientEndDateChangeService,
     ) {}
 
     getCapabilities(): CapabilityDefinition[] {
@@ -447,7 +467,7 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                 },
             },
             {
-                meta: { ...common, name: "clients.update", description: "Update an existing client after explicit approval", flagKey: "agent.capability.clients.update" },
+                meta: { ...common, name: "clients.update", version: CAPABILITY_CATALOG_BY_NAME.get("clients.update")!.version, description: "Update an existing client after explicit approval", flagKey: "agent.capability.clients.update" },
                 inputSchema: UpdateClientSchema,
                 outputSchema: ClientWriteOutputSchema,
                 formFields: CLIENT_UPDATE_FORM_FIELDS,
@@ -457,6 +477,13 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                     const existing = await this.findClient.execute(context.principal.branchId, input.id);
                     if (!existing || !input.targetVersion || clientAgentTargetVersion(existing) !== input.targetVersion) {
                         throw new Error("Automation target unavailable");
+                    }
+                    if (isNewTermination(existing, input)) {
+                        assertStatusOnlyTermination(rawInput);
+                        return this.automationImpact.planClientWrite(context.principal.branchId, {
+                            kind: "update", clientId: input.id,
+                            values: this.automationValues({ serviceStatus: SERVICE_STATUS.TERMINATED }),
+                        });
                     }
                     const calendar = await this.holidayCalendar.forBranch(context.principal.branchId, { fresh: true });
                     const values = normalizeClientUpdateInput(existing, input, calendar);
@@ -478,9 +505,22 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                 },
                 inspect: async (context, rawInput) => {
                     const input = UpdateClientSchema.parse(rawInput);
-                    assertAgentClientPhone(input.phone);
-                    const existing = await this.findClient.execute(context.principal.branchId, input.id);
-                    if (!existing) throw new AgentActionCertainFailureError("Client no longer exists");
+                    const { existing, terminating } = await this.readUpdateTarget(context, input, rawInput);
+                    const target = {
+                        targetVersion: clientAgentTargetVersion(existing),
+                        targetSnapshot: clientAgentTargetSnapshot(existing),
+                    };
+                    if (terminating) {
+                        const preview = await this.clientEndDateChangeService?.previewTermination(context.principal.branchId, existing.id, {
+                            actorUserId: context.principal.userId,
+                            now: new Date(),
+                        }).catch(() => {
+                            this.logger.warn("Could not preview the termination for the client update");
+                            return undefined;
+                        });
+                        const { title, lines } = buildClientTerminationConfirmation({ clientId: existing.id, clientName: existing.name, preview });
+                        return { ...target, title, summary: lines.join("\n") };
+                    }
                     const calendar = await this.holidayCalendar.forBranch(context.principal.branchId, { fresh: true });
                     const parsedUpdates = normalizeAgentClientWrite(() => normalizeClientUpdateInput(existing, input, calendar));
                     await validateClientWrite(this.prisma, this.clientRepository, context.principal.branchId, existing, parsedUpdates);
@@ -492,8 +532,7 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                         duration: requestedClientDurationChange(existing.duration, input.duration),
                     });
                     return {
-                        targetVersion: clientAgentTargetVersion(existing),
-                        targetSnapshot: clientAgentTargetSnapshot(existing),
+                        ...target,
                         summary: `${existing.name} 고객의 ${Object.keys(input).filter((key) => !["id", "targetVersion"].includes(key)).join(", ")} 항목을 변경합니다.`,
                     };
                 },
@@ -510,9 +549,8 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                 },
                 execute: async (context, rawInput) => {
                     const input = UpdateClientSchema.parse(rawInput);
-                    assertAgentClientPhone(input.phone);
-                    const existing = await this.findClient.execute(context.principal.branchId, input.id);
-                    if (!existing) throw new AgentActionCertainFailureError("Client no longer exists");
+                    const { existing, terminating } = await this.readUpdateTarget(context, input, rawInput);
+                    if (terminating) throw new AgentActionCertainFailureError("승인된 고객 정보로만 중단할 수 있어요.");
                     const { id, targetVersion, ...updates } = input;
                     void targetVersion;
                     const calendar = await this.holidayCalendar.forBranch(context.principal.branchId, { fresh: true });
@@ -528,7 +566,18 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                     try {
                         const branchId = context.principal.branchId;
                         const { client, before } = await this.withRecordLinkWrite(branchId, async (transaction) => {
-                            const before = await this.readRecordLinkStatusBeforeWrite(transaction, branchId, id, existing);
+                            const before = input.serviceStatus === undefined
+                                ? await this.readRecordLinkStatusBeforeWrite(transaction, branchId, id, existing)
+                                : await this.clientRepository.findByIdForUpdate(branchId, id, transaction);
+                            if (!before) throw new AgentActionCertainFailureError("Client no longer exists");
+                            if (isNewTermination(before, input)) {
+                                assertStatusOnlyTermination(rawInput);
+                                throw new AgentActionCertainFailureError("승인된 고객 정보로만 중단할 수 있어요.");
+                            }
+                            if (input.serviceStatus !== undefined && before.serviceStatus !== existing.serviceStatus) {
+                                throw new AgentActionCertainFailureError("Client changed since the update was prepared");
+                            }
+                            await this.revertTermination(transaction, context, before, parsedUpdates);
                             const contractInfoBefore = await readContractInfoInTransaction(transaction, id);
                             const client = await this.updateClient.execute(branchId, id, parsedUpdates, transaction, calendar)
                                 .catch(rethrowClientUpdateFailure);
@@ -560,21 +609,32 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                 },
                 executeApprovedTarget: async (context, rawInput, expectedTargetVersion) => {
                     const input = UpdateClientSchema.parse(rawInput);
-                    assertAgentClientPhone(input.phone);
-                    const existing = await this.findClient.execute(context.principal.branchId, input.id);
-                    if (!existing) throw new AgentActionCertainFailureError("Client no longer exists");
+                    const { existing, terminating } = await this.readUpdateTarget(context, input, rawInput);
                     const { id, targetVersion, ...updates } = input;
                     void targetVersion;
-                    const calendar = await this.holidayCalendar.forBranch(context.principal.branchId, { fresh: true });
-                    const parsedUpdates = normalizeAgentClientWrite(() => normalizeClientUpdateInput(existing, updates, calendar));
-                    await validateClientWrite(this.prisma, this.clientRepository, context.principal.branchId, existing, parsedUpdates);
+                    const calendar = terminating ? undefined : await this.holidayCalendar.forBranch(context.principal.branchId, { fresh: true });
+                    const parsedUpdates: Parameters<UpdateClientUsecase["executeApprovedTarget"]>[2] = calendar
+                        ? normalizeAgentClientWrite(() => normalizeClientUpdateInput(existing, updates, calendar))
+                        : { serviceStatus: SERVICE_STATUS.TERMINATED };
+                    const plannedServiceStatus = parsedUpdates.serviceStatus;
+                    if (!terminating) {
+                        await validateClientWrite(this.prisma, this.clientRepository, context.principal.branchId, existing, parsedUpdates);
+                    }
                     try {
                         const branchId = context.principal.branchId;
                         let before: ClientStatusInputs = existing;
                         let updatedClient = null as ClientStatusInputs | null;
                         const result = context.taskAutomation
-                            ? await this.executeTaskClientMutation(context, "clients.update", parsedUpdates, expectedTargetVersion, calendar)
+                            ? await this.executeTaskClientMutation(context, "clients.update", parsedUpdates, expectedTargetVersion, calendar, {
+                                existing, terminating, plannedServiceStatus,
+                            })
                             : await this.withRecordLinkWrite(branchId, async (transaction) => {
+                                if (terminating) {
+                                    await this.terminateClient(transaction, context, id, { expectedClientVersion: expectedTargetVersion });
+                                    const result = { id, name: existing.name, status: "updated" };
+                                    await recordAgentActionEffect(transaction, context, "clients.update", "client", id, result);
+                                    return result;
+                                }
                                 before = await this.readRecordLinkStatusBeforeWrite(transaction, branchId, id, existing);
                                 await validateClientServicePeriod(this.serviceRecordLifecycleService, {
                                     branchId,
@@ -583,6 +643,7 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                                     endDate: parsedUpdates.endDate,
                                     duration: requestedClientDurationChange(existing.duration, input.duration),
                                 }, transaction);
+                                await this.revertTermination(transaction, context, before, parsedUpdates);
                                 const contractInfoBefore = await readContractInfoInTransaction(transaction, id);
                                 const client = await this.updateClient.executeApprovedTarget(
                                     context.principal.branchId,
@@ -609,7 +670,11 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                         // artifact. The legacy refresh path is intentionally
                         // skipped so a declined task cannot rebuild assignment
                         // jobs outside the authority transaction.
-                        if (!context.taskAutomation) {
+                        if (!context.taskAutomation && terminating) {
+                            await this.triggerService?.syncClientRulesForClient(branchId, id, false).catch((error) => {
+                                this.logger.error(`Failed to sync client trigger rules: ${error}`);
+                            });
+                        } else if (!context.taskAutomation) {
                             await this.refreshEmployeeAssignmentJobsAfterProfileChange(
                                 context.principal.branchId,
                                 existing.id,
@@ -661,6 +726,16 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
         ];
     }
 
+    private async readUpdateTarget(context: AgentContext, input: UpdateClientInput, rawInput: unknown) {
+        if (input.serviceStatus !== SERVICE_STATUS.TERMINATED) assertAgentClientPhone(input.phone);
+        const existing = await this.findClient.execute(context.principal.branchId, input.id);
+        if (!existing) throw new AgentActionCertainFailureError("Client no longer exists");
+        const terminating = isNewTermination(existing, input);
+        if (terminating) assertStatusOnlyTermination(rawInput);
+        else if (input.serviceStatus === SERVICE_STATUS.TERMINATED) assertAgentClientPhone(input.phone);
+        return { existing, terminating };
+    }
+
     private withRecordLinkWrite<T>(branchId: string, work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
         return this.messageAutomationBranchLock
             ? this.messageAutomationBranchLock.runExclusive(branchId, work)
@@ -686,8 +761,53 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
     }
 
     private automationValues(values: ClientAutomationWriteValues): ClientAutomationWriteValues {
-        const { name, phone, type, startDate, endDate, duration, fullPrice, grant, actualPrice, areaId } = values;
-        return { name, phone, type, startDate, endDate, duration, fullPrice, grant, actualPrice, areaId };
+        const { name, phone, type, startDate, endDate, duration, fullPrice, grant, actualPrice, areaId, serviceStatus } = values;
+        return { name, phone, type, startDate, endDate, duration, fullPrice, grant, actualPrice, areaId, serviceStatus };
+    }
+
+    private requireClientService(): ClientService {
+        if (!this.clientService) throw new AgentActionCertainFailureError("고객 중단 처리를 사용할 수 없어요.");
+        return this.clientService;
+    }
+
+    private async terminateClient(
+        transaction: Prisma.TransactionClient,
+        context: AgentContext,
+        clientId: number,
+        options: { expectedClientVersion: string; messages?: "caller" },
+    ): Promise<void> {
+        const clientService = this.requireClientService();
+        const { branchId, userId } = context.principal;
+        const scope = { branchId, clientId };
+        const schedules = await transaction.employee_schedule.findMany({
+            where: scope,
+            select: { id: true, primaryEmployeeId: true, secondaryEmployeeId: true },
+            orderBy: { id: "asc" },
+        });
+        const scheduleIds = schedules.map(({ id }) => id);
+        await lockServiceRecordWriteSet(transaction, {
+            ...scope,
+            expectedScheduleIds: scheduleIds,
+            scheduleIds,
+            employeeIds: schedules.flatMap(({ primaryEmployeeId, secondaryEmployeeId }) => [primaryEmployeeId, secondaryEmployeeId]),
+        });
+        const result = await clientService.terminateInTransaction(transaction, scope, { userId }, new Date(), options);
+        if (result.alreadyTerminated) throw new AgentActionCertainFailureError("이미 중단된 고객이에요.");
+    }
+
+    private async revertTermination(
+        transaction: Prisma.TransactionClient,
+        context: AgentContext,
+        before: ClientStatusInputs,
+        updates: ClientAutomationWriteValues,
+    ): Promise<void> {
+        if (before.serviceStatus !== SERVICE_STATUS.TERMINATED
+            || updates.serviceStatus === undefined || updates.serviceStatus === SERVICE_STATUS.TERMINATED) return;
+        const clientService = this.requireClientService();
+        const { branchId, userId } = context.principal;
+        const scope = { branchId, clientId: before.id };
+        await lockServiceRecordWriteSet(transaction, scope);
+        await clientService.resolvePendingTerminationInTransaction(transaction, scope, "reverted", { userId }, new Date());
     }
 
     /**
@@ -704,6 +824,11 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
         updates: ClientAutomationWriteValues,
         expectedTargetVersion?: string,
         calendar?: KrBusinessDayCalendar,
+        updateTarget?: {
+            existing: ClientStatusInputs & { name: string };
+            terminating: boolean;
+            plannedServiceStatus: ClientAutomationWriteValues["serviceStatus"];
+        },
     ): Promise<Record<string, unknown>> {
         const artifact = context.taskAutomation;
         const records = this.automationRecords;
@@ -720,7 +845,8 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                 context,
                 artifact,
                 async (transaction): Promise<AgentAutomationTaskMutation> => {
-                    const impact = await this.planTaskAutomationImpact(transaction, context, artifact, updates);
+                    const planningValues = updateTarget ? { ...updates, serviceStatus: updateTarget.plannedServiceStatus } : updates;
+                    const impact = await this.planTaskAutomationImpact(transaction, context, artifact, planningValues);
                     const reviewedImpact = canonicalTaskAutomationImpact(artifact.impact);
                     if (agentBindingHash(impact) !== agentBindingHash(reviewedImpact)) {
                         throw new AgentActionCertainFailureError("Automation changed; review the latest task question");
@@ -736,38 +862,49 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                             calendar,
                         );
                     } else {
-                        if (!artifact.targetClientId || !expectedTargetVersion) {
+                        if (!updateTarget || artifact.targetClientId !== updateTarget.existing.id || !expectedTargetVersion) {
                             throw new AgentActionCertainFailureError("The approved customer target is unavailable");
                         }
-                        await validateClientServicePeriod(this.serviceRecordLifecycleService, {
-                            branchId,
-                            clientId: artifact.targetClientId,
-                            startDate: updates.startDate,
-                            endDate: updates.endDate,
-                            duration: updates.duration,
-                        }, transaction);
-                        const before = this.serviceRecordLinkService?.recordClientTransitionInTransaction
-                            ? await this.clientRepository.findByIdForUpdate(branchId, artifact.targetClientId, transaction) : null;
-                        contractInfoBefore = await readContractInfoInTransaction(transaction, artifact.targetClientId);
-                        const updated = await this.updateClient.executeApprovedTarget(
-                            context.principal.branchId,
-                            artifact.targetClientId,
-                            updates as unknown as Parameters<UpdateClientUsecase["executeApprovedTarget"]>[2],
-                            expectedTargetVersion,
-                            transaction,
-                            calendar,
-                        ).catch(rethrowClientUpdateFailure);
-                        client = updated;
-                        if (before) {
-                            // Persist the exit even when the task declined SMS, so a later
-                            // sweep cannot turn that decision into an automatic send.
-                            await this.serviceRecordLinkService?.recordClientTransitionInTransaction(
-                                transaction, branchId, updated.id, before, allowRecovery,
-                            );
-                            if (allowRecovery) recoveryTransition = { before, after: updated };
+                        if (updateTarget.terminating) {
+                            await this.terminateClient(transaction, context, artifact.targetClientId, {
+                                expectedClientVersion: expectedTargetVersion,
+                                messages: "caller",
+                            });
+                            client = updateTarget.existing;
+                        } else {
+                            await validateClientServicePeriod(this.serviceRecordLifecycleService, {
+                                branchId,
+                                clientId: artifact.targetClientId,
+                                startDate: updates.startDate,
+                                endDate: updates.endDate,
+                                duration: updates.duration,
+                            }, transaction);
+                            const before = this.serviceRecordLinkService?.recordClientTransitionInTransaction
+                                ? await this.clientRepository.findByIdForUpdate(branchId, artifact.targetClientId, transaction) : null;
+                            await this.revertTermination(transaction, context, before ?? updateTarget.existing, updates);
+                            contractInfoBefore = await readContractInfoInTransaction(transaction, artifact.targetClientId);
+                            const updated = await this.updateClient.executeApprovedTarget(
+                                context.principal.branchId,
+                                artifact.targetClientId,
+                                updates as unknown as Parameters<UpdateClientUsecase["executeApprovedTarget"]>[2],
+                                expectedTargetVersion,
+                                transaction,
+                                calendar,
+                            ).catch(rethrowClientUpdateFailure);
+                            client = updated;
+                            if (before) {
+                                // Persist the exit even when the task declined SMS, so a later
+                                // sweep cannot turn that decision into an automatic send.
+                                await this.serviceRecordLinkService?.recordClientTransitionInTransaction(
+                                    transaction, branchId, updated.id, before, allowRecovery,
+                                );
+                                if (allowRecovery) recoveryTransition = { before, after: updated };
+                            }
                         }
                     }
-                    await this.serviceRecordLifecycleService.ensureAllForClient(client.id, transaction, calendar);
+                    if (!updateTarget?.terminating) {
+                        await this.serviceRecordLifecycleService.ensureAllForClient(client.id, transaction, calendar);
+                    }
                     if (contractInfoBefore) {
                         await recordContractInfoChangeInTransaction(
                             transaction, this.clientNoteService, this.configService, branchId, client.id,
