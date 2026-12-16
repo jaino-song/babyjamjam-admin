@@ -16,7 +16,7 @@ jest.mock("next/navigation", () => ({
 jest.mock("@/hooks/useVoucherData", () => ({
     useAvailableClientAreas: () => ({ data: [] }),
     useOutOfPocketPriceInfos: () => ({ data: mockPrices }),
-    useVoucherPriceInfos: () => ({ data: [] }),
+    useVoucherPriceInfos: (type: string) => ({ data: type === voucherPrice.type ? [voucherPrice] : [] }),
     useVoucherYears: () => ({ data: [2026, 2027] }),
 }));
 jest.mock("@/stores/client-dialog-store", () => {
@@ -32,6 +32,7 @@ const mockGet = jest.mocked(api.get);
 const mockPatch = jest.mocked(api.patch);
 const mockPost = jest.mocked(api.post);
 const mockPrices = [{ id: 1, duration: 10, fullPrice: "2100000" }];
+const voucherPrice = { id: 2, type: "D가1형", duration: "10", fullPrice: "2100000", grant: "1200000", actualPrice: "900000" };
 const client: Client = {
     id: 2, name: "중단 테스트", birthday: "1990-01-01", dueDate: "2026-11-30",
     address: "인천시", phone: "01012345678", voucherClient: false, duration: 10,
@@ -143,6 +144,31 @@ describe("client form termination", () => {
         expect(screen.getByText(mixed)).toBeVisible();
         fireEvent.change(name, { target: { value: client.name } });
         expect(screen.queryByText(mixed)).not.toBeInTheDocument();
+    });
+
+    it("blocks a baby-count draft edit mixed with termination underneath the status select", async () => {
+        mockGet.mockImplementation(async (url) => ({ data: url === "/employees" ? [] : { exists: false } }));
+        const babies = [1, 2, 3].map((ordinal) => ({ babyId: `baby-${ordinal}`, ordinal }));
+        await openForm({
+            ...client, type: voucherPrice.type, voucherClient: true, voucherIssuanceYear: 2026,
+            grant: voucherPrice.grant, actualPrice: voucherPrice.actualPrice,
+            fetalConfirmation: "CONFIRMED", fetalType: "SEVERE_TRIPLETS_PLUS", babyCount: 3,
+            babies, historicalMaxOrdinal: 3, allocationVersion: "allocation-1",
+            primaryEmployee: { id: 11, name: "테스트 제공인력" }, providers: [{ slot: 0, employeeId: 11 }],
+            babyAssignments: babies.map((baby) => ({ ...baby, providerSlot: 0 })),
+        });
+        const count = screen.getByRole("spinbutton", { name: "실제 아기 수" });
+        expect(count).toHaveValue(3);
+        fireEvent.change(count, { target: { value: "4" } });
+        expect(count).toHaveValue(4);
+        requestTermination();
+
+        const message = screen.getByText(mixed);
+        expect(message).toBeVisible();
+        expect(status()).toHaveAccessibleDescription(mixed);
+        expect(status().compareDocumentPosition(message) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(mockPost).not.toHaveBeenCalled();
+        expect(mockPatch).not.toHaveBeenCalled();
     });
 
     it("loads one bodyless preview, disables approval while loading and shows the settlement estimate in order", async () => {
@@ -300,5 +326,20 @@ describe("client form termination", () => {
         expect(screen.getByLabelText(/이름/)).toHaveValue("다른 고객");
         expect(onClose).not.toHaveBeenCalled();
         expect(onSuccess).not.toHaveBeenCalled();
+    });
+
+    it("drops a late PATCH failure after the form changes clients", async () => {
+        let rejectPatch!: (reason: unknown) => void;
+        mockPatch.mockReturnValueOnce(new Promise((_, reject) => { rejectPatch = reject; }));
+        const { show } = await openForm();
+        requestTermination();
+        const { approve } = await readyConfirmation();
+        fireEvent.click(approve);
+        await waitFor(() => expect(mockPatch).toHaveBeenCalledTimes(1));
+
+        show({ current: { ...client, id: 3, name: "다른 고객" } });
+        await act(async () => { rejectPatch(problem("REQUEST_CONFLICT")); });
+        expect(screen.getByLabelText(/이름/)).toHaveValue("다른 고객");
+        expect(screen.queryByText(PROBLEM_CATALOG.REQUEST_CONFLICT.detail["ko-KR"])).not.toBeInTheDocument();
     });
 });
