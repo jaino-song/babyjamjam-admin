@@ -31,7 +31,7 @@ import { EFORMSIGN_CLIENT_REPOSITORY, type EformsignApiDocumentResponse } from "
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { EformsignBackfillAlreadyRunningError, EformsignBackfillLockService } from "infrastructure/locking/eformsign-backfill-lock.service";
 
-import { createClientWriteRecorder } from "../utils/client-write-recorder";
+import { createClientWriteRecorder, expectNoLoggerWarningsOrErrors } from "../utils/client-write-recorder";
 import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
 import { createSchedulerLeaseMock } from "../utils/mocks/scheduler-lease.mock";
 
@@ -546,9 +546,9 @@ describe("EformsignDocReconcileSchedulerService with completed contracts", () =>
             }).compile();
             const execute = jest.spyOn(module.get(BackfillEformsignDocsUsecase), "execute");
 
-            await module.get(EformsignDocReconcileSchedulerService).reconcileDocuments();
-            // Let unawaited writes reach the recorder before checking it.
-            await new Promise<void>((resolve) => setImmediate(resolve));
+            await expectNoLoggerWarningsOrErrors(() =>
+                module.get(EformsignDocReconcileSchedulerService).reconcileDocuments(),
+            );
 
             expect(execute).toHaveBeenCalledTimes(1);
             await expect(execute.mock.results[0]?.value).resolves.toMatchObject({ fetched: 1, updated: 1, failed: 0 });

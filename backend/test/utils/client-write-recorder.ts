@@ -1,3 +1,4 @@
+import { Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 
 import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
@@ -14,6 +15,29 @@ type UpdateArgs = ReadArgs & { data: Row };
 type ClientWrite = { via: string; args: unknown };
 type ClientRow = Parameters<typeof ClientMapper.toDomain>[0];
 
+export async function expectNoLoggerWarningsOrErrors<T>(run: () => Promise<T>): Promise<T> {
+    const logs: { level: "warn" | "error"; args: unknown[] }[] = [];
+    const spies = [Logger.prototype, Logger].flatMap((logger) =>
+        (["warn", "error"] as const).map((level) =>
+            jest.spyOn(logger, level).mockImplementation((...args: unknown[]) => {
+                logs.push({ level, args });
+            }),
+        ),
+    );
+
+    try {
+        const result = await run();
+        // Let unawaited writes reach the recorder before checking the run.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        // A swallowed error can make a failed write attempt look like no write.
+        expect(logs).toEqual([]);
+        return result;
+    } finally {
+        for (const spy of spies) spy.mockRestore();
+    }
+}
+
 function prototypeMethods(prototype: object): string[] {
     return Object.getOwnPropertyNames(prototype).filter((name) =>
         name !== "constructor" && typeof Object.getOwnPropertyDescriptor(prototype, name)?.value === "function",
@@ -25,6 +49,7 @@ export function createClientWriteRecorder(
     storedContract: Row & { id: number },
 ) {
     const clientRow = {
+        ...Object.fromEntries(Object.values(Prisma.ClientScalarFieldEnum).map((field) => [field, null])),
         name: "Test Customer",
         address: "Test Address",
         phone: "010-0000-0000",
