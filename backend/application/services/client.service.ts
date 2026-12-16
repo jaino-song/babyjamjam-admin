@@ -4,6 +4,7 @@ import type { StartDateChangeMode } from "@babyjamjam/shared/types/start-date-ch
 import { BadRequestException, ConflictException, Injectable, Inject, InternalServerErrorException, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { Prisma } from "@prisma/client";
+import { isUUID } from "class-validator";
 import { assertAuthorityPointerWrite, AuthorityConflictError, discoverAuthorityClientIds } from "infrastructure/database/utils/eformsign-contract-authority";
 import { randomUUID } from "node:crypto";
 import {
@@ -174,6 +175,23 @@ import {
 } from "./client-allocation.service";
 import { legacyRecordBindingConflict, proveLegacyRecordBinding, type LegacyRecordBinding } from "./client-legacy-record-binding";
 import { getKstCalendarDate } from "application/services/message-trigger-recipes";
+import { buildTerminationSnapshot, nextTerminationMidnight } from "application/policies/client-termination-snapshot.policy";
+import { clientAgentTargetVersion } from "application/usecases/client/client-agent-target";
+import { ClientTargetVersionMismatchError } from "application/usecases/client/update-client.usecase";
+import {
+    appendTerminationRequestedMarker,
+    appendTerminationResolutionMarker,
+    isTerminationPending,
+    readLatestTerminationState,
+    readTerminationSnapshotSource,
+    readTerminationWindowSource,
+    type TerminationRequestedMarker,
+    type TerminationScope,
+    type TerminationWindow,
+} from "infrastructure/database/utils/client-termination-latch";
+import { cancelTerminatedClientAutomaticJobsInTransaction } from "./client-termination-message-cancel";
+import { resolveServiceRecordCaseTarget } from "./service-record-case-target";
+import { hasConflictingUnboundCaseHistory } from "./service-record-token.service";
 
 const FILTER_DAYS_THRESHOLD = 7;
 // 071 (a reviewer rejection, 계약-04) is deliberately absent: the document is live — a later 070/072
@@ -3228,122 +3246,168 @@ export class ClientService {
         });
     }
 
-    /**
-     * Terminate a client's service (manual status change)
-     * Sets serviceStatus to 'terminated' and ends the service immediately
-     * @param clientId - The client ID
-     * @param reason - Optional termination reason for logging
-     * @param actorUserId - Who terminated, recorded on a contract-info note
-     */
+    private async readTerminationWindow(
+        tx: Prisma.TransactionClient,
+        scope: TerminationScope,
+    ): Promise<TerminationWindow> {
+        const schedule = await readTerminationWindowSource(tx, scope);
+        if (!schedule) return null;
+
+        // Match currentProvider's owner and phone checks on the still-live schedule.
+        const acceptsEmployee = (employee: typeof schedule.primaryEmployee) =>
+            employee.branchId === scope.branchId && employee.deletedAt === null && /\d/.test(employee.phone ?? "");
+        const owners = schedule.recordBabyAssignments;
+        const employeeIds = new Set(owners
+            .filter(({ employee, baby }) => acceptsEmployee(employee) && baby.recordCase?.finalizedAt === null)
+            .map(({ employeeId }) => employeeId));
+
+        const employeeId = schedule.primaryEmployeeId;
+        if (!employeeIds.has(employeeId) && acceptsEmployee(schedule.primaryEmployee)) {
+            const target = await resolveServiceRecordCaseTarget(tx, scope);
+            if (target.kind === "resolved" && target.babyId === null) {
+                const [owner, otherOwner] = owners;
+                const permitsUnbound = target.babyCount === null || (
+                    target.babyCount === 1 && owner && !otherOwner && owner.employeeId === employeeId
+                    && !await hasConflictingUnboundCaseHistory(tx, {
+                        ...scope, scheduleId: schedule.id, employeeId, babyId: owner.babyId,
+                    })
+                );
+                if (permitsUnbound) {
+                    const serviceCase = await tx.service_record_case.findFirst({
+                        where: { ...scope, id: target.caseId },
+                        select: { finalizedAt: true },
+                    });
+                    if (serviceCase?.finalizedAt === null) employeeIds.add(employeeId);
+                }
+            }
+        }
+
+        return { scheduleId: schedule.id, employeeIds: [...employeeIds].sort((a, b) => a - b) };
+    }
+
+    /** The caller holds the branch and service-record write-set locks. */
+    async terminateInTransaction(
+        tx: Prisma.TransactionClient,
+        scope: TerminationScope,
+        actor: { userId: string | null },
+        now: Date,
+        options: { messages?: "core" | "caller"; expectedClientVersion?: string; reason?: string } = {},
+    ): Promise<{ alreadyTerminated: true } | { alreadyTerminated: false; marker: TerminationRequestedMarker }> {
+        const { branchId, clientId } = scope;
+        const before = await this.clientRepository.findByIdForUpdate(branchId, clientId, tx);
+        if (!before) {
+            throw new NotFoundException(clientCodeOnlyProblemBody("RESOURCE_NOT_FOUND", "고객을 찾을 수 없습니다."));
+        }
+        if (options.expectedClientVersion !== undefined && options.expectedClientVersion !== clientAgentTargetVersion(before)) {
+            throw new ClientTargetVersionMismatchError();
+        }
+        if (before.serviceStatus === SERVICE_STATUS.TERMINATED) return { alreadyTerminated: true };
+
+        const window = await this.readTerminationWindow(tx, scope);
+        const source = await readTerminationSnapshotSource(tx, scope);
+        if (!source) {
+            throw new NotFoundException(clientCodeOnlyProblemBody("RESOURCE_NOT_FOUND", "고객을 찾을 수 없습니다."));
+        }
+        const snapshot = buildTerminationSnapshot(source.client, source.schedules);
+        const stampedScheduleIds = source.schedules.filter(({ terminatedAt }) => terminatedAt === null).map(({ id }) => id);
+
+        await tx.client.updateMany({
+            where: { id: clientId, branchId },
+            data: { serviceStatus: SERVICE_STATUS.TERMINATED },
+        });
+        await this.serviceRecordLinkService?.recordClientTransitionInTransaction?.(tx, branchId, clientId, before);
+        if (this.agentAutomationRecordStore) {
+            const schedules = await tx.employee_schedule.findMany({
+                where: scope, select: { id: true }, orderBy: { id: "asc" },
+            });
+            const ordinaryMutationId = randomUUID();
+            await this.agentAutomationRecordStore.appendScheduleWriteFence(tx, {
+                ...scope, mutationId: ordinaryMutationId, scheduleIds: schedules.map(({ id }) => id),
+            });
+        }
+
+        const caseRows = await tx.service_record_case.findMany({
+            where: scope,
+            select: { id: true, status: true, version: true, requiredSessionCount: true },
+            orderBy: { id: "asc" },
+        });
+        const cases = caseRows.map(({ id, status, version, requiredSessionCount }) => ({ id, status, version, count: requiredSessionCount }));
+        await tx.employee_schedule.updateMany({
+            where: { ...scope, replaced: false, terminatedAt: null },
+            data: { terminatedAt: now },
+        });
+        await this.serviceRecordLifecycleService?.markTerminated(clientId, tx, branchId);
+        if (options.messages !== "caller") {
+            await cancelTerminatedClientAutomaticJobsInTransaction(tx, scope, now);
+        }
+
+        const marker = await appendTerminationRequestedMarker(tx, scope, {
+            actorUserId: isUUID(actor.userId ?? "") ? actor.userId : null,
+            terminatedAt: now, closesAt: nextTerminationMidnight(now), window, stampedScheduleIds, snapshot, cases,
+        });
+        return { alreadyTerminated: false, marker };
+    }
+
     async terminateService(
-        branchid: string,
+        branchId: string,
         clientId: number,
         reason?: string,
         actorUserId?: string | null,
-    ): Promise<ClientEntity> {
-        const client = await this.findClientByIdUsecase.execute(branchid, clientId);
+    ) {
+        const client = await this.findClientByIdUsecase.execute(branchId, clientId);
         if (!client) {
             throw new NotFoundException(clientCodeOnlyProblemBody("RESOURCE_NOT_FOUND", "고객을 찾을 수 없습니다."));
         }
-        this.logger.log(
-            `Terminating service for client ${clientId}` +
-            (reason ? `: ${reason}` : "")
-        );
+        this.logger.log(`Terminating service for client ${clientId}` + (reason ? `: ${reason}` : ""));
 
-        // Update the client, mark schedules, and advance the service-record
-        // case in one owning transaction. Passing the transaction through the
-        // update usecase avoids a nested root transaction while locks are held.
-        const terminationAt = new Date();
-        const kstToday = getKstCalendarDate(terminationAt, 0);
-        const startDate = client.startDate?.toISOString().slice(0, 10);
-        const terminationEndDate = new Date(startDate && startDate > kstToday ? startDate : kstToday);
-        const ordinaryMutationId = randomUUID();
-        // SAVED computation (the update re-derives the persisted duration):
-        // read the branch calendar before the transaction opens, never inside
-        // it, so the locked client row does not wait on a second pooled
-        // connection.
-        const calendar = await this.holidayCalendar.forBranch(branchid, { fresh: true });
-        const updatedClient = await this.withRecordLinkWrite(branchid, async (transaction) => {
-            const schedules = transaction.employee_schedule?.findMany
-                ? await transaction.employee_schedule.findMany({
-                    where: { clientId, branchId: branchid },
-                    select: {
-                        id: true,
-                        primaryEmployeeId: true,
-                        secondaryEmployeeId: true,
-                    },
-                    orderBy: { id: "asc" },
-                })
-                : [];
-            await lockServiceRecordWriteSet(transaction, {
-                branchId: branchid,
-                clientId,
-                expectedScheduleIds: schedules.map((schedule) => schedule.id),
-                scheduleIds: schedules.map((schedule) => schedule.id),
-                employeeIds: schedules.flatMap((schedule) => [
-                    schedule.primaryEmployeeId,
-                    schedule.secondaryEmployeeId,
-                ]),
+        const scope = { branchId, clientId };
+        const result = await this.withRecordLinkWrite(branchId, async (tx) => {
+            const schedules = await tx.employee_schedule.findMany({
+                where: scope,
+                select: { id: true, primaryEmployeeId: true, secondaryEmployeeId: true },
+                orderBy: { id: "asc" },
             });
-            await this.agentAutomationRecordStore?.appendScheduleWriteFence(transaction, {
-                branchId: branchid,
-                clientId,
-                mutationId: ordinaryMutationId,
-                scheduleIds: schedules.map((schedule) => schedule.id),
+            const scheduleIds = schedules.map(({ id }) => id);
+            await lockServiceRecordWriteSet(tx, {
+                ...scope,
+                expectedScheduleIds: scheduleIds,
+                scheduleIds,
+                employeeIds: schedules.flatMap(({ primaryEmployeeId, secondaryEmployeeId }) => [primaryEmployeeId, secondaryEmployeeId]),
             });
-            // Revalidate after the client and dependent rows are locked. The
-            // initial existence lookup is only a fast preflight.
-            await this.serviceRecordLifecycleService?.validatePeriodChange({
-                branchId: branchid,
-                clientId,
-                endDate: terminationEndDate,
-            }, transaction);
-            const before = this.serviceRecordLinkService?.recordClientTransitionInTransaction
-                ? await this.clientRepository.findByIdForUpdate(branchid, clientId, transaction) : null;
-            // Termination moves the end date, a contract field: a completed
-            // contract gets the same note as an edit-form change.
-            const contractInfoBefore = this.clientNoteService
-                ? await this.readContractInfoInTransaction(transaction, clientId) ?? client : null;
-            const updated = await this.updateClientUsecase.execute(branchid, clientId, {
-                serviceStatus: SERVICE_STATUS.TERMINATED,
-                endDate: terminationEndDate,
-            }, transaction, calendar);
-            if (before) await this.serviceRecordLinkService?.recordClientTransitionInTransaction(transaction, branchid, clientId, before);
-            if (contractInfoBefore) {
-                await this.recordContractInfoChangeInTransaction(
-                    transaction, branchid, clientId, contractInfoBefore, actorUserId,
-                );
-            }
-            const snapshot = (await loadClientAllocations(transaction, branchid, [clientId])).get(clientId);
-            const currentSchedule = snapshot?.employeeSchedules[0];
-            if (currentSchedule) await closeScheduleAllocation(transaction, { branchId: branchid, clientId }, currentSchedule.id);
-            await transaction.employee_schedule.updateMany({
-                where: { clientId, branchId: branchid, replaced: false, terminatedAt: null },
-                data: { terminatedAt: terminationAt },
-            });
-            await this.serviceRecordLifecycleService?.markTerminated(clientId, transaction, branchid);
-            return updated;
+            return this.terminateInTransaction(tx, scope, { userId: actorUserId ?? null }, new Date(), { reason });
         });
-        if (this.triggerService) {
-            await this.triggerService.syncClientRulesForClient(branchid, clientId, false).catch((error) => {
+        if (!result.alreadyTerminated && this.triggerService) {
+            await this.triggerService.syncClientRulesForClient(branchId, clientId, false).catch((error) => {
                 this.logger.error(`Failed to sync client trigger rules: ${error}`);
             });
         }
 
-        // Also mark the current schedules as terminated. This records the termination
-        // on its own column rather than overwriting end_date: the contracted period
-        // stays readable, and a service terminated before it started can no longer
-        // produce start_date > end_date. Readers that ask "is this assignment live"
-        // filter on terminatedAt, not on the dates.
-        // Revoke any outstanding service-record links for this client's active assignments
-        const activeSchedules = await this.prismaService.employee_schedule.findMany({
-            where: { clientId, branchId: branchid, replaced: false },
-            select: { id: true },
-        });
-        for (const activeSchedule of activeSchedules) {
-            await this.revokeServiceRecordLinkAfterCommit(clientId, activeSchedule.id);
+        const updated = await this.findClientByIdUsecase.execute(branchId, clientId);
+        if (!updated) {
+            throw new NotFoundException(clientCodeOnlyProblemBody("RESOURCE_NOT_FOUND", "고객을 찾을 수 없습니다."));
         }
-        return this.attachAllocation(branchid, updatedClient);
+        return this.attachUpdatedClient(branchId, updated);
+    }
+
+    /** Close a pending marker under the caller's client write lock. */
+    async resolvePendingTerminationInTransaction(
+        tx: Prisma.TransactionClient,
+        scope: TerminationScope,
+        reason: "reverted" | "superseded",
+        actor: { userId: string | null },
+        now: Date,
+    ): Promise<boolean> {
+        const state = await readLatestTerminationState(tx, scope);
+        if (!isTerminationPending(state)) return false;
+
+        const { id, stampedScheduleIds } = state.requested;
+        for (const scheduleId of stampedScheduleIds) {
+            await closeScheduleAllocation(tx, scope, scheduleId);
+        }
+        await appendTerminationResolutionMarker(tx, { ...scope, id }, {
+            kind: "skipped", reason, actorUserId: isUUID(actor.userId ?? "") ? actor.userId : null, createdAt: now,
+        });
+        return true;
     }
 
     /**
