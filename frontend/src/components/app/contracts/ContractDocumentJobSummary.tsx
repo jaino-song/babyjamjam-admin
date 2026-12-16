@@ -19,8 +19,8 @@ export function ContractDocumentJobSummary({ job, "data-component": base }: Cont
 
   return (
     <div data-component={base} data-slot="job-detail-summary" data-source-component="ContractDocumentJobSummary" className="flex items-center gap-3">
-      <Avatar data-component={sub("avatar")} data-slot="job-detail-avatar" aria-hidden="true" className="h-12 w-12 rounded-[16px] border border-v3-border">
-        <AvatarFallback className="rounded-[16px] bg-v3-primary-light text-v3-primary">
+      <Avatar data-component={sub("avatar")} data-slot="job-detail-avatar" aria-hidden="true" className="h-12 w-12 rounded-[calc(16px*var(--glint-ui-scale,1))] border border-v3-border">
+        <AvatarFallback className="rounded-[calc(16px*var(--glint-ui-scale,1))] bg-v3-primary-light text-v3-primary">
           <FileText className="size-5" />
         </AvatarFallback>
       </Avatar>

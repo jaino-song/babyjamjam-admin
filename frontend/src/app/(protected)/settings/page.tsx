@@ -169,7 +169,7 @@ export default function SettingsPage() {
             <ContentPaper variant="v3">
               <div data-component="desktop_settings_sections_profile_profile-header" className="mb-4 flex items-center gap-3">
                 <div data-component="desktop_settings_sections_profile_profile-header_profile-icon" className="flex items-center justify-center w-10 h-10 rounded-xl bg-[hsl(var(--v3-primary))]/10">
-                  <UserKeyIcon size={20} className="text-[hsl(var(--v3-primary))]" />
+                  <UserKeyIcon className="size-[calc(20px*var(--glint-ui-scale,1))] text-[hsl(var(--v3-primary))]" />
                 </div>
                 <div data-component="desktop_settings_sections_profile_profile-header_profile-title-group">
                   <h2 className="text-lg font-bold text-foreground">계정</h2>
@@ -179,7 +179,7 @@ export default function SettingsPage() {
               <Separator className="mb-6" />
 
               <div data-component="desktop_settings_sections_profile_profile-summary-wrap" className="flex justify-center">
-                <div data-component="desktop_settings_sections_profile_profile-summary-wrap_profile-summary" className="mb-6 flex w-full flex-col gap-5 rounded-[24px] bg-[hsl(var(--v3-bg))] p-5 lg:w-1/2">
+                <div data-component="desktop_settings_sections_profile_profile-summary-wrap_profile-summary" className="mb-6 flex w-full flex-col gap-5 rounded-[calc(24px*var(--glint-ui-scale,1))] bg-[hsl(var(--v3-bg))] p-5 lg:w-1/2">
                   {authUserQuery.isError && authUserQuery.data === undefined ? (
                     <QueryErrorState
                       dataComponent="desktop_settings_sections_profile_profile-summary-wrap_profile-summary_load-error"
@@ -266,7 +266,7 @@ export default function SettingsPage() {
             <ContentPaper variant="v3">
               <div data-component="desktop_settings_sections_notifications_notifications-header" className="mb-4 flex items-center gap-3">
                 <div data-component="desktop_settings_sections_notifications_notifications-header_notifications-icon" className="flex items-center justify-center w-10 h-10 rounded-xl bg-amber-500/10">
-                  <Bell size={20} className="text-amber-500" />
+                  <Bell className="size-[calc(20px*var(--glint-ui-scale,1))] text-amber-500" />
                 </div>
                 <div data-component="desktop_settings_sections_notifications_notifications-header_notifications-title-group">
                   <h2 className="text-lg font-bold text-foreground">알림</h2>
@@ -354,7 +354,7 @@ export default function SettingsPage() {
             <ContentPaper variant="v3">
               <div data-component="desktop_settings_sections_theme_theme-header" className="mb-4 flex items-center gap-3">
                 <div data-component="desktop_settings_sections_theme_theme-header_theme-icon" className="flex items-center justify-center w-10 h-10 rounded-xl bg-violet-500/10">
-                  <Palette size={20} className="text-violet-500" />
+                  <Palette className="size-[calc(20px*var(--glint-ui-scale,1))] text-violet-500" />
                 </div>
                 <div data-component="desktop_settings_sections_theme_theme-header_theme-title-group">
                   <h2 className="text-lg font-bold text-foreground">테마</h2>
@@ -373,7 +373,7 @@ export default function SettingsPage() {
             <ContentPaper variant="v3">
               <div data-component="desktop_settings_sections_security_security-header" className="mb-4 flex items-center gap-3">
                 <div data-component="desktop_settings_sections_security_security-header_security-icon" className="flex items-center justify-center w-10 h-10 rounded-xl bg-red-500/10">
-                  <Shield size={20} className="text-red-500" />
+                  <Shield className="size-[calc(20px*var(--glint-ui-scale,1))] text-red-500" />
                 </div>
                 <div data-component="desktop_settings_sections_security_security-header_security-title-group">
                   <h2 className="text-lg font-bold text-foreground">보안</h2>

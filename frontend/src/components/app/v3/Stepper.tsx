@@ -334,7 +334,7 @@ export function Stepper({
           ref={measurementRef}
           aria-hidden="true"
           className={cn(
-            "pointer-events-none invisible fixed -left-[9999px] top-0 flex items-start",
+            "pointer-events-none invisible fixed -left-[calc(9999px*var(--glint-ui-scale,1))] top-0 flex items-start",
             tokens.root,
             className,
           )}

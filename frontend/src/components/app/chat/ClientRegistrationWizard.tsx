@@ -597,7 +597,7 @@ export function ClientRegistrationWizard({
     };
 
     return (
-        <div data-component="desktop_chat_page_wizard-registration" className="flex flex-col" style={{ minHeight: WIZARD_MIN_HEIGHT_PX }}>
+        <div data-component="desktop_chat_page_wizard-registration" className="flex flex-col" style={{ minHeight: `calc(${WIZARD_MIN_HEIGHT_PX}px*var(--glint-ui-scale,1))` }}>
             <div className="mb-4">
                 <h3 className="text-base font-bold mb-1">
                     산모 등록

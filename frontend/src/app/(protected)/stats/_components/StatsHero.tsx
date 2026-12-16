@@ -55,7 +55,7 @@ export function StatsHero({
         data-component={`${dataComponent}_banner`}
         aria-label={ariaLabel}
         className={cn(
-          "relative overflow-hidden rounded-[24px] p-7",
+          "relative overflow-hidden rounded-[calc(24px*var(--glint-ui-scale,1))] p-7",
           "bg-gradient-to-br from-v3-primary via-v3-primary to-blue-700",
           "shadow-v3"
         )}

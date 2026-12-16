@@ -55,7 +55,7 @@ const SKELETON_ICON_BG = [
 function ErrorState({ onRetry }: { onRetry: () => void }) {
   return (
     <div className="p-8 text-center space-y-3">
-      <div className="w-12 h-12 mx-auto rounded-[18px] bg-[hsl(355,40%,94%)] flex items-center justify-center">
+      <div className="w-12 h-12 mx-auto rounded-[calc(18px*var(--glint-ui-scale,1))] bg-[hsl(355,40%,94%)] flex items-center justify-center">
         <AlertTriangle className="w-6 h-6 text-[hsl(355,36%,45%)]" />
       </div>
       <p className="text-[calc(0.9rem*var(--glint-ui-text-scale,1))] font-bold text-v3-dark">
@@ -67,7 +67,7 @@ function ErrorState({ onRetry }: { onRetry: () => void }) {
       <button
         type="button"
         onClick={onRetry}
-        className="inline-flex items-center justify-center rounded-[12px] border border-[hsla(355,36%,45%,0.25)] bg-[hsl(355,40%,94%)] px-3 py-2 text-[calc(0.73rem*var(--glint-ui-text-scale,1))] font-bold text-[hsl(355,36%,45%)] transition hover:-translate-y-0.5"
+        className="inline-flex items-center justify-center rounded-[calc(12px*var(--glint-ui-scale,1))] border border-[hsla(355,36%,45%,0.25)] bg-[hsl(355,40%,94%)] px-3 py-2 text-[calc(0.73rem*var(--glint-ui-text-scale,1))] font-bold text-[hsl(355,36%,45%)] transition hover:-translate-y-0.5"
       >
         다시 시도
       </button>
@@ -175,7 +175,7 @@ export function RecentActivitiesPanel({
                     <>
                       <div
                         className={cn(
-                          "w-11 h-11 rounded-[14px] flex items-center justify-center shrink-0",
+                          "w-11 h-11 rounded-[calc(14px*var(--glint-ui-scale,1))] flex items-center justify-center shrink-0",
                           iconBgClass,
                         )}
                       >
@@ -235,7 +235,7 @@ export function RecentActivitiesPanel({
       {hasMore && !onLoadMore ? (
         <Link
           href={viewAllHref}
-          className="inline-flex w-full items-center justify-center gap-2 rounded-[14px] border border-v3-border bg-v3-dim-white px-3 py-[11px] text-[calc(0.75rem*var(--glint-ui-text-scale,1))] font-bold text-v3-primary transition hover:-translate-y-0.5 hover:border-v3-primary/30 hover:bg-v3-primary-light"
+          className="inline-flex w-full items-center justify-center gap-2 rounded-[calc(14px*var(--glint-ui-scale,1))] border border-v3-border bg-v3-dim-white px-3 py-[calc(11px*var(--glint-ui-scale,1))] text-[calc(0.75rem*var(--glint-ui-text-scale,1))] font-bold text-v3-primary transition hover:-translate-y-0.5 hover:border-v3-primary/30 hover:bg-v3-primary-light"
         >
           {viewAllLabel} <span aria-hidden="true">→</span>
         </Link>

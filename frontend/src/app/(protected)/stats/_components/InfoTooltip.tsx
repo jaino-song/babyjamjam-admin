@@ -53,7 +53,7 @@ export function InfoTooltip({
         <TooltipContent
           side={side}
           align="start"
-          className="max-w-[280px] whitespace-pre-line bg-v3-text/95 text-white border-transparent text-[calc(0.75rem*var(--glint-ui-text-scale,1))] leading-snug font-medium"
+          className="max-w-[calc(280px*var(--glint-ui-scale,1))] whitespace-pre-line bg-v3-text/95 text-white border-transparent text-[calc(0.75rem*var(--glint-ui-text-scale,1))] leading-snug font-medium"
         >
           {text}
         </TooltipContent>

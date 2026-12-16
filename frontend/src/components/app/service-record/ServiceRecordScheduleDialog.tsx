@@ -479,7 +479,7 @@ export function ServiceRecordScheduleDialog({
                     </>
                 )}
                 footer={(
-                    <div className="ml-auto flex w-full flex-col-reverse gap-2 sm:w-[300px] sm:flex-row sm:justify-end">
+                    <div className="ml-auto flex w-full flex-col-reverse gap-2 sm:w-[calc(300px*var(--glint-ui-scale,1))] sm:flex-row sm:justify-end">
                         <Button
                             type="button"
                             variant="neutral"
@@ -559,7 +559,7 @@ export function ServiceRecordScheduleDialog({
                                             key={key}
                                             data-component={`${content}_section-service-days_options_${key}`}
                                             className={cn(
-                                                "flex min-h-11 items-center justify-between gap-3 rounded-[11px] border-[1.35px] border-v3-border bg-white py-2 pl-3.5 pr-2.5",
+                                                "flex min-h-11 items-center justify-between gap-3 rounded-[calc(11px*var(--glint-ui-scale,1))] border-[1.35px] border-v3-border bg-white py-2 pl-3.5 pr-2.5",
                                                 checked && "border-v3-primary/35",
                                             )}
                                         >
@@ -589,7 +589,7 @@ export function ServiceRecordScheduleDialog({
                                 >
                                     <span data-component={`${content}_section-calendar_controls_count`} className="flex items-center gap-2">
                                         {t(locale, `${TEXT}.session-count`)}
-                                        <span className="inline-flex h-[34px] items-center rounded-[10px] bg-v3-dim-white px-2.5">
+                                        <span className="inline-flex h-[calc(34px*var(--glint-ui-scale,1))] items-center rounded-[calc(10px*var(--glint-ui-scale,1))] bg-v3-dim-white px-2.5">
                                             {progress.requiredCount}
                                         </span>
                                     </span>
@@ -597,7 +597,7 @@ export function ServiceRecordScheduleDialog({
                                         type="button"
                                         variant="neutral"
                                         size="sm"
-                                        className="ml-auto h-[34px] rounded-[10px] text-xs"
+                                        className="ml-auto h-[calc(34px*var(--glint-ui-scale,1))] rounded-[calc(10px*var(--glint-ui-scale,1))] text-xs"
                                         data-component={`${content}_section-calendar_controls_revert`}
                                         disabled={!interactive}
                                         onClick={handleRevert}

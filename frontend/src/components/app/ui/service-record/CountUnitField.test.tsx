@@ -97,7 +97,7 @@ describe("CountUnitField", () => {
     expect(box).toHaveClass(
       "flex",
       "h-[calc(38px*var(--glint-ui-scale,1))]",
-      "rounded-[13px]",
+      "rounded-[calc(13px*var(--glint-ui-scale,1))]",
       "border-[1.35px]",
     );
     expect(box).not.toHaveClass("flex-col", "flex-wrap");

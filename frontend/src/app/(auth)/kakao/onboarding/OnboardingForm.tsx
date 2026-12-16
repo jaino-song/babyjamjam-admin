@@ -233,7 +233,7 @@ export function OnboardingForm({
             title={title}
             subtitle={subtitle}
             className={PANEL_CLASS_NAME}
-            contentClassName="gap-[18px]"
+            contentClassName="gap-[calc(18px*var(--glint-ui-scale,1))]"
         >
             {challenge ? <LinkVerificationStep data-component="desktop_auth_kakao-onboarding_link-verification" onRestart={() => setChallenge(null)} onVerify={async (code) => {
                 const result = await verifyKakaoLink(challenge, code);
@@ -248,7 +248,7 @@ export function OnboardingForm({
                 </div>
             )}
 
-            <form ref={formRef} onSubmit={handleSubmit} className="flex flex-col gap-[14px]" data-component="desktop_auth_kakao-onboarding_form">
+            <form ref={formRef} onSubmit={handleSubmit} className="flex flex-col gap-[calc(14px*var(--glint-ui-scale,1))]" data-component="desktop_auth_kakao-onboarding_form">
                 <FormField
                     label="이메일"
                     type="email"

@@ -81,6 +81,30 @@ const CSS_QUOTED_OR_ESCAPED = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\\[
 const DOCS_SCALE_NAME = /--(?:radius-(?:xs|sm|md|lg|xl|2xl)|text-(?:2xs|xs|sm|md|base|lg|xl|2xl|3xl))/.source;
 const CSS_NUMBER = /[+-]?(?:\d*\.\d+|\d+)/.source;
 const LENGTH = new RegExp(`^(${CSS_NUMBER})(px|rem)$`);
+const DESKTOP_BOX_FAMILIES = new Set(`
+  w h size min-w min-h max-w max-h basis
+  p px py pt pr pb pl ps pe m mx my mt mr mb ml ms me
+  gap gap-x gap-y space-x space-y
+  inset inset-x inset-y top right bottom left start end
+  scroll-m scroll-mx scroll-my scroll-mt scroll-mr scroll-mb scroll-ml
+  scroll-p scroll-px scroll-py scroll-pt scroll-pr scroll-pb scroll-pl indent
+  rounded rounded-t rounded-r rounded-b rounded-l rounded-s rounded-e
+  rounded-tl rounded-tr rounded-br rounded-bl rounded-ss rounded-se rounded-ee rounded-es
+`.trim().split(/\s+/));
+const DESKTOP_BOX_PROPERTY = /^(?:(?:(?:min|max)-)?(?:width|height)|(?:padding|margin|inset)(?:-[a-z-]+)?|(?:row-|column-)?gap|top|right|bottom|left|border(?:-[a-z-]+)?-radius)$/;
+const DESKTOP_CSS_EXEMPTIONS = [
+  { selector: /^:root$/, reason: "Root design tokens." },
+  { selector: /^\.dark$/, reason: "Dark theme design tokens." },
+  { selector: (value) => value.startsWith(DESKTOP_SCALE_SELECTOR), reason: "Pinned desktop scale and first-paint rules." },
+  { selector: /\[data-layout\s*=\s*(['"])mobile\1\s*\]/, reason: "Desktop app's mobile layout." },
+  { selector: /^\[data-chat-workspace-controls\]/, reason: "Chat controls retain readable text and 44px hit areas." },
+  { selector: /^\.chat-workspace\s+\[data-slot="chat-workspace-(?:agent-message|user-text|assistant-prose)"\]/, reason: "Chat conversation text stays at design size." },
+  { selector: /\.markdown-content(?![\w-])/, reason: "Markdown renders only in chat." },
+  { selector: /::-webkit-scrollbar(?:-[a-z-]+)?\b/, reason: "Scrollbar geometry stays at design size." },
+  { atRule: /^@theme\b/, reason: "Tailwind theme token definitions." },
+  { atRule: /^@(?:-webkit-)?keyframes\b/, reason: "Animation keyframes." },
+  { atRule: mobileOnlyMedia, reason: "The desktop scale is 1 below 768px." },
+];
 const HIT_AREA_FAMILY = /(?:min-[hw]|[hw]|size)/.source;
 const HIT_AREA_SPACING_UTILITY = new RegExp(`^!?(${HIT_AREA_FAMILY})-11!?[;,)]*$`);
 const HSL_COMPONENTS = new RegExp(
@@ -300,6 +324,32 @@ function cssBlocks(css, selector, parent = { bodyStart: 0, end: css.length }) {
     blocks.push({ bodyStart: parent.bodyStart + bodyStart, end: parent.bodyStart + end, nested });
   }
   return blocks;
+}
+
+function* nestedCssDeclarations(css) {
+  const pattern = new RegExp(`${CSS_QUOTED_OR_ESCAPED}|[{};()[\\]]`, "g");
+  const blocks = [];
+  let start = 0;
+  let depth = 0;
+  for (const { 0: token, index } of css.matchAll(pattern)) {
+    if (token === "(" || token === "[") depth++;
+    if (token === ")" || token === "]") depth--;
+    if (depth !== 0) continue;
+
+    if (token === "{") {
+      blocks.push(css.slice(start, index).trim());
+    } else if (token === ";" || token === "}") {
+      const declaration = css.slice(start, index).trim().match(/^([a-z][a-z-]*)\s*:\s*([\s\S]+)$/i);
+      if (declaration && blocks.some((header) => !header.startsWith("@"))) {
+        const [, property, value] = declaration;
+        yield { context: [...blocks], property: property.toLowerCase(), value };
+      }
+      if (token === "}") blocks.pop();
+    } else {
+      continue;
+    }
+    start = index + 1;
+  }
 }
 
 function desktopCoarseScaleBlocks(css) {
@@ -599,7 +649,7 @@ function desktopUtility(token) {
   return { family, value, pseudoElement };
 }
 
-function* desktopUtilityLists(source, file) {
+function* desktopUtilityLists(source, file, script) {
   if (file.endsWith(".css")) {
     for (const [, list] of source.matchAll(/@apply\s+([^;{}]+)/g)) yield list;
     for (const [literal] of source.matchAll(new RegExp(CSS_QUOTED_OR_ESCAPED, "g"))) {
@@ -608,7 +658,6 @@ function* desktopUtilityLists(source, file) {
     return;
   }
 
-  const script = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
   function visit(node) {
     if (ts.isStringLiteral(node) || ts.isTemplateLiteralToken(node)) lists.push(node.text);
     ts.forEachChild(node, visit);
@@ -616,6 +665,21 @@ function* desktopUtilityLists(source, file) {
   const lists = [];
   visit(script);
   yield* lists;
+}
+
+function checkDesktopIconSizes(script, file, errors) {
+  function visit(node) {
+    if (ts.isJsxAttribute(node) && ts.isIdentifier(node.name) && node.name.text === "size" &&
+        node.initializer && ts.isJsxExpression(node.initializer)) {
+      let expression = node.initializer.expression;
+      while (expression && ts.isParenthesizedExpression(expression)) expression = expression.expression;
+      if (expression && ts.isNumericLiteral(expression)) {
+        errors.push(`Check 3: Fixed ${node.getText(script)} in ${file} must use a class with ${DESKTOP_SCALE_VAR}.`);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(script);
 }
 
 function checkDesktopUtilities(sources, errors) {
@@ -627,8 +691,10 @@ function checkDesktopUtilities(sources, errors) {
   const scaledHitLength = /^calc\((?:44px|2\.75rem)\*var\(--glint-ui-touch-scale,1\)\)$/;
   const typeHint = /[a-z-]+:/.source;
   const leadingTypeHint = new RegExp(`^${typeHint}`, "i");
+  const fixedLengthCandidate = `(?:${typeHint})?${CSS_NUMBER}(?:px|rem)\\]`;
   const candidate = new RegExp(
-    `(?:text|leading|tracking)-\\[(?:(?:${typeHint})?${CSS_NUMBER}(?:px|rem)\\]|[^\\]\\r\\n]*${boxScale.source})|` +
+    `(?:text|leading|tracking)-\\[(?:${fixedLengthCandidate}|[^\\]\\r\\n]*${boxScale.source})|` +
+    `(?:${[...DESKTOP_BOX_FAMILIES].join("|")})-\\[${fixedLengthCandidate}|` +
     `${HIT_AREA_FAMILY}-\\[[^\\]\\r\\n]*${hitLength.source}|:!?${HIT_AREA_FAMILY}-11(?![\\w.-])`,
     "i",
   );
@@ -637,19 +703,25 @@ function checkDesktopUtilities(sources, errors) {
     if (retiredScale.test(source) && retiredScale.test(withoutComments(source, file))) {
       errors.push(`Check 3: --v3-ui-scale is retired in ${file}.`);
     }
-    if (!candidate.test(source)) continue;
-    const text = file.endsWith(".css") ? withoutComments(source) : source;
-    for (const list of desktopUtilityLists(text, file)) {
+    const css = file.endsWith(".css");
+    const hasUtility = candidate.test(source);
+    const hasJsxSize = /\.(?:jsx|tsx)$/.test(file) && /\bsize\s*=\s*\{/.test(source);
+    if (!hasUtility && !hasJsxSize) continue;
+    const script = css ? undefined : ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
+    if (hasJsxSize) checkDesktopIconSizes(script, file, errors);
+    if (!hasUtility) continue;
+    for (const list of desktopUtilityLists(css ? withoutComments(source) : source, file, script)) {
       for (const [token] of list.matchAll(/\S+/g)) {
         if (!candidate.test(token)) continue;
         const utility = desktopUtility(token);
         if (!utility) continue;
         const { family, value, pseudoElement } = utility;
+        const unhinted = value.replace(leadingTypeHint, "");
         if (textFamilies.has(family)) {
           if (boxScale.test(value)) {
             errors.push(`Check 3: ${token} in ${file} must use ${DESKTOP_BODY_SCALE_VAR} for text.`);
           }
-          if (family !== "tracking" && LENGTH.test(value.replace(leadingTypeHint, ""))) {
+          if (family !== "tracking" && LENGTH.test(unhinted)) {
             errors.push(`Check 3: Fixed ${token} in ${file} must use ${DESKTOP_BODY_SCALE_VAR}.`);
           }
         }
@@ -657,10 +729,68 @@ function checkDesktopUtilities(sources, errors) {
           const length = value.replace(/_/g, "");
           if (hitLength.test(length) && !scaledHitLength.test(length)) {
             errors.push(`Check 3: 44px hit area ${token} in ${file} must use ${DESKTOP_TOUCH_SCALE_VAR}.`);
+            continue;
           }
+        }
+        if (DESKTOP_BOX_FAMILIES.has(family) && Math.abs(lengthInPixels(unhinted.toLowerCase())) >= 3) {
+          errors.push(`Check 3: Fixed ${token} in ${file} must use ${DESKTOP_SCALE_VAR}.`);
         }
       }
     }
+  }
+}
+
+function mobileOnlyMedia(header) {
+  if (!/^@media\s/i.test(header)) return false;
+  return [...selectors(header.replace(/^@media\s+/i, ""))].every((query) => {
+    if (/^not\b|\bor\b/i.test(query)) return false;
+    return query.split(/\s+and\s+/i).some((term) => {
+      const limit = term.match(/^\(\s*max-width\s*:\s*([^()\s]+)\s*\)$/i)?.[1];
+      return lengthInPixels(limit?.toLowerCase()) < 768;
+    });
+  });
+}
+
+function matchesCssExemption(pattern, value) {
+  return typeof pattern === "function" ? pattern(value) : pattern.test(value);
+}
+
+function* cssValueTerms(value) {
+  const pattern = new RegExp(`${CSS_QUOTED_OR_ESCAPED}|[()\\s/]`, "g");
+  let start = 0;
+  let parentheses = 0;
+  for (const { 0: token, index } of value.matchAll(pattern)) {
+    if (token === "(") parentheses++;
+    if (token === ")") parentheses--;
+    if (parentheses === 0 && /^[\s/]$/.test(token)) {
+      if (start < index) yield value.slice(start, index);
+      start = index + 1;
+    }
+  }
+  if (start < value.length) yield value.slice(start);
+}
+
+function checkDesktopCssLengths({ css, file }, errors) {
+  for (const { context, property, value } of nestedCssDeclarations(css)) {
+    const plainValue = value.replace(/\s*!\s*important\s*$/i, "").trim().toLowerCase();
+    const text = property === "font-size" || property === "line-height";
+    const fixed = text ? LENGTH.test(plainValue) :
+      DESKTOP_BOX_PROPERTY.test(property) && [...cssValueTerms(plainValue)].some((term) =>
+        Math.abs(lengthInPixels(term)) >= 3,
+      );
+    if (!fixed) continue;
+
+    const exempt = context.some((header) => header.startsWith("@")
+      ? DESKTOP_CSS_EXEMPTIONS.some(({ atRule }) => atRule && matchesCssExemption(atRule, header))
+      : [...selectors(header)].every((selector) => DESKTOP_CSS_EXEMPTIONS.some((entry) =>
+        entry.selector && matchesCssExemption(entry.selector, selector),
+      )),
+    );
+    if (exempt) continue;
+
+    const scale = text ? DESKTOP_BODY_SCALE_VAR : DESKTOP_SCALE_VAR;
+    const location = context.map((header) => header.replace(/\s+/g, " ")).join(" > ");
+    errors.push(`Check 3: Fixed ${property}: ${value} in ${location} in ${file} must use ${scale}.`);
   }
 }
 
@@ -986,6 +1116,7 @@ export function validateDesignTokens({ sources }) {
   checkDesktopFirstPaint(apps[0], errors);
   checkScaleWriters(apps[0], sources, errors);
   checkDesktopUtilities(sources, errors);
+  checkDesktopCssLengths(apps[0], errors);
   checkBackground(apps, errors);
   checkDocsReferences(docsSources, errors);
   checkScale(apps, sources, errors);

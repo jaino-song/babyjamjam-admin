@@ -58,7 +58,7 @@ const VariableSuggestionList = forwardRef<VariableSuggestionListHandle, Variable
         return (
             <div
                 data-component="desktop_my-templates_variable-suggestion"
-                className="max-h-64 min-w-[200px] overflow-y-auto rounded-lg border border-v3-border bg-white p-1 shadow-[0_12px_36px_hsla(214,50%,20%,0.12)]"
+                className="max-h-64 min-w-[calc(200px*var(--glint-ui-scale,1))] overflow-y-auto rounded-lg border border-v3-border bg-white p-1 shadow-[0_12px_36px_hsla(214,50%,20%,0.12)]"
             >
                 {items.length === 0 ? (
                     <p className="px-3 py-2 text-xs text-v3-text-muted">일치하는 변수가 없습니다</p>

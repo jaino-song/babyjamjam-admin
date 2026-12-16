@@ -18,12 +18,12 @@ describe("CompactDateSelect", () => {
     );
 
     expect(container.querySelector('[data-slot="select-trigger"]')).toHaveClass(
-      "w-[4.75rem]",
+      "w-[calc(4.75rem*var(--glint-ui-scale,1))]",
       "justify-between",
     );
     expect(document.body.querySelector('[data-slot="select-content"]')).toHaveClass(
-      "!min-w-[4.75rem]",
-      "w-[4.75rem]",
+      "!min-w-[calc(4.75rem*var(--glint-ui-scale,1))]",
+      "w-[calc(4.75rem*var(--glint-ui-scale,1))]",
     );
     expect(document.body.querySelector('[data-slot="select-item"][data-state="checked"]')).toHaveClass(
       "data-[state=checked]:!bg-[hsl(var(--v3-primary))]",

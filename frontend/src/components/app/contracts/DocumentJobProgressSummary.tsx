@@ -47,7 +47,7 @@ export function DocumentJobProgressSummary({ job, action, retryAction, secondary
   const centerColor = view.state === "done" ? "bg-status-success-fg text-white" : view.state === "error" ? "bg-status-danger-fg text-white" : view.state === "waiting" ? "bg-white text-v3-primary" : "bg-white text-v3-text-muted";
   return <section data-component={base} data-slot="job-progress-section" data-source-component="DocumentJobProgressSummary" className="flex w-full flex-col items-center gap-5 py-2">
     <div data-component={sub("hero")} data-slot="progress-hero" className="flex flex-col items-center gap-2.5 text-center">
-      <div data-component={sub("hero_ring")} data-slot="progress-ring" data-state={view.state} className="relative h-[84px] w-[84px] shrink-0"
+      <div data-component={sub("hero_ring")} data-slot="progress-ring" data-state={view.state} className="relative h-[calc(84px*var(--glint-ui-scale,1))] w-[calc(84px*var(--glint-ui-scale,1))] shrink-0"
         role={percent === undefined ? "status" : "progressbar"} aria-label={view.title}
         aria-valuenow={percent} aria-valuemin={percent === undefined ? undefined : 0} aria-valuemax={percent === undefined ? undefined : 100} aria-valuetext={percent === undefined ? undefined : view.title}>
         <svg data-component={sub("hero_ring_svg")} data-slot="progress-ring-svg" viewBox="0 0 84 84" width="84" height="84" aria-hidden="true" className="absolute inset-0 -rotate-90 overflow-visible fill-none">
@@ -55,8 +55,8 @@ export function DocumentJobProgressSummary({ job, action, retryAction, secondary
           <circle data-component={sub("hero_ring_svg_arc")} data-slot="progress-arc" cx="42" cy="42" r="40" strokeWidth="5" strokeLinecap="round"
             strokeDasharray={circumference} strokeDashoffset={percent === undefined ? circumference : circumference * (1 - percent / 100)} strokeOpacity={percent === undefined ? 0 : 1} className={`stroke-current ${arcColor}`} />
         </svg>
-        <div data-component={sub("hero_ring_center")} data-slot="progress-center" className={`absolute inset-[12px] grid place-items-center rounded-full shadow-v3 ${centerColor}`}>
-          <Icon data-component={sub("hero_ring_center_icon")} aria-hidden="true" size={24} strokeWidth={view.state === "done" || view.state === "error" ? 3 : 2} />
+        <div data-component={sub("hero_ring_center")} data-slot="progress-center" className={`absolute inset-[calc(12px*var(--glint-ui-scale,1))] grid place-items-center rounded-full shadow-v3 ${centerColor}`}>
+          <Icon data-component={sub("hero_ring_center_icon")} aria-hidden="true" className="size-[calc(24px*var(--glint-ui-scale,1))]" strokeWidth={view.state === "done" || view.state === "error" ? 3 : 2} />
         </div>
       </div>
       <h3 data-component={sub("hero_title")} data-slot="progress-title" aria-live="polite" className={`text-[calc(17px*var(--glint-ui-text-scale,1))] font-bold leading-[1.375] ${view.state === "error" ? "text-status-danger-fg" : "text-v3-dark"}`}>{view.title}</h3>

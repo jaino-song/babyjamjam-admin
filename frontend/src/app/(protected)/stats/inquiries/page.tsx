@@ -166,7 +166,7 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
       <Block name="desktop_stats-inquiries_page_daily">
         <div
           data-component="desktop_stats-inquiries_page_daily_card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-4">
             <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">일별 상담 신청 ({statsPeriodLabel(period)})</h3>
@@ -189,7 +189,7 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
             </p>
           ) : (
             <>
-              <div className="flex items-end gap-1.5 h-[160px]">
+              <div className="flex items-end gap-1.5 h-[calc(160px*var(--glint-ui-scale,1))]">
                 {selectedRange.map((p, i) => {
                   const pct = (p.count / maxDaily) * 100;
                   const isToday = i === period - 1;
@@ -222,7 +222,7 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
         {/* Hourly today */}
         <div
           data-component="desktop_stats-inquiries_page_breakdown_hourly-card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-3">
             <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">오늘 시간대별</h3>
@@ -240,7 +240,7 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
             </p>
           ) : (
             <>
-              <div className="flex items-end gap-[3px] h-[110px]">
+              <div className="flex items-end gap-[calc(3px*var(--glint-ui-scale,1))] h-[calc(110px*var(--glint-ui-scale,1))]">
                 {hourly.map((p) => {
                   const pct = (p.count / maxHourly) * 100;
                   const currentHour = new Date().getHours();
@@ -275,7 +275,7 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
         {isOwner && (
           <div
             data-component="desktop_stats-inquiries_page_breakdown_branch-card"
-            className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+            className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
           >
             <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-3">
               <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">지점별 분포 ({statsPeriodLabel(period)})</h3>
@@ -295,7 +295,7 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
               <div className="space-y-2">
                 {byBranch.slice(0, 6).map((b) => (
                   <div key={b.branchSlug} className="flex items-center gap-3">
-                    <span className="w-[120px] truncate text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-medium">
+                    <span className="w-[calc(120px*var(--glint-ui-scale,1))] truncate text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-medium">
                       {b.branchSlug}
                     </span>
                     <div className="flex-1 h-5 rounded-md bg-v3-dim-white overflow-hidden">
@@ -318,7 +318,7 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
       <Block name="desktop_stats-inquiries_page_recent">
         <div
           data-component="desktop_stats-inquiries_page_recent_card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-3">
             <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">최근 상담 신청</h3>
@@ -359,7 +359,7 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
                       #{r.distinctId}
                     </td>
                     <td className="px-3 py-3">{r.branchSlug ?? "—"}</td>
-                    <td className="px-3 py-3 truncate max-w-[260px]">
+                    <td className="px-3 py-3 truncate max-w-[calc(260px*var(--glint-ui-scale,1))]">
                       {r.pathname ?? "—"}
                       {r.source ? ` · ${r.source}` : ""}
                     </td>

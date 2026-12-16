@@ -395,7 +395,7 @@ function InfoRowsCard({
               <Skeleton
                 className={cn(
                   "bg-v3-border/70",
-                  row.label === "주소" ? "h-10 w-[78%] rounded-[12px]" : "h-4 rounded-full",
+                  row.label === "주소" ? "h-10 w-[78%] rounded-[calc(12px*var(--glint-ui-scale,1))]" : "h-4 rounded-full",
                   row.label !== "주소" && ([
                     "w-24",
                     "w-20",
@@ -708,7 +708,7 @@ export default function ContractsPage() {
   if (authError) {
     return (
       <div data-component="desktop_contracts_error" className="p-[calc(24px*var(--glint-ui-scale,1))]">
-        <div data-component="desktop_contracts_error_banner" className="rounded-[18px] bg-v3-burgundy-light p-[calc(24px*var(--glint-ui-scale,1))] text-center text-v3-burgundy">
+        <div data-component="desktop_contracts_error_banner" className="rounded-[calc(18px*var(--glint-ui-scale,1))] bg-v3-burgundy-light p-[calc(24px*var(--glint-ui-scale,1))] text-center text-v3-burgundy">
           {authError
             ? "인증에 실패했어요. 페이지를 새로고침 해 주세요."
             : "문서를 불러오는데 실패했어요."}
@@ -872,7 +872,7 @@ export default function ContractsPage() {
                       avatar={
                         <div
                           data-component="desktop_contracts_page_sections_section-content_maternity-section_split-layout_creation-session_detail-panel_avatar"
-                          className="flex h-[calc(48px*var(--glint-ui-scale,1))] w-[calc(48px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[16px] bg-v3-primary-light text-v3-primary"
+                          className="flex h-[calc(48px*var(--glint-ui-scale,1))] w-[calc(48px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[calc(16px*var(--glint-ui-scale,1))] bg-v3-primary-light text-v3-primary"
                         >
                           <Send className="h-[calc(20px*var(--glint-ui-scale,1))] w-[calc(20px*var(--glint-ui-scale,1))]" />
                         </div>
@@ -1033,7 +1033,7 @@ export default function ContractsPage() {
                   title="제공인력 계약 목록"
                   subtitle="아직 준비중입니다"
                   avatar={
-                    <div className="flex h-[calc(48px*var(--glint-ui-scale,1))] w-[calc(48px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[16px] bg-v3-primary-light text-v3-primary">
+                    <div className="flex h-[calc(48px*var(--glint-ui-scale,1))] w-[calc(48px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[calc(16px*var(--glint-ui-scale,1))] bg-v3-primary-light text-v3-primary">
                       <Briefcase className="h-[calc(20px*var(--glint-ui-scale,1))] w-[calc(20px*var(--glint-ui-scale,1))]" />
                     </div>
                   }
@@ -1045,7 +1045,7 @@ export default function ContractsPage() {
                   title="제공인력 계약서"
                   subtitle="아직 준비중입니다"
                   avatar={
-                    <div className="flex h-[calc(48px*var(--glint-ui-scale,1))] w-[calc(48px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[16px] bg-v3-primary-light text-v3-primary">
+                    <div className="flex h-[calc(48px*var(--glint-ui-scale,1))] w-[calc(48px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[calc(16px*var(--glint-ui-scale,1))] bg-v3-primary-light text-v3-primary">
                       <Briefcase className="h-[calc(20px*var(--glint-ui-scale,1))] w-[calc(20px*var(--glint-ui-scale,1))]" />
                     </div>
                   }
@@ -1066,7 +1066,7 @@ export default function ContractsPage() {
                   title="전자문서 목록"
                   subtitle="아직 준비중입니다"
                   avatar={
-                    <div className="flex h-[calc(48px*var(--glint-ui-scale,1))] w-[calc(48px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[16px] bg-v3-primary-light text-v3-primary">
+                    <div className="flex h-[calc(48px*var(--glint-ui-scale,1))] w-[calc(48px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[calc(16px*var(--glint-ui-scale,1))] bg-v3-primary-light text-v3-primary">
                       <FileText className="h-[calc(20px*var(--glint-ui-scale,1))] w-[calc(20px*var(--glint-ui-scale,1))]" />
                     </div>
                   }
@@ -1078,7 +1078,7 @@ export default function ContractsPage() {
                   title="전자문서"
                   subtitle="아직 준비중입니다"
                   avatar={
-                    <div className="flex h-[calc(48px*var(--glint-ui-scale,1))] w-[calc(48px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[16px] bg-v3-primary-light text-v3-primary">
+                    <div className="flex h-[calc(48px*var(--glint-ui-scale,1))] w-[calc(48px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[calc(16px*var(--glint-ui-scale,1))] bg-v3-primary-light text-v3-primary">
                       <FileText className="h-[calc(20px*var(--glint-ui-scale,1))] w-[calc(20px*var(--glint-ui-scale,1))]" />
                     </div>
                   }
@@ -1099,7 +1099,7 @@ export default function ContractsPage() {
                   title="알림 설정"
                   subtitle="아직 준비중입니다"
                   avatar={
-                    <div className="flex h-[calc(48px*var(--glint-ui-scale,1))] w-[calc(48px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[16px] bg-v3-primary-light text-v3-primary">
+                    <div className="flex h-[calc(48px*var(--glint-ui-scale,1))] w-[calc(48px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[calc(16px*var(--glint-ui-scale,1))] bg-v3-primary-light text-v3-primary">
                       <Bell className="h-[calc(20px*var(--glint-ui-scale,1))] w-[calc(20px*var(--glint-ui-scale,1))]" />
                     </div>
                   }
@@ -1111,7 +1111,7 @@ export default function ContractsPage() {
                   title="알림 설정"
                   subtitle="아직 준비중입니다"
                   avatar={
-                    <div className="flex h-[calc(48px*var(--glint-ui-scale,1))] w-[calc(48px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[16px] bg-v3-primary-light text-v3-primary">
+                    <div className="flex h-[calc(48px*var(--glint-ui-scale,1))] w-[calc(48px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[calc(16px*var(--glint-ui-scale,1))] bg-v3-primary-light text-v3-primary">
                       <Bell className="h-[calc(20px*var(--glint-ui-scale,1))] w-[calc(20px*var(--glint-ui-scale,1))]" />
                     </div>
                   }
@@ -1904,7 +1904,7 @@ export function ContractDetail({
       <button
         type="button"
         data-component={`${dataComponent}_header_stepper-actions_activity-trigger`}
-        className="overflow-visible rounded-[18px] p-[calc(4px*var(--glint-ui-scale,1))] transition-colors duration-200 ease-out hover:bg-black/[0.07] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-v3-primary/20"
+        className="overflow-visible rounded-[calc(18px*var(--glint-ui-scale,1))] p-[calc(4px*var(--glint-ui-scale,1))] transition-colors duration-200 ease-out hover:bg-black/[0.07] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-v3-primary/20"
         onClick={() => setIsActivityOpen(true)}
         aria-label="계약서 단계 보기"
         title="계약서 단계 보기"
@@ -1932,7 +1932,7 @@ export function ContractDetail({
             data-component={`${dataComponent}_header_stepper-actions_more-menu_content`}
             align="end"
             sideOffset={8}
-            className="min-w-[8rem]"
+            className="min-w-[calc(8rem*var(--glint-ui-scale,1))]"
           >
             {canRegisterClient && (
               <DropdownMenuItem
@@ -2083,7 +2083,7 @@ export function ContractDetail({
       />
 
       <Dialog open={isReRequestDialogOpen} onOpenChange={handleReRequestDialogChange}>
-        <DialogContent className="sm:max-w-[400px]">
+        <DialogContent className="sm:max-w-[calc(400px*var(--glint-ui-scale,1))]">
           <DialogHeader>
             <DialogTitle>재요청</DialogTitle>
             <DialogDescription>
@@ -2156,7 +2156,7 @@ export function ContractDetail({
         onApprove={handleServiceRecordFinalizeApprove}
       />
       <Dialog open={isFinalizeOpen} onOpenChange={handleFinalizeDialogChange}>
-        <DialogContent className="sm:max-w-[400px]">
+        <DialogContent className="sm:max-w-[calc(400px*var(--glint-ui-scale,1))]">
           <DialogHeader>
             <DialogTitle>{isServiceRecordDocument ? "제공기록지 검토" : "최종 확인"}</DialogTitle>
             <DialogDescription>
@@ -2226,7 +2226,7 @@ export function ContractDetail({
         </DialogContent>
       </Dialog>
       <Dialog open={isActivityOpen} onOpenChange={setIsActivityOpen}>
-        <DialogContent className="sm:max-w-[420px]">
+        <DialogContent className="sm:max-w-[calc(420px*var(--glint-ui-scale,1))]">
           <DialogHeader>
             <DialogTitle>계약서 단계</DialogTitle>
           </DialogHeader>

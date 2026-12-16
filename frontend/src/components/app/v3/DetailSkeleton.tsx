@@ -23,7 +23,7 @@ export function DetailSkeleton({
   return (
     <div
       data-component={name}
-      className="h-full min-h-0 overflow-y-auto rounded-[28px] bg-white shadow-v3"
+      className="h-full min-h-0 overflow-y-auto rounded-[calc(28px*var(--glint-ui-scale,1))] bg-white shadow-v3"
     >
       {/* Header skeleton */}
       <div className="space-y-[calc(16px*var(--glint-ui-scale,1))] p-[calc(24px*var(--glint-ui-scale,1))]">
@@ -41,20 +41,20 @@ export function DetailSkeleton({
           {headerActions > 0 && (
             <div className="flex shrink-0 gap-[calc(8px*var(--glint-ui-scale,1))]">
               {Array.from({ length: headerActions }).map((_, i) => (
-                <Skeleton key={i} className="h-[calc(32px*var(--glint-ui-scale,1))] w-[calc(56px*var(--glint-ui-scale,1))] rounded-[10px] bg-v3-dim-white" />
+                <Skeleton key={i} className="h-[calc(32px*var(--glint-ui-scale,1))] w-[calc(56px*var(--glint-ui-scale,1))] rounded-[calc(10px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
               ))}
             </div>
           )}
         </div>
         {headerBanner && (
-          <Skeleton className="h-[calc(40px*var(--glint-ui-scale,1))] w-full rounded-[14px] bg-v3-dim-white" />
+          <Skeleton className="h-[calc(40px*var(--glint-ui-scale,1))] w-full rounded-[calc(14px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
         )}
       </div>
 
       {/* Content skeleton */}
       <div className="space-y-[calc(20px*var(--glint-ui-scale,1))] p-[calc(24px*var(--glint-ui-scale,1))] pt-0">
         {sections.map((section, idx) => (
-          <div key={idx} className="space-y-[calc(12px*var(--glint-ui-scale,1))] rounded-[18px] bg-v3-dim-white p-[calc(16px*var(--glint-ui-scale,1))]">
+          <div key={idx} className="space-y-[calc(12px*var(--glint-ui-scale,1))] rounded-[calc(18px*var(--glint-ui-scale,1))] bg-v3-dim-white p-[calc(16px*var(--glint-ui-scale,1))]">
             {section.titleWidth && (
               <Skeleton className={`h-[calc(12px*var(--glint-ui-scale,1))] ${section.titleWidth} bg-white/70`} />
             )}

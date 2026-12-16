@@ -27,7 +27,7 @@ function ProgressBar() {
 
     return (
         <div
-            className="fixed top-0 left-0 h-[3px] z-[9999] transition-[width] duration-100"
+            className="fixed top-0 left-0 h-[calc(3px*var(--glint-ui-scale,1))] z-[9999] transition-[width] duration-100"
             style={{
                 width: `${width}%`,
                 background: "linear-gradient(90deg, #12366a, #06b6d4)",
@@ -189,7 +189,7 @@ export default function LandingPage({ locale }: LandingPageProps) {
 
             {/* ─── Navbar ─── */}
             <nav className="fixed top-0 left-0 right-0 z-[1000] bg-white/90 backdrop-blur-xl border-b border-slate-200">
-                <div className="max-w-[1200px] mx-auto px-6 flex justify-between items-center h-[70px]">
+                <div className="max-w-[calc(1200px*var(--glint-ui-scale,1))] mx-auto px-6 flex justify-between items-center h-[calc(70px*var(--glint-ui-scale,1))]">
                     <Link href="/" className="flex items-center gap-2 text-xl font-extrabold text-[#12366a] tracking-tight">
                         <img src="/babyjamjam-logo.svg" alt="" className="h-8 w-8" />
                         {translate("landing.nav_brand")}
@@ -218,8 +218,8 @@ export default function LandingPage({ locale }: LandingPageProps) {
             </nav>
 
             {/* ─── Hero Section ─── */}
-            <section className="relative min-h-screen flex items-center justify-center px-6 pt-[70px] bg-gradient-to-br from-sky-50 via-blue-50 to-white">
-                <div className="max-w-[1000px] w-full text-center">
+            <section className="relative min-h-screen flex items-center justify-center px-6 pt-[calc(70px*var(--glint-ui-scale,1))] bg-gradient-to-br from-sky-50 via-blue-50 to-white">
+                <div className="max-w-[calc(1000px*var(--glint-ui-scale,1))] w-full text-center">
                     <Reveal>
                         <h1 className="text-4xl sm:text-5xl md:text-6xl lg:text-7xl font-extrabold leading-[1.1] tracking-tight mb-8">
                             <span className="bg-gradient-to-r from-[#12366a] to-cyan-500 bg-clip-text text-transparent">
@@ -230,7 +230,7 @@ export default function LandingPage({ locale }: LandingPageProps) {
                         </h1>
                     </Reveal>
                     <Reveal delay={150}>
-                        <p className="text-lg md:text-xl text-slate-500 max-w-[600px] mx-auto mb-10 leading-relaxed">
+                        <p className="text-lg md:text-xl text-slate-500 max-w-[calc(600px*var(--glint-ui-scale,1))] mx-auto mb-10 leading-relaxed">
                             {translate("landing.hero_subtitle")}
                         </p>
                     </Reveal>
@@ -253,9 +253,9 @@ export default function LandingPage({ locale }: LandingPageProps) {
 
             {/* ─── Step 1: Client Management ─── */}
             <section id="problem" className="min-h-screen flex items-center justify-center px-6 py-24 bg-white">
-                <div className="max-w-[1000px] w-full text-center">
+                <div className="max-w-[calc(1000px*var(--glint-ui-scale,1))] w-full text-center">
                     <Reveal>
-                        <div className="inline-flex items-center justify-center w-[60px] h-[60px] rounded-full bg-gradient-to-br from-[#12366a] to-cyan-500 text-white text-xl font-extrabold mb-8 shadow-lg shadow-[#12366a]/20">
+                        <div className="inline-flex items-center justify-center w-[calc(60px*var(--glint-ui-scale,1))] h-[calc(60px*var(--glint-ui-scale,1))] rounded-full bg-gradient-to-br from-[#12366a] to-cyan-500 text-white text-xl font-extrabold mb-8 shadow-lg shadow-[#12366a]/20">
                             {translate("landing.step1_number")}
                         </div>
                     </Reveal>
@@ -263,12 +263,12 @@ export default function LandingPage({ locale }: LandingPageProps) {
                         <h2 className="text-3xl md:text-4xl font-bold text-slate-900 mb-6">{translate("landing.step1_title")}</h2>
                     </Reveal>
                     <Reveal delay={200}>
-                        <p className="text-lg text-slate-500 max-w-[600px] mx-auto mb-12 leading-relaxed">
+                        <p className="text-lg text-slate-500 max-w-[calc(600px*var(--glint-ui-scale,1))] mx-auto mb-12 leading-relaxed">
                             {translate("landing.step1_desc")}
                         </p>
                     </Reveal>
                     <Reveal delay={300}>
-                        <div className="max-w-[700px] mx-auto bg-white rounded-[20px] p-6 md:p-8 shadow-xl shadow-slate-200/50 border border-slate-100 text-left">
+                        <div className="max-w-[calc(700px*var(--glint-ui-scale,1))] mx-auto bg-white rounded-[calc(20px*var(--glint-ui-scale,1))] p-6 md:p-8 shadow-xl shadow-slate-200/50 border border-slate-100 text-left">
                             <div className="flex flex-col gap-3">
                                 <MockClientRow
                                     initial="김"
@@ -299,9 +299,9 @@ export default function LandingPage({ locale }: LandingPageProps) {
 
             {/* ─── Step 2: Template Messages ─── */}
             <section id="solution" className="min-h-screen flex items-center justify-center px-6 py-24 bg-slate-50">
-                <div className="max-w-[1000px] w-full text-center">
+                <div className="max-w-[calc(1000px*var(--glint-ui-scale,1))] w-full text-center">
                     <Reveal>
-                        <div className="inline-flex items-center justify-center w-[60px] h-[60px] rounded-full bg-gradient-to-br from-[#12366a] to-cyan-500 text-white text-xl font-extrabold mb-8 shadow-lg shadow-[#12366a]/20">
+                        <div className="inline-flex items-center justify-center w-[calc(60px*var(--glint-ui-scale,1))] h-[calc(60px*var(--glint-ui-scale,1))] rounded-full bg-gradient-to-br from-[#12366a] to-cyan-500 text-white text-xl font-extrabold mb-8 shadow-lg shadow-[#12366a]/20">
                             {translate("landing.step2_number")}
                         </div>
                     </Reveal>
@@ -309,12 +309,12 @@ export default function LandingPage({ locale }: LandingPageProps) {
                         <h2 className="text-3xl md:text-4xl font-bold text-slate-900 mb-6">{translate("landing.step2_title")}</h2>
                     </Reveal>
                     <Reveal delay={200}>
-                        <p className="text-lg text-slate-500 max-w-[600px] mx-auto mb-12 leading-relaxed">
+                        <p className="text-lg text-slate-500 max-w-[calc(600px*var(--glint-ui-scale,1))] mx-auto mb-12 leading-relaxed">
                             {translate("landing.step2_desc")}
                         </p>
                     </Reveal>
                     <Reveal delay={300}>
-                        <div className="max-w-[700px] mx-auto bg-white rounded-[20px] p-6 md:p-8 shadow-xl shadow-slate-200/50 border border-slate-100">
+                        <div className="max-w-[calc(700px*var(--glint-ui-scale,1))] mx-auto bg-white rounded-[calc(20px*var(--glint-ui-scale,1))] p-6 md:p-8 shadow-xl shadow-slate-200/50 border border-slate-100">
                             <div className="flex flex-col gap-4">
                                 <MockMessageBubble>
                                     {isKo ? (
@@ -350,9 +350,9 @@ export default function LandingPage({ locale }: LandingPageProps) {
 
             {/* ─── Step 3: Paperless Contracts ─── */}
             <section id="features" className="min-h-screen flex items-center justify-center px-6 py-24 bg-white">
-                <div className="max-w-[1000px] w-full text-center">
+                <div className="max-w-[calc(1000px*var(--glint-ui-scale,1))] w-full text-center">
                     <Reveal>
-                        <div className="inline-flex items-center justify-center w-[60px] h-[60px] rounded-full bg-gradient-to-br from-[#12366a] to-cyan-500 text-white text-xl font-extrabold mb-8 shadow-lg shadow-[#12366a]/20">
+                        <div className="inline-flex items-center justify-center w-[calc(60px*var(--glint-ui-scale,1))] h-[calc(60px*var(--glint-ui-scale,1))] rounded-full bg-gradient-to-br from-[#12366a] to-cyan-500 text-white text-xl font-extrabold mb-8 shadow-lg shadow-[#12366a]/20">
                             {translate("landing.step3_number")}
                         </div>
                     </Reveal>
@@ -360,12 +360,12 @@ export default function LandingPage({ locale }: LandingPageProps) {
                         <h2 className="text-3xl md:text-4xl font-bold text-slate-900 mb-6">{translate("landing.step3_title")}</h2>
                     </Reveal>
                     <Reveal delay={200}>
-                        <p className="text-lg text-slate-500 max-w-[600px] mx-auto mb-12 leading-relaxed">
+                        <p className="text-lg text-slate-500 max-w-[calc(600px*var(--glint-ui-scale,1))] mx-auto mb-12 leading-relaxed">
                             {translate("landing.step3_desc")}
                         </p>
                     </Reveal>
                     <Reveal delay={300}>
-                        <div className="max-w-[700px] mx-auto bg-white rounded-[20px] p-6 md:p-8 shadow-xl shadow-slate-200/50 border border-slate-100">
+                        <div className="max-w-[calc(700px*var(--glint-ui-scale,1))] mx-auto bg-white rounded-[calc(20px*var(--glint-ui-scale,1))] p-6 md:p-8 shadow-xl shadow-slate-200/50 border border-slate-100">
                             <div className="flex flex-col gap-4">
                                 <MockContractStep
                                     icon="✓"
@@ -393,12 +393,12 @@ export default function LandingPage({ locale }: LandingPageProps) {
 
             {/* ─── CTA Section ─── */}
             <section className="min-h-[60vh] flex items-center justify-center px-6 py-24 bg-gradient-to-br from-[#12366a] to-[#0f2a52] text-white text-center">
-                <div className="max-w-[700px] w-full">
+                <div className="max-w-[calc(700px*var(--glint-ui-scale,1))] w-full">
                     <Reveal>
                         <h2 className="text-3xl md:text-4xl font-bold mb-4">{translate("landing.cta_title")}</h2>
                     </Reveal>
                     <Reveal delay={150}>
-                        <p className="text-lg text-white/80 mb-10 max-w-[500px] mx-auto leading-relaxed">
+                        <p className="text-lg text-white/80 mb-10 max-w-[calc(500px*var(--glint-ui-scale,1))] mx-auto leading-relaxed">
                             {translate("landing.cta_subtitle")}
                         </p>
                     </Reveal>

@@ -221,7 +221,7 @@ export function AccountCompletionForm({
             title={title}
             subtitle={subtitle}
             className={PANEL_CLASS_NAME}
-            contentClassName="gap-[18px]"
+            contentClassName="gap-[calc(18px*var(--glint-ui-scale,1))]"
         >
             {serverError && (
                 <div data-component="desktop_auth_account-onboarding_alert">
@@ -231,7 +231,7 @@ export function AccountCompletionForm({
                 </div>
             )}
 
-            <form ref={formRef} onSubmit={handleSubmit} className="flex flex-col gap-[14px]" data-component="desktop_auth_account-onboarding_form">
+            <form ref={formRef} onSubmit={handleSubmit} className="flex flex-col gap-[calc(14px*var(--glint-ui-scale,1))]" data-component="desktop_auth_account-onboarding_form">
                 <FormField
                     label="이메일"
                     type="email"

@@ -31,7 +31,7 @@ export function ThemeChoice({ "data-component": base }: { "data-component"?: str
                 data-component={sub(`${theme.id}_icon`)}
                 className={`flex h-12 w-12 items-center justify-center rounded-full ${isSelected ? "bg-v3-primary/10" : "bg-muted/50"}`}
               >
-                <Icon size={24} className={isSelected ? "text-v3-primary" : "text-muted-foreground"} />
+                <Icon className={`size-[calc(24px*var(--glint-ui-scale,1))] ${isSelected ? "text-v3-primary" : "text-muted-foreground"}`} />
               </div>
               <div data-component={sub(`${theme.id}_text`)} className="text-center">
                 <p className="text-sm font-medium">{theme.label}</p>

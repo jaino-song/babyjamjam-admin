@@ -200,7 +200,7 @@ export const AutoFillMsgCard = memo(function AutoFillMsgCard({
     <>
       <div
         data-component="desktop_messages_sections_generated-msg-detail-content"
-        style={isTemplatePreview ? { background: "#fff", border: "1px solid #818b98", boxShadow: "none", borderRadius: "16px" } : undefined}
+        style={isTemplatePreview ? { background: "#fff", border: "1px solid #818b98", boxShadow: "none", borderRadius: "calc(16px*var(--glint-ui-scale,1))" } : undefined}
         className={cn(
           "scrollbar-hide flex h-full min-h-0 flex-col",
           APP_CONTENT_CARD_MUTED_CLASS_NAME,

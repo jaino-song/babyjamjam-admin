@@ -66,7 +66,7 @@ export function CountUnitField({
       data-component={dataComponent}
       data-source-component={SOURCE_COMPONENT}
       className={cn(
-        "flex h-[calc(38px*var(--glint-ui-scale,1))] min-w-0 items-center gap-[calc(8px*var(--glint-ui-scale,1))] rounded-[13px] border-[1.35px] bg-white px-[calc(12px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] text-v3-text transition-colors",
+        "flex h-[calc(38px*var(--glint-ui-scale,1))] min-w-0 items-center gap-[calc(8px*var(--glint-ui-scale,1))] rounded-[calc(13px*var(--glint-ui-scale,1))] border-[1.35px] bg-white px-[calc(12px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] text-v3-text transition-colors",
         invalid ? "border-v3-burgundy!" : "border-input! focus-within:border-v3-primary!",
         disabled && "bg-v3-dim-white",
         className,

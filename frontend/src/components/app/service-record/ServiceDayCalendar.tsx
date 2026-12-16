@@ -52,7 +52,7 @@ function isoOf(year: number, month: number, day: number): string {
     return `${String(year).padStart(4, "0")}-${pad(month)}-${pad(day)}`;
 }
 
-const CELL_BASE = "relative flex aspect-[1/0.78] min-w-0 flex-col items-center justify-center rounded-[10px] border-[1.35px] p-0 text-xs font-bold leading-none";
+const CELL_BASE = "relative flex aspect-[1/0.78] min-w-0 flex-col items-center justify-center rounded-[calc(10px*var(--glint-ui-scale,1))] border-[1.35px] p-0 text-xs font-bold leading-none";
 
 const CELL_STYLE: Record<ServiceDayCellState, string> = {
     "before-start": "border-v3-border bg-v3-dim-white text-v3-text-muted/60",
@@ -105,7 +105,7 @@ export function ServiceDayCalendar({
                         type="button"
                         variant="neutral"
                         size="icon"
-                        className="h-8 w-8 rounded-[10px] after:hidden"
+                        className="h-8 w-8 rounded-[calc(10px*var(--glint-ui-scale,1))] after:hidden"
                         data-component={`${dataComponent}_header_nav_previous`}
                         aria-label={t(locale, `${TEXT}.prev-month`)}
                         disabled={!canGoPrevious}
@@ -117,7 +117,7 @@ export function ServiceDayCalendar({
                         type="button"
                         variant="neutral"
                         size="icon"
-                        className="h-8 w-8 rounded-[10px] after:hidden"
+                        className="h-8 w-8 rounded-[calc(10px*var(--glint-ui-scale,1))] after:hidden"
                         data-component={`${dataComponent}_header_nav_next`}
                         aria-label={t(locale, `${TEXT}.next-month`)}
                         disabled={!canGoNext}

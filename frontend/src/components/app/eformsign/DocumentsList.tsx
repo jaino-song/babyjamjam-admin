@@ -119,7 +119,7 @@ export function DocumentsList() {
         align: "center",
         width: "25%",
         render: (doc) => (
-          <Badge variant={getStatusColor(doc.status)} className="min-w-[50px] justify-center">
+          <Badge variant={getStatusColor(doc.status)} className="min-w-[calc(50px*var(--glint-ui-scale,1))] justify-center">
             {doc.status}
           </Badge>
         ),
@@ -177,7 +177,7 @@ export function DocumentsList() {
           emptyMessage="문서가 없습니다"
           toolbarActions={
             <Button
-              className="gap-2 w-[100px]"
+              className="gap-2 w-[calc(100px*var(--glint-ui-scale,1))]"
               asChild
             >
               <Link href="/contracts">

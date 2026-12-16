@@ -240,7 +240,7 @@ export function SystemAdminBranchForm({
       {submitError ? (
         <p
           data-component="desktop_system-admin_sections_branch-form-submit-error"
-          className="rounded-[13px] bg-destructive/10 px-4 py-3 text-sm font-semibold text-destructive"
+          className="rounded-[calc(13px*var(--glint-ui-scale,1))] bg-destructive/10 px-4 py-3 text-sm font-semibold text-destructive"
           role="alert"
         >
           {submitError}

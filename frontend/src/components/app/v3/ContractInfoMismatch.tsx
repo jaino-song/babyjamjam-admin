@@ -99,7 +99,7 @@ export function ContractInfoChangeList({
     <div
       data-component={dataComponent}
       data-source-component="ContractInfoChangeList"
-      className="grid gap-[calc(10px*var(--glint-ui-scale,1))] rounded-[18px] bg-white p-[calc(16px*var(--glint-ui-scale,1))]"
+      className="grid gap-[calc(10px*var(--glint-ui-scale,1))] rounded-[calc(18px*var(--glint-ui-scale,1))] bg-white p-[calc(16px*var(--glint-ui-scale,1))]"
     >
       <p data-component={`${dataComponent}_title`} className={APP_CONTENT_CARD_TITLE_CLASS_NAME}>
         {title}

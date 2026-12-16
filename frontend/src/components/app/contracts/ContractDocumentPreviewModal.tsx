@@ -70,7 +70,7 @@ export function ContractDocumentPreviewModal({
     {
       label: "문서 ID",
       value: <span className="break-all font-mono">{document.id}</span>,
-      className: "min-w-[16rem] flex-1",
+      className: "min-w-[calc(16rem*var(--glint-ui-scale,1))] flex-1",
     },
   ];
 
@@ -105,7 +105,7 @@ export function ContractDocumentPreviewModal({
           data-component={`${dataComponent}_footer_file-actions_receipt-send`}
           onClick={onSendReceiptLink}
           disabled={isSendingReceiptLink}
-          className="min-w-[88px]"
+          className="min-w-[calc(88px*var(--glint-ui-scale,1))]"
         >
           <Send className="mr-2 h-4 w-4" />
           영수증 문자 발송
@@ -122,7 +122,7 @@ export function ContractDocumentPreviewModal({
           data-component={`${dataComponent}_footer_review-action_review-confirm`}
           onClick={onReviewConfirm}
           disabled={isReviewConfirming}
-          className="min-w-[88px] hover:translate-y-0 hover:shadow-[0_4px_24px_hsla(214,50%,20%,0.06)]"
+          className="min-w-[calc(88px*var(--glint-ui-scale,1))] hover:translate-y-0 hover:shadow-[0_4px_24px_hsla(214,50%,20%,0.06)]"
         >
           <CheckCircle2 className="mr-2 h-4 w-4" />
           확인

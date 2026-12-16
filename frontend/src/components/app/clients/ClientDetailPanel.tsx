@@ -290,12 +290,12 @@ function ClientMessageHistoryList({
                     data-component={`${dataComponentPrefix}_history-list_skeleton-item`}
                     data-slot="message-history-skeleton-item"
                     className={cn(
-                        "flex h-[calc(94px*var(--glint-ui-scale,1))] min-w-0 max-w-full items-center gap-[calc(12px*var(--glint-ui-scale,1))] overflow-hidden rounded-[18px] p-[calc(16px*var(--glint-ui-scale,1))]"
+                        "flex h-[calc(94px*var(--glint-ui-scale,1))] min-w-0 max-w-full items-center gap-[calc(12px*var(--glint-ui-scale,1))] overflow-hidden rounded-[calc(18px*var(--glint-ui-scale,1))] p-[calc(16px*var(--glint-ui-scale,1))]"
                     )}
                 >
                     <Skeleton
                         data-component={`${dataComponentPrefix}_history-list_skeleton-icon`}
-                        className="h-[calc(44px*var(--glint-ui-scale,1))] w-[calc(44px*var(--glint-ui-scale,1))] shrink-0 rounded-[14px] bg-v3-dim-white shadow-md"
+                        className="h-[calc(44px*var(--glint-ui-scale,1))] w-[calc(44px*var(--glint-ui-scale,1))] shrink-0 rounded-[calc(14px*var(--glint-ui-scale,1))] bg-v3-dim-white shadow-md"
                     />
                     <div
                         data-component={`${dataComponentPrefix}_history-list_skeleton-copy`}
@@ -747,7 +747,7 @@ function ClientContractLinkConfirmations({
                     key={entry.documentId}
                     data-component={`${base}-entry`}
                     data-slot="link-confirmation-entry"
-                    className="space-y-2 rounded-[18px] bg-v3-dim-white p-[calc(16px*var(--glint-ui-scale,1))]"
+                    className="space-y-2 rounded-[calc(18px*var(--glint-ui-scale,1))] bg-v3-dim-white p-[calc(16px*var(--glint-ui-scale,1))]"
                 >
                     <div className="flex items-center justify-between gap-3">
                         <span
@@ -855,7 +855,7 @@ function ClientContractsList({
                     <div
                         key={index}
                         data-component={`${dataComponentPrefix}-contracts-skeleton-card`}
-                        className="rounded-[18px] bg-v3-dim-white p-[calc(16px*var(--glint-ui-scale,1))]"
+                        className="rounded-[calc(18px*var(--glint-ui-scale,1))] bg-v3-dim-white p-[calc(16px*var(--glint-ui-scale,1))]"
                     >
                         <div data-component={`${dataComponentPrefix}-contracts-skeleton-card-head`} className="flex items-center justify-between gap-3">
                             <Skeleton className="h-[calc(14px*var(--glint-ui-scale,1))] w-[calc(112px*var(--glint-ui-scale,1))] bg-white/70" />
@@ -1628,7 +1628,7 @@ function ClientDetailPanelBody({
                     <div
                         data-component={`${dataComponentPrefix}_header_avatar`}
                         className={cn(
-                            "w-16 h-16 rounded-[20px] flex items-center justify-center shadow-lg shrink-0",
+                            "w-16 h-16 rounded-[calc(20px*var(--glint-ui-scale,1))] flex items-center justify-center shadow-lg shrink-0",
                             getClientBadgeAvatarClassName(getClientAvatarBadge(clientBadges))
                         )}
                     >

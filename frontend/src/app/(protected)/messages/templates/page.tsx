@@ -60,14 +60,14 @@ function TemplateEditorLoadingSkeleton({ name }: { name: string }) {
     <div data-component={name} className="flex flex-col gap-6">
       <div data-component={`${name}-name`} className="space-y-2">
         <Skeleton className="h-3 w-28 bg-v3-dim-white" />
-        <Skeleton className="h-11 w-full rounded-[14px] bg-v3-dim-white" />
+        <Skeleton className="h-11 w-full rounded-[calc(14px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
       </div>
       <div data-component={`${name}-content`} className="space-y-2">
         <Skeleton className="h-3 w-24 bg-v3-dim-white" />
-        <Skeleton className="h-48 w-full rounded-[14px] bg-v3-dim-white" />
+        <Skeleton className="h-48 w-full rounded-[calc(14px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
       </div>
       <div data-component={`${name}-action`} className="flex justify-end">
-        <Skeleton className="h-10 w-20 rounded-[12px] bg-v3-dim-white" />
+        <Skeleton className="h-10 w-20 rounded-[calc(12px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
       </div>
     </div>
   );
@@ -383,7 +383,7 @@ export default function TemplatesPage() {
                       <>
                         <div
                           data-component="desktop_messages_sections_templates_split-layout_list-panel_templates-list_templates-list-skeleton-icon"
-                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-v3-dim-white"
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[calc(12px*var(--glint-ui-scale,1))] bg-v3-dim-white"
                         >
                           <Skeleton className="h-4 w-4 rounded-md bg-white/70" />
                         </div>

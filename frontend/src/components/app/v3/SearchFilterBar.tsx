@@ -45,7 +45,7 @@ export function SearchFilterBar({
   }, []);
 
   return (
-    <div data-component="desktop_v3_search-filter-bar" className="flex items-center gap-3 rounded-[50px] bg-white px-5 py-3 shadow-v3 border border-v3-border transition-all duration-200 focus-within:shadow-v3-hover animate-v3-slide-up">
+    <div data-component="desktop_v3_search-filter-bar" className="flex items-center gap-3 rounded-[calc(50px*var(--glint-ui-scale,1))] bg-white px-5 py-3 shadow-v3 border border-v3-border transition-all duration-200 focus-within:shadow-v3-hover animate-v3-slide-up">
       <ExpandableSearch
         placeholder={searchPlaceholder}
         value={searchValue}
@@ -65,8 +65,7 @@ export function SearchFilterBar({
             {activeOption?.label || filterLabel}
           </span>
           <ChevronDown
-            size={14}
-            className={`transition-transform duration-200 ${isOpen ? "rotate-180" : ""}`}
+            className={`size-[calc(14px*var(--glint-ui-scale,1))] transition-transform duration-200 ${isOpen ? "rotate-180" : ""}`}
           />
         </button>
 
@@ -86,7 +85,7 @@ export function SearchFilterBar({
                 }`}
               >
                 <span>{option.label}</span>
-                {option.value === filterValue && <Check size={14} className="text-v3-primary" />}
+                {option.value === filterValue && <Check className="size-[calc(14px*var(--glint-ui-scale,1))] text-v3-primary" />}
               </button>
             ))}
           </div>

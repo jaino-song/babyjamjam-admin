@@ -387,7 +387,7 @@ export function SplitLayout({
           "flex-1 h-full min-w-0 min-h-0",
           "grid gap-[calc(16px*var(--glint-ui-scale,1))]",
           getDesktopGridClass(columns),
-          "data-[mode=compact]:block data-[mode=compact]:relative data-[mode=compact]:w-full data-[mode=compact]:overflow-hidden data-[mode=compact]:rounded-[28px]",
+          "data-[mode=compact]:block data-[mode=compact]:relative data-[mode=compact]:w-full data-[mode=compact]:overflow-hidden data-[mode=compact]:rounded-[calc(28px*var(--glint-ui-scale,1))]",
         )}
         style={compactStyle}
       >

@@ -138,7 +138,7 @@ export function DayPageHead({
                     <div
                         data-component={child("body_service-date-readonly_value")}
                         data-slot="ro"
-                        className="flex h-[calc(38px*var(--glint-ui-scale,1))] items-center rounded-[13px] border-[1.35px] border-v3-border! bg-v3-dim-white px-[calc(14px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] text-v3-dark"
+                        className="flex h-[calc(38px*var(--glint-ui-scale,1))] items-center rounded-[calc(13px*var(--glint-ui-scale,1))] border-[1.35px] border-v3-border! bg-v3-dim-white px-[calc(14px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] text-v3-dark"
                     >
                         <b>{currentServiceDate}</b>
                     </div>

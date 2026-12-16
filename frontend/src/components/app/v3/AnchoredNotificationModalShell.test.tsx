@@ -29,7 +29,7 @@ it("renders only when open and places the caller's complete header/body in the n
   rerender(<Harness />);
   const panel = screen.getByRole("dialog", { name: "알림" });
   expect(panel).toHaveAttribute("aria-modal", "true");
-  expect(panel).toHaveClass("w-[25rem]", "max-w-[calc(100vw-24px)]", "rounded-[28px]", "shadow-v3", "z-[1000]");
+  expect(panel).toHaveClass("w-[calc(25rem*var(--glint-ui-scale,1))]", "max-w-[calc(100vw-24px)]", "rounded-[calc(28px*var(--glint-ui-scale,1))]", "shadow-v3", "z-[1000]");
   expect(document.querySelector('[data-slot="anchored-notification-backdrop"]')).toHaveClass("z-[999]", "bg-slate-950/34", "backdrop-blur-[2px]");
   expect(panel).toContainElement(screen.getByText("Caller header"));
   expect(panel).toHaveAttribute("data-component", base);

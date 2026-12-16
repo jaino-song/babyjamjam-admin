@@ -140,7 +140,7 @@ export default function AdminFeedbackPage() {
                 if (slotLoading) {
                   return (
                     <>
-                      <div data-component="desktop_admin_page_split-layout_list-panel_admin-list-item-skeleton-icon" className="w-9 h-9 rounded-[10px] shrink-0 bg-v3-dim-white flex items-center justify-center">
+                      <div data-component="desktop_admin_page_split-layout_list-panel_admin-list-item-skeleton-icon" className="w-9 h-9 rounded-[calc(10px*var(--glint-ui-scale,1))] shrink-0 bg-v3-dim-white flex items-center justify-center">
                         <Skeleton className="w-4 h-4 rounded-md bg-white/70" />
                       </div>
                       <div data-component="desktop_admin_page_split-layout_list-panel_admin-list-item-skeleton-content" className="flex-1 min-w-0">
@@ -210,7 +210,7 @@ function FeedbackDetail({ feedback, formatDate }: { feedback: FeedbackItem; form
       title={feedback.type === 'positive' ? '긍정적 피드백' : '부정적 피드백'}
       badges={
         <span className={cn(
-          'inline-flex items-center rounded-[50px] px-3 py-1 text-[calc(0.65rem*var(--glint-ui-text-scale,1))] font-semibold',
+          'inline-flex items-center rounded-[calc(50px*var(--glint-ui-scale,1))] px-3 py-1 text-[calc(0.65rem*var(--glint-ui-text-scale,1))] font-semibold',
           feedback.type === 'positive'
             ? 'bg-emerald-50 text-emerald-600'
             : 'bg-red-50 text-red-600'
@@ -244,7 +244,7 @@ function FeedbackDetail({ feedback, formatDate }: { feedback: FeedbackItem; form
               {[1, 2, 3].map(i => (
                 <div key={i} data-component="desktop_admin_page_split-layout_track_panel_detail-panel_main_scroll-content_admin-detail-content_info-card-2_body_loading-messages_message" className="space-y-2">
                   <Skeleton className="h-3 w-20 bg-v3-dim-white" />
-                  <Skeleton className="h-12 w-full bg-v3-dim-white rounded-[14px]" />
+                  <Skeleton className="h-12 w-full bg-v3-dim-white rounded-[calc(14px*var(--glint-ui-scale,1))]" />
                 </div>
               ))}
             </div>
@@ -269,7 +269,7 @@ function FeedbackDetail({ feedback, formatDate }: { feedback: FeedbackItem; form
                     data-component="desktop_admin_page_split-layout_track_panel_detail-panel_main_scroll-content_admin-detail-content_info-card-3_body_messages_card"
                     key={message.id}
                     className={cn(
-                      'rounded-[14px] p-3 text-[calc(0.8rem*var(--glint-ui-text-scale,1))]',
+                      'rounded-[calc(14px*var(--glint-ui-scale,1))] p-3 text-[calc(0.8rem*var(--glint-ui-text-scale,1))]',
                       isHighlighted
                         ? 'ring-2 ring-amber-400 bg-amber-50'
                         : isUser
@@ -311,7 +311,7 @@ function FeedbackDetail({ feedback, formatDate }: { feedback: FeedbackItem; form
                                 <code className={className}>{children}</code>
                               );
                             },
-                            pre: ({ children }) => <pre className="bg-v3-dark text-white p-3 rounded-[10px] overflow-x-auto mb-2 text-[calc(0.75rem*var(--glint-ui-text-scale,1))]">{children}</pre>,
+                            pre: ({ children }) => <pre className="bg-v3-dark text-white p-3 rounded-[calc(10px*var(--glint-ui-scale,1))] overflow-x-auto mb-2 text-[calc(0.75rem*var(--glint-ui-text-scale,1))]">{children}</pre>,
                           }}
                         >
                           {message.content}

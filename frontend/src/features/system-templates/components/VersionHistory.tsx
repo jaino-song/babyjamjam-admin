@@ -95,7 +95,7 @@ export function VersionHistory({ templateKey, onRollback }: Props) {
             버전 기록
           </Button>
         </SheetTrigger>
-        <SheetContent className="w-[350px]">
+        <SheetContent className="w-[calc(350px*var(--glint-ui-scale,1))]">
           <SheetHeader>
             <SheetTitle>버전 기록</SheetTitle>
             <SheetDescription className="sr-only">
@@ -178,7 +178,7 @@ export function VersionHistory({ templateKey, onRollback }: Props) {
                   {previewVersion.createdBy && ` · ${previewVersion.createdBy}`}
                 </p>
               )}
-              <Card className="p-4 bg-muted/50 max-h-[420px] overflow-auto">
+              <Card className="p-4 bg-muted/50 max-h-[calc(420px*var(--glint-ui-scale,1))] overflow-auto">
                 <p className="text-sm whitespace-pre-wrap leading-relaxed">
                   {previewDetail?.content ?? ''}
                 </p>

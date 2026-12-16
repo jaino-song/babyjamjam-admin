@@ -88,7 +88,7 @@ describe("ContractClientSelector", () => {
         name: "이미 계약서를 전송한 기록이 있습니다. 새로 생성하시겠어요?",
       }),
     ).toBeInTheDocument();
-    expect(dialog).toHaveClass("aspect-[5/3]", "sm:max-w-[300px]");
+    expect(dialog).toHaveClass("aspect-[5/3]", "sm:max-w-[calc(300px*var(--glint-ui-scale,1))]");
     expect(cancelButton).toHaveClass("w-1/2");
     expect(continueButton).toHaveClass("w-1/2");
     expect(onChange).not.toHaveBeenCalled();

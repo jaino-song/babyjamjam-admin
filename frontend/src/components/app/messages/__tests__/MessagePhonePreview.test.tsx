@@ -17,8 +17,8 @@ describe("MessagePhonePreview", () => {
         `[data-component="desktop_messages_templates_${suffix}"]`,
       );
 
-      expect(element).toHaveClass("w-full", "max-w-[320px]", "min-w-0");
-      expect(element).not.toHaveClass("w-[320px]");
+      expect(element).toHaveClass("w-full", "max-w-[calc(320px*var(--glint-ui-scale,1))]", "min-w-0");
+      expect(element).not.toHaveClass("w-[calc(320px*var(--glint-ui-scale,1))]");
       expect(element).not.toHaveClass("shrink-0");
     },
   );

@@ -173,7 +173,7 @@ export default async function ErrorsDetailPage({ searchParams }: ErrorsDetailPag
       <Block name="desktop_stats-errors_page_chart">
         <div
           data-component="desktop_stats-errors_page_chart_card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-4">
             <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">이벤트 추이 ({statsPeriodLabel(period)})</h3>
@@ -277,7 +277,7 @@ export default async function ErrorsDetailPage({ searchParams }: ErrorsDetailPag
       <Block name="desktop_stats-errors_page_issues">
         <div
           data-component="desktop_stats-errors_page_issues_card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6 overflow-hidden"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6 overflow-hidden"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-3">
             <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">
@@ -324,7 +324,7 @@ export default async function ErrorsDetailPage({ searchParams }: ErrorsDetailPag
                     </td>
                     <td className="px-3 py-3">
                       <div className="font-semibold text-v3-text">{issue.title}</div>
-                      <div className="text-[calc(0.65rem*var(--glint-ui-text-scale,1))] font-mono text-v3-text-muted truncate max-w-[400px]">
+                      <div className="text-[calc(0.65rem*var(--glint-ui-text-scale,1))] font-mono text-v3-text-muted truncate max-w-[calc(400px*var(--glint-ui-scale,1))]">
                         {issue.culprit ?? issue.filename ?? "—"}
                       </div>
                     </td>

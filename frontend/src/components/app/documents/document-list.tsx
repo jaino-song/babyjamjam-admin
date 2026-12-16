@@ -75,11 +75,11 @@ export default function DocumentList({
               <th className="text-center font-medium text-muted-foreground text-sm py-3">
                 문서명
               </th>
-              <th className="text-center font-medium text-muted-foreground text-sm py-3 w-[110px] whitespace-nowrap">
+              <th className="text-center font-medium text-muted-foreground text-sm py-3 w-[calc(110px*var(--glint-ui-scale,1))] whitespace-nowrap">
                 등록일
               </th>
               {!isMobile && (
-                <th className="text-center font-medium text-muted-foreground text-sm py-3 w-[120px]">
+                <th className="text-center font-medium text-muted-foreground text-sm py-3 w-[calc(120px*var(--glint-ui-scale,1))]">
                   카테고리
                 </th>
               )}
@@ -129,11 +129,11 @@ export default function DocumentList({
             <th className="text-center font-medium text-muted-foreground text-sm py-3">
               문서명
             </th>
-            <th className="text-center font-medium text-muted-foreground text-sm py-3 w-[110px] whitespace-nowrap">
+            <th className="text-center font-medium text-muted-foreground text-sm py-3 w-[calc(110px*var(--glint-ui-scale,1))] whitespace-nowrap">
               등록일
             </th>
             {!isMobile && (
-              <th className="text-center font-medium text-muted-foreground text-sm py-3 w-[120px]">
+              <th className="text-center font-medium text-muted-foreground text-sm py-3 w-[calc(120px*var(--glint-ui-scale,1))]">
                 카테고리
               </th>
             )}

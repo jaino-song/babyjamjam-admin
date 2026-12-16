@@ -602,7 +602,7 @@ export function SharedDocumentPreviewDialog({
         size="sm"
         onClick={handlePrint}
         disabled={isZoomablePreview && !isPreviewReady}
-        className="min-w-[88px] border-v3-primary"
+        className="min-w-[calc(88px*var(--glint-ui-scale,1))] border-v3-primary"
       >
         <Printer className="mr-2 h-4 w-4" />
         인쇄
@@ -615,7 +615,7 @@ export function SharedDocumentPreviewDialog({
         size="sm"
         data-component={`${dataComponent}_footer_file-actions_receipt-download`}
         onClick={() => triggerDownload(receiptDownloadUrl, receiptDownloadFileName)}
-        className="min-w-[88px] border-v3-primary"
+        className="min-w-[calc(88px*var(--glint-ui-scale,1))] border-v3-primary"
       >
         <Download className="mr-2 h-4 w-4" />
         영수증
@@ -628,7 +628,7 @@ export function SharedDocumentPreviewDialog({
         size="sm"
         onClick={handleDownload}
         disabled={isZoomablePreview && !isPreviewReady}
-        className="min-w-[88px] hover:translate-y-0 hover:shadow-[0_4px_24px_hsla(214,50%,20%,0.06)]"
+        className="min-w-[calc(88px*var(--glint-ui-scale,1))] hover:translate-y-0 hover:shadow-[0_4px_24px_hsla(214,50%,20%,0.06)]"
       >
         <Download className="mr-2 h-4 w-4" />
         다운로드
@@ -690,7 +690,7 @@ export function SharedDocumentPreviewDialog({
           <div
             data-component={`${dataComponent}_canvas`}
             ref={previewCanvasRef}
-            className="relative flex min-h-[400px] flex-1 flex-col overflow-hidden bg-muted/50"
+            className="relative flex min-h-[calc(400px*var(--glint-ui-scale,1))] flex-1 flex-col overflow-hidden bg-muted/50"
           >
             {isZoomablePreview && !isPreviewReady && renderPreviewAvailabilityMessage()}
 
@@ -725,7 +725,7 @@ export function SharedDocumentPreviewDialog({
                         ref={(node) => {
                           pdfPageRefs.current[index] = node;
                         }}
-                        className="overflow-hidden rounded-[20px] bg-white shadow-[0_16px_40px_rgba(15,23,42,0.08)]"
+                        className="overflow-hidden rounded-[calc(20px*var(--glint-ui-scale,1))] bg-white shadow-[0_16px_40px_rgba(15,23,42,0.08)]"
                       >
                         <Page
                           pageNumber={index + 1}
@@ -803,16 +803,16 @@ export function SharedDocumentPreviewDialog({
             )}
 
             {isZoomablePreview && isPreviewReady && (
-              <div className="absolute bottom-4 right-4 z-10 flex items-center gap-3 rounded-[18px] border border-border bg-white px-4 py-3 opacity-90 shadow-[0_16px_40px_rgba(15,23,42,0.12)] backdrop-blur-sm transition-opacity hover:opacity-100 focus-within:opacity-100">
+              <div className="absolute bottom-4 right-4 z-10 flex items-center gap-3 rounded-[calc(18px*var(--glint-ui-scale,1))] border border-border bg-white px-4 py-3 opacity-90 shadow-[0_16px_40px_rgba(15,23,42,0.12)] backdrop-blur-sm transition-opacity hover:opacity-100 focus-within:opacity-100">
                 {isPdf && numPages > 0 ? (
                   <div
                     aria-live="polite"
-                    className="min-w-[3.5rem] rounded-full bg-v3-dim-white px-2.5 py-1 text-center text-xs font-semibold text-v3-dark"
+                    className="min-w-[calc(3.5rem*var(--glint-ui-scale,1))] rounded-full bg-v3-dim-white px-2.5 py-1 text-center text-xs font-semibold text-v3-dark"
                   >
                     {currentPdfPage} / {numPages}
                   </div>
                 ) : null}
-                <div className="min-w-[3rem] text-right text-xs font-semibold text-v3-text">
+                <div className="min-w-[calc(3rem*var(--glint-ui-scale,1))] text-right text-xs font-semibold text-v3-text">
                   확대
                 </div>
                 <input
@@ -828,7 +828,7 @@ export function SharedDocumentPreviewDialog({
                   className="h-2 w-32 cursor-pointer accent-[hsl(214,100%,34%)]"
                   aria-label={`${isPdf ? "PDF" : isHwp ? "한글 문서" : "이미지"} 미리보기 확대/축소`}
                 />
-                <div className="min-w-[3.5rem] rounded-full bg-v3-dim-white px-2.5 py-1 text-center text-xs font-semibold text-v3-dark">
+                <div className="min-w-[calc(3.5rem*var(--glint-ui-scale,1))] rounded-full bg-v3-dim-white px-2.5 py-1 text-center text-xs font-semibold text-v3-dark">
                   {zoomPercent}%
                 </div>
               </div>

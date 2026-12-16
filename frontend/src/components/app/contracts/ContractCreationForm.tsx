@@ -2189,7 +2189,7 @@ export const ContractCreationForm = ({
             dataComponentPrefix="contract-creation-processing"
             testIdPrefix="contract-creation-progress"
             spinnerClassName="contract-creation-processing-spinner"
-            className="h-full w-full max-w-[22rem] [&>li:not(:last-child)]:flex-1"
+            className="h-full w-full max-w-[calc(22rem*var(--glint-ui-scale,1))] [&>li:not(:last-child)]:flex-1"
           />
         </div>
       ),
@@ -2326,7 +2326,7 @@ export const ContractCreationForm = ({
         <DialogContent
           data-component="desktop_contracts_creation_client-diff-dialog"
           showCloseButton
-          className="sm:max-w-[420px]"
+          className="sm:max-w-[calc(420px*var(--glint-ui-scale,1))]"
         >
           <DialogHeader data-component="desktop_contracts_creation_client-diff-dialog_header">
             <DialogTitle data-component="desktop_contracts_creation_client-diff-dialog_title">

@@ -210,7 +210,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
       <Block name="desktop_stats-traffic_page_trend">
         <div
           data-component="desktop_stats-traffic_page_trend_card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-4">
             <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">조회수 · 방문자 추이 ({statsPeriodLabel(period)})</h3>
@@ -306,7 +306,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
       >
         <div
           data-component="desktop_stats-traffic_page_pages-sources_top-pages-card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-3">
             <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">인기 페이지</h3>
@@ -360,7 +360,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
 
         <div
           data-component="desktop_stats-traffic_page_pages-sources_sources-card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-3">
             <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">유입 소스</h3>
@@ -378,7 +378,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
             <div className="space-y-2.5">
               {sources.slice(0, 6).map((s) => (
                 <div key={s.source} className="flex items-center gap-3">
-                  <span className="w-[110px] truncate text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-medium">{s.source}</span>
+                  <span className="w-[calc(110px*var(--glint-ui-scale,1))] truncate text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-medium">{s.source}</span>
                   <div className="flex-1 h-5 rounded-md bg-v3-dim-white overflow-hidden">
                     <div
                       className="h-full bg-gradient-to-r from-v3-primary to-blue-700"
@@ -402,7 +402,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
       >
         <div
           data-component="desktop_stats-traffic_page_device-region_device-card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-4">
             <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">디바이스 · 브라우저</h3>
@@ -465,7 +465,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
 
         <div
           data-component="desktop_stats-traffic_page_device-region_region-card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-3">
             <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">지역</h3>
@@ -485,7 +485,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
             <div className="space-y-2.5">
               {regions.slice(0, 8).map((r) => (
                 <div key={r.region} className="flex items-center gap-3">
-                  <span className="w-[180px] truncate text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-medium">{r.region}</span>
+                  <span className="w-[calc(180px*var(--glint-ui-scale,1))] truncate text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-medium">{r.region}</span>
                   <div className="flex-1 h-5 rounded-md bg-v3-dim-white overflow-hidden">
                     <div
                       className="h-full bg-gradient-to-r from-v3-primary to-blue-700"

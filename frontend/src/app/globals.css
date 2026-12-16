@@ -967,7 +967,7 @@ html:has(main[data-glint-ui-scale-root]) body {
     [data-slot="page-sections"],
     [data-slot="page-sections"]
   )) {
-    padding-top: 16px;
+    padding-top: calc(16px * var(--glint-ui-scale, 1));
 
     @media (max-width: 767px) {
       padding-top: 80px;
@@ -1327,7 +1327,7 @@ body {
 }
 
 .expandable-search-overlay-surface[data-expanded="true"] {
-  width: 12rem;
+  width: calc(12rem * var(--glint-ui-scale, 1));
 }
 
 .expandable-search-overlay-input {
@@ -1358,12 +1358,12 @@ body {
 }
 
 .search-expand:focus {
-  width: 20rem;
+  width: calc(20rem * var(--glint-ui-scale, 1));
 }
 
 @media (min-width: 1024px) {
   .search-expand:focus {
-    width: 24rem;
+    width: calc(24rem * var(--glint-ui-scale, 1));
   }
 }
 
@@ -1387,10 +1387,10 @@ body {
   left: 0;
   top: 50%;
   transform: translateY(-50%);
-  width: 4px;
-  height: 24px;
+  width: calc(4px * var(--glint-ui-scale, 1));
+  height: calc(24px * var(--glint-ui-scale, 1));
   background-color: hsl(var(--primary));
-  border-radius: 0 4px 4px 0;
+  border-radius: 0 calc(4px * var(--glint-ui-scale, 1)) calc(4px * var(--glint-ui-scale, 1)) 0;
   transition: all 0.3s ease-out;
 }
 
@@ -1406,27 +1406,27 @@ body {
 
 /* Dashboard-style border radius (24px = MUI borderRadius: 3) */
 .rounded-dashboard {
-  border-radius: 1.5rem;
+  border-radius: calc(1.5rem * var(--glint-ui-scale, 1));
 }
 
 /* Dashboard-style padding variants */
 .p-dashboard {
-  padding: 0.625rem;
+  padding: calc(0.625rem * var(--glint-ui-scale, 1));
 }
 
 /* 10px */
 .p-dashboard-sm {
-  padding: 0.75rem;
+  padding: calc(0.75rem * var(--glint-ui-scale, 1));
 }
 
 /* 12px */
 .p-dashboard-md {
-  padding: 1rem;
+  padding: calc(1rem * var(--glint-ui-scale, 1));
 }
 
 /* 16px */
 .p-dashboard-lg {
-  padding: 1.5rem;
+  padding: calc(1.5rem * var(--glint-ui-scale, 1));
 }
 
 /* 24px = MUI p: 3 */
@@ -1791,7 +1791,7 @@ body {
 }
 
 /* Same navigation motion as mobile SlidingCard. Keep the outgoing list mounted. */
-.sliding-detail-panel { position: relative; display: flex; flex: 1; min-height: 0; overflow: hidden; border-radius: 28px; isolation: isolate; }
+.sliding-detail-panel { position: relative; display: flex; flex: 1; min-height: 0; overflow: hidden; border-radius: calc(28px * var(--glint-ui-scale, 1)); isolation: isolate; }
 .sliding-detail-list, .sliding-detail-content {
   position: absolute; inset: 0; display: flex; flex-direction: column; min-height: 0;
   transition: transform 380ms cubic-bezier(0.32, 0.72, 0, 1); will-change: transform;
@@ -1803,7 +1803,7 @@ body {
   transition: opacity 380ms cubic-bezier(0.32,0.72,0,1);
 }
 .sliding-detail-panel[data-open="true"] > .sliding-detail-list > .sliding-detail-dim { opacity: 1; }
-.sliding-detail-content { z-index: 2; transform: translateX(100%); background: white; border-radius: 28px; }
+.sliding-detail-content { z-index: 2; transform: translateX(100%); background: white; border-radius: calc(28px * var(--glint-ui-scale, 1)); }
 .sliding-detail-panel[data-open="true"] > .sliding-detail-content { transform: translateX(0); }
 .sliding-detail-header { display: flex; flex-shrink: 0; padding: calc(20px*var(--glint-ui-scale,1)) calc(24px*var(--glint-ui-scale,1)) 0; }
 .sliding-detail-body { display: flex; flex: 1; flex-direction: column; min-height: 0; }
@@ -1822,9 +1822,9 @@ body {
 .sliding-detail-panel[data-motion="page"][data-open="true"] > .sliding-detail-list { transform: translateX(calc(-100% - 16px)); }
 .sliding-detail-panel[data-motion="page"] > .sliding-detail-content { transform: translateX(calc(100% + 16px)); }
 .sliding-detail-panel[data-motion="page"][data-open="true"] > .sliding-detail-content { transform: translateX(0); }
-.sliding-detail-header[data-layout="stack"] { flex-direction: column; gap: 16px; }
-.sliding-detail-header-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.sliding-detail-header-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.sliding-detail-header[data-layout="stack"] { flex-direction: column; gap: calc(16px * var(--glint-ui-scale, 1)); }
+.sliding-detail-header-row { display: flex; align-items: center; justify-content: space-between; gap: calc(12px * var(--glint-ui-scale, 1)); }
+.sliding-detail-header-actions { display: flex; align-items: center; gap: calc(8px * var(--glint-ui-scale, 1)); flex-shrink: 0; }
 .sliding-detail-header-summary { min-width: 0; }
 .sliding-detail-panel[data-motion="page"] > .sliding-detail-content > .sliding-detail-header { padding: 0; }
 @media (prefers-reduced-motion: reduce) {
@@ -1878,18 +1878,18 @@ body {
   line-height: 28px;
 }
 /* Controlled document jobs list presenter; geometry follows the approved notification mock. */
-.contract-document-jobs-list { display: flex; flex-direction: column; gap: 20px; }
-.contract-document-jobs-section { display: flex; flex-direction: column; gap: 8px; }
-.contract-document-jobs-toggle { width: 100%; height: auto; display: flex; align-items: center; justify-content: flex-start; gap: 8px; padding: 0; border: 0; border-radius: 0; background: transparent; color: hsl(214 10% 55%); font-size: 11.2px; line-height: 16.8px; font-weight: 700; text-align: left; }
+.contract-document-jobs-list { display: flex; flex-direction: column; gap: calc(20px * var(--glint-ui-scale, 1)); }
+.contract-document-jobs-section { display: flex; flex-direction: column; gap: calc(8px * var(--glint-ui-scale, 1)); }
+.contract-document-jobs-toggle { width: 100%; height: auto; display: flex; align-items: center; justify-content: flex-start; gap: calc(8px * var(--glint-ui-scale, 1)); padding: 0; border: 0; border-radius: 0; background: transparent; color: hsl(214 10% 55%); font-size: calc(11.2px * var(--glint-ui-text-scale, 1)); line-height: calc(16.8px * var(--glint-ui-text-scale, 1)); font-weight: 700; text-align: left; }
 .contract-document-jobs-toggle:hover { background: transparent; color: hsl(214 10% 55%); }
-.contract-document-jobs-count { margin-left: auto; font-size: 10.4px; font-weight: 500; }
-.contract-document-jobs-chevron { width: 14px; height: 14px; transform: rotate(0deg); transition: transform 250ms ease; }
+.contract-document-jobs-count { margin-left: auto; font-size: calc(10.4px * var(--glint-ui-text-scale, 1)); font-weight: 500; }
+.contract-document-jobs-chevron { width: calc(14px * var(--glint-ui-scale, 1)); height: calc(14px * var(--glint-ui-scale, 1)); transform: rotate(0deg); transition: transform 250ms ease; }
 .contract-document-jobs-toggle[aria-expanded="true"] .contract-document-jobs-chevron { transform: rotate(180deg); }
 .contract-document-jobs-content { display: grid; grid-template-rows: 1fr; min-height: 0; transition: grid-template-rows 250ms ease; }
 .contract-document-jobs-content[data-expanded="false"] { grid-template-rows: 0fr; }
 .contract-document-jobs-inner { min-height: 0; overflow: hidden; }
-.contract-document-jobs-empty { margin: 0; min-height: 116px; display: grid; place-items: center; padding: 16px 8px 20px; text-align: center; font-size: 11.2px; color: hsl(214 10% 55%); }
-.contract-document-jobs-state { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; padding: 24px; text-align: center; }
+.contract-document-jobs-empty { margin: 0; min-height: calc(116px * var(--glint-ui-scale, 1)); display: grid; place-items: center; padding: calc(16px * var(--glint-ui-scale, 1)) calc(8px * var(--glint-ui-scale, 1)) calc(20px * var(--glint-ui-scale, 1)); text-align: center; font-size: calc(11.2px * var(--glint-ui-text-scale, 1)); color: hsl(214 10% 55%); }
+.contract-document-jobs-state { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: calc(12px * var(--glint-ui-scale, 1)); padding: calc(24px * var(--glint-ui-scale, 1)); text-align: center; }
 @media (prefers-reduced-motion: reduce) {
   .contract-document-jobs-content, .contract-document-jobs-chevron { transition: none; }
 }

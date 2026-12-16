@@ -52,7 +52,7 @@ export function LoginPageMobile() {
           subtitle: "desktop_auth_login_subtitle",
           content: "desktop_auth_login_content",
         }}
-        className="max-w-[400px] border bg-card text-card-foreground shadow-lg"
+        className="max-w-[calc(400px*var(--glint-ui-scale,1))] border bg-card text-card-foreground shadow-lg"
         contentClassName="flex flex-col gap-6"
         title={t(locale, "login.title")}
         subtitle={t(locale, "login.subtitle")}

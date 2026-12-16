@@ -97,7 +97,7 @@ function CompletedStepSummary({
 
   return (
     <>
-      <div className="hidden md:block bg-v3-green-light rounded-[18px] p-4 mb-6">
+      <div className="hidden md:block bg-v3-green-light rounded-[calc(18px*var(--glint-ui-scale,1))] p-4 mb-6">
         <div
           className={cn(
             "text-[calc(0.7rem*var(--glint-ui-text-scale,1))] uppercase tracking-[0.1em] text-v3-green font-semibold",
@@ -125,7 +125,7 @@ function CompletedStepSummary({
               </div>
             </div>
           </div>
-          <span className="text-[calc(0.7rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary px-3 py-1.5 rounded-[10px] bg-v3-primary-light shrink-0">
+          <span className="text-[calc(0.7rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary px-3 py-1.5 rounded-[calc(10px*var(--glint-ui-scale,1))] bg-v3-primary-light shrink-0">
             수정
           </span>
         </button>
@@ -209,7 +209,7 @@ export function SteppedWizard({
           title={title}
           subtitle={subtitle}
         >
-        <div data-component="desktop_v3_stepped-wizard_body" className="flex min-h-0 flex-1 flex-col gap-[18px]">
+        <div data-component="desktop_v3_stepped-wizard_body" className="flex min-h-0 flex-1 flex-col gap-[calc(18px*var(--glint-ui-scale,1))]">
           {showStepper ? (
             <>
               <DesktopStepIndicator steps={steps} currentStep={currentStep} />

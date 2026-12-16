@@ -3,7 +3,7 @@ import * as React from "react";
 import { cn } from "@/lib/utils";
 
 export const APP_DIALOG_SURFACE_CLASS_NAME =
-  "rounded-[28px] border-none bg-v3-dim-white shadow-[0_20px_60px_hsla(214,50%,20%,0.15)]";
+  "rounded-[calc(28px*var(--glint-ui-scale,1))] border-none bg-v3-dim-white shadow-[0_20px_60px_hsla(214,50%,20%,0.15)]";
 
 export const APP_DIALOG_CONTENT_CLASS_NAME = [
   "data-[state=open]:animate-in data-[state=closed]:animate-out",
@@ -17,7 +17,7 @@ export const APP_DIALOG_CONTENT_CLASS_NAME = [
 export const APP_DIALOG_PADDED_CONTENT_CLASS_NAME = "p-4";
 export const APP_DIALOG_FLUSH_CONTENT_CLASS_NAME = "overflow-hidden p-0";
 export const APP_FORM_DIALOG_CONTENT_CLASS_NAME =
-  "h-[90vh] max-h-[calc(100vh-1.5rem)] w-[min(720px,calc(100vw-1.5rem))] max-w-[720px] grid-rows-[auto_minmax(0,1fr)_auto]";
+  "h-[90vh] max-h-[calc(100vh-1.5rem)] w-[min(720px,calc(100vw-1.5rem))] max-w-[calc(720px*var(--glint-ui-scale,1))] grid-rows-[auto_minmax(0,1fr)_auto]";
 export const APP_DIALOG_HEADER_CLASS_NAME = "border-b border-v3-border bg-white p-4 text-left";
 export const APP_DIALOG_HEADER_ROW_CLASS_NAME = "flex items-center justify-between gap-4";
 export const APP_DIALOG_TITLE_CLASS_NAME = "text-[calc(16px*var(--glint-ui-text-scale,1))] font-bold text-v3-dark";
@@ -35,11 +35,11 @@ export const APP_DIALOG_CLOSE_ICON_CLASS_NAME =
   "h-[calc(20px*var(--glint-ui-scale,1))] w-[calc(20px*var(--glint-ui-scale,1))]";
 
 export const APP_CONTENT_CARD_CLASS_NAME =
-  "rounded-[16px] bg-white p-[calc(16px*var(--glint-ui-scale,1))] shadow-[0_1px_8px_rgba(31,42,61,0.06)]";
+  "rounded-[calc(16px*var(--glint-ui-scale,1))] bg-white p-[calc(16px*var(--glint-ui-scale,1))] shadow-[0_1px_8px_rgba(31,42,61,0.06)]";
 export const APP_CONTENT_CARD_MUTED_CLASS_NAME =
-  "rounded-[18px] bg-v3-dim-white p-[calc(16px*var(--glint-ui-scale,1))]";
+  "rounded-[calc(18px*var(--glint-ui-scale,1))] bg-v3-dim-white p-[calc(16px*var(--glint-ui-scale,1))]";
 export const APP_CONTENT_CARD_OUTLINED_CLASS_NAME =
-  "rounded-[16px] border border-v3-border/70 bg-white p-[calc(16px*var(--glint-ui-scale,1))]";
+  "rounded-[calc(16px*var(--glint-ui-scale,1))] border border-v3-border/70 bg-white p-[calc(16px*var(--glint-ui-scale,1))]";
 export const APP_CONTENT_CARD_TITLE_CLASS_NAME =
   "m-0 text-[calc(12px*var(--glint-ui-text-scale,1))] font-bold leading-[1.3] text-v3-text";
 export const APP_CONTENT_CARD_EYEBROW_TITLE_CLASS_NAME =
@@ -48,11 +48,11 @@ export const APP_CONTENT_CARD_DESCRIPTION_CLASS_NAME =
   "m-0 text-[calc(11.2px*var(--glint-ui-text-scale,1))] font-semibold leading-[1.4] text-v3-text-muted";
 export const APP_CONTENT_CARD_BODY_CLASS_NAME = "grid gap-[calc(14px*var(--glint-ui-scale,1))]";
 export const APP_CONTENT_BODY_CARD_CLASS_NAME =
-  "rounded-[18px] bg-white p-[calc(16px*var(--glint-ui-scale,1))]";
+  "rounded-[calc(18px*var(--glint-ui-scale,1))] bg-white p-[calc(16px*var(--glint-ui-scale,1))]";
 export const APP_CONTENT_BODY_CARD_OUTLINED_CLASS_NAME =
-  "rounded-[18px] border border-v3-border bg-white p-[calc(16px*var(--glint-ui-scale,1))]";
+  "rounded-[calc(18px*var(--glint-ui-scale,1))] border border-v3-border bg-white p-[calc(16px*var(--glint-ui-scale,1))]";
 export const APP_SURFACE_CARD_CLASS_NAME =
-  "relative w-full rounded-[28px] border-0 bg-white p-6 text-foreground shadow-v3 sm:p-7";
+  "relative w-full rounded-[calc(28px*var(--glint-ui-scale,1))] border-0 bg-white p-6 text-foreground shadow-v3 sm:p-7";
 
 const SOURCE_COMPONENT = "AppContentCard";
 

@@ -90,7 +90,7 @@ export function HeadlessProgressStepper({
               <span
                 data-component={sub("connector")}
                 className={cn(
-                  "absolute left-[15px] top-8 h-[calc(100%-2rem)] w-0.5 rounded-full",
+                  "absolute left-[calc(15px*var(--glint-ui-scale,1))] top-8 h-[calc(100%-2rem)] w-0.5 rounded-full",
                   idx < currentIndex ? "bg-v3-primary" : "bg-v3-border",
                 )}
                 aria-hidden="true"

@@ -145,7 +145,7 @@ describe("EmployeeFormPanel work area multi-select", () => {
     expect(openStatusControl).toHaveClass(
       "h-[calc(38px*var(--glint-ui-scale,1))]",
       "min-h-[calc(38px*var(--glint-ui-scale,1))]",
-      "rounded-[13px]",
+      "rounded-[calc(13px*var(--glint-ui-scale,1))]",
       "border-[1.35px]",
     );
     expect(openStatusField).not.toHaveClass("md:col-span-2");

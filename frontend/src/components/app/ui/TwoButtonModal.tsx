@@ -132,10 +132,10 @@ export function TwoButtonModal({
         className={cn(
           "flex flex-col",
           layer === "nested" && "z-[1010]",
-          size === "compact" && "aspect-[5/3] sm:max-w-[300px]",
-          size === "review" && "min-h-0 sm:max-w-[300px]",
-          size === "detail" && "min-h-0 sm:max-w-[420px]",
-          isQuestion && "min-h-[180px]",
+          size === "compact" && "aspect-[5/3] sm:max-w-[calc(300px*var(--glint-ui-scale,1))]",
+          size === "review" && "min-h-0 sm:max-w-[calc(300px*var(--glint-ui-scale,1))]",
+          size === "detail" && "min-h-0 sm:max-w-[calc(420px*var(--glint-ui-scale,1))]",
+          isQuestion && "min-h-[calc(180px*var(--glint-ui-scale,1))]",
         )}
       >
         <DialogHeader

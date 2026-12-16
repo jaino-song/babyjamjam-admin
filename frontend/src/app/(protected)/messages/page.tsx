@@ -512,7 +512,7 @@ function MessageSectionPlaceholder({ sectionId }: { sectionId: PlaceholderSectio
     selectedPreview?.detailDescription ?? "왼쪽 목록에서 미리보기 항목을 선택하면 이 영역에 상세 구성 가이드가 표시됩니다.";
 
   return (
-    <div data-component="desktop_messages_sections_section-placeholder-layout" className="flex min-h-[560px] flex-1 flex-col">
+    <div data-component="desktop_messages_sections_section-placeholder-layout" className="flex min-h-[calc(560px*var(--glint-ui-scale,1))] flex-1 flex-col">
       <SplitLayout data-component="desktop_messages_sections_split-layout-2" hasSelection={!!selectedPreview} onBack={() => setSelectedPreviewId(null)}>
         <ListPanel data-component="desktop_messages_sections_split-layout_list-panel-2"
           title={section.label}
@@ -571,7 +571,7 @@ function MessageSectionPlaceholder({ sectionId }: { sectionId: PlaceholderSectio
           avatar={
             <div
               data-component="desktop_messages_sections_section_split-layout_detail-panel_section-placeholder-detail-avatar"
-              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[16px] bg-v3-primary-light text-v3-primary"
+              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[calc(16px*var(--glint-ui-scale,1))] bg-v3-primary-light text-v3-primary"
             >
               <Icon className="h-5 w-5" />
             </div>
@@ -605,7 +605,7 @@ function MessageSectionPlaceholder({ sectionId }: { sectionId: PlaceholderSectio
                     <div
                       key={item}
                       data-component="desktop_messages_sections_section-placeholder-detail-checklist_section-placeholder-detail-checklist-items_section-placeholder-detail-checklist-item"
-                      className="flex items-center gap-3 rounded-[16px] bg-white px-4 py-3"
+                      className="flex items-center gap-3 rounded-[calc(16px*var(--glint-ui-scale,1))] bg-white px-4 py-3"
                     >
                       <div
                         data-component="desktop_messages_sections_section-placeholder-detail-checklist_section-placeholder-detail-checklist-items_section-placeholder-detail-checklist-item_section-placeholder-detail-checklist-marker"
@@ -806,7 +806,7 @@ function MessageHistorySection({ listState }: { listState: ReturnType<typeof use
           isPanelLoading || isUpcomingZonePaused || isPastZonePaused ? (
             <Skeleton
               data-component="desktop_messages_sections_history-list-count"
-              className="h-[22px] w-12 rounded-full bg-v3-dim-white"
+              className="h-[calc(22px*var(--glint-ui-scale,1))] w-12 rounded-full bg-v3-dim-white"
             />
           ) : (
             <span
@@ -823,7 +823,7 @@ function MessageHistorySection({ listState }: { listState: ReturnType<typeof use
         subHeader={
           showPastZone && !isPastZoneFailed ? (
             <div data-component="desktop_messages_sections_split-layout_list-panel-3_history-list-filters" className="flex items-center justify-between gap-2">
-              <div data-component="desktop_messages_sections_split-layout_list-panel-3_history-list-filters_history-list-filter-relative" className="w-[110px] shrink-0">
+              <div data-component="desktop_messages_sections_split-layout_list-panel-3_history-list-filters_history-list-filter-relative" className="w-[calc(110px*var(--glint-ui-scale,1))] shrink-0">
                 <Select value={relativeDateFilter} onValueChange={(value) => setRelativeDateFilter(value as MessageHistoryRelativeDateFilter)}>
                   <SelectTrigger
                     aria-label="발송 기간"
@@ -915,7 +915,7 @@ function MessageHistorySection({ listState }: { listState: ReturnType<typeof use
               {isUpcomingZoneLoading ? (
                 <Skeleton
                   data-component="desktop_messages_sections_split-layout_list-panel-3_zone-upcoming_count"
-                  className="h-[18px] w-7 rounded-full bg-v3-dim-white"
+                  className="h-[calc(18px*var(--glint-ui-scale,1))] w-7 rounded-full bg-v3-dim-white"
                 />
               ) : (
                 <span
@@ -1000,7 +1000,7 @@ function MessageHistorySection({ listState }: { listState: ReturnType<typeof use
               {isPastZoneLoading ? (
                 <Skeleton
                   data-component="desktop_messages_sections_split-layout_list-panel-3_zone-past_count"
-                  className="h-[18px] w-7 rounded-full bg-v3-dim-white"
+                  className="h-[calc(18px*var(--glint-ui-scale,1))] w-7 rounded-full bg-v3-dim-white"
                 />
               ) : (
                 <span
@@ -1089,7 +1089,7 @@ function MessageHistorySection({ listState }: { listState: ReturnType<typeof use
           avatar={
             <div
               data-component="desktop_messages_sections_split-layout_detail-panel_upcoming-detail-avatar"
-              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[16px] bg-v3-primary-light text-v3-primary"
+              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[calc(16px*var(--glint-ui-scale,1))] bg-v3-primary-light text-v3-primary"
             >
               <Clock3 className="h-5 w-5" />
             </div>
@@ -1244,13 +1244,13 @@ function MessageHistorySection({ listState }: { listState: ReturnType<typeof use
                   <InfoCard
                     title="메시지 내용"
                     data-component="desktop_messages_sections_upcoming-detail-message"
-                    className="flex min-h-[420px] flex-col"
+                    className="flex min-h-[calc(420px*var(--glint-ui-scale,1))] flex-col"
                     contentClassName="flex flex-1"
                   >
                     <div
                       data-component="desktop_messages_sections_upcoming-detail-message_generated-msg-detail-content-body"
                       className={cn(
-                        "flex min-h-[320px] flex-1",
+                        "flex min-h-[calc(320px*var(--glint-ui-scale,1))] flex-1",
                         APP_CONTENT_BODY_CARD_CLASS_NAME,
                       )}
                     >
@@ -1896,7 +1896,7 @@ export default function MessagesPage() {
                               <>
                                 <div
                                   data-component="desktop_messages_sections_split-layout_list-panel-4_templates-list_slots_template-skeleton-icon"
-                                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-v3-dim-white"
+                                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[calc(12px*var(--glint-ui-scale,1))] bg-v3-dim-white"
                                 >
                                   <Skeleton className="h-4 w-4 rounded-md bg-white/70" />
                                 </div>
@@ -1941,7 +1941,7 @@ export default function MessagesPage() {
                     activeTemplateId ? (
                       <div
                         data-component="desktop_messages_sections_templates_split-layout_detail-panel_template-detail-avatar"
-                        className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[16px] bg-v3-primary-light text-v3-primary"
+                        className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[calc(16px*var(--glint-ui-scale,1))] bg-v3-primary-light text-v3-primary"
                       >
                         <SelectedTemplateIcon className="h-5 w-5" />
                       </div>
@@ -1966,7 +1966,7 @@ export default function MessagesPage() {
                   }
                   trailing={selectedTemplateHeaderTrailing}
                   footer={systemTemplateFooter}
-                  footerClassName={systemTemplateFooter ? "max-md:pb-[96px]" : undefined}
+                  footerClassName={systemTemplateFooter ? "max-md:pb-[calc(96px*var(--glint-ui-scale,1))]" : undefined}
                   tabs={
                     activeTemplateId ? (
                       <DetailTabs
@@ -2052,7 +2052,7 @@ export default function MessagesPage() {
                                 message={templatePreviewMessage}
                                 metaItems={templatePreviewMetaItems}
                                 variableItems={templatePreviewVariableItems}
-                                className="w-full min-w-[260px] max-w-[360px] shrink-0"
+                                className="w-full min-w-[calc(260px*var(--glint-ui-scale,1))] max-w-[calc(360px*var(--glint-ui-scale,1))] shrink-0"
                               />
                             </div>
                           ),

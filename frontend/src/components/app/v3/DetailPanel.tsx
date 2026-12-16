@@ -212,7 +212,7 @@ export function DetailPanel({
       data-slot="detail-panel"
       data-has-stepper={stepper ? "true" : undefined}
       data-source-component={sourceComponent}
-      className="relative flex h-full min-h-0 flex-col overflow-hidden rounded-[28px] bg-white shadow-v3"
+      className="relative flex h-full min-h-0 flex-col overflow-hidden rounded-[calc(28px*var(--glint-ui-scale,1))] bg-white shadow-v3"
     >
       {(resolvedBackAction || renderedHeader) && (
         <header data-component={`${dataComponent}_header`} data-slot="detail-panel-header" className="px-[calc(24px*var(--glint-ui-scale,1))] py-[calc(20px*var(--glint-ui-scale,1))]">

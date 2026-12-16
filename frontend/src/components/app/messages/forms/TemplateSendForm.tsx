@@ -1265,7 +1265,7 @@ export function TemplateSendForm({
       id={resolvedFormId}
       data-component="desktop_messages_sections_template-send-form"
       data-template-id={templateId}
-      className={cn("flex min-h-0 flex-col gap-4 rounded-[20px] bg-v3-dim-white p-5", className)}
+      className={cn("flex min-h-0 flex-col gap-4 rounded-[calc(20px*var(--glint-ui-scale,1))] bg-v3-dim-white p-5", className)}
       onSubmit={handleSubmit}
     >
       <div data-component="desktop_messages_sections_template-send-form_header" className="flex items-start justify-between gap-4">
@@ -1355,7 +1355,7 @@ export function TemplateSendForm({
           ref={feedbackRef}
           data-component="desktop_messages_sections_template-send-form_feedback"
           className={cn(
-            "mt-4 rounded-[14px] px-4 py-3 text-[calc(12.48px*var(--glint-ui-text-scale,1))] font-semibold",
+            "mt-4 rounded-[calc(14px*var(--glint-ui-scale,1))] px-4 py-3 text-[calc(12.48px*var(--glint-ui-text-scale,1))] font-semibold",
             feedback.tone === "success"
               ? "bg-v3-primary-light text-v3-primary"
               : "bg-v3-burgundy-light text-v3-burgundy",
@@ -1412,7 +1412,7 @@ export function TemplateSendForm({
               <div
                 key={match.recipient.phone}
                 data-component="desktop_messages_sections_template-send-form_duplicate-send-confirm-list_recent"
-                className="rounded-[16px] bg-v3-dim-white px-4 py-3"
+                className="rounded-[calc(16px*var(--glint-ui-scale,1))] bg-v3-dim-white px-4 py-3"
               >
                 {shouldShowRecipientNameInPill && match.recipient.name ? (
                   <p className="mb-1 truncate text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-dark">

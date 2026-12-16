@@ -304,8 +304,8 @@ export default function SelectBranchPage() {
                             <span className="block w-full p-4">
                                 <span data-component="desktop_select-branch_list_card-row" className="flex items-center justify-between gap-4">
                                     <span data-component="desktop_select-branch_list_card-row_main" className="flex items-center gap-3">
-                                        <Avatar className="h-11 w-11 rounded-[18px] bg-[linear-gradient(180deg,hsl(214,100%,34%),hsl(214,92%,28%))] ring-1 ring-v3-primary/15">
-                                            <AvatarFallback className="rounded-[18px] bg-transparent text-primary-foreground">
+                                        <Avatar className="h-11 w-11 rounded-[calc(18px*var(--glint-ui-scale,1))] bg-[linear-gradient(180deg,hsl(214,100%,34%),hsl(214,92%,28%))] ring-1 ring-v3-primary/15">
+                                            <AvatarFallback className="rounded-[calc(18px*var(--glint-ui-scale,1))] bg-transparent text-primary-foreground">
                                                 <Building2 className="w-5 h-5" />
                                             </AvatarFallback>
                                         </Avatar>
@@ -348,8 +348,8 @@ export default function SelectBranchPage() {
                 nextDisabled={currentPage === totalPages || Boolean(selecting)}
                 onPrev={() => setCurrentPage((prev) => Math.max(1, prev - 1))}
                 onNext={() => setCurrentPage((prev) => Math.min(totalPages, prev + 1))}
-                prevClassName="w-1/4 min-w-[96px] justify-self-start"
-                nextClassName="w-1/4 min-w-[96px] justify-self-end"
+                prevClassName="w-1/4 min-w-[calc(96px*var(--glint-ui-scale,1))] justify-self-start"
+                nextClassName="w-1/4 min-w-[calc(96px*var(--glint-ui-scale,1))] justify-self-end"
             />
         </AuthPanel>
     );

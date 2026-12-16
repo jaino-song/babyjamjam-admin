@@ -102,7 +102,7 @@ export function AnimatedSlotListItemContent({
       <div
         data-component={sub("icon")}
         className={cn(
-          "flex h-[calc(44px*var(--glint-ui-scale,1))] w-[calc(44px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[14px] bg-v3-dim-white text-v3-text-muted shadow-md",
+          "flex h-[calc(44px*var(--glint-ui-scale,1))] w-[calc(44px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[calc(14px*var(--glint-ui-scale,1))] bg-v3-dim-white text-v3-text-muted shadow-md",
           iconContainerClassName
         )}
       >

@@ -345,7 +345,7 @@ export function MessageHistoryDetailPanel({
         <div
           data-component={`${dataComponentPrefix}_detail-avatar`}
           className={cn(
-            "flex h-12 w-12 shrink-0 items-center justify-center rounded-[16px]",
+            "flex h-12 w-12 shrink-0 items-center justify-center rounded-[calc(16px*var(--glint-ui-scale,1))]",
             selectedRecord ? MESSAGE_HISTORY_STATUS_META[selectedRecord.isResent ? "sent" : selectedRecord.status].avatarClass : "bg-v3-primary-light text-v3-primary"
           )}
         >
@@ -442,7 +442,7 @@ export function MessageHistoryDetailPanel({
 
           <div
             data-component={`${dataComponentPrefix}_detail-content_preview-card`}
-            className="rounded-[18px] bg-v3-dim-white p-4"
+            className="rounded-[calc(18px*var(--glint-ui-scale,1))] bg-v3-dim-white p-4"
           >
             <p className="text-[calc(0.75rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted">메시지 내용</p>
             <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-v3-dark">{selectedRecord.messagePreview}</p>

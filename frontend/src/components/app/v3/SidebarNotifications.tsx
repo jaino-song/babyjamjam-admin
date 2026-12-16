@@ -292,7 +292,7 @@ export function SidebarNotifications() {
         )}
         onClick={() => setOpen((current) => !current)}
       >
-        <Bell size={20} />
+        <Bell className="size-[calc(20px*var(--glint-ui-scale,1))]" />
         {unreadCount > 0 ? (
           <span
             data-component="desktop_chrome_sidebar_notifications_trigger_badge"

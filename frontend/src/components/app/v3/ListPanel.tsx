@@ -229,7 +229,7 @@ export function ListPanel({
       data-slot="list-panel"
       data-source-component={SOURCE_COMPONENT}
       className={cn(
-        "relative flex h-full min-h-0 flex-1 self-stretch flex-col overflow-hidden rounded-[28px] bg-white shadow-v3",
+        "relative flex h-full min-h-0 flex-1 self-stretch flex-col overflow-hidden rounded-[calc(28px*var(--glint-ui-scale,1))] bg-white shadow-v3",
         className,
       )}
     >
@@ -277,7 +277,7 @@ export function ListPanel({
                     }}
                     disabled={disabled}
                     className={cn(
-                      "flex items-center gap-[calc(6px*var(--glint-ui-scale,1))] rounded-[10px] border border-v3-border px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(6px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] font-semibold text-v3-dark transition-colors hover:bg-v3-dim-white",
+                      "flex items-center gap-[calc(6px*var(--glint-ui-scale,1))] rounded-[calc(10px*var(--glint-ui-scale,1))] border border-v3-border px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(6px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] font-semibold text-v3-dark transition-colors hover:bg-v3-dim-white",
                       disabled && "cursor-not-allowed opacity-60 hover:bg-white",
                     )}
                   >
@@ -285,7 +285,7 @@ export function ListPanel({
                     <ChevronDown className={cn("h-[calc(14px*var(--glint-ui-scale,1))] w-[calc(14px*var(--glint-ui-scale,1))] text-v3-text-muted transition-transform", dropdownOpen && "rotate-180")} />
                   </button>
                   {dropdownOpen && !disabled && (
-                    <div className="animate-in fade-in-0 zoom-in-95 absolute left-0 top-full z-50 mt-[calc(4px*var(--glint-ui-scale,1))] max-h-[calc(240px*var(--glint-ui-scale,1))] min-w-[calc(140px*var(--glint-ui-scale,1))] overflow-y-auto rounded-[14px] border border-v3-border bg-white py-[calc(4px*var(--glint-ui-scale,1))] shadow-v3">
+                    <div className="animate-in fade-in-0 zoom-in-95 absolute left-0 top-full z-50 mt-[calc(4px*var(--glint-ui-scale,1))] max-h-[calc(240px*var(--glint-ui-scale,1))] min-w-[calc(140px*var(--glint-ui-scale,1))] overflow-y-auto rounded-[calc(14px*var(--glint-ui-scale,1))] border border-v3-border bg-white py-[calc(4px*var(--glint-ui-scale,1))] shadow-v3">
                       {(tabs ?? []).map((tab) => (
                         <button
                           type="button"

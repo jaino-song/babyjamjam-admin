@@ -19,7 +19,7 @@ export interface ReadOnlySignatureProps {
 // The global border reset is in @layer base, so Tailwind utilities win.
 // Border colours keep `!` only as a harmless explicit override.
 const BOX_CLASS =
-  "h-[calc(150px*var(--glint-ui-scale,1))] overflow-hidden rounded-[12px] border-[1.5px] border-v3-border!";
+  "h-[calc(150px*var(--glint-ui-scale,1))] overflow-hidden rounded-[calc(12px*var(--glint-ui-scale,1))] border-[1.5px] border-v3-border!";
 
 /** A saved signature shown read-only: label row with one message, then the image box. */
 export function ReadOnlySignature({

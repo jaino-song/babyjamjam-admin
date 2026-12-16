@@ -37,7 +37,7 @@ export function FunnelBars({
               <div
                 className={cn(
                   "shrink-0",
-                  variant === "verbose" ? "w-[200px]" : "w-[150px]"
+                  variant === "verbose" ? "w-[calc(200px*var(--glint-ui-scale,1))]" : "w-[calc(150px*var(--glint-ui-scale,1))]"
                 )}
               >
                 <div className="text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-medium text-v3-text leading-tight">
@@ -76,7 +76,7 @@ export function FunnelBars({
               <div
                 className={cn(
                   "mt-1 text-[calc(0.65rem*var(--glint-ui-text-scale,1))] tabular-nums",
-                  variant === "verbose" ? "pl-[200px]" : "pl-[150px]",
+                  variant === "verbose" ? "pl-[calc(200px*var(--glint-ui-scale,1))]" : "pl-[calc(150px*var(--glint-ui-scale,1))]",
                   isBiggestDrop ? "text-red-600 font-semibold" : "text-v3-text-muted"
                 )}
               >

@@ -50,7 +50,7 @@ export function ActivityTimeline({
             <div
               className={`relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${variantStyles[item.iconVariant]}`}
             >
-              <Icon className="h-[18px] w-[18px]" />
+              <Icon className="h-[calc(18px*var(--glint-ui-scale,1))] w-[calc(18px*var(--glint-ui-scale,1))]" />
             </div>
 
             <div className="flex flex-col justify-center min-w-0">

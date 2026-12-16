@@ -57,7 +57,7 @@ describe("StatMini", () => {
         "h-auto",
         DEFAULT_MIN_HEIGHT,
         "whitespace-normal",
-        "rounded-[20px]",
+        "rounded-[calc(20px*var(--glint-ui-scale,1))]",
         "animate-v3-pop-up",
       );
       expect(card).toHaveAttribute("data-slot", "stat-mini");

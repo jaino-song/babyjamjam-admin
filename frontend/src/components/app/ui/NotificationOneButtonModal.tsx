@@ -58,7 +58,7 @@ export function NotificationOneButtonModal({
       <DialogContent
         data-component={dataComponent}
         data-source-component={SOURCE_COMPONENT}
-        className="flex aspect-[5/3] flex-col sm:max-w-[300px]"
+        className="flex aspect-[5/3] flex-col sm:max-w-[calc(300px*var(--glint-ui-scale,1))]"
       >
         <DialogHeader
           data-component={sub("header")}

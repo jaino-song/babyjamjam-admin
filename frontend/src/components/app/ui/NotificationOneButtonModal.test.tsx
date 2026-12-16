@@ -22,7 +22,7 @@ describe("NotificationOneButtonModal", () => {
     const button = screen.getByRole("button", { name: "확인" });
 
     expect(dialog).toHaveAttribute("data-component", "desktop_v3_notification-one-button-modal");
-    expect(dialog).toHaveClass("aspect-[5/3]", "sm:max-w-[300px]");
+    expect(dialog).toHaveClass("aspect-[5/3]", "sm:max-w-[calc(300px*var(--glint-ui-scale,1))]");
     expect(screen.getAllByRole("button")).toHaveLength(1);
     expect(button).toHaveClass("w-full");
 

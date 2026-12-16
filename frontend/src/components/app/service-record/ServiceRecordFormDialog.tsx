@@ -103,7 +103,7 @@ export function ServiceRecordFormDialog({ clientId, caseId, onClose, onCloseAuto
             <DialogContent
                 data-component={dataComponent}
                 data-source-component="ServiceRecordFormDialog"
-                className="grid-rows-[auto_auto_minmax(0,1fr)] overflow-hidden sm:max-w-[760px]"
+                className="grid-rows-[auto_auto_minmax(0,1fr)] overflow-hidden sm:max-w-[calc(760px*var(--glint-ui-scale,1))]"
                 showCloseButton
                 onCloseAutoFocus={onCloseAutoFocus}
             >

@@ -376,6 +376,11 @@ for (const [kind, utility, message] of [
   ["fixed rem leading with a type hint", "leading-[length:1.25rem]", "Fixed leading-[length:1.25rem]"],
   ["fixed typography after a quoted variant", "[&_[data-component='heading']]:!text-[1.72rem]", "must use --glint-ui-text-scale"],
   ["fixed text with a bracketed line-height modifier", "text-[14px]/[1.2]", "Fixed text-[14px]/[1.2]"],
+  ["a fixed box length at the 3px cutoff", "basis-[3px]", "Fixed basis-[3px]"],
+  ["a fixed rem width after a breakpoint variant", "min-[900px]:min-w-[8rem]", "Fixed min-[900px]:min-w-[8rem]"],
+  ["a fixed negative offset with a type hint", "data-[state=open]:top-[length:-.25rem]", "Fixed data-[state=open]:top-[length:-.25rem]"],
+  ["a fixed negative margin utility", "-scroll-mt-[6px]", "Fixed -scroll-mt-[6px]"],
+  ["a fixed logical corner radius", "rounded-es-[20px]", "Fixed rounded-es-[20px]"],
   ["the retired scale", "px-[calc(12px*var(--v3-ui-scale,1))]", "--v3-ui-scale is retired"],
   ["a 44px hit area on the box scale", "data-[state=open]:before:min-w-[calc(44px*var(--glint-ui-scale,1))]", "--glint-ui-touch-scale"],
   ["an unscaled 44px hit area", "after:size-[44px]", "--glint-ui-touch-scale"],
@@ -409,8 +414,38 @@ for (const [kind, utilities] of [
 
 test("accepts variant brackets, relative typography and touch-scaled pseudo-elements", () => {
   const changed = withSource(frontendLayout, (source) => `${source}
-const classes = "group-[.text-[12px]]:text-[1em] group-[.tracking-[var(--glint-ui-scale)]]:leading-[1.4] text-[25%] w-[44px] after:w-[144px] md:after:h-[calc(44px*var(--glint-ui-touch-scale,1))]";
+const classes = "group-[.text-[12px]]:text-[1em] group-[.tracking-[var(--glint-ui-scale)]]:leading-[1.4] text-[25%] w-[calc(44px*var(--glint-ui-scale,1))] after:w-[calc(144px*var(--glint-ui-scale,1))] md:after:h-[calc(44px*var(--glint-ui-touch-scale,1))]";
 const viewport = "p-[calc(4px*var(--glint-ui-viewport-scale,1))]";
+`);
+  assert.deepEqual(validateDesignTokens({ sources: changed }), []);
+});
+
+test("accepts length brackets in variants, sub-3px lengths and out-of-scope utility families", () => {
+  const changed = withSource(frontendLayout, (source) => `${source}
+const classes = "min-[900px]:w-4 max-[1100px]:h-4 @min-[900px]:w-4 group-[.w-[20px]]:w-4 peer-[.p-[8px]]:p-0 data-[width=20px]:h-4 aria-[width=20px]:h-4 supports-[width:20px]:w-4 w-[2.99px] gap-[0.18rem] top-[-2px] inset-[20%] indent-[2em] h-[90vh] max-h-[calc(100dvh-11rem)] border-[4px] ring-[4px] -translate-x-[6px] grid-cols-[320px_1fr]";
+`);
+  assert.deepEqual(validateDesignTokens({ sources: changed }), []);
+});
+
+test("rejects a fixed box utility in a CSS apply list", () => {
+  const changed = withSource(frontendGlobals, (source) => `${source}\n.gate-fixture { @apply gap-x-[4px]; }\n`);
+  rejects(changed, 3, "Fixed gap-x-[4px]", frontendGlobals);
+});
+
+test("rejects a numeric JSX size prop without a fixed class in the same file", () => {
+  const file = "frontend/src/components/app/v3/SidebarNotifications.tsx";
+  const changed = withSource(file, (source) =>
+    source.replace('<Bell className="size-[calc(20px*var(--glint-ui-scale,1))]" />', "<Bell size={20} />"),
+  );
+  rejects(changed, 3, "Fixed size={20}", file);
+});
+
+test("accepts JSX size variants, expressions and numeric size examples outside JSX", () => {
+  const changed = withSource(frontendLayout, (source) => `${source}
+const example = "<Bell size={20} />";
+const icon = <Bell size={iconSize} />;
+const button = <Button size="icon" />;
+// <Bell size={20} />
 `);
   assert.deepEqual(validateDesignTokens({ sources: changed }), []);
 });
@@ -418,7 +453,46 @@ const viewport = "p-[calc(4px*var(--glint-ui-viewport-scale,1))]";
 test("allows old desktop utility examples in test sources", () => {
   const file = "frontend/src/components/ui/app-surface.test.tsx";
   const changed = withSource(file, (source) => `${source}
-const snapshot = "text-[14px] leading-[var(--glint-ui-scale)] after:size-[44px] p-[var(--v3-ui-scale)]";
+const snapshot = "text-[14px] leading-[var(--glint-ui-scale)] after:size-[44px] p-[var(--v3-ui-scale)] w-[20px]";
+const icon = <Bell size={20} />;
+`);
+  assert.deepEqual(validateDesignTokens({ sources: changed }), []);
+});
+
+for (const [kind, rule, declaration, context] of [
+  ["font-size", ".gate-fixture { font-size: 2px; }", "font-size: 2px", ".gate-fixture"],
+  ["line-height", "@media (min-width: 1024px) { .gate-fixture { line-height: 1.25rem } }", "line-height: 1.25rem", "@media (min-width: 1024px) > .gate-fixture"],
+  ["box length in a nested style rule", "@layer utilities { @supports (display: grid) { .gate-fixture { & > .item { width: 4rem } } } }", "width: 4rem", "@layer utilities > @supports (display: grid) > .gate-fixture > & > .item"],
+  ["mixed shorthand with a negative margin", ".gate-fixture { margin: 1px -4px auto 0; }", "margin: 1px -4px auto 0", ".gate-fixture"],
+  ["radius shorthand with an elliptical corner", ".gate-fixture { border-radius: 0 2px / 4px 0 !important; }", "border-radius: 0 2px / 4px 0 !important", ".gate-fixture"],
+  ["logical radius longhand", ".gate-fixture { border-start-start-radius: 4px; }", "border-start-start-radius: 4px", ".gate-fixture"],
+  ["box length in an at-rule nested inside a style rule",
+    '@media (max-width: 1279px) { .gate-fixture[data-name="};"] { @media (min-width: 900px) { padding-top: 16px } } }',
+    "padding-top: 16px", '@media (max-width: 1279px) > .gate-fixture[data-name="};"] > @media (min-width: 900px)'],
+  ["box length in a media list that also matches desktop",
+    "@media (max-width: 767px), (max-width: 1279px) and (max-height: 600px) { .gate-fixture { padding-top: 16px; } }",
+    "padding-top: 16px", "@media (max-width: 767px), (max-width: 1279px) and (max-height: 600px) > .gate-fixture"],
+]) {
+  test(`rejects a fixed globals.css ${kind}`, () => {
+    const changed = withSource(frontendGlobals, (source) => `${source}\n${rule}\n`);
+    rejects(changed, 3, `Fixed ${declaration} in ${context}`, frontendGlobals);
+  });
+}
+
+test("accepts globals.css exemptions, scaled functions and box lengths under 3px", () => {
+  const changed = withSource(frontendGlobals, (source) => `${source}
+.gate-fixture { font-size: calc(14px * var(--glint-ui-text-scale, 1)); line-height: 1.4; }
+.gate-fixture { padding: calc(4px * var(--glint-ui-scale, 1)) 2px 0.15rem; max-width: var(--gate-width, 16rem); }
+.gate-fixture { border: 4px solid; outline: 4px solid; box-shadow: 0 4px 10px; transform: translateX(16px); }
+@media (max-width: 1279px) {
+  .gate-fixture {
+    padding-top: calc(16px * var(--glint-ui-scale, 1));
+    @media (max-width: 640px), screen and (max-width: 767px) { padding-top: 80px; }
+  }
+}
+[data-layout="mobile"] .gate-fixture { font-size: 13px; }
+.gate-fixture::-webkit-scrollbar { width: 16px; }
+.markdown-content .gate-fixture { margin-top: 12px; }
 `);
   assert.deepEqual(validateDesignTokens({ sources: changed }), []);
 });

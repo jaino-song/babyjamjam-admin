@@ -72,7 +72,7 @@ export function CallIngestTokenSection({ branchId }: CallIngestTokenSectionProps
       <ContentPaper variant="v3">
         <div data-component={`${DATA_COMPONENT}_header`} className="mb-4 flex items-center gap-3">
           <div data-component={`${DATA_COMPONENT}_header_icon`} className="flex items-center justify-center w-10 h-10 rounded-xl bg-[hsl(var(--v3-primary))]/10">
-            <KeyRound size={20} className="text-[hsl(var(--v3-primary))]" />
+            <KeyRound className="size-[calc(20px*var(--glint-ui-scale,1))] text-[hsl(var(--v3-primary))]" />
           </div>
           <div data-component={`${DATA_COMPONENT}_header_title-group`} className="flex-1 min-w-0">
             <h2 className="text-lg font-bold text-foreground">통화 수집 토큰</h2>
@@ -120,7 +120,7 @@ export function CallIngestTokenSection({ branchId }: CallIngestTokenSectionProps
             />
           ) : tokens.length === 0 ? (
             <div data-component={`${DATA_COMPONENT}_content_empty`} className="flex flex-col items-center justify-center py-12 text-muted-foreground">
-              <KeyRound size={40} className="mb-3 opacity-30" />
+              <KeyRound className="size-[calc(40px*var(--glint-ui-scale,1))] mb-3 opacity-30" />
               <p className="text-sm">발급된 토큰이 없습니다.</p>
             </div>
           ) : (

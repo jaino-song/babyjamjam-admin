@@ -107,7 +107,7 @@ export const TitleTextInputMolecule = React.forwardRef<
             <div
               data-component={labelTrailingDataComponent}
               className={cn(
-                "flex min-h-[0.6875rem] shrink-0 items-center",
+                "flex min-h-[calc(0.6875rem*var(--glint-ui-scale,1))] shrink-0 items-center",
                 helperText ? FIELD_MESSAGE_LABEL_SLOT_CLASS_NAME : undefined,
                 labelTrailingClassName,
               )}

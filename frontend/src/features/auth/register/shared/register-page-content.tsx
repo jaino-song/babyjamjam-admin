@@ -145,7 +145,7 @@ function DesktopRegisterStepIndicator({ currentStep }: { currentStep: RegisterSt
   return (
     <div
       data-component="desktop_auth_register_stepper-desktop"
-      className="flex min-h-[2.4rem] items-center justify-center gap-0 overflow-visible py-1"
+      className="flex min-h-[calc(2.4rem*var(--glint-ui-scale,1))] items-center justify-center gap-0 overflow-visible py-1"
     >
       {Array.from({ length: REGISTER_STEP_TOTAL }, (_, idx) => {
         const step = idx + 1;
@@ -302,7 +302,7 @@ function RegisterStepFields({
   };
 
   return (
-    <div data-component="desktop_auth_register_step-fields" className="flex flex-col gap-[14px]">
+    <div data-component="desktop_auth_register_step-fields" className="flex flex-col gap-[calc(14px*var(--glint-ui-scale,1))]">
       {currentStep === 0 ? (
         <>
           <div data-component="desktop_auth_register_step-fields_email-group" className="flex flex-col gap-1.5">
@@ -480,7 +480,7 @@ export function RegisterPageContent({ variant }: RegisterPageContentProps) {
           data-component="desktop_auth_register_body"
           className={cn(
             "flex flex-col",
-            isSuccess ? "items-center gap-6 text-center" : "gap-[18px]",
+            isSuccess ? "items-center gap-6 text-center" : "gap-[calc(18px*var(--glint-ui-scale,1))]",
           )}
         >
           {isSuccess ? (
@@ -544,7 +544,7 @@ export function RegisterPageContent({ variant }: RegisterPageContentProps) {
               ref={formRef}
               onSubmit={handleFormSubmit}
               data-component="desktop_auth_register_body_form"
-              className="flex flex-col gap-[18px] [&_label]:text-[calc(0.82rem*var(--glint-ui-text-scale,1))] [&_p]:leading-[1.45]"
+              className="flex flex-col gap-[calc(18px*var(--glint-ui-scale,1))] [&_label]:text-[calc(0.82rem*var(--glint-ui-text-scale,1))] [&_p]:leading-[1.45]"
             >
               <motion.div
                 key={currentStep}
@@ -588,7 +588,7 @@ export function RegisterPageContent({ variant }: RegisterPageContentProps) {
                   primaryButtonClassName,
                   currentStep < REGISTER_STEP_TOTAL - 1
                     ? desktopStepNavigationWidthClassName ?? "w-auto"
-                        : "flex-1 md:min-w-[132px] md:flex-none",
+                        : "flex-1 md:min-w-[calc(132px*var(--glint-ui-scale,1))] md:flex-none",
                     )}
                     loading={isLoading}
                     loadingLabel="회원가입 중"

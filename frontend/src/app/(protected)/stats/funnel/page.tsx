@@ -159,7 +159,7 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
       <Block name="desktop_stats-funnel_page_pages">
         <div
           data-component="desktop_stats-funnel_page_pages_card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6 overflow-hidden"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6 overflow-hidden"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-3">
             <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">페이지별 상세 ({statsPeriodLabel(period)})</h3>
@@ -219,7 +219,7 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
                       {p.entries === 0 ? "—" : `${p.bouncePct.toFixed(0)}%`}
                     </td>
                     <td className="px-3 py-3">
-                      <div className="h-2 rounded-full bg-v3-dim-white overflow-hidden min-w-[80px]">
+                      <div className="h-2 rounded-full bg-v3-dim-white overflow-hidden min-w-[calc(80px*var(--glint-ui-scale,1))]">
                         <div
                           className="h-full bg-gradient-to-r from-v3-primary to-blue-700"
                           style={{ width: `${(p.pv / maxPv) * 100}%` }}
@@ -241,7 +241,7 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
       >
         <div
           data-component="desktop_stats-funnel_page_entry-exit_entry-card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-3">
             <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">주요 시작 페이지</h3>
@@ -267,7 +267,7 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
             <div className="space-y-2.5">
               {entryPages.map((p) => (
                 <div key={p.path} className="flex items-center gap-3">
-                  <span className="w-[130px] truncate text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-mono text-v3-text">
+                  <span className="w-[calc(130px*var(--glint-ui-scale,1))] truncate text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-mono text-v3-text">
                     {p.path}
                   </span>
                   <div className="flex-1 h-5 rounded-md bg-v3-dim-white overflow-hidden">
@@ -290,7 +290,7 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
 
         <div
           data-component="desktop_stats-funnel_page_entry-exit_exit-card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-3">
             <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">주요 종료 페이지</h3>
@@ -316,7 +316,7 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
             <div className="space-y-2.5">
               {exitPages.map((p) => (
                 <div key={p.path} className="flex items-center gap-3">
-                  <span className="w-[130px] truncate text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-mono text-v3-text">
+                  <span className="w-[calc(130px*var(--glint-ui-scale,1))] truncate text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-mono text-v3-text">
                     {p.path}
                   </span>
                   <div className="flex-1 h-5 rounded-md bg-v3-dim-white overflow-hidden">
@@ -342,7 +342,7 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
       <Block name="desktop_stats-funnel_page_transitions">
         <div
           data-component="desktop_stats-funnel_page_transitions_card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-3">
             <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">주요 페이지 이동 경로</h3>
@@ -377,14 +377,14 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
                   data-component="desktop_stats-funnel_page_transitions_card_transition-row"
                   className="flex items-center gap-3 py-2.5 px-3 rounded-lg hover:bg-v3-dim-white"
                 >
-                  <span className="font-mono text-[calc(0.78rem*var(--glint-ui-text-scale,1))] text-v3-text shrink-0 max-w-[180px] truncate">
+                  <span className="font-mono text-[calc(0.78rem*var(--glint-ui-text-scale,1))] text-v3-text shrink-0 max-w-[calc(180px*var(--glint-ui-scale,1))] truncate">
                     {t.fromPath}
                   </span>
                   <span className="text-v3-primary text-base shrink-0">→</span>
-                  <span className="font-mono text-[calc(0.78rem*var(--glint-ui-text-scale,1))] text-v3-text shrink-0 max-w-[180px] truncate">
+                  <span className="font-mono text-[calc(0.78rem*var(--glint-ui-text-scale,1))] text-v3-text shrink-0 max-w-[calc(180px*var(--glint-ui-scale,1))] truncate">
                     {t.toPath}
                   </span>
-                  <div className="flex-1 h-2 rounded-full bg-v3-dim-white overflow-hidden mx-2 min-w-[60px]">
+                  <div className="flex-1 h-2 rounded-full bg-v3-dim-white overflow-hidden mx-2 min-w-[calc(60px*var(--glint-ui-scale,1))]">
                     <div
                       className="h-full bg-gradient-to-r from-v3-primary to-blue-700"
                       style={{ width: `${(t.count / maxTransition) * 100}%` }}
@@ -407,7 +407,7 @@ export default async function FunnelDetailPage({ searchParams }: FunnelDetailPag
       <Block name="desktop_stats-funnel_page_conversion">
         <div
           data-component="desktop_stats-funnel_page_conversion_card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-4">
             <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">

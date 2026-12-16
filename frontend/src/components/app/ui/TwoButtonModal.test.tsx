@@ -28,7 +28,7 @@ describe("TwoButtonModal", () => {
     const approvalButton = screen.getByRole("button", { name: "삭제" });
 
     expect(dialog).toHaveAttribute("data-component", "desktop_employees_delete-approval");
-    expect(dialog).toHaveClass("aspect-[5/3]", "sm:max-w-[300px]");
+    expect(dialog).toHaveClass("aspect-[5/3]", "sm:max-w-[calc(300px*var(--glint-ui-scale,1))]");
     expect(header).toHaveClass("gap-1");
     expect(header).not.toHaveClass("gap-2");
     expect(header).toHaveClass("text-left", "sm:text-left", "flex-1", "pb-0");
@@ -145,7 +145,7 @@ describe("TwoButtonModal", () => {
       </TwoButtonModal>,
     );
 
-    expect(screen.getByRole("dialog")).toHaveClass("sm:max-w-[420px]");
+    expect(screen.getByRole("dialog")).toHaveClass("sm:max-w-[calc(420px*var(--glint-ui-scale,1))]");
     expect(screen.getByRole("dialog").querySelector('[data-slot="dialog-header"]')).toHaveClass("pb-3");
     expect(screen.getByText("최근 같은 메시지를 보낸 기록이 있습니다.")).not.toHaveClass("sr-only");
     expect(screen.getByTestId("review-body")).toBeInTheDocument();
@@ -170,7 +170,7 @@ describe("TwoButtonModal", () => {
     );
 
     const dialog = screen.getByRole("dialog");
-    expect(dialog).toHaveClass("min-h-0", "sm:max-w-[300px]");
+    expect(dialog).toHaveClass("min-h-0", "sm:max-w-[calc(300px*var(--glint-ui-scale,1))]");
     expect(dialog).not.toHaveClass("aspect-[5/3]");
     expect(dialog.querySelector('[data-slot="dialog-header"]')).not.toHaveClass("flex-1");
     expect(dialog.querySelector('[data-slot="dialog-header"]')).toHaveClass("pb-3");
@@ -260,7 +260,7 @@ describe("TwoButtonModal", () => {
     const title = screen.getByText("확인이 필요해요");
     const description = screen.getByText("계약서 전자문서가 완료된 상태여서 전자문서는 변경할 수 없어요. 그래도 수정할까요?");
 
-    expect(dialog).toHaveClass("min-h-[180px]", "sm:max-w-[300px]");
+    expect(dialog).toHaveClass("min-h-[calc(180px*var(--glint-ui-scale,1))]", "sm:max-w-[calc(300px*var(--glint-ui-scale,1))]");
     expect(dialog).not.toHaveClass("min-h-0", "aspect-[5/3]");
     expect(header).toHaveClass("flex-1", "justify-start", "pb-3");
     expect(header).not.toHaveClass("justify-center");

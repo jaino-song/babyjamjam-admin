@@ -59,7 +59,7 @@ describe("ReadOnlySignature", () => {
     expect(screen.queryByRole("img")).toBeNull();
     const empty = container.querySelector(`[data-component="${BASE}_empty"]`);
     expect(empty).toHaveAttribute("aria-hidden", "true");
-    expect(empty).toHaveClass("h-[calc(150px*var(--glint-ui-scale,1))]", "rounded-[12px]", "bg-v3-dim-white");
+    expect(empty).toHaveClass("h-[calc(150px*var(--glint-ui-scale,1))]", "rounded-[calc(12px*var(--glint-ui-scale,1))]", "bg-v3-dim-white");
   });
 
   it("puts the image in a 150px solid-bordered 12px-radius box", () => {
@@ -69,7 +69,7 @@ describe("ReadOnlySignature", () => {
     const wrap = container.querySelector(`[data-component="${BASE}_image-wrap"]`);
     expect(wrap).toHaveClass(
       "h-[calc(150px*var(--glint-ui-scale,1))]",
-      "rounded-[12px]",
+      "rounded-[calc(12px*var(--glint-ui-scale,1))]",
       "border-[1.5px]",
       "border-v3-border!",
     );

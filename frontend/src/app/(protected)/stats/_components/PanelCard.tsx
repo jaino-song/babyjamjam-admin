@@ -45,7 +45,7 @@ export function PanelCard({
     <section
       data-component={dataComponent}
       className={cn(
-        "animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6 flex flex-col gap-4 min-h-[280px]",
+        "animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6 flex flex-col gap-4 min-h-[calc(280px*var(--glint-ui-scale,1))]",
         className
       )}
     >

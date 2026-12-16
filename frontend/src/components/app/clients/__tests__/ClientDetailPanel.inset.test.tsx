@@ -64,7 +64,7 @@ describe("ClientDetailPanel info-card inset", () => {
     const cards = container.querySelectorAll('[data-source-component="InfoCard"]');
     expect(cards.length).toBeGreaterThan(0);
     for (const card of cards) {
-      expect(card).toHaveClass("border", "rounded-[16px]");
+      expect(card).toHaveClass("border", "rounded-[calc(16px*var(--glint-ui-scale,1))]");
       expect(card.closest("section[data-panel]")).toHaveClass("px-px");
     }
     fireEvent.click(screen.getByRole("tab", { name: "알림 발송" }));

@@ -16,7 +16,7 @@ it("announces schedule loading through a spinner inside the existing white card"
   expect(status).toHaveAttribute("data-source-component", "LoadingState");
   expect(status.querySelector(".sr-only")).toHaveTextContent("일정 로딩 중");
   expect(status.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
-  expect(status.parentElement).toHaveClass("rounded-[28px]", "bg-white", "shadow-v3");
+  expect(status.parentElement).toHaveClass("rounded-[calc(28px*var(--glint-ui-scale,1))]", "bg-white", "shadow-v3");
   expect(screen.queryByText("일정 불러오는 중…")).not.toBeInTheDocument();
 });
 

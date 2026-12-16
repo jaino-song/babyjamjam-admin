@@ -1338,7 +1338,7 @@ export function TriggerRulesManager({
                       if (slotLoading) {
                         return (
                           <>
-                            <div data-component={component("trigger-rule-skeleton-icon")} className="flex h-10 w-10 items-center justify-center rounded-[14px] bg-v3-dim-white">
+                            <div data-component={component("trigger-rule-skeleton-icon")} className="flex h-10 w-10 items-center justify-center rounded-[calc(14px*var(--glint-ui-scale,1))] bg-v3-dim-white">
                               <Skeleton className="h-4 w-4 rounded-md bg-white/70" />
                             </div>
                             <div data-component={component("trigger-rule-skeleton-text")} className="min-w-0 flex-1">

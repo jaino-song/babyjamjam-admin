@@ -282,7 +282,7 @@ export default function ConsultationsPage() {
                             if (slotLoading) {
                                 return (
                                     <>
-                                        <Skeleton className="h-11 w-11 shrink-0 rounded-[14px] bg-v3-dim-white" />
+                                        <Skeleton className="h-11 w-11 shrink-0 rounded-[calc(14px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
                                         <div data-component="desktop_consultations_page_split-layout_list-panel_consultations-list-item-skeleton-content" className="min-w-0 flex-1">
                                             <Skeleton className="mb-2 h-4 w-28 bg-v3-dim-white" />
                                             <Skeleton className="h-3 w-44 bg-v3-dim-white" />
@@ -321,7 +321,7 @@ export default function ConsultationsPage() {
                 {activeInquiry ? (
                     <DetailPanel data-component="desktop_consultations_page_split-layout_detail-panel"
                         avatar={
-                            <div data-component="desktop_consultations_page_split-layout_detail-panel_consultations-detail-avatar" className={cn("flex h-16 w-16 shrink-0 items-center justify-center rounded-[20px] shadow-lg", getConsultationAvatarClassName(activeInquiry.readAt))}>
+                            <div data-component="desktop_consultations_page_split-layout_detail-panel_consultations-detail-avatar" className={cn("flex h-16 w-16 shrink-0 items-center justify-center rounded-[calc(20px*var(--glint-ui-scale,1))] shadow-lg", getConsultationAvatarClassName(activeInquiry.readAt))}>
                                 <UserRound className="h-7 w-7" />
                             </div>
                         }

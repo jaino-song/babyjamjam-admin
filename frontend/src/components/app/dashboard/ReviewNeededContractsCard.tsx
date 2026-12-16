@@ -42,7 +42,7 @@ export function ReviewNeededContractsCard({ contracts }: ReviewNeededContractsCa
   return (
     <div
       data-component="desktop_dashboard_review-needed-contracts"
-      className="rounded-[28px] bg-white p-[calc(16px*var(--glint-ui-scale,1))] shadow-v3"
+      className="rounded-[calc(28px*var(--glint-ui-scale,1))] bg-white p-[calc(16px*var(--glint-ui-scale,1))] shadow-v3"
     >
       <div
         data-component="desktop_dashboard_review-needed-contracts_header"
@@ -73,7 +73,7 @@ export function ReviewNeededContractsCard({ contracts }: ReviewNeededContractsCa
               <Link
                 href={`/contracts?documentId=${encodeURIComponent(contract.documentId)}`}
                 data-component="desktop_dashboard_review-needed-contracts_list_item"
-                className="flex items-center justify-between gap-3 rounded-[14px] px-[calc(10px*var(--glint-ui-scale,1))] py-[calc(8px*var(--glint-ui-scale,1))] transition-colors hover:bg-v3-dim-white"
+                className="flex items-center justify-between gap-3 rounded-[calc(14px*var(--glint-ui-scale,1))] px-[calc(10px*var(--glint-ui-scale,1))] py-[calc(8px*var(--glint-ui-scale,1))] transition-colors hover:bg-v3-dim-white"
               >
                 <span className="min-w-0 flex items-baseline gap-[calc(8px*var(--glint-ui-scale,1))]">
                   <span className="truncate text-[calc(12.8px*var(--glint-ui-text-scale,1))] font-bold text-v3-dark">

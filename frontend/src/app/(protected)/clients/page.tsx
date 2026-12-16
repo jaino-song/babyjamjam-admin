@@ -885,7 +885,7 @@ export default function ClientsPage() {
 	                                        if (isLoading) {
 	                                            return (
 	                                                <>
-	                                                    <div data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_avatar-skeleton" className="flex h-[calc(44px*var(--glint-ui-scale,1))] w-[calc(44px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[14px] bg-v3-dim-white shadow-md">
+	                                                    <div data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_avatar-skeleton" className="flex h-[calc(44px*var(--glint-ui-scale,1))] w-[calc(44px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[calc(14px*var(--glint-ui-scale,1))] bg-v3-dim-white shadow-md">
 	                                                        <Skeleton className="h-[calc(20px*var(--glint-ui-scale,1))] w-[calc(20px*var(--glint-ui-scale,1))] rounded-md bg-white/70" />
 	                                                    </div>
 	                                                    <div data-component="desktop_clients_page_sections_section-content_list-section_split-layout_list-panel_content_item_info-skeleton" className="flex-1 min-w-0">
@@ -1021,7 +1021,7 @@ export default function ClientsPage() {
                                             <MoreVertical className="h-5 w-5 text-v3-text-muted" />
                                         </Button>
                                     </DropdownMenuTrigger>
-                                    <DropdownMenuContent align="end" className="min-w-[140px]">
+                                    <DropdownMenuContent align="end" className="min-w-[calc(140px*var(--glint-ui-scale,1))]">
                                         <DropdownMenuItem onClick={() => void handleEdit(activeSelectedClient)} className="gap-2">
                                             <Pencil className="w-4 h-4" />
                                             {t(locale, "common.edit")}

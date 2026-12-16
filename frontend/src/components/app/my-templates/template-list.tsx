@@ -61,7 +61,7 @@ export const TemplateList = () => {
             <Separator />
 
             {/* Table */}
-            <div className="min-h-[200px] w-full">
+            <div className="min-h-[calc(200px*var(--glint-ui-scale,1))] w-full">
                 {isLoading ? (
                     <div data-component="desktop_my-templates_list_loading">
                         <Table>

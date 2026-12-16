@@ -162,7 +162,7 @@ export function HolidayReviewListDialog({
               aria-label="고객 이름 검색"
               autoComplete="off"
               maxLength={SEARCH_MAX_LENGTH}
-              className="max-w-[220px]"
+              className="max-w-[calc(220px*var(--glint-ui-scale,1))]"
               data-component={`${dataComponent}_tools_search`}
               onChange={(changeEvent) => setSearch(changeEvent.target.value)}
             />

@@ -8,7 +8,7 @@ import { STATUS_SURFACE, STATUS_SURFACE_SOLID } from "@/components/app/ui/status
 const SOURCE_COMPONENT = "StatusBadge";
 
 const statusBadgeVariants = cva(
-  "inline-flex items-center justify-center overflow-hidden rounded-[50px] border px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(4px*var(--glint-ui-scale,1))] text-[calc(10.4px*var(--glint-ui-text-scale,1))] font-semibold leading-none whitespace-nowrap shrink-0 transition-colors gap-[calc(4px*var(--glint-ui-scale,1))] [&>svg]:size-[calc(12px*var(--glint-ui-scale,1))] [&>svg]:pointer-events-none",
+  "inline-flex items-center justify-center overflow-hidden rounded-[calc(50px*var(--glint-ui-scale,1))] border px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(4px*var(--glint-ui-scale,1))] text-[calc(10.4px*var(--glint-ui-text-scale,1))] font-semibold leading-none whitespace-nowrap shrink-0 transition-colors gap-[calc(4px*var(--glint-ui-scale,1))] [&>svg]:size-[calc(12px*var(--glint-ui-scale,1))] [&>svg]:pointer-events-none",
   {
     variants: {
       variant: {

@@ -121,10 +121,10 @@ describe("OptionButtonGroup", () => {
     const button = screen.getByRole("button", { name: "이상없음" });
     expect(button).toHaveClass(
       "min-h-[calc(36px*var(--glint-ui-scale,1))]",
-      "rounded-[12px]",
+      "rounded-[calc(12px*var(--glint-ui-scale,1))]",
       "text-[calc(12.5px*var(--glint-ui-text-scale,1))]",
     );
-    expect(container.querySelector(`[data-component="${BASE}_option-0_indicator"]`)).toHaveClass("rounded-[5px]");
+    expect(container.querySelector(`[data-component="${BASE}_option-0_indicator"]`)).toHaveClass("rounded-[calc(5px*var(--glint-ui-scale,1))]");
   });
 
   it("shapes the indicator round in single mode", () => {

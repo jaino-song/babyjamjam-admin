@@ -24,7 +24,7 @@ export function CallIngestTokenBranchRequired() {
             data-component={`${DATA_COMPONENT}_header_icon`}
             className="flex items-center justify-center w-10 h-10 rounded-xl bg-[hsl(var(--v3-primary))]/10"
           >
-            <KeyRound size={20} className="text-[hsl(var(--v3-primary))]" />
+            <KeyRound className="size-[calc(20px*var(--glint-ui-scale,1))] text-[hsl(var(--v3-primary))]" />
           </div>
           <div data-component={`${DATA_COMPONENT}_header_title-group`} className="flex-1 min-w-0">
             <h2 className="text-lg font-bold text-foreground">통화 수집 토큰</h2>

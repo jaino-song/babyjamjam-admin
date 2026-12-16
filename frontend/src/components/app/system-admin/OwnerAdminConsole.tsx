@@ -1167,7 +1167,7 @@ export function OwnerAdminConsole({
                           data-component="desktop_system-admin_sections_split-layout_list-panel_skeleton-row"
                           className="flex min-h-11 items-center gap-3"
                         >
-                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-v3-dim-white">
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[calc(10px*var(--glint-ui-scale,1))] bg-v3-dim-white">
                             <Skeleton className="h-4 w-4 rounded-md bg-white/70" />
                           </div>
                           <div className="min-w-0 flex-1 space-y-2">
@@ -1244,7 +1244,7 @@ export function OwnerAdminConsole({
             {branchFormMode ? (
               <DetailPanel data-component="desktop_system-admin_sections_split-layout_detail-panel"
                 avatar={
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[16px] bg-v3-green-light text-v3-green">
+                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[calc(16px*var(--glint-ui-scale,1))] bg-v3-green-light text-v3-green">
                     <Building2 className="h-5 w-5" aria-hidden="true" />
                   </div>
                 }
@@ -1292,7 +1292,7 @@ export function OwnerAdminConsole({
                 avatar={
                   <div
                     className={cn(
-                      "flex h-12 w-12 shrink-0 items-center justify-center rounded-[16px]",
+                      "flex h-12 w-12 shrink-0 items-center justify-center rounded-[calc(16px*var(--glint-ui-scale,1))]",
                       CATEGORY_BADGE_STYLE[selectedRecord.category]?.icon ??
                         SECTION_ICON_CLASSNAMES[activeSection.id],
                     )}
@@ -1638,7 +1638,7 @@ export function OwnerAdminConsole({
                 avatar={
                   <div
                     className={cn(
-                      "flex h-12 w-12 shrink-0 items-center justify-center rounded-[16px]",
+                      "flex h-12 w-12 shrink-0 items-center justify-center rounded-[calc(16px*var(--glint-ui-scale,1))]",
                       SECTION_ICON_CLASSNAMES[activeSection.id],
                     )}
                   >

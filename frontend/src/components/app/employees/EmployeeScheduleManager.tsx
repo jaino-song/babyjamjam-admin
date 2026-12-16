@@ -408,7 +408,7 @@ function CalendarGrid({
                             data-state={state}
                             onClick={() => onDateSelect(day)}
                             className={cn(
-                                "h-auto min-h-[calc(92px*var(--glint-ui-scale,1))] w-full flex-col items-stretch justify-start gap-2 rounded-[10px] border p-2 text-left shadow-none",
+                                "h-auto min-h-[calc(92px*var(--glint-ui-scale,1))] w-full flex-col items-stretch justify-start gap-2 rounded-[calc(10px*var(--glint-ui-scale,1))] border p-2 text-left shadow-none",
                                 day.isCurrentMonth ? "bg-white" : "bg-v3-dim-white/45 text-v3-text-muted",
                                 isSelected && "border-v3-primary bg-v3-primary-light text-v3-dark",
                                 isToday && !isSelected && "ring-2 ring-v3-primary/25 ring-offset-1",
@@ -599,7 +599,7 @@ export function EmployeeScheduleManager({
                 <div
                     data-component={component("loading")}
                     data-slot="schedule-loading"
-                    className="flex min-h-0 flex-1 items-center justify-center rounded-[28px] bg-white text-sm text-v3-text-muted shadow-v3"
+                    className="flex min-h-0 flex-1 items-center justify-center rounded-[calc(28px*var(--glint-ui-scale,1))] bg-white text-sm text-v3-text-muted shadow-v3"
                 >
                     <LoadingState label="일정 로딩 중" data-component={component("loading_content")} />
                 </div>
@@ -630,7 +630,7 @@ export function EmployeeScheduleManager({
                         data-component={component("view-panels")}
                         activeTab={viewMode}
                         idPrefix={`${dataComponent}-view`}
-                        className="isolate h-full min-h-0 min-w-0 rounded-[28px]"
+                        className="isolate h-full min-h-0 min-w-0 rounded-[calc(28px*var(--glint-ui-scale,1))]"
                         trackClassName="h-full"
                         panelClassName="h-full"
                         panels={[

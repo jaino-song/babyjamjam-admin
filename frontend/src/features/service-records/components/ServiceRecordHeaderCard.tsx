@@ -98,7 +98,7 @@ export function ServiceRecordHeaderCard({
           </p>
         </div>
       ) : (
-        <div className="mt-[calc(12px*var(--glint-ui-scale,1))] rounded-[14px] border-2 border-dashed border-v3-border px-[calc(22px*var(--glint-ui-scale,1))] py-[calc(22px*var(--glint-ui-scale,1))] text-center text-[calc(12.3px*var(--glint-ui-text-scale,1))] leading-6 text-v3-text-muted">
+        <div className="mt-[calc(12px*var(--glint-ui-scale,1))] rounded-[calc(14px*var(--glint-ui-scale,1))] border-2 border-dashed border-v3-border px-[calc(22px*var(--glint-ui-scale,1))] py-[calc(22px*var(--glint-ui-scale,1))] text-center text-[calc(12.3px*var(--glint-ui-text-scale,1))] leading-6 text-v3-text-muted">
           아직 작성된 기본정보가 없습니다.
           <br />
           제공인력이 링크 접속 후 산모·신생아 정보를 입력하면 표시됩니다.

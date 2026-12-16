@@ -124,7 +124,7 @@ function normalizeFooterAction(
         : child.props.variant
 
   return React.cloneElement(child, {
-    className: cn("min-w-[88px]", child.props.className),
+    className: cn("min-w-[calc(88px*var(--glint-ui-scale,1))]", child.props.className),
     size: child.props.size ?? "sm",
     variant,
   })
@@ -152,7 +152,7 @@ function DialogFooter({
       {normalizedChildren}
       {showCloseButton && (
         <DialogPrimitive.Close asChild>
-          <Button variant="neutral" size="sm" className="min-w-[88px]">
+          <Button variant="neutral" size="sm" className="min-w-[calc(88px*var(--glint-ui-scale,1))]">
             Close
           </Button>
         </DialogPrimitive.Close>

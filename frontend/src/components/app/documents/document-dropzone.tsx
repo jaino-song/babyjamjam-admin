@@ -42,9 +42,9 @@ const INLINE_PREVIEW_IMAGE_MIME_TYPES = new Set([
 ]);
 const DOCUMENT_FIELD_LABEL_CLASS_NAME =
   "text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold uppercase tracking-[0.08em] text-v3-text-muted";
-const DOCUMENT_UPLOAD_CARD_CLASS_NAME = "rounded-[20px] bg-v3-dim-white p-5";
+const DOCUMENT_UPLOAD_CARD_CLASS_NAME = "rounded-[calc(20px*var(--glint-ui-scale,1))] bg-v3-dim-white p-5";
 const DOCUMENT_TEXTAREA_CLASS_NAME =
-  "min-h-[calc(72px*var(--glint-ui-scale,1))] rounded-[16px] border-[1.5px] border-v3-border bg-white px-4 py-3 text-[calc(0.85rem*var(--glint-ui-text-scale,1))] text-v3-dark shadow-none transition-all focus-visible:border-v3-primary focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:shadow-[0_0_0_3px_hsla(214,100%,34%,0.08)]";
+  "min-h-[calc(72px*var(--glint-ui-scale,1))] rounded-[calc(16px*var(--glint-ui-scale,1))] border-[1.5px] border-v3-border bg-white px-4 py-3 text-[calc(0.85rem*var(--glint-ui-text-scale,1))] text-v3-dark shadow-none transition-all focus-visible:border-v3-primary focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:shadow-[0_0_0_3px_hsla(214,100%,34%,0.08)]";
 const FILE_FORMAT_LABEL_OVERRIDES: Record<string, string> = {
   jpeg: "JPG",
 };
@@ -332,7 +332,7 @@ export function DocumentDropzone({
     >
       <div
         data-component={`${dataComponent}_visibility-notice`}
-        className="rounded-[16px] border border-v3-border bg-v3-primary-light px-4 py-3 text-[calc(0.76rem*var(--glint-ui-text-scale,1))] font-semibold leading-5 text-v3-primary"
+        className="rounded-[calc(16px*var(--glint-ui-scale,1))] border border-v3-border bg-v3-primary-light px-4 py-3 text-[calc(0.76rem*var(--glint-ui-text-scale,1))] font-semibold leading-5 text-v3-primary"
       >
         {capabilitiesError ? (
           <>
@@ -363,7 +363,7 @@ export function DocumentDropzone({
       {validationError && (
         <Alert
           variant="destructive"
-          className="rounded-[18px] border-none bg-v3-burgundy-light px-4 py-3 text-v3-burgundy [&>svg]:text-v3-burgundy"
+          className="rounded-[calc(18px*var(--glint-ui-scale,1))] border-none bg-v3-burgundy-light px-4 py-3 text-v3-burgundy [&>svg]:text-v3-burgundy"
         >
           <AlertDescription>{validationError}</AlertDescription>
         </Alert>
@@ -376,7 +376,7 @@ export function DocumentDropzone({
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
           className={cn(
-            "flex flex-col items-center justify-center gap-4 overflow-hidden rounded-[24px] border-[1.5px] border-dashed px-6 py-8 text-center transition-all duration-200",
+            "flex flex-col items-center justify-center gap-4 overflow-hidden rounded-[calc(24px*var(--glint-ui-scale,1))] border-[1.5px] border-dashed px-6 py-8 text-center transition-all duration-200",
             isDragOver
               ? "border-v3-primary bg-white shadow-[0_16px_40px_hsla(214,50%,20%,0.08)]"
               : "border-v3-border bg-white",
@@ -449,12 +449,12 @@ export function DocumentDropzone({
                   width={88}
                   height={88}
                   unoptimized
-                  className="h-[88px] w-[88px] rounded-[18px] border border-v3-border object-cover shadow-sm"
+                  className="h-[calc(88px*var(--glint-ui-scale,1))] w-[calc(88px*var(--glint-ui-scale,1))] rounded-[calc(18px*var(--glint-ui-scale,1))] border border-v3-border object-cover shadow-sm"
                 />
               ) : (
                 <div
                   className={cn(
-                    "flex h-[88px] w-[88px] items-center justify-center rounded-[18px] border border-v3-border/70",
+                    "flex h-[calc(88px*var(--glint-ui-scale,1))] w-[calc(88px*var(--glint-ui-scale,1))] items-center justify-center rounded-[calc(18px*var(--glint-ui-scale,1))] border border-v3-border/70",
                     selectedFileTone.icon
                   )}
                 >
@@ -625,7 +625,7 @@ export function DocumentDropzone({
               </TemplateFieldGrid>
 
               {isLoading && (
-                <div className="rounded-[18px] bg-v3-dim-white px-4 py-4">
+                <div className="rounded-[calc(18px*var(--glint-ui-scale,1))] bg-v3-dim-white px-4 py-4">
                   <div className="mb-2 flex items-center justify-between">
                     <LoadingState inline label="업로드 중" data-component={`${dataComponent}_upload-progress_loading`} size="sm" />
                     <span className="text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary">

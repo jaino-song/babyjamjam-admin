@@ -583,7 +583,7 @@ describe("DocumentPreviewModal", () => {
 
     const firstHwpPage = await screen.findByTestId("hwp-page-1");
     expect(firstHwpPage).toBeInTheDocument();
-    expect(firstHwpPage).not.toHaveClass("rounded-[20px]");
+    expect(firstHwpPage).not.toHaveClass("rounded-[calc(20px*var(--glint-ui-scale,1))]");
     expect(screen.getByAltText("산후도우미신청서 1페이지")).toHaveAttribute("src", "blob:mock-hwp-1");
     expect(screen.queryByText("인쇄")).not.toBeInTheDocument();
 

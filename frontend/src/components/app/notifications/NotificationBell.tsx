@@ -380,7 +380,7 @@ export function NotificationBell({ className }: { className?: string }) {
                     sideOffset={8}
                     avoidCollisions={true}
                     collisionPadding={16}
-                    className="!w-[80vw] sm:!w-[360px] max-h-[480px] p-0 overflow-hidden"
+                    className="!w-[80vw] sm:!w-[calc(360px*var(--glint-ui-scale,1))] max-h-[calc(480px*var(--glint-ui-scale,1))] p-0 overflow-hidden"
                     data-component="desktop_chrome_notification-bell_popover"
                     data-testid="notification-popover"
                 >

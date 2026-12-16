@@ -40,7 +40,7 @@ export function DataTableToolbar({
           value={searchQuery}
           onChange={onSearchChange}
           placeholder={searchPlaceholder}
-          expandedWidth="w-[100px]"
+          expandedWidth="w-[calc(100px*var(--glint-ui-scale,1))]"
           className="h-10 items-center"
           openLabel="search"
           closeLabel="search"
@@ -53,10 +53,10 @@ export function DataTableToolbar({
           value={filterValue ?? "all"}
           onValueChange={handleFilterSelect}
         >
-          <SelectTrigger className="w-[100px] [&_[data-slot=select-value]]:flex-1 [&_[data-slot=select-value]]:justify-end">
+          <SelectTrigger className="w-[calc(100px*var(--glint-ui-scale,1))] [&_[data-slot=select-value]]:flex-1 [&_[data-slot=select-value]]:justify-end">
             <SelectValue placeholder="상태" />
           </SelectTrigger>
-          <SelectContent position="popper" align="end" className="min-w-[100px] w-[100px]">
+          <SelectContent position="popper" align="end" className="min-w-[calc(100px*var(--glint-ui-scale,1))] w-[calc(100px*var(--glint-ui-scale,1))]">
             {filterOptions.map((option) => (
               <SelectItem
                 key={option.value ?? "all"}

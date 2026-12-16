@@ -339,7 +339,7 @@ export function EmployeeAutocomplete({
                 </div>
                 <PopoverContent
                     data-component={`${dataComponent}_dropdown`}
-                    className="w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-[22px] border-none bg-white p-0 text-v3-dark shadow-[0_0_0_2px_hsla(214,30%,40%,0.12),0_0_12px_hsla(214,30%,40%,0.05)]"
+                    className="w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-[calc(22px*var(--glint-ui-scale,1))] border-none bg-white p-0 text-v3-dark shadow-[0_0_0_2px_hsla(214,30%,40%,0.12),0_0_12px_hsla(214,30%,40%,0.05)]"
                     align="start"
                     sideOffset={popoverSideOffset}
                 >
@@ -396,7 +396,7 @@ export function EmployeeAutocomplete({
                                             key={employee.id}
                                             value={employee.id.toString()}
                                             onSelect={() => handleSelect(employee)}
-                                            className="group flex flex-col items-start gap-1 rounded-[16px] px-3 py-2.5 data-[selected=true]:not-hover:bg-transparent data-[selected=true]:not-hover:text-current hover:text-white hover:rounded-none"
+                                            className="group flex flex-col items-start gap-1 rounded-[calc(16px*var(--glint-ui-scale,1))] px-3 py-2.5 data-[selected=true]:not-hover:bg-transparent data-[selected=true]:not-hover:text-current hover:text-white hover:rounded-none"
                                         >
                                             <div className="flex items-center gap-2 w-full">
                                                 <Check
@@ -424,7 +424,7 @@ export function EmployeeAutocomplete({
                                 <button
                                     type="button"
                                     aria-label={t(locale, "contract-msg.employee-manual-entry")}
-                                    className="group flex w-full flex-col rounded-[16px] px-3 py-3 text-left transition-colors hover:bg-accent hover:text-white hover:rounded-t-none"
+                                    className="group flex w-full flex-col rounded-[calc(16px*var(--glint-ui-scale,1))] px-3 py-3 text-left transition-colors hover:bg-accent hover:text-white hover:rounded-t-none"
                                     onClick={handleManualEntry}
                                     data-testid="employee-autocomplete-add-button"
                                 >
