@@ -19,6 +19,7 @@ import { ReconcileCompletedMirroredEformsignDocUsecase } from "application/useca
 import { CLIENT_REPOSITORY } from "domain/repositories/client.repository.interface";
 import { EFORMSIGN_DOCUMENT_MIRROR_REPOSITORY } from "domain/repositories/eformsign-document-mirror.repository.interface";
 import { EformsignApiDocumentResponse } from "domain/repositories/eformsign.client.interface";
+import { SERVICE_STATUS, SERVICE_STATUS_VALUES, type ServiceStatusType } from "domain/value-objects/service-status.vo";
 import { PrismaService } from "infrastructure/database/prisma.service";
 
 import { createClientWriteRecorder, expectNoLoggerWarningsOrErrors } from "../../utils/client-write-recorder";
@@ -283,8 +284,10 @@ describe("ReconcileCompletedMirroredEformsignDocUsecase with the real linker", (
         fields: typeof endDateFields;
         eDocId: string | null;
         endDate: Date | null;
+        serviceStatus?: ServiceStatusType;
     }) {
         const contract = { ...detail, fields: options.fields };
+        const mirrorState = readyState({ detailPayload: contract });
         const row = {
             id: 11,
             documentId: "doc-1",
@@ -307,7 +310,8 @@ describe("ReconcileCompletedMirroredEformsignDocUsecase with the real linker", (
             branchId: row.branchId,
             eDocId: options.eDocId,
             endDate: options.endDate,
-        }, row);
+            serviceStatus: options.serviceStatus ?? SERVICE_STATUS.WAITING,
+        }, row, () => mirrorState);
         const module = await Test.createTestingModule({
             providers: [
                 ReconcileCompletedMirroredEformsignDocUsecase,
@@ -321,7 +325,7 @@ describe("ReconcileCompletedMirroredEformsignDocUsecase with the real linker", (
                 { provide: HolidayCalendarService, useValue: createHolidayCalendarStub() },
                 {
                     provide: EFORMSIGN_DOCUMENT_MIRROR_REPOSITORY,
-                    useValue: { findState: jest.fn().mockResolvedValue(readyState({ detailPayload: contract })) },
+                    useValue: { findState: jest.fn().mockResolvedValue(mirrorState) },
                 },
             ],
         }).compile();
@@ -357,11 +361,16 @@ describe("ReconcileCompletedMirroredEformsignDocUsecase with the real linker", (
         expect(writes).toEqual([]);
     });
 
-    describe.each([
+    const endDates = [
         { customer: "an end date later than the contract's", endDate: laterEndDate },
         { customer: "an end date earlier than the contract's", endDate: new Date("2026-08-07T00:00:00.000Z") },
         { customer: "no end date", endDate: null },
-    ])("for a customer with $customer", ({ endDate }) => {
+    ];
+    const customers = SERVICE_STATUS_VALUES.flatMap((serviceStatus) =>
+        endDates.map((testCase) => ({ ...testCase, serviceStatus })),
+    );
+
+    describe.each(customers)("for a customer with status $serviceStatus and $customer", ({ endDate, serviceStatus }) => {
         it.each([
             { scenario: "setting a missing pointer", eDocId: null, result: "linked" },
             { scenario: "refreshing an existing pointer", eDocId: "doc-1", result: "already_linked" },
@@ -371,6 +380,7 @@ describe("ReconcileCompletedMirroredEformsignDocUsecase with the real linker", (
                 fields: endDateFields,
                 eDocId,
                 endDate,
+                serviceStatus,
             });
 
             const actualResult = await expectNoLoggerWarningsOrErrors(run);
