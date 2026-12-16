@@ -1971,18 +1971,20 @@ describe("ServiceRecordEntryService termination window", () => {
         serviceStatus = "terminated",
         existing = null,
         employee = { name: "제공자" },
+        press = terminatedAt,
     }: {
         serviceStatus?: string;
         existing?: ReturnType<typeof createDay> | null;
         employee?: { name: string } | null;
+        press?: string;
     } = {}) {
         const currentEmployeeForWrite = jest.fn().mockResolvedValue(employee);
         const h = createHarness({
-            schedule: { ...schedule, client: { ...client, serviceStatus } },
+            schedule: { ...schedule, terminatedAt: new Date(press), client: { ...client, serviceStatus } },
             transactionRecord: createRecord({ startDate: new Date("2026-12-01"), endDate: new Date("2026-12-15") }),
             existing, currentEmployeeForWrite,
         });
-        mockTermination(h.transactionClient.admin_audit_event.findFirst);
+        mockTermination(h.transactionClient.admin_audit_event.findFirst, press);
         return { ...h, currentEmployeeForWrite };
     }
 
@@ -1993,6 +1995,24 @@ describe("ServiceRecordEntryService termination window", () => {
         const h = harness();
         await expect(h.service.upsertSession(context, 1, createDto({ serviceDate: "2026-12-10" }), true))
             .resolves.toMatchObject({ serviceDate: new Date("2026-12-10"), locked: true });
+    });
+
+    it("uses the KST termination day when the press falls on the previous UTC date", async () => {
+        const press = "2026-12-09T23:00:00.000Z";
+        const accepted = harness({ press });
+        await expect(accepted.service.upsertSession(context, 1, createDto({ serviceDate: "2026-12-10" }), true))
+            .resolves.toMatchObject({ serviceDate: new Date("2026-12-10"), employeeId: context.employeeId, locked: true });
+        expect(accepted.currentEmployeeForWrite).toHaveBeenCalledWith(accepted.transactionClient, context, CASE_ID);
+        expect(accepted.upsert).toHaveBeenCalledTimes(1);
+
+        const refused = harness({ press });
+        await expect(refused.service.upsertSession(context, 1, createDto({ serviceDate: "2026-12-11" }), true))
+            .rejects.toMatchObject({ status: 400, response: { code: "VALIDATION_FAILED", serviceDateReason: "OUT_OF_RANGE" } });
+        expect(refused.upsert).not.toHaveBeenCalled();
+        expect(refused.editLogCreate).not.toHaveBeenCalled();
+        expect(refused.updateMany).not.toHaveBeenCalled();
+        expect(refused.transactionClient.service_record_case.update).not.toHaveBeenCalled();
+        expect(refused.lifecycle.recompute).not.toHaveBeenCalled();
     });
 
     it.each([
