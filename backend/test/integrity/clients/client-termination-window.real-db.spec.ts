@@ -13,26 +13,15 @@ import {
 } from "../helpers/real-db";
 import { dbDate } from "./test-helpers";
 import {
-    EMPTY_ORIGINALS, makeTerminationWindowFixtures, setWindowClock, STORED_PERIOD, type TerminationWindowFixture,
+    CUT_TO_SEVEN, EDITED_END, EMPTY_ORIGINALS, expectOwnersClosed as expectWindowOwnersClosed,
+    expectS1 as expectWindowS1, expectTokenClosed as expectWindowTokenClosed, makeTerminationWindowFixtures,
+    press as pressWindow, readCase as readWindowCase, readClient as readWindowClient, readMarkers as readWindowMarkers,
+    readOwners as readWindowOwners, setWindowClock, settleWindow, STORED_PERIOD, type TerminationWindowFixture,
     UNCUT_PRICING, useTerminationWindowClock, WINDOW_TIME,
 } from "./termination-window.fixtures";
 
 jest.setTimeout(120_000);
 
-const EDITED_END = "2026-12-09";
-const ORIGINALS = {
-    originalDuration: 10,
-    originalFullPrice: "2848000",
-    originalGrant: "2614000",
-    originalActualPrice: "234000",
-};
-const CUT_TO_SIX = {
-    ...ORIGINALS, duration: 6, fullPrice: "1708800", grant: "1568400", actualPrice: "140400",
-};
-const CUT_TO_SEVEN = {
-    ...ORIGINALS, duration: 7, fullPrice: "1993600", grant: "1829800", actualPrice: "163800",
-};
-const S1_CLIENT = { ...STORED_PERIOD, ...CUT_TO_SIX, endDate: dbDate(EDITED_END), serviceStatus: "terminated" };
 const UNCUT_CLIENT = { ...STORED_PERIOD, ...UNCUT_PRICING, ...EMPTY_ORIGINALS };
 const SLID_CLIENT = {
     ...UNCUT_CLIENT, startDate: dbDate("2026-11-26"), endDate: dbDate(EDITED_END), serviceStatus: "terminated",
@@ -73,69 +62,17 @@ describeReal("client termination record window and midnight settle (PostgreSQL)"
         if (db) await closeIntegrityPrisma(db);
     });
 
-    const readClient = (f: TerminationWindowFixture) => db.raw.client.findUniqueOrThrow({
-        where: { id: f.clientId, branchId: f.branchId },
-    });
-
-    const readCase = (f: TerminationWindowFixture, id = f.primary.record.id) => db.raw.service_record_case.findUniqueOrThrow({
-        where: { ...f.scope, id },
-        select: { requiredSessionCount: true, currentRevisionId: true, startDate: true, endDate: true },
-    });
-
-    const readMarkers = (f: TerminationWindowFixture) => db.raw.admin_audit_event.findMany({
-        where: {
-            branchId: f.branchId, tenantId: f.branchId, targetType: "client", targetId: String(f.clientId),
-            action: { in: [REQUESTED, SETTLED, SKIPPED, SETTLE_FAILED] },
-        },
-        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-    });
-
-    async function press(f: TerminationWindowFixture, instant: string = WINDOW_TIME.press) {
-        const now = setWindowClock(instant);
-        await fixtures.clients.update(f.branchId, f.clientId, {
-            serviceStatus: "terminated", confirmTermination: true, actorUserId: f.actorUserId,
-        });
-        const requested = (await readMarkers(f)).filter(row => row.action === REQUESTED && +row.createdAt === +now);
-        expect(requested).toMatchObject([{
-            action: REQUESTED, correlationId: null, createdAt: now, outcome: "requested", actorUserId: f.actorUserId,
-        }]);
-        return requested[0]!;
-    }
-
-    function settle(f: TerminationWindowFixture, instant: string = WINDOW_TIME.settle) {
-        return fixtures.settle.settleClient(f.scope, setWindowClock(instant));
-    }
-
-    async function expectTokenClosed(f: TerminationWindowFixture, tokenId = f.primary.ctx.tokenId) {
-        const row = await db.raw.service_record_token.findUniqueOrThrow({
-            where: { branchId: f.branchId, scheduleId: f.schedule.id, id: tokenId },
-            select: { active: true, revokedAt: true, accessTokenHash: true, verifiedAt: true },
-        });
-        expect({
-            active: row.active, revokedAt: row.revokedAt, hasAccessHash: row.accessTokenHash !== null, verifiedAt: row.verifiedAt,
-        }).toEqual({
-            active: false, revokedAt: expect.any(Date), hasAccessHash: false, verifiedAt: null,
-        });
-    }
-
-    function readOwners(f: TerminationWindowFixture) {
-        return db.raw.service_record_baby_assignment.findMany({
-            where: { ...f.scope, scheduleId: f.schedule.id },
-            orderBy: { babyId: "asc" },
-            select: { id: true, babyId: true, teamSlotId: true, employeeId: true, activeOwner: true, endedAt: true },
-        });
-    }
-
-    async function expectOwnersClosed(f: TerminationWindowFixture, before: Awaited<ReturnType<typeof readOwners>>) {
-        expect(await readOwners(f)).toEqual(before.map(owner => ({
-            ...owner, activeOwner: null, endedAt: expect.any(Date),
-        })));
-    }
-
-    async function expectS1(f: TerminationWindowFixture) {
-        expect(await readClient(f)).toMatchObject(S1_CLIENT);
-        expect(await readCase(f)).toMatchObject({ requiredSessionCount: 6, endDate: dbDate(EDITED_END), currentRevisionId: null });
-    }
+    const readClient = (f: TerminationWindowFixture) => readWindowClient(db, f);
+    const readCase = (f: TerminationWindowFixture, id?: string) => readWindowCase(db, f, id);
+    const readMarkers = (f: TerminationWindowFixture) => readWindowMarkers(db, f);
+    const press = (f: TerminationWindowFixture, instant?: string) => pressWindow(db, fixtures, f, instant);
+    const settle = (f: TerminationWindowFixture, instant?: string) => settleWindow(fixtures, f, instant);
+    const readOwners = (f: TerminationWindowFixture) => readWindowOwners(db, f);
+    const expectTokenClosed = (f: TerminationWindowFixture, instant: string, tokenId?: string) =>
+        expectWindowTokenClosed(db, f, new Date(instant), tokenId);
+    const expectOwnersClosed = (f: TerminationWindowFixture, before: Awaited<ReturnType<typeof readOwners>>, instant: string) =>
+        expectWindowOwnersClosed(db, f, before, new Date(instant));
+    const expectS1 = (f: TerminationWindowFixture) => expectWindowS1(db, f);
 
     async function editEndThroughForm(f: TerminationWindowFixture, instant: string, kind: "TRIM" | "SLIDE") {
         setWindowClock(instant);
@@ -187,7 +124,7 @@ describeReal("client termination record window and midnight settle (PostgreSQL)"
                 afterPayload: { differences: expect.arrayContaining(["client.endDate"]) },
             },
         ]);
-        await expectTokenClosed(f);
+        await expectTokenClosed(f, WINDOW_TIME.settle);
     }
 
     async function revertThroughForm(f: TerminationWindowFixture, requestedId: string) {
@@ -198,7 +135,7 @@ describeReal("client termination record window and midnight settle (PostgreSQL)"
             { id: requestedId, action: REQUESTED },
             { action: SKIPPED, correlationId: requestedId, reason: "reverted" },
         ]);
-        await expectTokenClosed(f);
+        await expectTokenClosed(f, WINDOW_TIME.staffEdit);
     }
 
     async function reopenWithoutResolving(f: TerminationWindowFixture) {
@@ -240,7 +177,7 @@ describeReal("client termination record window and midnight settle (PostgreSQL)"
         });
         expect(await readCase(f)).toMatchObject({ requiredSessionCount: 7, endDate: dbDate("2026-12-10") });
         expect(await readJob()).toMatchObject({ status: "canceled", cancelReason: "서비스 중단으로 취소" });
-        await expectTokenClosed(f);
+        await expectTokenClosed(f, WINDOW_TIME.settle);
         expect(await readMarkers(f)).toMatchObject([
             { id: requested.id, action: REQUESTED },
             {
@@ -349,9 +286,9 @@ describeReal("client termination record window and midnight settle (PostgreSQL)"
         expect(await readCase(f, sibling.record.id)).toMatchObject({
             requiredSessionCount: 10, endDate: dbDate(EDITED_END), currentRevisionId: null,
         });
-        await expectOwnersClosed(f, owners);
-        await expectTokenClosed(f);
-        await expectTokenClosed(f, sibling.ctx.tokenId);
+        await expectOwnersClosed(f, owners, WINDOW_TIME.settle);
+        await expectTokenClosed(f, WINDOW_TIME.settle);
+        await expectTokenClosed(f, WINDOW_TIME.settle, sibling.ctx.tokenId);
         expect(await readMarkers(f)).toMatchObject([{ id: requested.id, action: REQUESTED }, {
             action: SETTLED, correlationId: requested.id,
             afterPayload: { cases: expect.arrayContaining([
@@ -384,7 +321,7 @@ describeReal("client termination record window and midnight settle (PostgreSQL)"
         expect(await readMarkers(f)).toMatchObject([{ id: requested.id, action: REQUESTED }, {
             action: SETTLED, correlationId: requested.id, afterPayload: { basis: "NO_RECORD" },
         }]);
-        await expectTokenClosed(f);
+        await expectTokenClosed(f, WINDOW_TIME.settle);
 
         await editEndThroughForm(f, "2026-12-11T01:00:00.000Z", "SLIDE");
     });
@@ -418,7 +355,7 @@ describeReal("client termination record window and midnight settle (PostgreSQL)"
         expect(await readMarkers(f)).toMatchObject([{ id: first.id, action: REQUESTED }, { id: second.id, action: REQUESTED }]);
         expect(await settle(f, WINDOW_TIME.nextSettle)).toEqual({ kind: "settled", basis: "SETTLE" });
         await expectS1(f);
-        await expectTokenClosed(f);
+        await expectTokenClosed(f, WINDOW_TIME.nextSettle);
         // Both resolutions may share a timestamp, so match by correlation ID.
         const markers = await readMarkers(f);
         expect(markers).toHaveLength(4);
@@ -510,8 +447,8 @@ describeReal("client termination record window and midnight settle (PostgreSQL)"
                 { id: requested.id, action: REQUESTED },
                 { action: SKIPPED, correlationId: requested.id, reason: "reverted" },
             ]);
-            await expectOwnersClosed(f, owners);
-            await expectTokenClosed(f);
+            await expectOwnersClosed(f, owners, WINDOW_TIME.staffEdit);
+            await expectTokenClosed(f, WINDOW_TIME.staffEdit);
             const schedules = await db.raw.employee_schedule.findMany({
                 where: f.scope, orderBy: { id: "asc" },
                 select: { id: true, primaryEmployeeId: true, secondaryEmployeeId: true, replaced: true, terminatedAt: true },
