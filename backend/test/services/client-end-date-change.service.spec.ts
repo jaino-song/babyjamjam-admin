@@ -632,6 +632,29 @@ describe("ClientEndDateChangeService termination", () => {
         });
     });
 
+    it("rejects termination preview when the source version differs from the facts", async () => {
+        const { entry, source } = terminationCase("a");
+        source.caseVersion = entry.version + 1;
+        const { service } = terminationHarness([{ entry, source }]);
+        await expect(service.previewTermination(branchId, clientId, terminationOptions))
+            .rejects.toEqual(errorOf(ConflictException, "SERVICE_RECORD_WRITE_TARGET_CHANGED"));
+    });
+
+    it("rejects termination preview when the source status differs from the facts", async () => {
+        const { entry, source } = terminationCase("a");
+        source.caseLifecycle.status = "FINALIZING";
+        const { service } = terminationHarness([{ entry, source }]);
+        await expect(service.previewTermination(branchId, clientId, terminationOptions))
+            .rejects.toEqual(errorOf(ConflictException, "SERVICE_RECORD_WRITE_TARGET_CHANGED"));
+    });
+
+    it("rejects termination preview when the case source is missing", async () => {
+        const { service, repository } = terminationHarness();
+        repository.loadSource.mockResolvedValueOnce(null);
+        await expect(service.previewTermination(branchId, clientId, terminationOptions))
+            .rejects.toEqual(errorOf(ConflictException, "SERVICE_RECORD_WRITE_TARGET_CHANGED"));
+    });
+
     it("uses unlocked live rows of a date-editable finalized case and skips its source read", async () => {
         const { service, repository } = terminationHarness([terminationCase("a", 0, {
             status: "DOCUMENTS_CREATED",
@@ -691,6 +714,15 @@ describe("ClientEndDateChangeService termination", () => {
         });
     });
 
+    it("returns the existing not-found problem when a pending marker has no snapshot comparison", async () => {
+        const { service } = terminationHarness(undefined, { client: terminatedClient }, {
+            ...pendingMarker,
+            snapshotComparison: null,
+        });
+        await expect(service.previewTermination(branchId, clientId, terminationOptions))
+            .rejects.toEqual(errorOf(NotFoundException, "RESOURCE_NOT_FOUND"));
+    });
+
     it.each(["settled", "skipped"] as const)("passes through the %s marker result without projecting", async (kind) => {
         const resolvedAt = terminationClosesAt;
         const beforePayload = { count: 10 };
@@ -742,5 +774,16 @@ describe("ClientEndDateChangeService termination", () => {
             client: terminationClient, hasLiveSchedule: true,
             input: { actorIsUuid: true, cases: [{ caseId: "a", retired: false }, { caseId: "b", retired: true }] },
         });
+    });
+
+    it("rejects settlement input when the transaction source version differs from the facts", async () => {
+        const { entry, source } = terminationCase("a");
+        source.caseVersion = entry.version + 1;
+        const { service } = terminationHarness([{ entry, source }]);
+        const tx = {} as Prisma.TransactionClient;
+        await expect(service.loadTerminationSettlementInput(tx, branchId, clientId, {
+            calendar: KR_BUILTIN_CALENDAR,
+            actorUserId: terminationActor,
+        })).rejects.toEqual(errorOf(ConflictException, "SERVICE_RECORD_WRITE_TARGET_CHANGED"));
     });
 });
