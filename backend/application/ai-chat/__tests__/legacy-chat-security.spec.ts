@@ -332,4 +332,23 @@ describe("legacy chat tool security boundary", () => {
             expect(declaration?.parameters.required ?? []).not.toContain("confirmed");
         }
     });
+
+    it("strips a model-supplied termination flag and waits for a consumed intent", async () => {
+        const { executor, clientService, confirmationService } = createExecutor();
+        clientService.findById.mockResolvedValue({ id: 7, name: "김산모", serviceStatus: "active" });
+
+        const result = await executor.execute(context, "updateClient", {
+            clientId: 7, serviceStatus: "terminated", confirmTermination: true, actorUserId: "another-user",
+        });
+
+        expect(result).toMatchObject({ success: true, requiresConfirmation: true });
+        expect(confirmationService.createIntent).toHaveBeenCalledWith(context, "updateClient", {
+            clientId: 7, serviceStatus: "terminated",
+        });
+        expect(clientService.update).not.toHaveBeenCalled();
+        for (const toolName of ["updateClient", "terminateClientService"]) {
+            const declaration = allTools.find(tool => tool.name === toolName);
+            expect(declaration?.parameters.properties).not.toHaveProperty("confirmTermination");
+        }
+    });
 });

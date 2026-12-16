@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException } from "@nestjs/common";
+import type { ClientTerminationPreview } from "@babyjamjam/shared/types/service-record";
 import { createHash } from "crypto";
 
 import { sanitizeEformsignErrorMessage } from "../../../domain/utils/eformsign-error-message";
@@ -661,6 +662,239 @@ describe("ToolExecutorService", () => {
                 intent,
             );
             expect(result).toMatchObject({ success: false, code: "REQUEST_CONFLICT", outcome: "NOT_APPLIED" });
+        });
+
+        describe("legacy chat termination confirmation", () => {
+            const actor = { ...authorizedContext, branchRole: "manager" };
+            const client = { id: 7, name: "김산모", serviceStatus: "active" };
+            const updatePayload = { clientId: 7, serviceStatus: "terminated" };
+            const estimate: Extract<ClientTerminationPreview, { state: "estimate" }> = {
+                state: "estimate",
+                terminatedOn: "2026-12-10",
+                recordWindowClosesAt: "2026-12-10T15:00:00.000Z",
+                endDate: { before: "2026-12-14", estimate: "2026-12-09", basis: "SETTLE" },
+                sessionCount: { before: 10, estimate: 6 },
+                sessionCut: {
+                    duration: { before: 10, after: 6 },
+                    fullPrice: { before: "2848000", after: "1708800" },
+                    grant: { before: "2614000", after: "1568400" },
+                    actualPrice: { before: "234000", after: "140400" },
+                },
+                cases: [],
+            };
+
+            function createTerminationExecutor(withPreview = true) {
+                const { mocks } = createExecutor();
+                const createIntent = jest.fn().mockResolvedValue({ intentId: "intent-1", nonce: "nonce-1" });
+                const previewTermination = jest.fn().mockResolvedValue(estimate);
+                mocks.clientService.findById.mockResolvedValue(client);
+                mocks.clientService.findAllPaginated.mockResolvedValue({ data: [client] });
+                mocks.clientService.update.mockResolvedValue(client);
+                mocks.clientService.terminateService.mockResolvedValue(client);
+                const executor = new ToolExecutorService(
+                    mocks.clientService as never,
+                    mocks.employeeService as never,
+                    mocks.messageService as never,
+                    mocks.areaTemplateService as never,
+                    mocks.eformsignDocService as never,
+                    mocks.voucherPriceInfoService as never,
+                    mocks.bankAccountInfoService as never,
+                    mocks.employeeScheduleService as never,
+                    { createIntent } as never,
+                    withPreview ? { previewTermination } as never : undefined,
+                );
+                return { executor, clientService: mocks.clientService, createIntent, previewTermination };
+            }
+
+            it("resolves the name once, binds the client ID, and names the client with the estimate", async () => {
+                const { executor, clientService, createIntent, previewTermination } = createTerminationExecutor();
+                const result = await executor.execute(actor, "updateClient", {
+                    clientName: client.name,
+                    serviceStatus: "terminated",
+                });
+
+                expect(clientService.findAllPaginated).toHaveBeenCalledTimes(1);
+                expect(clientService.findAllPaginated).toHaveBeenCalledWith("branch-1", 1, 10, "김산모");
+                expect(clientService.findById).toHaveBeenCalledTimes(1);
+                expect(clientService.findById).toHaveBeenCalledWith("branch-1", 7);
+                expect(createIntent).toHaveBeenCalledWith(actor, "updateClient", updatePayload);
+                expect(previewTermination).toHaveBeenCalledWith("branch-1", 7, { actorUserId: "user-1", now: expect.any(Date) });
+                expect(clientService.update).not.toHaveBeenCalled();
+                expect(result).toMatchObject({
+                    success: true,
+                    requiresConfirmation: true,
+                    confirmationIntentId: "intent-1",
+                    confirmationMessage: [
+                        "산모 김산모(#7)의 서비스를 중단할까요?",
+                        "지금: 상태가 '중단'으로 바뀌고 남은 제공인력 일정이 닫혀요. 서비스 종료 문자(영수증·설문)는 보내지 않아요.",
+                        "오늘 23:59까지: 담당 제공인력이 오늘까지의 제공기록지를 제출할 수 있어요.",
+                        "자정: 마지막 기록 날짜로 종료일·일수·금액이 확정되고 기록 링크가 닫혀요.",
+                        "자정 전에 종료일·일수·금액이나 제공인력을 직접 고치면 자동으로 확정하지 않아요.",
+                        "지금 기준 예상: 종료일 2026-12-09, 일수 6일, 총금액 1,708,800원, 정부지원금 1,568,400원, 본인부담금 140,400원",
+                        "상태를 다시 바꿔도 닫힌 일정은 다시 열리지 않아요.",
+                    ].join("\n"),
+                });
+            });
+
+            it("requires clientId or clientName before any lookup for a name edit", async () => {
+                const { executor, clientService, createIntent } = createTerminationExecutor();
+                await expect(executor.execute(actor, "updateClient", { name: client.name, serviceStatus: "terminated" }))
+                    .resolves.toMatchObject({ success: false, code: "VALIDATION_FAILED", outcome: "NOT_APPLIED" });
+                expect(clientService.findAllPaginated).not.toHaveBeenCalled();
+                expect(clientService.findById).not.toHaveBeenCalled();
+                expect(createIntent).not.toHaveBeenCalled();
+            });
+
+            it.each([
+                [[], '"김산모" 산모를 찾을 수 없습니다'],
+                [[client, { ...client, id: 8 }], '"김산모" 이름의 산모가 여러 명입니다'],
+            ])("returns a lookup failure without creating an intent for matches %j", async (data, message) => {
+                const { executor, clientService, createIntent } = createTerminationExecutor();
+                clientService.findAllPaginated.mockResolvedValue({ data });
+
+                await expect(executor.execute(actor, "updateClient", { clientName: client.name, serviceStatus: "terminated" }))
+                    .resolves.toMatchObject({ success: false, error: expect.stringContaining(message), outcome: "NOT_APPLIED" });
+                expect(clientService.findById).not.toHaveBeenCalled();
+                expect(createIntent).not.toHaveBeenCalled();
+            });
+
+            it("keeps the ordinary confirmation for an already-terminated client", async () => {
+                const { executor, clientService, createIntent, previewTermination } = createTerminationExecutor();
+                clientService.findById.mockResolvedValue({ ...client, serviceStatus: "terminated" });
+                const args = { ...updatePayload, phone: "01012345678" };
+
+                await expect(executor.execute(actor, "updateClient", args)).resolves.toMatchObject({
+                    success: true,
+                    requiresConfirmation: true,
+                    confirmationMessage: "산모 7의 정보를 수정하시겠습니까?",
+                });
+                expect(createIntent).toHaveBeenCalledWith(actor, "updateClient", args);
+                expect(previewTermination).not.toHaveBeenCalled();
+            });
+
+            it.each([{ name: "새 이름" }, { phone: "01012345678" }])(
+                "refuses termination mixed with %j before creating an intent",
+                async (otherEdit) => {
+                    const { executor, createIntent, previewTermination } = createTerminationExecutor();
+                    await expect(executor.execute(actor, "updateClient", { ...updatePayload, ...otherEdit })).resolves.toEqual({
+                        success: false,
+                        code: "REQUEST_CONFLICT",
+                        outcome: "NOT_APPLIED",
+                        error: "중단은 다른 수정과 함께 저장할 수 없어요. 다른 수정을 먼저 저장한 뒤 중단해 주세요.",
+                    });
+                    expect(createIntent).not.toHaveBeenCalled();
+                    expect(previewTermination).not.toHaveBeenCalled();
+                },
+            );
+
+            it("sets the confirmation flag and actor for a consumed termination-only update", async () => {
+                const { executor, clientService } = createTerminationExecutor();
+                const intent = await consumeIntent("updateClient", updatePayload);
+
+                await expect(executor.executeAuthorized(actor, "updateClient", intent.payload, intent)).resolves.toEqual({
+                    success: true,
+                    data: { id: 7, name: "김산모", message: "산모 정보가 수정되었습니다" },
+                });
+                expect(clientService.update).toHaveBeenCalledWith("branch-1", 7, {
+                    serviceStatus: "terminated", confirmTermination: true, actorUserId: "user-1",
+                });
+                expect(clientService.findAllPaginated).not.toHaveBeenCalled();
+            });
+
+            it("binds the dedicated termination tool and executes it with the actor and reason", async () => {
+                const { executor, clientService, createIntent } = createTerminationExecutor();
+                const args = { clientName: client.name, reason: "고객 요청" };
+                await expect(executor.execute(actor, "terminateClientService", args)).resolves.toMatchObject({
+                    requiresConfirmation: true,
+                    confirmationMessage: expect.stringContaining("산모 김산모(#7)의 서비스를 중단할까요?"),
+                });
+                const payload = { clientId: 7, reason: "고객 요청" };
+                expect(createIntent).toHaveBeenCalledWith(actor, "terminateClientService", payload);
+                expect(clientService.terminateService).not.toHaveBeenCalled();
+                const intent = await consumeIntent("terminateClientService", payload);
+
+                await expect(executor.executeAuthorized(actor, "terminateClientService", intent.payload, intent)).resolves.toEqual({
+                    success: true,
+                    data: { id: 7, name: "김산모", message: "서비스가 종료되었습니다" },
+                });
+                expect(clientService.terminateService).toHaveBeenCalledWith("branch-1", 7, "고객 요청", "user-1");
+                expect(clientService.findAllPaginated).toHaveBeenCalledTimes(1);
+            });
+
+            it("executes an older mixed intent without adding a confirmation flag", async () => {
+                const { executor, clientService } = createTerminationExecutor();
+                const edits = { phone: "01012345678", serviceStatus: "terminated" };
+                const payload = { clientId: 7, ...edits };
+                const intent = await consumeIntent("updateClient", payload);
+
+                await executor.executeAuthorized(actor, "updateClient", intent.payload, intent);
+
+                expect(clientService.update).toHaveBeenCalledWith("branch-1", 7, edits);
+            });
+
+            it.each(["unavailable", "failed", "no longer an estimate"])("keeps confirmation when preview is %s", async (condition) => {
+                const { executor, previewTermination } = createTerminationExecutor(condition !== "unavailable");
+                if (condition === "failed") previewTermination.mockRejectedValue(new Error("preview failed"));
+                if (condition === "no longer an estimate") previewTermination.mockResolvedValue({ state: "legacy" });
+
+                const result = await executor.execute(actor, "updateClient", updatePayload);
+
+                expect(result).toMatchObject({
+                    success: true,
+                    requiresConfirmation: true,
+                    confirmationMessage: expect.stringContaining("산모 김산모(#7)의 서비스를 중단할까요?"),
+                });
+                expect(result.confirmationMessage).not.toContain("지금 기준 예상");
+            });
+
+            it("uses the ID in the title when the client detail read fails", async () => {
+                const { executor, clientService } = createTerminationExecutor(false);
+                clientService.findById.mockRejectedValue(new Error("read failed"));
+
+                await expect(executor.execute(actor, "updateClient", updatePayload)).resolves.toMatchObject({
+                    requiresConfirmation: true,
+                    confirmationMessage: expect.stringContaining("산모 #7의 서비스를 중단할까요?"),
+                });
+            });
+
+            it("keeps the record window copy without an estimate if the preview is pending", async () => {
+                const { executor, previewTermination } = createTerminationExecutor();
+                previewTermination.mockResolvedValue({
+                    ...estimate,
+                    state: "pending",
+                    editedAfterPress: false,
+                    differences: [],
+                });
+
+                const result = await executor.execute(actor, "updateClient", updatePayload);
+
+                expect(result.confirmationMessage).toContain("오늘 23:59까지");
+                expect(result.confirmationMessage).not.toContain("지금 기준 예상");
+            });
+
+            it("uses the no-provider sentence when there is no record window", async () => {
+                const { executor, previewTermination } = createTerminationExecutor();
+                previewTermination.mockResolvedValue({ ...estimate, recordWindowClosesAt: null });
+
+                const result = await executor.execute(actor, "updateClient", updatePayload);
+
+                expect(result.confirmationMessage).toContain("담당 제공인력이 없어 추가로 제출할 수 있는 기록은 없어요.");
+                expect(result.confirmationMessage).not.toContain("오늘 23:59까지");
+            });
+
+            it("uses the no-record sentence when the estimate has no submitted records", async () => {
+                const { executor, previewTermination } = createTerminationExecutor();
+                previewTermination.mockResolvedValue({
+                    ...estimate,
+                    endDate: { ...estimate.endDate, basis: "NO_RECORD" },
+                    sessionCut: null,
+                });
+
+                const result = await executor.execute(actor, "updateClient", updatePayload);
+
+                expect(result.confirmationMessage).toContain("지금은 제출된 기록이 없어요. 자정까지 기록이 없으면 종료일·일수·금액은 그대로예요.");
+                expect(result.confirmationMessage).not.toContain("지금 기준 예상");
+            });
         });
     });
 });
