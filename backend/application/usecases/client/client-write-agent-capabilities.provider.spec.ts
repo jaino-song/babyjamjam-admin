@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { ConflictException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import { PROBLEM_CATALOG } from "@babyjamjam/shared/errors/problem-details";
 
 import { ActionCoordinatorService, AgentActionCertainFailureError } from "application/agent/action-coordinator.service";
 import { createAgentAutomationQuestion } from "application/agent/agent-automation-question";
@@ -8,6 +9,7 @@ import type { AgentAutomationRecordStoreService } from "application/agent/agent-
 import type { AgentContext } from "application/agent/agent-context";
 import { ClientNoteService } from "application/services/client-note.service";
 import { clientAgentTargetVersion } from "./client-agent-target";
+import { CreateClientUsecase } from "./create-client.usecase";
 import { UpdateClientUsecase } from "./update-client.usecase";
 import { ClientWriteAgentCapabilitiesProvider } from "./client-write-agent-capabilities.provider";
 import { createKrBusinessDayCalendar, KOREAN_HOLIDAY_CALENDAR, KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
@@ -104,6 +106,81 @@ describe("ClientWriteAgentCapabilitiesProvider", () => {
             capabilities: provider.getCapabilities(),
         };
     }
+
+    describe("creating a client as terminated", () => {
+        const context = {
+            principal: { userId: "user-a", branchId: "branch-a", globalRole: "admin", branchRole: "admin" },
+            sessionId: "session-a", traceId: "trace-a", locale: "ko", actionId: "action-a",
+        } as const;
+        const input = { name: "테스트 고객", phone: "01012345678", serviceStatus: "terminated" };
+        const detail = PROBLEM_CATALOG.CLIENT_SERVICE_STATUS_INVALID.detail["ko-KR"];
+
+        function arrange() {
+            const fixture = setup();
+            const repository = new MockClientRepository();
+            const usecase = new CreateClientUsecase(repository, fixture.holidayCalendar);
+            fixture.createClient.execute.mockImplementation(usecase.execute.bind(usecase));
+            return fixture;
+        }
+
+        it("reports a certain failure for ordinary creation without writing a receipt", async () => {
+            const fixture = arrange();
+            const create = fixture.capabilities.find(({ meta }) => meta.name === "clients.create")!;
+
+            const result = create.execute(context, input);
+
+            await expect(result).rejects.toBeInstanceOf(AgentActionCertainFailureError);
+            await expect(result).rejects.toHaveProperty("message", detail);
+            expect(fixture.createClient.execute).toHaveBeenCalledTimes(1);
+            expect(fixture.serviceRecordLifecycle.ensureAllForClient).not.toHaveBeenCalled();
+            expect(fixture.transaction.agent_action.updateMany).not.toHaveBeenCalled();
+        });
+
+        it("reports a certain failure for task-origin creation without staging side effects", async () => {
+            const fixture = arrange();
+            const impact = {
+                availability: "none", effects: [], complete: true,
+                clientIdentity: null, sourceGuard: "f".repeat(64), affectedJobs: [],
+            };
+            const stage = jest.fn();
+            const records = {
+                runTaskMutation: jest.fn(async (
+                    _context: unknown,
+                    _artifact: unknown,
+                    prepare: (tx: typeof fixture.transaction) => Promise<unknown>,
+                ) => {
+                    await prepare(fixture.transaction);
+                    stage();
+                }),
+            };
+            const provider = new ClientWriteAgentCapabilitiesProvider(
+                fixture.createClient as never, fixture.updateClient as never, fixture.findClient as never,
+                fixture.clientRepository as never, fixture.prisma as never, fixture.serviceRecordLifecycle as never,
+                fixture.holidayCalendar, undefined, undefined, fixture.messageAutomationIntentService as never,
+                { planClientWriteInTransaction: jest.fn().mockResolvedValue(impact) } as never, records as never,
+            );
+            const create = provider.getCapabilities().find(({ meta }) => meta.name === "clients.create")!;
+
+            const result = create.execute({
+                ...context,
+                taskAutomation: {
+                    capability: "clients.create", taskId: "task-a", branchId: "branch-a", targetClientId: null,
+                    impact, consent: { choice: "no", binding: null }, noSend: false,
+                },
+            } as never, input);
+
+            await expect(result).rejects.toBeInstanceOf(AgentActionCertainFailureError);
+            await expect(result).rejects.toHaveProperty("message", detail);
+            expect(records.runTaskMutation).toHaveBeenCalledTimes(1);
+            expect(fixture.createClient.execute).toHaveBeenCalledWith(
+                "branch-a", expect.objectContaining({ serviceStatus: "terminated" }),
+                fixture.transaction, expect.any(Object),
+            );
+            expect(fixture.serviceRecordLifecycle.ensureAllForClient).not.toHaveBeenCalled();
+            expect(stage).not.toHaveBeenCalled();
+            expect(fixture.transaction.agent_action.updateMany).not.toHaveBeenCalled();
+        });
+    });
 
     describe("contract info changes", () => {
         const context = {

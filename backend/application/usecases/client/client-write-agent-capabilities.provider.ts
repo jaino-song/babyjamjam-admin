@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { AgentCapabilityProvider } from "application/agent/capability.decorator";
 import type { AgentCapabilityProviderContract, CapabilityDefinition } from "application/agent/capability.types";
-import { CreateClientUsecase } from "./create-client.usecase";
+import { CreateClientUsecase, isTerminatedClientCreateRefusal } from "./create-client.usecase";
 import { FindClientByIdUsecase } from "./find-client-by-id.usecase";
 import { ClientTargetVersionMismatchError, UpdateClientUsecase } from "./update-client.usecase";
 import type { AgentFormField } from "@babyjamjam/shared";
@@ -431,6 +431,9 @@ export class ClientWriteAgentCapabilitiesProvider implements AgentCapabilityProv
                             return result;
                         });
                     } catch (error) {
+                        if (isTerminatedClientCreateRefusal(error)) {
+                            throw new AgentActionCertainFailureError(PROBLEM_CATALOG.CLIENT_SERVICE_STATUS_INVALID.detail["ko-KR"]);
+                        }
                         if (isClientBranchPhoneUniqueViolation(error)) throw clientPhoneConflictError();
                         throw error;
                     }
