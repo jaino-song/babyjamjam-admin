@@ -4,7 +4,8 @@ import type { MessageTriggerRuleEntity } from "domain/entities/message-trigger-r
 import type { MessageTriggerJobEntity } from "domain/entities/message-trigger-job.entity";
 import type { MessageDispatchSelectedJob } from "domain/repositories/message-trigger-job.repository.interface";
 import { buildSmsClientVariables } from "./sms-client-variables";
-import { PAST_OCCURRENCE_GRACE_MS } from "domain/constants/message-automation-policy";
+import { isClientServiceDateMessageRule, PAST_OCCURRENCE_GRACE_MS } from "domain/constants/message-automation-policy";
+import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
 
 /** Pure recipe input shared by preview and the existing delivery-job materializer. */
 export type MessageTriggerJobRecipe = Parameters<typeof MessageTriggerJobEntity.create>[0];
@@ -40,6 +41,7 @@ export interface ClientTriggerSource {
     type: string | null;
     startDate: Date | null;
     endDate: Date | null;
+    serviceStatus?: string | null;
     serviceEndNoticeSentAt: Date | null;
     serviceRecordCompletedForDispatchAt?: Date;
     createdAt?: Date | null;
@@ -135,8 +137,10 @@ export function buildClientMessageRecipe(
     rule: MessageTriggerRuleEntity,
     client: ClientTriggerSource,
     now: Date,
+    options: { manual?: boolean } = {},
 ): MessageTriggerJobRecipe | null {
     if (rule.recipientType !== MessageTriggerRecipientType.CLIENT) return null;
+    if (!options.manual && client.serviceStatus === SERVICE_STATUS.TERMINATED && isClientServiceDateMessageRule(rule)) return null;
     if (!client.phone) return null;
     const anchorDate = getClientAnchorDate(rule.eventType, client);
     if (!anchorDate) return null;

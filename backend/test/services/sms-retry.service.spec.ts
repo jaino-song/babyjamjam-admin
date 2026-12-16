@@ -4,6 +4,7 @@ import { OPTIONAL_DEPS_METADATA } from "@nestjs/common/constants";
 import { SCHEDULE_CRON_OPTIONS } from "@nestjs/schedule/dist/schedule.constants";
 import { SystemSettingService } from "application/services/system-setting.service";
 import { SmsTriggerDeliveryService } from "application/services/sms-trigger-delivery.service";
+import type { AutomaticRetryRulePolicy } from "application/services/message-automation-activation.service";
 import { MessageRetrySchedulerService } from "application/services/message-retry-scheduler.service";
 import { SmsCarrierCheckService } from "application/services/sms-carrier-check.service";
 import { MessageAutomationIntentService } from "application/services/message-automation-intent.service";
@@ -17,12 +18,13 @@ import { SmsRetryApprovalUnavailableError, SmsRetryService } from "application/s
 import { SmsAutomationSafeguardService } from "application/services/sms-automation-safeguard.service";
 import { MessageLogEntity } from "domain/entities/message-log.entity";
 import { IMessageLogRepository } from "domain/repositories/message-log.repository.interface";
-import { MANUAL_SMS_RULE_PREFIX, MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
+import { MANUAL_SMS_RULE_PREFIX, MessageTriggerEventType, MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import { MessageTriggerJobEntity } from "domain/entities/message-trigger-job.entity";
 import { createAgentAutomationTaskCommitReference } from "application/agent/agent-automation-storage.schema";
 import { agentAutomationConcreteJobDigest } from "application/services/agent-automation-job-binding";
 import { buildAutomationRetrySealVariables, readAutomationRetrySeal } from "application/services/automation-retry-seal";
 import { SERVICE_RECORD_LINK_PRE_BOOKING_REASON, SERVICE_RECORD_LINK_RESCHEDULED_REASON, SERVICE_RECORD_LINK_RULE_ID, SERVICE_RECORD_LINK_SMS_LOG_TEMPLATE_KEY } from "domain/constants/service-record-link-message";
+import { SERVICE_END_NOTICE_SMS_LOG_TEMPLATE_KEY } from "domain/constants/service-end-notice-message";
 
 import type { Request, Response } from "express";
 import { mapHttpProblem } from "infrastructure/filters/problem-response";
@@ -1520,13 +1522,14 @@ describe("SmsRetryService", () => {
     });
 
     describe("rule 실패 시 재전송 / 대상 고객 상태 (규칙 메시지-04)", () => {
-        type Policy = { targetClientStatus: string; retryOnFailure: boolean; clientId: number | null };
+        type Policy = Pick<AutomaticRetryRulePolicy, "targetClientStatus" | "retryOnFailure" | "clientId">
+            & Partial<Pick<AutomaticRetryRulePolicy, "employeeScheduleId" | "eventType" | "recipientType">>;
         const transientRejection = {
             request: { receiver: "01012345678" },
             response: { result_code: -999, message: "일시적인 서버 장애" },
         };
-        const harness = (policy: Policy | undefined, clientFacts: unknown = null) => {
-            const source = createSmsRetryLog();
+        const harness = (policy: Policy | undefined, clientFacts: unknown = null, templateKey?: string) => {
+            const source = createSmsRetryLog(templateKey);
             source.triggerJobId = "job-rule-policy";
             // No seal on the job: legacy authority, so the callback really runs.
             const clientFindFirst = jest.fn().mockResolvedValue(clientFacts);
@@ -1539,8 +1542,13 @@ describe("SmsRetryService", () => {
             };
             const activation = {
                 runAutomaticRetryIfEnabled: jest.fn().mockImplementation(async (
-                    _branch: string, _job: string, work: (tx: unknown, policy: Policy | undefined) => Promise<unknown>,
-                ) => ({ allowed: true, applies: true, value: await work(transaction, policy) })),
+                    _branch: string, _job: string, work: (tx: unknown, policy: AutomaticRetryRulePolicy | undefined) => Promise<unknown>,
+                ) => ({ allowed: true, applies: true, value: await work(transaction, policy && {
+                    eventType: MessageTriggerEventType.CLIENT_CREATED,
+                    recipientType: MessageTriggerRecipientType.CLIENT,
+                    employeeScheduleId: null,
+                    ...policy,
+                }) })),
                 // The rule's CURRENT value when a rejection is finalized (defaults to the admission value).
                 readJobRuleRetryPermission: jest.fn().mockResolvedValue(policy?.retryOnFailure === false ? "off" : "on"),
             };
@@ -1650,6 +1658,139 @@ describe("SmsRetryService", () => {
             waiting: { serviceStatus: null, bookingConfirmedAt: new Date("2026-01-01"), startDate: new Date("2099-06-01"), endDate: new Date("2099-06-30") },
             terminated: { serviceStatus: "terminated", bookingConfirmedAt: new Date("2026-01-01"), startDate: new Date("2026-01-01"), endDate: new Date("2099-06-30") },
         };
+        it.each([MessageTriggerEventType.SERVICE_START, MessageTriggerEventType.SERVICE_END])(
+            "supersedes an automatic %s retry for a terminated client", async eventType => {
+                const { source, transaction, clientFindFirst } = harness(
+                    { targetClientStatus: "all", retryOnFailure: true, clientId: 7, eventType },
+                    stateFacts.terminated,
+                );
+
+                await expect(service.retry(source, "automatic")).resolves.toBe(source);
+
+                expect(clientFindFirst).toHaveBeenCalledWith({
+                    where: { branchId: source.branchId, id: 7, deletedAt: null },
+                    select: { serviceStatus: true },
+                });
+                expect(source).toMatchObject({ errorMessage: "서비스 중단으로 취소", nextRetryAt: null });
+                expect(logRepository.update).toHaveBeenCalledWith(source, transaction);
+                expect(logRepository.startRetryAttempt).not.toHaveBeenCalled();
+                expect(aligoService.sendSms).not.toHaveBeenCalled();
+            },
+        );
+
+        it.each([
+            [MessageTriggerEventType.SERVICE_START, "active"],
+            [MessageTriggerEventType.SERVICE_START, "waiting"],
+            [MessageTriggerEventType.SERVICE_END, "active"],
+            [MessageTriggerEventType.SERVICE_END, "waiting"],
+        ] as const)("allows an automatic %s retry for a client with %s status", async (eventType, serviceStatus) => {
+            const { source, transaction, clientFindFirst } = harness(
+                { targetClientStatus: "all", retryOnFailure: true, clientId: 7,
+                    eventType, recipientType: MessageTriggerRecipientType.CLIENT },
+                { serviceStatus },
+            );
+            const { errorMessage, nextRetryAt } = source;
+            aligoService.sendSms.mockResolvedValue({
+                request: { receiver: source.receiver },
+                response: { result_code: 1, message: "success", msg_id: 123, success_cnt: 1, error_cnt: 0 },
+            });
+
+            const result = await service.retry(source, "automatic");
+
+            expect(clientFindFirst).toHaveBeenCalledTimes(1);
+            expect(clientFindFirst).toHaveBeenCalledWith({
+                where: { branchId: source.branchId, id: 7, deletedAt: null },
+                select: { serviceStatus: true },
+            });
+            expect(source).toMatchObject({ errorMessage, nextRetryAt });
+            expect(logRepository.startRetryAttempt).toHaveBeenCalledTimes(1);
+            expect(logRepository.startRetryAttempt).toHaveBeenCalledWith(source, expect.any(MessageLogEntity), "automatic", transaction);
+            expect(result).toMatchObject({ status: "sent" });
+        });
+
+        it("sends a staff-requested receipt retry for a terminated client", async () => {
+            const { source, activation, clientFindFirst } = harness(
+                { targetClientStatus: "all", retryOnFailure: true, clientId: 7, eventType: MessageTriggerEventType.SERVICE_END },
+                stateFacts.terminated, SERVICE_END_NOTICE_SMS_LOG_TEMPLATE_KEY,
+            );
+            logRepository.findByIdInBranch.mockResolvedValue(source);
+            aligoService.sendSms.mockResolvedValue({
+                request: { receiver: source.receiver },
+                response: { result_code: 1, message: "success", msg_id: 123, success_cnt: 1, error_cnt: 0 },
+            });
+
+            await expect(service.retryById(source.branchId!, source.id)).resolves.toMatchObject({ status: "sent" });
+
+            expect(activation.runAutomaticRetryIfEnabled).not.toHaveBeenCalled();
+            expect(clientFindFirst).not.toHaveBeenCalled();
+            expect(aligoService.sendSms).toHaveBeenCalledTimes(1);
+        });
+
+        const quietRetryHarness = (serviceStatus: "terminated" | "active" | "waiting") => {
+            const { source, transaction, activation, clientFindFirst } = harness(
+                { targetClientStatus: "all", retryOnFailure: true, clientId: 7,
+                    eventType: MessageTriggerEventType.SERVICE_END, recipientType: MessageTriggerRecipientType.CLIENT },
+                { serviceStatus }, SERVICE_END_NOTICE_SMS_LOG_TEMPLATE_KEY,
+            );
+            clientFindFirst.mockImplementation(async ({ select }) => select.phone ? { phone: source.receiver } : { serviceStatus });
+            const tx = Object.assign(transaction, { system_setting: { findUnique: jest.fn().mockResolvedValue({ value: "true" }) } });
+            const releaseAt = new Date("2026-11-03T23:00:00Z");
+            const originalScheduledFor = new Date("2026-11-03T12:00:00Z");
+            nowSpy.mockReturnValue(releaseAt.getTime());
+            const retry = Object.assign(createSmsRetryLog(source.templateKey, 78), {
+                triggerJobId: source.triggerJobId, status: "pending", nextRetryAt: releaseAt,
+                providerAcceptanceKey: "quiet-retry-key", providerAcceptanceFingerprint: "quiet-retry-fingerprint",
+                providerAcceptanceState: "prepared",
+                variables: { ...source.variables, ...messageQuietHoldVariables({
+                    releaseAt, originalScheduledFor,
+                    policyRevision: "test-revision", reason: "message_quiet_hours:DEFER",
+                }), retrySafety: "quiet-deferred", retryOfLogId: String(source.id),
+                retryInvocation: "automatic", retrySenderIdentity: "test-sender" },
+            });
+            logRepository.findByIdInBranch.mockImplementation(async (_branch: string, id: number) => id === source.id ? source : retry);
+            Object.assign(service, {
+                quietHours: { runAdmission: async (_branch: string, _receiver: string,
+                    work: (decision: MessageQuietHoursDecision, transaction: typeof tx) => Promise<unknown>) =>
+                    work({ action: "ALLOW", reevaluateAt: null }, tx) },
+                defaultSender: { read: () => ({ availability: "available", identityDigest: "test-sender" }) },
+                jobRepository: { findByIdInBranch: jest.fn().mockResolvedValue({ scheduledFor: originalScheduledFor }) },
+            });
+            return { source, retry, tx, activation, clientFindFirst };
+        };
+
+        it("supersedes a quiet automatic retry when it becomes due after termination", async () => {
+            const { retry, tx, activation } = quietRetryHarness("terminated");
+
+            await expect(service.retry(retry, "automatic")).resolves.toMatchObject({
+                id: retry.id, status: "failed", errorMessage: "서비스 중단으로 취소", nextRetryAt: null,
+            });
+            expect(activation.runAutomaticRetryIfEnabled).toHaveBeenCalled();
+            expect(logRepository.update).toHaveBeenCalledWith(retry, tx);
+            expect(logRepository.startRetryAttempt).not.toHaveBeenCalled();
+            expect(aligoService.sendSms).not.toHaveBeenCalled();
+        });
+
+        it.each(["active", "waiting"] as const)("resumes a quiet automatic SERVICE_END retry for a client with %s status", async serviceStatus => {
+            const { source, retry, clientFindFirst } = quietRetryHarness(serviceStatus);
+            const { errorMessage, nextRetryAt } = source;
+            aligoService.sendSms.mockResolvedValue({
+                request: { receiver: source.receiver },
+                response: { result_code: 1, message: "success", msg_id: 123, success_cnt: 1, error_cnt: 0 },
+            });
+
+            const result = await service.retry(retry, "automatic");
+
+            const statusReads = clientFindFirst.mock.calls.filter(([{ select }]) => select?.serviceStatus);
+            expect(statusReads).toEqual([[{
+                where: { branchId: source.branchId, id: 7, deletedAt: null },
+                select: { serviceStatus: true },
+            }]]);
+            expect(source).toMatchObject({ errorMessage, nextRetryAt });
+            expect(logRepository.startRetryAttempt).not.toHaveBeenCalled();
+            expect(aligoService.sendSms).toHaveBeenCalledTimes(1);
+            expect(result).toMatchObject({ id: retry.id, status: "sent" });
+        });
+
         it.each([
             ["waiting", "pre_booking", true],
             ["pre_booking", "pre_booking", false],

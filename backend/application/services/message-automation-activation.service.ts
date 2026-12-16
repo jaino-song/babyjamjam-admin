@@ -83,12 +83,14 @@ type RetryRuleLockRow = {
 };
 
 /**
- * What an automatic retry may rely on, read from the rule row locked by the
- * retry boundary: the rule's CURRENT 대상 고객 상태 / 실패 시 재전송 (규칙
- * 메시지-04) and the client the source job belongs to.
+ * The current rule policy and the source job's client and schedule,
+ * read while the retry boundary holds the rule and job locks.
  */
 export interface AutomaticRetryRulePolicy extends RuleSendPolicy {
     clientId: number | null;
+    employeeScheduleId: number | null;
+    eventType: string;
+    recipientType: string;
 }
 
 /**
@@ -433,6 +435,9 @@ export class MessageAutomationActivationService {
                     retryOnFailure: lockedRule.retry_on_failure,
                 }),
                 clientId: job.clientId,
+                employeeScheduleId: job.employeeScheduleId,
+                eventType: job.rule.eventType,
+                recipientType: job.rule.recipientType,
             };
             return { allowed: true, applies: true, value: await work(transaction, rulePolicy) };
         });

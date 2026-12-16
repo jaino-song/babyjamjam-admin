@@ -111,6 +111,7 @@ export class ClientAutomationSourceReader {
                 type: true,
                 startDate: true,
                 endDate: true,
+                serviceStatus: true,
                 serviceEndNoticeSentAt: true,
                 duration: true,
                 fullPrice: true,
