@@ -2249,6 +2249,14 @@ describe("ClientWriteAgentCapabilitiesProvider", () => {
         } as const;
         // The default existing client is confirmed, with a 2024 period: its date-derived status is "completed".
         const unconfirmed = { bookingConfirmedAt: null, serviceStatus: "pre_booking" };
+        const lock = jest.mocked(lockServiceRecordWriteSet);
+        const revertScope = { branchId: "branch-a", clientId: 1 };
+        const revertLockCallOrder = (transaction: object) => {
+            const callIndex = lock.mock.calls.findIndex(([tx, scope]) =>
+                tx === transaction && scope.branchId === revertScope.branchId && scope.clientId === revertScope.clientId,
+            );
+            return lock.mock.invocationCallOrder[callIndex];
+        };
 
         type Setup = ReturnType<typeof setup>;
         type Entry = "inspect" | "execute" | "executeApprovedTarget";
@@ -2312,10 +2320,11 @@ describe("ClientWriteAgentCapabilitiesProvider", () => {
             expect(writtenUpdates(arranged, entry)).toMatchObject({ serviceStatus: "completed" });
             const write = entry === "execute" ? arranged.updateClient.execute : arranged.updateClient.executeApprovedTarget;
             const revert = arranged.clientService.resolvePendingTerminationInTransaction;
-            expect(lockServiceRecordWriteSet).toHaveBeenCalledWith(arranged.transaction, { branchId: "branch-a", clientId: 1 });
+            expect(lock).toHaveBeenCalledWith(arranged.transaction, revertScope);
             expect(revert).toHaveBeenCalledWith(
-                arranged.transaction, { branchId: "branch-a", clientId: 1 }, "reverted", { userId: "user-a" }, expect.any(Date),
+                arranged.transaction, revertScope, "reverted", { userId: "user-a" }, expect.any(Date),
             );
+            expect(revertLockCallOrder(arranged.transaction)).toBeLessThan(revert.mock.invocationCallOrder[0]!);
             expect(revert.mock.invocationCallOrder[0]).toBeLessThan(write.mock.invocationCallOrder[0]!);
         });
 
@@ -2348,6 +2357,37 @@ describe("ClientWriteAgentCapabilitiesProvider", () => {
             expect(arranged.clientService.terminateInTransaction).toHaveBeenCalledTimes(1);
             expect(arranged.updateClient.execute).not.toHaveBeenCalled();
             expect(arranged.updateClient.executeApprovedTarget).not.toHaveBeenCalled();
+        });
+
+        it("execute refuses an unapproved termination that becomes new on the locked read", async () => {
+            const arranged = setup();
+            Object.assign(arranged.existingClient, { serviceStatus: "terminated" });
+            arranged.clientRepository.findByIdForUpdate.mockResolvedValueOnce({
+                ...arranged.existingClient, serviceStatus: "active",
+            });
+
+            const execution = run(arranged, "execute", { id: 1, serviceStatus: "terminated" });
+
+            await expect(execution).rejects.toBeInstanceOf(AgentActionCertainFailureError);
+            await expect(execution).rejects.toThrow("승인된 고객 정보로만 중단할 수 있어요.");
+            expect(arranged.clientRepository.findByIdForUpdate).toHaveBeenCalledWith("branch-a", 1, arranged.transaction);
+            expect(arranged.clientService.terminateInTransaction).not.toHaveBeenCalled();
+            expect(arranged.updateClient.execute).not.toHaveBeenCalled();
+        });
+
+        it("execute refuses a status update when the locked status differs from the earlier read", async () => {
+            const arranged = setup();
+            arranged.clientRepository.findByIdForUpdate.mockResolvedValueOnce({
+                ...arranged.existingClient, serviceStatus: "terminated",
+            });
+
+            const execution = run(arranged, "execute", { id: 1, serviceStatus: "waiting" });
+
+            await expect(execution).rejects.toBeInstanceOf(AgentActionCertainFailureError);
+            await expect(execution).rejects.toThrow("Client changed since the update was prepared");
+            expect(arranged.clientRepository.findByIdForUpdate).toHaveBeenCalledWith("branch-a", 1, arranged.transaction);
+            expect(arranged.clientService.resolvePendingTerminationInTransaction).not.toHaveBeenCalled();
+            expect(arranged.updateClient.execute).not.toHaveBeenCalled();
         });
 
         it("applies the same rule on the task-automation branch of executeApprovedTarget", async () => {
@@ -2392,10 +2432,11 @@ describe("ClientWriteAgentCapabilitiesProvider", () => {
                 "branch-a", 1, expect.objectContaining({ serviceStatus: "completed" }), "approved-target", transaction, expect.anything(),
             );
             const revert = setupResult.clientService.resolvePendingTerminationInTransaction;
-            expect(lockServiceRecordWriteSet).toHaveBeenCalledWith(transaction, { branchId: "branch-a", clientId: 1 });
+            expect(lock).toHaveBeenCalledWith(transaction, revertScope);
             expect(revert).toHaveBeenCalledWith(
-                transaction, { branchId: "branch-a", clientId: 1 }, "reverted", { userId: "user-a" }, expect.any(Date),
+                transaction, revertScope, "reverted", { userId: "user-a" }, expect.any(Date),
             );
+            expect(revertLockCallOrder(transaction)).toBeLessThan(revert.mock.invocationCallOrder[0]!);
             expect(revert.mock.invocationCallOrder[0]).toBeLessThan(setupResult.updateClient.executeApprovedTarget.mock.invocationCallOrder[0]!);
         });
 
