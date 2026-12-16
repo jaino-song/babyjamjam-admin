@@ -1,11 +1,50 @@
 import { ConfigService } from "@nestjs/config";
+import { Test } from "@nestjs/testing";
 
+import {
+    EformsignCredentialBoundary,
+    type EformsignProviderCredentials,
+} from "application/services/eformsign-credential-boundary.service";
 import { EformsignDocReconcileSchedulerService } from "application/services/eformsign-doc-reconcile-scheduler.service";
-import { EformsignBackfillAlreadyRunningError } from "infrastructure/locking/eformsign-backfill-lock.service";
+import { EformsignDocumentMirrorService } from "application/services/eformsign-document-mirror.service";
+import { EformsignService } from "application/services/eformsign.service";
+import { HolidayCalendarService } from "application/services/holiday-calendar.service";
+import { SchedulerLeaseService } from "application/services/scheduler-lease.service";
+import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
+import { SystemSettingService } from "application/services/system-setting.service";
+import { BackfillEformsignDocsUsecase } from "application/usecases/eformsign-doc/backfill-eformsign-docs.usecase";
+import { EFORMSIGN_END_DATE_FIELD_IDS } from "application/usecases/eformsign-doc/eformsign-end-date-field-ids";
+import { FetchEformsignDocFromApiUsecase } from "application/usecases/eformsign-doc/fetch-eformsign-doc-from-api.usecase";
+import { LinkMirroredEformsignDocByPhoneUsecase } from "application/usecases/eformsign-doc/link-mirrored-eformsign-doc-by-phone.usecase";
+import { MirrorUnassignedEformsignDocUsecase } from "application/usecases/eformsign-doc/mirror-unassigned-eformsign-doc.usecase";
+import { ReconcileCompletedMirroredEformsignDocUsecase } from "application/usecases/eformsign-doc/reconcile-completed-mirrored-eformsign-doc.usecase";
+import { CLIENT_REPOSITORY } from "domain/repositories/client.repository.interface";
+import { EFORMSIGN_DOC_REPOSITORY } from "domain/repositories/eformsign-doc.repository.interface";
+import {
+    EFORMSIGN_DOCUMENT_MIRROR_REPOSITORY,
+    type EformsignDocumentMirrorState,
+    type IEformsignDocumentMirrorRepository,
+    type SaveEformsignDocumentDetailParams,
+    type SaveEformsignDocumentFileParams,
+} from "domain/repositories/eformsign-document-mirror.repository.interface";
+import { EFORMSIGN_CLIENT_REPOSITORY, type EformsignApiDocumentResponse } from "domain/repositories/eformsign.client.interface";
+import { PrismaService } from "infrastructure/database/prisma.service";
+import { EformsignBackfillAlreadyRunningError, EformsignBackfillLockService } from "infrastructure/locking/eformsign-backfill-lock.service";
+
+import { createClientWriteRecorder } from "../utils/client-write-recorder";
+import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
 import { createSchedulerLeaseMock } from "../utils/mocks/scheduler-lease.mock";
 
 jest.mock("infrastructure/observability/service-record-sentry", () => ({
     captureBackendError: jest.fn(),
+    captureServiceRecordError: jest.fn(),
+}));
+
+jest.mock("infrastructure/database/utils/eformsign-contract-authority", () => ({
+    ...jest.requireActual("infrastructure/database/utils/eformsign-contract-authority"),
+    discoverAuthorityClientIds: jest.fn().mockResolvedValue([]),
+    assertAuthorityPointerWrite: jest.fn().mockResolvedValue(undefined),
+    assertNoUnresolvedAuthorityForDocuments: jest.fn().mockResolvedValue(undefined),
 }));
 
 const REQUIRED_EFORMSIGN_CONFIG = new Set([
@@ -323,5 +362,199 @@ describe("EformsignDocReconcileSchedulerService", () => {
             schedulerLease.holdsLease.mockReturnValue(false);
             expect(shouldContinue?.()).toBe(false);
         });
+    });
+});
+
+describe("EformsignDocReconcileSchedulerService with completed contracts", () => {
+    const fileTypes = ["document", "audit_trail"] as const;
+    const detail: EformsignApiDocumentResponse = {
+        id: "doc-1",
+        document_number: "DOC-1",
+        template: { id: "contract-template", name: "계약서" },
+        document_name: "산모신생아 건강관리 계약서",
+        creator: { recipient_type: "01", id: "staff@example.com", name: "담당자" },
+        created_date: Date.parse("2026-07-30T00:00:00.000Z"),
+        updated_date: Date.parse("2026-07-30T01:00:00.000Z"),
+        current_status: {
+            status_type: "050",
+            step_type: "06",
+            step_index: "3",
+            step_name: "완료",
+            step_recipients: [],
+            step_group: 3,
+        },
+        fields: [
+            { id: EFORMSIGN_END_DATE_FIELD_IDS.year, value: "2026", type: "text" },
+            { id: EFORMSIGN_END_DATE_FIELD_IDS.month, value: "08", type: "text" },
+            { id: EFORMSIGN_END_DATE_FIELD_IDS.day, value: "14", type: "text" },
+        ],
+    };
+
+    function createMirrorRepository(branchId: string) {
+        const sourceUpdatedDate = new Date(detail.updated_date);
+        const syncedAt = new Date("2026-07-30T01:01:00.000Z");
+        let state: EformsignDocumentMirrorState = {
+            branchId,
+            documentId: detail.id,
+            detailPayload: detail,
+            detailSourceUpdatedDate: sourceUpdatedDate,
+            detailSyncedAt: syncedAt,
+            syncStatus: "ready",
+            syncError: null,
+            permanentPurgeRequestedAt: null,
+            files: fileTypes.map((fileType) => ({
+                fileType,
+                contentType: "application/pdf",
+                contentDisposition: null,
+                byteSize: 5,
+                sha256: "stored-pdf-hash",
+                sourceUpdatedDate,
+                syncedAt,
+            })),
+        };
+        const markSyncFinished: IEformsignDocumentMirrorRepository["markSyncFinished"] =
+            async (_documentId, _sourceUpdatedDate, _syncedAt, syncStatus, syncError = null) => {
+                state = { ...state, syncStatus, syncError };
+                return true;
+            };
+
+        return {
+            findState: jest.fn(async () => state),
+            saveDetail: jest.fn(async (params: SaveEformsignDocumentDetailParams) => {
+                state = {
+                    ...state,
+                    detailPayload: params.detailPayload,
+                    detailSourceUpdatedDate: params.sourceUpdatedDate,
+                    detailSyncedAt: params.syncedAt,
+                    syncStatus: "syncing",
+                };
+                return true;
+            }),
+            saveFile: jest.fn(async (file: SaveEformsignDocumentFileParams) => {
+                state = { ...state, files: [...state.files.filter(({ fileType }) => fileType !== file.fileType), file] };
+                return true;
+            }),
+            markSyncFinished: jest.fn(markSyncFinished),
+            markSyncFailed: jest.fn().mockResolvedValue(undefined),
+            findActiveDocumentIds: jest.fn().mockResolvedValue([detail.id]),
+            findPermanentPurgeRequestedDocumentIds: jest.fn().mockResolvedValue([]),
+        };
+    }
+
+    it.each([
+        { scenario: "a current completed contract", newer: false, expectedDownloads: [] },
+        { scenario: "a newer version of a completed contract", newer: true, expectedDownloads: fileTypes },
+    ])("preserves the customer record when the sweep reconciles $scenario", async ({ newer, expectedDownloads }) => {
+        const clientBefore = {
+            id: 7,
+            branchId: "branch-1",
+            eDocId: detail.id,
+            endDate: new Date("2026-08-21T00:00:00.000Z"),
+        };
+        const contractRow = {
+            id: 11,
+            documentId: detail.id,
+            branchId: clientBefore.branchId,
+            clientId: clientBefore.id,
+            documentKind: "contract",
+            serviceRecordCaseId: null,
+            revisionId: null,
+            templateId: detail.template.id,
+            templateName: detail.template.name,
+            createdDate: new Date(detail.created_date),
+            statusType: detail.current_status.status_type,
+            voidedAt: null,
+        };
+        const remoteDetail = {
+            ...detail,
+            updated_date: newer ? Date.parse("2026-07-30T02:00:00.000Z") : detail.updated_date,
+        };
+        const emptyPage = { documents: [], total_rows: 0 };
+        const vendor = {
+            getInProgressDocumentsPage: jest.fn().mockResolvedValue(emptyPage),
+            getCompletedDocumentsPage: jest.fn().mockResolvedValue({
+                documents: [{ ...remoteDetail, fields: undefined }],
+                total_rows: 1,
+            }),
+            getRejectedDocumentsPage: jest.fn().mockResolvedValue(emptyPage),
+            getDocument: jest.fn().mockResolvedValue(remoteDetail),
+        };
+        const mirrorRepository = createMirrorRepository(contractRow.branchId);
+        const recorder = createClientWriteRecorder(clientBefore, contractRow);
+        const downloadDocumentFile = jest.fn<
+            ReturnType<EformsignService["downloadDocumentFile"]>,
+            Parameters<EformsignService["downloadDocumentFile"]>
+        >().mockResolvedValue({
+            status: 200,
+            body: Buffer.from("%PDF-"),
+            contentType: "application/pdf",
+            contentDisposition: null,
+        });
+        const module = await Test.createTestingModule({
+            providers: [
+                EformsignDocReconcileSchedulerService,
+                BackfillEformsignDocsUsecase,
+                MirrorUnassignedEformsignDocUsecase,
+                FetchEformsignDocFromApiUsecase,
+                EformsignDocumentMirrorService,
+                ReconcileCompletedMirroredEformsignDocUsecase,
+                LinkMirroredEformsignDocByPhoneUsecase,
+                { provide: ConfigService, useValue: createConfigService("true") },
+                { provide: SystemSettingService, useValue: {} },
+                { provide: HolidayCalendarService, useValue: createHolidayCalendarStub() },
+                { provide: EFORMSIGN_CLIENT_REPOSITORY, useValue: vendor },
+                { provide: EFORMSIGN_DOCUMENT_MIRROR_REPOSITORY, useValue: mirrorRepository },
+                {
+                    provide: EFORMSIGN_DOC_REPOSITORY,
+                    useValue: {
+                        findByDocumentIdUnscoped: jest.fn().mockResolvedValue({
+                            branchId: contractRow.branchId,
+                            document: { clientId: contractRow.clientId, isVoided: false },
+                        }),
+                        upsertUnassignedByDocumentId: jest.fn(async (document: unknown) => document),
+                    },
+                },
+                {
+                    provide: EformsignCredentialBoundary,
+                    useValue: {
+                        withCredentials: jest.fn(async (
+                            _principal: unknown,
+                            _operation: unknown,
+                            work: (credentials: EformsignProviderCredentials) => Promise<unknown>,
+                        ) => work({ accessToken: "test-access", refreshToken: "test-refresh" })),
+                    },
+                },
+                { provide: EformsignService, useValue: { downloadDocumentFile } },
+                {
+                    provide: EformsignBackfillLockService,
+                    useValue: {
+                        isAvailable: jest.fn().mockReturnValue(true),
+                        runExclusive: jest.fn((work: (lease: { isHeld: () => boolean }) => Promise<unknown>) =>
+                            work({ isHeld: () => true })),
+                    },
+                },
+                { provide: SchedulerLeaseService, useValue: createSchedulerLeaseMock() },
+                { provide: PrismaService, useValue: recorder.prisma },
+                // The feature module exposes this token if the sweep starts injecting it.
+                { provide: CLIENT_REPOSITORY, useValue: recorder.clientRepository },
+                { provide: ServiceRecordLifecycleService, useValue: recorder.lifecycle },
+            ],
+        }).compile();
+        const execute = jest.spyOn(module.get(BackfillEformsignDocsUsecase), "execute");
+
+        await module.get(EformsignDocReconcileSchedulerService).reconcileDocuments();
+
+        expect(execute).toHaveBeenCalledTimes(1);
+        await expect(execute.mock.results[0]?.value).resolves.toMatchObject({ fetched: 1, updated: 1, failed: 0 });
+        expect(mirrorRepository.saveDetail).toHaveBeenCalledTimes(newer ? 1 : 0);
+        expect(downloadDocumentFile.mock.calls.map(([, , fileType]) => fileType)).toEqual(expectedDownloads);
+        expect(recorder.writes).toEqual([{
+            via: "client.updateMany",
+            args: {
+                where: { id: 7, branchId: "branch-1", eDocId: "doc-1" },
+                data: { eDocId: "doc-1" },
+            },
+        }]);
+        expect(recorder.clientRow).toEqual({ ...clientBefore, eDocId: "doc-1" });
     });
 });
