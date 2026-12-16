@@ -1,4 +1,5 @@
 import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
+import { isTerminationPending, readLatestTerminationState } from "infrastructure/database/utils/client-termination-latch";
 import { readBackfilledScalarHousehold } from "application/policies/baby-record-provenance.policy";
 import { allowsLegacyServiceRecordLink } from "./service-record-legacy-link-target";
 import { lockServiceRecordWriteSet } from "application/policies/service-record-write-lock.policy";
@@ -9,7 +10,7 @@ import { ConfigService } from "@nestjs/config";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { serviceRecordScheduleBlockerSql } from "infrastructure/database/repositories/sb.message-trigger-job.repository";
-import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
+import { codeOnlyProblemBody, codeOnlyProblemException, problemBody } from "application/utils/problem-bodies";
 import { ordinaryAutomationJobSql } from "application/utils/message-automation-record-sql";
 import { getEffectiveClientServiceStatus } from "domain/repositories/client.repository.interface";
 import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
@@ -472,6 +473,11 @@ export class ServiceRecordLinkService implements OnModuleInit {
     }
 
     async sendGroupNow(branchId: string, scheduleId: number, selection: RecordLinkSendSelection, actorUserId: string) {
+        const schedule = await this.prisma.employee_schedule.findFirst({
+            where: { id: scheduleId, branchId, client: { branchId, deletedAt: null } },
+            select: { clientId: true, client: { select: { serviceStatus: true } } },
+        });
+        if (schedule) await this.assertNoPendingTermination(branchId, schedule);
         await this.ensureSystemRule(branchId);
         return this.linkGroups!.send(branchId, scheduleId, selection, actorUserId);
     }
@@ -497,6 +503,7 @@ export class ServiceRecordLinkService implements OnModuleInit {
         }
 
         this.assertClientCanReceiveLink(schedule.client);
+        await this.assertNoPendingTermination(schedule.branchId, schedule);
         await this.assertClientCompletionAllowsReissue(schedule.branchId, schedule.clientId);
         if (!await allowsLegacyServiceRecordLink(this.prisma, schedule)) {
             throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
@@ -549,6 +556,7 @@ export class ServiceRecordLinkService implements OnModuleInit {
         }
 
         this.assertClientCanReceiveLink(schedule.client);
+        await this.assertNoPendingTermination(schedule.branchId, schedule);
         await this.assertClientCompletionAllowsReissue(schedule.branchId, schedule.clientId);
         if (!await allowsLegacyServiceRecordLink(this.prisma, schedule)) {
             throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
@@ -763,6 +771,7 @@ export class ServiceRecordLinkService implements OnModuleInit {
         }
         if (options.isManualSend) {
             this.assertClientCanReceiveLink(schedule.client);
+            await this.assertNoPendingTermination(schedule.branchId, schedule);
             await this.assertClientCompletionAllowsReissue(schedule.branchId, schedule.clientId);
         }
         if (!await allowsLegacyServiceRecordLink(this.prisma, schedule)) {
@@ -1415,6 +1424,16 @@ export class ServiceRecordLinkService implements OnModuleInit {
     private async assertClientCompletionAllowsReissue(branchId: string, clientId: number): Promise<void> {
         if (await readClientRecordCompletionLatch(this.prisma, { branchId, clientId })) {
             throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+        }
+    }
+
+    private async assertNoPendingTermination(
+        branchId: string,
+        { clientId, client }: { clientId: number; client: { serviceStatus: string | null } },
+    ): Promise<void> {
+        if (client.serviceStatus === "terminated"
+            && isTerminationPending(await readLatestTerminationState(this.prisma, { branchId, clientId }))) {
+            throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "client_termination_pending" });
         }
     }
 

@@ -3,6 +3,7 @@ import { MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON } from "domain/constants
 import { BadRequestException, ConflictException, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { allowsLegacyServiceRecordLink } from "application/services/service-record-legacy-link-target";
+import { ServiceRecordLinkGroupService } from "application/services/service-record-link-group.service";
 import { ServiceRecordLinkService } from "application/services/service-record-link.service";
 import {
     SERVICE_RECORD_LINK_BRANCH_DISABLED_REASON,
@@ -26,6 +27,7 @@ import { IMessageLogRepository } from "domain/repositories/message-log.repositor
 import { IMessageTriggerJobRepository } from "domain/repositories/message-trigger-job.repository.interface";
 import { IMessageTriggerRuleBranchOverrideRepository } from "domain/repositories/message-trigger-rule-branch-override.repository.interface";
 import { PrismaService } from "infrastructure/database/prisma.service";
+import { CLIENT_TERMINATION_REQUESTED_ACTION } from "infrastructure/database/utils/client-termination-latch";
 import { SbMessageTriggerJobRepository } from "infrastructure/database/repositories/sb.message-trigger-job.repository";
 import { createAgentAutomationTaskCommitReference } from "application/agent/agent-automation-storage.schema";
 import { EntityChangeEventBus, type EntityChangedEvent } from "application/services/entity-change-event-bus.service";
@@ -44,6 +46,7 @@ describe("ServiceRecordLinkService", () => {
     const REPLACEMENT_TRANSACTION = { name: "replacement-transaction" };
     const createPrisma = () => {
         const prisma = {
+            admin_audit_event: { findFirst: jest.fn().mockResolvedValue(null) },
             $executeRaw: jest.fn().mockResolvedValue(1),
             $queryRaw: jest.fn().mockResolvedValue([{
                 id: "claim-1",
@@ -769,6 +772,136 @@ describe("ServiceRecordLinkService", () => {
         expect(lifecycle.ensureForSchedule).toHaveBeenCalledWith(10);
         expect(tokens.extendExpiryForSchedule).toHaveBeenCalledWith(10, new Date("2026-11-24T15:00:00.000Z"));
         expect(tokens.revokeForSchedule).toHaveBeenCalledWith(10, FENCE_TRANSACTION);
+    });
+
+    describe("pending client termination", () => {
+        const branchId = "11111111-1111-4111-8111-111111111111";
+        const terminatedAt = "2026-12-10T06:00:00.000Z";
+        const closesAt = "2026-12-10T15:00:00.000Z";
+        const selection = { employeeId: 30, members: [{ caseId: "case-1", assignmentVersion: 1, preparedLinkToken: "prepared" }] };
+
+        function fixture(fetalConfirmation: "CONFIRMED" | null = null) {
+            jest.setSystemTime(new Date("2026-12-10T14:00:00.000Z"));
+            const terminated = {
+                ...createSchedule(),
+                branchId,
+                primaryEmployeeId: 30,
+                terminatedAt: new Date(terminatedAt),
+                client: { ...createSchedule().client, serviceStatus: "terminated", fetalConfirmation },
+            };
+            const startDate = new Date("2026-12-01");
+            const endDate = new Date("2026-12-15");
+            const live = {
+                ...createSchedule(), branchId, id: 11, clientId: 21, terminatedAt: null,
+                startDate, endDate, primaryEmployeeId: 30, secondaryEmployeeId: null, incarnationId: "live-assignment",
+                client: { ...createSchedule().client, branchId, id: 21, startDate, endDate,
+                    deletedAt: null, serviceStatus: "in_progress", fetalConfirmation: "CONFIRMED" },
+            };
+            const caseWrite = jest.fn();
+            const clientWrite = jest.fn();
+            const base = createPrisma();
+            const prisma = {
+                ...base,
+                client: { update: clientWrite, findFirst: jest.fn().mockResolvedValue(terminated.client) },
+                client_baby: { findMany: jest.fn().mockResolvedValue([{ id: "baby-1", ordinal: 1, active: true }]) },
+                service_record_case: { update: caseWrite,
+                    findMany: jest.fn().mockResolvedValue([{ id: "case-1", clientId: live.clientId, babyId: "baby-1",
+                        endDate, completedAt: null, status: "IN_PROGRESS" }]) },
+                service_record_baby_assignment: {
+                    count: jest.fn().mockResolvedValue(1),
+                    findMany: jest.fn().mockResolvedValue([{ babyId: "baby-1", employeeId: 30, version: 1,
+                        employee: { ...live.primaryEmployee, smsAutomationEnabled: true } }]),
+                },
+                service_record_token: { findMany: jest.fn().mockImplementation(async ({ where }) =>
+                    where.NOT ? [] : [{ id: "token-1", linkTokenHash: selection.members[0]!.preparedLinkToken }]), updateMany: jest.fn() },
+                message_trigger_job: { ...base.message_trigger_job, findMany: jest.fn().mockResolvedValue([]),
+                    create: jest.fn().mockResolvedValue({ id: "group-job" }) },
+                service_record_job_member: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
+            };
+            prisma.$transaction.mockImplementation(async (work) => work(prisma));
+            prisma.$queryRaw.mockImplementation(async (sql: Prisma.Sql) => {
+                const statement = sql.strings.join("");
+                if (statement.includes('FROM "client"')) return [{ id: live.clientId }];
+                if (statement.includes('FROM "service_record_case"')) return [{ id: "case-1" }];
+                return [];
+            });
+            prisma.employee_schedule.findUnique.mockResolvedValue(terminated);
+            prisma.employee_schedule.findFirst.mockImplementation(async ({ where }) =>
+                [terminated, live].find(row => row.branchId === where.branchId
+                    && (where.id === undefined || row.id === where.id)
+                    && (where.clientId === undefined || row.clientId === where.clientId)
+                    && (where.terminatedAt === undefined || where.terminatedAt === row.terminatedAt)) ?? null);
+            prisma.employee_schedule.findMany.mockResolvedValue([live]);
+            prisma.message_trigger_rule.findUnique.mockResolvedValue(null);
+            prisma.admin_audit_event.findFirst.mockImplementation(async ({ where }) => {
+                if (where.action !== CLIENT_TERMINATION_REQUESTED_ACTION || where.targetId !== String(terminated.clientId)) return null;
+                return {
+                    id: "press-1", actorUserId: null, createdAt: new Date(terminatedAt),
+                    beforePayload: { snapshot: { client: {
+                        startDate: null, endDate: null, duration: null, fullPrice: null, grant: null, actualPrice: null,
+                        originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+                    }, schedules: [] }, cases: [] },
+                    afterPayload: { terminatedAt, closesAt, stampedScheduleIds: [terminated.id],
+                        window: { scheduleId: terminated.id, employeeIds: [30] } },
+                };
+            });
+            const tokens = createTokenService();
+            const jobs = createJobRepository();
+            const logs = createLogRepository();
+            const branchLock = createBranchLock(prisma);
+            const lifecycle = { ensureForClient: jest.fn(), resolveCalendarBeforeTransaction: jest.fn() };
+            const config = createConfigService();
+            const activation = createAutomationActivationService();
+            const templates = { getByKeyForBranch: jest.fn().mockResolvedValue({ content: "{{serviceRecordUrl}}" }) };
+            const groups = new ServiceRecordLinkGroupService(prisma as never, branchLock as never, tokens as never,
+                templates as never, config as never, activation as never);
+            const groupSend = jest.spyOn(groups, "send");
+            const service = new ServiceRecordLinkService(
+                prisma as never, tokens as never, config as never, jobs as never, logs as never,
+                createOverrideRepository() as never, undefined, lifecycle as never, branchLock as never,
+                activation as never, groups,
+            );
+            return { service, prisma, terminated, live, caseWrite, clientWrite, tokens, jobs, logs, branchLock, lifecycle, groupSend };
+        }
+
+        it.each([
+            ["prepareLink", null],
+            ["sendNow", null],
+            ["resetLink", null],
+            ["resetLink", "CONFIRMED"],
+            ["sendGroupNow", "CONFIRMED"],
+        ] as const)("refuses %s (fetal confirmation %s) before any write", async (entry, confirmation) => {
+            const { service, prisma, terminated, caseWrite, clientWrite, tokens, jobs, logs, branchLock, lifecycle, groupSend } =
+                fixture(confirmation);
+            const result = entry === "sendGroupNow"
+                ? service.sendGroupNow(terminated.branchId, terminated.id, selection, "staff-1")
+                : service[entry](terminated.id);
+            await expect(result).rejects.toMatchObject({
+                status: 409, response: { code: "REQUEST_CONFLICT", reason: "client_termination_pending" },
+            });
+            expect(prisma.admin_audit_event.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+                where: expect.objectContaining({ action: CLIENT_TERMINATION_REQUESTED_ACTION,
+                    branchId: terminated.branchId, targetId: String(terminated.clientId) }),
+            }));
+            for (const write of [
+                caseWrite, clientWrite, prisma.$executeRaw, prisma.$queryRaw, prisma.message_trigger_rule.upsert,
+                prisma.message_trigger_job.updateMany, prisma.message_trigger_job.create, prisma.service_record_job_member.createMany,
+                prisma.service_record_token.updateMany, lifecycle.ensureForClient, lifecycle.resolveCalendarBeforeTransaction,
+                branchLock.runExclusive, groupSend, logs.save, logs.update, ...Object.values(tokens), ...Object.values(jobs),
+            ]) expect(write).not.toHaveBeenCalled();
+        });
+
+        it("still queues a group send for another client's live schedule when the system rule is absent", async () => {
+            const { service, prisma, live, groupSend } = fixture();
+            await expect(service.sendGroupNow(live.branchId, live.id, selection, "staff-1"))
+                .resolves.toEqual({ jobId: "group-job", scheduledFor: new Date(), created: true });
+            expect(groupSend).toHaveBeenCalledWith(live.branchId, live.id, selection, "staff-1");
+            expect(prisma.message_trigger_job.create).toHaveBeenCalledWith(expect.objectContaining({
+                data: expect.objectContaining({ clientId: live.clientId, employeeScheduleId: live.id, recipientEmployeeId: 30 }),
+            }));
+            expect(prisma.message_trigger_rule.upsert).toHaveBeenCalledTimes(1);
+            expect(prisma.admin_audit_event.findFirst).not.toHaveBeenCalled();
+        });
     });
 
     it.each(["completed", "terminated"])("preserves manual late reissue for a %s client", async (serviceStatus) => {

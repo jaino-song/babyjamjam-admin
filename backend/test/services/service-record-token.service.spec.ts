@@ -1,4 +1,9 @@
 import { getServiceRecordTokenExpiresAt } from "domain/constants/service-record-link-message";
+import {
+    CLIENT_TERMINATION_REQUESTED_ACTION,
+    CLIENT_TERMINATION_SETTLED_ACTION,
+    CLIENT_TERMINATION_SKIPPED_ACTION,
+} from "infrastructure/database/utils/client-termination-latch";
 import { checkWriteArgs } from "infrastructure/database/tenant-isolation.extension";
 import { tenantContextStore } from "infrastructure/tenant/tenant-context.store";
 import {
@@ -16,6 +21,7 @@ function makePrismaMock() {
     const rows: any[] = [];
     let seq = 0;
     const schedules = [{ id: 10, clientId: 1, branchId: BRANCH, replaced: false, primaryEmployeeId: 7,
+        terminatedAt: null as Date | null,
         primaryEmployee: { id: 7, name: "QA-Caregiver", phone: "010-1111-2222", deletedAt: null },
         client: { serviceStatus: "in_progress", deletedAt: null as Date | null, fetalConfirmation: "UNCONFIRMED" } }];
     const matches = (row: any, where: any): boolean => Object.entries(where).every(([key, value]) => {
@@ -33,8 +39,11 @@ function makePrismaMock() {
                 && (where.id === undefined || s.id === where.id)
                 && (where.clientId === undefined || s.clientId === where.clientId)
                 && (where.replaced === undefined || s.replaced === where.replaced)
-                && (!where.client || !s.client.deletedAt)) ?? null),
+                && (where.terminatedAt === undefined || s.terminatedAt === where.terminatedAt)
+                && (!where.client || (!s.client.deletedAt
+                    && (where.client.serviceStatus === undefined || s.client.serviceStatus === where.client.serviceStatus)))) ?? null),
         },
+        admin_audit_event: { findFirst: jest.fn().mockResolvedValue(null) },
         client: {
             findFirst: jest.fn(async ({ where }: any) => schedules.find(s =>
                 s.branchId === where.branchId && s.clientId === where.id && !s.client.deletedAt)?.client ?? null),
@@ -120,6 +129,141 @@ describe("ServiceRecordTokenService", () => {
         } finally {
             jest.useRealTimers();
         }
+    });
+
+    describe("termination window", () => {
+        const terminatedAt = "2026-12-10T06:00:00.000Z";
+        const closesAt = "2026-12-10T15:00:00.000Z";
+        type PressOptions = {
+            window?: { scheduleId: number; employeeIds: number[] } | null;
+            resolution?: typeof CLIENT_TERMINATION_SETTLED_ACTION | typeof CLIENT_TERMINATION_SKIPPED_ACTION | null;
+            malformed?: boolean;
+            stamp?: boolean;
+            marker?: boolean;
+        };
+
+        beforeEach(() => jest.useFakeTimers().setSystemTime(new Date(terminatedAt)));
+        afterEach(() => jest.useRealTimers());
+
+        async function credential() {
+            const { svc, prisma } = setup();
+            const params = { branchId: BRANCH, scheduleId: 10, employeeId: 7, expectedPhone: "01011112222",
+                expiresAt: new Date("2026-12-11T15:00:00.000Z") };
+            const { linkToken } = await svc.issueLink(params);
+            const auth = await svc.verifyPhoneAndMintAccess(linkToken, params.expectedPhone);
+            if (!auth.ok) throw new Error("fixture verification failed");
+            const ctx = await svc.resolveAccess(auth.accessToken);
+            if (!ctx) throw new Error("fixture access resolution failed");
+            prisma.admin_audit_event.findFirst.mockClear();
+            prisma.service_record_token.update.mockClear();
+            const schedule = prisma.__schedules[0]!;
+            function press({
+                window = { scheduleId: schedule.id, employeeIds: [params.employeeId] },
+                resolution = null,
+                malformed = false,
+                stamp = true,
+                marker = true,
+            }: PressOptions = {}) {
+                schedule.client.serviceStatus = "terminated";
+                if (stamp) schedule.terminatedAt = new Date(terminatedAt);
+                const request = {
+                    id: "press-1", createdAt: new Date(terminatedAt), actorUserId: null,
+                    beforePayload: { snapshot: { client: {
+                        startDate: null, endDate: null, duration: null, fullPrice: null, grant: null, actualPrice: null,
+                        originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+                    }, schedules: [] }, cases: [] },
+                    afterPayload: { terminatedAt, closesAt: malformed ? "invalid" : closesAt, window, stampedScheduleIds: [schedule.id] },
+                };
+                prisma.admin_audit_event.findFirst.mockImplementation(async ({ where }) => {
+                    if (where.action === CLIENT_TERMINATION_REQUESTED_ACTION && marker) return request;
+                    return resolution && where.correlationId === request.id ? { action: resolution } : null;
+                });
+            }
+            const expectAccess = async (allowed: boolean) => {
+                expect(Boolean(await svc.resolveLink(linkToken))).toBe(allowed);
+                expect(Boolean(await svc.resolveAccess(auth.accessToken))).toBe(allowed);
+                expect(Boolean(await svc.currentEmployeeForWrite(prisma as never, ctx, CASE))).toBe(allowed);
+                expect((await svc.verifyPhoneAndMintAccess(linkToken, params.expectedPhone)).ok).toBe(allowed);
+            };
+            return { svc, prisma, params, linkToken, schedule, press, expectAccess };
+        }
+
+        it.each<[string, boolean]>([
+            ["2026-12-10T14:59:59.999Z", true],
+            [closesAt, false],
+        ])("checks the bound token on all four paths at %s", async (instant, allowed) => {
+            const fixture = await credential();
+            fixture.press();
+            jest.setSystemTime(new Date(instant));
+            await fixture.expectAccess(allowed);
+        });
+
+        it("checks phone verification after waiting for the owner lock", async () => {
+            const { svc, prisma, params, linkToken, press } = await credential();
+            press();
+            jest.setSystemTime(new Date("2026-12-10T14:59:59.999Z"));
+            prisma.$executeRaw.mockImplementationOnce(async () => { jest.setSystemTime(new Date(closesAt)); });
+
+            await expect(svc.verifyPhoneAndMintAccess(linkToken, params.expectedPhone)).resolves.toEqual({
+                ok: false, reason: "verification_failed",
+            });
+            expect(prisma.service_record_token.update).not.toHaveBeenCalled();
+        });
+
+        it.each<[string, PressOptions]>([
+            ["older live schedule", { window: { scheduleId: 11, employeeIds: [7] }, stamp: false }],
+            ["current owner outside the captured binding", { window: { scheduleId: 10, employeeIds: [8] } }],
+            ["settled marker", { resolution: CLIENT_TERMINATION_SETTLED_ACTION }],
+            ["skipped marker", { resolution: CLIENT_TERMINATION_SKIPPED_ACTION }],
+            ["null window", { window: null }],
+            ["no marker", { marker: false }],
+            ["malformed marker", { malformed: true }],
+        ])("refuses all four paths with %s", async (_label, termination) => {
+            const fixture = await credential();
+            if (termination.stamp === false) {
+                fixture.prisma.__schedules.push({ ...fixture.schedule, id: 11, terminatedAt: new Date(terminatedAt) });
+            }
+            fixture.press(termination);
+            await fixture.expectAccess(false);
+            expect(fixture.prisma.service_record_token.update).not.toHaveBeenCalled();
+        });
+
+        it("leaves the active client's token paths free of termination audit reads", async () => {
+            const fixture = await credential();
+            await fixture.expectAccess(true);
+            expect(fixture.prisma.admin_audit_event.findFirst).not.toHaveBeenCalled();
+        });
+
+        it("refuses a finalized case and an independently expired token during the window", async () => {
+            const fixture = await credential();
+            fixture.press();
+            fixture.prisma.service_record_case.findFirst.mockResolvedValue({ finalizedAt: new Date() });
+            await fixture.expectAccess(false);
+            fixture.prisma.service_record_case.findFirst.mockResolvedValue({ finalizedAt: null });
+            fixture.prisma.__rows[0].expiresAt = new Date();
+            await fixture.expectAccess(false);
+        });
+
+        it("still checks assignment ownership during the window", async () => {
+            const fixture = await credential();
+            fixture.press();
+            fixture.schedule.primaryEmployeeId = 8;
+            await fixture.expectAccess(false);
+        });
+
+        it("refuses link issuance, preparation, reuse and activation during the window", async () => {
+            const { svc, params, linkToken, press, prisma } = await credential();
+            press();
+            prisma.service_record_token.updateMany.mockClear();
+            prisma.service_record_token.create.mockClear();
+            await expect(svc.issueLink(params)).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_WRITE_TARGET_CHANGED" } });
+            await expect(svc.prepareLink(params)).rejects.toMatchObject({ response: { code: "SERVICE_RECORD_WRITE_TARGET_CHANGED" } });
+            await expect(svc.reuseActiveLink(params)).resolves.toBeNull();
+            await expect(svc.activatePreparedLink({ ...params, linkToken })).resolves.toBe(false);
+            expect(prisma.admin_audit_event.findFirst).not.toHaveBeenCalled();
+            expect(prisma.service_record_token.create).not.toHaveBeenCalled();
+            expect(prisma.service_record_token.updateMany).not.toHaveBeenCalled();
+        });
     });
 
     it("issues a link, then a correct phone number mints an access token that resolves to the assignment context", async () => {

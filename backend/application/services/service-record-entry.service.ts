@@ -29,11 +29,13 @@ import {
 } from "application/policies/service-record-write-lock.policy";
 import { validateServiceRecordAnswers } from "application/policies/service-record-answer-validation.policy";
 import { SERVICE_RECORD_TEXT_LIMITS } from "domain/constants/service-record-text-limits";
+import { getServiceRecordKstDay } from "domain/constants/service-record-link-message";
 import { UnsupportedKoreanHolidayYearError, type KrBusinessDayCalendar } from "domain/utils/business-days";
 import { withClientServiceDays } from "domain/utils/client-service-days";
 import { serviceRecordSessionCount } from "domain/utils/service-record-session-count";
-import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
+import { codeOnlyProblemBody, codeOnlyProblemException, problemBody } from "application/utils/problem-bodies";
 import { PrismaService } from "infrastructure/database/prisma.service";
+import { isRecordWindowOpen, isTerminationPending, readLatestTerminationState } from "infrastructure/database/utils/client-termination-latch";
 import { SaveServiceHeaderDto, UpsertSessionDto } from "interface/dto/service-record-entry.dto";
 import {
     validateServiceRecordScheduleVector,
@@ -274,12 +276,21 @@ export class ServiceRecordEntryService {
             await this.holidayCalendar.forBranch(ctx.branchId, { fresh: true }),
             schedule.client,
         );
+        const termination = schedule.client.serviceStatus === "terminated"
+            ? await readLatestTerminationState(this.prisma, { branchId: ctx.branchId, clientId: schedule.client.id })
+            : null;
         return {
             employee: { id: ctx.employeeId, name: ctx.employeeName ?? schedule.primaryEmployee.name },
             babyId: ctx.babyId ?? null,
             babyRank: ctx.babyRank ?? null,
             babyCount: ctx.babyCount ?? null,
             client: { id: schedule.client.id, name: schedule.client.name },
+            ...(termination && isRecordWindowOpen(termination, new Date()) ? {
+                termination: {
+                    day: toIso(getServiceRecordKstDay(termination.requested.terminatedAt).kstDate),
+                    closesAt: termination.requested.closesAt.toISOString(),
+                },
+            } : {}),
             serviceDays: {
                 saturday: schedule.client.allowSaturdayService ?? false,
                 sunday: schedule.client.allowSundayService ?? false,
@@ -523,6 +534,13 @@ export class ServiceRecordEntryService {
                 }),
                 serviceDateReason,
             });
+            if (schedule.client?.serviceStatus === "terminated") {
+                const termination = await readLatestTerminationState(tx, { branchId: ctx.branchId, clientId: schedule.clientId });
+                if (isTerminationPending(termination)
+                    && dateIso > toIso(getServiceRecordKstDay(termination.requested.terminatedAt).kstDate)) {
+                    throw dateFailure("고를 수 있는 기간이 아니에요.", "OUT_OF_RANGE");
+                }
+            }
             const forwardDetail = "뒷 회차보다 늦게 바꿀 수 없어요. 뒷 회차를 먼저 변경해 주세요.";
             const backwardDetail = "앞 회차보다 이르게 바꿀 수 없어요. 앞 회차를 먼저 변경해 주세요.";
             let aligned: ServiceRecordPlannedSession[] | null = null;
@@ -923,6 +941,13 @@ export class ServiceRecordEntryService {
                     branchId: ctx.branchId, clientId: record.clientId, caseId: record.id,
                     scheduleIds: [ctx.scheduleId], employeeIds: [ctx.employeeId],
                 });
+                const client = await tx.client.findFirst({
+                    where: { id: record.clientId, branchId: ctx.branchId },
+                    select: { serviceStatus: true },
+                });
+                if (client?.serviceStatus === "terminated") {
+                    throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "client_terminated" });
+                }
             }
             await this.assertTokenStillValid(tx, ctx, record.id);
             return this.lifecycleService.recompute(record.id, tx, calendar, { preserveVersion: false, beforeClientCompletion });
@@ -1014,7 +1039,7 @@ export class ServiceRecordEntryService {
             where: { id: ctx.scheduleId },
             include: {
                 primaryEmployee: true,
-                client: { select: { allowSaturdayService: true, allowSundayService: true, allowHolidayService: true } },
+                client: { select: { allowSaturdayService: true, allowSundayService: true, allowHolidayService: true, serviceStatus: true } },
             },
         });
         if (!current || current.clientId !== schedule.clientId
