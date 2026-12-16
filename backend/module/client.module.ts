@@ -14,8 +14,10 @@ import { CLIENT_DASHBOARD_REPOSITORY } from "domain/repositories/client-dashboar
 import { SbClientRepository } from "infrastructure/database/repositories/sb.client.repository";
 import { PrismaClientDashboardRepository } from "infrastructure/database/repositories/prisma-client-dashboard.repository";
 import { DatabaseModule } from "infrastructure/database/database.module";
+import { ClientTerminationSettleStore } from "infrastructure/database/utils/client-termination-settle.store";
 import { ClientService } from "application/services/client.service";
 import { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
+import { ClientTerminationSettleService } from "application/services/client-termination-settle.service";
 import { ServiceRecordEndDateChangeService } from "application/services/service-record-end-date-change.service";
 import { ClientDueDateSchedulerService } from "application/services/client-due-date-scheduler.service";
 import { ServiceRecordStartDateChangeService } from "application/services/service-record-start-date-change.service";
@@ -56,6 +58,8 @@ import { HolidayModule } from "./holiday.module";
         ClientService,
         ClientNoteService,
         ClientEndDateChangeService,
+        ClientTerminationSettleService,
+        ClientTerminationSettleStore,
         ServiceRecordEndDateChangeService,
         ServiceRecordStartDateChangeService,
         ClientDueDateSchedulerService,
