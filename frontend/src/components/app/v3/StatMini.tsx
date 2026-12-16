@@ -116,19 +116,19 @@ export const StatMini = React.forwardRef<HTMLButtonElement | HTMLDivElement, Sta
             >
               <p
                 data-slot="stat-mini-value"
-                className="min-w-0 break-words text-[calc(24px*var(--glint-ui-scale,1))] font-bold text-v3-dark"
+                className="min-w-0 break-words text-[calc(24px*var(--glint-ui-text-scale,1))] font-bold text-v3-dark"
               >
                 {value}
               </p>
-              <p className="mb-[calc(4px*var(--glint-ui-scale,1))] self-end text-[calc(11.2px*var(--glint-ui-scale,1))] text-v3-text-muted">{counter}</p>
+              <p className="mb-[calc(4px*var(--glint-ui-scale,1))] self-end text-[calc(11.2px*var(--glint-ui-text-scale,1))] text-v3-text-muted">{counter}</p>
             </span>
-            <p data-slot="stat-mini-label" className="break-words text-[calc(11.2px*var(--glint-ui-scale,1))] text-v3-text-muted">
+            <p data-slot="stat-mini-label" className="break-words text-[calc(11.2px*var(--glint-ui-text-scale,1))] text-v3-text-muted">
               {label}
             </p>
             {marker ? (
               <span
                 data-slot="stat-mini-marker"
-                className="absolute right-[calc(8px*var(--glint-ui-scale,1))] top-[calc(8px*var(--glint-ui-scale,1))] rounded-full bg-v3-burgundy-light px-[calc(6px*var(--glint-ui-scale,1))] py-[calc(1px*var(--glint-ui-scale,1))] text-[calc(10.4px*var(--glint-ui-scale,1))] font-bold leading-tight text-v3-burgundy"
+                className="absolute right-[calc(8px*var(--glint-ui-scale,1))] top-[calc(8px*var(--glint-ui-scale,1))] rounded-full bg-v3-burgundy-light px-[calc(6px*var(--glint-ui-scale,1))] py-[calc(1px*var(--glint-ui-scale,1))] text-[calc(10.4px*var(--glint-ui-text-scale,1))] font-bold leading-tight text-v3-burgundy"
               >
                 {marker}
               </span>

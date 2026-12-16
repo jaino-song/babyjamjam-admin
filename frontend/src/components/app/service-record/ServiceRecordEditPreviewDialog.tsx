@@ -233,7 +233,7 @@ function ChangeRows({ rows, dataComponent }: { rows: ReadonlyArray<PreviewChange
                 const rowId = row.key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
                 return (
                     <div key={row.key} role="group" data-component={`${dataComponent}_${rowId}`} data-slot="change-row"
-                        className="flex min-w-0 justify-between gap-[calc(12px*var(--glint-ui-scale,1))] rounded-[calc(10px*var(--glint-ui-scale,1))] border border-v3-border! bg-v3-dim-white px-[calc(10px*var(--glint-ui-scale,1))] py-[calc(8px*var(--glint-ui-scale,1))] text-[length:calc(16px*var(--glint-ui-scale,1))] leading-[calc(24px*var(--glint-ui-scale,1))]">
+                        className="flex min-w-0 justify-between gap-[calc(12px*var(--glint-ui-scale,1))] rounded-[calc(10px*var(--glint-ui-scale,1))] border border-v3-border! bg-v3-dim-white px-[calc(10px*var(--glint-ui-scale,1))] py-[calc(8px*var(--glint-ui-scale,1))] text-[length:calc(16px*var(--glint-ui-text-scale,1))] leading-[calc(24px*var(--glint-ui-text-scale,1))]">
                         <span data-component={`${dataComponent}_${rowId}_label`} data-slot="change-label" className="shrink-0 text-v3-text-muted">{row.label}</span>
                         <span data-component={`${dataComponent}_${rowId}_value`} data-slot="change-value" className="min-w-0 text-right font-bold break-keep [overflow-wrap:anywhere]">
                             {!row.afterOnly ? <>
@@ -375,8 +375,8 @@ export function ServiceRecordEditPreviewDialog({
                     className="mx-auto mt-[calc(12px*var(--glint-ui-scale,1))] h-[calc(4px*var(--glint-ui-scale,1))] w-[calc(36px*var(--glint-ui-scale,1))] shrink-0 rounded-full bg-v3-border" />
                 <SheetHeader data-component={`${dataComponent}_header`}
                     className="gap-[calc(2px*var(--glint-ui-scale,1))] px-[calc(22px*var(--glint-ui-scale,1))] pb-[calc(8px*var(--glint-ui-scale,1))] pt-[calc(12px*var(--glint-ui-scale,1))] pr-[calc(64px*var(--glint-ui-scale,1))]">
-                    <SheetTitle data-component={`${dataComponent}_header_title`} className="text-[length:calc(24px*var(--glint-ui-scale,1))] leading-[calc(32px*var(--glint-ui-scale,1))] font-bold text-v3-dark">수정 내용 확인</SheetTitle>
-                    <SheetDescription data-component={`${dataComponent}_header_description`} className="text-[length:calc(14px*var(--glint-ui-scale,1))] leading-[calc(20px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted">
+                    <SheetTitle data-component={`${dataComponent}_header_title`} className="text-[length:calc(24px*var(--glint-ui-text-scale,1))] leading-[calc(32px*var(--glint-ui-text-scale,1))] font-bold text-v3-dark">수정 내용 확인</SheetTitle>
+                    <SheetDescription data-component={`${dataComponent}_header_description`} className="text-[length:calc(14px*var(--glint-ui-text-scale,1))] leading-[calc(20px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted">
                         {loading
                             ? "바뀌는 내용을 확인하고 있어요. 창을 닫거나 새로고침하지 마세요."
                             : hasBlockingReasons
@@ -393,7 +393,7 @@ export function ServiceRecordEditPreviewDialog({
                     {loading ? (
                         <div data-component={`${dataComponent}_content_loading`} data-slot="loading">
                             <p data-component={`${dataComponent}_content_loading_status`} data-slot="loading-status" role="status" aria-busy="true"
-                                className="flex items-center gap-[calc(8px*var(--glint-ui-scale,1))] px-[calc(6px*var(--glint-ui-scale,1))] pt-[calc(14px*var(--glint-ui-scale,1))] pb-[calc(18px*var(--glint-ui-scale,1))] text-[length:calc(16px*var(--glint-ui-scale,1))] leading-[calc(24px*var(--glint-ui-scale,1))] font-semibold text-v3-primary">
+                                className="flex items-center gap-[calc(8px*var(--glint-ui-scale,1))] px-[calc(6px*var(--glint-ui-scale,1))] pt-[calc(14px*var(--glint-ui-scale,1))] pb-[calc(18px*var(--glint-ui-scale,1))] text-[length:calc(16px*var(--glint-ui-text-scale,1))] leading-[calc(24px*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary">
                                 <Spinner data-component={`${dataComponent}_content_loading_status_spinner`} size="sm" aria-hidden="true" />수정사항 정리하는 중...
                             </p>
                             <Skeleton data-component={`${dataComponent}_content_loading_skeleton-1`} aria-hidden="true" className="mb-[calc(12px*var(--glint-ui-scale,1))] h-[calc(22px*var(--glint-ui-scale,1))] w-3/5 rounded-lg! bg-v3-dim-white" />
@@ -464,7 +464,7 @@ export function ServiceRecordEditPreviewDialog({
                                 <section key={group.sessionIndex} data-component={`${dataComponent}_content_dates_session-${group.sessionIndex}`} data-slot="session-change"
                                     className={SESSION_BOX_CLASS_NAME}>
                                     <h3 data-component={`${dataComponent}_content_dates_session-${group.sessionIndex}_title`} data-slot="session-heading"
-                                        className="mb-[calc(6px*var(--glint-ui-scale,1))] w-fit rounded-[calc(6px*var(--glint-ui-scale,1))] bg-v3-primary-light px-[calc(7px*var(--glint-ui-scale,1))] py-[calc(2px*var(--glint-ui-scale,1))] text-[length:calc(12px*var(--glint-ui-scale,1))] leading-[calc(16px*var(--glint-ui-scale,1))] font-extrabold text-v3-primary">{group.sessionIndex}회차</h3>
+                                        className="mb-[calc(6px*var(--glint-ui-scale,1))] w-fit rounded-[calc(6px*var(--glint-ui-scale,1))] bg-v3-primary-light px-[calc(7px*var(--glint-ui-scale,1))] py-[calc(2px*var(--glint-ui-scale,1))] text-[length:calc(12px*var(--glint-ui-text-scale,1))] leading-[calc(16px*var(--glint-ui-text-scale,1))] font-extrabold text-v3-primary">{group.sessionIndex}회차</h3>
                                     <ChangeRows dataComponent={`${dataComponent}_content_dates_session-${group.sessionIndex}_rows`} rows={group.rows} />
                                 </section>
                             ))}
@@ -559,10 +559,10 @@ export function ServiceRecordEditPreviewDialog({
                 <div data-component={`${dataComponent}_actions`} data-slot="actions"
                     className="flex shrink-0 gap-[calc(8px*var(--glint-ui-scale,1))] border-t border-v3-border px-[calc(16px*var(--glint-ui-scale,1))] pt-[calc(16px*var(--glint-ui-scale,1))] pb-[calc(16px*var(--glint-ui-scale,1)+env(safe-area-inset-bottom))] [&>*]:flex-1">
                     <Button type="button" variant="outline" data-component={`${dataComponent}_actions_close`} disabled={closeDisabled}
-                        className="h-[calc(46px*var(--glint-ui-scale,1))] rounded-full text-v3-text-secondary text-[length:calc(16px*var(--glint-ui-scale,1))] leading-[calc(24px*var(--glint-ui-scale,1))]" onClick={() => onOpenChange(false)}>닫기</Button>
+                        className="h-[calc(46px*var(--glint-ui-scale,1))] rounded-full text-v3-text-secondary text-[length:calc(16px*var(--glint-ui-text-scale,1))] leading-[calc(24px*var(--glint-ui-text-scale,1))]" onClick={() => onOpenChange(false)}>닫기</Button>
                     {loading || (preview && !hasBlockingReasons && onConfirm) ? (
                         <Button type="button" variant="positive" data-component={`${dataComponent}_actions_confirm`}
-                            className="h-[calc(46px*var(--glint-ui-scale,1))] rounded-full text-[length:calc(16px*var(--glint-ui-scale,1))] leading-[calc(24px*var(--glint-ui-scale,1))]"
+                            className="h-[calc(46px*var(--glint-ui-scale,1))] rounded-full text-[length:calc(16px*var(--glint-ui-text-scale,1))] leading-[calc(24px*var(--glint-ui-text-scale,1))]"
                             disabled={busy || confirmBusy || Boolean(confirmResult)} onClick={() => { void onConfirm?.(); }}>
                             {loading ? <Spinner data-component={`${dataComponent}_actions_confirm_spinner`} size="sm" aria-hidden="true" /> : null}
                             {loading ? "확인 중…" : confirmBusy ? "확정 처리 중…" : confirmResult ? "수정 확정됨" : "수정 확정"}

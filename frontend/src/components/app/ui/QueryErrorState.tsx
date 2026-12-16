@@ -55,7 +55,7 @@ export function QueryErrorState({
         <p
           data-component={`${dataComponent}_text_title`}
           data-slot="title"
-          className="flex items-center gap-1.5 text-[0.85rem] font-bold text-v3-dark"
+          className="flex items-center gap-1.5 text-[calc(0.85rem*var(--glint-ui-text-scale,1))] font-bold text-v3-dark"
         >
           <AlertTriangle aria-hidden="true" className="h-4 w-4 shrink-0 text-v3-burgundy" />
           {title}
@@ -64,7 +64,7 @@ export function QueryErrorState({
           <p
             data-component={`${dataComponent}_text_description`}
             data-slot="description"
-            className="text-[0.73rem] text-v3-text-muted"
+            className="text-[calc(0.73rem*var(--glint-ui-text-scale,1))] text-v3-text-muted"
           >
             {description}
           </p>

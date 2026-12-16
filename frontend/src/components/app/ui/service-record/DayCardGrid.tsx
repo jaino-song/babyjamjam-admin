@@ -105,20 +105,20 @@ export function DayCard({
     >
       <span
         data-component={`${dataComponent}_date`}
-        className="min-h-[calc(20px*var(--glint-ui-scale,1))] text-[calc(14px*var(--glint-ui-scale,1))] leading-[calc(20px*var(--glint-ui-scale,1))] text-v3-text-muted"
+        className="min-h-[calc(20px*var(--glint-ui-scale,1))] text-[calc(14px*var(--glint-ui-text-scale,1))] leading-[calc(20px*var(--glint-ui-text-scale,1))] text-v3-text-muted"
       >
         {dateLabel}
       </span>
       <span
         data-component={`${dataComponent}_title`}
-        className="text-[calc(20px*var(--glint-ui-scale,1))] font-extrabold leading-tight text-v3-dark"
+        className="text-[calc(20px*var(--glint-ui-text-scale,1))] font-extrabold leading-tight text-v3-dark"
       >
         {title}
       </span>
       <span
         data-component={`${dataComponent}_status`}
         className={cn(
-          "mt-[calc(3px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-scale,1))] leading-[calc(16px*var(--glint-ui-scale,1))]",
+          "mt-[calc(3px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] leading-[calc(16px*var(--glint-ui-text-scale,1))]",
           statusTone === "warning" ? "font-bold text-status-warning-fg"
             : statusTone === "success" ? "font-bold text-status-success-fg"
               : STATUS_EMPHASIS[state] ? "font-bold text-v3-primary" : "text-v3-text-muted",

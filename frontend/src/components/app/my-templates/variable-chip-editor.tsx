@@ -269,7 +269,7 @@ export const VariableChipEditor = forwardRef<VariableChipEditorHandle, VariableC
                         ...(ariaInvalid ? { "aria-invalid": "true" } : {}),
                         ...(dataComponent ? { "data-component": `${dataComponent}_control` } : {}),
                         class: cn(
-                            "min-h-[240px] w-full rounded-[12px] border-[1.35px] border-input bg-white px-3.5 py-2 text-[0.8rem] font-[Pretendard] text-v3-dark shadow-none transition-all duration-200",
+                            "min-h-[240px] w-full rounded-[12px] border-[1.35px] border-input bg-white px-3.5 py-2 text-[calc(0.8rem*var(--glint-ui-text-scale,1))] font-[Pretendard] text-v3-dark shadow-none transition-all duration-200",
                             error && "border-destructive focus-visible:border-destructive focus-visible:ring-destructive",
                             "focus-visible:border-v3-primary focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-v3-primary/10 focus-visible:ring-offset-0 focus-visible:shadow-none"
                         ),
@@ -354,7 +354,7 @@ export const VariableChipEditor = forwardRef<VariableChipEditorHandle, VariableC
             <div data-component={dataComponent ?? "desktop_my-templates_chip-editor"} className="relative">
                 <EditorContent editor={editor} />
                 {placeholder && isEmpty ? (
-                    <span className="pointer-events-none absolute left-3.5 top-2 text-[0.8rem] font-[Pretendard] text-muted-foreground">
+                    <span className="pointer-events-none absolute left-3.5 top-2 text-[calc(0.8rem*var(--glint-ui-text-scale,1))] font-[Pretendard] text-muted-foreground">
                         {placeholder}
                     </span>
                 ) : null}

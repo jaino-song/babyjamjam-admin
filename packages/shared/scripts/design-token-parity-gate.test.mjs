@@ -133,7 +133,7 @@ test("rejects a new frontend-only .dark token", () => {
 
 test("rejects a missing desktop scale token", () => {
   const changed = withSource(frontendGlobals, (source) =>
-    source.replace("  --text-body--line-height: calc(20px * var(--glint-ui-scale));\n", ""),
+    source.replace("  --text-body--line-height: calc(20px * var(--glint-ui-text-scale));\n", ""),
   );
   rejects(changed, 3, "--text-body--line-height", frontendGlobals);
 });
@@ -181,7 +181,14 @@ const viewportGuard = `@supports (scale: calc(100vw / 1600px)) {
   }
 }`;
 const desktopBody = `${desktopScale} body {
-  font-size: calc(1rem * var(--glint-ui-scale));
+  font-size: calc(1rem * var(--glint-ui-text-scale));
+}`;
+const coarseTouch = `@media (pointer: coarse) {
+  ${desktopScale} {
+    --glint-ui-touch-scale: 1;
+    --text-input-touch: 16px;
+    --text-input-touch--line-height: 24px;
+  }
 }`;
 
 for (const [kind, original, replacement, rule] of [
@@ -191,13 +198,45 @@ for (const [kind, original, replacement, rule] of [
   ["a duplicate viewport guard", viewportGuard, `${viewportGuard}\n${viewportGuard}`, "@supports (scale: calc(100vw / 1600px))"],
   ["a missing viewport scale default", "  --glint-ui-viewport-scale: 1;\n", "", ":root --glint-ui-viewport-scale"],
   ["a missing desktop body rule", desktopBody, "", `${desktopScale} body`],
-  ["a changed desktop body multiplier", desktopBody, desktopBody.replace("var(--glint-ui-scale)", "0.8"), `${desktopScale} body`],
+  ["a changed desktop body multiplier", desktopBody, desktopBody.replace("var(--glint-ui-text-scale)", "var(--glint-ui-scale)"), `${desktopScale} body`],
   ["a duplicate desktop body rule", desktopBody, `${desktopBody}\n${desktopBody}`, `${desktopScale} body`],
   ["an extra desktop body declaration", desktopBody, desktopBody.replace("\n}", "\n  color: red;\n}"), `${desktopScale} body`],
+  ["a missing coarse-pointer override", coarseTouch, "", "@media (pointer: coarse)"],
+  ["a changed coarse-pointer touch scale", coarseTouch, coarseTouch.replace("--glint-ui-touch-scale: 1", "--glint-ui-touch-scale: 0.875"), "@media (pointer: coarse)"],
+  ["a changed coarse-pointer input size", coarseTouch, coarseTouch.replace("16px", "14px"), "@media (pointer: coarse)"],
+  ["a changed coarse-pointer input line height", coarseTouch, coarseTouch.replace("24px", "20px"), "@media (pointer: coarse)"],
+  ["a duplicate coarse-pointer override", coarseTouch, `${coarseTouch}\n${coarseTouch}`, "@media (pointer: coarse)"],
 ]) {
   test(`rejects ${kind} in the first-paint CSS`, () => {
     const changed = withSource(frontendGlobals, (source) => source.replace(original, replacement));
     rejects(changed, 3, rule, frontendGlobals);
+  });
+}
+
+for (const [name, original, replacement] of [
+  ["--glint-ui-text-min-scale", "0.875", "0.8"],
+  ["--glint-ui-text-scale", "max(var(--glint-ui-scale), var(--glint-ui-text-min-scale))", "var(--glint-ui-scale)"],
+  ["--glint-ui-touch-scale", "var(--glint-ui-scale)", "1"],
+]) {
+  for (const [kind, value] of [["a changed", `${name}: ${replacement};`], ["a missing", ""]]) {
+    test(`rejects ${kind} ${name} in the desktop scale block`, () => {
+      const changed = withSource(frontendGlobals, (source) => source.replace(`${name}: ${original};`, value));
+      rejects(changed, 3, name, frontendGlobals);
+    });
+  }
+}
+
+for (const [name, length, variable] of [
+  ["--text-sm", "0.875rem", "--glint-ui-text-scale"],
+  ["--text-body--line-height", "20px", "--glint-ui-text-scale"],
+  ["--control-height-touch", "44px", "--glint-ui-touch-scale"],
+]) {
+  test(`rejects the box multiplier for ${name} in the desktop scale block`, () => {
+    const original = `${name}: calc(${length} * var(${variable}));`;
+    const changed = withSource(frontendGlobals, (source) =>
+      source.replace(original, original.replace(variable, "--glint-ui-scale")),
+    );
+    rejects(changed, 3, name, frontendGlobals);
   });
 }
 
@@ -276,6 +315,59 @@ test("accepts desktop scale reads, comments, and longer variable names", () => {
 // el.style.setProperty("--glint-ui-scale", "0.5");
 const scale = getComputedStyle(el).getPropertyValue("--glint-ui-scale");
 const classes = "p-[calc(4px*var(--glint-ui-scale,1))] [--glint-ui-scale-extra:0.5] [--glint-ui-scaled:0.5]";
+`);
+  assert.deepEqual(validateDesignTokens({ sources: changed }), []);
+});
+
+for (const [kind, file, mutation] of [
+  ["an unguarded 768px media rule", frontendGlobals, (source) =>
+    `${source}\n@media (min-width: 768px) { :root { --glint-ui-viewport-scale: 0.5; } }\n`],
+  ["a setProperty call", frontendLayout, (source) =>
+    `${source}\ndocument.documentElement.style.setProperty("--glint-ui-viewport-scale", "0.5");\n`],
+  ["a second top-level default", frontendGlobals, (source) =>
+    source.replace("--glint-ui-viewport-scale: 1;", "$&\n  $&")],
+  ["a selector list in place of the default", frontendGlobals, (source) =>
+    source.replace(":root {\n  --glint-ui-viewport-scale: 1;", ":root, .other {\n  --glint-ui-viewport-scale: 1;")],
+  ["a getPropertyValue call", frontendLayout, (source) =>
+    `${source}\nconst scale = getComputedStyle(el).getPropertyValue("--glint-ui-viewport-scale");\n`],
+]) {
+  test(`rejects viewport-scale usage via ${kind}`, () => {
+    rejects(withSource(file, mutation), 3, "--glint-ui-viewport-scale written outside", file);
+  });
+}
+
+for (const [kind, utility, message] of [
+  ["text on the box scale", "text-[calc(14px*var(--glint-ui-scale,1))]", "--glint-ui-text-scale"],
+  ["leading on the box scale", "leading-[calc(20px*var(--glint-ui-scale,1))]", "--glint-ui-text-scale"],
+  ["tracking on the box scale", "tracking-[calc(-1px*var(--glint-ui-scale,1))]", "--glint-ui-text-scale"],
+  ["fixed px text", "min-[900px]:text-[14px]", "Fixed min-[900px]:text-[14px]"],
+  ["fixed rem leading", "data-[state=open]:leading-[1.25rem]", "Fixed data-[state=open]:leading-[1.25rem]"],
+  ["fixed typography after a quoted variant", "[&_[data-component='heading']]:!text-[1.72rem]", "must use --glint-ui-text-scale"],
+  ["fixed text with a bracketed line-height modifier", "text-[14px]/[1.2]", "Fixed text-[14px]/[1.2]"],
+  ["the retired scale", "px-[calc(12px*var(--v3-ui-scale,1))]", "--v3-ui-scale is retired"],
+  ["a 44px hit area on the box scale", "data-[state=open]:before:min-w-[calc(44px*var(--glint-ui-scale,1))]", "--glint-ui-touch-scale"],
+  ["an unscaled 44px hit area", "after:size-[44px]", "--glint-ui-touch-scale"],
+]) {
+  test(`rejects ${kind} in desktop utilities`, () => {
+    const changed = withSource(frontendLayout, (source) =>
+      `${source}\nconst scaleFixture = <div className="${utility}" />;\n`,
+    );
+    rejects(changed, 3, message, frontendLayout);
+  });
+}
+
+test("accepts variant brackets, relative typography and touch-scaled pseudo-elements", () => {
+  const changed = withSource(frontendLayout, (source) => `${source}
+const classes = "group-[.text-[12px]]:text-[1em] group-[.tracking-[var(--glint-ui-scale)]]:leading-[1.4] text-[25%] w-[44px] after:w-[144px] md:after:h-[calc(44px*var(--glint-ui-touch-scale,1))]";
+const viewport = "p-[calc(4px*var(--glint-ui-viewport-scale,1))]";
+`);
+  assert.deepEqual(validateDesignTokens({ sources: changed }), []);
+});
+
+test("allows old desktop utility examples in test sources", () => {
+  const file = "frontend/src/components/ui/app-surface.test.tsx";
+  const changed = withSource(file, (source) => `${source}
+const snapshot = "text-[14px] leading-[var(--glint-ui-scale)] after:size-[44px] p-[var(--v3-ui-scale)]";
 `);
   assert.deepEqual(validateDesignTokens({ sources: changed }), []);
 });
@@ -571,6 +663,25 @@ test("rejects a font-weight role in the desktop scale block", () => {
     source.replace(`${desktopScale} {`, `$&\n  --text-body--font-weight: 700;`),
   );
   rejects(changed, 9, "--text-body--font-weight", frontendGlobals);
+});
+
+for (const [kind, snippet, role] of [
+  ["outside desktop media", `${desktopScale} { --text-input-touch: 16px; }`, "--text-input-touch"],
+  ["under a different pointer type", coarseTouch.replace("pointer: coarse", "pointer: fine"), "--text-input-touch--line-height"],
+  ["under a different scope selector", coarseTouch.replace(desktopScale, ":root"), "--text-input-touch"],
+  ["under a nested coarse-pointer rule", `@layer utilities { ${coarseTouch} }`, "--text-input-touch"],
+]) {
+  test(`rejects a touch role redeclared ${kind}`, () => {
+    const changed = withSource(frontendGlobals, (source) => `${source}\n${snippet}\n`);
+    rejects(changed, 9, role, frontendGlobals);
+  });
+}
+
+test("rejects another shared role in the desktop coarse-pointer override", () => {
+  const changed = withSource(frontendGlobals, (source) =>
+    source.replace(coarseTouch, coarseTouch.replace("--text-input-touch: 16px;", "--text-input-touch: 16px;\n    --text-body: 14px;")),
+  );
+  rejects(changed, 9, "--text-body", frontendGlobals);
 });
 
 test("rejects a role declaration in an inline docs stylesheet", () => {

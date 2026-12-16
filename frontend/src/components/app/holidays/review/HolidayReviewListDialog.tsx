@@ -243,7 +243,7 @@ export function HolidayReviewListDialog({
                               {row.category === "risk" ? (
                                 <span
                                   data-slot="holiday-review-risk-hint"
-                                  className="mt-0.5 block text-[11px] text-v3-text-muted"
+                                  className="mt-0.5 block text-[calc(11px*var(--glint-ui-text-scale,1))] text-v3-text-muted"
                                 >
                                   고객 정보에서 직접 수정해 주세요
                                 </span>

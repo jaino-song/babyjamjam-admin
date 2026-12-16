@@ -520,7 +520,7 @@ function MessageSectionPlaceholder({ sectionId }: { sectionId: PlaceholderSectio
           headerActions={
             <span
               data-component="desktop_messages_sections_section-placeholder-list-badge"
-              className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-v3-primary-light px-3 py-1 text-[0.72rem] font-semibold text-v3-primary"
+              className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-v3-primary-light px-3 py-1 text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary"
             >
               {copy.items.length}개
             </span>
@@ -555,7 +555,7 @@ function MessageSectionPlaceholder({ sectionId }: { sectionId: PlaceholderSectio
                       status={
                         <span
                           data-component="desktop_messages_sections_section-placeholder-list-item-badge"
-                          className="inline-flex shrink-0 items-center rounded-full bg-white/85 px-2 py-0.5 text-[0.66rem] font-semibold text-v3-primary"
+                          className="inline-flex shrink-0 items-center rounded-full bg-white/85 px-2 py-0.5 text-[calc(0.66rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary"
                         >
                           {item.badge}
                         </span>
@@ -588,7 +588,7 @@ function MessageSectionPlaceholder({ sectionId }: { sectionId: PlaceholderSectio
                 titleVariant="eyebrow"
               >
                 <p className="text-sm font-semibold text-v3-dark">{selectedPreview.detailTitle}</p>
-                <p className="text-[0.82rem] leading-6 text-v3-text-muted">
+                <p className="text-[calc(0.82rem*var(--glint-ui-text-scale,1))] leading-6 text-v3-text-muted">
                   {selectedPreview.detailDescription}
                 </p>
               </AppContentCard>
@@ -611,7 +611,7 @@ function MessageSectionPlaceholder({ sectionId }: { sectionId: PlaceholderSectio
                         data-component="desktop_messages_sections_section-placeholder-detail-checklist_section-placeholder-detail-checklist-items_section-placeholder-detail-checklist-item_section-placeholder-detail-checklist-marker"
                         className="h-2.5 w-2.5 rounded-full bg-v3-primary"
                       />
-                      <p className="text-[0.78rem] text-v3-dark">{item}</p>
+                      <p className="text-[calc(0.78rem*var(--glint-ui-text-scale,1))] text-v3-dark">{item}</p>
                     </div>
                   ))}
                 </div>
@@ -811,7 +811,7 @@ function MessageHistorySection({ listState }: { listState: ReturnType<typeof use
           ) : (
             <span
               data-component="desktop_messages_sections_history-list-count"
-              className="inline-flex items-center gap-1.5 rounded-full bg-v3-primary-light px-3 py-1 text-[0.72rem] font-semibold text-v3-primary"
+              className="inline-flex items-center gap-1.5 rounded-full bg-v3-primary-light px-3 py-1 text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary"
             >
               {isVisibleCountUnknown ? "—" : totalVisibleCount}건
             </span>
@@ -909,7 +909,7 @@ function MessageHistorySection({ listState }: { listState: ReturnType<typeof use
           <div data-component="desktop_messages_sections_split-layout_list-panel-3_zone-upcoming">
             <div
               data-component="desktop_messages_sections_split-layout_list-panel-3_zone-upcoming_label"
-              className="flex items-center gap-2 px-1 pb-2 pt-1 text-[0.72rem] font-semibold text-v3-text-muted"
+              className="flex items-center gap-2 px-1 pb-2 pt-1 text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted"
             >
               <span>{MESSAGE_RECORD_ZONE_LABELS.upcoming}</span>
               {isUpcomingZoneLoading ? (
@@ -920,7 +920,7 @@ function MessageHistorySection({ listState }: { listState: ReturnType<typeof use
               ) : (
                 <span
                   data-component="desktop_messages_sections_split-layout_list-panel-3_zone-upcoming_count"
-                  className="inline-flex items-center rounded-full bg-v3-primary-light px-2 py-0.5 text-[0.66rem] font-semibold text-v3-primary"
+                  className="inline-flex items-center rounded-full bg-v3-primary-light px-2 py-0.5 text-[calc(0.66rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary"
                 >
                   {isUpcomingZoneFailed ? "—" : filteredUpcomingJobs.length}
                 </span>
@@ -977,7 +977,7 @@ function MessageHistorySection({ listState }: { listState: ReturnType<typeof use
                         </StatusBadge>
                         <span
                           data-component="desktop_messages_sections_split-layout_list-panel-3_zone-upcoming_upcoming-list-item-badges_recipient"
-                          className="text-[0.64rem] font-medium text-v3-text-muted"
+                          className="text-[calc(0.64rem*var(--glint-ui-text-scale,1))] font-medium text-v3-text-muted"
                         >
                           {getScheduledRecipientBadge(item.recipientType)}
                         </span>
@@ -994,7 +994,7 @@ function MessageHistorySection({ listState }: { listState: ReturnType<typeof use
           <div data-component="desktop_messages_sections_split-layout_list-panel-3_zone-past">
             <div
               data-component="desktop_messages_sections_split-layout_list-panel-3_zone-past_label"
-              className="flex items-center gap-2 px-1 pb-2 pt-1 text-[0.72rem] font-semibold text-v3-text-muted"
+              className="flex items-center gap-2 px-1 pb-2 pt-1 text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted"
             >
               <span>{MESSAGE_RECORD_ZONE_LABELS.past}</span>
               {isPastZoneLoading ? (
@@ -1005,7 +1005,7 @@ function MessageHistorySection({ listState }: { listState: ReturnType<typeof use
               ) : (
                 <span
                   data-component="desktop_messages_sections_split-layout_list-panel-3_zone-past_count"
-                  className="inline-flex items-center rounded-full bg-v3-dim-white px-2 py-0.5 text-[0.66rem] font-semibold text-v3-text-muted"
+                  className="inline-flex items-center rounded-full bg-v3-dim-white px-2 py-0.5 text-[calc(0.66rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted"
                 >
                   {isPastZoneFailed ? "—" : filteredHistoryRecords.length}
                 </span>
@@ -1070,7 +1070,7 @@ function MessageHistorySection({ listState }: { listState: ReturnType<typeof use
                         </StatusBadge>
                         <span
                           data-component="desktop_messages_sections_split-layout_list-panel-3_zone-past_history-list-item-meta_date"
-                          className="whitespace-nowrap text-[0.68rem] text-v3-text-muted"
+                          className="whitespace-nowrap text-[calc(0.68rem*var(--glint-ui-text-scale,1))] text-v3-text-muted"
                         >
                           {formatHistoryDate(record.sentAt)}
                         </span>
@@ -1112,7 +1112,7 @@ function MessageHistorySection({ listState }: { listState: ReturnType<typeof use
             <div data-component="desktop_messages_sections_split-layout_detail-panel_upcoming-detail-trailing" className="flex items-center gap-2">
               <div
                 data-component="desktop_messages_sections_split-layout_detail-panel_upcoming-detail-trailing_scheduled-at"
-                className="inline-flex items-center gap-1 rounded-full bg-v3-primary-light px-3 py-1 text-[0.72rem] font-semibold text-v3-primary"
+                className="inline-flex items-center gap-1 rounded-full bg-v3-primary-light px-3 py-1 text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary"
               >
                 <CalendarClock className="h-3.5 w-3.5" />
                 {formatScheduledPreviewDate(selectedJob.scheduledFor)}
@@ -1616,7 +1616,7 @@ export default function MessagesPage() {
       {selectedUserTemplate ? (
         <div
           data-component="desktop_messages_sections_template-detail-summary"
-          className="inline-flex items-center gap-1 rounded-full bg-v3-primary-light px-3 py-1 text-[0.72rem] font-semibold text-v3-primary"
+          className="inline-flex items-center gap-1 rounded-full bg-v3-primary-light px-3 py-1 text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary"
         >
           <FileText className="h-3.5 w-3.5" />
           {`${selectedUserTemplate.variables.length}개 변수`}
@@ -1954,7 +1954,7 @@ export default function MessagesPage() {
                       <span
                         data-component="desktop_messages_sections_template-detail-badge"
                         className={cn(
-                          "inline-flex items-center rounded-full px-3 py-1 text-[0.68rem] font-semibold",
+                          "inline-flex items-center rounded-full px-3 py-1 text-[calc(0.68rem*var(--glint-ui-text-scale,1))] font-semibold",
                           isBranchTemplate
                             ? "bg-v3-dim-white text-v3-text-muted"
                             : "bg-v3-primary-light text-v3-primary"

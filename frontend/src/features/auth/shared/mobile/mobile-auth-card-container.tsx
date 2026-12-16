@@ -68,7 +68,7 @@ export function MobileAuthCardContainer({
               </h2>
             ) : null}
             {subtitle ? (
-              <p data-component={componentSlots.subtitle} className="break-keep text-xs text-v3-text-muted md:text-[0.8rem]">
+              <p data-component={componentSlots.subtitle} className="break-keep text-xs text-v3-text-muted md:text-[calc(0.8rem*var(--glint-ui-text-scale,1))]">
                 {subtitle}
               </p>
             ) : null}

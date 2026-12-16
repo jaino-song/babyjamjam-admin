@@ -120,7 +120,7 @@ export function AdminServiceRecordScreen({
                 <p
                     data-component={child("body_planned-date-error")}
                     role="alert"
-                    className="mx-[calc(16px*var(--glint-ui-scale,1))] mt-[calc(16px*var(--glint-ui-scale,1))] rounded-[10px] bg-v3-burgundy-light px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(8px*var(--glint-ui-scale,1))] text-[calc(13px*var(--glint-ui-scale,1))] font-semibold text-v3-burgundy sm:mx-[calc(24px*var(--glint-ui-scale,1))]"
+                    className="mx-[calc(16px*var(--glint-ui-scale,1))] mt-[calc(16px*var(--glint-ui-scale,1))] rounded-[10px] bg-v3-burgundy-light px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(8px*var(--glint-ui-scale,1))] text-[calc(13px*var(--glint-ui-text-scale,1))] font-semibold text-v3-burgundy sm:mx-[calc(24px*var(--glint-ui-scale,1))]"
                 >
                     {PLANNED_DATE_ERROR_COPY}
                 </p>

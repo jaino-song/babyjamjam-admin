@@ -206,28 +206,28 @@ export function ClientsTable() {
                     <div className="w-12 h-12 rounded-[14px] bg-[hsl(214,80%,95%)] flex items-center justify-center text-xl">👥</div>
                     <div>
                         <h3 className="text-2xl font-bold text-[hsl(214,40%,18%)] leading-none">{total}</h3>
-                        <p className="text-[11px] text-muted-foreground mt-1">전체 고객</p>
+                        <p className="text-[calc(11px*var(--glint-ui-text-scale,1))] text-muted-foreground mt-1">전체 고객</p>
                     </div>
                 </div>
                 <div className="bg-white p-5 rounded-[20px] shadow-[0_4px_24px_hsla(214,50%,20%,0.06)] flex items-center gap-4 hover:-translate-y-1 transition-transform duration-300">
                     <div className="w-12 h-12 rounded-[14px] bg-[hsl(137,40%,93%)] flex items-center justify-center text-xl">✅</div>
                     <div>
                         <h3 className="text-2xl font-bold text-[hsl(214,40%,18%)] leading-none">-</h3>
-                        <p className="text-[11px] text-muted-foreground mt-1">진행중</p>
+                        <p className="text-[calc(11px*var(--glint-ui-text-scale,1))] text-muted-foreground mt-1">진행중</p>
                     </div>
                 </div>
                 <div className="bg-white p-5 rounded-[20px] shadow-[0_4px_24px_hsla(214,50%,20%,0.06)] flex items-center gap-4 hover:-translate-y-1 transition-transform duration-300">
                     <div className="w-12 h-12 rounded-[14px] bg-[hsl(34,100%,94%)] flex items-center justify-center text-xl">⏳</div>
                     <div>
                         <h3 className="text-2xl font-bold text-[hsl(214,40%,18%)] leading-none">-</h3>
-                        <p className="text-[11px] text-muted-foreground mt-1">대기중</p>
+                        <p className="text-[calc(11px*var(--glint-ui-text-scale,1))] text-muted-foreground mt-1">대기중</p>
                     </div>
                 </div>
                 <div className="bg-white p-5 rounded-[20px] shadow-[0_4px_24px_hsla(214,50%,20%,0.06)] flex items-center gap-4 hover:-translate-y-1 transition-transform duration-300">
                     <div className="w-12 h-12 rounded-[14px] bg-[hsl(355,40%,94%)] flex items-center justify-center text-xl">⚠️</div>
                     <div>
                         <h3 className="text-2xl font-bold text-[hsl(214,40%,18%)] leading-none">-</h3>
-                        <p className="text-[11px] text-muted-foreground mt-1">만료임박</p>
+                        <p className="text-[calc(11px*var(--glint-ui-text-scale,1))] text-muted-foreground mt-1">만료임박</p>
                     </div>
                 </div>
             </div>
@@ -267,8 +267,8 @@ export function ClientsTable() {
 
                                         <div className="flex-1 min-w-0">
                                             <div className="flex items-center gap-2 mb-1">
-                                                <span className="font-bold text-[0.95rem] text-[hsl(214,40%,18%)]">{client.name}</span>
-                                                <Badge variant="secondary" className="bg-[hsl(270,60%,94%)] text-[hsl(270,60%,55%)] border-none rounded-full px-2 py-0.5 text-[10px] font-bold">
+                                                <span className="font-bold text-[calc(0.95rem*var(--glint-ui-text-scale,1))] text-[hsl(214,40%,18%)]">{client.name}</span>
+                                                <Badge variant="secondary" className="bg-[hsl(270,60%,94%)] text-[hsl(270,60%,55%)] border-none rounded-full px-2 py-0.5 text-[calc(10px*var(--glint-ui-text-scale,1))] font-bold">
                                                     {client.type || "일반"}
                                                 </Badge>
                                             </div>
@@ -279,10 +279,10 @@ export function ClientsTable() {
                                         </div>
 
                                         <div className="flex flex-col items-end gap-1.5">
-                                            <Badge variant={getStatusBadgeVariant(client.serviceStatus)} className="rounded-full px-3 py-1 text-[10px]">
+                                            <Badge variant={getStatusBadgeVariant(client.serviceStatus)} className="rounded-full px-3 py-1 text-[calc(10px*var(--glint-ui-text-scale,1))]">
                                                 {getStatusLabel(client.serviceStatus)}
                                             </Badge>
-                                            <span className="text-[10px] text-muted-foreground">
+                                            <span className="text-[calc(10px*var(--glint-ui-text-scale,1))] text-muted-foreground">
                                                 {client.duration ? `${client.duration}일` : "-"}
                                             </span>
                                         </div>

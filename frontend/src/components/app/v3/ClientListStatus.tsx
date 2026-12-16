@@ -51,7 +51,7 @@ export function ClientListStatus({ "data-component": dataComponent, badges, form
       {remainingBadges.length > 0 ? (
         <span
           data-component={`${dataComponent}_more`}
-          className="shrink-0 text-[calc(10.4px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted"
+          className="shrink-0 text-[calc(10.4px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted"
         >
           +{remainingBadges.length}
         </span>

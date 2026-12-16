@@ -48,17 +48,17 @@ import { TogglePill } from "@/components/app/ui/toggle-pill";
 import { cn } from "@/lib/utils";
 
 const INPUT_CLS =
-  "h-auto w-full rounded-[14px] border-[1.5px] border-input bg-white px-4 py-3 text-[0.85rem] font-[Pretendard] text-v3-dark outline-none transition-all focus:border-v3-primary focus:shadow-[0_0_0_3px_hsla(214,100%,34%,0.08)]";
+  "h-auto w-full rounded-[14px] border-[1.5px] border-input bg-white px-4 py-3 text-[calc(0.85rem*var(--glint-ui-text-scale,1))] font-[Pretendard] text-v3-dark outline-none transition-all focus:border-v3-primary focus:shadow-[0_0_0_3px_hsla(214,100%,34%,0.08)]";
 
 const SELECT_CLS =
-  "h-auto min-h-0 w-full rounded-[14px] border-[1.5px] border-input bg-white pl-4 py-3 text-[0.85rem] font-normal leading-normal text-v3-dark outline-none transition-all focus:border-v3-primary focus:shadow-[0_0_0_3px_hsla(214,100%,34%,0.08)] focus:ring-0";
+  "h-auto min-h-0 w-full rounded-[14px] border-[1.5px] border-input bg-white pl-4 py-3 text-[calc(0.85rem*var(--glint-ui-text-scale,1))] font-normal leading-normal text-v3-dark outline-none transition-all focus:border-v3-primary focus:shadow-[0_0_0_3px_hsla(214,100%,34%,0.08)] focus:ring-0";
 
 const LABEL_CLS = "text-xs font-semibold text-v3-text-muted";
 
 const GRID_CLS = "grid grid-cols-1 md:grid-cols-2 gap-4";
 
 const COMPLETED_PILL =
-  "inline-flex items-center gap-1.5 px-3 py-2 rounded-[14px] bg-v3-green-light border-[1.5px] border-[hsl(137,40%,85%)] text-[0.85rem] font-semibold text-v3-dark";
+  "inline-flex items-center gap-1.5 px-3 py-2 rounded-[14px] bg-v3-green-light border-[1.5px] border-[hsl(137,40%,85%)] text-[calc(0.85rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-dark";
 
 type ClientInputField =
   | "name"
@@ -573,7 +573,7 @@ export default function NewClientPage() {
             />
           </div>
           {error && (
-            <div data-component="desktop_clients-new_basic_step_error" className="md:col-span-2 text-[0.8rem] text-v3-burgundy font-semibold bg-v3-burgundy-light rounded-[14px] px-4 py-3">
+            <div data-component="desktop_clients-new_basic_step_error" className="md:col-span-2 text-[calc(0.8rem*var(--glint-ui-text-scale,1))] text-v3-burgundy font-semibold bg-v3-burgundy-light rounded-[14px] px-4 py-3">
               {error}
             </div>
           )}
@@ -713,7 +713,7 @@ export default function NewClientPage() {
             <div data-component="desktop_clients-new_service_step_pricing-section_pricing-header" className="flex items-center gap-2 mb-3">
               <span className={LABEL_CLS}>{t(locale, "clients.form.section-pricing")}</span>
               {selectedPriceInfo && !pricesManuallyEdited && (
-                <span className="text-[0.65rem] font-bold text-v3-primary bg-v3-primary-light px-2 py-0.5 rounded-full">
+                <span className="text-[calc(0.65rem*var(--glint-ui-text-scale,1))] font-bold text-v3-primary bg-v3-primary-light px-2 py-0.5 rounded-full">
                   자동입력
                 </span>
               )}
@@ -807,7 +807,7 @@ export default function NewClientPage() {
           />
 
           {error && (
-            <div data-component="desktop_clients-new_service_step_error" className="text-[0.8rem] text-v3-burgundy font-semibold bg-v3-burgundy-light rounded-[14px] px-4 py-3">
+            <div data-component="desktop_clients-new_service_step_error" className="text-[calc(0.8rem*var(--glint-ui-text-scale,1))] text-v3-burgundy font-semibold bg-v3-burgundy-light rounded-[14px] px-4 py-3">
               {error}
             </div>
           )}
@@ -882,7 +882,7 @@ export default function NewClientPage() {
           </div>
 
           {error && (
-            <div data-component="desktop_clients-new_contract_step_error" className="text-[0.8rem] text-v3-burgundy font-semibold bg-v3-burgundy-light rounded-[14px] px-4 py-3">
+            <div data-component="desktop_clients-new_contract_step_error" className="text-[calc(0.8rem*var(--glint-ui-text-scale,1))] text-v3-burgundy font-semibold bg-v3-burgundy-light rounded-[14px] px-4 py-3">
               {error}
             </div>
           )}
@@ -899,7 +899,7 @@ export default function NewClientPage() {
             data-component="desktop_clients-new_main_content_content-inner_back-button"
             type="button"
             onClick={() => router.push("/clients")}
-            className="inline-flex items-center gap-1.5 text-[0.85rem] md:text-[0.85rem] text-[0.8rem] font-semibold text-v3-text-muted hover:text-v3-primary transition-colors mb-4 md:mb-6 self-start"
+            className="inline-flex items-center gap-1.5 text-[calc(0.85rem*var(--glint-ui-text-scale,1))] md:text-[calc(0.85rem*var(--glint-ui-text-scale,1))] text-[calc(0.8rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted hover:text-v3-primary transition-colors mb-4 md:mb-6 self-start"
           >
             <ChevronLeft className="w-5 h-5 md:w-5 md:h-5 w-[18px] h-[18px]" />
             고객 목록으로 돌아가기

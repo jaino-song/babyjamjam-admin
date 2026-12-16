@@ -65,7 +65,7 @@ function PillToggle({
       type="button"
       onClick={onClick}
       className={cn(
-        "rounded-full border px-2 py-0.5 text-[0.7rem] font-medium transition-colors min-w-[2.65rem] text-center",
+        "rounded-full border px-2 py-0.5 text-[calc(0.7rem*var(--glint-ui-text-scale,1))] font-medium transition-colors min-w-[2.65rem] text-center",
         "xl:min-w-[3.25rem] xl:px-3 xl:py-1 xl:text-xs",
         "border-[hsl(var(--v3-primary))]",
         active
@@ -144,7 +144,7 @@ const DURATIONS = [5, 10, 15, 20, 25, 40] as const;
 const FILTER_ROW_CLASS_NAME = "flex items-center gap-1.5 xl:gap-3";
 const FILTER_GROUP_CLASS_NAME = "flex items-center gap-1 xl:gap-1.5";
 const FILTER_LABEL_CLASS_NAME = "text-xs font-medium text-muted-foreground w-8 shrink-0 xl:w-10 xl:text-sm";
-const TABLE_TEXT_CLASS_NAME = "text-[0.76rem] xl:text-sm";
+const TABLE_TEXT_CLASS_NAME = "text-[calc(0.76rem*var(--glint-ui-text-scale,1))] xl:text-sm";
 
 export function VoucherPriceTable() {
   const currentYear = new Date().getFullYear();
@@ -275,7 +275,7 @@ export function VoucherPriceTable() {
                 label: `${year}년`,
                 value: String(year),
               }))}
-              triggerClassName="w-auto min-w-[5.75rem] gap-2 px-3 xl:text-[0.85rem]"
+              triggerClassName="w-auto min-w-[5.75rem] gap-2 px-3 xl:text-[calc(0.85rem*var(--glint-ui-text-scale,1))]"
             />
           </div>
         </CardHeader>
@@ -335,7 +335,7 @@ export function VoucherPriceTable() {
           <button
             type="button"
             onClick={clearAllFilters}
-            className="rounded-full border border-[hsl(var(--v3-primary))]/30 px-2 py-0.5 text-[0.7rem] font-medium text-[hsl(var(--v3-primary))] hover:bg-[hsl(var(--v3-primary))]/10 transition-colors xl:px-3 xl:py-1 xl:text-xs"
+            className="rounded-full border border-[hsl(var(--v3-primary))]/30 px-2 py-0.5 text-[calc(0.7rem*var(--glint-ui-text-scale,1))] font-medium text-[hsl(var(--v3-primary))] hover:bg-[hsl(var(--v3-primary))]/10 transition-colors xl:px-3 xl:py-1 xl:text-xs"
           >
             모두 해제
           </button>

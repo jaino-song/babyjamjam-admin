@@ -147,7 +147,7 @@ export function ExpandableSearch({
               pointerEvents: expanded ? "auto" : "none",
             }}
             className={cn(
-              "expandable-search-overlay-input h-[calc(32px*var(--glint-ui-scale,1))] min-h-0 min-w-0 w-auto flex-1 truncate rounded-none border-0 bg-transparent px-0 py-0 text-[calc(12.8px*var(--glint-ui-scale,1))] text-v3-dark shadow-none outline-none caret-v3-primary placeholder:text-v3-text-muted/70 focus-visible:border-0 focus-visible:ring-0 focus-visible:shadow-none",
+              "expandable-search-overlay-input h-[calc(32px*var(--glint-ui-scale,1))] min-h-0 min-w-0 w-auto flex-1 truncate rounded-none border-0 bg-transparent px-0 py-0 text-[calc(12.8px*var(--glint-ui-text-scale,1))] text-v3-dark shadow-none outline-none caret-v3-primary placeholder:text-v3-text-muted/70 focus-visible:border-0 focus-visible:ring-0 focus-visible:shadow-none",
               disabled && "cursor-not-allowed text-v3-text-muted",
             )}
           />
@@ -191,7 +191,7 @@ export function ExpandableSearch({
           pointerEvents: expanded ? "auto" : "none",
         }}
         className={cn(
-          "h-[calc(32px*var(--glint-ui-scale,1))] min-h-0 min-w-0 truncate rounded-[10px] bg-white py-0 text-[calc(12.8px*var(--glint-ui-scale,1))] text-v3-dark caret-v3-primary placeholder:text-v3-text-muted/70 transition-[width,opacity,padding-inline] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+          "h-[calc(32px*var(--glint-ui-scale,1))] min-h-0 min-w-0 truncate rounded-[10px] bg-white py-0 text-[calc(12.8px*var(--glint-ui-text-scale,1))] text-v3-dark caret-v3-primary placeholder:text-v3-text-muted/70 transition-[width,opacity,padding-inline] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
           expanded ? expandedWidth : "w-0",
           disabled && "cursor-not-allowed text-v3-text-muted",
         )}

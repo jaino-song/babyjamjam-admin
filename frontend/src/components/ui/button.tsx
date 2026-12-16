@@ -41,7 +41,7 @@ const buttonVariants = cva(
         md: "h-[calc(40px*var(--glint-ui-scale,1))] px-6",
         sm: "h-9 px-3 text-xs",
         lg: "h-[calc(40px*var(--glint-ui-scale,1))] px-8 text-base",
-        icon: "h-[calc(32px*var(--glint-ui-scale,1))] w-[calc(32px*var(--glint-ui-scale,1))] p-0 relative after:absolute after:left-1/2 after:top-1/2 after:h-[calc(44px*var(--glint-ui-scale,1))] after:w-[calc(44px*var(--glint-ui-scale,1))] after:-translate-x-1/2 after:-translate-y-1/2 after:content-['']",
+        icon: "h-[calc(32px*var(--glint-ui-scale,1))] w-[calc(32px*var(--glint-ui-scale,1))] p-0 relative after:absolute after:left-1/2 after:top-1/2 after:h-[calc(44px*var(--glint-ui-touch-scale,1))] after:w-[calc(44px*var(--glint-ui-touch-scale,1))] after:-translate-x-1/2 after:-translate-y-1/2 after:content-['']",
       },
       width: {
         sm: "w-1/4",

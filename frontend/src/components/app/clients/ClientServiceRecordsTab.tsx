@@ -478,7 +478,7 @@ function ClientServiceRecordsTabContent({
                         {assignments.length > 1 && (
                             <div
                                 data-component={`${dataComponent}_assignment_period`}
-                                className="flex items-center gap-[calc(10px*var(--glint-ui-scale,1))] text-[calc(11.5px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted"
+                                className="flex items-center gap-[calc(10px*var(--glint-ui-scale,1))] text-[calc(11.5px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted"
                             >
                                 <span className="h-px flex-1 bg-v3-border" />
                                 <span>배정 기간 {formatDateKo(assignment.startDate)} - {formatDateKo(assignment.endDate)}</span>
@@ -704,7 +704,7 @@ function ServiceRecordInfoRowSkeleton({ label }: { label: string }) {
             data-component={dataComponent}
             className="flex items-start gap-[calc(16px*var(--glint-ui-scale,1))] border-b border-v3-border py-[calc(10px*var(--glint-ui-scale,1))] last:border-b-0"
         >
-            <span className="shrink-0 text-[calc(12px*var(--glint-ui-scale,1))] text-v3-text-muted">
+            <span className="shrink-0 text-[calc(12px*var(--glint-ui-text-scale,1))] text-v3-text-muted">
                 {label}
             </span>
             <Skeleton className="ml-auto h-[calc(14px*var(--glint-ui-scale,1))] w-[calc(88px*var(--glint-ui-scale,1))] bg-white/70" />
@@ -853,12 +853,12 @@ function AssignmentHistoryCard({
                         className="flex items-center gap-[calc(12px*var(--glint-ui-scale,1))] border-b border-v3-border py-[calc(8px*var(--glint-ui-scale,1))] last:border-b-0"
                     >
                         <div className="min-w-0 flex-1">
-                            <div className="truncate text-[calc(12.5px*var(--glint-ui-scale,1))] font-semibold text-v3-dark">
+                            <div className="truncate text-[calc(12.5px*var(--glint-ui-text-scale,1))] font-semibold text-v3-dark">
                                 {isRefreshing ? (
                                     <Skeleton className="h-[calc(13px*var(--glint-ui-scale,1))] w-[calc(72px*var(--glint-ui-scale,1))] bg-white/70" />
                                 ) : assignment.employee.name}
                             </div>
-                            <div className="mt-0.5 text-[calc(11.3px*var(--glint-ui-scale,1))] text-v3-text-muted">
+                            <div className="mt-0.5 text-[calc(11.3px*var(--glint-ui-text-scale,1))] text-v3-text-muted">
                                 {formatDateKo(assignment.startDate)} - {formatDateKo(assignment.endDate)}
                             </div>
                         </div>
@@ -951,7 +951,7 @@ function RevisionHistoryCard({
             <InfoCard data-component={dataComponent} title="수정본·문서 이력">
                 <div
                     data-component={`${dataComponent}_empty`}
-                    className="py-[calc(12px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-scale,1))] text-v3-text-muted"
+                    className="py-[calc(12px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] text-v3-text-muted"
                 >
                     아직 제공기록지 이력이 없습니다.
                 </div>
@@ -1019,7 +1019,7 @@ function RevisionHistoryCard({
             {revisions.length === 0 ? (
                 <div
                     data-component={`${dataComponent}_empty`}
-                    className="py-[calc(12px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-scale,1))] text-v3-text-muted"
+                    className="py-[calc(12px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] text-v3-text-muted"
                 >
                     확정된 수정본이 없습니다.
                 </div>
@@ -1032,16 +1032,16 @@ function RevisionHistoryCard({
                             className="rounded-[calc(12px*var(--glint-ui-scale,1))] border border-v3-border bg-white/50 p-[calc(12px*var(--glint-ui-scale,1))]"
                         >
                             <div className="flex items-center gap-[calc(8px*var(--glint-ui-scale,1))]">
-                                <span className="text-[calc(12.5px*var(--glint-ui-scale,1))] font-semibold text-v3-dark">
+                                <span className="text-[calc(12.5px*var(--glint-ui-text-scale,1))] font-semibold text-v3-dark">
                                     수정본 #{revision.revisionNumber}
                                 </span>
                                 {revision.isCurrent && <StatusPill variant="primary">현재 확정본</StatusPill>}
-                                <span className="ml-auto text-[calc(11px*var(--glint-ui-scale,1))] text-v3-text-muted">
+                                <span className="ml-auto text-[calc(11px*var(--glint-ui-text-scale,1))] text-v3-text-muted">
                                     {formatDateTimeKo(revision.confirmedAt)}
                                 </span>
                             </div>
                             {revision.documents.length === 0 ? (
-                                <div className="mt-[calc(8px*var(--glint-ui-scale,1))] text-[calc(11.5px*var(--glint-ui-scale,1))] text-v3-text-muted">
+                                <div className="mt-[calc(8px*var(--glint-ui-scale,1))] text-[calc(11.5px*var(--glint-ui-text-scale,1))] text-v3-text-muted">
                                     연결된 문서 작업이 없습니다.
                                 </div>
                             ) : (
@@ -1149,12 +1149,12 @@ function RevisionDocumentRow({
             className="flex flex-wrap items-center gap-[calc(8px*var(--glint-ui-scale,1))] border-t border-v3-border pt-[calc(8px*var(--glint-ui-scale,1))] first:border-t-0 first:pt-0"
         >
             <div className="min-w-0 flex-1">
-                <div className="truncate text-[calc(11.8px*var(--glint-ui-scale,1))] font-medium text-v3-dark">
+                <div className="truncate text-[calc(11.8px*var(--glint-ui-text-scale,1))] font-medium text-v3-dark">
                     {REVISION_DOCUMENT_OPERATION_LABELS[document.operation]}
                     {document.documentVersion ? ` · v${document.documentVersion}` : ""}
                 </div>
                 {reasonLabel && (
-                    <div className="mt-0.5 text-[calc(10.8px*var(--glint-ui-scale,1))] text-v3-text-muted">
+                    <div className="mt-0.5 text-[calc(10.8px*var(--glint-ui-text-scale,1))] text-v3-text-muted">
                         {reasonLabel}
                     </div>
                 )}
@@ -1283,7 +1283,7 @@ function LinkStatusCard({
                         (usesResendLayout || layout === "mobile") && !isLinkSending ? "grid-rows-[0fr] opacity-0" : "grid-rows-[1fr]",
                     )}
                 >
-                    <p className="overflow-hidden pb-[calc(12px*var(--glint-ui-scale,1))] text-[calc(11.5px*var(--glint-ui-scale,1))] leading-6 text-v3-text-muted">
+                    <p className="overflow-hidden pb-[calc(12px*var(--glint-ui-scale,1))] text-[calc(11.5px*var(--glint-ui-text-scale,1))] leading-6 text-v3-text-muted">
                         {isLinkSending
                             ? SEND_LINK_BLOCKED_HINT
                             : link.status === "canceled"
@@ -1503,7 +1503,7 @@ function ServiceSessionsCard({
                                 />
                             </Button>
                         ) : null}
-                        <span className="text-[calc(12px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted">
+                        <span className="text-[calc(12px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted">
                             {isTextRefreshing ? (
                                 <Skeleton className="inline-block h-[calc(12px*var(--glint-ui-scale,1))] w-[calc(88px*var(--glint-ui-scale,1))] align-middle bg-white/70" />
                             ) : (
@@ -1663,8 +1663,8 @@ function SessionRow({
                     >
                         <SessionNumber index={slot.sessionIndex} state="idle" />
                         <div className="min-w-0">
-                            <div className="text-[calc(13px*var(--glint-ui-scale,1))] font-semibold text-v3-dark">{slot.sessionIndex}회차</div>
-                            <div className="mt-0.5 flex flex-wrap gap-x-[calc(8px*var(--glint-ui-scale,1))] text-[calc(11.5px*var(--glint-ui-scale,1))] text-v3-text-muted">
+                            <div className="text-[calc(13px*var(--glint-ui-text-scale,1))] font-semibold text-v3-dark">{slot.sessionIndex}회차</div>
+                            <div className="mt-0.5 flex flex-wrap gap-x-[calc(8px*var(--glint-ui-scale,1))] text-[calc(11.5px*var(--glint-ui-text-scale,1))] text-v3-text-muted">
                                 <span data-slot="revised-date">날짜 미정</span>
                                 {getOriginalDateLabel(slot.plannedSession, slot.expectedDate) ? (
                                     <span data-slot="original-date">원본 {formatDateKo(slot.plannedSession?.originalDate ?? null)}</span>
@@ -1703,7 +1703,7 @@ function SessionRow({
                 >
                     <SessionNumber index={slot.sessionIndex} state={state} />
                     <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-[calc(8px*var(--glint-ui-scale,1))] text-[calc(13px*var(--glint-ui-scale,1))] font-semibold text-v3-dark">
+                        <div className="flex flex-wrap items-center gap-[calc(8px*var(--glint-ui-scale,1))] text-[calc(13px*var(--glint-ui-text-scale,1))] font-semibold text-v3-dark">
                             <span data-slot="revised-date">{slot.sessionIndex}회차 · {formatDateKo(record.serviceDate)}</span>
                             {periodMismatch ? (
                                 <StatusPill data-component={`${dataComponent}_period-mismatch-status`} variant="warning">
@@ -1711,12 +1711,12 @@ function SessionRow({
                                 </StatusPill>
                             ) : null}
                             {getOriginalDateLabel(slot.plannedSession, record.serviceDate) ? (
-                                <span data-slot="original-date" className="text-[calc(11.5px*var(--glint-ui-scale,1))] font-normal text-v3-text-muted">
+                                <span data-slot="original-date" className="text-[calc(11.5px*var(--glint-ui-text-scale,1))] font-normal text-v3-text-muted">
                                     원본 {formatDateKo(slot.plannedSession?.originalDate ?? null)}
                                 </span>
                             ) : null}
                         </div>
-                        <div className="mt-0.5 text-[calc(11.5px*var(--glint-ui-scale,1))] text-v3-text-muted">
+                        <div className="mt-0.5 text-[calc(11.5px*var(--glint-ui-text-scale,1))] text-v3-text-muted">
                             {isRefreshing ? (
                                 <Skeleton className="block h-[calc(12px*var(--glint-ui-scale,1))] w-[calc(132px*var(--glint-ui-scale,1))] bg-white/70" />
                             ) : (
@@ -1763,7 +1763,7 @@ function SessionNumber({ index, state }: { index: number; state: "done" | "draft
     return (
         <div
             className={cn(
-                "flex h-[calc(30px*var(--glint-ui-scale,1))] w-[calc(30px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-full text-[calc(12px*var(--glint-ui-scale,1))] font-bold",
+                "flex h-[calc(30px*var(--glint-ui-scale,1))] w-[calc(30px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-full text-[calc(12px*var(--glint-ui-text-scale,1))] font-bold",
                 state === "done" && "bg-v3-green-light text-v3-green",
                 state === "draft" && "bg-v3-primary-light text-v3-primary",
                 state === "idle" && "bg-v3-dim-white text-v3-text-muted",
@@ -1792,7 +1792,7 @@ function SessionRecordDetail({
         >
             {SERVICE_RECORD_FORM_LAYOUT.map((section) => (
                 <div key={section.id}>
-                    <div className="mb-[calc(4px*var(--glint-ui-scale,1))] mt-[calc(14px*var(--glint-ui-scale,1))] flex items-center gap-[calc(6px*var(--glint-ui-scale,1))] text-[calc(11px*var(--glint-ui-scale,1))] font-bold tracking-[0.05em] text-v3-text-muted">
+                    <div className="mb-[calc(4px*var(--glint-ui-scale,1))] mt-[calc(14px*var(--glint-ui-scale,1))] flex items-center gap-[calc(6px*var(--glint-ui-scale,1))] text-[calc(11px*var(--glint-ui-text-scale,1))] font-bold tracking-[0.05em] text-v3-text-muted">
                         <span
                             className={cn(
                                 "h-[calc(7px*var(--glint-ui-scale,1))] w-[calc(7px*var(--glint-ui-scale,1))] rounded-full",
@@ -1818,15 +1818,15 @@ function SessionRecordDetail({
             ))}
             {unknownEntries.length > 0 && (
                 <div>
-                    <div className="mb-[calc(4px*var(--glint-ui-scale,1))] mt-[calc(14px*var(--glint-ui-scale,1))] flex items-center gap-[calc(6px*var(--glint-ui-scale,1))] text-[calc(11px*var(--glint-ui-scale,1))] font-bold tracking-[0.05em] text-v3-text-muted">
+                    <div className="mb-[calc(4px*var(--glint-ui-scale,1))] mt-[calc(14px*var(--glint-ui-scale,1))] flex items-center gap-[calc(6px*var(--glint-ui-scale,1))] text-[calc(11px*var(--glint-ui-text-scale,1))] font-bold tracking-[0.05em] text-v3-text-muted">
                         <span className="h-[calc(7px*var(--glint-ui-scale,1))] w-[calc(7px*var(--glint-ui-scale,1))] rounded-full bg-v3-text-muted" />
                         기타 항목
                     </div>
                     <div className="grid grid-cols-2 gap-x-[calc(28px*var(--glint-ui-scale,1))] max-sm:grid-cols-1">
                         {unknownEntries.map(([key, value]) => (
                             <div key={key} className="flex items-center justify-between gap-[calc(12px*var(--glint-ui-scale,1))] border-b border-dashed border-v3-border py-[calc(7px*var(--glint-ui-scale,1))]">
-                                <span className="shrink-0 text-[calc(12px*var(--glint-ui-scale,1))] text-v3-text-muted">{key}</span>
-                                <span className="text-right text-[calc(12.3px*var(--glint-ui-scale,1))] font-medium text-v3-dark">{formatUnknownValue(value)}</span>
+                                <span className="shrink-0 text-[calc(12px*var(--glint-ui-text-scale,1))] text-v3-text-muted">{key}</span>
+                                <span className="text-right text-[calc(12.3px*var(--glint-ui-text-scale,1))] font-medium text-v3-dark">{formatUnknownValue(value)}</span>
                             </div>
                         ))}
                     </div>
@@ -1845,7 +1845,7 @@ function EmptySessionRecordDetail() {
         >
             {SERVICE_RECORD_FORM_LAYOUT.map((section) => (
                 <div key={section.id}>
-                    <div className="mb-[calc(4px*var(--glint-ui-scale,1))] mt-[calc(14px*var(--glint-ui-scale,1))] flex items-center gap-[calc(6px*var(--glint-ui-scale,1))] text-[calc(11px*var(--glint-ui-scale,1))] font-bold tracking-[0.05em] text-v3-text-muted">
+                    <div className="mb-[calc(4px*var(--glint-ui-scale,1))] mt-[calc(14px*var(--glint-ui-scale,1))] flex items-center gap-[calc(6px*var(--glint-ui-scale,1))] text-[calc(11px*var(--glint-ui-text-scale,1))] font-bold tracking-[0.05em] text-v3-text-muted">
                         <span
                             className={cn(
                                 "h-[calc(7px*var(--glint-ui-scale,1))] w-[calc(7px*var(--glint-ui-scale,1))] rounded-full",
@@ -1865,10 +1865,10 @@ function EmptySessionRecordDetail() {
                                     field.kind === "text" && "col-span-full items-start",
                                 )}
                             >
-                                <span className="shrink-0 text-[calc(12px*var(--glint-ui-scale,1))] text-v3-text-muted">{field.label}</span>
+                                <span className="shrink-0 text-[calc(12px*var(--glint-ui-text-scale,1))] text-v3-text-muted">{field.label}</span>
                                 <span
                                     data-component={`${dataComponent}_field_empty-value`}
-                                    className="text-right text-[calc(12px*var(--glint-ui-scale,1))] font-medium text-v3-dark"
+                                    className="text-right text-[calc(12px*var(--glint-ui-text-scale,1))] font-medium text-v3-dark"
                                 >
                                     -
                                 </span>
@@ -1900,10 +1900,10 @@ function RecordFieldRow({
                 isWide && "col-span-full items-start",
             )}
         >
-            <span className="shrink-0 text-[calc(12px*var(--glint-ui-scale,1))] text-v3-text-muted">{field.label}</span>
+            <span className="shrink-0 text-[calc(12px*var(--glint-ui-text-scale,1))] text-v3-text-muted">{field.label}</span>
             <div
                 data-component={`${dataComponent}_value`}
-                className="flex min-w-0 flex-wrap items-center justify-end gap-[calc(5px*var(--glint-ui-scale,1))] text-right text-[calc(12px*var(--glint-ui-scale,1))] font-medium text-v3-dark"
+                className="flex min-w-0 flex-wrap items-center justify-end gap-[calc(5px*var(--glint-ui-scale,1))] text-right text-[calc(12px*var(--glint-ui-text-scale,1))] font-medium text-v3-dark"
             >
                 {renderFieldValue(field, answers, record)}
             </div>
@@ -2007,8 +2007,8 @@ function SignatureDocCard({ signatureDoc }: { signatureDoc: SignatureDocStatus }
 function MetaRow({ label, value }: { label: string; value: ReactNode }) {
     return (
         <div className="flex min-w-0 items-center justify-between gap-[calc(12px*var(--glint-ui-scale,1))] py-[calc(4px*var(--glint-ui-scale,1))]">
-            <span className="shrink-0 text-[calc(12px*var(--glint-ui-scale,1))] text-v3-text-muted">{label}</span>
-            <span className="min-w-0 text-right text-[calc(12.5px*var(--glint-ui-scale,1))] font-medium text-v3-dark">{value}</span>
+            <span className="shrink-0 text-[calc(12px*var(--glint-ui-text-scale,1))] text-v3-text-muted">{label}</span>
+            <span className="min-w-0 text-right text-[calc(12.5px*var(--glint-ui-text-scale,1))] font-medium text-v3-dark">{value}</span>
         </div>
     );
 }

@@ -563,7 +563,7 @@ export function ServiceRecordScheduleDialog({
                                                 checked && "border-v3-primary/35",
                                             )}
                                         >
-                                            <span className="text-[13px] font-bold text-v3-dark">{serviceDayLabels[key]}</span>
+                                            <span className="text-[calc(13px*var(--glint-ui-text-scale,1))] font-bold text-v3-dark">{serviceDayLabels[key]}</span>
                                             <Switch
                                                 data-component={`${content}_section-service-days_options_${key}_switch`}
                                                 checked={checked}
@@ -609,7 +609,7 @@ export function ServiceRecordScheduleDialog({
                                 <div
                                     data-component={`${content}_section-calendar_progress`}
                                     className={cn(
-                                        "flex items-center gap-3 text-[12.5px] font-extrabold",
+                                        "flex items-center gap-3 text-[calc(12.5px*var(--glint-ui-text-scale,1))] font-extrabold",
                                         progress.complete ? "text-v3-green" : "text-v3-orange",
                                     )}
                                 >

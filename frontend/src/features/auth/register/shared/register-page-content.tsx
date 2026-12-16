@@ -33,9 +33,9 @@ import {
   useRegisterPageController,
 } from "@/features/auth/register/shared/use-register-page-controller";
 
-const REGISTER_CARD_CLASS_NAME = "gap-5 !p-5 sm:!p-6 [&_[data-component='auth-register-title']]:!text-[1.72rem] md:[&_[data-component='auth-register-title']]:!text-[1.5rem] [&_[data-component='auth-register-subtitle']]:!max-w-[30ch] [&_[data-component='auth-register-subtitle']]:!text-[0.82rem] md:[&_[data-component='auth-register-subtitle']]:!text-[0.76rem]";
-const REGISTER_PRIMARY_BUTTON_CLASS_NAME = "h-10 gap-1.5 px-5 text-[0.72rem] font-bold md:text-[0.77rem]";
-const REGISTER_SECONDARY_BUTTON_CLASS_NAME = "h-10 gap-1.5 px-5 text-[0.72rem] font-semibold md:text-[0.77rem]";
+const REGISTER_CARD_CLASS_NAME = "gap-5 !p-5 sm:!p-6 [&_[data-component='auth-register-title']]:!text-[calc(1.72rem*var(--glint-ui-text-scale,1))] md:[&_[data-component='auth-register-title']]:!text-[calc(1.5rem*var(--glint-ui-text-scale,1))] [&_[data-component='auth-register-subtitle']]:!max-w-[30ch] [&_[data-component='auth-register-subtitle']]:!text-[calc(0.82rem*var(--glint-ui-text-scale,1))] md:[&_[data-component='auth-register-subtitle']]:!text-[calc(0.76rem*var(--glint-ui-text-scale,1))]";
+const REGISTER_PRIMARY_BUTTON_CLASS_NAME = "h-10 gap-1.5 px-5 text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-bold md:text-[calc(0.77rem*var(--glint-ui-text-scale,1))]";
+const REGISTER_SECONDARY_BUTTON_CLASS_NAME = "h-10 gap-1.5 px-5 text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold md:text-[calc(0.77rem*var(--glint-ui-text-scale,1))]";
 const REGISTER_SUBTITLE = "필수 정보를 단계별로 입력해 주세요.";
 const REGISTER_STEP_TRANSITION = {
   duration: 0.18,
@@ -161,7 +161,7 @@ function DesktopRegisterStepIndicator({ currentStep }: { currentStep: RegisterSt
               <div
                 data-component="desktop_auth_register_stepper-desktop_item_step_circle"
                 className={cn(
-                  "flex h-7 w-7 items-center justify-center rounded-full text-[0.68rem] font-bold transition-all duration-300 will-change-transform",
+                  "flex h-7 w-7 items-center justify-center rounded-full text-[calc(0.68rem*var(--glint-ui-text-scale,1))] font-bold transition-all duration-300 will-change-transform",
                   isCompleted && "bg-v3-primary text-white shadow-[0_2px_8px_hsla(214,100%,34%,0.2)]",
                   isCurrent && "scale-110 bg-v3-primary text-white shadow-[0_2px_12px_hsla(214,100%,34%,0.3)]",
                   !isCompleted && !isCurrent && "border-2 border-v3-border bg-v3-dim-white text-v3-text-muted",
@@ -193,7 +193,7 @@ function MobileRegisterStepIndicator({ currentStep }: { currentStep: RegisterSte
   return (
     <div data-component="desktop_auth_register_stepper-mobile">
       <div data-component="desktop_auth_register_stepper-mobile_header" className="mb-2 flex items-center justify-end">
-        <span className="text-[0.64rem] font-semibold text-v3-text-muted">
+        <span className="text-[calc(0.64rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted">
           {currentStep + 1} / {REGISTER_STEP_TOTAL} 단계
         </span>
       </div>
@@ -328,7 +328,7 @@ function RegisterStepFields({
                 role="note"
                 data-component="desktop_auth_register_step-fields_email-note"
                 data-slot="email-note"
-                className="m-0 text-[calc(12px*var(--glint-ui-scale,1))] text-muted-foreground"
+                className="m-0 text-[calc(12px*var(--glint-ui-text-scale,1))] text-muted-foreground"
               >
                 {existingEmailNote}
               </p>
@@ -544,7 +544,7 @@ export function RegisterPageContent({ variant }: RegisterPageContentProps) {
               ref={formRef}
               onSubmit={handleFormSubmit}
               data-component="desktop_auth_register_body_form"
-              className="flex flex-col gap-[18px] [&_label]:text-[0.82rem] [&_p]:leading-[1.45]"
+              className="flex flex-col gap-[18px] [&_label]:text-[calc(0.82rem*var(--glint-ui-text-scale,1))] [&_p]:leading-[1.45]"
             >
               <motion.div
                 key={currentStep}
@@ -608,8 +608,8 @@ export function RegisterPageContent({ variant }: RegisterPageContentProps) {
                 href="/login"
                 prefixText="이미 계정이 있으신가요?"
                 linkLabel="로그인"
-                paragraphClassName="text-[0.82rem]"
-                linkClassName="text-[0.82rem]"
+                paragraphClassName="text-[calc(0.82rem*var(--glint-ui-text-scale,1))]"
+                linkClassName="text-[calc(0.82rem*var(--glint-ui-text-scale,1))]"
               />
             </>
           )}

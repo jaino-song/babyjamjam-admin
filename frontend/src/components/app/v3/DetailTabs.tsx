@@ -150,7 +150,7 @@ export function DetailTabs({
           onKeyDown={(event) => handleKeyDown(event, index)}
           aria-disabled={isLoading ? "true" : undefined}
           className={cn(
-            "relative px-[calc(12px*var(--glint-ui-scale,1))] pb-[calc(8px*var(--glint-ui-scale,1))] text-[calc(14px*var(--glint-ui-scale,1))] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-v3-primary",
+            "relative px-[calc(12px*var(--glint-ui-scale,1))] pb-[calc(8px*var(--glint-ui-scale,1))] text-[calc(14px*var(--glint-ui-text-scale,1))] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-v3-primary",
             activeTab === tab.key
               ? "text-primary font-semibold"
               : "text-v3-text-muted hover:text-v3-text",

@@ -241,7 +241,7 @@ export function ListPanel({
               data-component={`${dataComponent}_top-area_header_title-group`}
               title={title}
               subtitle={subtitle}
-              titleClassName="text-[calc(18px*var(--glint-ui-scale,1))]"
+              titleClassName="text-[calc(18px*var(--glint-ui-text-scale,1))]"
             />
           </div>
           {headerActions && (
@@ -277,7 +277,7 @@ export function ListPanel({
                     }}
                     disabled={disabled}
                     className={cn(
-                      "flex items-center gap-[calc(6px*var(--glint-ui-scale,1))] rounded-[10px] border border-v3-border px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(6px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-scale,1))] font-semibold text-v3-dark transition-colors hover:bg-v3-dim-white",
+                      "flex items-center gap-[calc(6px*var(--glint-ui-scale,1))] rounded-[10px] border border-v3-border px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(6px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] font-semibold text-v3-dark transition-colors hover:bg-v3-dim-white",
                       disabled && "cursor-not-allowed opacity-60 hover:bg-white",
                     )}
                   >
@@ -292,7 +292,7 @@ export function ListPanel({
                           key={tab.value}
                           onClick={() => { onTabChange?.(tab.value); setDropdownOpen(false); }}
                           className={cn(
-                            "w-full px-[calc(16px*var(--glint-ui-scale,1))] py-[calc(8px*var(--glint-ui-scale,1))] text-left text-[calc(12px*var(--glint-ui-scale,1))] transition-colors",
+                            "w-full px-[calc(16px*var(--glint-ui-scale,1))] py-[calc(8px*var(--glint-ui-scale,1))] text-left text-[calc(12px*var(--glint-ui-text-scale,1))] transition-colors",
                             activeTab === tab.value
                               ? cn("font-semibold bg-v3-primary-light", tab.activeClassName ?? "text-v3-primary")
                               : "text-v3-text-muted hover:bg-v3-dim-white hover:text-v3-text"
@@ -334,7 +334,7 @@ export function ListPanel({
                           onClick={() => onTabChange?.(tab.value)}
                           aria-pressed={tabsAriaLabel ? activeTab === tab.value : undefined}
                           className={cn(
-                            "relative shrink-0 px-[calc(12px*var(--glint-ui-scale,1))] pb-[calc(8px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-scale,1))] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-v3-primary",
+                            "relative shrink-0 px-[calc(12px*var(--glint-ui-scale,1))] pb-[calc(8px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-v3-primary",
                             activeTab === tab.value
                               ? cn("font-semibold", tab.activeClassName ?? "text-primary")
                               : "text-v3-text-muted hover:text-v3-text",

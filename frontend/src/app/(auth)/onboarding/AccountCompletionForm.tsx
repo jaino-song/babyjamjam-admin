@@ -26,7 +26,7 @@ import { completeAccountOnboarding } from "./actions";
 import { resetAuthorityState } from "@/lib/auth/authority-state";
 
 const PANEL_CLASS_NAME = "gap-5 !p-5 sm:!p-6";
-const PRIMARY_BUTTON_CLASS_NAME = "h-10 px-5 gap-1.5 text-[0.72rem] md:text-[0.77rem] font-bold";
+const PRIMARY_BUTTON_CLASS_NAME = "h-10 px-5 gap-1.5 text-[calc(0.72rem*var(--glint-ui-text-scale,1))] md:text-[calc(0.77rem*var(--glint-ui-text-scale,1))] font-bold";
 
 interface AccountCompletionFormProps {
     email?: string;

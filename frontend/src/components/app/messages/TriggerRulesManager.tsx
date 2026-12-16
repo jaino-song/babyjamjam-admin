@@ -1762,7 +1762,7 @@ export function TriggerRulesManager({
                               <p
                                 data-component={component("trigger-rules-required-variables-guidance")}
                                 data-slot="required-variables-guidance"
-                                className="text-[calc(12px*var(--glint-ui-scale,1))] leading-relaxed text-v3-text-muted"
+                                className="text-[calc(12px*var(--glint-ui-text-scale,1))] leading-relaxed text-v3-text-muted"
                               >
                                 {requiredTemplateVariables.length > 0
                                   ? "고객 정보에서 자동으로 입력되며, 필수값이 비어 있으면 잘못된 메시지 대신 발송이 안전하게 중단돼요."
@@ -1792,7 +1792,7 @@ export function TriggerRulesManager({
                                 <p
                                   data-component={component("trigger-rules-required-custom-variable-warning")}
                                   data-slot="required-custom-variable-warning"
-                                  className="text-[calc(12px*var(--glint-ui-scale,1))] leading-relaxed text-v3-burgundy"
+                                  className="text-[calc(12px*var(--glint-ui-text-scale,1))] leading-relaxed text-v3-burgundy"
                                 >
                                   자동 입력 출처가 없는 필수 변수(
                                   {unsupportedRequiredCustomVariables.map((variable) => variable.label).join(", ")}

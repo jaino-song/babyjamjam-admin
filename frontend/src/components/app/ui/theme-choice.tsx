@@ -38,7 +38,7 @@ export function ThemeChoice({ "data-component": base }: { "data-component"?: str
                 <p className="mt-0.5 text-xs text-muted-foreground">{theme.description}</p>
               </div>
               {!isSelected && (
-                <span className="absolute right-2 top-2 rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">준비 중</span>
+                <span className="absolute right-2 top-2 rounded-full bg-muted px-2 py-0.5 text-[calc(10px*var(--glint-ui-text-scale,1))] text-muted-foreground">준비 중</span>
               )}
             </button>
           </SelectableItemFrame>

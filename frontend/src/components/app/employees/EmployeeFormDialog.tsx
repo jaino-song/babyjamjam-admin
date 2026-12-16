@@ -328,14 +328,14 @@ function WorkAreaMultiSelect({
                     data-component={`${dataComponentPrefix}-select-head`}
                     className="flex items-center justify-between gap-3 border-b border-v3-border px-3.5 py-2.5"
                 >
-                    <span className="text-[calc(11.2px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted">
+                    <span className="text-[calc(11.2px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted">
                         {value.length}개 지역 선택
                     </span>
                     <div className="flex items-center gap-2">
                         <button
                             type="button"
                             onClick={() => onChange(selectableOptions.map((option) => option.value))}
-                            className="text-[calc(11.2px*var(--glint-ui-scale,1))] font-semibold text-v3-primary hover:text-v3-primary/80"
+                            className="text-[calc(11.2px*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary hover:text-v3-primary/80"
                             data-component={`${dataComponentPrefix}-select-all`}
                         >
                             전체 선택
@@ -344,7 +344,7 @@ function WorkAreaMultiSelect({
                             type="button"
                             onClick={() => onChange([])}
                             disabled={value.length === 0}
-                            className="text-[calc(11.2px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted hover:text-v3-dark disabled:cursor-not-allowed disabled:opacity-45"
+                            className="text-[calc(11.2px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted hover:text-v3-dark disabled:cursor-not-allowed disabled:opacity-45"
                             data-component={`${dataComponentPrefix}-clear`}
                         >
                             선택 해제
@@ -367,7 +367,7 @@ function WorkAreaMultiSelect({
                             <label
                                 key={option.value}
                                 htmlFor={checkboxId}
-                                className="flex min-h-[36px] cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-[calc(12px*var(--glint-ui-scale,1))] font-medium text-v3-dark hover:bg-v3-primary/5"
+                                className="flex min-h-[36px] cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-[calc(12px*var(--glint-ui-text-scale,1))] font-medium text-v3-dark hover:bg-v3-primary/5"
                             >
                                 <Checkbox
                                     id={checkboxId}

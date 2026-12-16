@@ -104,16 +104,16 @@ export default function AllMenuPage() {
             ) : (
               <>
                 <div data-component="desktop_all_menu_profile_content_text_name-row" className="flex items-center gap-2">
-                  <p className="text-[1.05rem] font-extrabold text-v3-dark truncate">
+                  <p className="text-[calc(1.05rem*var(--glint-ui-text-scale,1))] font-extrabold text-v3-dark truncate">
                     {user?.name ?? "사용자"}
                   </p>
                   {user?.role && (
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-v3-primary-light text-v3-primary shrink-0">
+                    <span className="text-[calc(10px*var(--glint-ui-text-scale,1))] font-bold px-2 py-0.5 rounded-full bg-v3-primary-light text-v3-primary shrink-0">
                       {user.role}
                     </span>
                   )}
                 </div>
-                <p className="text-[0.8rem] text-v3-text-muted truncate">{user?.email ?? ""}</p>
+                <p className="text-[calc(0.8rem*var(--glint-ui-text-scale,1))] text-v3-text-muted truncate">{user?.email ?? ""}</p>
               </>
             )}
           </div>
@@ -121,7 +121,7 @@ export default function AllMenuPage() {
           <Link href="/settings" className="shrink-0">
             <Button
               variant="outline"
-              className="rounded-2xl border-v3-border text-[0.8rem] px-3"
+              className="rounded-2xl border-v3-border text-[calc(0.8rem*var(--glint-ui-text-scale,1))] px-3"
             >
               설정
             </Button>

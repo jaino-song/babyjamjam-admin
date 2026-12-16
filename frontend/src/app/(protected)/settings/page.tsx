@@ -229,7 +229,7 @@ export default function SettingsPage() {
 
                   <div data-component="desktop_settings_sections_profile_profile-summary-wrap_profile-summary_profile-readonly-grid" className="flex flex-col gap-4">
                     <div data-component="desktop_settings_sections_profile_profile-summary-wrap_profile-summary_profile-readonly-grid_profile-email-field" className="rounded-2xl border border-[hsl(var(--v3-border))] bg-white px-4 py-3">
-                      <p className="text-[0.72rem] font-semibold text-[hsl(var(--v3-text-muted))]">이메일</p>
+                      <p className="text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold text-[hsl(var(--v3-text-muted))]">이메일</p>
                       {isProfileSummaryLoading ? (
                         <Skeleton className="mt-2 h-4 w-[78%] bg-[hsl(var(--v3-border))]/60" />
                       ) : (
@@ -237,7 +237,7 @@ export default function SettingsPage() {
                       )}
                     </div>
                     <div data-component="desktop_settings_sections_profile_profile-summary-wrap_profile-summary_profile-readonly-grid_profile-phone-field" className="rounded-2xl border border-[hsl(var(--v3-border))] bg-white px-4 py-3">
-                      <p className="text-[0.72rem] font-semibold text-[hsl(var(--v3-text-muted))]">전화번호</p>
+                      <p className="text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold text-[hsl(var(--v3-text-muted))]">전화번호</p>
                       {isProfileSummaryLoading ? (
                         <Skeleton className="mt-2 h-4 w-28 bg-[hsl(var(--v3-border))]/60" />
                       ) : (
@@ -245,7 +245,7 @@ export default function SettingsPage() {
                       )}
                     </div>
                     <div data-component="desktop_settings_sections_profile_profile-summary-wrap_profile-summary_profile-readonly-grid_profile-branch-field" className="rounded-2xl border border-[hsl(var(--v3-border))] bg-white px-4 py-3">
-                      <p className="text-[0.72rem] font-semibold text-[hsl(var(--v3-text-muted))]">지점</p>
+                      <p className="text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold text-[hsl(var(--v3-text-muted))]">지점</p>
                       {isProfileSummaryLoading ? (
                         <Skeleton className="mt-2 h-4 w-24 bg-[hsl(var(--v3-border))]/60" />
                       ) : (

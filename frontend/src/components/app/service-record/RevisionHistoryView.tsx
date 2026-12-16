@@ -221,14 +221,14 @@ function SessionChangeGroup({ session, root, idPrefix }: { session: ServiceRecor
                 data-component={`${root}_header`}
                 className="mb-[calc(6px*var(--glint-ui-scale,1))] flex items-center gap-[calc(8px*var(--glint-ui-scale,1))]"
             >
-                <h2 id={titleId} data-component={`${root}_header_title`} className="m-0 text-[calc(13px*var(--glint-ui-scale,1))] font-extrabold text-v3-dark">
+                <h2 id={titleId} data-component={`${root}_header_title`} className="m-0 text-[calc(13px*var(--glint-ui-text-scale,1))] font-extrabold text-v3-dark">
                     {session.sessionIndex}회차{date ? ` · ${date}` : ""}
                 </h2>
                 {tag ? (
                     <span
                         data-component={`${root}_header_kind`}
                         data-slot="kind-tag"
-                        className="inline-block rounded-[6px] bg-v3-dim-white px-[calc(7px*var(--glint-ui-scale,1))] py-[calc(2px*var(--glint-ui-scale,1))] text-[calc(10.5px*var(--glint-ui-scale,1))] font-extrabold text-v3-text-muted"
+                        className="inline-block rounded-[6px] bg-v3-dim-white px-[calc(7px*var(--glint-ui-scale,1))] py-[calc(2px*var(--glint-ui-scale,1))] text-[calc(10.5px*var(--glint-ui-text-scale,1))] font-extrabold text-v3-text-muted"
                     >
                         {tag}
                     </span>

@@ -59,7 +59,7 @@ export function DocumentJobProgressSummary({ job, action, retryAction, secondary
           <Icon data-component={sub("hero_ring_center_icon")} aria-hidden="true" size={24} strokeWidth={view.state === "done" || view.state === "error" ? 3 : 2} />
         </div>
       </div>
-      <h3 data-component={sub("hero_title")} data-slot="progress-title" aria-live="polite" className={`text-[17px] font-bold leading-[1.375] ${view.state === "error" ? "text-status-danger-fg" : "text-v3-dark"}`}>{view.title}</h3>
+      <h3 data-component={sub("hero_title")} data-slot="progress-title" aria-live="polite" className={`text-[calc(17px*var(--glint-ui-text-scale,1))] font-bold leading-[1.375] ${view.state === "error" ? "text-status-danger-fg" : "text-v3-dark"}`}>{view.title}</h3>
     </div>
     {action != null ? <div data-component={sub("action")} data-slot="progress-action" className="w-full">{action}</div> : null}
     {retryAction != null ? <div data-component={sub("retry")} data-slot="progress-retry" className="w-full">{retryAction}</div> : null}

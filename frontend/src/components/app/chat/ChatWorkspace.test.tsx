@@ -94,7 +94,7 @@ describe("ChatWorkspace scoped control sizing", () => {
             expect(getComputedStyle(button).minHeight).toBe(icon ? "32px" : "44px");
             expect(getComputedStyle(button).minWidth).toBe(icon ? "32px" : "44px");
             if (icon) {
-                expect(button).toHaveClass("h-[calc(32px*var(--glint-ui-scale,1))]", "w-[calc(32px*var(--glint-ui-scale,1))]", "after:h-[calc(44px*var(--glint-ui-scale,1))]", "after:w-[calc(44px*var(--glint-ui-scale,1))]");
+                expect(button).toHaveClass("h-[calc(32px*var(--glint-ui-scale,1))]", "w-[calc(32px*var(--glint-ui-scale,1))]", "after:h-[calc(44px*var(--glint-ui-touch-scale,1))]", "after:w-[calc(44px*var(--glint-ui-touch-scale,1))]");
             }
         }
         const widget = screen.getByTestId("widget");
@@ -112,7 +112,7 @@ describe("ChatWorkspace scoped control sizing", () => {
             expect(getComputedStyle(button).minHeight).toBe(icon ? "32px" : "44px");
             expect(getComputedStyle(button).minWidth).toBe(icon ? "32px" : "44px");
             if (icon) {
-                expect(button).toHaveClass("h-[calc(32px*var(--glint-ui-scale,1))]", "w-[calc(32px*var(--glint-ui-scale,1))]", "after:h-[calc(44px*var(--glint-ui-scale,1))]", "after:w-[calc(44px*var(--glint-ui-scale,1))]");
+                expect(button).toHaveClass("h-[calc(32px*var(--glint-ui-scale,1))]", "w-[calc(32px*var(--glint-ui-scale,1))]", "after:h-[calc(44px*var(--glint-ui-touch-scale,1))]", "after:w-[calc(44px*var(--glint-ui-touch-scale,1))]");
             }
         }
     });

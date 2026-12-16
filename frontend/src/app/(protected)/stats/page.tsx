@@ -165,14 +165,14 @@ export default async function StatsPage({ searchParams }: StatsPageProps) {
             <div className="flex items-baseline gap-3">
               <span
                 data-component="desktop_stats_page_grid_inner_panel-errors-count"
-                className="text-[2.4rem] font-bold leading-none tabular-nums text-red-600"
+                className="text-[calc(2.4rem*var(--glint-ui-text-scale,1))] font-bold leading-none tabular-nums text-red-600"
               >
                 {sentryConfigured ? sentry.openCount : "—"}
               </span>
-              <span className="text-[0.85rem] text-v3-text-muted">미해결 이슈</span>
+              <span className="text-[calc(0.85rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">미해결 이슈</span>
               {sentryConfigured ? (
                 <span
-                  className={`ml-auto text-[0.7rem] font-semibold rounded-full px-2.5 py-1 ${
+                  className={`ml-auto text-[calc(0.7rem*var(--glint-ui-text-scale,1))] font-semibold rounded-full px-2.5 py-1 ${
                     sentry.newIn24h > 0
                       ? "bg-red-100 text-red-700"
                       : "bg-green-100 text-green-700"
@@ -191,20 +191,20 @@ export default async function StatsPage({ searchParams }: StatsPageProps) {
             )}
             {sentryConfigured && sentry.topIssue ? (
               <div className="rounded-2xl bg-v3-dim-white p-3.5">
-                <div className="text-[0.62rem] font-bold uppercase tracking-wider text-v3-text-muted mb-1.5">
+                <div className="text-[calc(0.62rem*var(--glint-ui-text-scale,1))] font-bold uppercase tracking-wider text-v3-text-muted mb-1.5">
                   주요 오류
                 </div>
-                <div className="text-[0.82rem] font-semibold text-v3-text truncate">
+                <div className="text-[calc(0.82rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-text truncate">
                   {sentry.topIssue.title}
                 </div>
-                <div className="text-[0.65rem] font-mono text-v3-text-muted truncate">
+                <div className="text-[calc(0.65rem*var(--glint-ui-text-scale,1))] font-mono text-v3-text-muted truncate">
                   {sentry.topIssue.culprit ?? sentry.topIssue.filename ?? "—"}
                   {" · "}
                   {sentry.topIssue.count}건 · {formatSentryRelativeTime(sentry.topIssue.lastSeen)}
                 </div>
               </div>
             ) : sentryConfigured ? (
-              <div className="rounded-2xl bg-v3-dim-white p-3.5 text-[0.78rem] text-v3-text-muted">
+              <div className="rounded-2xl bg-v3-dim-white p-3.5 text-[calc(0.78rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">
                 미해결 이슈가 없어요 🎉
               </div>
             ) : null}
@@ -221,20 +221,20 @@ export default async function StatsPage({ searchParams }: StatsPageProps) {
             <div className="flex items-baseline gap-3">
               <div
                 data-component="desktop_stats_page_grid_inner_panel-inquiries-count"
-                className="text-[2.4rem] font-bold leading-none tabular-nums text-v3-primary"
+                className="text-[calc(2.4rem*var(--glint-ui-text-scale,1))] font-bold leading-none tabular-nums text-v3-primary"
               >
                 {!posthogConfigured ? "—" : inquiries === null ? (
                   <Skeleton data-component="desktop_stats_page_grid_inner_panel-inquiries-count_skeleton" className="h-10 w-20" />
                 ) : inquiries.today}
               </div>
-              <span className="text-[0.85rem] text-v3-text-muted">건 (오늘)</span>
+              <span className="text-[calc(0.85rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">건 (오늘)</span>
               {!posthogConfigured ? (
                 <StatsUnavailableValue />
               ) : inquiryDelta === undefined ? (
                 <Skeleton data-component="desktop_stats_page_grid_inner_panel-inquiries-delta_skeleton" className="h-6 w-20" />
               ) : (
                 <span
-                  className={`ml-auto text-[0.7rem] font-semibold rounded-full px-2.5 py-1 ${
+                  className={`ml-auto text-[calc(0.7rem*var(--glint-ui-text-scale,1))] font-semibold rounded-full px-2.5 py-1 ${
                     inquiryDelta.tone === "up"
                       ? "bg-green-100 text-green-700"
                       : inquiryDelta.tone === "down"
@@ -249,7 +249,7 @@ export default async function StatsPage({ searchParams }: StatsPageProps) {
             {!posthogConfigured ? <StatsSourceEmpty source="PostHog" dataComponent="desktop_stats_page_grid_inner_panel-inquiries-unavailable" /> : inquiriesTrend === null ? (
               <Skeleton data-component="desktop_stats_page_grid_inner_panel-inquiries_body_trend_skeleton" className="h-32 w-full" />
             ) : <MiniBars data-component="desktop_stats_page_grid_inner_panel-inquiries_body_trend" values={selectedRangeValues} labels={selectedRangeLabels} />}
-            <div className="text-[0.78rem] text-v3-text-muted">
+            <div className="text-[calc(0.78rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">
               {!posthogConfigured ? "—" : inquiries === null ? (
                 <Skeleton data-component="desktop_stats_page_grid_inner_panel-inquiries_meta_skeleton" className="h-4 w-40" />
               ) : (
@@ -284,7 +284,7 @@ export default async function StatsPage({ searchParams }: StatsPageProps) {
               variant="compact"
             />}
             {posthogConfigured && funnel && funnel.biggestDropStep && funnel.steps[funnel.biggestDropStep - 1] ? (
-              <div className="rounded-md border-l-[3px] border-red-500 bg-red-50 px-3 py-2 text-[0.78rem] text-red-700">
+              <div className="rounded-md border-l-[3px] border-red-500 bg-red-50 px-3 py-2 text-[calc(0.78rem*var(--glint-ui-text-scale,1))] text-red-700">
                 ⚠ {funnel.biggestDropStep}단계에서{" "}
                 <strong>
                   −{funnel.steps[funnel.biggestDropStep - 1].dropFromPrevPct.toFixed(0)}%
@@ -292,11 +292,11 @@ export default async function StatsPage({ searchParams }: StatsPageProps) {
                 감소 · 가장 큰 이탈
               </div>
             ) : posthogConfigured && funnel && funnel.totalEntries === 0 ? (
-              <div className="text-[0.78rem] text-v3-text-muted">
+              <div className="text-[calc(0.78rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">
                 펀널 진입 이벤트가 아직 없어요.
               </div>
             ) : !posthogConfigured ? null : funnel === null ? <Skeleton data-component="desktop_stats_page_grid_inner_panel-funnel_conversion_skeleton" className="h-6 w-full" /> : (
-              <div className="rounded-md border-l-[3px] border-green-500 bg-green-50 px-3 py-2 text-[0.78rem] text-green-700">
+              <div className="rounded-md border-l-[3px] border-green-500 bg-green-50 px-3 py-2 text-[calc(0.78rem*var(--glint-ui-text-scale,1))] text-green-700">
                 ✓ 전환율 {formatPct(funnel.conversionRate, 1)} · 단계별 이탈 안정적
               </div>
             )}
@@ -312,24 +312,24 @@ export default async function StatsPage({ searchParams }: StatsPageProps) {
           >
             <div className="grid grid-cols-3 gap-3">
               <div data-component="desktop_stats_page_grid_inner_panel-traffic-pv">
-                <div className="text-[0.65rem] font-medium text-v3-text-muted">페이지뷰</div>
-                <div className="text-[1.55rem] font-bold tabular-nums leading-none mt-1">
+                <div className="text-[calc(0.65rem*var(--glint-ui-text-scale,1))] font-medium text-v3-text-muted">페이지뷰</div>
+                <div className="text-[calc(1.55rem*var(--glint-ui-text-scale,1))] font-bold tabular-nums leading-none mt-1">
                   {!posthogConfigured ? "—" : traffic === null ? (
                     <Skeleton data-component="desktop_stats_page_grid_inner_panel-traffic-pv_value_skeleton" className="h-7 w-20" />
                   ) : traffic.today.pv.toLocaleString("ko-KR")}
                 </div>
               </div>
               <div data-component="desktop_stats_page_grid_inner_panel-traffic-unique">
-                <div className="text-[0.65rem] font-medium text-v3-text-muted">방문자</div>
-                <div className="text-[1.55rem] font-bold tabular-nums leading-none mt-1">
+                <div className="text-[calc(0.65rem*var(--glint-ui-text-scale,1))] font-medium text-v3-text-muted">방문자</div>
+                <div className="text-[calc(1.55rem*var(--glint-ui-text-scale,1))] font-bold tabular-nums leading-none mt-1">
                   {!posthogConfigured ? "—" : traffic === null ? (
                     <Skeleton data-component="desktop_stats_page_grid_inner_panel-traffic-unique_value_skeleton" className="h-7 w-20" />
                   ) : traffic.today.unique.toLocaleString("ko-KR")}
                 </div>
               </div>
               <div data-component="desktop_stats_page_grid_inner_panel-traffic-session">
-                <div className="text-[0.65rem] font-medium text-v3-text-muted">평균 방문 시간</div>
-                <div className="text-[1.55rem] font-bold tabular-nums leading-none mt-1">
+                <div className="text-[calc(0.65rem*var(--glint-ui-text-scale,1))] font-medium text-v3-text-muted">평균 방문 시간</div>
+                <div className="text-[calc(1.55rem*var(--glint-ui-text-scale,1))] font-bold tabular-nums leading-none mt-1">
                   {!posthogConfigured ? "—" : traffic === null ? (
                     <Skeleton data-component="desktop_stats_page_grid_inner_panel-traffic-session_value_skeleton" className="h-7 w-20" />
                   ) : traffic.selectedRange.total.pv === 0 ? "—" : `${Math.floor(traffic.selectedRange.avgSessionSeconds / 60)}:${String(Math.round(traffic.selectedRange.avgSessionSeconds % 60)).padStart(2, "0")}`}
@@ -337,7 +337,7 @@ export default async function StatsPage({ searchParams }: StatsPageProps) {
               </div>
             </div>
             <div>
-              <div className="text-[0.62rem] font-bold uppercase tracking-wider text-v3-text-muted mb-1.5">
+              <div className="text-[calc(0.62rem*var(--glint-ui-text-scale,1))] font-bold uppercase tracking-wider text-v3-text-muted mb-1.5">
                 인기 페이지
               </div>
               <div data-component="desktop_stats_page_grid_inner_panel-traffic-top-pages">
@@ -346,12 +346,12 @@ export default async function StatsPage({ searchParams }: StatsPageProps) {
                 ) : topPages === null ? (
                   <Skeleton data-component="desktop_stats_page_grid_inner_panel-traffic-top-pages_skeleton" className="h-32 w-full" />
                 ) : topPages.length === 0 ? (
-                  <div className="py-2 text-[0.75rem] text-v3-text-muted">데이터 없음</div>
+                  <div className="py-2 text-[calc(0.75rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">데이터 없음</div>
                 ) : (
                   topPages.map((p) => (
                     <div
                       key={p.path}
-                      className="flex justify-between items-center py-1.5 border-b border-v3-border last:border-0 text-[0.78rem]"
+                      className="flex justify-between items-center py-1.5 border-b border-v3-border last:border-0 text-[calc(0.78rem*var(--glint-ui-text-scale,1))]"
                     >
                       <span className="font-mono text-v3-text truncate mr-2">{p.path}</span>
                       <span className="font-semibold tabular-nums shrink-0">{p.pv}</span>
@@ -376,7 +376,7 @@ export default async function StatsPage({ searchParams }: StatsPageProps) {
                       style={{ width: `${desktop}%` }}
                     />
                   </div>
-                  <div className="mt-1.5 flex justify-between text-[0.7rem] text-v3-text-muted">
+                  <div className="mt-1.5 flex justify-between text-[calc(0.7rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">
                     <span>
                       <strong className="text-v3-text">Mobile</strong> {mobile.toFixed(0)}%
                     </span>

@@ -385,8 +385,8 @@ export default function ConsultationsPage() {
                                                 />
                                                 {previousConsultationDates.length > 0 ? (
                                                     <div data-component="desktop_consultations_page_detail-panel_info-card-2_consultations-phone-history" className="flex items-start gap-4 py-2.5 border-b border-v3-border last:border-b-0">
-                                                        <span className="shrink-0 text-[0.8rem] text-v3-text-muted">이전 상담</span>
-                                                        <span data-component="desktop_consultations_page_detail-panel_info-card-2_consultations-phone-history_values" className="ml-auto min-w-0 flex-1 text-[0.8rem] font-semibold text-v3-dark text-right">
+                                                        <span className="shrink-0 text-[calc(0.8rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">이전 상담</span>
+                                                        <span data-component="desktop_consultations_page_detail-panel_info-card-2_consultations-phone-history_values" className="ml-auto min-w-0 flex-1 text-[calc(0.8rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-dark text-right">
                                                             {previousConsultationDates.map((date) => (
                                                                 <span key={date} className="block">
                                                                     {date}

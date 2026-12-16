@@ -11,14 +11,14 @@ import { AppContentCard } from "@/components/ui/app-surface";
 import { SelectableItemFrame } from "@/components/ui/selectable-item";
 
 export const APP_FORM_CONTROL_CLASS_NAME =
-  "flex h-[calc(38px*var(--glint-ui-scale,1))] min-h-[calc(38px*var(--glint-ui-scale,1))] w-full rounded-[12px] border-[1.35px] border-input bg-white px-[calc(14px*var(--glint-ui-scale,1))] py-[calc(8px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-scale,1))] font-[Pretendard] font-medium text-v3-dark shadow-none outline-none transition-all focus-visible:border-v3-primary focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-v3-primary/10 disabled:cursor-not-allowed disabled:opacity-55";
+  "flex h-[calc(38px*var(--glint-ui-scale,1))] min-h-[calc(38px*var(--glint-ui-scale,1))] w-full rounded-[12px] border-[1.35px] border-input bg-white px-[calc(14px*var(--glint-ui-scale,1))] py-[calc(8px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] font-[Pretendard] font-medium text-v3-dark shadow-none outline-none transition-all focus-visible:border-v3-primary focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-v3-primary/10 disabled:cursor-not-allowed disabled:opacity-55";
 
 const FORM_SECTION_SOURCE_COMPONENT = "FormSection";
 const FORM_GRID_SOURCE_COMPONENT = "FormGrid";
 const FORM_FIELD_SOURCE_COMPONENT = "FormField";
 // The label's line box. The label-accessory slot is sized from the same
 // classes (1lh) so an inline message can never change the label row height.
-const FORM_FIELD_LABEL_LINE_BOX_CLASS_NAME = "text-[calc(12px*var(--glint-ui-scale,1))] leading-[1.3]";
+const FORM_FIELD_LABEL_LINE_BOX_CLASS_NAME = "text-[calc(12px*var(--glint-ui-text-scale,1))] leading-[1.3]";
 const FORM_TEXT_INPUT_SOURCE_COMPONENT = "FormTextInput";
 const FORM_TEXT_INPUT_WITH_SUFFIX_SOURCE_COMPONENT = "FormTextInputWithSuffix";
 const FORM_HELPER_TEXT_SOURCE_COMPONENT = "FormHelperText";
@@ -232,12 +232,12 @@ const FormTextInputWithSuffix = React.forwardRef<HTMLInputElement, FormTextInput
       <FormTextInput
         ref={ref}
         data-component={inputDataComponent ?? sub("input")}
-        className={cn("pr-[calc(38px*var(--v3-ui-scale,1))]", className)}
+        className={cn("pr-[calc(38px*var(--glint-ui-scale,1))]", className)}
         {...props}
       />
       <span
         data-component={suffixDataComponent ?? sub("suffix")}
-        className="pointer-events-none absolute right-[calc(14px*var(--v3-ui-scale,1))] top-1/2 -translate-y-1/2 text-[calc(12px*var(--v3-ui-scale,1))] font-semibold text-v3-text-muted"
+        className="pointer-events-none absolute right-[calc(14px*var(--glint-ui-scale,1))] top-1/2 -translate-y-1/2 text-[calc(12px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted"
       >
         {suffix}
       </span>
@@ -265,8 +265,8 @@ function FormHelperText({
       data-source-component={FORM_HELPER_TEXT_SOURCE_COMPONENT}
       className={cn(
         tone === "error"
-          ? "text-[calc(12px*var(--glint-ui-scale,1))] font-bold leading-[1.35] text-v3-burgundy"
-          : "-mt-0.5 m-0 text-[calc(11.2px*var(--glint-ui-scale,1))] font-semibold leading-[1.45] text-v3-text-muted",
+          ? "text-[calc(12px*var(--glint-ui-text-scale,1))] font-bold leading-[1.35] text-v3-burgundy"
+          : "-mt-0.5 m-0 text-[calc(11.2px*var(--glint-ui-text-scale,1))] font-semibold leading-[1.45] text-v3-text-muted",
         className,
       )}
     />
@@ -326,7 +326,7 @@ function FormNativeSelect({
       <select
         data-component={selectDataComponent ?? sub("select")}
         className={cn(
-          "box-border h-[calc(38px*var(--glint-ui-scale,1))] min-h-[calc(38px*var(--glint-ui-scale,1))] w-full appearance-none rounded-[12px] border-[1.35px] border-input bg-white px-[calc(14px*var(--glint-ui-scale,1))] pr-[calc(44px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-scale,1))] font-[Pretendard] font-medium leading-[1.2] text-v3-dark outline-none focus:border-v3-primary focus:ring-[3px] focus:ring-inset focus:ring-v3-primary/10 disabled:cursor-not-allowed disabled:opacity-55",
+          "box-border h-[calc(38px*var(--glint-ui-scale,1))] min-h-[calc(38px*var(--glint-ui-scale,1))] w-full appearance-none rounded-[12px] border-[1.35px] border-input bg-white px-[calc(14px*var(--glint-ui-scale,1))] pr-[calc(44px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] font-[Pretendard] font-medium leading-[1.2] text-v3-dark outline-none focus:border-v3-primary focus:ring-[3px] focus:ring-inset focus:ring-v3-primary/10 disabled:cursor-not-allowed disabled:opacity-55",
           value === "" && "text-v3-text-muted/45 font-normal",
           className,
         )}
@@ -389,7 +389,7 @@ function FormChip({
         data-source-component={FORM_CHIP_SOURCE_COMPONENT}
         data-selected={selected}
         className={cn(
-          "min-h-[calc(34px*var(--glint-ui-scale,1))] rounded-full px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(7px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-scale,1))] font-extrabold leading-none text-v3-text-muted disabled:cursor-not-allowed disabled:opacity-55",
+          "min-h-[calc(34px*var(--glint-ui-scale,1))] rounded-full px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(7px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] font-extrabold leading-none text-v3-text-muted disabled:cursor-not-allowed disabled:opacity-55",
           selected && "text-v3-primary",
           className,
         )}
@@ -451,14 +451,14 @@ function FormSwitchRow({
       <div data-component={copyDataComponent ?? sub("copy")}>
         <strong
           data-component={titleDataComponent ?? sub("title")}
-          className="block text-[calc(12px*var(--glint-ui-scale,1))] font-bold leading-[1.3] text-v3-dark"
+          className="block text-[calc(12px*var(--glint-ui-text-scale,1))] font-bold leading-[1.3] text-v3-dark"
         >
           {title}
         </strong>
         {description ? (
           <span
             data-component={descriptionDataComponent ?? sub("description")}
-            className="mt-[calc(3px*var(--glint-ui-scale,1))] block text-[calc(11.2px*var(--glint-ui-scale,1))] font-semibold leading-[1.35] text-v3-text-muted"
+            className="mt-[calc(3px*var(--glint-ui-scale,1))] block text-[calc(11.2px*var(--glint-ui-text-scale,1))] font-semibold leading-[1.35] text-v3-text-muted"
           >
             {description}
           </span>
@@ -525,14 +525,14 @@ function FormSwitchGroupRow({
       <div data-component={sub("copy")} className="min-w-0">
         <strong
           data-component={sub("title")}
-          className="block text-[calc(12px*var(--glint-ui-scale,1))] font-bold leading-[1.3] text-v3-dark"
+          className="block text-[calc(12px*var(--glint-ui-text-scale,1))] font-bold leading-[1.3] text-v3-dark"
         >
           {title}
         </strong>
         {description ? (
           <span
             data-component={sub("description")}
-            className="mt-[calc(3px*var(--glint-ui-scale,1))] block text-[calc(11.2px*var(--glint-ui-scale,1))] font-semibold leading-[1.35] text-v3-text-muted"
+            className="mt-[calc(3px*var(--glint-ui-scale,1))] block text-[calc(11.2px*var(--glint-ui-text-scale,1))] font-semibold leading-[1.35] text-v3-text-muted"
           >
             {description}
           </span>

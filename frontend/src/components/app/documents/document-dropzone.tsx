@@ -41,10 +41,10 @@ const INLINE_PREVIEW_IMAGE_MIME_TYPES = new Set([
   "image/webp",
 ]);
 const DOCUMENT_FIELD_LABEL_CLASS_NAME =
-  "text-[0.72rem] font-semibold uppercase tracking-[0.08em] text-v3-text-muted";
+  "text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold uppercase tracking-[0.08em] text-v3-text-muted";
 const DOCUMENT_UPLOAD_CARD_CLASS_NAME = "rounded-[20px] bg-v3-dim-white p-5";
 const DOCUMENT_TEXTAREA_CLASS_NAME =
-  "min-h-[calc(72px*var(--glint-ui-scale,1))] rounded-[16px] border-[1.5px] border-v3-border bg-white px-4 py-3 text-[0.85rem] text-v3-dark shadow-none transition-all focus-visible:border-v3-primary focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:shadow-[0_0_0_3px_hsla(214,100%,34%,0.08)]";
+  "min-h-[calc(72px*var(--glint-ui-scale,1))] rounded-[16px] border-[1.5px] border-v3-border bg-white px-4 py-3 text-[calc(0.85rem*var(--glint-ui-text-scale,1))] text-v3-dark shadow-none transition-all focus-visible:border-v3-primary focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:shadow-[0_0_0_3px_hsla(214,100%,34%,0.08)]";
 const FILE_FORMAT_LABEL_OVERRIDES: Record<string, string> = {
   jpeg: "JPG",
 };
@@ -332,7 +332,7 @@ export function DocumentDropzone({
     >
       <div
         data-component={`${dataComponent}_visibility-notice`}
-        className="rounded-[16px] border border-v3-border bg-v3-primary-light px-4 py-3 text-[0.76rem] font-semibold leading-5 text-v3-primary"
+        className="rounded-[16px] border border-v3-border bg-v3-primary-light px-4 py-3 text-[calc(0.76rem*var(--glint-ui-text-scale,1))] font-semibold leading-5 text-v3-primary"
       >
         {capabilitiesError ? (
           <>
@@ -397,7 +397,7 @@ export function DocumentDropzone({
             <CloudUpload className="h-8 w-8 text-white" />
           </div>
           <div className="flex flex-col items-center gap-2">
-            <p className="text-[1rem] font-bold tracking-[-0.02em] text-v3-dark">
+            <p className="text-[calc(1rem*var(--glint-ui-text-scale,1))] font-bold tracking-[-0.02em] text-v3-dark">
               파일을 끌어다 놓거나 클릭해 선택하세요
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2">
@@ -405,7 +405,7 @@ export function DocumentDropzone({
                 <Badge
                   key={group.label}
                   variant="outline"
-                  className="border-v3-primary/20 bg-v3-primary-light px-3 py-1 text-[0.68rem] font-semibold text-v3-primary"
+                  className="border-v3-primary/20 bg-v3-primary-light px-3 py-1 text-[calc(0.68rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary"
                 >
                   {group.label} · {group.formats.join(" · ")}
                 </Badge>
@@ -415,19 +415,19 @@ export function DocumentDropzone({
           <div className="flex flex-wrap items-center justify-center gap-2">
             <Badge
               variant="outline"
-              className="border-v3-border bg-white/90 px-3 py-1 text-[0.68rem] font-semibold text-v3-text-muted"
+              className="border-v3-border bg-white/90 px-3 py-1 text-[calc(0.68rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted"
             >
               최대 {formatFileSizeLimit(filePolicy.maxFileSizeBytes)} · 한 번에 파일 1개
             </Badge>
           </div>
-          <p className="max-w-xl text-[0.74rem] leading-5 text-v3-text-muted">
+          <p className="max-w-xl text-[calc(0.74rem*var(--glint-ui-text-scale,1))] leading-5 text-v3-text-muted">
             PDF·이미지·한글은 화면에서 확인할 수 있고, 오피스·압축 파일은 안전하게 내려받아 확인합니다.
           </p>
           {capabilitiesReady && visibilityScope && <Badge
             data-component={`${dataComponent}_empty_scope-badge`}
             variant="outline"
             className={cn(
-              "border-v3-border bg-v3-dim-white px-3 py-1 text-[0.68rem] font-semibold",
+              "border-v3-border bg-v3-dim-white px-3 py-1 text-[calc(0.68rem*var(--glint-ui-text-scale,1))] font-semibold",
               visibilityScope === "all_branches"
                 ? "text-v3-primary"
                 : "text-v3-text-muted"
@@ -467,20 +467,20 @@ export function DocumentDropzone({
                   <Badge
                     variant="outline"
                     className={cn(
-                      "px-3 py-1 text-[0.68rem] font-semibold",
+                      "px-3 py-1 text-[calc(0.68rem*var(--glint-ui-text-scale,1))] font-semibold",
                       selectedFileTone.badge
                     )}
                   >
                     {getSelectedFileFormatLabel()}
                   </Badge>
-                  <span className="text-[0.72rem] font-medium text-v3-text-muted">
+                  <span className="text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-medium text-v3-text-muted">
                     {formatFileSize(selectedFile.size)}
                   </span>
                 </div>
-                <p className="mt-3 truncate text-[1rem] font-semibold text-v3-dark">
+                <p className="mt-3 truncate text-[calc(1rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-dark">
                   {selectedFile.name}
                 </p>
-                <p className="mt-1 text-[0.8rem] leading-6 text-v3-text-muted">
+                <p className="mt-1 text-[calc(0.8rem*var(--glint-ui-text-scale,1))] leading-6 text-v3-text-muted">
                   업로드 전에 문서명, 카테고리, 태그를 정리하면 이후 검색과 관리가 쉬워집니다.
                 </p>
               </div>
@@ -594,7 +594,7 @@ export function DocumentDropzone({
                           type="button"
                           onClick={() => !isLoading && handleDeleteTag(tag)}
                           data-component={`${dataComponent}_upload-form_details_tags-list_remove`}
-                          className="inline-flex items-center gap-1 rounded-full border border-v3-primary/20 bg-v3-primary-light px-3 py-1 text-[0.72rem] font-semibold text-v3-primary transition-colors hover:border-v3-primary/40 hover:bg-v3-primary-light/80"
+                          className="inline-flex items-center gap-1 rounded-full border border-v3-primary/20 bg-v3-primary-light px-3 py-1 text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary transition-colors hover:border-v3-primary/40 hover:bg-v3-primary-light/80"
                         >
                           #{tag}
                           <X className="h-3 w-3" />
@@ -628,7 +628,7 @@ export function DocumentDropzone({
                 <div className="rounded-[18px] bg-v3-dim-white px-4 py-4">
                   <div className="mb-2 flex items-center justify-between">
                     <LoadingState inline label="업로드 중" data-component={`${dataComponent}_upload-progress_loading`} size="sm" />
-                    <span className="text-[0.78rem] font-semibold text-v3-primary">
+                    <span className="text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary">
                       {Math.round(uploadProgress)}%
                     </span>
                   </div>

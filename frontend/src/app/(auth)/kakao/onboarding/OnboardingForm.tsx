@@ -26,8 +26,8 @@ import { appendSafeReturnPath } from "@/lib/auth/safe-return-path";
 import { LinkVerificationStep } from "@/components/auth/link-verification-step";
 import { completeKakaoOnboarding, verifyKakaoLink } from "./actions";
 
-const PANEL_CLASS_NAME = "gap-5 !p-5 sm:!p-6 [&_[data-component='auth-kakao-onboarding-title']]:!text-[1.72rem] md:[&_[data-component='auth-kakao-onboarding-title']]:!text-[1.5rem] [&_[data-component='auth-kakao-onboarding-subtitle']]:!max-w-[34ch] [&_[data-component='auth-kakao-onboarding-subtitle']]:!text-[0.82rem] md:[&_[data-component='auth-kakao-onboarding-subtitle']]:!text-[0.76rem]";
-const PRIMARY_BUTTON_CLASS_NAME = "h-10 px-5 gap-1.5 text-[0.72rem] md:text-[0.77rem] font-bold";
+const PANEL_CLASS_NAME = "gap-5 !p-5 sm:!p-6 [&_[data-component='auth-kakao-onboarding-title']]:!text-[calc(1.72rem*var(--glint-ui-text-scale,1))] md:[&_[data-component='auth-kakao-onboarding-title']]:!text-[calc(1.5rem*var(--glint-ui-text-scale,1))] [&_[data-component='auth-kakao-onboarding-subtitle']]:!max-w-[34ch] [&_[data-component='auth-kakao-onboarding-subtitle']]:!text-[calc(0.82rem*var(--glint-ui-text-scale,1))] md:[&_[data-component='auth-kakao-onboarding-subtitle']]:!text-[calc(0.76rem*var(--glint-ui-text-scale,1))]";
+const PRIMARY_BUTTON_CLASS_NAME = "h-10 px-5 gap-1.5 text-[calc(0.72rem*var(--glint-ui-text-scale,1))] md:text-[calc(0.77rem*var(--glint-ui-text-scale,1))] font-bold";
 
 interface OnboardingFormProps {
     email?: string;

@@ -242,7 +242,7 @@ export function FileStoragePage() {
                     title={doc.name}
                     subtitle={`${getCategoryLabel(doc)} · ${doc.visibilityScope === "all_branches" ? "모든 지점" : "현재 지점"}`}
                     status={
-                      <span className="whitespace-nowrap text-[calc(10.4px*var(--glint-ui-scale,1))] text-v3-text-muted">
+                      <span className="whitespace-nowrap text-[calc(10.4px*var(--glint-ui-text-scale,1))] text-v3-text-muted">
                         {formatDate(doc.createdAt)}
                       </span>
                     }
@@ -283,7 +283,7 @@ export function FileStoragePage() {
         >
           <DialogHeader className="shrink-0 flex-row items-start justify-between border-b border-v3-border bg-white p-6 text-left">
             <div data-component="desktop_files_page_upload-dialog_heading" className="flex min-w-0 flex-col items-start gap-2 pr-12">
-              <DialogTitle className="flex items-center gap-2 text-[1.35rem] font-bold tracking-[-0.02em] text-v3-dark">
+              <DialogTitle className="flex items-center gap-2 text-[calc(1.35rem*var(--glint-ui-text-scale,1))] font-bold tracking-[-0.02em] text-v3-dark">
                 <Upload className="h-5 w-5 text-v3-primary" />
                 파일 업로드
               </DialogTitle>
@@ -386,10 +386,10 @@ function FileDetail({ document: doc, getCategoryLabel, onPreview, onEdit, onDele
       title={doc.name}
       badges={
         <div data-component="desktop_files_page_split-layout_track_panel_detail-panel_header_title-group_title-row_visibility-badges" className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center rounded-[50px] px-3 py-1 text-[0.65rem] font-semibold bg-v3-primary-light text-v3-primary">
+          <span className="inline-flex items-center rounded-[50px] px-3 py-1 text-[calc(0.65rem*var(--glint-ui-text-scale,1))] font-semibold bg-v3-primary-light text-v3-primary">
             {getCategoryLabel(doc)}
           </span>
-          <span className="inline-flex items-center rounded-[50px] bg-v3-dim-white px-3 py-1 text-[0.65rem] font-semibold text-v3-text-muted">
+          <span className="inline-flex items-center rounded-[50px] bg-v3-dim-white px-3 py-1 text-[calc(0.65rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted">
             {doc.visibilityScope === "all_branches" ? "모든 지점 공개" : "현재 지점 전용"}
           </span>
         </div>
@@ -447,7 +447,7 @@ function FileDetail({ document: doc, getCategoryLabel, onPreview, onEdit, onDele
 
         {doc.description && (
           <InfoCard data-component="desktop_files_page_split-layout_track_panel_detail-panel_main_scroll-content_files-detail-content_info-card-2" title="설명">
-            <p className="text-[0.8rem] text-v3-text">{doc.description}</p>
+            <p className="text-[calc(0.8rem*var(--glint-ui-text-scale,1))] text-v3-text">{doc.description}</p>
           </InfoCard>
         )}
 
@@ -455,7 +455,7 @@ function FileDetail({ document: doc, getCategoryLabel, onPreview, onEdit, onDele
           <InfoCard data-component="desktop_files_page_split-layout_track_panel_detail-panel_main_scroll-content_files-detail-content_info-card-3" title="태그">
             <div data-component="desktop_files_page_split-layout_track_panel_detail-panel_main_scroll-content_files-detail-content_info-card-3_body_files-detail-tags" className="flex flex-wrap gap-2">
               {doc.tags.map(tag => (
-                <span key={tag} className="inline-flex items-center rounded-[50px] px-3 py-1 text-[0.65rem] font-semibold bg-v3-primary-light text-v3-primary">
+                <span key={tag} className="inline-flex items-center rounded-[50px] px-3 py-1 text-[calc(0.65rem*var(--glint-ui-text-scale,1))] font-semibold bg-v3-primary-light text-v3-primary">
                   {tag}
                 </span>
               ))}

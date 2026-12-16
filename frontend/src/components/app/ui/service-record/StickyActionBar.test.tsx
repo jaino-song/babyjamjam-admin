@@ -35,7 +35,7 @@ describe("StickyActionBar", () => {
       "[&_button]:min-w-0",
       "[&_button]:h-[calc(46px*var(--glint-ui-scale,1))]",
       "[&_button]:rounded-full",
-      "[&_button]:text-[calc(16px*var(--glint-ui-scale,1))]",
+      "[&_button]:text-[calc(16px*var(--glint-ui-text-scale,1))]",
       "px-[calc(16px*var(--glint-ui-scale,1))]",
     );
     expect(screen.getByRole("button", { name: "이전" })).toBeInTheDocument();

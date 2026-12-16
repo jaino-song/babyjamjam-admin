@@ -159,7 +159,7 @@ export function HolidaySettingsSection({ branchId, branchName }: HolidaySettings
               {branchName ? (
                 <span
                   data-slot="holiday-branch-pill"
-                  className="ml-2 rounded-full bg-v3-primary-light px-2 py-0.5 align-middle text-[11px] font-semibold text-v3-primary"
+                  className="ml-2 rounded-full bg-v3-primary-light px-2 py-0.5 align-middle text-[calc(11px*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary"
                 >
                   {branchName}
                 </span>

@@ -106,7 +106,7 @@ export function DayPageHead({
                 <div
                     data-component={child("body_date-chip")}
                     data-slot="datechip"
-                    className="inline-block min-w-0 rounded-full bg-v3-primary-light px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(4px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-scale,1))] font-bold text-v3-primary"
+                    className="inline-block min-w-0 rounded-full bg-v3-primary-light px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(4px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] font-bold text-v3-primary"
                 >
                     {day}회차{editing ? " · " : ""}
                     {editing
@@ -138,14 +138,14 @@ export function DayPageHead({
                     <div
                         data-component={child("body_service-date-readonly_value")}
                         data-slot="ro"
-                        className="flex h-[calc(38px*var(--glint-ui-scale,1))] items-center rounded-[13px] border-[1.35px] border-v3-border! bg-v3-dim-white px-[calc(14px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-scale,1))] text-v3-dark"
+                        className="flex h-[calc(38px*var(--glint-ui-scale,1))] items-center rounded-[13px] border-[1.35px] border-v3-border! bg-v3-dim-white px-[calc(14px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] text-v3-dark"
                     >
                         <b>{currentServiceDate}</b>
                     </div>
                 </div>
             )}
             <div data-slot="day-title-row" className="flex flex-wrap items-center justify-between gap-[calc(8px*var(--glint-ui-scale,1))]">
-                <div data-component={child("body_day-title")} className={titleBadge ? "text-[calc(20px*var(--glint-ui-scale,1))] leading-[calc(28px*var(--glint-ui-scale,1))] font-bold text-v3-dark" : "text-[calc(17px*var(--glint-ui-scale,1))] font-extrabold text-v3-dark"}>{title}</div>
+                <div data-component={child("body_day-title")} className={titleBadge ? "text-[calc(20px*var(--glint-ui-text-scale,1))] leading-[calc(28px*var(--glint-ui-text-scale,1))] font-bold text-v3-dark" : "text-[calc(17px*var(--glint-ui-text-scale,1))] font-extrabold text-v3-dark"}>{title}</div>
                 {titleBadge}
             </div>
             {children}

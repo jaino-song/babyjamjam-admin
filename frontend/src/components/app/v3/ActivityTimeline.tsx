@@ -54,8 +54,8 @@ export function ActivityTimeline({
             </div>
 
             <div className="flex flex-col justify-center min-w-0">
-              <span className="text-[0.8rem] text-v3-text">{item.text}</span>
-              <span className="text-[0.65rem] text-v3-text-muted">
+              <span className="text-[calc(0.8rem*var(--glint-ui-text-scale,1))] text-v3-text">{item.text}</span>
+              <span className="text-[calc(0.65rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">
                 {item.time}
               </span>
             </div>

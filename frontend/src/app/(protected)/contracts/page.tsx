@@ -1813,7 +1813,7 @@ export function ContractDetail({
         {
           label: "문서 ID",
           value: (
-            <span className="max-w-[calc(224px*var(--glint-ui-scale,1))] break-all font-mono text-[calc(12px*var(--glint-ui-scale,1))]">
+            <span className="max-w-[calc(224px*var(--glint-ui-scale,1))] break-all font-mono text-[calc(12px*var(--glint-ui-text-scale,1))]">
               {detailedDocument.id}
             </span>
           ),
@@ -1972,7 +1972,7 @@ export function ContractDetail({
       title={isServiceRecordDocument ? "제공기록지" : detailedDocument.document_name}
       badges={<StatusBadge status={statusType} label={statusLabel} />}
       subtitle={
-        <span className="flex flex-nowrap items-center gap-[calc(16px*var(--glint-ui-scale,1))] whitespace-nowrap text-[calc(12px*var(--glint-ui-scale,1))]">
+        <span className="flex flex-nowrap items-center gap-[calc(16px*var(--glint-ui-scale,1))] whitespace-nowrap text-[calc(12px*var(--glint-ui-text-scale,1))]">
           <span className="flex shrink-0 items-center gap-[calc(4px*var(--glint-ui-scale,1))]">
             <Calendar className="h-[calc(14px*var(--glint-ui-scale,1))] w-[calc(14px*var(--glint-ui-scale,1))] shrink-0" />
             발송일: {sentDateLabel}

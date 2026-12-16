@@ -59,7 +59,7 @@ describe.each([
     fireEvent.click(screen.getByRole("combobox", { name: label }));
     const play = screen.getByRole("button", { name: "수동 입력으로 진행" });
     expect(play).toHaveAttribute("data-size", "icon");
-    expect(play).toHaveClass("h-[calc(32px*var(--glint-ui-scale,1))]", "after:h-[calc(44px*var(--glint-ui-scale,1))]", "[&_svg]:size-3.5");
+    expect(play).toHaveClass("h-[calc(32px*var(--glint-ui-scale,1))]", "after:h-[calc(44px*var(--glint-ui-touch-scale,1))]", "[&_svg]:size-3.5");
     expect(play).toBeDisabled();
   });
 });

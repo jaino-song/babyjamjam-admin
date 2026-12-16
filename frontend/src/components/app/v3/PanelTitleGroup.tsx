@@ -78,7 +78,7 @@ export function PanelTitleGroup({
         ) : null}
       </div>
       {subtitle ? (
-        <p data-component={dataComponent ? `${dataComponent}_subtitle` : undefined} data-slot="panel-subtitle" className={cn("text-[calc(12.8px*var(--glint-ui-scale,1))] text-v3-text-muted", subtitleClassName)}>
+        <p data-component={dataComponent ? `${dataComponent}_subtitle` : undefined} data-slot="panel-subtitle" className={cn("text-[calc(12.8px*var(--glint-ui-text-scale,1))] text-v3-text-muted", subtitleClassName)}>
           {subtitle}
         </p>
       ) : null}
@@ -89,7 +89,7 @@ export function PanelTitleGroup({
           data-tone={noticeTone}
           role="status"
           className={cn(
-            "mt-[calc(6px*var(--glint-ui-scale,1))] flex items-center gap-[calc(6px*var(--glint-ui-scale,1))] text-[calc(12.8px*var(--glint-ui-scale,1))] leading-[1.4] [&>svg]:size-[calc(14px*var(--glint-ui-scale,1))] [&>svg]:shrink-0",
+            "mt-[calc(6px*var(--glint-ui-scale,1))] flex items-center gap-[calc(6px*var(--glint-ui-scale,1))] text-[calc(12.8px*var(--glint-ui-text-scale,1))] leading-[1.4] [&>svg]:size-[calc(14px*var(--glint-ui-scale,1))] [&>svg]:shrink-0",
             NOTICE_TONE_CLASS_NAME[noticeTone],
           )}
         >

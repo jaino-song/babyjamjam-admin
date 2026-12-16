@@ -16,7 +16,7 @@ function expectIconSize(button: HTMLElement) {
   expect(button).toHaveClass(
     "h-[calc(32px*var(--glint-ui-scale,1))]", "w-[calc(32px*var(--glint-ui-scale,1))]",
     "relative", "after:absolute", "after:content-['']",
-    "after:h-[calc(44px*var(--glint-ui-scale,1))]", "after:w-[calc(44px*var(--glint-ui-scale,1))]",
+    "after:h-[calc(44px*var(--glint-ui-touch-scale,1))]", "after:w-[calc(44px*var(--glint-ui-touch-scale,1))]",
   );
   expect(button).not.toHaveClass("h-8");
   expect(button).not.toHaveClass("w-8");

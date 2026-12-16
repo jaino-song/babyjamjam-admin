@@ -89,7 +89,7 @@ export function FooterNavigation({
         <div
           data-component={positionDataComponent}
           className={cn(
-            "justify-self-center text-[0.72rem] font-semibold text-v3-text-muted md:text-[0.77rem]",
+            "justify-self-center text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted md:text-[calc(0.77rem*var(--glint-ui-text-scale,1))]",
             positionClassName,
           )}
         >

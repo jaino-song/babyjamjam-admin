@@ -54,7 +54,7 @@ export function MobileInputField({
             id={messageId}
             aria-live="polite"
             className={cn(
-              "text-[0.7rem] font-semibold leading-none",
+              "text-[calc(0.7rem*var(--glint-ui-text-scale,1))] font-semibold leading-none",
               messageTone === "error" ? "text-v3-burgundy" : messageTone === "ok" ? "text-v3-green" : "text-v3-text-muted",
               messageClassName,
             )}

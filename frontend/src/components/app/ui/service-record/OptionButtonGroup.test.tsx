@@ -122,7 +122,7 @@ describe("OptionButtonGroup", () => {
     expect(button).toHaveClass(
       "min-h-[calc(36px*var(--glint-ui-scale,1))]",
       "rounded-[12px]",
-      "text-[calc(12.5px*var(--glint-ui-scale,1))]",
+      "text-[calc(12.5px*var(--glint-ui-text-scale,1))]",
     );
     expect(container.querySelector(`[data-component="${BASE}_option-0_indicator"]`)).toHaveClass("rounded-[5px]");
   });

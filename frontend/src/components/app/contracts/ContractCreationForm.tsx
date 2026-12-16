@@ -160,11 +160,11 @@ const parsePrice = (value: string | null | undefined): string => {
 };
 
 const COMPLETED_PILL =
-  "inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-v3-green-light border-[1.5px] border-[hsl(137,40%,85%)] text-[0.85rem] font-semibold text-v3-dark";
+  "inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-v3-green-light border-[1.5px] border-[hsl(137,40%,85%)] text-[calc(0.85rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-dark";
 
 const INPUT_CLS = "bg-white";
 
-const LABEL_CLS = "text-[calc(12px*var(--glint-ui-scale,1))] font-semibold leading-[1.3] text-v3-text-muted";
+const LABEL_CLS = "text-[calc(12px*var(--glint-ui-text-scale,1))] font-semibold leading-[1.3] text-v3-text-muted";
 const PANEL_GRID_CLASS_NAME =
   "grid w-full grid-cols-1 gap-[calc(16px*var(--glint-ui-scale,1))] pb-[calc(24px*var(--glint-ui-scale,1))] md:grid-cols-2";
 const PANEL_THREE_COLUMN_GRID_CLASS_NAME =
@@ -1493,7 +1493,7 @@ export const ContractCreationForm = ({
           variant="link"
           size="sm"
           data-component="desktop_contracts_creation_doc-type-field_status_error_retry"
-          className="ml-2 h-auto shrink-0 p-0 text-[calc(12px*var(--glint-ui-scale,1))]"
+          className="ml-2 h-auto shrink-0 p-0 text-[calc(12px*var(--glint-ui-text-scale,1))]"
           onClick={() => void refetchAreaTemplates()}
           disabled={isAreaTemplatesFetching}
         >

@@ -31,6 +31,16 @@
 - 그림자는 `shadow-card`, `shadow-popover` 등을, 컨트롤 높이는 `h-(--control-height-md)`처럼 `h-(--control-height-*)`를 사용한다.
 - 역할 스타일에 `rounded-[Npx]`, `text-[Npx]`를 쓰지 않는다. 컴포넌트 마이그레이션은 Phase 3에 예정되어 있으며, 현재 마이그레이션된 컴포넌트는 없다.
 
+## Desktop scale
+
+- 알맞은 디자인 토큰을 먼저 사용한다.
+- 임의 크기는 원래 px 또는 rem 단위를 유지해 `calc(<length>*var(--glint-ui-scale,1))`로 쓴다.
+- 글자 크기와 글줄 높이에는 `--glint-ui-text-scale`을 사용한다.
+- 보이지 않는 터치 영역에는 `--glint-ui-touch-scale`을 사용한다.
+- 고정 px·rem 크기는 2px 이하의 헤어라인과 border·ring·outline 두께에만 사용한다.
+- `--glint-ui-scale`은 읽기 전용으로 사용한다.
+- 모바일 앱에는 배율을 적용하지 않는다.
+
 ## Loading and icon buttons
 
 - 로딩은 글자 없이 Spinner만 표시한다. 버튼은 `Button loading loadingLabel="처리 중"`을 쓰고 idle children을 유지한다. `loadingLabel`(기본 `"처리 중"`)은 sr-only 안내이며, 로딩 중에는 버튼이 비활성화된다. `asChild`에서는 loading을 무시한다.

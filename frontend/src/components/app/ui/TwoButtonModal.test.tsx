@@ -35,13 +35,13 @@ describe("TwoButtonModal", () => {
     expect(header).not.toHaveClass("text-center", "sm:text-center", "pb-3");
     expect(title).toHaveClass(
       "text-center",
-      "text-[calc(16px*var(--v3-ui-scale,1))]",
-      "leading-[calc(24px*var(--v3-ui-scale,1))]",
+      "text-[calc(16px*var(--glint-ui-text-scale,1))]",
+      "leading-[calc(24px*var(--glint-ui-text-scale,1))]",
     );
     expect(description).toHaveClass("sr-only");
     expect(description).toHaveClass(
-      "text-[calc(12px*var(--v3-ui-scale,1))]",
-      "leading-[calc(20px*var(--v3-ui-scale,1))]",
+      "text-[calc(12px*var(--glint-ui-text-scale,1))]",
+      "leading-[calc(20px*var(--glint-ui-text-scale,1))]",
     );
     expect(description).toHaveClass("mt-0", "text-left");
     expect(description).not.toHaveClass("text-center", "w-fit", "mx-auto", "whitespace-pre-line");
@@ -177,7 +177,7 @@ describe("TwoButtonModal", () => {
     const description = screen.getByText("계약서 전자문서가 완료된 상태여서 전자문서는 변경할 수 없어요. 그래도 수정할까요?");
     expect(description).not.toHaveClass("sr-only", "text-center");
     expect(description).toHaveClass(
-      "text-[calc(12px*var(--v3-ui-scale,1))]",
+      "text-[calc(12px*var(--glint-ui-text-scale,1))]",
       "text-v3-text-muted",
       "text-left",
       "mx-auto",
@@ -267,8 +267,8 @@ describe("TwoButtonModal", () => {
     expect(title).toHaveClass("sr-only");
     expect(description).not.toHaveClass("sr-only", "text-left", "text-v3-text-muted", "whitespace-pre-line", "w-fit");
     expect(description).toHaveClass(
-      "text-[calc(12px*var(--v3-ui-scale,1))]",
-      "leading-[calc(20px*var(--v3-ui-scale,1))]",
+      "text-[calc(12px*var(--glint-ui-text-scale,1))]",
+      "leading-[calc(20px*var(--glint-ui-text-scale,1))]",
       "my-auto",
       "py-5",
       "text-center",

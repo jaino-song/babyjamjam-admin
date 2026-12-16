@@ -444,7 +444,7 @@ export function MessageHistoryDetailPanel({
             data-component={`${dataComponentPrefix}_detail-content_preview-card`}
             className="rounded-[18px] bg-v3-dim-white p-4"
           >
-            <p className="text-[0.75rem] font-semibold text-v3-text-muted">메시지 내용</p>
+            <p className="text-[calc(0.75rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted">메시지 내용</p>
             <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-v3-dark">{selectedRecord.messagePreview}</p>
           </div>
         </div>

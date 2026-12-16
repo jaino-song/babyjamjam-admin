@@ -682,7 +682,7 @@ export function ClientRegistrationWizard({
                                         variant="link"
                                         size="sm"
                                         data-component={`${WIZARD_BASE}_${EMPLOYEE_LOOKUP_ROW.id}-field_retry`}
-                                        className="h-auto shrink-0 p-0 text-[calc(12px*var(--glint-ui-scale,1))]"
+                                        className="h-auto shrink-0 p-0 text-[calc(12px*var(--glint-ui-text-scale,1))]"
                                         onClick={() => void handleEmployeeRetry()}
                                         disabled={isEmployeeRetrying}
                                         loading={isEmployeeRetrying}

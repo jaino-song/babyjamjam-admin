@@ -146,8 +146,8 @@ describe('VersionHistory', () => {
         'w-[calc(32px*var(--glint-ui-scale,1))]',
         'relative',
         'after:absolute',
-        'after:h-[calc(44px*var(--glint-ui-scale,1))]',
-        'after:w-[calc(44px*var(--glint-ui-scale,1))]',
+        'after:h-[calc(44px*var(--glint-ui-touch-scale,1))]',
+        'after:w-[calc(44px*var(--glint-ui-touch-scale,1))]',
       );
     }
   });

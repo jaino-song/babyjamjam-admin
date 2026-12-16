@@ -39,13 +39,13 @@ export function DocumentJobFailurePopup({
     >
       <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-v3-burgundy" aria-hidden="true" />
       <div data-slot="document-job-failure-popup-body" className="min-w-0">
-        <p data-slot="document-job-failure-popup-title" className="text-[calc(14px*var(--glint-ui-scale,1))] font-bold text-v3-dark">
+        <p data-slot="document-job-failure-popup-title" className="text-[calc(14px*var(--glint-ui-text-scale,1))] font-bold text-v3-dark">
           {title}
         </p>
         {description ? (
           <p
             data-slot="document-job-failure-popup-description"
-            className="mt-1 text-[calc(12px*var(--glint-ui-scale,1))] leading-relaxed text-v3-text-muted"
+            className="mt-1 text-[calc(12px*var(--glint-ui-text-scale,1))] leading-relaxed text-v3-text-muted"
           >
             {description}
           </p>

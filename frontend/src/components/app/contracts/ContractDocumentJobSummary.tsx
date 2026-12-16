@@ -28,7 +28,7 @@ export function ContractDocumentJobSummary({ job, "data-component": base }: Cont
         <h2 data-component={sub("heading_customer")} data-slot="job-detail-customer" className="text-base font-bold leading-6 break-words text-v3-dark">
           {job.clientName?.trim() || "고객 정보 확인 필요"}
         </h2>
-        <p data-component={sub("heading_type")} data-slot="job-detail-type" className="mt-0.5 text-[12.8px] leading-5 text-v3-text-muted">
+        <p data-component={sub("heading_type")} data-slot="job-detail-type" className="mt-0.5 text-[calc(12.8px*var(--glint-ui-text-scale,1))] leading-5 text-v3-text-muted">
           {documentJobOperationLabel(job)}
         </p>
       </div>

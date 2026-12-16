@@ -54,7 +54,7 @@ it.each(["", "invalid", "2026-02-30"])("labels today without a valid stored date
     const today = screen.getByRole("button", { name: "2026.11.11(수) 오늘" });
     const annotation = screen.getByText("오늘");
     expect(annotation).toHaveAttribute("data-component", `${props()["data-component"]}_calendar_days_day-11_annotation`);
-    expect(annotation).toHaveClass("text-v3-primary", "text-[calc(12px*var(--glint-ui-scale,1))]");
+    expect(annotation).toHaveClass("text-v3-primary", "text-[calc(12px*var(--glint-ui-text-scale,1))]");
     expect(today).toHaveAttribute("data-day-state", "available");
     expect(today).toBeEnabled();
     expect(today).toHaveClass("bg-white", "text-v3-dark", "border-[1.5px]", "border-v3-primary!");
@@ -133,9 +133,9 @@ it.each([
     expect(days).not.toHaveClass("min-h-0");
     expect(days?.style.maxHeight).toBe(cap);
     for (const day of sheet.querySelectorAll('[data-slot="calendar-day"]')) {
-        expect(day).toHaveClass("text-[calc(16px*var(--glint-ui-scale,1))]");
+        expect(day).toHaveClass("text-[calc(16px*var(--glint-ui-text-scale,1))]");
     }
-    expect(screen.getByText("현재")).toHaveClass("text-[calc(12px*var(--glint-ui-scale,1))]");
+    expect(screen.getByText("현재")).toHaveClass("text-[calc(12px*var(--glint-ui-text-scale,1))]");
 });
 
 it.each([{ startDate: null }, { endDate: null }])("hides the period without both case bounds (%j)", (bounds) => {

@@ -143,14 +143,14 @@ function HoverCard({
             </span>
             <span
               data-slot="title"
-              className="text-[13px] font-bold text-v3-text dark:text-popover-foreground"
+              className="text-[calc(13px*var(--glint-ui-text-scale,1))] font-bold text-v3-text dark:text-popover-foreground"
             >
               {title}
             </span>
           </div>
           <p
             data-slot="description"
-            className="mt-1.5 ml-[27px] text-[12.5px] leading-[1.55] text-v3-text-muted dark:text-muted-foreground [&_b]:font-semibold [&_b]:text-v3-text dark:[&_b]:text-popover-foreground"
+            className="mt-1.5 ml-[27px] text-[calc(12.5px*var(--glint-ui-text-scale,1))] leading-[1.55] text-v3-text-muted dark:text-muted-foreground [&_b]:font-semibold [&_b]:text-v3-text dark:[&_b]:text-popover-foreground"
           >
             {description}
           </p>
@@ -158,7 +158,7 @@ function HoverCard({
             <Link
               data-slot="action"
               href={action.href}
-              className="mt-[9px] ml-[27px] inline-block text-[12.5px] font-semibold text-v3-primary hover:underline"
+              className="mt-[9px] ml-[27px] inline-block text-[calc(12.5px*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary hover:underline"
             >
               {action.label}
             </Link>

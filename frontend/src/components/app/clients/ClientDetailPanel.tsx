@@ -427,7 +427,7 @@ function ClientMessageHistoryList({
                                     </MessageStatusBadge>
                                     <span
                                         data-component={`${dataComponentPrefix}_history-list_item_date`}
-                                        className="whitespace-nowrap text-[calc(10.4px*var(--glint-ui-scale,1))] text-v3-text-muted"
+                                        className="whitespace-nowrap text-[calc(10.4px*var(--glint-ui-text-scale,1))] text-v3-text-muted"
                                     >
                                         {formatMessageHistoryDate(normalizedRecord.sentAt)}
                                     </span>
@@ -444,7 +444,7 @@ function ClientMessageHistoryList({
                 >
                     <p
                         data-component={`${dataComponentPrefix}_history-list_truncated_notice`}
-                        className="m-0 text-center text-[calc(11.2px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted"
+                        className="m-0 text-center text-[calc(11.2px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted"
                     >
                         최근 발송 기록만 표시하고 있어요
                     </p>
@@ -570,7 +570,7 @@ function ClientUpcomingMessageList({
             >
                 <p
                     data-component={`${sectionPrefix}_error_message`}
-                    className="m-0 text-[calc(12px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted"
+                    className="m-0 text-[calc(12px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted"
                 >
                     예정된 자동 메시지를 불러오지 못했어요
                 </p>
@@ -737,7 +737,7 @@ function ClientContractLinkConfirmations({
             {entries.length > 0 ? (
                 <p
                     data-component={`${base}-count`}
-                    className="px-1 text-[calc(12px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted"
+                    className="px-1 text-[calc(12px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted"
                 >
                     확인 필요 계약서 {entries.length}건
                 </p>
@@ -1850,7 +1850,7 @@ function ClientDetailPanelBody({
                                         <div
                                             data-component={`${dataComponentPrefix}_content_messages_zone-upcoming_label`}
                                             data-slot="message-zone-label"
-                                            className="flex items-center gap-2 px-1 pb-2 pt-1 text-[calc(11.2px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted"
+                                            className="flex items-center gap-2 px-1 pb-2 pt-1 text-[calc(11.2px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted"
                                         >
                                             예정된 자동 메시지
                                         </div>
@@ -1878,7 +1878,7 @@ function ClientDetailPanelBody({
                                         <div
                                             data-component={`${dataComponentPrefix}_content_messages_zone-past_label`}
                                             data-slot="message-zone-label"
-                                            className="flex items-center gap-2 px-1 pb-2 pt-1 text-[calc(11.2px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted"
+                                            className="flex items-center gap-2 px-1 pb-2 pt-1 text-[calc(11.2px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted"
                                         >
                                             발송 기록
                                         </div>

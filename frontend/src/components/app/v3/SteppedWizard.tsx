@@ -35,7 +35,7 @@ export interface SteppedWizardProps {
 }
 
 const STEPPED_WIZARD_CARD_CLASS_NAME =
-  "gap-5 !p-5 sm:!p-6 [&_[data-component='stepped-wizard-title']]:!text-[1.72rem] md:[&_[data-component='stepped-wizard-title']]:!text-[1.5rem] [&_[data-component='stepped-wizard-subtitle']]:!max-w-[30ch] [&_[data-component='stepped-wizard-subtitle']]:!text-[0.82rem] md:[&_[data-component='stepped-wizard-subtitle']]:!text-[0.76rem]";
+  "gap-5 !p-5 sm:!p-6 [&_[data-component='stepped-wizard-title']]:!text-[calc(1.72rem*var(--glint-ui-text-scale,1))] md:[&_[data-component='stepped-wizard-title']]:!text-[calc(1.5rem*var(--glint-ui-text-scale,1))] [&_[data-component='stepped-wizard-subtitle']]:!max-w-[30ch] [&_[data-component='stepped-wizard-subtitle']]:!text-[calc(0.82rem*var(--glint-ui-text-scale,1))] md:[&_[data-component='stepped-wizard-subtitle']]:!text-[calc(0.76rem*var(--glint-ui-text-scale,1))]";
 
 function DesktopStepIndicator({
   steps,
@@ -66,7 +66,7 @@ function MobileStepIndicator({
   return (
     <div data-component="desktop_v3_stepped-wizard_stepper-mobile" className="md:hidden">
       <div data-component="desktop_v3_stepped-wizard_stepper-mobile_header" className="mb-2 flex items-center justify-end">
-        <span className="text-[0.7rem] font-semibold text-v3-text-muted">
+        <span className="text-[calc(0.7rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted">
           {currentStep + 1} / {steps.length} 단계
         </span>
       </div>
@@ -100,7 +100,7 @@ function CompletedStepSummary({
       <div className="hidden md:block bg-v3-green-light rounded-[18px] p-4 mb-6">
         <div
           className={cn(
-            "text-[0.7rem] uppercase tracking-[0.1em] text-v3-green font-semibold",
+            "text-[calc(0.7rem*var(--glint-ui-text-scale,1))] uppercase tracking-[0.1em] text-v3-green font-semibold",
             step.summary ? "mb-3" : undefined,
           )}
         >
@@ -120,12 +120,12 @@ function CompletedStepSummary({
               <Check className="w-3.5 h-3.5 text-white" strokeWidth={3} />
             </div>
             <div className="text-left">
-              <div className="text-[0.8rem] font-bold text-v3-dark">
+              <div className="text-[calc(0.8rem*var(--glint-ui-text-scale,1))] font-bold text-v3-dark">
                 {stepIndex + 1}단계: {step.label}
               </div>
             </div>
           </div>
-          <span className="text-[0.7rem] font-semibold text-v3-primary px-3 py-1.5 rounded-[10px] bg-v3-primary-light shrink-0">
+          <span className="text-[calc(0.7rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary px-3 py-1.5 rounded-[10px] bg-v3-primary-light shrink-0">
             수정
           </span>
         </button>
@@ -177,7 +177,7 @@ export function SteppedWizard({
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex items-center gap-1.5 text-[0.85rem] md:text-[0.85rem] text-[0.8rem] font-semibold text-v3-text-muted hover:text-v3-primary transition-colors mb-4 md:mb-6 self-start"
+          className="inline-flex items-center gap-1.5 text-[calc(0.85rem*var(--glint-ui-text-scale,1))] md:text-[calc(0.85rem*var(--glint-ui-text-scale,1))] text-[calc(0.8rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted hover:text-v3-primary transition-colors mb-4 md:mb-6 self-start"
         >
           {backLabel}
         </button>

@@ -161,7 +161,7 @@ export function ReviewStep({
                     titleBadge={<Badge
                         data-component={child("body_submitted-badge")}
                         variant="outline"
-                        className={`rounded-[50px] px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(4px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-scale,1))] font-semibold ${status.tone === "warning" ? "bg-status-warning border-status-warning-line! text-status-warning-fg" : status.tone === "success" ? "bg-status-success border-status-success-line! text-status-success-fg" : "bg-v3-primary-light border-v3-primary/20! text-v3-primary"}`}
+                        className={`rounded-[50px] px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(4px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] font-semibold ${status.tone === "warning" ? "bg-status-warning border-status-warning-line! text-status-warning-fg" : status.tone === "success" ? "bg-status-success border-status-success-line! text-status-success-fg" : "bg-v3-primary-light border-v3-primary/20! text-v3-primary"}`}
                     >{status.label}</Badge>}
                 />
                 <ReviewSection

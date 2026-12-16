@@ -24,7 +24,7 @@ describe("Select Component", () => {
     expect(trigger).toHaveClass("rounded-[12px]");
     expect(trigger).toHaveClass("border-[1.35px]");
     expect(trigger).toHaveClass("border-input");
-    expect(trigger).toHaveClass("text-[calc(12px*var(--glint-ui-scale,1))]");
+    expect(trigger).toHaveClass("text-[calc(12px*var(--glint-ui-text-scale,1))]");
     expect(trigger).toHaveClass("focus-visible:ring-[3px]");
   });
 

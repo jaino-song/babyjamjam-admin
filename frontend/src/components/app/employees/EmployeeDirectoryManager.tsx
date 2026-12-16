@@ -125,7 +125,7 @@ function mergeConfirmedFormFields(
 
 function getOpenToNextWorkBadge(openToNextWork: boolean) {
     return (
-        <StatusPill variant={openToNextWork ? "success" : "neutral"} size="sm" className="px-2.5 py-0.5 text-[0.6rem]">
+        <StatusPill variant={openToNextWork ? "success" : "neutral"} size="sm" className="px-2.5 py-0.5 text-[calc(0.6rem*var(--glint-ui-text-scale,1))]">
             {OPEN_TO_NEXT_WORK_LABELS[openToNextWork ? "true" : "false"]}
         </StatusPill>
     );
@@ -401,7 +401,7 @@ export function EmployeeDirectoryManager({ dataComponent }: { dataComponent: str
                             label="제공인력 추가"
                             onClick={handleAddNew}
                             data-component={`${dataComponent}_split-layout_list-panel_employees-header-add`}
-                            className="text-[calc(12px*var(--glint-ui-scale,1))]"
+                            className="text-[calc(12px*var(--glint-ui-text-scale,1))]"
                         />
                     }
                     emptyState={!isLoading && !isError && employees.length === 0 ? (

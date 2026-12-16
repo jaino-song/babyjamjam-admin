@@ -20,11 +20,11 @@ export const APP_FORM_DIALOG_CONTENT_CLASS_NAME =
   "h-[90vh] max-h-[calc(100vh-1.5rem)] w-[min(720px,calc(100vw-1.5rem))] max-w-[720px] grid-rows-[auto_minmax(0,1fr)_auto]";
 export const APP_DIALOG_HEADER_CLASS_NAME = "border-b border-v3-border bg-white p-4 text-left";
 export const APP_DIALOG_HEADER_ROW_CLASS_NAME = "flex items-center justify-between gap-4";
-export const APP_DIALOG_TITLE_CLASS_NAME = "text-[calc(16px*var(--glint-ui-scale,1))] font-bold text-v3-dark";
+export const APP_DIALOG_TITLE_CLASS_NAME = "text-[calc(16px*var(--glint-ui-text-scale,1))] font-bold text-v3-dark";
 export const APP_DIALOG_DESCRIPTION_CLASS_NAME =
-  "mt-[calc(6px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-scale,1))] leading-[calc(20px*var(--glint-ui-scale,1))] text-v3-text-muted";
+  "mt-[calc(6px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] leading-[calc(20px*var(--glint-ui-text-scale,1))] text-v3-text-muted";
 export const APP_DIALOG_EYEBROW_CLASS_NAME =
-  "mb-[calc(12px*var(--glint-ui-scale,1))] inline-flex items-center rounded-full bg-white/80 px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(4px*var(--glint-ui-scale,1))] text-[calc(10.88px*var(--glint-ui-scale,1))] font-semibold uppercase tracking-[0.12em] text-v3-primary shadow-sm";
+  "mb-[calc(12px*var(--glint-ui-scale,1))] inline-flex items-center rounded-full bg-white/80 px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(4px*var(--glint-ui-scale,1))] text-[calc(10.88px*var(--glint-ui-text-scale,1))] font-semibold uppercase tracking-[0.12em] text-v3-primary shadow-sm";
 export const APP_DIALOG_BODY_CLASS_NAME = "min-h-0 space-y-5 overflow-y-auto px-6 py-6";
 export const APP_DIALOG_FOOTER_CLASS_NAME = "border-t border-v3-border bg-white p-4 sm:justify-end";
 export const APP_DIALOG_INLINE_CLOSE_BUTTON_CLASS_NAME =
@@ -41,11 +41,11 @@ export const APP_CONTENT_CARD_MUTED_CLASS_NAME =
 export const APP_CONTENT_CARD_OUTLINED_CLASS_NAME =
   "rounded-[16px] border border-v3-border/70 bg-white p-[calc(16px*var(--glint-ui-scale,1))]";
 export const APP_CONTENT_CARD_TITLE_CLASS_NAME =
-  "m-0 text-[calc(12px*var(--glint-ui-scale,1))] font-bold leading-[1.3] text-v3-text";
+  "m-0 text-[calc(12px*var(--glint-ui-text-scale,1))] font-bold leading-[1.3] text-v3-text";
 export const APP_CONTENT_CARD_EYEBROW_TITLE_CLASS_NAME =
-  "m-0 text-[calc(12px*var(--glint-ui-scale,1))] font-semibold uppercase tracking-[0.1em] text-v3-text-muted";
+  "m-0 text-[calc(12px*var(--glint-ui-text-scale,1))] font-semibold uppercase tracking-[0.1em] text-v3-text-muted";
 export const APP_CONTENT_CARD_DESCRIPTION_CLASS_NAME =
-  "m-0 text-[calc(11.2px*var(--glint-ui-scale,1))] font-semibold leading-[1.4] text-v3-text-muted";
+  "m-0 text-[calc(11.2px*var(--glint-ui-text-scale,1))] font-semibold leading-[1.4] text-v3-text-muted";
 export const APP_CONTENT_CARD_BODY_CLASS_NAME = "grid gap-[calc(14px*var(--glint-ui-scale,1))]";
 export const APP_CONTENT_BODY_CARD_CLASS_NAME =
   "rounded-[18px] bg-white p-[calc(16px*var(--glint-ui-scale,1))]";

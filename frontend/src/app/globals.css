@@ -698,22 +698,25 @@
 
 html:has(main[data-glint-ui-scale-root]) {
   --glint-ui-scale: var(--glint-ui-viewport-scale, 1);
+  --glint-ui-text-min-scale: 0.875;
+  --glint-ui-text-scale: max(var(--glint-ui-scale), var(--glint-ui-text-min-scale));
+  --glint-ui-touch-scale: var(--glint-ui-scale);
 
   --spacing: calc(0.25rem * var(--glint-ui-scale));
 
-  --text-xs: calc(0.75rem * var(--glint-ui-scale));
-  --text-sm: calc(0.875rem * var(--glint-ui-scale));
-  --text-base: calc(1rem * var(--glint-ui-scale));
-  --text-lg: calc(1.125rem * var(--glint-ui-scale));
-  --text-xl: calc(1.25rem * var(--glint-ui-scale));
-  --text-2xl: calc(1.5rem * var(--glint-ui-scale));
-  --text-3xl: calc(1.875rem * var(--glint-ui-scale));
-  --text-4xl: calc(2.25rem * var(--glint-ui-scale));
-  --text-5xl: calc(3rem * var(--glint-ui-scale));
-  --text-6xl: calc(3.75rem * var(--glint-ui-scale));
-  --text-7xl: calc(4.5rem * var(--glint-ui-scale));
-  --text-8xl: calc(6rem * var(--glint-ui-scale));
-  --text-9xl: calc(8rem * var(--glint-ui-scale));
+  --text-xs: calc(0.75rem * var(--glint-ui-text-scale));
+  --text-sm: calc(0.875rem * var(--glint-ui-text-scale));
+  --text-base: calc(1rem * var(--glint-ui-text-scale));
+  --text-lg: calc(1.125rem * var(--glint-ui-text-scale));
+  --text-xl: calc(1.25rem * var(--glint-ui-text-scale));
+  --text-2xl: calc(1.5rem * var(--glint-ui-text-scale));
+  --text-3xl: calc(1.875rem * var(--glint-ui-text-scale));
+  --text-4xl: calc(2.25rem * var(--glint-ui-text-scale));
+  --text-5xl: calc(3rem * var(--glint-ui-text-scale));
+  --text-6xl: calc(3.75rem * var(--glint-ui-text-scale));
+  --text-7xl: calc(4.5rem * var(--glint-ui-text-scale));
+  --text-8xl: calc(6rem * var(--glint-ui-text-scale));
+  --text-9xl: calc(8rem * var(--glint-ui-text-scale));
 
   --container-3xs: calc(16rem * var(--glint-ui-scale));
   --container-2xs: calc(18rem * var(--glint-ui-scale));
@@ -746,34 +749,42 @@ html:has(main[data-glint-ui-scale-root]) {
   --radius-card-elevated: calc(20px * var(--glint-ui-scale));
   --radius-modal: calc(24px * var(--glint-ui-scale));
 
-  --text-badge: calc(10px * var(--glint-ui-scale));
-  --text-badge--line-height: calc(12px * var(--glint-ui-scale));
-  --text-caption: calc(11px * var(--glint-ui-scale));
-  --text-caption--line-height: calc(16px * var(--glint-ui-scale));
-  --text-label: calc(12px * var(--glint-ui-scale));
-  --text-label--line-height: calc(16px * var(--glint-ui-scale));
-  --text-body-sm: calc(13px * var(--glint-ui-scale));
-  --text-body-sm--line-height: calc(20px * var(--glint-ui-scale));
-  --text-body: calc(14px * var(--glint-ui-scale));
-  --text-body--line-height: calc(20px * var(--glint-ui-scale));
-  --text-title-panel: calc(18px * var(--glint-ui-scale));
-  --text-title-panel--line-height: calc(26px * var(--glint-ui-scale));
-  --text-title-detail: calc(20px * var(--glint-ui-scale));
-  --text-title-detail--line-height: calc(28px * var(--glint-ui-scale));
-  --text-stat: calc(24px * var(--glint-ui-scale));
-  --text-stat--line-height: calc(32px * var(--glint-ui-scale));
-  --text-title-page: calc(28px * var(--glint-ui-scale));
-  --text-title-page--line-height: calc(36px * var(--glint-ui-scale));
-  --text-input-touch: calc(16px * var(--glint-ui-scale));
-  --text-input-touch--line-height: calc(24px * var(--glint-ui-scale));
+  --text-badge: calc(10px * var(--glint-ui-text-scale));
+  --text-badge--line-height: calc(12px * var(--glint-ui-text-scale));
+  --text-caption: calc(11px * var(--glint-ui-text-scale));
+  --text-caption--line-height: calc(16px * var(--glint-ui-text-scale));
+  --text-label: calc(12px * var(--glint-ui-text-scale));
+  --text-label--line-height: calc(16px * var(--glint-ui-text-scale));
+  --text-body-sm: calc(13px * var(--glint-ui-text-scale));
+  --text-body-sm--line-height: calc(20px * var(--glint-ui-text-scale));
+  --text-body: calc(14px * var(--glint-ui-text-scale));
+  --text-body--line-height: calc(20px * var(--glint-ui-text-scale));
+  --text-title-panel: calc(18px * var(--glint-ui-text-scale));
+  --text-title-panel--line-height: calc(26px * var(--glint-ui-text-scale));
+  --text-title-detail: calc(20px * var(--glint-ui-text-scale));
+  --text-title-detail--line-height: calc(28px * var(--glint-ui-text-scale));
+  --text-stat: calc(24px * var(--glint-ui-text-scale));
+  --text-stat--line-height: calc(32px * var(--glint-ui-text-scale));
+  --text-title-page: calc(28px * var(--glint-ui-text-scale));
+  --text-title-page--line-height: calc(36px * var(--glint-ui-text-scale));
+  --text-input-touch: calc(16px * var(--glint-ui-text-scale));
+  --text-input-touch--line-height: calc(24px * var(--glint-ui-text-scale));
 
   --control-height-sm: calc(36px * var(--glint-ui-scale));
   --control-height-md: calc(40px * var(--glint-ui-scale));
-  --control-height-touch: calc(44px * var(--glint-ui-scale));
+  --control-height-touch: calc(44px * var(--glint-ui-touch-scale));
+}
+
+@media (pointer: coarse) {
+  html:has(main[data-glint-ui-scale-root]) {
+    --glint-ui-touch-scale: 1;
+    --text-input-touch: 16px;
+    --text-input-touch--line-height: 24px;
+  }
 }
 
 html:has(main[data-glint-ui-scale-root]) body {
-  font-size: calc(1rem * var(--glint-ui-scale));
+  font-size: calc(1rem * var(--glint-ui-text-scale));
 }
 
 /* V3: animate direct children of a container (used for page sections and SplitLayout). */

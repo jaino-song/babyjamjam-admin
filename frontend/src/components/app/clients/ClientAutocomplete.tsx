@@ -261,7 +261,7 @@ export function ClientAutocomplete({
     const labelElement = (
         <Label
             className={cn(
-                "shrink-0 whitespace-nowrap text-[calc(12px*var(--glint-ui-scale,1))] font-semibold leading-[1.3] text-v3-text-muted",
+                "shrink-0 whitespace-nowrap text-[calc(12px*var(--glint-ui-text-scale,1))] font-semibold leading-[1.3] text-v3-text-muted",
                 error && "text-destructive",
             )}
         >
@@ -277,7 +277,7 @@ export function ClientAutocomplete({
         >
             <div
                 data-component={`${dataComponent}_label-row`}
-                className="flex h-[1lh] min-w-0 items-center gap-2 text-[calc(12px*var(--glint-ui-scale,1))] leading-[1.3]"
+                className="flex h-[1lh] min-w-0 items-center gap-2 text-[calc(12px*var(--glint-ui-text-scale,1))] leading-[1.3]"
             >
                 {labelElement}
                 {slotMessage ? (
@@ -331,7 +331,7 @@ export function ClientAutocomplete({
                                         role="button"
                                         tabIndex={0}
                                         aria-label={clearLabel}
-                                        className="relative flex h-[calc(32px*var(--glint-ui-scale,1))] w-[calc(32px*var(--glint-ui-scale,1))] cursor-pointer items-center justify-center after:absolute after:left-1/2 after:top-1/2 after:h-[calc(44px*var(--glint-ui-scale,1))] after:w-[calc(44px*var(--glint-ui-scale,1))] after:-translate-x-1/2 after:-translate-y-1/2 after:content-[''] text-muted-foreground transition-colors hover:text-foreground"
+                                        className="relative flex h-[calc(32px*var(--glint-ui-scale,1))] w-[calc(32px*var(--glint-ui-scale,1))] cursor-pointer items-center justify-center after:absolute after:left-1/2 after:top-1/2 after:h-[calc(44px*var(--glint-ui-touch-scale,1))] after:w-[calc(44px*var(--glint-ui-touch-scale,1))] after:-translate-x-1/2 after:-translate-y-1/2 after:content-[''] text-muted-foreground transition-colors hover:text-foreground"
                                         onPointerDown={(event) => {
                                             event.preventDefault();
                                             event.stopPropagation();

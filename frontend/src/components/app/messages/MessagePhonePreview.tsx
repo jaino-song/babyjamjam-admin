@@ -39,7 +39,7 @@ export function MessagePhonePreview({
       <div data-component={component("preview-phone")} className="flex h-full min-h-0 min-w-0 w-full max-w-[320px]">
         <div data-component={component("preview-shell")} className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-[44px] border-[3px] border-gray-800 bg-gray-800">
           <div data-component={component("preview-statusbar")} className="flex shrink-0 items-center justify-between bg-gray-800 px-6 pt-3 pb-2">
-            <span className="text-[0.65rem] font-medium text-gray-400">{timeText}</span>
+            <span className="text-[calc(0.65rem*var(--glint-ui-text-scale,1))] font-medium text-gray-400">{timeText}</span>
             <div data-component={component("preview-status-icons")} className="flex items-center gap-1.5">
               <Signal className="h-3 w-3 text-gray-400" />
               <Wifi className="h-3 w-3 text-gray-400" />
@@ -53,7 +53,7 @@ export function MessagePhonePreview({
               <div data-component={component("preview-header-avatar")} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#FAE100]">
                 <MessageCircle className="h-4 w-4 text-[#3C1E1E]" />
               </div>
-              <span className="truncate text-[0.8rem] font-bold text-gray-900">{channelName}</span>
+              <span className="truncate text-[calc(0.8rem*var(--glint-ui-text-scale,1))] font-bold text-gray-900">{channelName}</span>
             </div>
           </div>
 
@@ -64,12 +64,12 @@ export function MessagePhonePreview({
                   <MessageCircle className="h-4 w-4 text-[#3C1E1E]" />
                 </div>
                 <div data-component={component("preview-message-content")} className="flex min-w-0 max-w-[85%] flex-col gap-1">
-                  <span className="truncate pl-1 text-[0.7rem] font-semibold text-gray-800">
+                  <span className="truncate pl-1 text-[calc(0.7rem*var(--glint-ui-text-scale,1))] font-semibold text-gray-800">
                     {templateName || "메시지 템플릿"}
                   </span>
                   <div data-component={component("preview-message-card")} className="overflow-hidden rounded-xl bg-white shadow-sm">
                     <div data-component={component("preview-message-text")} className="px-3.5 py-3">
-                      <pre className="break-all whitespace-pre-wrap font-sans text-[0.72rem] leading-relaxed text-gray-800">
+                      <pre className="break-all whitespace-pre-wrap font-sans text-[calc(0.72rem*var(--glint-ui-text-scale,1))] leading-relaxed text-gray-800">
                         {content}
                       </pre>
                     </div>
@@ -80,7 +80,7 @@ export function MessagePhonePreview({
                           <button
                             type="button"
                             key={`${buttonLabel}-${index}`}
-                            className="w-full border-b border-gray-100 py-2.5 text-center text-[0.72rem] font-medium text-[#4A90D9] transition-colors last:border-b-0 hover:bg-gray-50"
+                            className="w-full border-b border-gray-100 py-2.5 text-center text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-medium text-[#4A90D9] transition-colors last:border-b-0 hover:bg-gray-50"
                           >
                             {buttonLabel}
                           </button>
@@ -88,14 +88,14 @@ export function MessagePhonePreview({
                       </div>
                     ) : null}
                   </div>
-                  <span className="pl-1 text-[0.6rem] text-gray-600">{timeText}</span>
+                  <span className="pl-1 text-[calc(0.6rem*var(--glint-ui-text-scale,1))] text-gray-600">{timeText}</span>
                 </div>
               </div>
             ) : (
               <div data-component={component("preview-empty")} className="flex h-full min-h-0 items-center justify-center">
                 <div data-component={component("preview-empty-content")} className="text-center">
                   <MessageCircle className="mx-auto mb-2 h-8 w-8 text-gray-500/40" />
-                  <p className="text-[0.72rem] text-gray-600/70">
+                  <p className="text-[calc(0.72rem*var(--glint-ui-text-scale,1))] text-gray-600/70">
                     템플릿 내용을 입력하면
                     <br />
                     미리보기가 표시됩니다
@@ -106,7 +106,7 @@ export function MessagePhonePreview({
           </div>
 
           <div data-component={component("preview-inputbar")} className="flex shrink-0 items-center gap-2 bg-[#EFF2F6] px-3 py-2.5">
-            <div data-component={component("preview-input")} className="flex-1 rounded-full bg-white px-3.5 py-2 text-[0.7rem] text-gray-400">
+            <div data-component={component("preview-input")} className="flex-1 rounded-full bg-white px-3.5 py-2 text-[calc(0.7rem*var(--glint-ui-text-scale,1))] text-gray-400">
               메시지 입력
             </div>
             <div data-component={component("preview-send")} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#FAE100]">

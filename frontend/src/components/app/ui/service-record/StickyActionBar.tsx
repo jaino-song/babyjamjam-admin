@@ -35,7 +35,7 @@ export function StickyActionBar({
       aria-label={ariaLabel}
       className={cn(
         "sticky bottom-0 z-10 flex gap-[calc(8px*var(--glint-ui-scale,1))] border-t border-v3-border! bg-white px-[calc(16px*var(--glint-ui-scale,1))] pt-[calc(12px*var(--glint-ui-scale,1))] pb-[calc(12px*var(--glint-ui-scale,1)+env(safe-area-inset-bottom))]",
-        "[&_button]:min-w-0 [&_button]:flex-1 [&_button]:h-[calc(46px*var(--glint-ui-scale,1))] [&_button]:rounded-full [&_button]:text-[calc(16px*var(--glint-ui-scale,1))]",
+        "[&_button]:min-w-0 [&_button]:flex-1 [&_button]:h-[calc(46px*var(--glint-ui-scale,1))] [&_button]:rounded-full [&_button]:text-[calc(16px*var(--glint-ui-text-scale,1))]",
         className,
       )}
     >

@@ -108,7 +108,7 @@ export function ContractDocumentJobDetail({ job, onDocumentNavigate, onRecover, 
         </p>
       ) : null}
       <Card data-component={sub("info")} data-slot="job-info-card" className="rounded-[18px] border-0 bg-v3-dim-white p-4 shadow-none">
-        <h3 data-component={sub("info_title")} data-slot="job-info-title" className="mb-2 text-xs font-semibold leading-[18px] text-v3-text-muted">작업 정보</h3>
+        <h3 data-component={sub("info_title")} data-slot="job-info-title" className="mb-2 text-xs font-semibold leading-[calc(18px*var(--glint-ui-text-scale,1))] text-v3-text-muted">작업 정보</h3>
         {rows.map(([key, label, value]) => (
           <div key={key} data-component={sub(`info_${key}`)} data-slot="job-info-row" className="border-b border-v3-border last:border-b-0">
             <InfoRow data-component={sub(`info_${key}_content`)} label={label} value={<span className="break-words">{value}</span>} size="compact" className="border-0" />

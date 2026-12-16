@@ -59,7 +59,7 @@ export function SearchFilterBar({
       <div ref={dropdownRef} className="relative shrink-0">
         <button
           onClick={() => setIsOpen(!isOpen)}
-          className="flex items-center gap-1.5 text-[0.8rem] font-medium text-v3-text hover:text-v3-primary transition-colors whitespace-nowrap"
+          className="flex items-center gap-1.5 text-[calc(0.8rem*var(--glint-ui-text-scale,1))] font-medium text-v3-text hover:text-v3-primary transition-colors whitespace-nowrap"
         >
           <span className={activeOption?.value !== filterOptions[0]?.value ? "text-v3-primary" : ""}>
             {activeOption?.label || filterLabel}
@@ -79,7 +79,7 @@ export function SearchFilterBar({
                   onFilterChange(option.value);
                   setIsOpen(false);
                 }}
-                className={`w-full flex items-center justify-between px-4 py-2 text-[0.8rem] transition-colors ${
+                className={`w-full flex items-center justify-between px-4 py-2 text-[calc(0.8rem*var(--glint-ui-text-scale,1))] transition-colors ${
                   option.value === filterValue
                     ? "text-v3-primary font-semibold bg-v3-primary-light"
                     : "text-v3-text hover:bg-v3-dim-white"

@@ -150,7 +150,7 @@ export function TwoButtonModal({
             data-component={titleDataComponent ?? sub("title")}
             aria-label={titleAriaLabel}
             className={cn(
-              "break-keep [overflow-wrap:anywhere] text-center text-[calc(16px*var(--v3-ui-scale,1))] leading-[calc(24px*var(--v3-ui-scale,1))]",
+              "break-keep [overflow-wrap:anywhere] text-center text-[calc(16px*var(--glint-ui-text-scale,1))] leading-[calc(24px*var(--glint-ui-text-scale,1))]",
               isQuestion && "sr-only",
             )}
           >
@@ -159,7 +159,7 @@ export function TwoButtonModal({
           <DialogDescription
             data-component={descriptionDataComponent ?? sub("description")}
             className={cn(
-              "break-keep [overflow-wrap:anywhere] text-[calc(12px*var(--v3-ui-scale,1))] leading-[calc(20px*var(--v3-ui-scale,1))]",
+              "break-keep [overflow-wrap:anywhere] text-[calc(12px*var(--glint-ui-text-scale,1))] leading-[calc(20px*var(--glint-ui-text-scale,1))]",
               isQuestion
                 ? "my-auto py-5 text-center text-balance font-semibold text-v3-dark"
                 : "mt-0 text-left text-v3-text-muted",

@@ -2203,7 +2203,7 @@ describe("ClientServiceRecordsTab", () => {
         expect(resendButton).toHaveAttribute("data-variant", "positive");
         expect(overviewCards[2]).not.toHaveTextContent("기존 링크가 그대로 전송됩니다.");
         expect(overviewCards[0].querySelector(`[data-component="${TEST_COMPONENT}_overview-grid_status-card_row"] > span`)).toHaveClass(
-            "text-[calc(12px*var(--glint-ui-scale,1))]",
+            "text-[calc(12px*var(--glint-ui-text-scale,1))]",
         );
         expect(overviewCards[0].querySelector('[data-slot="status-badge"]')).not.toBeInTheDocument();
         expect(
@@ -2226,7 +2226,7 @@ describe("ClientServiceRecordsTab", () => {
         expect(sessionValues.length).toBeGreaterThan(0);
         sessionValues.forEach((value) => {
             expect(value).toHaveClass(
-                "text-[calc(12px*var(--glint-ui-scale,1))]",
+                "text-[calc(12px*var(--glint-ui-text-scale,1))]",
                 "font-medium",
                 "text-v3-dark",
             );

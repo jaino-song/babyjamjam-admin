@@ -18,14 +18,14 @@ describe("AppContentCard heading DOM", () => {
     data-component="desktop_clients_page_card_head_title-row"
   >
     <h2
-      class="m-0 text-[calc(12px*var(--glint-ui-scale,1))] font-bold leading-[1.3] text-v3-text"
+      class="m-0 text-[calc(12px*var(--glint-ui-text-scale,1))] font-bold leading-[1.3] text-v3-text"
       data-component="desktop_clients_page_card_head_title-row_title"
     >
       Title
     </h2>
   </div>
   <p
-    class="m-0 text-[calc(11.2px*var(--glint-ui-scale,1))] font-semibold leading-[1.4] text-v3-text-muted"
+    class="m-0 text-[calc(11.2px*var(--glint-ui-text-scale,1))] font-semibold leading-[1.4] text-v3-text-muted"
     data-component="desktop_clients_page_card_head_caption"
   >
     Description
@@ -46,7 +46,7 @@ describe("AppContentCard heading DOM", () => {
     data-component="desktop_clients_page_card_head_title-row"
   >
     <h2
-      class="m-0 text-[calc(12px*var(--glint-ui-scale,1))] font-bold leading-[1.3] text-v3-text"
+      class="m-0 text-[calc(12px*var(--glint-ui-text-scale,1))] font-bold leading-[1.3] text-v3-text"
       data-component="desktop_clients_page_card_head_title-row_title"
     >
       Title
@@ -83,7 +83,7 @@ describe("AppContentCard heading DOM", () => {
     data-component="desktop_clients_page_card_head_title-row"
   >
     <h3
-      class="m-0 text-[calc(12px*var(--glint-ui-scale,1))] font-semibold uppercase tracking-[0.1em] text-v3-text-muted title-class"
+      class="m-0 text-[calc(12px*var(--glint-ui-text-scale,1))] font-semibold uppercase tracking-[0.1em] text-v3-text-muted title-class"
       data-component="desktop_clients_page_card_title"
     >
       Title
@@ -93,7 +93,7 @@ describe("AppContentCard heading DOM", () => {
     </span>
   </div>
   <p
-    class="m-0 text-[calc(11.2px*var(--glint-ui-scale,1))] font-semibold leading-[1.4] text-v3-text-muted caption-class"
+    class="m-0 text-[calc(11.2px*var(--glint-ui-text-scale,1))] font-semibold leading-[1.4] text-v3-text-muted caption-class"
     data-component="desktop_clients_page_card_caption"
   >
     Description
@@ -114,7 +114,7 @@ describe("AppContentCard heading DOM", () => {
     data-component="desktop_clients_page_card_head_title-row"
   >
     <h3
-      class="m-0 text-[calc(12px*var(--glint-ui-scale,1))] font-bold leading-[1.3] text-v3-text"
+      class="m-0 text-[calc(12px*var(--glint-ui-text-scale,1))] font-bold leading-[1.3] text-v3-text"
       data-component="desktop_clients_page_card_head_title-row_title"
     >
       Title

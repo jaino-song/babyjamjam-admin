@@ -51,7 +51,7 @@ export function MiniBars({
         })}
       </div>
       {labels && labels.length > 0 && labels.length === values.length ? (
-        <div data-component={sub("axis")} data-slot="mini-bars-axis" className="mt-1.5 grid gap-1.5 text-[0.6rem] tabular-nums text-v3-text-muted" style={columns}>
+        <div data-component={sub("axis")} data-slot="mini-bars-axis" className="mt-1.5 grid gap-1.5 text-[calc(0.6rem*var(--glint-ui-text-scale,1))] tabular-nums text-v3-text-muted" style={columns}>
           {labels.map((label, index) => labelIndexes.has(index) ? (
             <span
               key={index}

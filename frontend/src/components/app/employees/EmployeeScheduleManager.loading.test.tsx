@@ -26,6 +26,6 @@ it("uses scaled 32/44 icon buttons for month navigation", () => {
   for (const name of ["이전 달", "다음 달"]) {
     const button = screen.getByRole("button", { name });
     expect(button).toHaveAttribute("data-size", "icon");
-    expect(button).toHaveClass("h-[calc(32px*var(--glint-ui-scale,1))]", "after:h-[calc(44px*var(--glint-ui-scale,1))]");
+    expect(button).toHaveClass("h-[calc(32px*var(--glint-ui-scale,1))]", "after:h-[calc(44px*var(--glint-ui-touch-scale,1))]");
   }
 });

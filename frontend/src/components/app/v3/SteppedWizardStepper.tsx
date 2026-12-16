@@ -48,7 +48,7 @@ export function SteppedWizardStepper({
                 <div
                   data-component="desktop_v3_stepped-wizard_stepper-desktop_item_step_circle"
                   className={cn(
-                    "flex h-[1.575rem] w-[1.575rem] items-center justify-center rounded-full text-[0.612rem] font-bold transition-all duration-300 will-change-transform",
+                    "flex h-[1.575rem] w-[1.575rem] items-center justify-center rounded-full text-[calc(0.612rem*var(--glint-ui-text-scale,1))] font-bold transition-all duration-300 will-change-transform",
                     isCompleted && "bg-v3-primary text-white shadow-[0_2px_8px_hsla(214,100%,34%,0.2)]",
                     isCurrent && "scale-110 bg-v3-primary text-white shadow-[0_2px_12px_hsla(214,100%,34%,0.3)]",
                     !isCompleted && !isCurrent && "border-2 border-v3-border bg-v3-dim-white text-v3-text-muted",
@@ -61,7 +61,7 @@ export function SteppedWizardStepper({
                 <span
                   data-component="desktop_v3_stepped-wizard_stepper-desktop_item_label"
                   className={cn(
-                    "block w-full text-center text-[0.535rem] font-semibold leading-none whitespace-normal transition-colors md:whitespace-nowrap",
+                    "block w-full text-center text-[calc(0.535rem*var(--glint-ui-text-scale,1))] font-semibold leading-none whitespace-normal transition-colors md:whitespace-nowrap",
                     (isCompleted || isCurrent) ? "text-v3-primary" : "text-v3-text-muted",
                   )}
                 >
