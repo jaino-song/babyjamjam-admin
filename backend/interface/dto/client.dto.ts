@@ -231,6 +231,10 @@ export class ClientEndDateChangeDecisionDto implements ClientEndDateChangeDecisi
 }
 
 export class UpdateClientDto extends ClientAllocationDto {
+    @IsOptional()
+    @IsBoolean()
+    confirmTermination?: boolean;
+
     @ValidateIf((_, value) => value !== undefined)
     @IsObject()
     @ValidateNested()
@@ -385,6 +389,10 @@ export class ClientEndDateChangePreviewDto {
  * DTO for terminating a client's service
  */
 export class TerminateServiceDto {
+    @IsOptional()
+    @IsBoolean()
+    confirmTermination?: boolean;
+
     @IsOptional()
     @IsString()
     reason?: string;

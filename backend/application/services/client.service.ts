@@ -1,5 +1,5 @@
 import { readBackfilledScalarHousehold } from "application/policies/baby-record-provenance.policy";
-import type { ClientEndDateChangeDecision } from "@babyjamjam/shared/types/service-record";
+import type { ClientEndDateChangeDecision, ClientTerminationPreview } from "@babyjamjam/shared/types/service-record";
 import type { StartDateChangeMode } from "@babyjamjam/shared/types/start-date-change";
 import { BadRequestException, ConflictException, Injectable, Inject, InternalServerErrorException, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
@@ -26,6 +26,7 @@ import { resolveEformsignDocDisplayStatus } from "application/utils/eformsign-do
 import { findMissingServiceRecordAlertsWithProgress } from "application/policies/missing-service-record-alert.policy";
 import { EformsignDocumentSnapshotService } from "application/services/eformsign-document-snapshot.service";
 import { ClientNoteService } from "application/services/client-note.service";
+import { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
 import {
     readContractInfoInTransaction,
     recordContractInfoChangeInTransaction,
@@ -357,6 +358,19 @@ export interface DashboardDue {
     totalPages: number;
 }
 
+const TERMINATION_UPDATE_OPTION_FIELDS = new Set([
+    "serviceStatus",
+    "confirmTermination",
+    "actorUserId",
+    "requireEndDateDecision",
+    "expectedEndDate",
+    "expectedServiceDays",
+    "expectedAllocationVersion",
+    "endDateChange",
+    "allowBusinessDayMismatch",
+    "startDateChangeMode",
+]);
+
 @Injectable()
 export class ClientService {
     private readonly logger = new Logger(ClientService.name);
@@ -388,6 +402,7 @@ export class ClientService {
         @Optional() private readonly clientNoteService?: ClientNoteService,
         @Optional() private readonly adminAudit?: AdminAuditEventWriter,
         @Optional() private readonly serviceRecordEndDateChangeService?: ServiceRecordEndDateChangeService,
+        @Optional() private readonly clientEndDateChangeService?: ClientEndDateChangeService,
     ) {}
 
     /**
@@ -1487,7 +1502,10 @@ export class ClientService {
         // only a fallback when the caller does not supply one.
         const duration = params.duration ?? derivedDuration ?? null;
         assertAllowedServiceStatus(params.serviceStatus);
-        // A new client may start in any status. 대기/진행/완료 are date-derived
+        if (params.serviceStatus === SERVICE_STATUS.TERMINATED) {
+            throw codeOnlyProblemException("CLIENT_SERVICE_STATUS_INVALID", { reason: "terminated_on_create" });
+        }
+        // 중단 cannot be chosen at creation. 대기/진행/완료 are date-derived
         // and only hold for a confirmed booking, so choosing one at creation
         // confirms the booking in the same create transaction. Contract
         // auto-registration sends a date-derived hint, not an admin's choice,
@@ -2332,6 +2350,7 @@ export class ClientService {
         dueDate?: string | null;
         birthDate?: string | null;
         serviceStatus?: string | null;
+        confirmTermination?: boolean;
         breastPump?: boolean;
         allowSaturdayService?: boolean;
         allowSundayService?: boolean;
@@ -2364,7 +2383,26 @@ export class ClientService {
     legacyRecordBinding?: { selection: LegacyRecordBinding; actor: ServiceRecordAdminActor }): Promise<ClientEntity & {
         serviceRecordFinalized: boolean;
         serviceRecordCompleted: boolean;
+        termination?: ClientTerminationPreview;
     }> {
+        const terminationRequested = params.serviceStatus === SERVICE_STATUS.TERMINATED;
+        // Classify a press before validating ordinary edit fields.
+        const terminationClient = terminationRequested ? await this.findClientByIdUsecase.execute(branchid, id) : null;
+        if (terminationClient && terminationClient.serviceStatus !== SERVICE_STATUS.TERMINATED) {
+            if (params.confirmTermination !== true) {
+                throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "termination_requires_confirmation" });
+            }
+            const hasOtherEdits = legacyRecordBinding !== undefined || Object.entries(params).some(
+                ([field, value]) => value !== undefined && !TERMINATION_UPDATE_OPTION_FIELDS.has(field),
+            );
+            if (hasOtherEdits) {
+                throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "termination_with_other_edits" });
+            }
+            // End-date, service-day and allocation guards are accepted without
+            // checking them here because the press changes no period, count or allocation.
+            return this.terminateService(branchid, id, undefined, params.actorUserId);
+        }
+
         // Keep invalid phone input from reaching lifecycle/provider work or a
         // transaction that could partially mutate schedule state.
         assertClientPhoneInput(params.phone);
@@ -2374,7 +2412,7 @@ export class ClientService {
         if (configured && params.voucherClient === false) allocationConflict("/voucherClient");
         assertAllocationStaffInput(params);
         // Get existing client
-        const existingClient = await this.findClientByIdUsecase.execute(branchid, id);
+        const existingClient = terminationRequested ? terminationClient : await this.findClientByIdUsecase.execute(branchid, id);
         if (!existingClient) {
             throw new NotFoundException(clientCodeOnlyProblemBody("RESOURCE_NOT_FOUND", "고객을 찾을 수 없습니다."));
         }
@@ -2401,6 +2439,7 @@ export class ClientService {
         const hasRequestedUpdate = Object.entries(params).some(
             ([field, value]) => field !== "expectedEndDate" && field !== "expectedServiceDays"
                 && field !== "endDateChange" && field !== "requireEndDateDecision"
+                && field !== "confirmTermination"
                 && !(decided && field === "actorUserId") && value !== undefined,
         );
         if (!hasRequestedUpdate) {
@@ -2693,6 +2732,9 @@ export class ClientService {
                     bookingConfirmedAt: currentClient.bookingConfirmedAt,
                 })
                 : undefined;
+            if (currentClient.serviceStatus !== SERVICE_STATUS.TERMINATED && savedServiceStatus === SERVICE_STATUS.TERMINATED) {
+                throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "termination_requires_confirmation" });
+            }
             const lockedDerivedDuration = deriveClientDuration(
                 lockedMergedServicePeriod.startDate,
                 lockedMergedServicePeriod.endDate,
@@ -2933,6 +2975,12 @@ export class ClientService {
             const requestedPeriod = handoverPeriod(currentSchedule?.startDate, startDate, endDate);
             if ((handoverNeeded || teamChanged || alignSchedule) && !startDateChangeDecision) {
                 await validateSchedule(alignment ?? (handoverNeeded || !currentSchedule ? requestedPeriod : currentSchedule));
+            }
+            if (currentClient.serviceStatus === SERVICE_STATUS.TERMINATED
+                && savedServiceStatus !== undefined && savedServiceStatus !== SERVICE_STATUS.TERMINATED) {
+                await this.resolvePendingTerminationInTransaction(
+                    transaction, scope, "reverted", { userId: params.actorUserId ?? null }, new Date(),
+                );
             }
             if (alignSchedule) {
                 await this.agentAutomationRecordStore?.appendScheduleWriteFence(transaction, {
@@ -3386,7 +3434,18 @@ export class ClientService {
         if (!updated) {
             throw new NotFoundException(clientCodeOnlyProblemBody("RESOURCE_NOT_FOUND", "고객을 찾을 수 없습니다."));
         }
-        return this.attachUpdatedClient(branchId, updated);
+        const answer = await this.attachUpdatedClient(branchId, updated);
+        if (this.clientEndDateChangeService) {
+            try {
+                const termination = await this.clientEndDateChangeService.previewTermination(
+                    branchId, clientId, { actorUserId, now: new Date() },
+                );
+                return Object.assign(answer, { termination });
+            } catch {
+                this.logger.warn(`Failed to read termination preview for client ${clientId}`);
+            }
+        }
+        return answer;
     }
 
     /** Close a pending marker under the caller's client write lock. */
@@ -3503,7 +3562,8 @@ export class ClientService {
             // waited on this lock cannot derive a replacement from a stale
             // preflight clock or an invented value.
             // The handover is dated by the Korean calendar day of that instant.
-            const replacementStartDate = this.kstCalendarDay(await this.transactionNow(transaction));
+            const now = await this.transactionNow(transaction);
+            const replacementStartDate = this.kstCalendarDay(now);
             const replacementEndDate = currentClient.endDate
                 && currentClient.endDate.getTime() >= replacementStartDate.getTime()
                 ? currentClient.endDate
@@ -3547,6 +3607,9 @@ export class ClientService {
                 replaced: false,
                 excludeScheduleId: currentSchedule?.id,
             });
+            if (currentClient.serviceStatus === SERVICE_STATUS.TERMINATED) {
+                await this.resolvePendingTerminationInTransaction(transaction, scope, "reverted", { userId: null }, now);
+            }
             const updateResult = await transaction.client.updateMany({
                 where: { id: clientId, branchId: branchid },
                 data: { serviceStatus: SERVICE_STATUS.REPLACEMENT_REQUESTED },
