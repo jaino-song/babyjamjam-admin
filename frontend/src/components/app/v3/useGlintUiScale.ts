@@ -1,13 +1,11 @@
 "use client";
 
-import type { CSSProperties } from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useLayoutEffect, useSyncExternalStore } from "react";
 
 const GLINT_UI_BASE_VIEWPORT_WIDTH = 1600;
 const GLINT_UI_MOBILE_BREAKPOINT = 768;
 const GLINT_UI_MIN_DESKTOP_SCALE = 0.765;
 const GLINT_UI_MAX_DESKTOP_SCALE = 0.99;
-const GLINT_UI_VIEWPORT_SCALE_CSS_VALUE = "var(--glint-ui-viewport-scale, 1)";
 // Page-zoom steps offered by Chrome/Edge and Safari. Firefox-only steps are left
 // out on purpose: every extra step makes it likelier that a docked DevTools pane
 // or browser side panel (which also widens outerWidth) is mistaken for zoom.
@@ -15,10 +13,6 @@ const BROWSER_ZOOM_LEVELS = [
   0.5, 0.63, 0.67, 0.75, 0.8, 0.85, 0.9, 1, 1.1, 1.15, 1.25, 1.5, 1.75, 2, 2.5, 3,
 ] as const;
 const BROWSER_ZOOM_MATCH_TOLERANCE = 0.015;
-
-export type GlintUiScaleStyle = CSSProperties & {
-  "--glint-ui-scale": string;
-};
 
 export function getGlintUiScaleForViewport(width: number, _height?: number): number {
   // Keep the second argument for existing callers while intentionally sizing from width only.
@@ -72,51 +66,53 @@ export function getGlintUiScaleForWindow(
   );
 }
 
-function getGlintUiViewportScaleValue(): string {
-  return String(getGlintUiScaleForWindow(window));
+let rootScale = 1;
+const scaleListeners = new Set<() => void>();
+
+function subscribeToScale(listener: () => void) {
+  scaleListeners.add(listener);
+  return () => {
+    scaleListeners.delete(listener);
+  };
 }
 
-function useStableGlintUiScaleValue(enabled: boolean): string {
-  const [scaleValue, setScaleValue] = useState(GLINT_UI_VIEWPORT_SCALE_CSS_VALUE);
+function publishScale(scale: number) {
+  if (rootScale === scale) return;
+  rootScale = scale;
+  for (const listener of scaleListeners) listener();
+}
 
-  useEffect(() => {
-    if (!enabled) {
-      return;
-    }
+export function useGlintUiScaleValue(): number {
+  return useSyncExternalStore(subscribeToScale, () => rootScale, () => 1);
+}
 
+export function useGlintUiScaleRoot(enabled: boolean): void {
+  useLayoutEffect(() => {
+    if (!enabled) return;
+
+    const { style } = document.documentElement;
+    const viewport = window.visualViewport;
     let animationFrameId = 0;
-
-    const updateViewportScale = () => {
+    const writeScale = () => {
+      const scale = getGlintUiScaleForWindow(window);
+      style.setProperty("--glint-ui-scale", String(scale));
+      publishScale(scale);
+    };
+    const queueScaleUpdate = () => {
       window.cancelAnimationFrame(animationFrameId);
-      animationFrameId = window.requestAnimationFrame(() => {
-        const nextScaleValue = getGlintUiViewportScaleValue();
-        setScaleValue((currentScaleValue) => currentScaleValue === nextScaleValue ? currentScaleValue : nextScaleValue);
-      });
+      animationFrameId = window.requestAnimationFrame(writeScale);
     };
 
-    updateViewportScale();
-    window.addEventListener("resize", updateViewportScale);
-    window.visualViewport?.addEventListener("resize", updateViewportScale);
+    writeScale();
+    window.addEventListener("resize", queueScaleUpdate);
+    viewport?.addEventListener("resize", queueScaleUpdate);
 
     return () => {
       window.cancelAnimationFrame(animationFrameId);
-      window.removeEventListener("resize", updateViewportScale);
-      window.visualViewport?.removeEventListener("resize", updateViewportScale);
+      window.removeEventListener("resize", queueScaleUpdate);
+      viewport?.removeEventListener("resize", queueScaleUpdate);
+      style.removeProperty("--glint-ui-scale");
+      publishScale(1);
     };
   }, [enabled]);
-
-  return enabled ? scaleValue : "1";
-}
-
-export function useGlintUiScaleStyle(enabled: boolean): GlintUiScaleStyle | undefined {
-  const scaleValue = useStableGlintUiScaleValue(enabled);
-
-  return useMemo<GlintUiScaleStyle | undefined>(
-    () => enabled
-      ? {
-          "--glint-ui-scale": scaleValue,
-        }
-      : undefined,
-    [enabled, scaleValue],
-  );
 }

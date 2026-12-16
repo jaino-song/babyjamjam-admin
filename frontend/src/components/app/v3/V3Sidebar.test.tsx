@@ -13,12 +13,12 @@ jest.mock("@/hooks/useConsultationInquiries", () => ({
 }));
 jest.mock("./SidebarNotifications", () => ({ SidebarNotifications: () => null }));
 jest.mock("./SidebarAccountMenu", () => ({ SidebarAccountMenu: () => null }));
-jest.mock("./useGlintUiScale", () => ({ useGlintUiScaleStyle: () => ({}) }));
 
 describe("V3Sidebar agent navigation", () => {
   it("renders the agent link directly after dashboard in the main group", () => {
     mockPathname = "/dashboard";
     render(<V3Sidebar />);
+    expect(screen.getByRole("complementary")).not.toHaveAttribute("style");
 
     const mainGroup = screen.getByRole("heading", { name: "메인" }).parentElement;
     if (!mainGroup) throw new Error("The main navigation group is missing");

@@ -249,7 +249,7 @@ export function DetailPanel({
         data-component={`${dataComponent}_main`}
         data-slot="detail-panel-main"
         className={cn(
-          "glint-ui-scale-scope relative flex min-h-0 flex-1 flex-col",
+          "relative flex min-h-0 flex-1 flex-col",
           shouldAnimateMain && "animate-v3-slide-up",
         )}
       >

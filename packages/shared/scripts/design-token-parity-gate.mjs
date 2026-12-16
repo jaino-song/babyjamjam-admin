@@ -21,16 +21,14 @@ const TAILWIND_THEME = "tailwindcss/theme.css";
 const APP_ROLE_IMPORT = "@babyjamjam/shared/tokens/roles.css";
 const COLOR_BLOCKS = [":root", ".dark"];
 const THEME_BLOCK = "@theme inline";
-const GLINT_SCOPE = ".glint-ui-scale-scope";
+const THEME_BLOCKS = [THEME_BLOCK, "@theme"];
+const DESKTOP_SCALE_SELECTOR = "html:has(main[data-glint-ui-scale-root])";
+const DESKTOP_SCALE_VAR = "--glint-ui-scale";
+const DESKTOP_SCALE_HOOK = "frontend/src/components/app/v3/useGlintUiScale.ts";
 const SCRIPT_FILE = /\.(?:ts|tsx|js|mjs)$/;
 const APP_SOURCE = /\.(?:css|ts|tsx|js|mjs)$/;
 const DOCS_SOURCE = /\.(?:css|html|js|mjs|ts|tsx|json|md|svg)$/;
 const ROLE_FAMILIES = ["text", "radius", "shadow", "control-height"];
-
-const scopedGlintDivergences = ["--spacing", "--text-*", "--radius-*"].map((name) => ({
-  name,
-  reason: "Desktop-only sizing override in .glint-ui-scale-scope.",
-}));
 
 export const APP_DIVERGENCE_ALLOWLIST = [
   { name: "--ring", reason: "Desktop 214 100% 75%, mobile 217 71% 24%. Decide focus-ring color in Phase 3." },
@@ -42,7 +40,6 @@ export const APP_DIVERGENCE_ALLOWLIST = [
   { name: "--animate-spin-slow", reason: "Desktop-only animation." },
   { name: "--animate-v3-float", reason: "Desktop-only animation." },
   { name: "--glint-ui-*", reason: "Desktop-only Glint UI scaling tokens." },
-  ...scopedGlintDivergences,
 ];
 
 export const UNDEFINED_VAR_ALLOWLIST = [
@@ -51,12 +48,17 @@ export const UNDEFINED_VAR_ALLOWLIST = [
   { name: "--v3-ui-scale", reason: "Frontend has no setter. Address in Phase 2." },
 ];
 
-const UNSCOPED_DIVERGENCES = APP_DIVERGENCE_ALLOWLIST.filter((entry) =>
-  !scopedGlintDivergences.includes(entry),
-);
 const UNDEFINED_VAR_NAMES = new Set(UNDEFINED_VAR_ALLOWLIST.map(({ name }) => name));
 const APP_RADIUS_SIZES = ["xs", "sm", "md", "lg", "xl", "2xl", "3xl", "pill"];
 const TEXT_SIZES = ["xs", "sm", "base", "lg", "xl", "2xl", "3xl"];
+const DESKTOP_TAILWIND_TOKENS = [
+  "--spacing",
+  ...[...TEXT_SIZES, "4xl", "5xl", "6xl", "7xl", "8xl", "9xl"].map((size) => "--text-" + size),
+  ...["3xs", "2xs", "xs", "sm", "md", "lg", "xl", "2xl", "3xl", "4xl", "5xl", "6xl", "7xl"]
+    .map((size) => "--container-" + size),
+  "--radius-xs",
+  "--radius-4xl",
+];
 const CSS_DECLARATION = /(?:^|(?<=[;{}]))\s*(--[A-Za-z0-9_-]+)\s*:\s*([^;{}]*)/g;
 const CSS_QUOTED_OR_ESCAPED = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\\[\s\S]/.source;
 const DOCS_SCALE_NAME = /--(?:radius-(?:xs|sm|md|lg|xl|2xl)|text-(?:2xs|xs|sm|md|base|lg|xl|2xl|3xl))/.source;
@@ -177,7 +179,7 @@ function tokenBlocks(css) {
   for (const { header, bodyStart, end, nested } of topLevelCss(css)) {
     if (bodyStart === undefined || nested) continue;
     const name = normalize(header);
-    const names = name === THEME_BLOCK || name === GLINT_SCOPE
+    const names = THEME_BLOCKS.includes(name)
       ? [name]
       : [...selectors(header)].filter((selector) => COLOR_BLOCKS.includes(selector));
     for (const selector of names) {
@@ -240,13 +242,13 @@ function checkRoleNames(sources, shared, errors) {
 }
 
 function intentionallyDiverges(name) {
-  return UNSCOPED_DIVERGENCES.some(({ name: allowed }) =>
+  return APP_DIVERGENCE_ALLOWLIST.some(({ name: allowed }) =>
     allowed.endsWith("*") ? name.startsWith(allowed.slice(0, -1)) : name === allowed,
   );
 }
 
 function compareApps([frontend, mobile], errors) {
-  for (const selector of [...COLOR_BLOCKS, THEME_BLOCK]) {
+  for (const selector of [...COLOR_BLOCKS, ...THEME_BLOCKS]) {
     const desktop = frontend.blocks.get(selector) ?? new Map();
     const phone = mobile.blocks.get(selector) ?? new Map();
     for (const name of new Set([...desktop.keys(), ...phone.keys()])) {
@@ -262,24 +264,168 @@ function compareApps([frontend, mobile], errors) {
 
 function isDesktopScopeRole(name) {
   return /^--text-(?:(?!--)[\w-])+(?:--line-height)?$/.test(name) ||
-    name === "--control-height-sm" || name === "--control-height-md";
+    name.startsWith("--radius-") ||
+    /^--control-height-(?:sm|md|touch)$/.test(name);
+}
+
+function desktopScaleBlocks(css) {
+  return [...topLevelCss(css)].filter(({ header, bodyStart, nested }) =>
+    header === DESKTOP_SCALE_SELECTOR && bodyStart !== undefined && !nested,
+  );
+}
+
+// CSS lengths retain separate coefficients so equal values at 16px/rem cannot hide unit drift.
+function multiply(value, factor) {
+  return typeof value === "number" ? value * factor : value.map((term) => term * factor);
+}
+
+function calculate(left, operator, right) {
+  const leftIsNumber = typeof left === "number";
+  const rightIsNumber = typeof right === "number";
+  switch (operator) {
+    case "*":
+      if (leftIsNumber) return multiply(right, left);
+      if (rightIsNumber) return multiply(left, right);
+      break;
+    case "/":
+      if (rightIsNumber && right !== 0) return multiply(left, 1 / right);
+      break;
+    case "+":
+    case "-": {
+      const sign = operator === "+" ? 1 : -1;
+      if (leftIsNumber && rightIsNumber) return left + sign * right;
+      if (!leftIsNumber && !rightIsNumber) return left.map((term, index) => term + sign * right[index]);
+      break;
+    }
+  }
+  return undefined;
+}
+
+const CALC_TOKEN = new RegExp(String.raw`\s+[+-]\s+|\s*(calc\(|[()*/]|${CSS_NUMBER}(?:px|rem)?)`, "y");
+const CALC_PRECEDENCE = { "+": 1, "-": 1, "*": 2, "/": 2 };
+
+function evaluateLength(expression) {
+  const tokens = [];
+  CALC_TOKEN.lastIndex = 0;
+  while (CALC_TOKEN.lastIndex < expression.length) {
+    const token = CALC_TOKEN.exec(expression);
+    if (!token) return undefined;
+    tokens.push(token[0].trim());
+  }
+
+  let cursor = 0;
+  function term() {
+    const token = tokens[cursor++];
+    if (token === "(" || token === "calc(") {
+      const value = sum();
+      return tokens[cursor++] === ")" ? value : undefined;
+    }
+    const length = token?.match(LENGTH);
+    if (length) return length[2] === "px" ? [Number(length[1]), 0] : [0, Number(length[1])];
+    return token === undefined || !Number.isFinite(Number(token)) ? undefined : Number(token);
+  }
+
+  function sum(minimumPrecedence = 1) {
+    let left = term();
+    while (left !== undefined) {
+      const operator = tokens[cursor];
+      const precedence = CALC_PRECEDENCE[operator] ?? 0;
+      if (precedence < minimumPrecedence) break;
+      cursor++;
+      const right = sum(precedence + 1);
+      left = right === undefined ? undefined : calculate(left, operator, right);
+    }
+    return left;
+  }
+
+  const result = sum();
+  return cursor === tokens.length && Array.isArray(result) && result.every(Number.isFinite) ? result : undefined;
+}
+
+function isScaledLength(value, base, radius) {
+  const scale = `var(${DESKTOP_SCALE_VAR})`;
+  const radiusVar = "var(--radius)";
+  const vars = [...value.matchAll(/\bvar\([^()]*\)/g)].map(([reference]) => reference);
+  if (vars.filter((reference) => reference === scale).length !== 1) return false;
+  if (vars.some((reference) => reference !== scale && !(reference === radiusVar && base.includes(radiusVar)))) {
+    return false;
+  }
+
+  const resolveRadius = (expression) => expression.replaceAll(radiusVar, () => radius ?? "");
+  const expected = evaluateLength(resolveRadius(base));
+  return expected !== undefined && [0.5, 0.75].every((factor) => {
+    const actual = evaluateLength(resolveRadius(value.replace(scale, String(factor))));
+    return actual?.every((term, index) => Math.abs(term - expected[index] * factor) < 1e-10);
+  });
 }
 
 function checkDesktopScope(frontend, shared, errors) {
-  const scope = frontend.blocks.get(GLINT_SCOPE);
-  let checked = 0;
-  for (const [name, base] of shared) {
-    if (!isDesktopScopeRole(name)) continue;
+  const location = `${DESKTOP_SCALE_SELECTOR} of ${frontend.file}`;
+  const scaleBlocks = desktopScaleBlocks(frontend.css);
+  if (scaleBlocks.length !== 1) {
+    errors.push(`Check 3: Expected one top-level ${location}; found ${scaleBlocks.length}.`);
+    return;
+  }
+  const [{ bodyStart, end }] = scaleBlocks;
+  const scope = new Map();
+  for (const [, name, value] of frontend.css.slice(bodyStart, end).matchAll(CSS_DECLARATION)) {
+    if (scope.has(name)) errors.push(`Check 3: Duplicate ${name} in ${location}.`);
+    scope.set(name, normalize(value));
+  }
+  const fallback = "var(--glint-ui-viewport-scale,1)";
+  if (scope.get(DESKTOP_SCALE_VAR) !== fallback) {
+    errors.push(`Check 3: ${DESKTOP_SCALE_VAR} in ${location} must be ${fallback}.`);
+  }
 
-    checked++;
-    const expected = `calc(${base} * var(--glint-ui-scope-scale))`;
-    const actual = scope?.get(name)?.replace(/\s*\*\s*/g, " * ");
-    if (actual !== expected) {
-      errors.push(`Check 3: ${name} in ${GLINT_SCOPE} of ${frontend.file} must be ${expected}.`);
+  const tailwind = declarations(frontend.tailwind ?? "");
+  const appTheme = frontend.blocks.get("@theme");
+  const expected = new Map(DESKTOP_TAILWIND_TOKENS.map((name) => [name, tailwind.get(name)]));
+  for (const size of APP_RADIUS_SIZES.filter((size) => size !== "xs")) {
+    const name = "--radius-" + size;
+    expected.set(name, appTheme?.get(name));
+  }
+  for (const [name, base] of shared) {
+    if (isDesktopScopeRole(name)) expected.set(name, base);
+  }
+
+  const radius = frontend.blocks.get(":root")?.get("--radius");
+  for (const [name, base] of expected) {
+    const actual = scope.get(name);
+    if (actual === undefined) {
+      errors.push(`Check 3: Missing ${name} in ${location}.`);
+    } else if (base === undefined) {
+      errors.push(`Check 3: Missing source value for ${name} in ${location}.`);
+    } else if (!isScaledLength(actual, base, radius)) {
+      errors.push(`Check 3: ${name} in ${location} is ${describe(actual)}; it must scale ${base} by ${DESKTOP_SCALE_VAR} without changing units.`);
     }
   }
-  if (checked === 0) {
-    errors.push(`Check 3: No roles from ${SHARED_ROLES} to check in ${GLINT_SCOPE} of ${frontend.file}.`);
+  for (const name of scope.keys()) {
+    if (name !== DESKTOP_SCALE_VAR && !expected.has(name)) {
+      errors.push(`Check 3: Extra ${name} in ${location}.`);
+    }
+  }
+}
+
+function checkScaleWriters(frontend, sources, errors) {
+  const scriptWrite = /--glint-ui-scale\s*:|\bsetProperty\s*\(\s*(["'`])--glint-ui-scale\1|(["'`])--glint-ui-scale\2\s*\]?\s*:/;
+  for (const [file, source] of sources) {
+    const appSource = APPS.some((app) => file.startsWith(app + "/src/"));
+    const sharedCss = file.endsWith(".css") && SHARED_CSS_ROOTS.some((root) => file.startsWith(root + "/"));
+    if (!appSource && !sharedCss) continue;
+    if (source.includes("glint-ui-scale-scope")) {
+      errors.push(`Check 3: Retired glint-ui-scale-scope found in ${file}.`);
+    }
+    if (file === DESKTOP_SCALE_HOOK || !source.includes(DESKTOP_SCALE_VAR)) continue;
+
+    const text = withoutComments(source, file);
+    const allowedBlocks = file === frontend.file ? desktopScaleBlocks(text) : [];
+    const hasStrayWrite = file.endsWith(".css")
+      ? [...text.matchAll(CSS_DECLARATION)].some(({ 1: name, index }) =>
+        name === DESKTOP_SCALE_VAR && !allowedBlocks.some(({ bodyStart, end }) => index >= bodyStart && index < end))
+      : scriptWrite.test(text);
+    if (hasStrayWrite) {
+      errors.push(`Check 3: ${DESKTOP_SCALE_VAR} written outside its root hook or desktop scale block in ${file}.`);
+    }
   }
 }
 
@@ -549,10 +695,7 @@ function checkDuplicateRoles(docsSources, apps, sources, shared, errors) {
   for (const [file, source] of sources) {
     if (!file.endsWith(".css") || !APPS.some((app) => file.startsWith(app + "/src/"))) continue;
     const css = withoutComments(source);
-    const desktopScopes = file === desktopFile
-      ? [...topLevelCss(css)].filter(({ header, bodyStart, nested }) =>
-        header === GLINT_SCOPE && bodyStart !== undefined && !nested)
-      : [];
+    const desktopScopes = file === desktopFile ? desktopScaleBlocks(css) : [];
     for (const { 1: name, index } of css.matchAll(CSS_DECLARATION)) {
       if (!shared.has(name)) continue;
       if (isDesktopScopeRole(name) && desktopScopes.some(({ bodyStart, end }) => index >= bodyStart && index < end)) continue;
@@ -603,6 +746,7 @@ export function validateDesignTokens({ sources }) {
   checkRoleNames(sources, shared, errors);
   compareApps(apps, errors);
   checkDesktopScope(apps[0], shared, errors);
+  checkScaleWriters(apps[0], sources, errors);
   checkBackground(apps, errors);
   checkDocsReferences(docsSources, errors);
   checkScale(apps, sources, errors);

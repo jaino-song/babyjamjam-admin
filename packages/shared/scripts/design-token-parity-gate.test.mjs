@@ -16,6 +16,7 @@ const frontendGlobals = "frontend/src/app/globals.css";
 const mobileGlobals = "mobile/src/app/globals.css";
 const frontendLayout = "frontend/src/app/layout.tsx";
 const mobileLayout = "mobile/src/app/(shell)/layout.tsx";
+const desktopScale = "html:has(main[data-glint-ui-scale-root])";
 const sources = readRepositorySources();
 
 function withSource(file, mutate, original = sources) {
@@ -130,24 +131,103 @@ test("rejects a new frontend-only .dark token", () => {
   rejects(changed, 2, "--dark-only", frontendGlobals);
 });
 
-test("rejects a missing desktop scope override", () => {
+test("rejects a missing desktop scale token", () => {
   const changed = withSource(frontendGlobals, (source) =>
-    source.replace("  --text-body--line-height: calc(20px * var(--glint-ui-scope-scale));\n", ""),
+    source.replace("  --text-body--line-height: calc(20px * var(--glint-ui-scale));\n", ""),
   );
   rejects(changed, 3, "--text-body--line-height", frontendGlobals);
 });
 
-test("rejects a desktop scope override with the wrong base", () => {
+test("rejects a desktop scale token with the wrong source value", () => {
   const changed = withSource(frontendGlobals, (source) =>
     source.replace("--text-body: calc(14px *", "--text-body: calc(15px *"),
   );
   rejects(changed, 3, "--text-body", frontendGlobals);
 });
 
-test("rejects a desktop scope check with zero scoped roles", () => {
-  const unscopedRole = () => ":root { --radius-control: 12px; }\n";
-  const changed = withSource(docsRoles, unscopedRole, withSource(sharedRoles, unscopedRole));
-  rejects(changed, 3, ".glint-ui-scale-scope", frontendGlobals);
+test("rejects a desktop scale block that is no longer top-level", () => {
+  const changed = withSource(frontendGlobals, (source) =>
+    source.replace(`${desktopScale} {`, `@layer theme { ${desktopScale} {`)
+      .replace(`${desktopScale} body {`, `}\n${desktopScale} body {`),
+  );
+  rejects(changed, 3, "Expected one top-level", frontendGlobals);
+});
+
+test("rejects a duplicate desktop scale declaration", () => {
+  const changed = withSource(frontendGlobals, (source) =>
+    source.replace("--spacing: calc(0.25rem * var(--glint-ui-scale));", "$&\n  $&"),
+  );
+  rejects(changed, 3, "Duplicate --spacing", frontendGlobals);
+});
+
+test("rejects a missing desktop scale source value", () => {
+  const path = "frontend/node_modules/tailwindcss/theme.css";
+  const changed = withSource(path, (source) => source.replace("  --container-7xl: 80rem;\n", ""));
+  rejects(changed, 3, "Missing source value for --container-7xl", frontendGlobals);
+});
+
+test("rejects a changed desktop first-paint scale fallback", () => {
+  const changed = withSource(frontendGlobals, (source) =>
+    source.replace("--glint-ui-scale: var(--glint-ui-viewport-scale, 1);", "--glint-ui-scale: 1;"),
+  );
+  rejects(changed, 3, "--glint-ui-viewport-scale", frontendGlobals);
+});
+
+test("rejects an extra desktop scale token", () => {
+  const changed = withSource(frontendGlobals, (source) =>
+    source.replace(`${desktopScale} {`, `$&\n  --radius: calc(8px * var(--glint-ui-scale));`),
+  );
+  rejects(changed, 3, "Extra --radius", frontendGlobals);
+});
+
+test("accepts a numerically equivalent nested desktop radius calculation", () => {
+  const changed = withSource(frontendGlobals, (source) =>
+    source.replace(
+      "calc((var(--radius) - 2px) * var(--glint-ui-scale))",
+      "calc(calc(var(--radius) - (1px + 3px) / 2) * var(--glint-ui-scale))",
+    ),
+  );
+  assert.deepEqual(validateDesignTokens({ sources: changed }), []);
+});
+
+for (const [kind, value] of [
+  ["a rem source replaced by px", "calc(4px * var(--glint-ui-scale))"],
+  ["a hard-coded factor that matches only the first probe", "calc(0.125rem + 0rem * var(--glint-ui-scale))"],
+  ["two scale references", "calc(0.125rem * var(--glint-ui-scale) + 0.125rem * var(--glint-ui-scale))"],
+  ["an unrelated variable", "calc(0.25rem * var(--glint-ui-scale) + 0 * var(--radius))"],
+]) {
+  test(`rejects ${kind} in the desktop scale block`, () => {
+    const changed = withSource(frontendGlobals, (source) =>
+      source.replace("calc(0.25rem * var(--glint-ui-scale))", value),
+    );
+    rejects(changed, 3, "--spacing", frontendGlobals);
+  });
+}
+
+test("rejects a reintroduced desktop scale scope class", () => {
+  const changed = withSource(frontendLayout, (source) =>
+    `${source}\nconst scope = <div className="glint-ui-scale-scope" />;\n`,
+  );
+  rejects(changed, 3, "glint-ui-scale-scope", frontendLayout);
+});
+
+for (const [kind, file, writer] of [
+  ["setter", frontendLayout, `document.body.style.setProperty('--glint-ui-scale', '0.5');`],
+  ["style object", frontendLayout, `const style = { "--glint-ui-scale": 0.5 };`],
+  ["arbitrary property", mobileLayout, `const classes = "[--glint-ui-scale:0.5]";`],
+  ["CSS declaration", frontendGlobals, `body { --glint-ui-scale: 0.5; }`],
+]) {
+  test(`rejects a stray desktop scale ${kind}`, () => {
+    const changed = withSource(file, (source) => `${source}\n${writer}\n`);
+    rejects(changed, 3, "written outside", file);
+  });
+}
+
+test("rejects a radius mismatch in the apps' plain @theme blocks", () => {
+  const changed = withSource(mobileGlobals, (source) =>
+    source.replace("  --radius-xl: 24px;", "  --radius-xl: 25px;"),
+  );
+  rejects(changed, 2, "--radius-xl in @theme ", mobileGlobals);
 });
 
 test("rejects --v3-bg defined only in :root", () => {
@@ -429,9 +509,9 @@ for (const file of [frontendGlobals, mobileGlobals]) {
   });
 }
 
-test("rejects a font-weight role in the desktop scale scope", () => {
+test("rejects a font-weight role in the desktop scale block", () => {
   const changed = withSource(frontendGlobals, (source) =>
-    source.replace(".glint-ui-scale-scope {", ".glint-ui-scale-scope {\n  --text-body--font-weight: 700;"),
+    source.replace(`${desktopScale} {`, `$&\n  --text-body--font-weight: 700;`),
   );
   rejects(changed, 9, "--text-body--font-weight", frontendGlobals);
 });

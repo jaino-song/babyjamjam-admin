@@ -28,7 +28,6 @@ import { ROLES } from "@/lib/constants/roles";
 import { SidebarNotifications } from "@/components/app/v3/SidebarNotifications";
 import { SidebarAccountMenu } from "@/components/app/v3/SidebarAccountMenu";
 import { useConsultationInquiries } from "@/hooks/useConsultationInquiries";
-import { useGlintUiScaleStyle } from "./useGlintUiScale";
 
 interface NavItem {
   label: string;
@@ -90,7 +89,6 @@ export const V3Sidebar = () => {
   const locale = useLocale();
   const isOwner = user?.role === ROLES.owner;
   const isExcluded = isLayoutExcluded(pathname);
-  const scaledStyle = useGlintUiScaleStyle(!isExcluded);
   const [isNavScrolling, setIsNavScrolling] = React.useState(false);
   const scrollResetTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const consultationUnreadParams = React.useMemo(
@@ -170,7 +168,6 @@ export const V3Sidebar = () => {
       className="hidden md:flex flex-col fixed left-0 top-0 h-full w-[calc(min(20vw,240px)*var(--glint-ui-scale,1))] bg-white z-40 rounded-tr-[32px] rounded-br-[32px] shadow-v3 animate-v3-slide-right overflow-hidden"
       aria-label="Sidebar Navigation"
       data-component="desktop_chrome_sidebar"
-      style={scaledStyle}
     >
       <div className="flex items-center justify-between gap-[calc(12px*var(--glint-ui-scale,1))] px-[calc(24px*var(--glint-ui-scale,1))] pt-[calc(32px*var(--glint-ui-scale,1))] pb-[calc(24px*var(--glint-ui-scale,1))]" data-component="desktop_chrome_sidebar_brand">
         <div className="flex min-w-0 items-center gap-[calc(12px*var(--glint-ui-scale,1))]">

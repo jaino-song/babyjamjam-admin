@@ -1,8 +1,16 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+
+import { useGlintUiScaleRoot } from "@/components/app/v3/useGlintUiScale";
+import { PopoverContent } from "@/components/ui/popover";
 
 import { ClientAutocomplete } from "../ClientAutocomplete";
 import type { Client } from "@/lib/client/types";
 import { expectNoFieldMessageBelowControl, getFieldMessages } from "@/test-utils/field-message-slot";
+
+jest.mock("@/components/ui/popover", () => {
+  const actual = jest.requireActual<typeof import("@/components/ui/popover")>("@/components/ui/popover");
+  return { ...actual, PopoverContent: jest.fn(actual.PopoverContent) };
+});
 
 let mockClients: Client[] = [];
 const mockSetPrefillName = jest.fn();
@@ -69,6 +77,43 @@ describe("ClientAutocomplete", () => {
     mockClients = [client];
   });
 
+  it("updates the offset on resize while the popover stays open", () => {
+    const { innerWidth, outerWidth } = window;
+    const setWidth = (width: number, outer = width) => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+      Object.defineProperty(window, "outerWidth", { configurable: true, value: outer });
+    };
+
+    jest.useFakeTimers();
+    try {
+      setWidth(1280);
+      const root = renderHook(() => useGlintUiScaleRoot(true));
+      try {
+        render(<ClientAutocomplete value={null} onChange={jest.fn()} label="고객 선택" />);
+        const trigger = screen.getByRole("combobox", { name: "고객 선택" });
+        fireEvent.click(trigger);
+        expect(trigger).toHaveAttribute("aria-expanded", "true");
+
+        const offset = () => jest.mocked(PopoverContent).mock.lastCall?.[0].sideOffset;
+        expect(offset()).toBeCloseTo(-35.2);
+
+        setWidth(1440);
+        act(() => {
+          window.dispatchEvent(new Event("resize"));
+          jest.advanceTimersByTime(16);
+        });
+
+        expect(trigger).toHaveAttribute("aria-expanded", "true");
+        expect(offset()).toBeCloseTo(-39.6);
+      } finally {
+        root.unmount();
+      }
+    } finally {
+      setWidth(innerWidth, outerWidth);
+      jest.useRealTimers();
+    }
+  });
+
   it("shows the registration action without listing clients before search", async () => {
     render(
       <ClientAutocomplete
@@ -81,9 +126,7 @@ describe("ClientAutocomplete", () => {
     fireEvent.click(screen.getByRole("combobox", { name: "고객 선택" }));
 
     expect(screen.queryByText("정다라")).not.toBeInTheDocument();
-    expect(document.querySelector('[data-component="desktop_clients_autocomplete_dropdown"]')).toHaveClass(
-      "glint-ui-scale-scope",
-    );
+    expect(document.querySelector('[data-component="desktop_clients_autocomplete_dropdown"]')).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: "새 고객 등록" }));
     expect(await screen.findByRole("dialog", { name: "새 고객 등록" })).toBeInTheDocument();
   });

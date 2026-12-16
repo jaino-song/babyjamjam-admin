@@ -31,7 +31,7 @@ import { Label } from "@/components/ui/label";
 import { FIELD_MESSAGE_LABEL_SLOT_CLASS_NAME, FieldMessageText } from "@/components/app/ui/field-message";
 import { StatusBadge } from "@/components/app/ui/status-badge";
 import { V3_INPUT_CONTROL_CLASS_NAME } from "@/components/ui/input";
-import { getGlintUiScaleForWindow } from "@/components/app/v3/useGlintUiScale";
+import { useGlintUiScaleValue } from "@/components/app/v3/useGlintUiScale";
 import { ClientFormDialog } from "./ClientFormDialog";
 
 export interface ClientAutocompleteLabelMessage {
@@ -122,11 +122,7 @@ export function ClientAutocomplete({
     const [isRegistrationDialogOpen, setIsRegistrationDialogOpen] = useState(false);
     // Ref for focusing input after clear
     const triggerRef = useRef<HTMLButtonElement>(null);
-    const popoverSideOffset = -44 * (
-        typeof window === "undefined"
-            ? 1
-            : getGlintUiScaleForWindow(window)
-    );
+    const popoverSideOffset = -44 * useGlintUiScaleValue();
 
     // Filter out excluded clients
     const availableClients = useMemo(() => {
@@ -358,7 +354,7 @@ export function ClientAutocomplete({
                 </div>
                 <PopoverContent
                     data-component={`${dataComponent}_dropdown`}
-                    className="glint-ui-scale-scope w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-[22px] border-none bg-white p-0 text-v3-dark shadow-[0_0_0_2px_hsla(214,30%,40%,0.12),0_0_12px_hsla(214,30%,40%,0.05)]"
+                    className="w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-[22px] border-none bg-white p-0 text-v3-dark shadow-[0_0_0_2px_hsla(214,30%,40%,0.12),0_0_12px_hsla(214,30%,40%,0.05)]"
                     align="start"
                     sideOffset={popoverSideOffset}
                 >
