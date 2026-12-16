@@ -274,13 +274,12 @@ describe("Autocomplete pick-only search", () => {
     expect(input).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("closes on Escape from the focused toggle and restores the selected label", async () => {
+  it("closes on Escape from the focused toggle and discards the query", async () => {
     const user = userEvent.setup();
-    renderAutocomplete({ value: secondItem, items: availableItems });
+    renderAutocomplete({ items: availableItems });
     const input = screen.getByRole("combobox");
     await user.tab();
     await user.type(input, "김");
-    await user.tab();
     await user.tab();
 
     expect(screen.getByRole("button", { name: "목록 닫기" })).toHaveFocus();
@@ -289,7 +288,7 @@ describe("Autocomplete pick-only search", () => {
 
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(input).toHaveAttribute("aria-expanded", "false");
-    expect(input).toHaveValue(secondItem.name);
+    expect(input).toHaveValue("");
   });
 
   it.each([false, true])("closes when focus moves to another picker (after touch blur: %s)", (afterTouchBlur) => {
@@ -568,28 +567,81 @@ describe("Autocomplete pick-only search", () => {
     }
   });
 
-  it.each([secondItem, null])("toggles the list and never invokes manual entry with selection %p", async (value) => {
+  it("toggles the list and never invokes manual entry without a selection", async () => {
     jest.useFakeTimers();
     try {
       const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
       const onSelect = jest.fn();
-      renderAutocomplete({ value, items: availableItems, manualEntry: { label: "직접 입력", onSelect } });
+      renderAutocomplete({ value: null, items: availableItems, manualEntry: { label: "직접 입력", onSelect } });
       const input = screen.getByRole("combobox");
 
       await user.click(screen.getByRole("button", { name: "목록 열기" }));
       expect(input).toHaveAttribute("aria-expanded", "true");
-      if (value) expect(screen.getByRole("button", { name: "선택 해제" })).toBeVisible();
       await user.type(input, "다른 이름");
       await user.click(screen.getByRole("button", { name: "목록 닫기" }));
       act(() => jest.advanceTimersByTime(100));
 
       expect(onSelect).not.toHaveBeenCalled();
       expect(input).toHaveAttribute("aria-expanded", "false");
-      expect(input).toHaveValue(value?.name ?? "");
+      expect(input).toHaveValue("");
       expect(screen.getByRole("button", { name: "목록 열기" })).toBeVisible();
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it("opens from the selected input and closes on Escape without invoking manual entry", async () => {
+    jest.useFakeTimers();
+    try {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+      const onSelect = jest.fn();
+      renderAutocomplete({ value: secondItem, items: availableItems, manualEntry: { label: "직접 입력", onSelect } });
+      const input = screen.getByRole("combobox");
+      const toggleName = /^목록 (열기|닫기)$/;
+
+      expect(input).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByRole("button", { name: toggleName })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "선택 해제" })).toBeVisible();
+
+      await user.click(input);
+      expect(input).toHaveAttribute("aria-expanded", "true");
+      expect(screen.queryByRole("button", { name: toggleName })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "선택 해제" })).toBeVisible();
+      await user.type(input, "다른 이름");
+      await user.keyboard("{Escape}");
+      act(() => jest.advanceTimersByTime(100));
+
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(input).toHaveAttribute("aria-expanded", "false");
+      expect(input).toHaveValue(secondItem.name);
+      expect(screen.queryByRole("button", { name: toggleName })).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("replaces the toggle with the clear button until the selection is cleared", () => {
+    const props = {
+      name: "client",
+      "data-component": "test_autocomplete",
+      items: availableItems,
+      getItemKey: (item: Item) => item.id,
+      getItemLabel: (item: Item) => item.name,
+      onChange: jest.fn(),
+    };
+    const { container, rerender } = render(<Autocomplete {...props} value={secondItem} />);
+    const clear = screen.getByRole("button", { name: "선택 해제" });
+    const actions = container.querySelector('[data-component="test_autocomplete_actions"]');
+
+    expect(actions?.querySelector("button:last-of-type")).toBe(clear);
+    expect(container.querySelector('[data-slot="autocomplete-toggle"]')).not.toBeInTheDocument();
+
+    fireEvent.click(clear);
+    expect(props.onChange).toHaveBeenCalledWith(null);
+    rerender(<Autocomplete {...props} value={null} />);
+
+    expect(screen.getByRole("button", { name: "목록 열기" })).toHaveAttribute("data-slot", "autocomplete-toggle");
+    expect(screen.queryByRole("button", { name: "선택 해제" })).not.toBeInTheDocument();
   });
 
   it("previews and clears a selection whose label comes from the fallback", () => {
@@ -597,9 +649,11 @@ describe("Autocomplete pick-only search", () => {
     renderAutocomplete({ fallbackValueLabel: "저장된 산모", onChange });
     const input = screen.getByRole("combobox");
     expect(input).toHaveValue("저장된 산모");
+    expect(screen.queryByRole("button", { name: "목록 열기" })).not.toBeInTheDocument();
     fireEvent.focus(input);
     expect(input).toHaveValue("");
     expect(input).toHaveAttribute("placeholder", "저장된 산모");
+    expect(screen.queryByRole("button", { name: "목록 닫기" })).not.toBeInTheDocument();
     expect(screen.queryByRole("option", { selected: true })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "선택 해제" }));
 
