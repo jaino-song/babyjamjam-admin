@@ -122,7 +122,7 @@ export const StatMini = React.forwardRef<HTMLButtonElement | HTMLDivElement, Sta
               </p>
               <p className="mb-[calc(4px*var(--glint-ui-scale,1))] self-end text-[calc(11.2px*var(--glint-ui-text-scale,1))] text-v3-text-muted">{counter}</p>
             </span>
-            <p data-slot="stat-mini-label" className="break-words text-[calc(11.2px*var(--glint-ui-text-scale,1))] text-v3-text-muted">
+            <p data-slot="stat-mini-label" className="break-words break-keep text-[calc(11.2px*var(--glint-ui-text-scale,1))] text-v3-text-muted">
               {label}
             </p>
             {marker ? (

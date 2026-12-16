@@ -236,7 +236,7 @@ describe("StatMini", () => {
     }
 
     expect(loaded.querySelector('[data-slot="stat-mini-value"]')).toHaveClass("min-w-0", "break-words");
-    expect(loaded.querySelector('[data-slot="stat-mini-label"]')).toHaveClass("break-words");
+    expect(loaded.querySelector('[data-slot="stat-mini-label"]')).toHaveClass("break-words", "break-keep");
     expect(loaded).toHaveTextContent(`${longValue}${longLabel}`);
     expect(loading.querySelector('[data-slot="stat-mini-value"]')).toBeInTheDocument();
     expect(loading.querySelector('[data-slot="stat-mini-label"]')).toBeInTheDocument();

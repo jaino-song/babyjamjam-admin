@@ -35,10 +35,11 @@
 
 - 알맞은 디자인 토큰을 먼저 사용한다.
 - 임의 크기는 원래 px 또는 rem 단위를 유지해 `calc(<length>*var(--glint-ui-scale,1))`로 쓴다.
-- 글자 크기와 글줄 높이에는 `--glint-ui-text-scale`을 사용한다.
-- 보이지 않는 터치 영역에는 `--glint-ui-touch-scale`을 사용한다.
+- 글자 크기와 글줄 높이에는 `--glint-ui-text-scale`을 사용한다. 값은 `max(--glint-ui-scale, 0.875)`이며, 1400px 미만에서도 글자는 디자인 크기의 87.5% 아래로 줄지 않는다.
+- 보이지 않는 터치 영역에는 `--glint-ui-touch-scale`을 사용한다. 마우스(fine pointer)에서는 `44px × 배율`로 줄고, 터치 화면(`pointer: coarse`)에서는 배율이 1이 되어 44px를 유지한다. 터치 화면의 `--text-input-touch`는 글자 크기 16px, 글줄 높이 24px다.
 - 고정 px·rem 크기는 2px 이하의 헤어라인과 border·ring·outline 두께에만 사용한다.
 - `--glint-ui-scale`은 읽기 전용으로 사용한다.
+- 데스크톱 앱 안의 `[data-layout="mobile"]` 규칙도 배율을 따른다. 768px 미만에서는 배율이 1이다.
 - 모바일 앱에는 배율을 적용하지 않는다.
 
 ## Loading and icon buttons
@@ -46,7 +47,7 @@
 - 로딩은 글자 없이 Spinner만 표시한다. 버튼은 `Button loading loadingLabel="처리 중"`을 쓰고 idle children을 유지한다. `loadingLabel`(기본 `"처리 중"`)은 sr-only 안내이며, 로딩 중에는 버튼이 비활성화된다. `asChild`에서는 loading을 무시한다.
 - raw/CSS-module 버튼은 `ButtonLoadingContent`와 로딩 중 `relative`, `disabled`, `aria-busy="true"`, `data-loading=""`를 함께 쓴다. 상세 액션은 idle `label`과 `busy`/`busyLabel`을 전달한다.
 - 페이지·섹션 로딩은 `LoadingState label="불러오는 중" data-component="<호출자의 전체 base>"`를 사용한다. `size`는 Spinner로 전달하고, 행 안에서는 `inline`을 쓴다. 문구는 sr-only로만 남긴다.
-- 아이콘 전용 버튼은 `Button size="icon"`으로 보이는 크기 32px + 터치 영역 44px을 지킨다. raw 버튼도 같은 크기와 `::after` hit area를 적용한다. 서비스기록의 기존 표시를 보존하는 호환 옵션은 유지한다.
+- 아이콘 전용 버튼은 `Button size="icon"`을 사용한다. 보이는 크기 32px와 터치 영역 44px는 디자인 크기이며 각각 위 데스크톱 배율 규칙을 따른다. raw 버튼도 같은 크기와 `::after` hit area를 적용한다. 서비스기록의 기존 표시를 보존하는 호환 옵션은 유지한다.
 
 ## 금지 목록 (page.tsx 기준, ESLint로 강제)
 

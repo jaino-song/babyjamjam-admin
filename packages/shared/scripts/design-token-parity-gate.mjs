@@ -95,7 +95,6 @@ const DESKTOP_CSS_EXEMPTIONS = [
   { selector: /^:root$/, reason: "Root design tokens." },
   { selector: /^\.dark$/, reason: "Dark theme design tokens." },
   { selector: (value) => value.startsWith(DESKTOP_SCALE_SELECTOR), reason: "Pinned desktop scale and first-paint rules." },
-  { selector: targetsMobileLayout, reason: "Desktop app's mobile layout." },
   { selector: /^\[data-chat-workspace-controls\]/, reason: "Chat controls retain readable text and 44px hit areas." },
   { selector: /^\.chat-workspace\s+\[data-slot="chat-workspace-(?:agent-message|user-text|assistant-prose)"\]/, reason: "Chat conversation text stays at design size." },
   { selector: /\.markdown-content(?![\w-])/, reason: "Markdown renders only in chat." },
@@ -531,6 +530,8 @@ function checkDesktopFirstPaint(frontend, errors) {
     const actual = match ? css.slice(match.bodyStart, match.end) : "";
     if (matches.length !== 1 || normalizeFirstPaintCss(actual) !== normalizeFirstPaintCss(body)) {
       errors.push(`Check 3: Expected one top-level ${header} in ${file} with only ${body}`);
+    } else if (header === DESKTOP_VIEWPORT_GUARD && root && root.bodyStart > match.bodyStart) {
+      errors.push(`Check 3: The top-level :root ${DESKTOP_VIEWPORT_SCALE_VAR} fallback must precede the top-level ${header} in ${file}.`);
     } else if (header === DESKTOP_COARSE_MEDIA && scaleBlock && match.bodyStart <= scaleBlock.end) {
       errors.push(`Check 3: ${header} must follow the top-level ${DESKTOP_SCALE_SELECTOR} in ${file}.`);
     }
@@ -628,30 +629,35 @@ function checkScaleWriters(frontend, sources, errors) {
 
 function desktopUtility(token) {
   let utilityStart = 0;
-  let valueEnd = -1;
+  let modifierStart;
   let pseudoElement = false;
-  let brackets = 0;
-  for (const { 0: character, index } of token.matchAll(/\\.|[[\]:]/g)) {
-    if (character === "[") brackets++;
-    if (character === "]" && --brackets === 0 && valueEnd === -1) valueEnd = index;
-    if (character !== ":" || brackets !== 0) continue;
+  let depth = 0;
+  for (const { 0: character, index } of token.matchAll(/\\.|[[\]():/]/g)) {
+    if (character === "[" || character === "(") depth++;
+    if ((character === "]" || character === ")") && depth > 0) depth--;
+    if (depth !== 0) continue;
+    if (character === "/") modifierStart ??= index;
+    if (character !== ":") continue;
     const variant = token.slice(utilityStart, index);
     if (variant === "before" || variant === "after") pseudoElement = true;
     utilityStart = index + 1;
-    valueEnd = -1;
+    modifierStart = undefined;
   }
-  if (brackets !== 0) return undefined;
-  if (valueEnd === -1) {
-    const spacing = token.slice(utilityStart).match(HIT_AREA_SPACING_UTILITY);
-    if (!pseudoElement || !spacing) return undefined;
+  if (depth !== 0) return undefined;
+
+  const base = token.slice(utilityStart, modifierStart);
+  const modifier = modifierStart === undefined ? undefined : token.slice(modifierStart).match(/^\/\[(.+)\]!?[;,)]*$/)?.[1];
+  const arbitrary = base.match(/^!?-?([\w-]+)-\[(.+)\]!?[;,)]*$/);
+  if (arbitrary) return { family: arbitrary[1], value: arbitrary[2], modifier, pseudoElement };
+  if (modifier !== undefined && /^!?text-(?:[\w-]+|\(.+\))$/.test(base)) {
+    return { family: "text", value: "", modifier, pseudoElement };
+  }
+
+  const spacing = token.slice(utilityStart).match(HIT_AREA_SPACING_UTILITY);
+  if (pseudoElement && spacing) {
     // Tailwind spacing step 11 is 2.75rem (44px at the default root size).
     return { family: spacing[1], value: "2.75rem", pseudoElement };
   }
-  if (!/^(?:\/\S+)?!?[;,)]*$/.test(token.slice(valueEnd + 1))) return undefined;
-  const match = token.slice(utilityStart, valueEnd + 1).match(/^!?-?([\w-]+)-\[(.+)\]$/);
-  if (!match) return undefined;
-  const [, family, value] = match;
-  return { family, value, pseudoElement };
 }
 
 function* desktopUtilityLists(source, file, script) {
@@ -690,16 +696,18 @@ function checkDesktopIconSizes(script, file, errors) {
 function checkDesktopUtilities(sources, errors) {
   const textFamilies = new Set(["text", "leading", "tracking"]);
   const sizeFamilies = new Set(["h", "w", "size", "min-h", "min-w"]);
-  const boxScale = /--glint-ui-scale(?![-\w])/;
+  const wrongTextScale = /--glint-ui-(?:touch-)?scale(?![-\w])/;
+  const wrongBoxScale = /--glint-ui-(?:text|touch)-scale(?![-\w])/;
   const retiredScale = /--v3-ui-scale(?![-\w])/;
   const hitLength = /(?<![a-z\d.])(?:0*44(?:\.0+)?px|0*2\.750*rem)(?![a-z\d.])/i;
   const scaledHitLength = /^calc\((?:44px|2\.75rem)\*var\(--glint-ui-touch-scale,1\)\)$/;
   const typeHint = /[a-z-]+:/.source;
   const leadingTypeHint = new RegExp(`^${typeHint}`, "i");
   const fixedLengthCandidate = `(?:${typeHint})?${CSS_NUMBER}(?:px|rem)\\]`;
+  const scaleCandidate = String.raw`[^\]\r\n]*--glint-ui-(?:(?:text|touch)-)?scale(?![-\w])`;
   const candidate = new RegExp(
-    `(?:text|leading|tracking)-\\[(?:${fixedLengthCandidate}|[^\\]\\r\\n]*${boxScale.source})|` +
-    `(?:${[...DESKTOP_BOX_FAMILIES].join("|")})-\\[${fixedLengthCandidate}|` +
+    `(?:${[...textFamilies, ...DESKTOP_BOX_FAMILIES].join("|")})-\\[(?:${fixedLengthCandidate}|${scaleCandidate})|` +
+    `/\\[(?:${fixedLengthCandidate}|${scaleCandidate})|` +
     `${HIT_AREA_FAMILY}-\\[[^\\]\\r\\n]*${hitLength.source}|:!?${HIT_AREA_FAMILY}-11(?![\\w.-])`,
     "i",
   );
@@ -720,57 +728,36 @@ function checkDesktopUtilities(sources, errors) {
         if (!candidate.test(token)) continue;
         const utility = desktopUtility(token);
         if (!utility) continue;
-        const { family, value, pseudoElement } = utility;
+        const { family, value, modifier = "", pseudoElement } = utility;
         const unhinted = value.replace(leadingTypeHint, "");
         if (textFamilies.has(family)) {
-          if (boxScale.test(value)) {
+          if (wrongTextScale.test(value) || wrongTextScale.test(modifier)) {
             errors.push(`Check 3: ${token} in ${file} must use ${DESKTOP_BODY_SCALE_VAR} for text.`);
           }
-          if (family !== "tracking" && LENGTH.test(unhinted)) {
+          if ((family !== "tracking" && LENGTH.test(unhinted)) ||
+              (family === "text" && LENGTH.test(modifier.replace(leadingTypeHint, "").toLowerCase()))) {
             errors.push(`Check 3: Fixed ${token} in ${file} must use ${DESKTOP_BODY_SCALE_VAR}.`);
           }
         }
         if (pseudoElement && sizeFamilies.has(family)) {
           const length = value.replace(/_/g, "");
-          if (hitLength.test(length) && !scaledHitLength.test(length)) {
-            errors.push(`Check 3: 44px hit area ${token} in ${file} must use ${DESKTOP_TOUCH_SCALE_VAR}.`);
+          if (hitLength.test(length)) {
+            if (!scaledHitLength.test(length)) {
+              errors.push(`Check 3: 44px hit area ${token} in ${file} must use ${DESKTOP_TOUCH_SCALE_VAR}.`);
+            }
             continue;
           }
         }
-        if (DESKTOP_BOX_FAMILIES.has(family) && Math.abs(lengthInPixels(unhinted.toLowerCase())) >= 3) {
+        if (!DESKTOP_BOX_FAMILIES.has(family)) continue;
+        if (wrongBoxScale.test(value)) {
+          errors.push(`Check 3: ${token} in ${file} must use ${DESKTOP_SCALE_VAR} for box dimensions.`);
+        }
+        if (Math.abs(lengthInPixels(unhinted.toLowerCase())) >= 3) {
           errors.push(`Check 3: Fixed ${token} in ${file} must use ${DESKTOP_SCALE_VAR}.`);
         }
       }
     }
   }
-}
-
-function targetsMobileLayout(selector) {
-  const pattern = new RegExp(
-    String.raw`\[(?:${CSS_QUOTED_OR_ESCAPED}|[^\]"'\\])*\]|${CSS_QUOTED_OR_ESCAPED}|:[\w-]+\(|[(),]`,
-    "g",
-  );
-  const mobileAttribute = /^\[\s*data-layout\s*=\s*(?:mobile|(['"])mobile\1)\s*\]$/;
-  const groups = [{ acceptsAttribute: true, branchMatches: false, previousBranchesMatch: true }];
-
-  for (const [token] of selector.matchAll(pattern)) {
-    const group = groups.at(-1);
-    if (token === "(" || token.startsWith(":")) {
-      // Only :is() and :where() let their arguments qualify the selected element.
-      const acceptsAttribute = group.acceptsAttribute && /^:(?:is|where)\($/i.test(token);
-      groups.push({ acceptsAttribute, branchMatches: false, previousBranchesMatch: true });
-    } else if (token === ")" && groups.length > 1) {
-      groups.pop();
-      if (group.previousBranchesMatch && group.branchMatches) groups.at(-1).branchMatches = true;
-    } else if (token === ",") {
-      group.previousBranchesMatch &&= group.branchMatches;
-      group.branchMatches = false;
-    } else if (group.acceptsAttribute && mobileAttribute.test(token)) {
-      group.branchMatches = true;
-    }
-  }
-  const [root] = groups;
-  return root.previousBranchesMatch && root.branchMatches;
 }
 
 function mobileOnlyMedia(header) {

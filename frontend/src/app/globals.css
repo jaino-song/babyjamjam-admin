@@ -1834,17 +1834,17 @@ body {
 
 /* Embedded client detail follows the mobile card rhythm independent of viewport. */
 [data-slot="client-detail-presentation"][data-layout="mobile"] [data-slot="detail-panel"] { border-radius: 0; box-shadow: none; }
-[data-slot="client-detail-presentation"][data-layout="mobile"] [data-slot="detail-panel-header"] { padding: 16px; }
-[data-slot="client-detail-presentation"][data-layout="mobile"] [data-slot="detail-panel-scroll-content"] { padding: 16px; }
+[data-slot="client-detail-presentation"][data-layout="mobile"] [data-slot="detail-panel-header"] { padding: calc(16px * var(--glint-ui-scale, 1)); }
+[data-slot="client-detail-presentation"][data-layout="mobile"] [data-slot="detail-panel-scroll-content"] { padding: calc(16px * var(--glint-ui-scale, 1)); }
 [data-slot="client-detail-presentation"][data-layout="mobile"] [data-slot="detail-panel-bottom-spacer"] { height: 0; }
-[data-slot="client-detail-presentation"][data-layout="mobile"] [data-source-component="InfoCard"] { padding: 14px 16px; border: 1px solid #818b98; border-radius: 16px; background: #fff; }
-[data-slot="client-detail-presentation"][data-layout="mobile"] [data-source-component="ServiceRecordHeaderCard"] { padding: 14px 16px; border-radius: 18px; background: hsl(var(--v3-dim-white)); }
-[data-slot="client-detail-presentation"][data-layout="mobile"] :is([data-source-component="InfoCard"], [data-source-component="ServiceRecordHeaderCard"]) h3 { font-size: .6rem; letter-spacing: .08em; margin-bottom: 8px; }
-[data-slot="client-detail-presentation"][data-layout="mobile"] [data-source-component="InfoRow"] { gap: 12px; padding: 8px 0; }
-[data-slot="client-detail-presentation"][data-layout="mobile"] [data-source-component="InfoRow"] > span { font-size: .78rem; word-break: keep-all; }
+[data-slot="client-detail-presentation"][data-layout="mobile"] [data-source-component="InfoCard"] { padding: calc(14px * var(--glint-ui-scale, 1)) calc(16px * var(--glint-ui-scale, 1)); border: 1px solid #818b98; border-radius: calc(16px * var(--glint-ui-scale, 1)); background: #fff; }
+[data-slot="client-detail-presentation"][data-layout="mobile"] [data-source-component="ServiceRecordHeaderCard"] { padding: calc(14px * var(--glint-ui-scale, 1)) calc(16px * var(--glint-ui-scale, 1)); border-radius: calc(18px * var(--glint-ui-scale, 1)); background: hsl(var(--v3-dim-white)); }
+[data-slot="client-detail-presentation"][data-layout="mobile"] :is([data-source-component="InfoCard"], [data-source-component="ServiceRecordHeaderCard"]) h3 { font-size: calc(.6rem * var(--glint-ui-text-scale, 1)); letter-spacing: .08em; margin-bottom: calc(8px * var(--glint-ui-scale, 1)); }
+[data-slot="client-detail-presentation"][data-layout="mobile"] [data-source-component="InfoRow"] { gap: calc(12px * var(--glint-ui-scale, 1)); padding: calc(8px * var(--glint-ui-scale, 1)) 0; }
+[data-slot="client-detail-presentation"][data-layout="mobile"] [data-source-component="InfoRow"] > span { font-size: calc(.78rem * var(--glint-ui-text-scale, 1)); word-break: keep-all; }
 [data-slot="client-detail-presentation"][data-layout="mobile"] [data-source-component="ClientServiceRecordsTab"] .grid { grid-template-columns: minmax(0, 1fr); }
 
-[data-slot="client-detail-presentation"][data-layout="mobile"] [data-source-component="ClientServiceRecordsTab"] :is(button, a) { min-height: 40px; font-size: .78rem; }
+[data-slot="client-detail-presentation"][data-layout="mobile"] [data-source-component="ClientServiceRecordsTab"] :is(button, a) { min-height: calc(40px * var(--glint-ui-scale, 1)); font-size: calc(.78rem * var(--glint-ui-text-scale, 1)); }
 
 /* ChatWorkspace owns the bounded viewport; the controllers retain their scrollers. */
 .chat-workspace-thread > [data-slot="detail-panel"] > [data-slot="detail-panel-main"] > [data-slot="detail-panel-scroll-content"] {

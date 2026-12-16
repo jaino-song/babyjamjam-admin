@@ -213,6 +213,17 @@ for (const [kind, original, replacement, rule] of [
   });
 }
 
+test("rejects the viewport scale fallback after the first-paint guard", () => {
+  const fallback = ":root {\n  --glint-ui-viewport-scale: 1;\n}";
+  const changed = withSource(frontendGlobals, (source) => {
+    assert.ok(source.includes(fallback));
+    return source.replace(fallback, "").replace(viewportGuard, `$&\n\n${fallback}`);
+  });
+  assert.deepEqual(validateDesignTokens({ sources: changed }), [
+    `Check 3: The top-level :root --glint-ui-viewport-scale fallback must precede the top-level @supports (scale: calc(100vw / 1600px)) in ${frontendGlobals}.`,
+  ]);
+});
+
 test("rejects the coarse-pointer override before the desktop scale block", () => {
   const changed = withSource(frontendGlobals, (source) =>
     source.replace(coarseTouch, "").replace(`${desktopScale} {\n  --glint-ui-scale:`, `${coarseTouch}\n\n$&`),
@@ -389,6 +400,12 @@ for (const [kind, utility, message] of [
   ["fixed rem leading with a type hint", "leading-[length:1.25rem]", "Fixed leading-[length:1.25rem]"],
   ["fixed typography after a quoted variant", "[&_[data-component='heading']]:!text-[1.72rem]", "must use --glint-ui-text-scale"],
   ["fixed text with a bracketed line-height modifier", "text-[14px]/[1.2]", "Fixed text-[14px]/[1.2]"],
+  ["radius on the text scale", "rounded-[calc(22px*var(--glint-ui-text-scale,1))]", "must use --glint-ui-scale"],
+  ["text on the touch scale", "text-[calc(13px*var(--glint-ui-touch-scale,1))]", "must use --glint-ui-text-scale"],
+  ["a fixed px slash line height", "text-sm/[20px]", "Fixed text-sm/[20px]"],
+  ["a fixed rem slash line height after an arbitrary text size", "md:text-[1em]/[1.25rem]!", "Fixed md:text-[1em]/[1.25rem]!"],
+  ["a slash line height on the box scale", "text-sm/[calc(20px*var(--glint-ui-scale,1))]", "must use --glint-ui-text-scale"],
+  ["padding on the touch scale", "p-[calc(44px*var(--glint-ui-touch-scale,1))]", "must use --glint-ui-scale"],
   ["a fixed box length at the 3px cutoff", "basis-[3px]", "Fixed basis-[3px]"],
   ["a fixed rem width after a breakpoint variant", "min-[900px]:min-w-[8rem]", "Fixed min-[900px]:min-w-[8rem]"],
   ["a fixed negative offset with a type hint", "data-[state=open]:top-[length:-.25rem]", "Fixed data-[state=open]:top-[length:-.25rem]"],
@@ -413,6 +430,10 @@ for (const [kind, utility, message] of [
 
 for (const [kind, utilities] of [
   ["type-hinted text on the text scale", "text-[length:calc(13px*var(--glint-ui-text-scale,1))]"],
+  ["radius on the box scale", "rounded-[calc(22px*var(--glint-ui-scale,1))]"],
+  ["text on the text scale", "text-[calc(13px*var(--glint-ui-text-scale,1))]"],
+  ["a slash line height on the text scale", "text-sm/[calc(20px*var(--glint-ui-text-scale,1))]"],
+  ["a touch-scaled 44px hit area", "after:h-[calc(44px*var(--glint-ui-touch-scale,1))]"],
   ["a touch-scaled 2.75rem hit area", "after:w-[calc(2.75rem*var(--glint-ui-touch-scale,1))]"],
   ["spacing 11 without a pseudo-element", "size-11"],
   ["pseudo-element spacing values longer than 11", "after:size-110 before:min-h-11.5"],
@@ -503,7 +524,7 @@ test("accepts globals.css exemptions, scaled functions and box lengths under 3px
     @media (max-width: 640px), screen and (max-width: 767px) { padding-top: 80px; }
   }
 }
-[data-layout="mobile"] .gate-fixture { font-size: 13px; }
+[data-layout="mobile"] .gate-fixture { font-size: calc(13px * var(--glint-ui-text-scale, 1)); }
 .gate-fixture::-webkit-scrollbar { width: 16px; }
 .markdown-content .gate-fixture { margin-top: 12px; }
 `);
@@ -516,6 +537,9 @@ for (const selector of [
   '.x:has(:where(.y, [data-slot=")"]), [data-layout="mobile"])',
   ':is([data-layout="mobile"], .x)',
   `[data-label='[data-layout="mobile"]'] .x`,
+  '[data-slot="y"][data-layout="mobile"] .x',
+  ':is(:where([data-layout="mobile"]), [data-layout="mobile"].y) .x',
+  '.x:not(:is(.y, .z))[data-layout="mobile"]',
 ]) {
   test(`rejects fixed globals.css padding for ${selector}`, () => {
     const changed = withSource(frontendGlobals, (source) => `${source}\n${selector} { padding: 12px; }\n`);
@@ -523,16 +547,21 @@ for (const selector of [
   });
 }
 
-for (const selector of [
-  '[data-slot="y"][data-layout="mobile"] .x',
-  ':is(:where([data-layout="mobile"]), [data-layout="mobile"].y) .x',
-  '.x:not(:is(.y, .z))[data-layout="mobile"]',
-]) {
-  test(`exempts fixed globals.css padding for ${selector}`, () => {
-    const changed = withSource(frontendGlobals, (source) => `${source}\n${selector} { padding: 12px; }\n`);
-    assert.deepEqual(validateDesignTokens({ sources: changed }), []);
-  });
-}
+test("rejects a fixed InfoRow font size in the embedded mobile layout", () => {
+  const selector = '[data-slot="client-detail-presentation"][data-layout="mobile"] [data-source-component="InfoRow"] > span';
+  const rule = `${selector} { font-size: calc(.78rem * var(--glint-ui-text-scale, 1));`;
+  const changed = withSource(frontendGlobals, (source) =>
+    source.replace(rule, `${selector} { font-size: .78rem;`),
+  );
+  rejects(changed, 3, `Fixed font-size: .78rem in ${selector}`, frontendGlobals);
+});
+
+test("accepts a fixed mobile-layout length below 768px", () => {
+  const changed = withSource(frontendGlobals, (source) => `${source}
+@media (max-width: 767px) { [data-layout="mobile"] .gate-fixture { padding: 12px; } }
+`);
+  assert.deepEqual(validateDesignTokens({ sources: changed }), []);
+});
 
 test("rejects a radius mismatch in the apps' plain @theme blocks", () => {
   const changed = withSource(mobileGlobals, (source) =>
@@ -678,6 +707,14 @@ test("rejects an undefined var", () => {
     `${source}\nconst c = "bg-[hsl(var(--v3-nope))]";\n`,
   );
   rejects(changed, 8, "--v3-nope", frontendLayout);
+});
+
+test("rejects the undefined retired scale in a frontend test source", () => {
+  const file = "frontend/src/components/ui/app-surface.test.tsx";
+  const changed = withSource(file, (source) =>
+    `${source}\nconst classes = "p-[var(--v3-ui-scale)]";\n`,
+  );
+  rejects(changed, 8, `--v3-ui-scale in ${file} has no definition available to frontend`, file);
 });
 
 test("accepts runtime-set and fallback vars", () => {
