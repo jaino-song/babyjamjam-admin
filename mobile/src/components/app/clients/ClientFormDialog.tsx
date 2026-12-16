@@ -16,10 +16,11 @@ import {
 } from "@babyjamjam/shared";
 import {
     normalizeApiError,
+    resolveProblemMessage,
     type NormalizedApiError,
     type ProblemError,
 } from "@babyjamjam/shared/errors/problem-details";
-import { useCreateClient, useUpdateClient } from "@/hooks/useClients";
+import { useCreateClient, useTerminateClient, useUpdateClient } from "@/hooks/useClients";
 import { useOutOfPocketPriceInfos, useVoucherPriceInfos } from "@/hooks/useVoucherData";
 import { EmployeeAutocomplete } from "./EmployeeAutocomplete";
 import { EmployeeFormDialog } from "../employees/EmployeeFormDialog";
@@ -41,6 +42,8 @@ import { CalendarLoadNotice } from "@/components/app/holidays/calendar-load-noti
 import { hasTrimPricingChange, isEndDateOnlyChange, TRIM_PRICING_CHANGE_MESSAGE } from "./end-date-change";
 import { useClientEndDateChange, type EndDateDecision } from "./use-client-end-date-change";
 import { ClientEndDateChangeModal } from "./ClientEndDateChangeModal";
+import { ClientTerminationConfirmation } from "./ClientTerminationConfirmation";
+import { hasMixedClientTerminationEdits, MIXED_TERMINATION_MESSAGE } from "./client-termination-edits";
 import { useClientDialogStore } from "@/stores/client-dialog-store";
 import type { Employee } from "@/hooks/useEmployees";
 import {
@@ -143,6 +146,7 @@ interface StructuredErrorPresentation {
 // Format number with commas (handles comma-formatted strings too)
 const CLIENT_FORM_DIALOG_BASE = "mobile_clients_form-dialog";
 const CLIENT_FORM_ERROR_SUMMARY_ID = `${CLIENT_FORM_DIALOG_BASE}_error-summary`;
+const MIXED_TERMINATION_MESSAGE_ID = `${CLIENT_FORM_DIALOG_BASE}_content_contract-status-field_mixed-termination`;
 
 /** Extension a client update's 409 carries when re-laying the remaining sessions needs hand-picked dates. */
 const MANUAL_SCHEDULE_REQUIRED_CODE = "REALIGNMENT_REQUIRES_MANUAL_SCHEDULE";
@@ -299,6 +303,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
 
     const createClient = useCreateClient();
     const updateClient = useUpdateClient();
+    const terminateClient = useTerminateClient();
     const { pending, isChecking, request, takeDecision, dismiss, markStale } = useClientEndDateChange();
 
     // Form state - use extended type to allow null for primaryEmployeeId during form editing
@@ -325,6 +330,11 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         allowHolidayService: false,
         serviceStatus: "pre_booking",
     });
+    const [terminationDraft, setTerminationDraft] = useState<ClientFormState | null>(null);
+    const [mixedTerminationDraft, setMixedTerminationDraft] = useState<ClientFormState | null>(null);
+    const startsTermination = !!client && client.serviceStatus !== "terminated" && formData.serviceStatus === "terminated";
+    const terminationConfirmationOpen = open && startsTermination && terminationDraft === formData;
+    const showMixedTermination = startsTermination && mixedTerminationDraft === formData;
     const draftSignature = JSON.stringify(formData);
     const liveDraftSignatureRef = useRef<string | null>(null);
     const documentEndDateDecisionRef = useRef<(EndDateDecision & { draftSignature: string }) | undefined>(undefined);
@@ -387,6 +397,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
     const [hasUnknownMutationOutcome, setHasUnknownMutationOutcome] = useState(false);
     const contentRef = useRef<HTMLDivElement>(null);
     const formSessionRef = useRef<{ open: boolean; clientId: number | null }>({ open: false, clientId: null });
+    useLayoutEffect(() => () => { formSessionRef.current.open = false; }, [open, client?.id]);
     const errorSummaryRef = useRef<HTMLDivElement>(null);
 
     // State for EmployeeFormDialog
@@ -543,6 +554,8 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                 setPendingDurationConfirmation(null);
                 setPendingDocumentConfirmation(null);
                 setStartDateConfirmation(null);
+                setTerminationDraft(null);
+                setMixedTerminationDraft(null);
             });
             return;
         }
@@ -628,6 +641,8 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             setCalendarSaveMessage(null);
             setEndDateUnsupported(false);
             setStartDateConfirmation(null);
+            setTerminationDraft(null);
+            setMixedTerminationDraft(null);
             setHasUnknownMutationOutcome(false);
             dismiss();
         });
@@ -867,6 +882,34 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         return false;
     };
 
+    // Opening table prices count as part of the baseline until a price-related edit.
+    const getEffectiveBaseline = (storedBaseline: ClientFormState) => {
+        return openingTablePricesRef.current && !priceBaselineFrozenRef.current
+            ? { ...storedBaseline, ...openingTablePricesRef.current }
+            : storedBaseline;
+    };
+
+    const confirmTermination = async () => {
+        const session = formSessionRef.current;
+        if (!client || !terminationConfirmationOpen || !session.open || session.clientId !== client.id
+            || submissionInFlightRef.current || liveDraftSignatureRef.current !== draftSignature) return;
+
+        submissionInFlightRef.current = true;
+        try {
+            const updatedClient = await terminateClient.mutateAsync(client.id);
+            if (!session.open || session !== formSessionRef.current) return;
+            setTerminationDraft(null);
+            onSuccess?.(updatedClient);
+            onClose();
+        } catch (error) {
+            if (!session.open || session !== formSessionRef.current) return;
+            setTerminationDraft(null);
+            await handleMutationError(error, false);
+        } finally {
+            submissionInFlightRef.current = false;
+        }
+    };
+
     const handleSubmit = async (
         confirmedPeriod?: string,
         confirmedContractKey?: string,
@@ -874,16 +917,32 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         decision?: EndDateDecision & { draftSignature: string },
     ) => {
         const session = formSessionRef.current;
-        if (!session.open || submissionInFlightRef.current || hasUnknownMutationOutcome
+        if (!session.open || submissionInFlightRef.current || hasUnknownMutationOutcome || terminationConfirmationOpen
             || startDateConfirmation || startDateRetryInFlightRef.current
             || (decision && decision.draftSignature !== liveDraftSignatureRef.current)) return;
         const autoEndDate = autoEndDateRef.current;
-        if (!calendarReady || endDateUnsupported || autoEndDate?.pending) {
+        if (!startsTermination && (!calendarReady || endDateUnsupported || autoEndDate?.pending)) {
             setPendingDurationConfirmation(null);
             setPendingDocumentConfirmation(null);
             return;
         }
         setErrorState(null);
+
+        if (startsTermination) {
+            const storedBaseline = formDataBaselineRef.current;
+            if (!storedBaseline) return;
+            const baseline = getEffectiveBaseline(storedBaseline);
+            const update = buildClientUpdatePayload({ baseline, current: formData });
+            // The ordinary serializer omits a cleared primary provider, but the form still has that edit.
+            const clearedPrimary = baseline.primaryEmployeeId !== null && formData.primaryEmployeeId === null;
+            if (hasMixedClientTerminationEdits(update, clearedPrimary)) {
+                setMixedTerminationDraft(formData);
+                return;
+            }
+            setMixedTerminationDraft(null);
+            setTerminationDraft(formData);
+            return;
+        }
 
         // 고객 기본 정보만 필수이며 서비스 정보는 상담 단계에서 비워둘 수 있다.
         // Each problem is shown in its own field's message slot; take the user to the first one.
@@ -948,12 +1007,9 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
             }
             setCalendarSaveMessage(null);
 
-            // Compare against the prices filled from the table on open until a price-related edit.
             const storedBaseline = isEditMode ? formDataBaselineRef.current : null;
             if (isEditMode && !storedBaseline) return;
-            const baseline = storedBaseline && openingTablePricesRef.current && !priceBaselineFrozenRef.current
-                ? { ...storedBaseline, ...openingTablePricesRef.current }
-                : storedBaseline;
+            const baseline = storedBaseline && getEffectiveBaseline(storedBaseline);
             if (!isCurrent()) return;
             if (client && baseline) {
                 const endDate = formData.endDate;
@@ -1070,7 +1126,7 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
         }
     };
 
-    const isSubmitting = createClient.isPending || updateClient.isPending || isRetryingStartDate || isRefreshingCalendar || isChecking;
+    const isSubmitting = createClient.isPending || updateClient.isPending || terminateClient.isPending || isRetryingStartDate || isRefreshingCalendar || isChecking;
     // 고객-04: a new client is always 예약 전, and a save can no longer move a client between 예약 전
     // and 대기·진행·완료 (only [예약 확정] does), so the select offers only what the server accepts.
     const serviceStatusOptions = getServiceStatusFormOptions({
@@ -1595,8 +1651,10 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                 >
                                     <SelectTrigger
                                         id="serviceStatus"
-                                        aria-describedby={describedBy("serviceStatus", fieldErrorMessageIds.serviceStatus)}
-                                        aria-invalid={fieldErrorMessageIds.serviceStatus.length > 0}
+                                        aria-describedby={showMixedTermination
+                                            ? [MIXED_TERMINATION_MESSAGE_ID, ...fieldErrorMessageIds.serviceStatus].join(" ")
+                                            : describedBy("serviceStatus", fieldErrorMessageIds.serviceStatus)}
+                                        aria-invalid={showMixedTermination || fieldErrorMessageIds.serviceStatus.length > 0}
                                     >
                                         <SelectValue placeholder={t(locale, "clients.form.contract-status")} />
                                     </SelectTrigger>
@@ -1608,6 +1666,16 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                                         ))}
                                     </SelectContent>
                                 </Select>
+                                {showMixedTermination && (
+                                    <p
+                                        id={MIXED_TERMINATION_MESSAGE_ID}
+                                        data-component={MIXED_TERMINATION_MESSAGE_ID}
+                                        data-slot="mixed-termination"
+                                        className="text-[0.75rem] leading-snug text-destructive"
+                                    >
+                                        {MIXED_TERMINATION_MESSAGE}
+                                    </p>
+                                )}
                                 {isBookingUnconfirmed ? (
                                     <p
                                         className="text-[0.75rem] leading-snug text-v3-text-muted"
@@ -1735,7 +1803,8 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                     </Button>
                     <Button
                         onClick={() => void handleSubmit()}
-                        disabled={isSubmitting || hasUnknownMutationOutcome || !calendarReady || endDateUnsupported}
+                        disabled={isSubmitting || hasUnknownMutationOutcome || terminationConfirmationOpen
+                            || (!startsTermination && (!calendarReady || endDateUnsupported))}
                         loading={isSubmitting}
                         loadingLabel={isEditMode ? "저장 중" : "등록 중"}
                     >
@@ -1833,6 +1902,29 @@ export function ClientFormDialog({ open, onClose, client, onSuccess }: ClientFor
                 }}
                 onDismiss={dismiss}
             />
+            {client && (
+                <ClientTerminationConfirmation
+                    data-component={`${CLIENT_FORM_DIALOG_BASE}_termination-confirmation`}
+                    clientId={client.id}
+                    open={terminationConfirmationOpen}
+                    loading={terminateClient.isPending}
+                    onConfirm={confirmTermination}
+                    onCancel={() => setTerminationDraft(null)}
+                    onPreviewError={(error) => {
+                        setTerminationDraft(null);
+                        const normalized = normalizeApiError(error, {
+                            locale: locale === "en" ? "en-US" : "ko-KR",
+                            operation: "read",
+                        });
+                        setErrorState({ message: normalized.message, normalized });
+                    }}
+                    onStale={() => {
+                        setTerminationDraft(null);
+                        terminateClient.refreshAfterStale(client.id);
+                        setErrorAndScroll(resolveProblemMessage("REQUEST_CONFLICT", locale === "en" ? "en-US" : "ko-KR"));
+                    }}
+                />
+            )}
         </Dialog>
     );
 }
