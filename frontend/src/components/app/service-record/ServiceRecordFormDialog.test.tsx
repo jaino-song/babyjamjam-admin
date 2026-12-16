@@ -80,6 +80,7 @@ it("waits for the full snapshot, displays ordered pages, and builds the PDF with
     expect(loading).toBeInTheDocument();
     expect(footer).toContainElement(downloadButton());
     expect(footer).not.toContainElement(loading);
+    expect(footer && (loading.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING)).toBeTruthy();
     expect(downloadButton()).toBeDisabled();
     fireEvent.click(downloadButton());
     expect(buildPdf).not.toHaveBeenCalled();
@@ -90,7 +91,9 @@ it("waits for the full snapshot, displays ordered pages, and builds the PDF with
     const images = screen.getAllByRole("img");
     expect(images.map((image) => image.getAttribute("alt"))).toEqual(["제공기록지 1쪽", "제공기록지 2쪽"]);
     expect(images.map((image) => image.getAttribute("src"))).toEqual(["blob:form-1", "blob:form-2"]);
+    const pages = dialog.querySelector('[data-slot="form-pages"]');
     expect(footer).toContainElement(downloadButton());
+    expect(pages && footer && (pages.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING)).toBeTruthy();
     expect(downloadButton()).toHaveAttribute("data-component", `${BASE}_footer_download`);
     expect(dialog.querySelector('[data-slot="form-toolbar"]')).not.toBeInTheDocument();
     expect(downloadButton()).toBeEnabled();
@@ -156,12 +159,14 @@ it.each([
 ] as const)("discards %s and requests a fresh snapshot on retry", async (_label, failure, title) => {
     fetchPages.mockRejectedValueOnce(failure).mockResolvedValueOnce(PAGES);
     render(<Harness />);
-    expect(await screen.findByRole("alert")).toHaveTextContent(title);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(title);
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
     expect(createUrl).not.toHaveBeenCalled();
     const dialog = screen.getByRole("dialog", { name: "제공기록지 양식" });
     const footer = dialog.querySelector(`[data-component="${BASE}_footer"]`);
     expect(footer).toContainElement(downloadButton());
+    expect(footer && (alert.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING)).toBeTruthy();
     expect(downloadButton()).toBeDisabled();
 
     fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
