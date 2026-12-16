@@ -74,7 +74,12 @@ it("waits for the full snapshot, displays ordered pages, and builds the PDF with
     const anchor = jest.mocked(HTMLAnchorElement.prototype.click);
 
     render(<Harness />);
-    expect(screen.getByRole("status", { name: "제공기록지 양식 불러오는 중" })).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog", { name: "제공기록지 양식" });
+    const footer = dialog.querySelector(`[data-component="${BASE}_footer"]`);
+    const loading = screen.getByRole("status", { name: "제공기록지 양식 불러오는 중" });
+    expect(loading).toBeInTheDocument();
+    expect(footer).toContainElement(downloadButton());
+    expect(footer).not.toContainElement(loading);
     expect(downloadButton()).toBeDisabled();
     fireEvent.click(downloadButton());
     expect(buildPdf).not.toHaveBeenCalled();
@@ -85,6 +90,9 @@ it("waits for the full snapshot, displays ordered pages, and builds the PDF with
     const images = screen.getAllByRole("img");
     expect(images.map((image) => image.getAttribute("alt"))).toEqual(["제공기록지 1쪽", "제공기록지 2쪽"]);
     expect(images.map((image) => image.getAttribute("src"))).toEqual(["blob:form-1", "blob:form-2"]);
+    expect(footer).toContainElement(downloadButton());
+    expect(downloadButton()).toHaveAttribute("data-component", `${BASE}_footer_download`);
+    expect(dialog.querySelector('[data-slot="form-toolbar"]')).not.toBeInTheDocument();
     expect(downloadButton()).toBeEnabled();
     fireEvent.click(downloadButton());
 
@@ -151,6 +159,9 @@ it.each([
     expect(await screen.findByRole("alert")).toHaveTextContent(title);
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
     expect(createUrl).not.toHaveBeenCalled();
+    const dialog = screen.getByRole("dialog", { name: "제공기록지 양식" });
+    const footer = dialog.querySelector(`[data-component="${BASE}_footer"]`);
+    expect(footer).toContainElement(downloadButton());
     expect(downloadButton()).toBeDisabled();
 
     fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));

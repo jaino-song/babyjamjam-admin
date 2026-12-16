@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { LoadingState } from "@/components/app/ui/LoadingState";
 import { QueryErrorState } from "@/components/app/ui/QueryErrorState";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { fetchServiceRecordFormPages, ServiceRecordFormChangedError } from "@/features/service-records/form/form-pages.api";
 import { buildServiceRecordFormPdf } from "@/features/service-records/form/form-pdf";
 
@@ -103,7 +103,7 @@ export function ServiceRecordFormDialog({ clientId, caseId, onClose, onCloseAuto
             <DialogContent
                 data-component={dataComponent}
                 data-source-component="ServiceRecordFormDialog"
-                className="grid-rows-[auto_auto_minmax(0,1fr)] overflow-hidden sm:max-w-[760px]"
+                className="h-[90vh] max-h-[90vh] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden sm:max-w-[760px]"
                 showCloseButton
                 onCloseAutoFocus={onCloseAutoFocus}
             >
@@ -113,26 +113,18 @@ export function ServiceRecordFormDialog({ clientId, caseId, onClose, onCloseAuto
                         제공기록지를 확인하고 PDF로 내려받을 수 있습니다.
                     </DialogDescription>
                 </DialogHeader>
-                <div data-component={`${dataComponent}_toolbar`} data-slot="form-toolbar" className="flex justify-end pb-3">
-                    <Button
-                        data-component={`${dataComponent}_toolbar_download`}
-                        type="button"
-                        variant="positive"
-                        disabled={state.status !== "ready"}
-                        loading={buildingPdf}
-                        loadingLabel="PDF 만드는 중"
-                        onClick={download}
-                    >
-                        PDF 내려받기
-                    </Button>
-                </div>
                 {state.status === "loading" && (
-                    <LoadingState data-component={`${dataComponent}_loading`} label="제공기록지 양식 불러오는 중" />
+                    <LoadingState
+                        data-component={`${dataComponent}_loading`}
+                        label="제공기록지 양식 불러오는 중"
+                        className="h-full py-0"
+                    />
                 )}
                 {state.status === "error" && (
                     <QueryErrorState
                         dataComponent={`${dataComponent}_error`}
                         title={state.changed ? "불러오는 중에 제공기록지가 변경되었습니다" : "제공기록지 양식을 불러오지 못했습니다"}
+                        className="h-full py-0"
                         onRetry={() => {
                             setState({ status: "loading" });
                             setAttempt((current) => current + 1);
@@ -168,6 +160,19 @@ export function ServiceRecordFormDialog({ clientId, caseId, onClose, onCloseAuto
                         ))}
                     </div>
                 )}
+                <DialogFooter data-component={`${dataComponent}_footer`}>
+                    <Button
+                        data-component={`${dataComponent}_footer_download`}
+                        type="button"
+                        variant="positive"
+                        disabled={state.status !== "ready"}
+                        loading={buildingPdf}
+                        loadingLabel="PDF 만드는 중"
+                        onClick={download}
+                    >
+                        PDF 내려받기
+                    </Button>
+                </DialogFooter>
             </DialogContent>
         </Dialog>
     );
