@@ -183,6 +183,7 @@ interface UpdateClientFields {
     serviceStatus?: ServiceStatus | null;
     areaId?: string | null;
     allowBusinessDayMismatch?: boolean;
+    confirmTermination?: boolean;
     /**
      * The end date (YYYY-MM-DD, or null for none) the edit form was opened with. Sent with any
      * service-period change so the backend answers 409 instead of overwriting an end date that

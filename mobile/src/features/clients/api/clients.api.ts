@@ -1,4 +1,4 @@
-import type { ClientEndDateChangePreview } from '@babyjamjam/shared/types/service-record';
+import type { ClientEndDateChangePreview, ClientTerminationPreview } from '@babyjamjam/shared/types/service-record';
 
 import { api } from '@/lib/api/client';
 
@@ -56,6 +56,9 @@ export const clientsApi = {
 
   previewEndDateChange: (id: number, body: { endDate: string; expectedEndDate?: string | null }) =>
     api.post<ClientEndDateChangePreview>(`/clients/${id}/end-date-change/preview`, body),
+
+  previewTermination: (id: number) =>
+    api.post<ClientTerminationPreview>(`/clients/${id}/terminate/preview`),
 
   /**
    * Delete client

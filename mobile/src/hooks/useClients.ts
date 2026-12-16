@@ -6,6 +6,7 @@ import { useCallback } from "react";
 import { api } from "@/lib/api/client";
 import { acknowledgeDashboardDueEdit, confirmClientDeleted, invalidateDashboardAfterClientWrite } from "@/hooks/useDashboardDue";
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
+import { employeeQueryKeys } from "@/hooks/useEmployees";
 import { serviceRecordQueryKeys } from "@/hooks/useServiceRecords";
 import {
     removeById,
@@ -173,6 +174,36 @@ export function useUpdateClient() {
         (variables, options) => mutateAsync({ ...variables }, options), [mutateAsync],
     );
     return { ...mutation, mutate: submit, mutateAsync: submitAsync };
+}
+
+const terminationDto = { serviceStatus: "terminated", confirmTermination: true } satisfies UpdateClientDto;
+
+export function useTerminateClient() {
+    const queryClient = useQueryClient();
+
+    const refreshAfterStale = useCallback((id: number) => {
+        void queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
+        void queryClient.invalidateQueries({ queryKey: clientQueryKeys.detail(id) });
+    }, [queryClient]);
+
+    const { mutateAsync, isPending } = useMutation({
+        mutationKey: clientMutationKeys.update(),
+        mutationFn: async (id: number) => {
+            const { data } = await api.patch<Client>(`/clients/${id}`, terminationDto);
+            return data;
+        },
+        onSuccess: (_, id) => {
+            const sources = acknowledgeDashboardDueEdit(queryClient, { id, dto: terminationDto });
+            refreshAfterStale(id);
+            void queryClient.invalidateQueries({ queryKey: employeeQueryKeys.all });
+            void queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(id) });
+            void queryClient.invalidateQueries({ queryKey: messageTriggerKeys.all });
+            void queryClient.invalidateQueries({ queryKey: ["messages", "logs"] });
+            invalidateDashboardAfterClientWrite(queryClient, sources);
+        },
+    });
+
+    return { mutateAsync, isPending, refreshAfterStale };
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
