@@ -6,6 +6,7 @@ import { isSessionCutClient } from "@babyjamjam/shared/client/session-cut-displa
 import {
   getUserErrorMessage,
   normalizeApiError,
+  resolveProblemMessage,
   resolveProblemPresentation,
   isMutationFailureMessage,
   type ProviderSlot,
@@ -21,7 +22,7 @@ import {
   findOutOfPocketPriceInfo,
   formatOutOfPocketDurationLabel,
 } from "@babyjamjam/shared";
-import { useClient, useCreateClient, useUpdateClient } from "@/hooks/useClients";
+import { useClient, useCreateClient, useTerminateClient, useUpdateClient } from "@/hooks/useClients";
 import { useNavigationPending } from "@/hooks/use-navigation-pending";
 import { toast } from "@/hooks/use-toast";
 import {
@@ -75,6 +76,8 @@ import {
 } from "@/components/app/clients/first-allocation-gate";
 import { useFirstAllocation, type FirstAllocationSaveToken } from "@/components/app/clients/use-first-allocation";
 import { ClientEndDateChangeModal } from "@/components/app/clients/ClientEndDateChangeModal";
+import { ClientTerminationConfirmation } from "@/components/app/clients/ClientTerminationConfirmation";
+import { hasMixedClientTerminationEdits, MIXED_TERMINATION_MESSAGE } from "@/components/app/clients/client-termination-edits";
 import { hasTrimPricingChange, isEndDateOnlyChange, TRIM_PRICING_CHANGE_MESSAGE } from "@/components/app/clients/end-date-change";
 import { useClientEndDateChange, type EndDateDecision } from "@/components/app/clients/use-client-end-date-change";
 import {
@@ -148,6 +151,7 @@ const PHONE_DUPLICATE_CHECK_RETRY_DELAY_MS = 1000;
 const MANUAL_SCHEDULE_REQUIRED_CODE = "REALIGNMENT_REQUIRES_MANUAL_SCHEDULE";
 const PHONE_DUPLICATE_CHECK_FAILED_MESSAGE = "문제가 발생했어요. 새로고침 해주세요.";
 const BABY_RETIREMENT_MODAL_BASE = "mobile_clients-new_screen_root_baby-retirement-confirmation";
+const MIXED_TERMINATION_MESSAGE_ID = "mobile_clients-new_screen_root_page_wizard_form-scroll_contract-status-card_status-field_mixed-termination";
 
 const WIZARD_STEPS = [
   { title: "기본 정보", desc: "고객님의 기본 정보를 입력해주세요." },
@@ -330,6 +334,7 @@ export default function NewClientPage() {
   const locale = useLocale();
   const createClient = useCreateClient();
   const updateClient = useUpdateClient();
+  const terminateClient = useTerminateClient();
   const {
     data: fetchedClient,
     isError: failedToLoadClient,
@@ -486,6 +491,8 @@ export default function NewClientPage() {
     setUnavailableEmployeeConfirmation((current) => current.open ? { ...current, open: false } : current);
   }, []);
   const [errorState, setErrorState] = useState<NormalizedApiError | null>(null);
+  const [terminationDraft, setTerminationDraft] = useState<string | null>(null);
+  const [mixedTerminationDraft, setMixedTerminationDraft] = useState<string | null>(null);
   const endDatePreviewErrorRef = useRef<NormalizedApiError | null>(null);
   const [allocationSaveMessage, setAllocationSaveMessage] = useState<string | null>(null);
   const [allocationBodyTooLarge, setAllocationBodyTooLarge] = useState(false);
@@ -551,6 +558,16 @@ export default function NewClientPage() {
 
 
   const formSessionKey = isEditMode ? `edit:${editingClientId}` : "create";
+  const draftSignature = getDraftSignature();
+  const startsTermination = isEditMode && editingClient !== undefined
+    && editingClient.serviceStatus !== "terminated" && store.serviceStatus === "terminated";
+  const terminationConfirmationOpen = startsTermination && terminationDraft === draftSignature;
+  const showMixedTermination = startsTermination && mixedTerminationDraft === draftSignature;
+
+  useEffect(() => {
+    setTerminationDraft((current) => current === draftSignature ? current : null);
+    setMixedTerminationDraft((current) => current === draftSignature ? current : null);
+  }, [draftSignature]);
 
   useEffect(() => {
     if (lastInitializedFormKeyRef.current === formSessionKey) return;
@@ -576,6 +593,8 @@ export default function NewClientPage() {
     setPendingBabyRetirement(null);
     confirmedBabyRetirementRef.current = null;
     setStartDateConfirmation(null);
+    setTerminationDraft(null);
+    setMixedTerminationDraft(null);
     dismiss();
     setErrorState(null);
     setAllocationSaveMessage(null);
@@ -933,7 +952,7 @@ export default function NewClientPage() {
       && hasLegacyLinkPeriodChange(openingEditBaseline, getClientUpdateForm(store, chosenDuration)),
     rows: resolvedDraft.rows,
     allocationPayload: resolvedDraft.payload,
-    draftSignature: getDraftSignature(),
+    draftSignature,
   });
   // The prices of the picked voucher type failed to load (no period can be picked).
   const isVoucherPriceUnavailable = store.voucherClient && Boolean(store.type) && isVoucherPriceError;
@@ -1522,6 +1541,42 @@ export default function NewClientPage() {
     return false;
   };
 
+  const getEffectiveEditBaseline = (storedBaseline: ClientUpdateFormFields | null) => {
+    // Until staff edit a price or its lookup fields, opening table fills must not overwrite newer saved prices.
+    return storedBaseline && openingTablePricesRef.current && !hasUserEditedServicePeriodRef.current
+      ? { ...storedBaseline, ...openingTablePricesRef.current }
+      : storedBaseline;
+  };
+
+  const isCurrentTerminationDraft = () => mountedRef.current && !leavingFormRef.current
+    && lastInitializedFormKeyRef.current === formSessionKey && getDraftSignature() === draftSignature;
+
+  const confirmTermination = async () => {
+    const capturedKey = formSessionKey;
+    const capturedBaseline = editBaselineRef.current;
+    const isFormCurrent = () => mountedRef.current && !leavingFormRef.current
+      && lastInitializedFormKeyRef.current === capturedKey && editBaselineRef.current === capturedBaseline;
+    if (editingClientId === null || !terminationConfirmationOpen || submissionInFlightRef.current
+      || !isCurrentTerminationDraft()) return;
+
+    submissionInFlightRef.current = true;
+    try {
+      await terminateClient.mutateAsync(editingClientId);
+      if (!isFormCurrent()) return;
+      setTerminationDraft(null);
+      setErrorState(null);
+      setHasUnknownMutationOutcome(false);
+      startNavigation();
+      router.push(clientsReturnHref);
+    } catch (err) {
+      if (!isFormCurrent()) return;
+      setTerminationDraft(null);
+      await handleMutationError(err, false, false, capturedKey);
+    } finally {
+      if (isFormCurrent()) submissionInFlightRef.current = false;
+    }
+  };
+
   const handleComplete = async (
     confirmedPeriod?: string,
     confirmedUnavailableEmployeeIds?: number[],
@@ -1531,9 +1586,33 @@ export default function NewClientPage() {
   ) => {
     if (submissionInFlightRef.current || leavingFormRef.current || hasUnknownMutationOutcome
       || startDateConfirmation || startDateRetryInFlightRef.current
-      || hasStaleAllocation || isLoadingEditForm) return;
+      || (hasStaleAllocation && !startsTermination) || terminationConfirmationOpen || isLoadingEditForm) return;
     setAllocationSaveMessage(null);
     setAllocationBodyTooLarge(false);
+    if (startsTermination) {
+      const baseline = getEffectiveEditBaseline(editBaselineRef.current);
+      if (!baseline) return;
+      setErrorState(null);
+      const current = getClientUpdateForm(store, chosenDuration);
+      const update = buildClientUpdatePayload({ baseline, current });
+      if (!hasUserEditedServicePeriodRef.current && !serviceDaysEditedRef.current) {
+        // Inferred duration and auto-filled end dates can differ from the stored period on open.
+        delete update.startDate;
+        delete update.endDate;
+        delete update.duration;
+        delete update.expectedEndDate;
+        delete update.allowBusinessDayMismatch;
+      }
+      // The serializer omits a cleared primary provider, but that still counts as a form edit.
+      const clearedPrimary = baseline.primaryEmployeeId !== null && current.primaryEmployeeId === null;
+      if (hasMixedClientTerminationEdits(update, shouldWriteAllocation || clearedPrimary)) {
+        setMixedTerminationDraft(draftSignature);
+        return;
+      }
+      setMixedTerminationDraft(null);
+      setTerminationDraft(draftSignature);
+      return;
+    }
     // The saved period and its duration check depend on the branch calendar.
     if (!calendarReady || endDateUnsupported) {
       // Close the confirmations so they do not hide the calendar notice.
@@ -1642,14 +1721,7 @@ export default function NewClientPage() {
       setIsSaveInProgress(true);
       const currentForm = getClientUpdateForm(store, chosenDuration);
       const storedBaseline = editingClientId !== null ? editBaselineRef.current : null;
-      // Until staff touch a price or anything the price table is looked up by, the prices the form filled in
-      // from its table are the form catching up on open, not an edit: the saved client is not being
-      // re-priced, so they are not sent back over a price someone else changed since. Once staff touch
-      // one, prices are compared against what was STORED, so a filled-in price that differs from it
-      // (stored null) is sent.
-      const editBaseline = storedBaseline && openingTablePricesRef.current && !hasUserEditedServicePeriodRef.current
-        ? { ...storedBaseline, ...openingTablePricesRef.current }
-        : storedBaseline;
+      const editBaseline = getEffectiveEditBaseline(storedBaseline);
       if (editingClientId !== null && !editBaseline) {
         // The client has not been loaded into the form yet; there is nothing to compare against.
         setPendingDurationConfirmation(null);
@@ -1878,7 +1950,8 @@ export default function NewClientPage() {
   });
   const isBookingUnconfirmed = !isEditMode || editingClient?.bookingConfirmedAt == null;
   const clientsReturnHref = editingClientId !== null ? `/clients?id=${editingClientId}` : "/clients";
-  const isSaving = createClient.isPending || updateClient.isPending || isNavigationPending || isRetryingStartDate || isBusy || isSaveInProgress;
+  const isSaving = createClient.isPending || updateClient.isPending || terminateClient.isPending
+    || isNavigationPending || isRetryingStartDate || isBusy || isSaveInProgress;
   const isSaveButtonBusy = isSaving || isChecking || isRefreshingEndDateDecision;
   const saveProblemMessage = errorState?.message ?? allocationSaveMessage;
   const structuredErrors = useMemo(
@@ -2003,7 +2076,7 @@ export default function NewClientPage() {
   };
 
   const isPrimaryDisabled = isSaveButtonBusy || isLoadingEditForm || hasUnknownMutationOutcome
-    || (isLastStep && (hasStaleAllocation || !calendarReady || endDateUnsupported));
+    || terminationConfirmationOpen || (isLastStep && !startsTermination && (hasStaleAllocation || !calendarReady || endDateUnsupported));
   const fetalTypeMessage = allocationMessage("fetalType")
     ?? (resolvedDraft.minimumCount === undefined ? allocationMessage("babyCount") : null);
   const savedBabySlots = pendingBabyRetirement && allocationSnapshot
@@ -2574,9 +2647,22 @@ export default function NewClientPage() {
                         onValueChange={(value) => setField("serviceStatus", value as ServiceStatus)}
                         options={serviceStatusOptions}
                         disabled={!isEditMode}
-                        aria-invalid={fieldErrorMessageIds.serviceStatus.length > 0}
-                        aria-describedby={["serviceStatus-message", ...fieldErrorMessageIds.serviceStatus].join(" ")}
+                        aria-invalid={showMixedTermination || fieldErrorMessageIds.serviceStatus.length > 0}
+                        aria-describedby={[
+                          "serviceStatus-message", ...fieldErrorMessageIds.serviceStatus,
+                          ...(showMixedTermination ? [MIXED_TERMINATION_MESSAGE_ID] : []),
+                        ].join(" ")}
                       />
+                      {showMixedTermination && (
+                        <p
+                          id={MIXED_TERMINATION_MESSAGE_ID}
+                          data-component={MIXED_TERMINATION_MESSAGE_ID}
+                          data-slot="mixed-termination"
+                          className={styles.mixedTermination}
+                        >
+                          {MIXED_TERMINATION_MESSAGE}
+                        </p>
+                      )}
                     </Field>
                   </div>
 
@@ -2785,6 +2871,33 @@ export default function NewClientPage() {
         }}
         onDismiss={dismiss}
       />
+      {editingClientId !== null && (
+        <ClientTerminationConfirmation
+          data-component="mobile_clients-new_screen_root_termination-confirmation"
+          clientId={editingClientId}
+          open={terminationConfirmationOpen}
+          loading={terminateClient.isPending}
+          onConfirm={confirmTermination}
+          onCancel={() => setTerminationDraft(null)}
+          onPreviewError={(error) => {
+            if (!isCurrentTerminationDraft()) return;
+            setTerminationDraft(null);
+            setErrorState(normalizeApiError(error, {
+              locale: locale === "en" ? "en-US" : "ko-KR",
+              operation: "read",
+            }));
+          }}
+          onStale={() => {
+            if (!isCurrentTerminationDraft()) return;
+            setTerminationDraft(null);
+            terminateClient.refreshAfterStale(editingClientId);
+            setErrorState({
+              origin: "client", verified: false, canceled: false, suppress: false,
+              message: resolveProblemMessage("REQUEST_CONFLICT", locale === "en" ? "en-US" : "ko-KR"),
+            });
+          }}
+        />
+      )}
       <MobileTwoButtonModal
         data-component="mobile_clients-new_screen_root_unavailable-employee-confirmation"
         open={unavailableEmployeeConfirmation.open}
