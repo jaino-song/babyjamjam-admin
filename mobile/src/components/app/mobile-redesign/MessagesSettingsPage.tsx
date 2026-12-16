@@ -109,35 +109,35 @@ function DetailContent({
     <div
       data-component={dataComponent}
       data-source-component="DetailContent"
-      className="flex flex-col gap-[calc(18px*var(--glint-ui-scale,1))]"
+      className="flex flex-col gap-[18px]"
     >
       <section
         data-component={`${dataComponent}_hero`}
-        className="flex items-center gap-[calc(12px*var(--glint-ui-scale,1))]"
+        className="flex items-center gap-[12px]"
       >
         <span
           data-component={`${dataComponent}_hero_icon`}
-          className="flex h-[calc(46px*var(--glint-ui-scale,1))] w-[calc(46px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[calc(14px*var(--glint-ui-scale,1))] bg-v3-primary-light text-v3-primary"
+          className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-[14px] bg-v3-primary-light text-v3-primary"
           aria-hidden="true"
         >
           <ItemIcon
-            className="h-[calc(20px*var(--glint-ui-scale,1))] w-[calc(20px*var(--glint-ui-scale,1))]"
+            className="h-[20px] w-[20px]"
             strokeWidth={2.25}
           />
         </span>
         <span
           data-component={`${dataComponent}_hero_copy`}
-          className="flex min-w-0 flex-1 flex-col gap-[calc(4px*var(--glint-ui-scale,1))]"
+          className="flex min-w-0 flex-1 flex-col gap-[4px]"
         >
           <h2
             data-component={`${dataComponent}_hero_copy_title`}
-            className="text-[calc(0.94rem*var(--glint-ui-scale,1))] font-bold leading-[calc(1.25rem*var(--glint-ui-scale,1))] text-v3-dark"
+            className="text-[0.94rem] font-bold leading-[1.25rem] text-v3-dark"
           >
             {item.title}
           </h2>
           <p
             data-component={`${dataComponent}_hero_copy_description`}
-            className="text-[calc(0.7rem*var(--glint-ui-scale,1))] leading-[calc(1.05rem*var(--glint-ui-scale,1))] text-v3-text-muted"
+            className="text-[0.7rem] leading-[1.05rem] text-v3-text-muted"
           >
             {item.subtitle}
           </p>
@@ -426,7 +426,7 @@ export function MessagesSettingsPage(): ReactElement {
         <div
           data-component={`${SETTINGS_PAGE_BASE}_screen_content`}
           data-slot="messages-content"
-          className="shell-content relative min-h-0 flex-1 flex-col gap-[calc(8px*var(--glint-ui-scale,1))] !overflow-hidden"
+          className="shell-content relative min-h-0 flex-1 flex-col gap-[8px] !overflow-hidden"
         >
           <MessageSectionNav
             data-component={`${SETTINGS_PAGE_BASE}_screen_content_section-nav`}
@@ -474,7 +474,7 @@ export function MessagesSettingsPage(): ReactElement {
                 <StatusPill
                   data-component={`${SLIDING_CARD_BASE}_stage_detail-pane_header_status`}
                   variant="primary"
-                  className="!gap-0 !rounded-[calc(999px*var(--glint-ui-scale,1))] !border-[calc(1px*var(--glint-ui-scale,1))] !border-v3-primary/15 !bg-v3-primary-light !px-[calc(8px*var(--glint-ui-scale,1))] !py-[calc(4px*var(--glint-ui-scale,1))] !text-[calc(0.62rem*var(--glint-ui-scale,1))] !text-v3-primary"
+                  className="!gap-0 !rounded-[999px] !border-[1px] !border-v3-primary/15 !bg-v3-primary-light !px-[8px] !py-[4px] !text-[0.62rem] !text-v3-primary"
                 >
                   {detailStatusLabel}
                 </StatusPill>

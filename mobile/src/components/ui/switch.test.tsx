@@ -17,13 +17,13 @@ describe("Switch", () => {
 
     expect(switchControl).toHaveAttribute("data-component", "test-switch");
     expect(switchControl).toHaveClass(
-      "h-[calc(23.4px*var(--v3-ui-scale,1))]",
-      "w-[calc(41.4px*var(--v3-ui-scale,1))]",
-      "p-[calc(2.7px*var(--v3-ui-scale,1))]",
+      "h-[23.4px]",
+      "w-[41.4px]",
+      "p-[2.7px]",
     );
     expect(thumb).toHaveClass(
-      "h-[calc(18px*var(--v3-ui-scale,1))]",
-      "w-[calc(18px*var(--v3-ui-scale,1))]",
+      "h-[18px]",
+      "w-[18px]",
     );
   });
 

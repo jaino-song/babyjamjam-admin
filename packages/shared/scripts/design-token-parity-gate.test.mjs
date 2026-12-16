@@ -326,6 +326,19 @@ const classes = "p-[calc(4px*var(--glint-ui-scale,1))] [--glint-ui-scale-extra:0
   assert.deepEqual(validateDesignTokens({ sources: changed }), []);
 });
 
+for (const [file, name, reference] of [
+  [mobileLayout, "--glint-ui-scale", 'const scale = getComputedStyle(el).getPropertyValue("--glint-ui-scale");'],
+  [mobileGlobals, "--glint-ui-text-scale", ".scale-fixture { font-size: calc(14px * var(--glint-ui-text-scale,1)); }"],
+  [mobileLayout, "--v3-ui-scale", 'const classes = "h-[calc(20px*var(--v3-ui-scale,1))]";'],
+  [mobileGlobals, "--glint-ui-example", "/* --glint-ui-example */"],
+  [mobileLayout, "--v3-ui-scale", "// --v3-ui-scale"],
+]) {
+  test(`rejects mobile scale text ${reference}`, () => {
+    const changed = withSource(file, (source) => `${source}\n${reference}\n`);
+    rejects(changed, 3, `${name} is forbidden in mobile source`, file);
+  });
+}
+
 for (const [kind, file, mutation] of [
   ["an unguarded 768px media rule", frontendGlobals, (source) =>
     `${source}\n@media (min-width: 768px) { :root { --glint-ui-viewport-scale: 0.5; } }\n`],
@@ -453,7 +466,7 @@ const button = <Button size="icon" />;
 test("allows old desktop utility examples in test sources", () => {
   const file = "frontend/src/components/ui/app-surface.test.tsx";
   const changed = withSource(file, (source) => `${source}
-const snapshot = "text-[14px] leading-[var(--glint-ui-scale)] after:size-[44px] p-[var(--v3-ui-scale)] w-[20px]";
+const snapshot = "text-[14px] leading-[var(--glint-ui-scale)] after:size-[44px] p-[var(--v3-ui-scale,1px)] w-[20px]";
 const icon = <Bell size={20} />;
 `);
   assert.deepEqual(validateDesignTokens({ sources: changed }), []);

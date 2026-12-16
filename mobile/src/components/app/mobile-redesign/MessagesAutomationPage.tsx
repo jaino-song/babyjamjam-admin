@@ -17,7 +17,7 @@ export function MessagesAutomationPage() {
       className="messages-page"
     >
       <div
-        className="shell-content flex-col gap-[calc(8px*var(--glint-ui-scale,1))]"
+        className="shell-content flex-col gap-[8px]"
         data-component={`${AUTOMATION_BASE}_content`}
         data-slot="messages-content"
       >

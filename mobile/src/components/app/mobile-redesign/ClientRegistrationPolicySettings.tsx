@@ -30,7 +30,6 @@ export function ClientRegistrationPolicySettings({
             aria-label="eformsign 계약서 도착 시 고객 자동 등록"
             checked={policy?.clientAutoRegistration === true}
             disabled={!policy || updatePolicy.isPending}
-            className="[--v3-ui-scale:var(--glint-ui-scale,1)]"
             onCheckedChange={(checked) => updatePolicy.mutate({ clientAutoRegistration: checked })}
           />
         )}
@@ -48,7 +47,6 @@ export function ClientRegistrationPolicySettings({
             aria-label="자동 등록 시 인사 문자 발송"
             checked={policy?.greetingOnAutoRegistration === true}
             disabled={!policy?.clientAutoRegistration || updatePolicy.isPending}
-            className="[--v3-ui-scale:var(--glint-ui-scale,1)]"
             onCheckedChange={(checked) => updatePolicy.mutate({ greetingOnAutoRegistration: checked })}
           />
         )}

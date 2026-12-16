@@ -315,7 +315,7 @@ export default function ClientsPage() {
         onClose={handleCloseDetailSheet}
         list={
           <div
-            className="shell-content flex-col gap-[calc(8px*var(--glint-ui-scale,1))]"
+            className="shell-content flex-col gap-[8px]"
             data-component="mobile_clients_detail-sheet_stack_list-page_content"
             data-slot="clients-content"
           >

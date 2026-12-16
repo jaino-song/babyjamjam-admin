@@ -174,7 +174,7 @@ describe("StatsPage unknown loads (BJJ-434)", () => {
       expect(screen.queryByText(OVERVIEW_FAILED)).not.toBeInTheDocument();
       const selector = screen.getByRole("combobox", { name: "통계 조회 기간" })
         .closest('[data-source-component="StatsPeriodSelector"]');
-      expect(selector).toHaveClass("bg-v3-dim-white", "rounded-[calc(14px*var(--glint-ui-scale,1))]");
+      expect(selector).toHaveClass("bg-v3-dim-white", "rounded-[14px]");
       for (const outlineClass of ["bg-transparent", "border", "border-[#818b98]"]) {
         expect(selector).not.toHaveClass(outlineClass);
       }
@@ -323,13 +323,13 @@ it.each(["errors", "inquiries", "funnel", "traffic"] as const)(
 
     const detailSelector = within(detailPane()).getByRole("combobox", { name: "통계 조회 기간" })
       .closest('[data-source-component="StatsPeriodSelector"]');
-    expect(detailSelector).toHaveClass("bg-transparent", "border", "border-[#818b98]", "rounded-[calc(14px*var(--glint-ui-scale,1))]");
+    expect(detailSelector).toHaveClass("bg-transparent", "border", "border-[#818b98]", "rounded-[14px]");
     expect(detailSelector).not.toHaveClass("bg-v3-dim-white");
 
     const listSelector = screen.getAllByRole("combobox", { name: "통계 조회 기간" })[0]
       .closest('[data-source-component="StatsPeriodSelector"]');
     expect(listSelector).not.toBe(detailSelector);
-    expect(listSelector).toHaveClass("bg-v3-dim-white", "rounded-[calc(14px*var(--glint-ui-scale,1))]");
+    expect(listSelector).toHaveClass("bg-v3-dim-white", "rounded-[14px]");
     for (const outlineClass of ["bg-transparent", "border", "border-[#818b98]"]) {
       expect(listSelector).not.toHaveClass(outlineClass);
     }
@@ -353,7 +353,7 @@ it("outlines the inquiry report and its nested gray cards while preserving their
   renderPage("inquiries");
   await screen.findByText(/PostHog 상담 문의/);
   const report = document.querySelector('[data-slot="stats-report-card"]');
-  expect(report).toHaveClass("bg-transparent", "border", "border-[#818b98]", "rounded-[calc(18px*var(--glint-ui-scale,1))]");
+  expect(report).toHaveClass("bg-transparent", "border", "border-[#818b98]", "rounded-[18px]");
   expect(report).not.toHaveClass("bg-v3-dim-white");
   // Scope overrides to the report's existing InfoCards; other consumers keep their surface.
   expect(report).toHaveClass("[&_.bg-v3-dim-white]:bg-transparent", "[&_.bg-v3-dim-white]:border", "[&_.bg-v3-dim-white]:border-[#818b98]");

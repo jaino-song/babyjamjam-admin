@@ -145,7 +145,7 @@ export function MessageMaker({ 'data-component': base }: { 'data-component': str
   const ready = auth.data?.branchId;
   return <section data-component={base} data-slot="messages-page" data-source-component="MessageMaker" className={styles.pageRoot}>
     <div data-component={`${base}_screen`} data-slot="phone-screen" className={styles.phoneScreen}>
-      <div data-component={formBase} data-slot="messages-content" className={`shell-content gap-[calc(8px*var(--glint-ui-scale,1))] ${styles.navPage}`}>
+      <div data-component={formBase} data-slot="messages-content" className={`shell-content gap-[8px] ${styles.navPage}`}>
         <MessageSectionNav data-component={`${formBase}_section-nav`} activeId="complete" />
         <div data-component={`${formBase}_scroll`} data-slot="messages-scroll" className={styles.msgScroll}>
           <ListCard data-component={cardBase} title="메세지 제작" filters={[]} loadMore={false}>

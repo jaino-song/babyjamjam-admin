@@ -2172,7 +2172,7 @@ function NewMessageForm({ initialBody, initialTemplateId, initialClientId, initi
           data-slot="messages-content"
           data-form="messages-new-form"
           onSubmit={handleSubmit}
-          className={`shell-content gap-[calc(8px*var(--glint-ui-scale,1))] ${styles.navPage}`}
+          className={`shell-content gap-[8px] ${styles.navPage}`}
         >
           <div data-component="mobile_messages_new_page_screen_form_section-nav" className="shrink-0">
             <MessageSectionNav

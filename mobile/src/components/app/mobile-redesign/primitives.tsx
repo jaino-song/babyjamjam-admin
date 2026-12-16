@@ -584,9 +584,9 @@ export function MobileSectionNav<TId extends string>({
       data-component={dataComponent}
       data-source-component={sourceComponent}
       data-mode="compact"
-      className="-mx-[calc(14px*var(--glint-ui-scale,1))] shrink-0 overflow-x-auto px-[calc(14px*var(--glint-ui-scale,1))] scrollbar-hide"
+      className="-mx-[14px] shrink-0 overflow-x-auto px-[14px] scrollbar-hide"
     >
-      <div className="flex gap-[calc(8px*var(--glint-ui-scale,1))] pb-[calc(8px*var(--glint-ui-scale,1))]">
+      <div className="flex gap-[8px] pb-[8px]">
         {items.map((item) => {
           const Icon = item.icon;
 
@@ -600,11 +600,11 @@ export function MobileSectionNav<TId extends string>({
                 data-loading="true"
                 disabled
                 tabIndex={-1}
-                className="flex h-[calc(28px*var(--glint-ui-scale,1))] items-center gap-[calc(6px*var(--glint-ui-scale,1))] whitespace-nowrap rounded-full border border-[hsl(var(--v3-border))] px-[calc(12px*var(--glint-ui-scale,1))] py-0 text-[calc(0.72rem*var(--glint-ui-scale,1))] font-semibold skeleton-base disabled:pointer-events-none disabled:cursor-default"
+                className="flex h-[28px] items-center gap-[6px] whitespace-nowrap rounded-full border border-[hsl(var(--v3-border))] px-[12px] py-0 text-[0.72rem] font-semibold skeleton-base disabled:pointer-events-none disabled:cursor-default"
               >
                 <Icon
                   aria-hidden="true"
-                  className="invisible h-[calc(14px*var(--glint-ui-scale,1))] w-[calc(14px*var(--glint-ui-scale,1))]"
+                  className="invisible h-[14px] w-[14px]"
                 />
                 <span className="invisible">{item.label}</span>
               </button>
@@ -621,7 +621,7 @@ export function MobileSectionNav<TId extends string>({
               aria-pressed={isActive}
               disabled={isDisabled}
               onClick={isDisabled ? undefined : () => onSelect(item.id)}
-              className={`flex h-[calc(28px*var(--glint-ui-scale,1))] items-center gap-[calc(6px*var(--glint-ui-scale,1))] whitespace-nowrap rounded-full border px-[calc(12px*var(--glint-ui-scale,1))] py-0 text-[calc(0.72rem*var(--glint-ui-scale,1))] font-semibold transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-v3-primary focus-visible:ring-offset-2 disabled:pointer-events-none disabled:cursor-default ${
+              className={`flex h-[28px] items-center gap-[6px] whitespace-nowrap rounded-full border px-[12px] py-0 text-[0.72rem] font-semibold transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-v3-primary focus-visible:ring-offset-2 disabled:pointer-events-none disabled:cursor-default ${
                 isActive
                   ? "border-[hsl(var(--v3-primary))] bg-[hsl(var(--v3-primary))] text-white"
                   : isDisabled
@@ -631,7 +631,7 @@ export function MobileSectionNav<TId extends string>({
             >
               <Icon
                 aria-hidden="true"
-                className="h-[calc(14px*var(--glint-ui-scale,1))] w-[calc(14px*var(--glint-ui-scale,1))]"
+                className="h-[14px] w-[14px]"
               />
               {item.label}
             </button>

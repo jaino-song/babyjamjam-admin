@@ -856,5 +856,5 @@ it('removes bottom padding only when the caller opts in', () => {
 it("uses the shared 16px card radius", () => {
   const css = readFileSync(join(__dirname, "../sliding-card.module.css"), "utf8");
   const cardRule = css.match(/\.slidingCard\s*\{[^}]+\}/)?.[0];
-  expect(cardRule).toContain("border-radius: calc(16px*var(--glint-ui-scale, 1))");
+  expect(cardRule).toContain("border-radius: 16px");
 });

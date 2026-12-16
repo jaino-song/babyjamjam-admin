@@ -199,7 +199,7 @@ function StatusControl({
       <StatusPill
         data-component={dataComponent}
         variant={variant}
-        className="!rounded-[calc(999px*var(--glint-ui-scale,1))] !px-[calc(8px*var(--glint-ui-scale,1))] !py-[calc(4px*var(--glint-ui-scale,1))] !text-[calc(0.62rem*var(--glint-ui-scale,1))]"
+        className="!rounded-[999px] !px-[8px] !py-[4px] !text-[0.62rem]"
       >
         {label}
       </StatusPill>
@@ -224,35 +224,35 @@ function DetailContent({
     <div
       data-component={dataComponent}
       data-source-component="DetailContent"
-      className="flex flex-col gap-[calc(18px*var(--glint-ui-scale,1))]"
+      className="flex flex-col gap-[18px]"
     >
       <section
         data-component={`${dataComponent}_hero`}
-        className="flex items-center gap-[calc(12px*var(--glint-ui-scale,1))]"
+        className="flex items-center gap-[12px]"
       >
         <span
           data-component={`${dataComponent}_hero_icon`}
-          className="flex h-[calc(46px*var(--glint-ui-scale,1))] w-[calc(46px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[calc(14px*var(--glint-ui-scale,1))] bg-v3-primary-light text-v3-primary"
+          className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-[14px] bg-v3-primary-light text-v3-primary"
           aria-hidden="true"
         >
           <Icon
-            className="h-[calc(20px*var(--glint-ui-scale,1))] w-[calc(20px*var(--glint-ui-scale,1))]"
+            className="h-[20px] w-[20px]"
             strokeWidth={2.25}
           />
         </span>
         <span
           data-component={`${dataComponent}_hero_copy`}
-          className="flex min-w-0 flex-1 flex-col gap-[calc(4px*var(--glint-ui-scale,1))]"
+          className="flex min-w-0 flex-1 flex-col gap-[4px]"
         >
           <h2
             data-component={`${dataComponent}_hero_copy_title`}
-            className="text-[calc(0.94rem*var(--glint-ui-scale,1))] font-bold leading-[calc(1.25rem*var(--glint-ui-scale,1))] text-v3-dark"
+            className="text-[0.94rem] font-bold leading-[1.25rem] text-v3-dark"
           >
             {title}
           </h2>
           <p
             data-component={`${dataComponent}_hero_copy_description`}
-            className="text-[calc(0.7rem*var(--glint-ui-scale,1))] leading-[calc(1.05rem*var(--glint-ui-scale,1))] text-v3-text-muted"
+            className="text-[0.7rem] leading-[1.05rem] text-v3-text-muted"
           >
             {description}
           </p>
@@ -280,7 +280,7 @@ function FormField({
 }): ReactElement {
   return (
     <label data-component={`${id}_field`} className="flex flex-col gap-1.5">
-      <Label htmlFor={id} className="text-[calc(0.7rem*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted">
+      <Label htmlFor={id} className="text-[0.7rem] font-semibold text-v3-text-muted">
         {label}
       </Label>
       <Input
@@ -325,22 +325,22 @@ function BranchForm({
   };
 
   return (
-    <div data-component="mobile_system-admin_branch-form" className="flex flex-col gap-[calc(16px*var(--glint-ui-scale,1))]">
-      <div className="grid grid-cols-2 gap-[calc(10px*var(--glint-ui-scale,1))]">
+    <div data-component="mobile_system-admin_branch-form" className="flex flex-col gap-[16px]">
+      <div className="grid grid-cols-2 gap-[10px]">
         <FormField id="system-admin-branch-name" label="지점명" value={form.name} onChange={(value) => update("name", value)} placeholder="예: 강남점" />
         <FormField id="system-admin-branch-slug" label="식별자" value={form.slug} onChange={(value) => update("slug", value)} placeholder="gangnam" />
       </div>
-      <div className="grid grid-cols-2 gap-[calc(10px*var(--glint-ui-scale,1))]">
+      <div className="grid grid-cols-2 gap-[10px]">
         <FormField id="system-admin-branch-region" label="시·도" value={form.region ?? ""} onChange={(value) => update("region", value)} placeholder="서울" />
         <FormField id="system-admin-branch-district" label="구·군" value={form.district ?? ""} onChange={(value) => update("district", value)} placeholder="강남구" />
       </div>
       <FormField id="system-admin-branch-address" label="주소" value={form.address ?? ""} onChange={(value) => update("address", value)} placeholder="지점 주소" />
-      <div className="grid grid-cols-2 gap-[calc(10px*var(--glint-ui-scale,1))]">
+      <div className="grid grid-cols-2 gap-[10px]">
         <FormField id="system-admin-branch-phone" label="대표 전화" value={form.phone ?? ""} onChange={(value) => update("phone", value)} placeholder="02-0000-0000" />
         <FormField id="system-admin-branch-email" label="이메일" value={form.email ?? ""} onChange={(value) => update("email", value)} placeholder="branch@example.com" type="email" />
       </div>
       <div data-component="mobile_system-admin_branch-form_admin-field" className="flex flex-col gap-1.5">
-        <Label htmlFor="system-admin-branch-admin" className="text-[calc(0.7rem*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted">지점장</Label>
+        <Label htmlFor="system-admin-branch-admin" className="text-[0.7rem] font-semibold text-v3-text-muted">지점장</Label>
         <Select value={form.adminId ?? "none"} onValueChange={(value) => update("adminId", value === "none" ? null : value)}>
           <SelectTrigger id="system-admin-branch-admin" data-component="mobile_system-admin_branch-form_admin-field_select" className="h-[44px] w-full rounded-[12px] border-[1.5px] border-input bg-white text-[0.9rem]">
             <SelectValue placeholder="지점장 선택" />
@@ -351,12 +351,12 @@ function BranchForm({
           </SelectContent>
         </Select>
       </div>
-      <div className="flex items-center justify-between rounded-[calc(14px*var(--glint-ui-scale,1))] bg-v3-dim-white px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(10px*var(--glint-ui-scale,1))]">
+      <div className="flex items-center justify-between rounded-[14px] bg-v3-dim-white px-[12px] py-[10px]">
         <span className="flex flex-col gap-0.5">
-          <Label htmlFor="system-admin-branch-active" className="text-[calc(0.75rem*var(--glint-ui-scale,1))] font-semibold text-v3-dark">운영 중</Label>
-          <span className="text-[calc(0.66rem*var(--glint-ui-scale,1))] text-v3-text-muted">비활성 지점은 운영 목록에서 숨겨집니다.</span>
+          <Label htmlFor="system-admin-branch-active" className="text-[0.75rem] font-semibold text-v3-dark">운영 중</Label>
+          <span className="text-[0.66rem] text-v3-text-muted">비활성 지점은 운영 목록에서 숨겨집니다.</span>
         </span>
-        <Switch id="system-admin-branch-active" checked={form.isActive} onCheckedChange={(value) => update("isActive", value)} className="[--v3-ui-scale:var(--glint-ui-scale,1)]" />
+        <Switch id="system-admin-branch-active" checked={form.isActive} onCheckedChange={(value) => update("isActive", value)} />
       </div>
       {saveError ? (
         <Alert data-component="mobile_system-admin_branch-form_error" data-slot="feedback-alert" variant="destructive">
@@ -400,24 +400,24 @@ function AccountAssignmentForm({
   onSave: () => void;
 }): ReactElement {
   return (
-    <div data-component="mobile_system-admin_account-assignment" className="flex flex-col gap-[calc(14px*var(--glint-ui-scale,1))]">
+    <div data-component="mobile_system-admin_account-assignment" className="flex flex-col gap-[14px]">
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor="mobile-system-admin-account-role" className="text-[calc(0.7rem*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted">역할</Label>
+        <Label htmlFor="mobile-system-admin-account-role" className="text-[0.7rem] font-semibold text-v3-text-muted">역할</Label>
         <Select value={role} onValueChange={(value) => onRoleChange(value as EditableRole)}>
           <SelectTrigger id="mobile-system-admin-account-role" data-component="mobile_system-admin_account-assignment_role" className="h-[44px] w-full rounded-[12px] border-[1.5px] border-input bg-white text-[0.9rem]"><SelectValue /></SelectTrigger>
           <SelectContent>{REGISTERABLE_ROLE_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
         </Select>
       </div>
       <div className="flex flex-col gap-2">
-        <Label className="text-[calc(0.7rem*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted">소속 지점</Label>
-        <div className="flex flex-col gap-2 rounded-[calc(14px*var(--glint-ui-scale,1))] bg-v3-dim-white p-[calc(12px*var(--glint-ui-scale,1))]">
+        <Label className="text-[0.7rem] font-semibold text-v3-text-muted">소속 지점</Label>
+        <div className="flex flex-col gap-2 rounded-[14px] bg-v3-dim-white p-[12px]">
           {branches.filter((branch) => branch.isActive).map((branch) => (
-            <label key={branch.id} className="flex items-center gap-2 text-[calc(0.74rem*var(--glint-ui-scale,1))] text-v3-dark">
+            <label key={branch.id} className="flex items-center gap-2 text-[0.74rem] text-v3-dark">
               <Checkbox checked={selectedBranchIds.includes(branch.id)} onCheckedChange={(checked) => onBranchToggle(branch.id, checked === true)} data-component={`mobile_system-admin_account-assignment_branch-${branch.id}`} />
               <span className="min-w-0 flex-1 truncate">{branch.name}</span>
             </label>
           ))}
-          {branches.filter((branch) => branch.isActive).length === 0 ? <span className="text-[calc(0.7rem*var(--glint-ui-scale,1))] text-v3-text-muted">활성 지점이 없습니다.</span> : null}
+          {branches.filter((branch) => branch.isActive).length === 0 ? <span className="text-[0.7rem] text-v3-text-muted">활성 지점이 없습니다.</span> : null}
         </div>
       </div>
       <Button type="button" variant="v3" size="lg" width="lg" loading={isSaving} loadingLabel="저장 중" disabled={isSaving || selectedBranchIds.length === 0} onClick={onSave} data-component="mobile_system-admin_account-assignment_save">
@@ -571,7 +571,7 @@ export function SystemAdminPage(): ReactElement {
         const status = approvalLabel(branch.messageSenderApproval.approvalStatus);
         return <SettingsListItem key={branch.id} data-component={`${LIST_BASE}_item-${branch.id}`} icon={Building2} title={branch.name} subtitle={`${locationLabel(branch)} · ${branch.isActive ? "운영 중" : "비활성"}`} isSelected={itemParam === branch.id} onSelect={() => openItem(branch.id)} control={<StatusControl data-component={`${LIST_BASE}_item-${branch.id}_status`} label={status.label} variant={status.variant} />} />;
       })}
-      {!branchesQuery.isLoading && filteredBranches.length === 0 ? <p data-component={`${LIST_BASE}_empty`} className="py-10 text-center text-[calc(0.72rem*var(--glint-ui-scale,1))] text-v3-text-muted">{branchesQuery.isError ? "지점 정보를 불러오지 못했습니다." : "조건에 맞는 지점이 없습니다."}</p> : null}
+      {!branchesQuery.isLoading && filteredBranches.length === 0 ? <p data-component={`${LIST_BASE}_empty`} className="py-10 text-center text-[0.72rem] text-v3-text-muted">{branchesQuery.isError ? "지점 정보를 불러오지 못했습니다." : "조건에 맞는 지점이 없습니다."}</p> : null}
       {branchesQuery.isError ? <Button type="button" variant="outline" size="sm" onClick={() => void branchesQuery.refetch()} data-component={`${LIST_BASE}_retry`}>다시 시도</Button> : null}
     </SettingsListCard>
   ) : (
@@ -584,7 +584,7 @@ export function SystemAdminPage(): ReactElement {
         const status = accountStatus(user);
         return <SettingsListItem key={user.id} data-component={`${LIST_BASE}_item-${user.id}`} icon={user.role === "owner" ? ShieldCheck : UserCheck} title={user.name ?? user.email ?? "이름 미등록"} subtitle={`${roleLabel(user.approvalStatus === "pending" ? user.requestedRole : user.role)} · ${user.branches.map((branch) => branch.name).join(", ") || (user.role === "owner" ? "오너 전용" : "소속 없음")}`} isSelected={itemParam === user.id} onSelect={() => openItem(user.id)} control={<StatusControl data-component={`${LIST_BASE}_item-${user.id}_status`} label={status.label} variant={status.variant} />} />;
       })}
-      {!usersQuery.isLoading && filteredUsers.length === 0 ? <p data-component={`${LIST_BASE}_empty`} className="py-10 text-center text-[calc(0.72rem*var(--glint-ui-scale,1))] text-v3-text-muted">{usersQuery.isError ? "계정 정보를 불러오지 못했습니다." : "조건에 맞는 계정이 없습니다."}</p> : null}
+      {!usersQuery.isLoading && filteredUsers.length === 0 ? <p data-component={`${LIST_BASE}_empty`} className="py-10 text-center text-[0.72rem] text-v3-text-muted">{usersQuery.isError ? "계정 정보를 불러오지 못했습니다." : "조건에 맞는 계정이 없습니다."}</p> : null}
       {usersQuery.isError ? <Button type="button" variant="outline" size="sm" onClick={() => void usersQuery.refetch()} data-component={`${LIST_BASE}_retry`}>다시 시도</Button> : null}
     </SettingsListCard>
   );
@@ -595,7 +595,7 @@ export function SystemAdminPage(): ReactElement {
     const branchInput: SystemAdminBranchInput = selectedBranch ? { name: selectedBranch.name, slug: selectedBranch.slug, adminId: selectedBranch.admin?.id ?? null, region: selectedBranch.region ?? "", district: selectedBranch.district ?? "", address: selectedBranch.address ?? "", phone: selectedBranch.phone ?? "", email: selectedBranch.email ?? "", isActive: selectedBranch.isActive } : DEFAULT_BRANCH_FORM;
     detailStatus = itemParam === NEW_BRANCH_ID ? { label: "새 지점", variant: "info" } : approvalLabel(selectedBranch?.messageSenderApproval.approvalStatus);
     detail = <DetailContent data-component={`${DETAIL_BASE}_branch`} icon={Building2} title={itemParam === NEW_BRANCH_ID ? "지점 추가" : selectedBranch?.name ?? "지점 관리"} description="지점 운영 정보와 메시지 발신번호 상태를 관리합니다.">
-      {selectedBranch && selectedBranch.messageSenderApproval.approvalStatus === "pending" ? <section data-component={`${DETAIL_BASE}_branch_sender-approval`} className="flex flex-col gap-3 rounded-[calc(18px*var(--glint-ui-scale,1))] border border-amber-200 bg-amber-50 p-4"><div className="flex items-center gap-2"><MessageCircle className="h-4 w-4 text-amber-700" /><strong className="text-[calc(0.8rem*var(--glint-ui-scale,1))] text-amber-900">메시지 발신번호 승인 신청</strong></div><PolicyInfoRows data-component={`${DETAIL_BASE}_branch_sender-approval_info`} title="신청 정보" rows={[{ id: "requester", label: "신청자", value: selectedBranch.messageSenderApproval.requestedBy?.name ?? "-" }, { id: "requested-at", label: "신청일", value: dateLabel(selectedBranch.messageSenderApproval.requestedAt) }, { id: "purpose", label: "요청 기능", value: "SMS/LMS 발송" }]} /><Button type="button" variant="v3" size="md" width="lg" loading={approveSenderMutation.isPending} loadingLabel="승인 중" disabled={approveSenderMutation.isPending} onClick={() => approveSenderMutation.mutate(selectedBranch.id)} data-component={`${DETAIL_BASE}_branch_sender-approval_approve`}>메시지 신청 승인</Button></section> : null}
+      {selectedBranch && selectedBranch.messageSenderApproval.approvalStatus === "pending" ? <section data-component={`${DETAIL_BASE}_branch_sender-approval`} className="flex flex-col gap-3 rounded-[18px] border border-amber-200 bg-amber-50 p-4"><div className="flex items-center gap-2"><MessageCircle className="h-4 w-4 text-amber-700" /><strong className="text-[0.8rem] text-amber-900">메시지 발신번호 승인 신청</strong></div><PolicyInfoRows data-component={`${DETAIL_BASE}_branch_sender-approval_info`} title="신청 정보" rows={[{ id: "requester", label: "신청자", value: selectedBranch.messageSenderApproval.requestedBy?.name ?? "-" }, { id: "requested-at", label: "신청일", value: dateLabel(selectedBranch.messageSenderApproval.requestedAt) }, { id: "purpose", label: "요청 기능", value: "SMS/LMS 발송" }]} /><Button type="button" variant="v3" size="md" width="lg" loading={approveSenderMutation.isPending} loadingLabel="승인 중" disabled={approveSenderMutation.isPending} onClick={() => approveSenderMutation.mutate(selectedBranch.id)} data-component={`${DETAIL_BASE}_branch_sender-approval_approve`}>메시지 신청 승인</Button></section> : null}
       <BranchForm key={`branch-form-${itemParam ?? "new"}`} mode={itemParam === NEW_BRANCH_ID ? "create" : "update"} initial={branchInput} managers={managerOptions} isSaving={createBranchMutation.isPending || updateBranchMutation.isPending} onSave={async (input) => itemParam === NEW_BRANCH_ID ? createBranchMutation.mutateAsync(input) : selectedBranch ? updateBranchMutation.mutateAsync({ branchId: selectedBranch.id, input }) : undefined} />
       {selectedBranch ? <PolicyInfoRows data-component={`${DETAIL_BASE}_branch_info`} title="운영 정보" rows={[{ id: "location", label: "지역", value: locationLabel(selectedBranch) }, { id: "admin", label: "지점장", value: selectedBranch.admin?.name ?? selectedBranch.admin?.email ?? "미지정" }, { id: "updated", label: "수정일", value: dateLabel(selectedBranch.updatedAt) }, { id: "sender-status", label: "발신번호", value: approvalLabel(selectedBranch.messageSenderApproval.approvalStatus).label }]} /> : null}
     </DetailContent>;
@@ -611,16 +611,16 @@ export function SystemAdminPage(): ReactElement {
     const approvedNonOwner = !isPending && isEditableRole(selectedUser.role);
     detail = <DetailContent data-component={`${DETAIL_BASE}_account-${selectedUser.id}`} icon={selectedUser.role === "owner" ? ShieldCheck : KeyRound} title={isPending ? "가입 승인 대기" : `${roleLabel(selectedUser.role)} 계정`} description={isPending ? "가입 신청 내용을 확인하고 권한과 지점을 지정하세요." : "계정의 권한과 소속 지점을 관리합니다."}>
       <PolicyInfoRows data-component={`${DETAIL_BASE}_account-${selectedUser.id}_info`} title="계정 정보" rows={[{ id: "name", label: "이름", value: selectedUser.name ?? "-" }, { id: "email", label: "이메일", value: selectedUser.email ?? "-" }, { id: "phone", label: "전화번호", value: selectedUser.phone ?? "-" }, { id: "role", label: isPending ? "요청 권한" : "역할", value: roleLabel(isPending ? selectedUser.requestedRole : selectedUser.role) }, { id: "auth", label: "인증 방식", value: selectedUser.authProvider || "-" }, { id: "joined", label: "가입일", value: dateLabel(selectedUser.createdAt) }]} />
-      {isPending ? <section data-component={`${DETAIL_BASE}_account-${selectedUser.id}_approval`} className="flex flex-col gap-3"><div className="flex flex-col gap-1.5"><Label htmlFor={`mobile-system-admin-${selectedUser.id}-approval-role`} className="text-[calc(0.7rem*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted">승인 권한</Label><Select value={selectedRole} onValueChange={(value) => setPendingRoles((current) => ({ ...current, [selectedUser.id]: value as EditableRole }))}><SelectTrigger id={`mobile-system-admin-${selectedUser.id}-approval-role`} data-component={`${DETAIL_BASE}_account-${selectedUser.id}_approval_role`} className="h-[44px] w-full rounded-[12px] border-[1.5px] border-input bg-white text-[0.9rem]"><SelectValue /></SelectTrigger><SelectContent>{REGISTERABLE_ROLE_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent></Select></div><div className="flex flex-col gap-1.5"><Label htmlFor={`mobile-system-admin-${selectedUser.id}-approval-branch`} className="text-[calc(0.7rem*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted">소속 지점</Label><Select value={selectedBranchId} onValueChange={(value) => setPendingBranches((current) => ({ ...current, [selectedUser.id]: value }))}><SelectTrigger id={`mobile-system-admin-${selectedUser.id}-approval-branch`} data-component={`${DETAIL_BASE}_account-${selectedUser.id}_approval_branch`} className="h-[44px] w-full rounded-[12px] border-[1.5px] border-input bg-white text-[0.9rem]"><SelectValue placeholder="지점 선택" /></SelectTrigger><SelectContent>{activeBranches.map((branch) => <SelectItem key={branch.id} value={branch.id}>{branch.name}</SelectItem>)}</SelectContent></Select></div>{selectedRole === "admin" ? <div className="flex flex-col gap-1.5"><Label htmlFor={`mobile-system-admin-${selectedUser.id}-approval-admin-branch`} className="text-[calc(0.7rem*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted">지점장 지점 지정</Label><Select value={selectedAdminBranchId} onValueChange={(value) => setPendingAdminBranches((current) => ({ ...current, [selectedUser.id]: value }))}><SelectTrigger id={`mobile-system-admin-${selectedUser.id}-approval-admin-branch`} data-component={`${DETAIL_BASE}_account-${selectedUser.id}_approval_admin-branch`} className="h-[44px] w-full rounded-[12px] border-[1.5px] border-input bg-white text-[0.9rem]"><SelectValue placeholder="지점장 지점 선택" /></SelectTrigger><SelectContent>{branchAdminFreeOptions.map((branch) => <SelectItem key={branch.id} value={branch.id}>{branch.name}</SelectItem>)}</SelectContent></Select></div> : null}<div className="grid grid-cols-2 gap-2"><Button type="button" variant="v3" size="md" width="lg" loading={approveUserMutation.isPending} loadingLabel="처리 중" disabled={approveUserMutation.isPending || !selectedBranchId || (selectedRole === "admin" && !selectedAdminBranchId)} onClick={() => approveUserMutation.mutate({ id: selectedUser.id, role: selectedRole, branchId: selectedBranchId, ...(selectedRole === "admin" ? { adminBranchId: selectedAdminBranchId } : {}) })} data-component={`${DETAIL_BASE}_account-${selectedUser.id}_approve`}>가입 승인</Button><Button type="button" variant="outline" size="md" width="lg" disabled={rejectUserMutation.isPending} onClick={() => rejectUserMutation.mutate(selectedUser.id)} data-component={`${DETAIL_BASE}_account-${selectedUser.id}_reject`}>반려</Button></div></section> : approvedNonOwner ? <AccountAssignmentForm branches={branches} role={currentRole} selectedBranchIds={currentBranchIds} isSaving={updateAccountMutation.isPending} onRoleChange={(role) => setAccountEditRoles((current) => ({ ...current, [selectedUser.id]: role }))} onBranchToggle={(branchId, checked) => setAccountEditBranches((current) => ({ ...current, [selectedUser.id]: checked ? [...(current[selectedUser.id] ?? currentBranchIds), branchId] : (current[selectedUser.id] ?? currentBranchIds).filter((id) => id !== branchId) }))} onSave={() => updateAccountMutation.mutate({ id: selectedUser.id, input: { role: currentRole, branchIds: currentBranchIds, expectedRole: selectedUser.role as EditableRole, expectedBranchIds: selectedUser.branches.map((branch) => branch.id) } })} /> : <div data-component={`${DETAIL_BASE}_account-${selectedUser.id}_owner-note`} className="rounded-[calc(18px*var(--glint-ui-scale,1))] bg-v3-dim-white p-4 text-[calc(0.72rem*var(--glint-ui-scale,1))] leading-relaxed text-v3-text-muted">오너 계정의 권한은 이 화면에서 변경할 수 없습니다.</div>}
+      {isPending ? <section data-component={`${DETAIL_BASE}_account-${selectedUser.id}_approval`} className="flex flex-col gap-3"><div className="flex flex-col gap-1.5"><Label htmlFor={`mobile-system-admin-${selectedUser.id}-approval-role`} className="text-[0.7rem] font-semibold text-v3-text-muted">승인 권한</Label><Select value={selectedRole} onValueChange={(value) => setPendingRoles((current) => ({ ...current, [selectedUser.id]: value as EditableRole }))}><SelectTrigger id={`mobile-system-admin-${selectedUser.id}-approval-role`} data-component={`${DETAIL_BASE}_account-${selectedUser.id}_approval_role`} className="h-[44px] w-full rounded-[12px] border-[1.5px] border-input bg-white text-[0.9rem]"><SelectValue /></SelectTrigger><SelectContent>{REGISTERABLE_ROLE_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent></Select></div><div className="flex flex-col gap-1.5"><Label htmlFor={`mobile-system-admin-${selectedUser.id}-approval-branch`} className="text-[0.7rem] font-semibold text-v3-text-muted">소속 지점</Label><Select value={selectedBranchId} onValueChange={(value) => setPendingBranches((current) => ({ ...current, [selectedUser.id]: value }))}><SelectTrigger id={`mobile-system-admin-${selectedUser.id}-approval-branch`} data-component={`${DETAIL_BASE}_account-${selectedUser.id}_approval_branch`} className="h-[44px] w-full rounded-[12px] border-[1.5px] border-input bg-white text-[0.9rem]"><SelectValue placeholder="지점 선택" /></SelectTrigger><SelectContent>{activeBranches.map((branch) => <SelectItem key={branch.id} value={branch.id}>{branch.name}</SelectItem>)}</SelectContent></Select></div>{selectedRole === "admin" ? <div className="flex flex-col gap-1.5"><Label htmlFor={`mobile-system-admin-${selectedUser.id}-approval-admin-branch`} className="text-[0.7rem] font-semibold text-v3-text-muted">지점장 지점 지정</Label><Select value={selectedAdminBranchId} onValueChange={(value) => setPendingAdminBranches((current) => ({ ...current, [selectedUser.id]: value }))}><SelectTrigger id={`mobile-system-admin-${selectedUser.id}-approval-admin-branch`} data-component={`${DETAIL_BASE}_account-${selectedUser.id}_approval_admin-branch`} className="h-[44px] w-full rounded-[12px] border-[1.5px] border-input bg-white text-[0.9rem]"><SelectValue placeholder="지점장 지점 선택" /></SelectTrigger><SelectContent>{branchAdminFreeOptions.map((branch) => <SelectItem key={branch.id} value={branch.id}>{branch.name}</SelectItem>)}</SelectContent></Select></div> : null}<div className="grid grid-cols-2 gap-2"><Button type="button" variant="v3" size="md" width="lg" loading={approveUserMutation.isPending} loadingLabel="처리 중" disabled={approveUserMutation.isPending || !selectedBranchId || (selectedRole === "admin" && !selectedAdminBranchId)} onClick={() => approveUserMutation.mutate({ id: selectedUser.id, role: selectedRole, branchId: selectedBranchId, ...(selectedRole === "admin" ? { adminBranchId: selectedAdminBranchId } : {}) })} data-component={`${DETAIL_BASE}_account-${selectedUser.id}_approve`}>가입 승인</Button><Button type="button" variant="outline" size="md" width="lg" disabled={rejectUserMutation.isPending} onClick={() => rejectUserMutation.mutate(selectedUser.id)} data-component={`${DETAIL_BASE}_account-${selectedUser.id}_reject`}>반려</Button></div></section> : approvedNonOwner ? <AccountAssignmentForm branches={branches} role={currentRole} selectedBranchIds={currentBranchIds} isSaving={updateAccountMutation.isPending} onRoleChange={(role) => setAccountEditRoles((current) => ({ ...current, [selectedUser.id]: role }))} onBranchToggle={(branchId, checked) => setAccountEditBranches((current) => ({ ...current, [selectedUser.id]: checked ? [...(current[selectedUser.id] ?? currentBranchIds), branchId] : (current[selectedUser.id] ?? currentBranchIds).filter((id) => id !== branchId) }))} onSave={() => updateAccountMutation.mutate({ id: selectedUser.id, input: { role: currentRole, branchIds: currentBranchIds, expectedRole: selectedUser.role as EditableRole, expectedBranchIds: selectedUser.branches.map((branch) => branch.id) } })} /> : <div data-component={`${DETAIL_BASE}_account-${selectedUser.id}_owner-note`} className="rounded-[18px] bg-v3-dim-white p-4 text-[0.72rem] leading-relaxed text-v3-text-muted">오너 계정의 권한은 이 화면에서 변경할 수 없습니다.</div>}
     </DetailContent>;
   }
 
   return (
     <section data-component={PAGE_BASE} data-slot="messages-page" data-page="system-admin" className="messages-page flex min-h-0 w-full flex-1">
       <div data-component={`${PAGE_BASE}_screen`} className="relative flex min-h-0 w-full flex-1 overflow-hidden">
-        <div data-component={`${PAGE_BASE}_screen_content`} data-slot="messages-content" className="shell-content relative min-h-0 flex-1 flex-col gap-[calc(8px*var(--glint-ui-scale,1))] !overflow-hidden">
+        <div data-component={`${PAGE_BASE}_screen_content`} data-slot="messages-content" className="shell-content relative min-h-0 flex-1 flex-col gap-[8px] !overflow-hidden">
           <MobileSectionNav data-component={`${PAGE_BASE}_section-nav`} ariaLabel="관리자 기능" items={SECTION_NAV} activeId={activeSection} onSelect={openSection} />
-          <SlidingCard data-component={SLIDING_BASE} open={isOpen} onBack={closeDetail} backLabel={activeSection === "branches" ? "지점 관리" : "계정 관리"} detailKey={itemParam} list={list} detail={detail} detailHeaderTrailing={detailStatus ? <StatusPill data-component={`${SLIDING_BASE}_stage_detail-pane_header_status`} variant={detailStatus.variant} className="!rounded-[calc(999px*var(--glint-ui-scale,1))] !px-[calc(8px*var(--glint-ui-scale,1))] !py-[calc(4px*var(--glint-ui-scale,1))] !text-[calc(0.62rem*var(--glint-ui-scale,1))]">{detailStatus.label}</StatusPill> : null} />
+          <SlidingCard data-component={SLIDING_BASE} open={isOpen} onBack={closeDetail} backLabel={activeSection === "branches" ? "지점 관리" : "계정 관리"} detailKey={itemParam} list={list} detail={detail} detailHeaderTrailing={detailStatus ? <StatusPill data-component={`${SLIDING_BASE}_stage_detail-pane_header_status`} variant={detailStatus.variant} className="!rounded-[999px] !px-[8px] !py-[4px] !text-[0.62rem]">{detailStatus.label}</StatusPill> : null} />
         </div>
       </div>
     </section>

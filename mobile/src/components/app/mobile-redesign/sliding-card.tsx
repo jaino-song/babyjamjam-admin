@@ -222,11 +222,6 @@ export function SlidingCard({
     }
 
     const rect = pane.getBoundingClientRect();
-    const scale =
-      parseFloat(
-        getComputedStyle(pane).getPropertyValue("--glint-ui-scale"),
-      ) || 1;
-    const edge = SWIPE_EDGE_WIDTH_PX * scale;
 
     gestureRef.current = {
       pointerId: event.pointerId,
@@ -238,7 +233,7 @@ export function SlidingCard({
       prevX: event.clientX,
       prevT: event.timeStamp,
       width: rect.width,
-      candidate: event.clientX - rect.left <= edge,
+      candidate: event.clientX - rect.left <= SWIPE_EDGE_WIDTH_PX,
     };
   };
 

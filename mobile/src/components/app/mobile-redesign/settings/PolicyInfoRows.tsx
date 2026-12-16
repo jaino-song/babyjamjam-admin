@@ -18,12 +18,12 @@ export function PolicyInfoRows({
       data-component={dataComponent}
       data-slot="info-card"
       data-source-component={SOURCE_COMPONENT}
-      className="info-card !rounded-[calc(18px*var(--glint-ui-scale,1))] !px-[calc(16px*var(--glint-ui-scale,1))] !py-[calc(14px*var(--glint-ui-scale,1))]"
+      className="info-card !rounded-[18px] !px-[16px] !py-[14px]"
     >
       <div
         data-component={`${dataComponent}_title`}
         data-slot="info-card-title"
-        className="info-card-title !mb-[calc(8px*var(--glint-ui-scale,1))] !text-[calc(0.6rem*var(--glint-ui-scale,1))]"
+        className="info-card-title !mb-[8px] !text-[0.6rem]"
       >
         {title}
       </div>
@@ -32,7 +32,7 @@ export function PolicyInfoRows({
           key={row.id}
           data-component={`${dataComponent}_${row.id}`}
           data-slot="info-row"
-          className="info-row !gap-[calc(12px*var(--glint-ui-scale,1))] !py-[calc(8px*var(--glint-ui-scale,1))] !text-[calc(0.78rem*var(--glint-ui-scale,1))]"
+          className="info-row !gap-[12px] !py-[8px] !text-[0.78rem]"
         >
           <span
             data-component={`${dataComponent}_${row.id}_label`}

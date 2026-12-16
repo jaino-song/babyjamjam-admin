@@ -305,7 +305,6 @@ export function MessageTriggerList({
                   aria-label={`${row.title} ${rowActive ? "비활성화" : "활성화"}`}
                   checked={rowActive}
                   disabled={isTogglePending || row.rule.isLockedByGlobal === true}
-                  className="[--v3-ui-scale:var(--glint-ui-scale,1)]"
                   onClick={(event) => event.stopPropagation()}
                   onCheckedChange={() => handleToggle(row)}
                 />

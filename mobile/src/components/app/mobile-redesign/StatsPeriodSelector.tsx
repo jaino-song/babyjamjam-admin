@@ -31,11 +31,11 @@ export function StatsPeriodSelector({
       data-component={dataComponent}
       data-source-component="StatsPeriodSelector"
       className={cn(
-        "flex items-center justify-between gap-3 rounded-[calc(14px*var(--glint-ui-scale,1))] px-3 py-2",
+        "flex items-center justify-between gap-3 rounded-[14px] px-3 py-2",
         variant === "outline" ? "border border-[#818b98] bg-transparent" : "bg-v3-dim-white",
       )}
     >
-      <span className="text-[calc(0.68rem*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted">
+      <span className="text-[0.68rem] font-semibold text-v3-text-muted">
         조회 기간
       </span>
       <Select

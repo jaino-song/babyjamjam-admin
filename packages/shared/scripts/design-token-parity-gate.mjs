@@ -60,9 +60,8 @@ export const APP_DIVERGENCE_ALLOWLIST = [
 ];
 
 export const UNDEFINED_VAR_ALLOWLIST = [
-  { name: "--font-geist-sans", reason: "Fixing the font stack is a visual change reserved for a follow-up." },
-  { name: "--font-geist-mono", reason: "Fixing the font stack is a visual change reserved for a follow-up." },
-  { name: "--v3-ui-scale", reason: "Frontend has no setter. Address in Phase 2." },
+  { name: "--font-geist-sans", reason: "Phase 3 catalog decides the font stacks" },
+  { name: "--font-geist-mono", reason: "Phase 3 catalog decides the font stacks" },
 ];
 
 const UNDEFINED_VAR_NAMES = new Set(UNDEFINED_VAR_ALLOWLIST.map(({ name }) => name));
@@ -604,6 +603,12 @@ function checkScaleWriters(frontend, sources, errors) {
     const appSource = APPS.some((app) => file.startsWith(app + "/src/"));
     const sharedCss = file.endsWith(".css") && SHARED_CSS_ROOTS.some((root) => file.startsWith(root + "/"));
     if (!appSource && !sharedCss) continue;
+    if (file.startsWith("mobile/src/")) {
+      const scaleReference = source.match(/--(?:glint-ui-[\w-]*|v3-ui-scale)/);
+      if (scaleReference) {
+        errors.push(`Check 3: ${scaleReference[0]} is forbidden in mobile source ${file}.`);
+      }
+    }
     if (source.includes("glint-ui-scale-scope")) {
       errors.push(`Check 3: Retired glint-ui-scale-scope found in ${file}.`);
     }
