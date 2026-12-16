@@ -239,7 +239,7 @@ At 1600px and wider the scale is 0.99 (the existing cap), so parts that were at 
 
 ### Task U3: Fixed sizes follow the scale
 
-**Files:** the frontend sources and tests the codemod touches, the files holding the 20 icon `size` props, `ClientRegistrationWizard.tsx`, `messages/templates/page.tsx`, `frontend/src/app/globals.css`, `ui-debt-baseline.json`, and the gate files.
+**Files:** the frontend sources and tests the codemod touches, the files holding the 20 icon `size` props, `ClientRegistrationWizard.tsx`, `frontend/src/app/globals.css`, the two tests that pin its converted declarations (`SlidingDetailPanel.test.tsx`, `ContractDocumentJobsList.test.tsx`), `ui-debt-baseline.json`, and the gate files.
 
 - [ ] **Step 1: Write and run the class codemod.**
   - **Rule.** A class-token utility with a single fixed length `-[<L>]`, in px or rem and at least 3px (rem counted at 16px), becomes `-[calc(<L>*var(--glint-ui-scale,1))]`. A leading `-` on the utility is kept.
@@ -258,8 +258,8 @@ At 1600px and wider the scale is 0.99 (the existing cap), so parts that were at 
   - **Expected:** about 190 px box values, 32 rem box values and 242 px radii. Report the before → after list grouped by utility.
 - [ ] **Step 2: Convert the remaining fixed sizes by hand.**
   - **Icon props.** Replace the 20 lucide `size={N}` props with a `size-[calc(<N>px*var(--glint-ui-scale,1))]` class, merged into the existing `className`.
-  - **Inline styles.** Inline `style` lengths given as numbers or px strings become scaled strings. This covers `WIZARD_MIN_HEIGHT_PX` in `ClientRegistrationWizard`. Also convert `SECTION_NAV_RAIL_WIDTH_PX` where `messages/templates/page.tsx` writes it into `--message-section-nav-content-offset`, and keep it equal to the rail's own width class.
-  - **Plain `globals.css` declarations.** Find them with a `postcss` walk, not with line-based grep.
+  - **Inline styles.** Inline `style` lengths given as numbers or px strings become scaled strings. This covers `WIZARD_MIN_HEIGHT_PX` in `ClientRegistrationWizard`. `SECTION_NAV_RAIL_WIDTH_PX` stays as written in `messages/templates/page.tsx`. Its one consumer, `lg:pl-[calc(var(--message-section-nav-content-offset)*var(--glint-ui-scale,1))]`, already multiplies it by the scale, so it is scaled exactly once.
+  - **Plain `globals.css` declarations.** Find them with a `postcss` walk, not with line-based grep. The walk resolves `postcss` through `@tailwindcss/postcss`, because the workspace has no direct dependency. The gate must not import `postcss`. It extends its own CSS reader to descend into at-rule blocks.
     - `font-size` and `line-height` with a fixed px or rem length switch to the text scale.
     - These properties switch to the box scale when they have a fixed length of 3px or more: `width height min-* max-* padding* margin* gap* inset top right bottom left`, plus `border-radius` and its longhands.
     - In a shorthand, convert every length of 3px or more.
@@ -308,7 +308,7 @@ At 1600px and wider the scale is 0.99 (the existing cap), so parts that were at 
   - The `--font-geist-*` entries stay, with their reason changed to "Phase 3 catalog decides the font stacks".
 - [ ] **Step 3: Verify.**
   - Run the mobile `test`, `tsc`, `lint`, `build` and `lint:ui-architecture --platform mobile` (re-anchor), the shared tests and `lint:design-tokens`.
-  - Build the mobile CSS before and after. Pair every removed rule with its replacement and compare the declaration values with the removed variables set to 1. Every pair must match.
+  - Build the mobile CSS before any edit, and again after. Normalize every before rule by removing the factors and unwrapping single-length `calc()`. Normalize every after rule the same way. Then key each rule by its at-rule context, selector and declarations. The two key sets must be equal, apart from the deleted `[--v3-ui-scale:…]` setter rule.
 - [ ] **Step 4: Commit.** `chore(design-tokens): drop unused scale references from mobile`
 
 ### Phase close
