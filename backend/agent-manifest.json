@@ -202,7 +202,7 @@
       "approvalPolicy": "structured",
       "idempotencyPolicy": "action-id",
       "sourceFile": "application/usecases/client/client-write-agent-capabilities.provider.ts",
-      "sourceDigest": "f4cb03647b526f0916b184315daea4df6f870c3a79e19810c5b804c8300d2eca"
+      "sourceDigest": "9ea26afa4050575d65bf269650d742e3362978c2f9cc4208fabcaca8c8b81724"
     },
     {
       "name": "clients.get",
@@ -257,7 +257,7 @@
       "approvalPolicy": "structured",
       "idempotencyPolicy": "action-id",
       "sourceFile": "application/usecases/client/client-write-agent-capabilities.provider.ts",
-      "sourceDigest": "f4cb03647b526f0916b184315daea4df6f870c3a79e19810c5b804c8300d2eca"
+      "sourceDigest": "9ea26afa4050575d65bf269650d742e3362978c2f9cc4208fabcaca8c8b81724"
     },
     {
       "name": "consultations.list",
