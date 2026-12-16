@@ -851,7 +851,7 @@ export default function NewClientPage() {
                 className={SELECT_CLS}
                 value={store.serviceStatus}
                 onValueChange={(value) => setField("serviceStatus", value as ServiceStatus)}
-                options={SERVICE_STATUS_OPTIONS}
+                options={SERVICE_STATUS_OPTIONS.filter(({ value }) => value !== "terminated")}
               />
             </AppFormField>
             <div data-component="desktop_clients-new_contract_step_grid_spacer" />

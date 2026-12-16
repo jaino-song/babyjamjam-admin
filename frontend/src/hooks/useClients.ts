@@ -2,6 +2,7 @@
 
 import { useInfiniteQuery, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api/client";
+import { clientsApi } from "@/features/clients/api/clients.api";
 import { registrationScopeHeaders, type ClientRegistrationScope } from "@/features/clients/api/registration-scope";
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
 import { serviceRecordKeys } from "@/features/service-records/hooks/keys";
@@ -215,6 +216,28 @@ export function useUpdateClient() {
         return mutation.mutateAsync({ ...variables }, options);
     }
     return { ...mutation, mutate, mutateAsync };
+}
+
+export function useTerminateClient() {
+    const queryClient = useQueryClient();
+
+    return useMutation({
+        retry: false,
+        mutationFn: async (id: number) => {
+            const { data } = await clientsApi.update(id, { serviceStatus: "terminated", confirmTermination: true });
+            return data;
+        },
+        onSuccess: async (_updatedClient, id) => {
+            invalidateDashboardAfterClientWrite(queryClient);
+            await Promise.all([
+                queryClient.invalidateQueries({ queryKey: clientQueryKeys.all }),
+                queryClient.invalidateQueries({ queryKey: employeeQueryKeys.all }),
+                queryClient.invalidateQueries({ queryKey: serviceRecordKeys.clientOverview(id) }),
+                queryClient.invalidateQueries({ queryKey: messageTriggerKeys.all }),
+                queryClient.invalidateQueries({ queryKey: ["dashboard"] }, { cancelRefetch: false }),
+            ]);
+        },
+    });
 }
 
 // Removes a client from one paginated page, adjusting the count only when the
