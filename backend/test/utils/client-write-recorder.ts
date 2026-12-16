@@ -1,7 +1,9 @@
 import { Prisma } from "@prisma/client";
 
 import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
+import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
 import { watchedKindsInSql } from "infrastructure/database/entity-change.extension";
+import { ClientMapper } from "infrastructure/database/mapper/client.mapper";
 import { SbClientRepository } from "infrastructure/database/repositories/sb.client.repository";
 
 import { matchesWhere } from "./prisma-where-evaluator";
@@ -10,6 +12,7 @@ type Row = Record<string, unknown>;
 type ReadArgs = { where?: Row };
 type UpdateArgs = ReadArgs & { data: Row };
 type ClientWrite = { via: string; args: unknown };
+type ClientRow = Parameters<typeof ClientMapper.toDomain>[0];
 
 function prototypeMethods(prototype: object): string[] {
     return Object.getOwnPropertyNames(prototype).filter((name) =>
@@ -18,10 +21,39 @@ function prototypeMethods(prototype: object): string[] {
 }
 
 export function createClientWriteRecorder(
-    storedClient: Row & { id: number; branchId: string },
+    storedClient: Pick<ClientRow, "id" | "eDocId" | "endDate"> & { branchId: string },
     storedContract: Row & { id: number },
 ) {
-    const clientRow = { ...storedClient };
+    const clientRow = {
+        name: "Test Customer",
+        address: "Test Address",
+        phone: "010-0000-0000",
+        phoneNormalized: "01000000000",
+        type: "A통합1형",
+        duration: 5,
+        fullPrice: "815000",
+        grant: "650000",
+        actualPrice: "165000",
+        copaymentReceivedDate: null,
+        startDate: new Date("2026-08-03T00:00:00.000Z"),
+        careCenter: false,
+        voucherClient: true,
+        birthday: null,
+        dueDate: null,
+        birthDate: null,
+        createdAt: new Date("2026-07-28T00:00:00.000Z"),
+        serviceStatus: SERVICE_STATUS.WAITING,
+        bookingConfirmedAt: new Date("2026-07-29T00:00:00.000Z"),
+        breastPump: false,
+        areaId: null,
+        suppressGreetingSms: false,
+        smsAutomationEnabled: true,
+        allowSaturdayService: false,
+        allowSundayService: false,
+        allowHolidayService: false,
+        ...storedClient,
+    } satisfies ClientRow;
+    const clientBefore = structuredClone(clientRow);
     const contractRow = { ...storedContract };
     const writes: ClientWrite[] = [];
 
@@ -109,12 +141,20 @@ export function createClientWriteRecorder(
         $transaction: jest.fn((work: (tx: typeof transaction) => Promise<unknown>) => work(transaction)),
     };
 
+    async function findClientEntity(where: Row) {
+        const row = await findClient({ where });
+        return row ? ClientMapper.toDomain(row) : null;
+    }
+
+    const findClientById = (branchId: string, id: number) => findClientEntity({ branchId, id });
     const clientRepository = {
         ...Object.fromEntries(prototypeMethods(SbClientRepository.prototype).map((name) => [
             name,
             /^(find|get)/.test(name) ? jest.fn().mockResolvedValue([]) : recordWrite(`clientRepository.${name}`, undefined),
         ])),
-        findById: jest.fn((branchId: string, id: number) => findClient({ where: { branchId, id } })),
+        findById: jest.fn(findClientById),
+        findByIdForUpdate: jest.fn(findClientById),
+        findByPhone: jest.fn((branchId: string, phoneNormalized: string) => findClientEntity({ branchId, phoneNormalized })),
     };
 
     const allowedLifecycleCalls = {
@@ -130,5 +170,5 @@ export function createClientWriteRecorder(
         prisma,
     };
 
-    return { clientRow, writes, prisma, clientRepository, lifecycle };
+    return { clientBefore, clientRow, writes, prisma, clientRepository, lifecycle };
 }

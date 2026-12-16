@@ -271,19 +271,19 @@ describe("ReconcileCompletedMirroredEformsignDocUsecase", () => {
 
 describe("ReconcileCompletedMirroredEformsignDocUsecase with the real linker", () => {
     const voidedAt = new Date("2026-10-01T00:00:00.000Z");
+    const laterEndDate = new Date("2026-08-21T00:00:00.000Z");
     const endDateFields = [
         { id: EFORMSIGN_END_DATE_FIELD_IDS.year, value: "2026", type: "text" },
         { id: EFORMSIGN_END_DATE_FIELD_IDS.month, value: "08", type: "text" },
         { id: EFORMSIGN_END_DATE_FIELD_IDS.day, value: "14", type: "text" },
     ];
 
-    async function build(options: { voided: boolean; fields: typeof endDateFields; eDocId: string | null }) {
-        const clientBefore = {
-            id: 7,
-            branchId: "branch-1",
-            eDocId: options.eDocId,
-            endDate: new Date("2026-08-21T00:00:00.000Z"),
-        };
+    async function build(options: {
+        voided: boolean;
+        fields: typeof endDateFields;
+        eDocId: string | null;
+        endDate: Date | null;
+    }) {
         const contract = { ...detail, fields: options.fields };
         const row = {
             id: 11,
@@ -302,7 +302,12 @@ describe("ReconcileCompletedMirroredEformsignDocUsecase with the real linker", (
             createdDate: new Date("2026-07-30T00:00:00.000Z"),
             voidedAt: options.voided ? voidedAt : null,
         };
-        const recorder = createClientWriteRecorder(clientBefore, row);
+        const recorder = createClientWriteRecorder({
+            id: row.clientId,
+            branchId: row.branchId,
+            eDocId: options.eDocId,
+            endDate: options.endDate,
+        }, row);
         const module = await Test.createTestingModule({
             providers: [
                 ReconcileCompletedMirroredEformsignDocUsecase,
@@ -322,7 +327,6 @@ describe("ReconcileCompletedMirroredEformsignDocUsecase with the real linker", (
         }).compile();
         return {
             ...recorder,
-            clientBefore,
             run: () => module.get(ReconcileCompletedMirroredEformsignDocUsecase).execute({
                 documentId: "doc-1",
                 detail: contract,
@@ -331,7 +335,12 @@ describe("ReconcileCompletedMirroredEformsignDocUsecase with the real linker", (
     }
 
     it("writes no client pointer, assignment or lifecycle for a voided ready completion", async () => {
-        const { run, writes, prisma, lifecycle } = await build({ voided: true, fields: endDateFields, eDocId: null });
+        const { run, writes, prisma, lifecycle } = await build({
+            voided: true,
+            fields: endDateFields,
+            eDocId: null,
+            endDate: laterEndDate,
+        });
 
         await expect(run()).resolves.toBe("skipped");
 
@@ -341,33 +350,43 @@ describe("ReconcileCompletedMirroredEformsignDocUsecase with the real linker", (
     });
 
     it("does not throw for a voided completion whose mirror carries no fields", async () => {
-        const { run, writes } = await build({ voided: true, fields: [], eDocId: null });
+        const { run, writes } = await build({ voided: true, fields: [], eDocId: null, endDate: laterEndDate });
 
         await expect(run()).resolves.toBe("skipped");
 
         expect(writes).toEqual([]);
     });
 
-    it.each([
-        { scenario: "setting a missing pointer", eDocId: null, result: "linked" },
-        { scenario: "refreshing an existing pointer", eDocId: "doc-1", result: "already_linked" },
-    ])("preserves the customer record when $scenario after contract completion", async ({ eDocId, result }) => {
-        const { run, writes, clientBefore, clientRow, lifecycle } = await build({
-            voided: false,
-            fields: endDateFields,
-            eDocId,
+    describe.each([
+        { customer: "an end date later than the contract's", endDate: laterEndDate },
+        { customer: "an end date earlier than the contract's", endDate: new Date("2026-08-07T00:00:00.000Z") },
+        { customer: "no end date", endDate: null },
+    ])("for a customer with $customer", ({ endDate }) => {
+        it.each([
+            { scenario: "setting a missing pointer", eDocId: null, result: "linked" },
+            { scenario: "refreshing an existing pointer", eDocId: "doc-1", result: "already_linked" },
+        ])("preserves the customer record when $scenario after contract completion", async ({ eDocId, result }) => {
+            const { run, writes, clientBefore, clientRow, lifecycle } = await build({
+                voided: false,
+                fields: endDateFields,
+                eDocId,
+                endDate,
+            });
+
+            const actualResult = await run();
+            // Let unawaited writes reach the recorder before checking it.
+            await new Promise<void>((resolve) => setImmediate(resolve));
+
+            expect(actualResult).toBe(result);
+            expect(writes).toEqual([{
+                via: "client.updateMany",
+                args: {
+                    where: { id: 7, branchId: "branch-1", eDocId },
+                    data: { eDocId: "doc-1" },
+                },
+            }]);
+            expect(clientRow).toEqual({ ...clientBefore, eDocId: "doc-1" });
+            expect(lifecycle.ensureAllForClient).toHaveBeenCalledTimes(1);
         });
-
-        await expect(run()).resolves.toBe(result);
-
-        expect(writes).toEqual([{
-            via: "client.updateMany",
-            args: {
-                where: { id: 7, branchId: "branch-1", eDocId },
-                data: { eDocId: "doc-1" },
-            },
-        }]);
-        expect(clientRow).toEqual({ ...clientBefore, eDocId: "doc-1" });
-        expect(lifecycle.ensureAllForClient).toHaveBeenCalledTimes(1);
     });
 });
