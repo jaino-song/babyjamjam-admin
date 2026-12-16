@@ -1,6 +1,6 @@
 import { hasAllocationInput } from "application/services/client-allocation.service";
 import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Header, HttpCode, Optional, Param, ParseIntPipe, Query, Patch, Post, UseGuards } from "@nestjs/common";
-import type { ClientEndDateChangePreview } from "@babyjamjam/shared/types/service-record";
+import type { ClientEndDateChangePreview, ClientTerminationPreview } from "@babyjamjam/shared/types/service-record";
 import { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
 import { ClientService } from "application/services/client.service";
 import {
@@ -271,6 +271,16 @@ export class ClientController {
     @Delete(":id")
     delete(@CurrentTenant() tenant: { branchId?: string }, @Param("id", ParseIntPipe) id: number) {
         return this.clientService.delete(tenant.branchId ?? "", id);
+    }
+
+    @Post(":id/terminate/preview")
+    @HttpCode(200)
+    previewTermination(
+        @CurrentTenant() tenant: { branchId?: string; userId?: string },
+        @Param("id", ParseIntPipe) id: number,
+    ): Promise<ClientTerminationPreview> {
+        if (!this.endDateChange) throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+        return this.endDateChange.previewTermination(tenant.branchId ?? "", id, { actorUserId: tenant.userId, now: new Date() });
     }
 
     /**
