@@ -21,7 +21,7 @@ import { EFORMSIGN_DOCUMENT_MIRROR_REPOSITORY } from "domain/repositories/eforms
 import { EformsignApiDocumentResponse } from "domain/repositories/eformsign.client.interface";
 import { PrismaService } from "infrastructure/database/prisma.service";
 
-import { createClientWriteRecorder } from "../../utils/client-write-recorder";
+import { createClientWriteRecorder, expectNoLoggerWarningsOrErrors } from "../../utils/client-write-recorder";
 import { createHolidayCalendarStub } from "../../utils/holiday-calendar.stub";
 
 const detail = {
@@ -373,9 +373,7 @@ describe("ReconcileCompletedMirroredEformsignDocUsecase with the real linker", (
                 endDate,
             });
 
-            const actualResult = await run();
-            // Let unawaited writes reach the recorder before checking it.
-            await new Promise<void>((resolve) => setImmediate(resolve));
+            const actualResult = await expectNoLoggerWarningsOrErrors(run);
 
             expect(actualResult).toBe(result);
             expect(writes).toEqual([{
