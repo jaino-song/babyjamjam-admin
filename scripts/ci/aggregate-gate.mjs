@@ -82,6 +82,7 @@ export const COMPONENT_GATES = Object.freeze([
             "frontend/**",
             "mobile/**",
             "backend/**",
+            "docs/design-system/**",
             "package.json",
             "pnpm-lock.yaml",
             "pnpm-workspace.yaml",
