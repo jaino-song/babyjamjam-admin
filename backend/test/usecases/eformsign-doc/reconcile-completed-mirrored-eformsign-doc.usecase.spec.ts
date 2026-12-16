@@ -366,7 +366,7 @@ describe("ReconcileCompletedMirroredEformsignDocUsecase with the real linker", (
             { scenario: "setting a missing pointer", eDocId: null, result: "linked" },
             { scenario: "refreshing an existing pointer", eDocId: "doc-1", result: "already_linked" },
         ])("preserves the customer record when $scenario after contract completion", async ({ eDocId, result }) => {
-            const { run, writes, clientBefore, clientRow, lifecycle } = await build({
+            const { run, writes, clientBefore, clientRow, lifecycle, prisma } = await build({
                 voided: false,
                 fields: endDateFields,
                 eDocId,
@@ -376,6 +376,8 @@ describe("ReconcileCompletedMirroredEformsignDocUsecase with the real linker", (
             const actualResult = await expectNoLoggerWarningsOrErrors(run);
 
             expect(actualResult).toBe(result);
+            // Missing table delegates send the linker down a branch production never takes.
+            expect(prisma.employee_schedule.findMany).toHaveBeenCalled();
             expect(writes).toEqual([{
                 via: "client.updateMany",
                 args: {

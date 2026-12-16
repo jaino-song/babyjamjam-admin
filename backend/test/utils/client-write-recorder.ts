@@ -154,8 +154,11 @@ export function createClientWriteRecorder(
                 return { count: 1 };
             }),
         },
-        employee_schedule: {},
-        service_record_case: {},
+        employee_schedule: { findMany: jest.fn().mockResolvedValue([]) },
+        service_record_case: {
+            findUnique: jest.fn().mockResolvedValue(null),
+            findMany: jest.fn().mockResolvedValue([]),
+        },
         $queryRaw: rawStatement("$queryRaw", []),
         $executeRaw: rawStatement("$executeRaw", 1),
         $queryRawUnsafe: rawStatement("$queryRawUnsafe", []),
