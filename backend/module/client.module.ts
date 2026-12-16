@@ -71,6 +71,6 @@ import { HolidayModule } from "./holiday.module";
             useClass: PrismaClientDashboardRepository,
         },
     ],
-    exports: [ClientService],
+    exports: [ClientService, ClientEndDateChangeService],
 })
 export class ClientModule {}

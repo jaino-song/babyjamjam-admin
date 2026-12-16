@@ -1,10 +1,12 @@
 import { ConflictException, NotFoundException } from "@nestjs/common";
+import type { Prisma } from "@prisma/client";
 import { PROBLEM_CATALOG } from "@babyjamjam/shared/errors/problem-details";
 import { resolveServiceRecordScheduleProjection } from "application/policies/service-record-edit-preview.policy";
 import { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
 import type { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import type {
-    ClientEndDateChangeFacts, IServiceRecordEditRepository, ServiceRecordEditSource, ServiceRecordEditSourceDay,
+    ClientEndDateChangeFacts, ClientTerminationFacts, ClientTerminationPreviewMarker,
+    IServiceRecordEditRepository, ServiceRecordEditSource, ServiceRecordEditSourceDay,
 } from "domain/repositories/service-record-edit.repository.interface";
 import { KR_BUILTIN_CALENDAR } from "domain/utils/business-days";
 
@@ -413,5 +415,375 @@ describe("ClientEndDateChangeService", () => {
         expect(preview).toMatchObject(documentsBlockTrim
             ? { kind: "REFUSED", refusal: { code: "REQUEST_CONFLICT" } }
             : { kind: "TRIM", refusal: null });
+    });
+});
+
+const terminationClient = {
+    startDate: "2026-12-01", endDate: "2026-12-14", duration: 10, serviceStatus: "active",
+    fullPrice: "2848000", grant: "2614000", actualPrice: "234000",
+    originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+    allowSaturdayService: false, allowSundayService: false, allowHolidayService: false,
+} satisfies ClientTerminationFacts["client"];
+const terminationDates = [
+    "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07",
+    "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-14", "2026-12-15",
+];
+const terminationActor = "11111111-1111-4111-8111-111111111111";
+const terminationNow = new Date("2026-12-10T06:00:00.000Z");
+const terminationClosesAt = new Date("2026-12-10T15:00:00.000Z");
+const terminationOptions = { now: terminationNow, actorUserId: terminationActor };
+type TerminationCaseFacts = ClientTerminationFacts["cases"][number];
+
+function terminationCase(
+    caseId: string,
+    submittedCount = 6,
+    overrides: Partial<TerminationCaseFacts> = {},
+    serviceDates = terminationDates,
+) {
+    const entry: TerminationCaseFacts = {
+        caseId, status: "IN_PROGRESS", version: 7, babyId: null,
+        requiredSessionCount: 10, finalizedAt: null, documentsBlockTrim: false, hasCurrentRevision: false,
+        rows: [],
+        ...overrides,
+    };
+    const { startDate, endDate } = terminationClient;
+    const sourceFixture = fixture(caseId);
+    const assignment = {
+        ...sourceFixture.assignments[0]!, startDate, endDate,
+        scheduleStartDate: startDate, scheduleEndDate: endDate,
+    };
+    const sessions = serviceDates.slice(0, submittedCount).flatMap((serviceDate, index) => {
+        if (!serviceDate) return [];
+        const sessionIndex = index + 1;
+        const id = caseId + "-" + sessionIndex;
+        return [{
+            id, branchId, sourceRowId: id, scheduleId: assignment.scheduleId, sessionIndex,
+            rawCaseSessionIndex: sessionIndex, rawSessionIndex: sessionIndex, ambiguous: false, serviceDate,
+            answers: {}, etcService: null, notes: null, paymentConfirmed: false, momApproval: null,
+            clientSignature: null, clientSignedAt: null, locked: true, submittedAt: null,
+            employeeId: assignment.employeeId, employeeNameSnapshot: null, formVersion: 1,
+        }];
+    });
+    const source: ServiceRecordEditSource = {
+        ...sourceFixture, startDate, endDate, caseVersion: entry.version, requiredSessionCount: entry.requiredSessionCount,
+        caseLifecycle: { ...sourceFixture.caseLifecycle, status: entry.status, finalizedAt: entry.finalizedAt },
+        client: { ...sourceFixture.client, ...terminationClient },
+        assignments: [assignment],
+        sessions,
+        plannedSessions: entry.hasCurrentRevision ? serviceDates.map((serviceDate, index) => ({
+            sessionIndex: index + 1, serviceDate, originalDate: serviceDate, assignmentId: assignment.id,
+            scheduleId: assignment.scheduleId, employeeId: assignment.employeeId, provenanceVersion: "case-7",
+        })) : null,
+    };
+    const rows = overrides.rows ?? sessions.map(({ sessionIndex, serviceDate, locked }) =>
+        ({ sessionIndex, serviceDate, submitted: locked }));
+    return { source, entry: { ...entry, rows } };
+}
+
+function terminationHarness(
+    cases = [terminationCase("a")],
+    overrides: Partial<ClientTerminationFacts> = {},
+    marker: ClientTerminationPreviewMarker | null = null,
+) {
+    const facts: ClientTerminationFacts = {
+        client: terminationClient,
+        cases: cases.map(({ entry }) => entry),
+        babies: [],
+        hasLiveSchedule: true,
+        ...overrides,
+    };
+    const loadSource = jest.fn(async (_branchId: string, { caseId }: { caseId: string }) =>
+        cases.find(({ source }) => source.caseId === caseId)?.source ?? null);
+    const repository = {
+        loadClientTerminationFacts: jest.fn().mockResolvedValue(facts),
+        loadClientTerminationPreviewMarker: jest.fn().mockResolvedValue(marker),
+        loadSource,
+        loadSourceInTransaction: jest.fn((_tx: Prisma.TransactionClient, _branchId: string, { caseId }: { caseId: string }) =>
+            Promise.resolve(cases.find(({ source }) => source.caseId === caseId)?.source ?? null)),
+    };
+    const holidayCalendar = { forBranch: jest.fn().mockResolvedValue(KR_BUILTIN_CALENDAR) };
+    const service = new ClientEndDateChangeService(
+        holidayCalendar as unknown as HolidayCalendarService, repository as unknown as IServiceRecordEditRepository,
+    );
+    return { service, repository, holidayCalendar };
+}
+
+function terminationCut(count: number, fullPrice: string, grant: string, actualPrice: string) {
+    return {
+        duration: { before: 10, after: count },
+        fullPrice: { before: "2848000", after: fullPrice },
+        grant: { before: "2614000", after: grant },
+        actualPrice: { before: "234000", after: actualPrice },
+    };
+}
+
+const pendingMarker = {
+    kind: "pending",
+    actorUserId: terminationActor,
+    cases: [{ id: "a", status: "IN_PROGRESS" }],
+    terminatedAt: terminationNow,
+    recordWindowClosesAt: terminationClosesAt,
+    snapshotComparison: { changed: false, differences: [] },
+} satisfies ClientTerminationPreviewMarker;
+const terminatedClient = { ...terminationClient, serviceStatus: "terminated" };
+
+describe("ClientEndDateChangeService termination", () => {
+    it("S1 estimates the last submitted date, six sessions and the KST window", async () => {
+        const { service, repository, holidayCalendar } = terminationHarness();
+        await expect(service.previewTermination(branchId, clientId, terminationOptions)).resolves.toEqual({
+            state: "estimate",
+            terminatedOn: "2026-12-10",
+            recordWindowClosesAt: "2026-12-10T15:00:00.000Z",
+            endDate: { before: "2026-12-14", estimate: "2026-12-09", basis: "SETTLE" },
+            sessionCount: { before: 10, estimate: 6 },
+            sessionCut: terminationCut(6, "1708800", "1568400", "140400"),
+            cases: [{ caseId: "a", result: "TRIMMED", before: 10, after: 6, reason: null }],
+        });
+        expect(repository.loadClientTerminationFacts).toHaveBeenCalledWith(null, branchId, clientId);
+        expect(repository.loadClientTerminationPreviewMarker).not.toHaveBeenCalled();
+        expect(holidayCalendar.forBranch).toHaveBeenCalledWith(branchId, { fresh: true });
+    });
+
+    it("S2 bills the larger twin count and returns both estimates", async () => {
+        const { service } = terminationHarness([
+            terminationCase("a", 8, { babyId: "baby-a" }),
+            terminationCase("b", 6, { babyId: "baby-b" }),
+        ], { babies: [{ id: "baby-a", active: true }, { id: "baby-b", active: true }] });
+        await expect(service.previewTermination(branchId, clientId, terminationOptions)).resolves.toMatchObject({
+            endDate: { before: "2026-12-14", estimate: "2026-12-11", basis: "SETTLE" },
+            sessionCount: { before: 10, estimate: 8 },
+            sessionCut: terminationCut(8, "2278400", "2091200", "187200"),
+            cases: [
+                { caseId: "a", result: "TRIMMED", before: 10, after: 8, reason: null },
+                { caseId: "b", result: "TRIMMED", before: 10, after: 6, reason: null },
+            ],
+        });
+    });
+
+    it("S3 shows the stored date and count without a submitted record", async () => {
+        const { service } = terminationHarness([terminationCase("a", 0)]);
+        await expect(service.previewTermination(branchId, clientId, terminationOptions)).resolves.toMatchObject({
+            endDate: { before: "2026-12-14", estimate: "2026-12-14", basis: "NO_RECORD" },
+            sessionCount: { before: 10, estimate: 10 }, sessionCut: null, cases: [],
+        });
+    });
+
+    it("S13 excludes the recordless twin from billing", async () => {
+        const { service } = terminationHarness([terminationCase("a"), terminationCase("b", 0)]);
+        await expect(service.previewTermination(branchId, clientId, terminationOptions)).resolves.toMatchObject({
+            sessionCount: { before: 10, estimate: 6 },
+            cases: [
+                { caseId: "a", result: "TRIMMED", before: 10, after: 6, reason: null },
+                { caseId: "b", result: "NOT_COUNTED", before: 10, after: null, reason: null },
+            ],
+        });
+    });
+
+    it("S11 keeps the contract count of a twin with a usable signed document", async () => {
+        const { service } = terminationHarness([
+            terminationCase("a", 6, { documentsBlockTrim: true }), terminationCase("b"),
+        ]);
+        await expect(service.previewTermination(branchId, clientId, terminationOptions)).resolves.toMatchObject({
+            sessionCount: { before: 10, estimate: 10 }, sessionCut: null,
+            cases: [
+                { caseId: "a", result: "KEPT", before: 10, after: 10, reason: "SIGNED_DOCUMENT" },
+                { caseId: "b", result: "TRIMMED", before: 10, after: 6, reason: null },
+            ],
+        });
+    });
+
+    it.each([
+        [terminationActor, 6, "TRIMMED", null],
+        ["system", 10, "KEPT", "NO_ACTOR"],
+    ])("S12 previews the revision-backed case with actor %s", async (actorUserId, count, result, reason) => {
+        const { service } = terminationHarness([terminationCase("a", 6, { hasCurrentRevision: true })]);
+        await expect(service.previewTermination(branchId, clientId, { ...terminationOptions, actorUserId })).resolves.toMatchObject({
+            sessionCount: { before: 10, estimate: count },
+            sessionCut: count === 6 ? terminationCut(6, "1708800", "1568400", "140400") : null,
+            cases: [{ caseId: "a", result, before: 10, after: count, reason }],
+        });
+    });
+
+    it("shows no closing time without a live schedule", async () => {
+        const { service } = terminationHarness(undefined, { hasLiveSchedule: false });
+        await expect(service.previewTermination(branchId, clientId, terminationOptions))
+            .resolves.toMatchObject({ state: "estimate", recordWindowClosesAt: null });
+    });
+
+    it("projects a missing Saturday session using the client's Saturday service flag", async () => {
+        const saturdayDates = ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "", "2026-12-07"];
+        const { service } = terminationHarness([terminationCase("a", 6, {}, saturdayDates)], {
+            client: { ...terminationClient, allowSaturdayService: true },
+        });
+        await expect(service.previewTermination(branchId, clientId, terminationOptions)).resolves.toMatchObject({
+            sessionCount: { before: 10, estimate: 6 },
+            cases: [{ caseId: "a", result: "TRIMMED", before: 10, after: 6, reason: null }],
+        });
+    });
+
+    it("takes open-case rows from the source instead of the facts reader", async () => {
+        const { service } = terminationHarness([terminationCase("a", 6, {
+            rows: [{ sessionIndex: 9, serviceDate: "2026-12-14", submitted: true }],
+        })]);
+        await expect(service.previewTermination(branchId, clientId, terminationOptions)).resolves.toMatchObject({
+            endDate: { estimate: "2026-12-09" },
+            sessionCount: { estimate: 6 },
+            cases: [{ result: "TRIMMED" }],
+        });
+    });
+
+    it("rejects termination preview when the source version differs from the facts", async () => {
+        const { entry, source } = terminationCase("a");
+        source.caseVersion = entry.version + 1;
+        const { service } = terminationHarness([{ entry, source }]);
+        await expect(service.previewTermination(branchId, clientId, terminationOptions))
+            .rejects.toEqual(errorOf(ConflictException, "SERVICE_RECORD_WRITE_TARGET_CHANGED"));
+    });
+
+    it("rejects termination preview when the source status differs from the facts", async () => {
+        const { entry, source } = terminationCase("a");
+        source.caseLifecycle.status = "FINALIZING";
+        const { service } = terminationHarness([{ entry, source }]);
+        await expect(service.previewTermination(branchId, clientId, terminationOptions))
+            .rejects.toEqual(errorOf(ConflictException, "SERVICE_RECORD_WRITE_TARGET_CHANGED"));
+    });
+
+    it("rejects termination preview when the case source is missing", async () => {
+        const { service, repository } = terminationHarness();
+        repository.loadSource.mockResolvedValueOnce(null);
+        await expect(service.previewTermination(branchId, clientId, terminationOptions))
+            .rejects.toEqual(errorOf(ConflictException, "SERVICE_RECORD_WRITE_TARGET_CHANGED"));
+    });
+
+    it("uses unlocked live rows of a date-editable finalized case and skips its source read", async () => {
+        const { service, repository } = terminationHarness([terminationCase("a", 0, {
+            status: "DOCUMENTS_CREATED",
+            finalizedAt: null,
+            rows: [{ sessionIndex: 6, serviceDate: "2026-12-09", submitted: false }],
+        })]);
+        await expect(service.previewTermination(branchId, clientId, terminationOptions)).resolves.toMatchObject({
+            endDate: { estimate: "2026-12-09", basis: "SETTLE" },
+            sessionCount: { estimate: 10 }, sessionCut: null,
+            cases: [{ result: "KEPT", before: 10, after: 10, reason: "FINALIZED" }],
+        });
+        expect(repository.loadSource).not.toHaveBeenCalled();
+    });
+
+    it("reports stored values while a case is finalizing", async () => {
+        const { service } = terminationHarness([terminationCase("a", 6, { status: "FINALIZING" })]);
+        await expect(service.previewTermination(branchId, clientId, terminationOptions)).resolves.toMatchObject({
+            endDate: { before: "2026-12-14", estimate: "2026-12-14", basis: "RETRY_FINALIZING" },
+            sessionCount: { before: 10, estimate: 10 }, sessionCut: null, cases: [],
+        });
+    });
+
+    it("uses the pending marker's KST date, window and pre-press case status", async () => {
+        const { service, repository } = terminationHarness(
+            [terminationCase("a", 6, { status: "TERMINATED_REVIEW_REQUIRED" })],
+            { client: terminatedClient, hasLiveSchedule: false },
+            {
+                ...pendingMarker,
+                terminatedAt: new Date("2026-12-09T15:10:00.000Z"),
+                cases: [{ id: "a", status: "MIGRATION_REVIEW_REQUIRED" }],
+            },
+        );
+        await expect(service.previewTermination(branchId, clientId, {
+            ...terminationOptions, now: new Date("2026-12-11T01:00:00.000Z"),
+        })).resolves.toMatchObject({
+            state: "pending", terminatedOn: "2026-12-10", recordWindowClosesAt: "2026-12-10T15:00:00.000Z",
+            editedAfterPress: false, differences: [],
+            cases: [{ caseId: "a", result: "KEPT", before: 10, after: 10, reason: "MIGRATION_REVIEW" }],
+        });
+        expect(repository.loadClientTerminationPreviewMarker).toHaveBeenCalledWith(branchId, clientId);
+    });
+
+    it("reports pending edits and uses the marker's actor even when the viewer has a UUID", async () => {
+        const { service } = terminationHarness(
+            [terminationCase("a", 6, { status: "TERMINATED_REVIEW_REQUIRED", hasCurrentRevision: true })],
+            { client: { ...terminatedClient, fullPrice: "2500000" } },
+            {
+                ...pendingMarker,
+                actorUserId: null,
+                recordWindowClosesAt: null,
+                snapshotComparison: { changed: true, differences: ["client.fullPrice"] },
+            },
+        );
+        await expect(service.previewTermination(branchId, clientId, terminationOptions)).resolves.toMatchObject({
+            state: "pending", recordWindowClosesAt: null, editedAfterPress: true, differences: ["client.fullPrice"],
+            cases: [{ caseId: "a", result: "KEPT", before: 10, after: 10, reason: "NO_ACTOR" }],
+        });
+    });
+
+    it("returns the existing not-found problem when a pending marker has no snapshot comparison", async () => {
+        const { service } = terminationHarness(undefined, { client: terminatedClient }, {
+            ...pendingMarker,
+            snapshotComparison: null,
+        });
+        await expect(service.previewTermination(branchId, clientId, terminationOptions))
+            .rejects.toEqual(errorOf(NotFoundException, "RESOURCE_NOT_FOUND"));
+    });
+
+    it.each(["settled", "skipped"] as const)("passes through the %s marker result without projecting", async (kind) => {
+        const resolvedAt = terminationClosesAt;
+        const beforePayload = { count: 10 };
+        const afterPayload = { count: 6 };
+        const reason = "edited_after_press";
+        const { service, repository, holidayCalendar } = terminationHarness([], { client: terminatedClient }, {
+            kind, resolvedAt, beforePayload, afterPayload, reason,
+        });
+        await expect(service.previewTermination(branchId, clientId, terminationOptions)).resolves.toEqual({
+            state: kind, resolvedAt: resolvedAt.toISOString(), details: { beforePayload, afterPayload },
+            ...(kind === "skipped" ? { reason } : {}),
+        });
+        expect(repository.loadSource).not.toHaveBeenCalled();
+        expect(holidayCalendar.forBranch).not.toHaveBeenCalled();
+    });
+
+    it("returns legacy when the terminated client has no readable marker", async () => {
+        const { service, repository } = terminationHarness(undefined, { client: terminatedClient });
+        await expect(service.previewTermination(branchId, clientId, terminationOptions)).resolves.toEqual({ state: "legacy" });
+        expect(repository.loadSource).not.toHaveBeenCalled();
+    });
+
+    it("returns the existing not-found problem for a missing or deleted client", async () => {
+        const { service, repository } = terminationHarness();
+        repository.loadClientTerminationFacts.mockResolvedValue(null);
+        await expect(service.previewTermination(branchId, clientId, terminationOptions))
+            .rejects.toEqual(errorOf(NotFoundException, "RESOURCE_NOT_FOUND"));
+        expect(repository.loadClientTerminationPreviewMarker).not.toHaveBeenCalled();
+    });
+
+    it("projects every non-finalized case using the supplied transaction and calendar", async () => {
+        const { service, repository, holidayCalendar } = terminationHarness([
+            terminationCase("a"),
+            terminationCase("b", 6, { babyId: "retired-baby" }),
+        ], { babies: [{ id: "retired-baby", active: false }] });
+        const tx = {} as Prisma.TransactionClient;
+        const loaded = await service.loadTerminationSettlementInput(tx, branchId, clientId, {
+            calendar: KR_BUILTIN_CALENDAR,
+            actorUserId: terminationActor,
+        });
+        expect(repository.loadClientTerminationFacts).toHaveBeenCalledWith(tx, branchId, clientId);
+        expect(repository.loadSourceInTransaction.mock.calls).toEqual([
+            [tx, branchId, { clientId, caseId: "a" }],
+            [tx, branchId, { clientId, caseId: "b" }],
+        ]);
+        expect(repository.loadSource).not.toHaveBeenCalled();
+        expect(holidayCalendar.forBranch).not.toHaveBeenCalled();
+        expect(loaded).toMatchObject({
+            client: terminationClient, hasLiveSchedule: true,
+            input: { actorIsUuid: true, cases: [{ caseId: "a", retired: false }, { caseId: "b", retired: true }] },
+        });
+    });
+
+    it("rejects settlement input when the transaction source version differs from the facts", async () => {
+        const { entry, source } = terminationCase("a");
+        source.caseVersion = entry.version + 1;
+        const { service } = terminationHarness([{ entry, source }]);
+        const tx = {} as Prisma.TransactionClient;
+        await expect(service.loadTerminationSettlementInput(tx, branchId, clientId, {
+            calendar: KR_BUILTIN_CALENDAR,
+            actorUserId: terminationActor,
+        })).rejects.toEqual(errorOf(ConflictException, "SERVICE_RECORD_WRITE_TARGET_CHANGED"));
     });
 });

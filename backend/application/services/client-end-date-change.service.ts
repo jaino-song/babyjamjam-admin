@@ -1,7 +1,8 @@
 import { ConflictException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
+import { isUUID } from "class-validator";
 import { PROBLEM_CATALOG } from "@babyjamjam/shared/errors/problem-details";
-import type { ClientEndDateChangePreview } from "@babyjamjam/shared/types/service-record";
+import type { ClientEndDateChangePreview, ClientTerminationPreview } from "@babyjamjam/shared/types/service-record";
 import {
     buildClientEndDateChangeView,
     classifyClientEndDateChange,
@@ -9,22 +10,47 @@ import {
     type ClientEndDateChangeCase,
     type ClientEndDateChangeCaseViewInput,
 } from "application/policies/client-end-date-change.policy";
+import {
+    planTerminationSettlement,
+    type TerminationSettlementCase,
+    type TerminationSettlementInput,
+} from "application/policies/client-termination-settlement.policy";
+import { nextTerminationMidnight } from "application/policies/client-termination-snapshot.policy";
 import { resolveServiceRecordScheduleProjection } from "application/policies/service-record-edit-preview.policy";
 import { codeOnlyProblemBody } from "application/utils/problem-bodies";
+import { getServiceRecordKstDay } from "domain/constants/service-record-link-message";
 import {
     SERVICE_RECORD_EDIT_REPOSITORY,
+    type ClientTerminationFacts,
     type IServiceRecordEditRepository,
     type ServiceRecordEditSource,
 } from "domain/repositories/service-record-edit.repository.interface";
 import { applySessionCut } from "domain/services/client-session-cut";
 import type { KrBusinessDayCalendar } from "domain/utils/business-days";
 import { withClientServiceDays } from "domain/utils/client-service-days";
+import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
 import { HolidayCalendarService } from "./holiday-calendar.service";
-import { IMMUTABLE_FINALIZATION_STATUSES } from "./service-record-lifecycle.service";
+import {
+    DATE_EDITABLE_FINALIZED_STATUSES,
+    IMMUTABLE_FINALIZATION_STATUSES,
+    SERVICE_RECORD_CASE_STATUS,
+} from "./service-record-lifecycle.service";
 
 interface EndDateInput {
     endDate: string;
     expectedEndDate?: string | null;
+}
+
+interface TerminationSettlementOptions {
+    calendar: KrBusinessDayCalendar;
+    actorUserId: string | null | undefined;
+    casesBeforePress?: Readonly<Record<string, { status: string }>>;
+}
+
+export interface LoadedTerminationSettlementInput {
+    input: TerminationSettlementInput;
+    client: ClientTerminationFacts["client"];
+    hasLiveSchedule: boolean;
 }
 
 function writeTargetChanged(): ConflictException {
@@ -142,6 +168,121 @@ export class ClientEndDateChangeService {
             preview: buildClientEndDateChangeView({
                 classification, requestedEndDate: endDate, client: facts.client, liveSchedule: facts.liveSchedule, cases, finalizedCase,
             }),
+        };
+    }
+
+    async loadTerminationSettlementInput(
+        tx: Prisma.TransactionClient | null,
+        branchId: string,
+        clientId: number,
+        options: TerminationSettlementOptions,
+    ): Promise<LoadedTerminationSettlementInput | null> {
+        const facts = await this.repository.loadClientTerminationFacts(tx, branchId, clientId);
+        if (!facts) return null;
+        return this.buildTerminationSettlementInput(tx, branchId, clientId, facts, options);
+    }
+
+    private async buildTerminationSettlementInput(
+        tx: Prisma.TransactionClient | null,
+        branchId: string,
+        clientId: number,
+        facts: ClientTerminationFacts,
+        { calendar, actorUserId, casesBeforePress }: TerminationSettlementOptions,
+    ): Promise<LoadedTerminationSettlementInput> {
+        const { client, hasLiveSchedule } = facts;
+        const clientCalendar = withClientServiceDays(calendar, client);
+        const activeBabyIds = new Set(facts.babies.filter(({ active }) => active).map(({ id }) => id));
+        const cases: TerminationSettlementCase[] = [];
+        for (const entry of facts.cases) {
+            const { caseId, status, babyId, documentsBlockTrim, hasCurrentRevision } = entry;
+            const finalized = DATE_EDITABLE_FINALIZED_STATUSES.has(status);
+            const flags = {
+                statusBeforePress: casesBeforePress?.[caseId]?.status ?? status,
+                retired: babyId !== null && !activeBabyIds.has(babyId),
+                finalizing: status === SERVICE_RECORD_CASE_STATUS.FINALIZING,
+                finalized,
+                documentsBlockTrim,
+                hasCurrentRevision,
+            };
+            if (finalized) {
+                cases.push({
+                    caseId, requiredSessionCount: entry.requiredSessionCount, rows: entry.rows,
+                    planned: [], blockingReasons: [], ...flags,
+                });
+                continue;
+            }
+
+            const target = { clientId, caseId };
+            const source = tx
+                ? await this.repository.loadSourceInTransaction(tx, branchId, target)
+                : await this.repository.loadSource(branchId, target);
+            if (!source || source.caseVersion !== entry.version || source.caseLifecycle.status !== status) {
+                throw writeTargetChanged();
+            }
+            const projection = resolveServiceRecordScheduleProjection(source, clientCalendar);
+            const { requiredSessionCount, planned, blockingReasons, rows } = clientEndDateChangeCase({ source, projection });
+            cases.push({ caseId, requiredSessionCount, planned, blockingReasons, rows, ...flags });
+        }
+        const { startDate, endDate, duration } = client;
+        return { input: { client: { startDate, endDate, duration }, actorIsUuid: isUUID(actorUserId ?? ""), cases }, client, hasLiveSchedule };
+    }
+
+    async previewTermination(
+        branchId: string,
+        clientId: number,
+        { actorUserId, now }: { actorUserId: string | null | undefined; now: Date },
+    ): Promise<ClientTerminationPreview> {
+        const facts = await this.repository.loadClientTerminationFacts(null, branchId, clientId);
+        if (!facts) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
+
+        const terminated = facts.client.serviceStatus === SERVICE_STATUS.TERMINATED;
+        const marker = terminated ? await this.repository.loadClientTerminationPreviewMarker(branchId, clientId) : null;
+        if (terminated && !marker) return { state: "legacy" };
+        if (marker && marker.kind !== "pending") {
+            const { kind, reason, resolvedAt, beforePayload, afterPayload } = marker;
+            const resolution = { resolvedAt: resolvedAt.toISOString(), details: { beforePayload, afterPayload } };
+            return kind === "settled" ? { state: "settled", ...resolution } : { state: "skipped", reason, ...resolution };
+        }
+        if (marker && !marker.snapshotComparison) throw new NotFoundException(codeOnlyProblemBody("RESOURCE_NOT_FOUND"));
+
+        const calendar = await this.holidayCalendar.forBranch(branchId, { fresh: true });
+        const { input, client, hasLiveSchedule } = await this.buildTerminationSettlementInput(null, branchId, clientId, facts, {
+            calendar,
+            actorUserId: marker ? marker.actorUserId : actorUserId,
+            casesBeforePress: marker ? Object.fromEntries(marker.cases.map((entry) => [entry.id, entry])) : undefined,
+        });
+        const { outcome, endDate, clientCount, cases } = planTerminationSettlement(input);
+        const cut = clientCount === null ? null : applySessionCut(client, clientCount);
+        const { kstDate } = getServiceRecordKstDay(marker?.terminatedAt ?? now);
+        const estimate = {
+            terminatedOn: kstDate.toISOString().slice(0, 10),
+            endDate: { before: client.endDate, estimate: outcome === "SETTLE" ? endDate : client.endDate, basis: outcome },
+            sessionCount: { before: client.duration, estimate: clientCount ?? client.duration },
+            sessionCut: cut && cut.duration !== null && client.duration !== null ? {
+                duration: { before: client.duration, after: cut.duration },
+                fullPrice: { before: client.fullPrice, after: cut.fullPrice },
+                grant: { before: client.grant, after: cut.grant },
+                actualPrice: { before: client.actualPrice, after: cut.actualPrice },
+            } : null,
+            cases: cases.map((entry) => ({
+                caseId: entry.caseId,
+                result: entry.result,
+                before: entry.before,
+                after: entry.result === "NOT_COUNTED" ? null : entry.result === "KEPT" ? entry.before : entry.after,
+                reason: entry.result === "KEPT" ? entry.reason : null,
+            })),
+        };
+        if (marker?.snapshotComparison) {
+            return {
+                state: "pending", ...estimate,
+                recordWindowClosesAt: marker.recordWindowClosesAt?.toISOString() ?? null,
+                editedAfterPress: marker.snapshotComparison.changed,
+                differences: marker.snapshotComparison.differences,
+            };
+        }
+        return {
+            state: "estimate", ...estimate,
+            recordWindowClosesAt: hasLiveSchedule ? nextTerminationMidnight(now).toISOString() : null,
         };
     }
 }
