@@ -16,7 +16,7 @@ import type { ClientListTab } from "interface/dto/client.dto";
 import { JwtGuard } from "infrastructure/auth/jwt.guard";
 import { CurrentTenant, TenantGuard, type VerifiedTenantPrincipal } from "infrastructure/tenant";
 import { parseInteger } from "interface/parse-integer";
-import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
+import { codeOnlyProblemBody, codeOnlyProblemException, problemBody } from "application/utils/problem-bodies";
 
 function parseClientListTab(value: string | undefined): ClientListTab {
     if (value === undefined || value === "") return "all";
@@ -237,6 +237,7 @@ export class ClientController {
             dueDate: dto.dueDate,
             birthDate: dto.birthDate,
             serviceStatus: dto.serviceStatus,
+            confirmTermination: dto.confirmTermination,
             breastPump: dto.breastPump,
             allowSaturdayService: dto.allowSaturdayService,
             allowSundayService: dto.allowSundayService,
@@ -293,6 +294,9 @@ export class ClientController {
         @Param("id", ParseIntPipe) id: number,
         @Body() dto: TerminateServiceDto
     ) {
+        if (dto.confirmTermination !== true) {
+            throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "termination_requires_confirmation" });
+        }
         return this.clientService.terminateService(tenant.branchId ?? "", id, dto.reason, tenant.userId);
     }
 
