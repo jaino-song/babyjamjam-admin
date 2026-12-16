@@ -3,7 +3,7 @@ import { agentAutomationCoverageRecordDigest } from "./agent-automation-coverage
 import type { AgentAutomationCoverage, AgentAutomationScope } from "domain/entities/agent-automation-consent";
 import { AGENT_AUTOMATION_RECORD_CANCEL_REASON } from "domain/constants/agent-automation-storage";
 import type { AgentAutomationAuthority, AgentAutomationEffect } from "domain/entities/agent-automation-consent";
-import { MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
+import { MessageTriggerEventType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import { MESSAGE_AUTOMATION_INTENT_RULE_ID } from "domain/constants/message-automation-intent";
 import { AGENT_AUTOMATION_RECORD_PAYLOAD_KEY } from "domain/constants/agent-automation-storage";
 import { agentAutomationEffectDigest, agentAutomationRecordDigest } from "./agent-automation-consent";
@@ -110,16 +110,20 @@ function transaction() {
 }
 
 describe("AgentAutomationRecordStoreService task mutation job cancellation", () => {
-    function setupTask(status: "pending" | "needs_setup", serviceStatus = "terminated") {
+    function setupTask(
+        status: "pending" | "needs_setup",
+        serviceStatus = "terminated",
+        jobOptions: { employeeScheduleId?: number; eventType?: MessageTriggerEventType; canceledByUser?: boolean } = {},
+    ) {
         const client = { id: 41, createdAt: new Date("2026-01-01T00:00:00.000Z"), serviceStatus: "active" };
-        const rule = { eventType: "SERVICE_END", recipientType: "CLIENT" };
+        const rule = { eventType: jobOptions.eventType ?? MessageTriggerEventType.SERVICE_END, recipientType: "CLIENT" };
         const versionedJob = {
             id: "76000000-0000-4000-8000-000000000010", branchId, ruleId: "receipt", status,
             scheduledFor: new Date("2026-10-03T00:00:00.000Z"), recipientPhone: "01000000041", payload: {},
             updatedAt: new Date("2026-10-01T00:00:00.000Z"), claimToken: null, dedupeKey: "receipt:client:41",
-            canceledByUser: false,
+            canceledByUser: jobOptions.canceledByUser ?? false,
         };
-        const job = { ...versionedJob, employeeScheduleId: null, templateKey: "SERVICE_END_NOTICE", rule };
+        const job = { ...versionedJob, employeeScheduleId: jobOptions.employeeScheduleId ?? null, templateKey: "SERVICE_END_NOTICE", rule };
         const affectedJobs = [{ id: job.id, version: agentBindingHash(JSON.parse(JSON.stringify(versionedJob))) }];
         const impact: AgentTaskAutomationArtifact["impact"] = {
             availability: "none", effects: [], grandfatheredEffects: [], complete: true, sourceGuard: digest, affectedJobs,
@@ -177,6 +181,41 @@ describe("AgentAutomationRecordStoreService task mutation job cancellation", () 
         const f = setupTask("needs_setup", "active");
         await expect(f.run()).rejects.toBeInstanceOf(AgentAutomationRecordRefusedError);
         expect(f.tx.message_trigger_job.updateMany).not.toHaveBeenCalled();
+        expect(f.tx.agent_action.updateMany).not.toHaveBeenCalled();
+    });
+
+    describe.each([
+        { exclusion: "an employee schedule", jobOptions: { employeeScheduleId: 4 } },
+        { exclusion: "a CLIENT_CREATED rule", jobOptions: { eventType: MessageTriggerEventType.CLIENT_CREATED } },
+    ])("a job with $exclusion after termination", ({ jobOptions }) => {
+        it("refuses the whole task mutation when the job needs setup", async () => {
+            const f = setupTask("needs_setup", "terminated", jobOptions);
+
+            await expect(f.run()).rejects.toBeInstanceOf(AgentAutomationRecordRefusedError);
+
+            expect(f.tx.message_trigger_job.updateMany).not.toHaveBeenCalled();
+            expect(f.stage).not.toHaveBeenCalled();
+            expect(f.tx.agent_action.updateMany).not.toHaveBeenCalled();
+        });
+
+        it("cancels a pending job with the task-scope reason", async () => {
+            const f = setupTask("pending", "terminated", jobOptions);
+
+            await f.run();
+
+            expect(f.tx.message_trigger_job.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+                data: expect.objectContaining({ status: "canceled", cancelReason: AGENT_AUTOMATION_TASK_SCOPE_CANCEL_REASON }),
+            }));
+        });
+    });
+
+    it("refuses a covered user-canceled job with a matching version after termination", async () => {
+        const f = setupTask("needs_setup", "terminated", { canceledByUser: true });
+
+        await expect(f.run()).rejects.toBeInstanceOf(AgentAutomationRecordRefusedError);
+
+        expect(f.tx.message_trigger_job.updateMany).not.toHaveBeenCalled();
+        expect(f.stage).not.toHaveBeenCalled();
         expect(f.tx.agent_action.updateMany).not.toHaveBeenCalled();
     });
 

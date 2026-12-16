@@ -232,6 +232,16 @@ describe("read-only normalized client automation impact", () => {
             expect(result.effects).toEqual([expect.objectContaining({ ruleId: f.receipt.id, change: "cancel" })]);
         });
 
+        it("leaves a pending receipt untouched when the client is already terminated", async () => {
+            const f = setupTermination();
+            f.pending(f.receipt);
+            f.client.serviceStatus = "terminated";
+
+            const result = await f.service.planClientWrite(branchId, write);
+
+            expect(result).toMatchObject({ availability: "none", complete: true, effects: [], affectedJobs: [] });
+        });
+
         it("describes a cancellation from the lowest-id covered job when both recipes are null", async () => {
             const f = setupTermination();
             const later = Object.assign(f.pending(), { id: "job-z", recipientPhone: "01000000049" });
