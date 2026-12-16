@@ -9138,6 +9138,27 @@ describe("ClientService", () => {
             expect(audit.create).not.toHaveBeenCalled();
         });
 
+        it("W5 refuses a confirmed press with a legacy record binding", async () => {
+            arrangeTermination(markerClient());
+            const terminateService = jest.spyOn(service, "terminateService");
+            try {
+                await expect(service.update(
+                    branchId, 1, { serviceStatus: "terminated", confirmTermination: true }, undefined,
+                    {
+                        selection: { caseId: "33333333-3333-4333-8333-333333333333", babyOrdinal: 1 },
+                        actor: { userId: actor.userId, globalRole: "admin", branchRole: "admin" },
+                    },
+                )).rejects.toMatchObject({
+                    status: 409,
+                    response: { code: "REQUEST_CONFLICT", reason: "termination_with_other_edits" },
+                });
+                expect(prismaService.$transaction).not.toHaveBeenCalled();
+                expect(terminateService).not.toHaveBeenCalled();
+            } finally {
+                terminateService.mockRestore();
+            }
+        });
+
         it("W5 runs the press with transport fields and reads the termination preview after commit", async () => {
             jest.useFakeTimers().setSystemTime(now);
             const { db, audit, jobs } = arrangeTermination(markerClient());
@@ -9178,6 +9199,7 @@ describe("ClientService", () => {
 
             await service.update(branchId, 1, { confirmTermination: true });
 
+            expect(prismaService.$transaction).not.toHaveBeenCalled();
             expect(prismaService.client.updateMany).not.toHaveBeenCalled();
             expect(audit.create).not.toHaveBeenCalled();
         });
@@ -9210,7 +9232,7 @@ describe("ClientService", () => {
                 expect(audit.create).toHaveBeenCalledTimes(1);
                 expect(result.serviceStatus).toBe("terminated");
                 expect(result).not.toHaveProperty("termination");
-                expect(warn).toHaveBeenCalledWith(expect.stringContaining("termination preview"));
+                expect(warn).toHaveBeenCalledWith("Failed to read termination preview for client 1: preview failed");
             } finally {
                 warn.mockRestore();
             }

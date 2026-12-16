@@ -3441,8 +3441,10 @@ export class ClientService {
                     branchId, clientId, { actorUserId, now: new Date() },
                 );
                 return Object.assign(answer, { termination });
-            } catch {
-                this.logger.warn(`Failed to read termination preview for client ${clientId}`);
+            } catch (error) {
+                this.logger.warn(
+                    `Failed to read termination preview for client ${clientId}: ${error instanceof Error ? error.message : String(error)}`,
+                );
             }
         }
         return answer;
