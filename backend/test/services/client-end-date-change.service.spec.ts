@@ -1,6 +1,13 @@
 import { ConflictException, NotFoundException } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
 import { PROBLEM_CATALOG } from "@babyjamjam/shared/errors/problem-details";
+import { buildTerminationSnapshot } from "application/policies/client-termination-snapshot.policy";
+import { reconcileClientSessionCut } from "application/services/client-session-cut";
+import type { PrismaService } from "infrastructure/database/prisma.service";
+import { ServiceRecordEditRepository } from "infrastructure/database/repositories/service-record-edit.repository";
+import {
+    CLIENT_TERMINATION_REQUESTED_ACTION, CLIENT_TERMINATION_SETTLED_ACTION,
+} from "infrastructure/database/utils/client-termination-latch";
 import { resolveServiceRecordScheduleProjection } from "application/policies/service-record-edit-preview.policy";
 import { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
 import type { HolidayCalendarService } from "application/services/holiday-calendar.service";
@@ -71,12 +78,77 @@ function harness(facts: Partial<ClientEndDateChangeFacts> | null = {}, sources =
         loadSource: jest.fn(async (_branch: string, { caseId }: { caseId: string }) =>
             sources.find((source) => source.caseId === caseId) ?? null),
         loadSourceInTransaction: jest.fn(),
+        loadSessionCutRule: jest.fn(),
     };
     const holidayCalendar = { forBranch: jest.fn().mockResolvedValue(KR_BUILTIN_CALENDAR) };
     const service = new ClientEndDateChangeService(
         holidayCalendar as unknown as HolidayCalendarService, repository as unknown as IServiceRecordEditRepository,
     );
     return { service, repository, holidayCalendar };
+}
+
+function terminationPreviewHarness({
+    snapshotEnd = "2026-12-14", status = "terminated", settled = false,
+}: { snapshotEnd?: string; status?: string; settled?: boolean } = {}) {
+    const client = {
+        ...storedClient, startDate: "2026-12-01", endDate: "2026-12-14", duration: 10,
+        fullPrice: "2848000", grant: "2614000", actualPrice: "234000",
+    };
+    const before = fixture(primary.caseId);
+    const { startDate, endDate } = client;
+    const assignment = { ...before.assignments[0]!, startDate, scheduleStartDate: startDate, endDate, scheduleEndDate: endDate };
+    const requiredSessionCount = settled ? 8 : 10;
+    let nextDate = startDate;
+    const source = {
+        ...before, startDate, endDate, requiredSessionCount, client: { ...before.client, ...client, serviceStatus: status },
+        sessions: [{ ...before.sessions[0]!, serviceDate: startDate }],
+        assignments: [assignment],
+        plannedSessions: Array.from({ length: requiredSessionCount }, (_, index) => {
+            const serviceDate = nextDate;
+            nextDate = KR_BUILTIN_CALENDAR.nextBusinessDay(serviceDate);
+            return {
+                sessionIndex: index + 1, serviceDate, originalDate: serviceDate, assignmentId: assignment.id,
+                scheduleId: 21, employeeId: 31, provenanceVersion: "case-3",
+            };
+        }),
+    };
+    const openCase = { ...primary, submittedDates: [startDate], sessionDates: [startDate] };
+    const finalized = { ...sibling, status: "COMPLETED", submittedDates: [startDate], sessionDates: [startDate] };
+    const { service, repository } = harness({ client, cases: settled ? [finalized, openCase] : [openCase] }, [source]);
+    const clientRow = { ...client, startDate: new Date(startDate), endDate: new Date(endDate), serviceStatus: status };
+    const requested = {
+        id: "request-1", createdAt: new Date("2026-12-10T07:00:00Z"), actorUserId: null,
+        beforePayload: {
+            snapshot: buildTerminationSnapshot({ ...clientRow, endDate: new Date(snapshotEnd) }, []), cases: [],
+        },
+        afterPayload: {
+            terminatedAt: "2026-12-10T07:00:00.000Z", closesAt: "2026-12-10T15:00:00.000Z",
+            window: null, stampedScheduleIds: [],
+        },
+    };
+    const counts = new Map([[primary.caseId, requiredSessionCount]]);
+    if (settled) counts.set(sibling.caseId, 10);
+    const prisma = {
+        admin_audit_event: {
+            findFirst: jest.fn(async ({ where }: Prisma.admin_audit_eventFindFirstArgs) =>
+                where?.action === CLIENT_TERMINATION_REQUESTED_ACTION ? requested : settled ? {
+                    id: "resolution-1", action: CLIENT_TERMINATION_SETTLED_ACTION, reason: "TRIMMED",
+                    createdAt: new Date(requested.afterPayload.closesAt), beforePayload: null, afterPayload: null,
+                } : null),
+        },
+        client: {
+            findFirst: jest.fn().mockResolvedValue(clientRow),
+            updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        employee_schedule: { findMany: jest.fn().mockResolvedValue([]) },
+        service_record_case: {
+            findMany: jest.fn(async ({ select }: Prisma.service_record_caseFindManyArgs) =>
+                [...counts].map(([id, requiredSessionCount]) => select?.requiredSessionCount ? { id, requiredSessionCount } : { id })),
+        },
+    };
+    const editRepository = new ServiceRecordEditRepository(prisma as unknown as PrismaService);
+    repository.loadSessionCutRule.mockImplementation(editRepository.loadSessionCutRule.bind(editRepository));
+    return { service, repository, prisma, counts, clientRow };
 }
 
 function errorOf(type: typeof ConflictException | typeof NotFoundException, code: string) {
@@ -87,6 +159,56 @@ function errorOf(type: typeof ConflictException | typeof NotFoundException, code
 }
 
 describe("ClientEndDateChangeService", () => {
+    const sevenSessionCut = {
+        duration: { before: 10, after: 7 },
+        fullPrice: { before: "2848000", after: "1993600" },
+        grant: { before: "2614000", after: "1829800" },
+        actualPrice: { before: "234000", after: "163800" },
+    };
+
+    it("P1 previews the seven-session cut when the requested end date changes the open snapshot", async () => {
+        const { service, repository } = terminationPreviewHarness();
+        await expect(service.preview(branchId, clientId, { endDate: "2026-12-09" })).resolves.toMatchObject({
+            kind: "TRIM", preview: { sessionCount: { before: 10, after: 7 } }, sessionCut: sevenSessionCut,
+        });
+        expect(repository.loadSessionCutRule).toHaveBeenCalledWith(branchId, clientId, { requestedEndDate: "2026-12-09" });
+    });
+
+    it("P2 preview and reconcile preserve the ten sessions on the finalized recorded case", async () => {
+        const { service, prisma, counts, clientRow } = terminationPreviewHarness({ settled: true });
+        const requestedEndDate = "2026-12-08";
+        const classify = jest.spyOn(service, "classify");
+        const preview = await service.preview(branchId, clientId, { endDate: requestedEndDate });
+        expect(preview.kind).toBe("TRIM");
+        await expect(classify.mock.results[0]?.value).resolves.toMatchObject({
+            classification: { trim: [{ caseId: primary.caseId, before: 8, after: 6 }] },
+        });
+        expect(preview.sessionCut).toBeNull();
+
+        const before = new Map(counts);
+        counts.set(primary.caseId, 6);
+        clientRow.endDate = new Date(requestedEndDate);
+        await expect(reconcileClientSessionCut(prisma as unknown as Prisma.TransactionClient, { branchId, clientId }, before))
+            .resolves.toBe(false);
+        expect(prisma.client.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("P3 previews the ordinary cut without loading a rule for an active client", async () => {
+        const { service, repository } = terminationPreviewHarness({ status: "active" });
+        await expect(service.preview(branchId, clientId, { endDate: "2026-12-09" })).resolves.toMatchObject({
+            kind: "TRIM", sessionCut: sevenSessionCut,
+        });
+        expect(repository.loadSessionCutRule).not.toHaveBeenCalled();
+    });
+
+    it("P4 holds the preview cut when the requested end date restores the open snapshot", async () => {
+        const { service, repository } = terminationPreviewHarness({ snapshotEnd: "2026-12-09" });
+        await expect(service.preview(branchId, clientId, { endDate: "2026-12-09" })).resolves.toMatchObject({
+            kind: "TRIM", preview: { sessionCount: { before: 10, after: 7 } }, sessionCut: null,
+        });
+        expect(repository.loadSessionCutRule).toHaveBeenCalledWith(branchId, clientId, { requestedEndDate: "2026-12-09" });
+    });
+
     it.each([
         [20, "2026-04-30", "2026-04-28", "1000000", "0", "1000000", {
             duration: { before: 20, after: 18 },

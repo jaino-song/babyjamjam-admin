@@ -12,6 +12,7 @@ import type {
     ServiceRecordRevisionHistoryResponse as SharedRevisionHistoryResponse,
 } from "@babyjamjam/shared/types/service-record";
 import type { InitialNoProviderDocumentProjection } from "domain/constants/service-record-initial-no-provider-document";
+import type { SessionCutRule } from "domain/services/client-session-cut";
 import type { Prisma } from "@prisma/client";
 import type { HolidayCalendarReadData } from "./holiday-calendar.repository.interface";
 
@@ -781,6 +782,9 @@ export interface IServiceRecordEditRepository {
         clientId: number,
     ): Promise<ClientTerminationFacts | null>;
     loadClientTerminationPreviewMarker(branchId: string, clientId: number): Promise<ClientTerminationPreviewMarker | null>;
+    loadSessionCutRule(
+        branchId: string, clientId: number, options: { requestedEndDate: string | null },
+    ): Promise<{ rule: SessionCutRule; counts: Map<string, number | null> }>;
     /** Compare-and-swap a draft's changes and increment its version. */
     updateDraft(input: UpdateServiceRecordEditDraftInput): Promise<ServiceRecordEditDraft>;
     /** Compare-and-swap the active draft to a terminal discarded state. */

@@ -1,6 +1,8 @@
 import { readClientRecordCompletionLatch } from "../utils/client-service-record-completion-latch";
+import { readSessionCutRule } from "../utils/client-session-cut-rule";
 import { readLatestTerminationState, readTerminationSnapshotSource } from "../utils/client-termination-latch";
 import { resolveAdminServiceRecordTarget } from "application/services/admin-service-record-target";
+import { readClientCaseSessionCounts } from "application/services/client-session-cut";
 import { ConflictException, Injectable } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { createHash, randomUUID } from "node:crypto";
@@ -2487,6 +2489,19 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
             }))),
             babies,
         };
+    }
+
+    async loadSessionCutRule(branchId: string, clientId: number, { requestedEndDate }: { requestedEndDate: string | null }) {
+        const scope = { branchId, clientId };
+        const client = await this.prisma.client.findFirst({
+            where: { id: clientId, branchId, deletedAt: null },
+            select: { serviceStatus: true },
+        });
+        const rule = await readSessionCutRule(this.prisma, scope, {
+            serviceStatus: client?.serviceStatus ?? null, requestedEndDate,
+        });
+        const counts = await readClientCaseSessionCounts(this.prisma, scope);
+        return { rule, counts };
     }
 
     async loadClientTerminationPreviewMarker(branchId: string, clientId: number): Promise<ClientTerminationPreviewMarker | null> {

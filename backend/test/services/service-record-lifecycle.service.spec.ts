@@ -5,6 +5,8 @@ import {
     SERVICE_RECORD_CASE_STATUS,
     ServiceRecordLifecycleService,
 } from "application/services/service-record-lifecycle.service";
+import { buildTerminationSnapshot } from "application/policies/client-termination-snapshot.policy";
+import { CLIENT_TERMINATION_REQUESTED_ACTION } from "infrastructure/database/utils/client-termination-latch";
 import { INITIAL_TOMBSTONE_EVALUATION_PREFIX } from "application/policies/service-record-initial-finalization.policy";
 import {
     getServiceRecordFinalizationDueAt,
@@ -670,6 +672,7 @@ describe("ServiceRecordLifecycleService", () => {
             originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
         };
         const prisma = {
+            admin_audit_event: { findFirst: jest.fn().mockResolvedValue(null) },
             client: {
                 findUnique: jest.fn().mockResolvedValue({
                     id: 1, branchId: rawQueryBranchId, startDate, endDate, serviceStatus,
@@ -809,6 +812,59 @@ describe("ServiceRecordLifecycleService", () => {
         expect(prisma.service_record_case.create).toHaveBeenCalledWith(expect.objectContaining({
             data: expect.objectContaining({ requiredSessionCount: 6 }),
         }));
+    });
+
+    it.each([
+        { id: "L1", snapshotEnd: "2026-08-10", terminationGuard: undefined, backfills: false },
+        { id: "L2", snapshotEnd: "2026-08-11", terminationGuard: undefined, backfills: true },
+        { id: "L3", snapshotEnd: "2026-08-10", terminationGuard: false, backfills: true },
+    ])("$id guards the null-duration backfill according to the marker and sync options", async ({
+        snapshotEnd, terminationGuard, backfills,
+    }) => {
+        const record = { id: "case-1" };
+        const stored = {
+            id: 1, branchId: "branch-1", serviceStatus: "terminated",
+            startDate: date("2026-08-03"), endDate: date("2026-08-10"), duration: null,
+            fullPrice: null, grant: null, actualPrice: null,
+            originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+            bookingConfirmedAt: date("2026-01-01"), employeeSchedules: [],
+        };
+        const marker = {
+            id: "requested", createdAt: date("2026-08-10"), actorUserId: null,
+            beforePayload: { snapshot: buildTerminationSnapshot({ ...stored, endDate: date(snapshotEnd) }, []), cases: [] },
+            afterPayload: {
+                terminatedAt: "2026-08-10T05:00:00.000Z", closesAt: "2026-08-10T15:00:00.000Z",
+                window: null, stampedScheduleIds: [],
+            },
+        };
+        const prisma = {
+            client: {
+                findUnique: jest.fn().mockResolvedValue(stored),
+                findFirst: jest.fn().mockResolvedValue(stored),
+                updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+            },
+            admin_audit_event: {
+                findFirst: jest.fn(async ({ where }: Prisma.admin_audit_eventFindFirstArgs) =>
+                    where?.action === CLIENT_TERMINATION_REQUESTED_ACTION ? marker : null),
+            },
+            employee_schedule: { findMany: jest.fn().mockResolvedValue([]) },
+            service_record_case: {
+                findMany: jest.fn().mockResolvedValue([]),
+                create: jest.fn().mockResolvedValue(record),
+            },
+            service_record_token: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+        };
+        const service = new ServiceRecordLifecycleService(prisma as unknown as PrismaService, createHolidayCalendarStub());
+        jest.spyOn(service, "recompute").mockResolvedValue(record as never);
+
+        await service.ensureAllForClient(1, undefined, undefined, undefined, undefined, { terminationGuard });
+
+        expect(prisma.service_record_case.create).toHaveBeenCalledWith(expect.objectContaining({
+            data: expect.objectContaining({ requiredSessionCount: 6 }),
+        }));
+        expect(prisma.client.updateMany.mock.calls).toEqual(backfills ? [[{
+            where: { id: 1, branchId: "branch-1", duration: null }, data: { duration: 6 },
+        }]] : []);
     });
 
     it("keeps finalizationDueAt at end date 20:00 KST while extending the active token's expiresAt by the grace period", async () => {

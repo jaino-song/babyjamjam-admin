@@ -18,6 +18,7 @@ import { ClientTerminationSettleStore } from "infrastructure/database/utils/clie
 import { ClientService } from "application/services/client.service";
 import { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
 import { ClientTerminationSettleService } from "application/services/client-termination-settle.service";
+import { ClientTerminationSettleSchedulerService } from "application/services/client-termination-settle-scheduler.service";
 import { ServiceRecordEndDateChangeService } from "application/services/service-record-end-date-change.service";
 import { ClientDueDateSchedulerService } from "application/services/client-due-date-scheduler.service";
 import { ServiceRecordStartDateChangeService } from "application/services/service-record-start-date-change.service";
@@ -59,6 +60,7 @@ import { HolidayModule } from "./holiday.module";
         ClientNoteService,
         ClientEndDateChangeService,
         ClientTerminationSettleService,
+        ClientTerminationSettleSchedulerService,
         ClientTerminationSettleStore,
         ServiceRecordEndDateChangeService,
         ServiceRecordStartDateChangeService,
