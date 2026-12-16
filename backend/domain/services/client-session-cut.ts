@@ -58,6 +58,13 @@ export interface SessionCutFields {
     originalActualPrice: string | null;
 }
 
+export type SessionCutRule =
+    | { kind: "today" }
+    | { kind: "hold" }
+    | { kind: "settled"; recordedCaseIds: ReadonlySet<string> };
+
+export const TODAY_SESSION_CUT_RULE: SessionCutRule = { kind: "today" };
+
 function isNumericAmount(value: string | null): value is string {
     return value !== null && /^\d+$/.test(value);
 }

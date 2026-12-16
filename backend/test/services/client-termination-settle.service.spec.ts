@@ -397,7 +397,7 @@ describe("ClientTerminationSettleService", () => {
             data: { endDate: new Date(s1.endDate) },
         });
         expect(h.lifecycle.ensureAllForClient).toHaveBeenCalledWith(
-            clientId, h.tx, KR_BUILTIN_CALENDAR, undefined, expect.any(Function), { deferSessionCut: true },
+            clientId, h.tx, KR_BUILTIN_CALENDAR, undefined, expect.any(Function), { deferSessionCut: true, terminationGuard: false },
         );
         expect(h.holidayCalendar.forBranch).toHaveBeenCalledWith(branchId, { fresh: true });
         expect(h.committedWrites).toEqual([
@@ -729,6 +729,35 @@ describe("ClientTerminationSettleService", () => {
         expect(capture).toHaveBeenCalledTimes(1);
         expect(h.resolutions).toEqual([]);
         expect(h.appendFailure).not.toHaveBeenCalled();
+    });
+
+    it("G2 retries immediately when a client returns after being absent from a complete page", async () => {
+        const h = terminationHarness();
+        const settleClient = jest.spyOn(h.service, "settleClient")
+            .mockRejectedValueOnce(new Error("settlement failed")).mockResolvedValue({ kind: "none" });
+
+        await expect(h.service.settleDue(terminationClosesAt)).resolves.toEqual(result({ failed: 1 }));
+        h.findDue.mockResolvedValueOnce([]);
+        await expect(h.service.settleDue(settleAt(1))).resolves.toEqual(result({}));
+        await expect(h.service.settleDue(settleAt(2))).resolves.toEqual(result({}));
+        expect(settleClient.mock.calls).toEqual([[scope, terminationClosesAt], [scope, settleAt(2)]]);
+    });
+
+    it("G3 retains backoff when an absent client could be on the next page", async () => {
+        const h = terminationHarness();
+        const settleClient = jest.spyOn(h.service, "settleClient")
+            .mockRejectedValueOnce(new Error("settlement failed")).mockResolvedValue({ kind: "none" });
+
+        await expect(h.service.settleDue(terminationClosesAt)).resolves.toEqual(result({ failed: 1 }));
+        const page = Array.from({ length: 100 }, (_, index) => ({
+            ...h.due, clientId: clientId + index + 1, requestedId: `marker-${index}`,
+        }));
+        h.findDue.mockResolvedValueOnce(page);
+        await expect(h.service.settleDue(settleAt(1))).resolves.toEqual(result({}));
+        expect(h.findDue).toHaveBeenLastCalledWith(settleAt(1), page.length);
+        settleClient.mockClear();
+        await expect(h.service.settleDue(settleAt(2))).resolves.toEqual(result({ waiting: 1 }));
+        expect(settleClient).not.toHaveBeenCalled();
     });
 
     it("records the contract note with the locked values and the marker actor", async () => {

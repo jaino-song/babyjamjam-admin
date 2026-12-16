@@ -29,6 +29,7 @@ import { applySessionCut } from "domain/services/client-session-cut";
 import type { KrBusinessDayCalendar } from "domain/utils/business-days";
 import { withClientServiceDays } from "domain/utils/client-service-days";
 import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
+import { chooseSessionCutCount } from "./client-session-cut";
 import { HolidayCalendarService } from "./holiday-calendar.service";
 import {
     DATE_EDITABLE_FINALIZED_STATUSES,
@@ -152,10 +153,16 @@ export class ClientEndDateChangeService {
         const finalizedCase = source ? { source, projection: resolveServiceRecordScheduleProjection(source, calendar) } : undefined;
 
         const { client } = facts;
-        const loweredCounts = kind === "TRIM"
-            ? classification.trim?.filter(({ before, after }) => after < before).map(({ after }) => after) ?? []
-            : [];
-        const cut = loweredCounts.length > 0 ? applySessionCut(client, Math.min(...loweredCounts)) : null;
+        const trims = kind === "TRIM" ? classification.trim ?? [] : [];
+        const loweredCounts = trims.filter(({ before, after }) => after < before).map(({ after }) => after);
+        let count = loweredCounts.length > 0 ? Math.min(...loweredCounts) : null;
+        if (count !== null && cases.some(({ source }) => source.client.serviceStatus === "terminated")) {
+            const { rule, counts } = await this.repository.loadSessionCutRule(branchId, clientId, { requestedEndDate: endDate });
+            const afterCounts = new Map(counts);
+            for (const { caseId, after } of trims) afterCounts.set(caseId, after);
+            count = chooseSessionCutCount(counts, afterCounts, rule);
+        }
+        const cut = count === null ? null : applySessionCut(client, count);
         const sessionCut = cut && cut.duration !== null && client.duration !== null ? {
             duration: { before: client.duration, after: cut.duration },
             fullPrice: { before: client.fullPrice, after: cut.fullPrice },

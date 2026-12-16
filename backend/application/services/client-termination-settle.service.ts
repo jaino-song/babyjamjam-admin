@@ -35,6 +35,7 @@ import { ServiceRecordLinkService } from "./service-record-link.service";
 
 const RETRY_ALERT_AGE_MS = 60 * 60_000;
 const FAILURE_BACKOFF_MS = 15 * 60_000;
+const DUE_CLIENT_LIMIT = 100;
 
 const settlementFields = {
     endDate: true, duration: true, fullPrice: true, grant: true, actualPrice: true,
@@ -104,8 +105,11 @@ export class ClientTerminationSettleService {
 
     async settleDue(now: Date): Promise<{ settled: number; skipped: number; waiting: number; retried: number; failed: number }> {
         const counts = { settled: 0, skipped: 0, waiting: 0, retried: 0, failed: 0 };
-        for (const due of await this.store.findDueTerminationClients(now)) {
+        const dueClients = await this.store.findDueTerminationClients(now, DUE_CLIENT_LIMIT);
+        const selectedKeys = new Set<string>();
+        for (const due of dueClients) {
             const key = `${due.branchId}:${due.clientId}`;
+            selectedKeys.add(key);
             if ((this.nextAttemptAt.get(key) ?? 0) > now.getTime()) {
                 counts.waiting++;
                 continue;
@@ -144,6 +148,13 @@ export class ClientTerminationSettleService {
                     }
                 } catch {
                     this.logger.error(`Failed to record termination settlement failure for marker ${due.requestedId}`);
+                }
+            }
+        }
+        if (dueClients.length < DUE_CLIENT_LIMIT) {
+            for (const entries of [this.nextAttemptAt, this.alertedRetries]) {
+                for (const key of entries.keys()) {
+                    if (!selectedKeys.has(key)) entries.delete(key);
                 }
             }
         }
@@ -256,7 +267,7 @@ export class ClientTerminationSettleService {
         // Completion dispatch is handled outside settlement. In particular, sync must never send a message.
         const deferCompletion = () => undefined;
         const synced = await this.lifecycle.ensureAllForClient(
-            scope.clientId, tx, calendar, undefined, deferCompletion, { deferSessionCut: true },
+            scope.clientId, tx, calendar, undefined, deferCompletion, { deferSessionCut: true, terminationGuard: false },
         );
         const syncedCounts = new Map(synced.map(({ id, requiredSessionCount }) => [id, requiredSessionCount]));
         for (const entry of cases) {
