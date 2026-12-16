@@ -28,6 +28,7 @@ import {
     type SaveEformsignDocumentFileParams,
 } from "domain/repositories/eformsign-document-mirror.repository.interface";
 import { EFORMSIGN_CLIENT_REPOSITORY, type EformsignApiDocumentResponse } from "domain/repositories/eformsign.client.interface";
+import { SERVICE_STATUS_VALUES } from "domain/value-objects/service-status.vo";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { EformsignBackfillAlreadyRunningError, EformsignBackfillLockService } from "infrastructure/locking/eformsign-backfill-lock.service";
 
@@ -419,6 +420,7 @@ describe("EformsignDocReconcileSchedulerService with completed contracts", () =>
             };
 
         return {
+            readState: () => state,
             findState: jest.fn(async () => state),
             saveDetail: jest.fn(async (params: SaveEformsignDocumentDetailParams) => {
                 state = {
@@ -441,11 +443,16 @@ describe("EformsignDocReconcileSchedulerService with completed contracts", () =>
         };
     }
 
-    describe.each([
+    const endDates = [
         { customer: "an end date later than the contract's", endDate: new Date("2026-08-21T00:00:00.000Z") },
         { customer: "an end date earlier than the contract's", endDate: new Date("2026-08-07T00:00:00.000Z") },
         { customer: "no end date", endDate: null },
-    ])("for a customer with $customer", ({ endDate }) => {
+    ];
+    const customers = SERVICE_STATUS_VALUES.flatMap((serviceStatus) =>
+        endDates.map((testCase) => ({ ...testCase, serviceStatus })),
+    );
+
+    describe.each(customers)("for a customer with status $serviceStatus and $customer", ({ endDate, serviceStatus }) => {
         it.each([
             { scenario: "a current completed contract", newer: false, expectedDownloads: [] },
             { scenario: "a newer version of a completed contract", newer: true, expectedDownloads: fileTypes },
@@ -484,7 +491,8 @@ describe("EformsignDocReconcileSchedulerService with completed contracts", () =>
                 branchId: contractRow.branchId,
                 eDocId: detail.id,
                 endDate,
-            }, contractRow);
+                serviceStatus,
+            }, contractRow, mirrorRepository.readState);
             const downloadDocumentFile = jest.fn<
                 ReturnType<EformsignService["downloadDocumentFile"]>,
                 Parameters<EformsignService["downloadDocumentFile"]>

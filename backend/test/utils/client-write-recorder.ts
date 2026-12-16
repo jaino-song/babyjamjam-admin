@@ -2,7 +2,7 @@ import { Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 
 import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
-import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
+import { SERVICE_STATUS, type ServiceStatusType } from "domain/value-objects/service-status.vo";
 import { watchedKindsInSql } from "infrastructure/database/entity-change.extension";
 import { ClientMapper } from "infrastructure/database/mapper/client.mapper";
 import { SbClientRepository } from "infrastructure/database/repositories/sb.client.repository";
@@ -14,6 +14,26 @@ type ReadArgs = { where?: Row };
 type UpdateArgs = ReadArgs & { data: Row };
 type ClientWrite = { via: string; args: unknown };
 type ClientRow = Parameters<typeof ClientMapper.toDomain>[0];
+type MirrorState = {
+    detailSourceUpdatedDate: Date | null;
+    detailSyncedAt: Date | null;
+    permanentPurgeRequestedAt: Date | null;
+    syncStatus: string;
+    files: readonly { fileType: string; sourceUpdatedDate: Date }[];
+};
+
+const readyFileTypes = ["document", "audit_trail"] as const;
+const readyMirrorLockSql = [
+    "SELECT doc.id FROM eformsign_doc AS doc WHERE doc.document_id = ? AND doc.branch_id = ?::uuid",
+    "AND doc.detail_source_updated_date = ? AND doc.detail_synced_at = ?",
+    "AND doc.permanent_purge_requested_at IS NULL AND doc.sync_status = 'ready'",
+    ...readyFileTypes.map((fileType) => [
+        `AND EXISTS ( SELECT 1 FROM eformsign_doc_file AS ${fileType}_file`,
+        `WHERE ${fileType}_file.eformsign_doc_id = doc.id AND ${fileType}_file.file_type = '${fileType}'`,
+        `AND ${fileType}_file.source_updated_date = doc.detail_source_updated_date )`,
+    ].join(" ")),
+    "FOR UPDATE",
+].join(" ");
 
 export async function expectNoLoggerWarningsOrErrors<T>(run: () => Promise<T>): Promise<T> {
     const logs: { level: "warn" | "error"; args: unknown[] }[] = [];
@@ -45,8 +65,9 @@ function prototypeMethods(prototype: object): string[] {
 }
 
 export function createClientWriteRecorder(
-    storedClient: Pick<ClientRow, "id" | "eDocId" | "endDate"> & { branchId: string },
+    storedClient: Pick<ClientRow, "id" | "eDocId" | "endDate"> & { branchId: string; serviceStatus: ServiceStatusType },
     storedContract: Row & { id: number },
+    readMirrorState: () => MirrorState,
 ) {
     const clientRow = {
         ...Object.fromEntries(Object.values(Prisma.ClientScalarFieldEnum).map((field) => [field, null])),
@@ -67,8 +88,9 @@ export function createClientWriteRecorder(
         dueDate: null,
         birthDate: null,
         createdAt: new Date("2026-07-28T00:00:00.000Z"),
-        serviceStatus: SERVICE_STATUS.WAITING,
-        bookingConfirmedAt: new Date("2026-07-29T00:00:00.000Z"),
+        bookingConfirmedAt: storedClient.serviceStatus === SERVICE_STATUS.PRE_BOOKING
+            ? null
+            : new Date("2026-07-29T00:00:00.000Z"),
         breastPump: false,
         areaId: null,
         suppressGreetingSms: false,
@@ -99,6 +121,8 @@ export function createClientWriteRecorder(
 
     const findClient = async ({ where }: ReadArgs) =>
         matchesWhere(clientRow, where) ? structuredClone(clientRow) : null;
+    const findContract = async ({ where }: ReadArgs = {}) =>
+        matchesWhere(contractRow, where) ? { ...contractRow } : null;
     const client = {
         findUnique: jest.fn(findClient),
         findFirst: jest.fn(findClient),
@@ -122,6 +146,10 @@ export function createClientWriteRecorder(
         deleteMany: recordWrite("client.deleteMany", { count: 0 }),
     };
 
+    function selectId(row: Row & { id: number }, where: Row) {
+        return matchesWhere(row, where) ? [{ id: row.id }] : [];
+    }
+
     function rawStatement(via: string, writeResult: number | []) {
         return jest.fn(async (input: string | Prisma.Sql | TemplateStringsArray, ...values: unknown[]) => {
             const query = typeof input === "string" || "text" in input ? input : Prisma.sql(input, ...values);
@@ -133,10 +161,41 @@ export function createClientWriteRecorder(
                 return writeResult;
             }
 
-            const sql = args.sql.replace(/"/g, "");
-            if (/\bFROM\s+client\s+AS\s+pointer_client\b/i.test(sql)) return [];
-            if (/\bFROM\s+client\b[\s\S]*\bFOR\s+UPDATE\b/i.test(sql)) return [{ id: clientRow.id }];
-            if (/\bFROM\s+eformsign_doc\b[\s\S]*\bFOR\s+UPDATE\b/i.test(sql)) return [{ id: contractRow.id }];
+            // Model only the SQL shapes the linker uses, including all of their predicates.
+            const sql = (typeof query === "string" ? query : query.strings.join("?"))
+                .replace(/"/g, "").replace(/\s+/g, " ").trim();
+            const [first, second, third, fourth] = args.values;
+            if (sql === "SELECT pointer_client.id FROM client AS pointer_client WHERE pointer_client.e_doc_id = ?"
+                + " AND pointer_client.branch_id = ?::uuid AND pointer_client.id <> ?") {
+                return selectId(clientRow, { eDocId: first, branchId: second, id: { not: third } });
+            }
+            if (sql === "SELECT id FROM client WHERE id = ? AND branch_id = ?::uuid FOR UPDATE") {
+                return selectId(clientRow, { id: first, branchId: second });
+            }
+            if (/^SELECT id FROM client WHERE id IN \(\?(,\?)*\) AND branch_id = \?::uuid ORDER BY id FOR UPDATE$/.test(sql)) {
+                return selectId(clientRow, {
+                    id: { in: args.values.slice(0, -1) },
+                    branchId: args.values[args.values.length - 1],
+                });
+            }
+            if (/^SELECT id FROM eformsign_doc WHERE branch_id = \?::uuid AND id IN \(\?(,\?)*\) ORDER BY id ASC FOR UPDATE$/.test(sql)) {
+                return selectId(contractRow, { branchId: first, id: { in: args.values.slice(1) } });
+            }
+            if (sql === readyMirrorLockSql) {
+                const { files, ...mirror } = readMirrorState();
+                const readyFiles = readyFileTypes.every((fileType) =>
+                    files.some((file) => matchesWhere(file, { fileType, sourceUpdatedDate: third })),
+                );
+                if (!readyFiles) return [];
+                return selectId({ ...contractRow, ...mirror }, {
+                    documentId: first,
+                    branchId: second,
+                    detailSourceUpdatedDate: third,
+                    detailSyncedAt: fourth,
+                    permanentPurgeRequestedAt: null,
+                    syncStatus: "ready",
+                });
+            }
             throw new Error(`Unexpected SQL in client write recorder: ${args.sql}`);
         });
     }
@@ -144,10 +203,8 @@ export function createClientWriteRecorder(
     const transaction = {
         client,
         eformsign_doc: {
-            findUnique: jest.fn(async ({ where }: ReadArgs) =>
-                matchesWhere(contractRow, where) ? { ...contractRow } : null,
-            ),
-            findFirst: jest.fn().mockResolvedValue(null),
+            findUnique: jest.fn(findContract),
+            findFirst: jest.fn(findContract),
             updateMany: jest.fn(async ({ where, data }: UpdateArgs) => {
                 if (!matchesWhere(contractRow, where)) return { count: 0 };
                 Object.assign(contractRow, data);
@@ -178,7 +235,9 @@ export function createClientWriteRecorder(
     const clientRepository = {
         ...Object.fromEntries(prototypeMethods(SbClientRepository.prototype).map((name) => [
             name,
-            /^(find|get)/.test(name) ? jest.fn().mockResolvedValue([]) : recordWrite(`clientRepository.${name}`, undefined),
+            /^(find|get)/.test(name) ? jest.fn(async () => {
+                throw new Error(`Unexpected read in client write recorder: clientRepository.${name}`);
+            }) : recordWrite(`clientRepository.${name}`, undefined),
         ])),
         findById: jest.fn(findClientById),
         findByIdForUpdate: jest.fn(findClientById),
