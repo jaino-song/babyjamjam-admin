@@ -22,6 +22,10 @@ const planned = dates.map((serviceDate, index) => ({ sessionIndex: index + 1, se
 
 type Row = TerminationSettlementCase["rows"][number];
 const sixRows: Row[] = planned.slice(0, 6).map((entry) => ({ ...entry, submitted: true }));
+const fullWeekdayRows: Row[] = [
+    "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07",
+    "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-14",
+].map((serviceDate, index) => ({ sessionIndex: index + 1, serviceDate, submitted: true }));
 
 type FixtureOptions = Partial<Pick<TerminationSettlementCase,
     "requiredSessionCount" | "statusBeforePress" | "retired" | "finalizing" | "finalized" |
@@ -29,6 +33,7 @@ type FixtureOptions = Partial<Pick<TerminationSettlementCase,
 >> & {
     withAssignment?: boolean;
     endDate?: string;
+    revisionPlan?: TerminationSettlementCase["planned"];
 };
 
 function projectCase(caseId: string, rows: Row[] = sixRows, {
@@ -41,6 +46,7 @@ function projectCase(caseId: string, rows: Row[] = sixRows, {
     hasCurrentRevision = false,
     withAssignment = true,
     endDate = client.endDate,
+    revisionPlan = planned,
 }: FixtureOptions = {}): TerminationSettlementCase {
     const assignment = {
         id: `assignment-${caseId}`,
@@ -92,7 +98,7 @@ function projectCase(caseId: string, rows: Row[] = sixRows, {
         },
         sessions,
         assignments: withAssignment ? [assignment] : [],
-        plannedSessions: hasCurrentRevision ? planned.map(({ sessionIndex, serviceDate }) => ({
+        plannedSessions: hasCurrentRevision ? revisionPlan.map(({ sessionIndex, serviceDate }) => ({
             sessionIndex, serviceDate, originalDate: serviceDate,
             assignmentId: assignment.id, scheduleId: assignment.scheduleId, employeeId: assignment.employeeId,
             provenanceVersion: "case-7",
@@ -188,6 +194,40 @@ describe("planTerminationSettlement", () => {
         });
     });
 
+    it("leaves all ten submitted sessions unchanged when signed documents block trimming", () => {
+        const signed = projectCase("a", fullWeekdayRows, { documentsBlockTrim: true });
+        expect(settle([signed])).toEqual({
+            outcome: "SETTLE", lastRecordDate: "2026-12-14", endDate: "2026-12-14", clientCount: 10,
+            cases: [{
+                caseId: "a", result: "UNCHANGED", before: 10, after: 10, date: "2026-12-14", removedSessionIndexes: [],
+            }],
+        });
+    });
+
+    it("leaves all ten submitted sessions unchanged for a current revision without a UUID actor", () => {
+        const revision = projectCase("a", fullWeekdayRows, {
+            hasCurrentRevision: true, revisionPlan: fullWeekdayRows,
+        });
+        expect(settle([revision], { actorIsUuid: false })).toEqual({
+            outcome: "SETTLE", lastRecordDate: "2026-12-14", endDate: "2026-12-14", clientCount: 10,
+            cases: [{
+                caseId: "a", result: "UNCHANGED", before: 10, after: 10, date: "2026-12-14", removedSessionIndexes: [],
+            }],
+        });
+    });
+
+    it.each([
+        { statusBeforePress: "MIGRATION_REVIEW_REQUIRED", documentsBlockTrim: true, reason: "MIGRATION_REVIEW" },
+        { statusBeforePress: "IN_PROGRESS", documentsBlockTrim: true, reason: "SIGNED_DOCUMENT" },
+        { statusBeforePress: "IN_PROGRESS", documentsBlockTrim: false, reason: "NO_ACTOR" },
+    ])("keeps a case that would lose sessions with reason $reason", ({ statusBeforePress, documentsBlockTrim, reason }) => {
+        const revision = projectCase("a", sixRows, { statusBeforePress, documentsBlockTrim, hasCurrentRevision: true });
+        expect(settle([revision], { actorIsUuid: false })).toEqual({
+            outcome: "SETTLE", lastRecordDate: "2026-12-09", endDate: "2026-12-09", clientCount: 10,
+            cases: [{ caseId: "a", result: "KEPT", before: 10, reason }],
+        });
+    });
+
     it("S13 excludes the twin with no records from the client count", () => {
         expect(settle([projectCase("a"), projectCase("b", [])])).toMatchObject({
             outcome: "SETTLE", endDate: "2026-12-09", clientCount: 6,
@@ -206,6 +246,19 @@ describe("planTerminationSettlement", () => {
         const retired = projectCase("retired", [{ sessionIndex: 8, serviceDate: "2026-12-11", submitted: true }], { retired: true });
         expect(settle([retired, projectCase("a")])).toEqual({
             outcome: "SETTLE", lastRecordDate: "2026-12-11", endDate: "2026-12-11", clientCount: 6,
+            cases: [
+                { caseId: "retired", result: "NOT_COUNTED", before: 10 },
+                trimmed("a", 6, "2026-12-09", [7, 8, 9, 10]),
+            ],
+        });
+    });
+
+    it("excludes a retired finalized twin with submitted rows from the client count", () => {
+        const retired = projectCase("retired", sixRows, {
+            statusBeforePress: "COMPLETED", retired: true, finalized: true,
+        });
+        expect(settle([retired, projectCase("a")])).toEqual({
+            outcome: "SETTLE", lastRecordDate: "2026-12-09", endDate: "2026-12-09", clientCount: 6,
             cases: [
                 { caseId: "retired", result: "NOT_COUNTED", before: 10 },
                 trimmed("a", 6, "2026-12-09", [7, 8, 9, 10]),
@@ -288,6 +341,13 @@ describe("planTerminationSettlement", () => {
             client: { ...client, startDate: "2026-12-03" },
         })).toEqual({
             outcome: "BEFORE_START", lastRecordDate: "2026-12-01", endDate: null, cases: [], clientCount: null,
+        });
+    });
+
+    it("settles to one session when the only submission falls on the client start date", () => {
+        expect(settle([projectCase("a", sixRows.slice(0, 1))])).toEqual({
+            outcome: "SETTLE", lastRecordDate: "2026-12-01", endDate: "2026-12-01", clientCount: 1,
+            cases: [trimmed("a", 1, "2026-12-01", [2, 3, 4, 5, 6, 7, 8, 9, 10])],
         });
     });
 
