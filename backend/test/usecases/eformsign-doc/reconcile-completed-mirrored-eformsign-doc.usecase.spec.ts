@@ -7,10 +7,22 @@ jest.mock("infrastructure/database/utils/eformsign-contract-authority", () => ({
     assertNoUnresolvedAuthorityForDocuments: jest.fn().mockResolvedValue(undefined),
 }));
 
-import { ReconcileCompletedMirroredEformsignDocUsecase } from "application/usecases/eformsign-doc/reconcile-completed-mirrored-eformsign-doc.usecase";
+import { ConfigService } from "@nestjs/config";
+import { Test } from "@nestjs/testing";
+
+import { HolidayCalendarService } from "application/services/holiday-calendar.service";
+import { ServiceRecordLifecycleService } from "application/services/service-record-lifecycle.service";
+import { SystemSettingService } from "application/services/system-setting.service";
 import { EFORMSIGN_END_DATE_FIELD_IDS } from "application/usecases/eformsign-doc/eformsign-end-date-field-ids";
 import { LinkMirroredEformsignDocByPhoneUsecase } from "application/usecases/eformsign-doc/link-mirrored-eformsign-doc-by-phone.usecase";
+import { ReconcileCompletedMirroredEformsignDocUsecase } from "application/usecases/eformsign-doc/reconcile-completed-mirrored-eformsign-doc.usecase";
+import { CLIENT_REPOSITORY } from "domain/repositories/client.repository.interface";
+import { EFORMSIGN_DOCUMENT_MIRROR_REPOSITORY } from "domain/repositories/eformsign-document-mirror.repository.interface";
 import { EformsignApiDocumentResponse } from "domain/repositories/eformsign.client.interface";
+import { SERVICE_STATUS, SERVICE_STATUS_VALUES, type ServiceStatusType } from "domain/value-objects/service-status.vo";
+import { PrismaService } from "infrastructure/database/prisma.service";
+
+import { createClientWriteRecorder, expectNoLoggerWarningsOrErrors } from "../../utils/client-write-recorder";
 import { createHolidayCalendarStub } from "../../utils/holiday-calendar.stub";
 
 const detail = {
@@ -76,51 +88,6 @@ describe("ReconcileCompletedMirroredEformsignDocUsecase", () => {
 
     afterEach(() => {
         jest.clearAllMocks();
-    });
-
-    function createPeriodRegressionReconciler(
-        clientRepository: { findById: jest.Mock; update: jest.Mock },
-        periodWrite: jest.Mock,
-    ) {
-        linkMirroredDocumentByPhoneUsecase.execute.mockImplementationOnce(async () =>
-            (await clientRepository.findById("branch-1", 71)) ? "linked" : "no_match",
-        );
-        const lifecycle = new Proxy(serviceRecordLifecycle, {
-            get: (target, key) => key === "completeServiceRecordSnapshotIfReady"
-                ? target.completeServiceRecordSnapshotIfReady
-                : periodWrite,
-        });
-        return new ReconcileCompletedMirroredEformsignDocUsecase(
-            linkMirroredDocumentByPhoneUsecase as never,
-            mirrorRepository as never,
-            lifecycle as never,
-        );
-    }
-
-    it("preserves the linked client period on reconciliation of a completed contract", async () => {
-        const clientEndDate = new Date("2026-08-21T00:00:00.000Z");
-        const client = { id: 71, endDate: clientEndDate };
-        const clientRepository = { findById: jest.fn().mockResolvedValue(client), update: jest.fn() };
-        const periodWrite = jest.fn().mockResolvedValue(true);
-        const contract = {
-            ...detail,
-            fields: [
-                { id: EFORMSIGN_END_DATE_FIELD_IDS.year, value: "2026", type: "text" },
-                { id: EFORMSIGN_END_DATE_FIELD_IDS.month, value: "08", type: "text" },
-                { id: EFORMSIGN_END_DATE_FIELD_IDS.day, value: "14", type: "text" },
-            ],
-        };
-        mirrorRepository.findState.mockResolvedValue(readyState({ detailPayload: contract }));
-        const reconciler = createPeriodRegressionReconciler(clientRepository, periodWrite);
-
-        await expect(reconciler.execute({ documentId: "doc-1", detail: contract })).resolves.toBe("linked");
-        expect(linkMirroredDocumentByPhoneUsecase.execute).toHaveBeenCalledWith("doc-1", undefined, {
-            detailSourceUpdatedDate: new Date("2026-07-30T01:00:00.000Z"),
-            detailSyncedAt: new Date("2026-07-30T01:01:00.000Z"),
-        });
-        expect(periodWrite).not.toHaveBeenCalled();
-        expect(clientRepository.update).not.toHaveBeenCalled();
-        expect(client.endDate).toEqual(clientEndDate);
     });
 
     it("passes the current ready mirror generation to the linker", async () => {
@@ -305,18 +272,22 @@ describe("ReconcileCompletedMirroredEformsignDocUsecase", () => {
 
 describe("ReconcileCompletedMirroredEformsignDocUsecase with the real linker", () => {
     const voidedAt = new Date("2026-10-01T00:00:00.000Z");
+    const laterEndDate = new Date("2026-08-21T00:00:00.000Z");
     const endDateFields = [
-        { id: "계약 종료 년도", value: "2026", type: "text" },
-        { id: "계약 종료 월", value: "08", type: "text" },
-        { id: "계약 종료 일", value: "14", type: "text" },
+        { id: EFORMSIGN_END_DATE_FIELD_IDS.year, value: "2026", type: "text" },
+        { id: EFORMSIGN_END_DATE_FIELD_IDS.month, value: "08", type: "text" },
+        { id: EFORMSIGN_END_DATE_FIELD_IDS.day, value: "14", type: "text" },
     ];
-    const completedDetail = (fields: Array<{ id: string; value: string; type: string }>) => ({
-        ...detail,
-        fields,
-    }) as EformsignApiDocumentResponse;
 
-    /** A ready, completed contract assigned to client 7 whose pointer is still null. */
-    function build(options: { voided: boolean; fields: Array<{ id: string; value: string; type: string }> }) {
+    async function build(options: {
+        voided: boolean;
+        fields: typeof endDateFields;
+        eDocId: string | null;
+        endDate: Date | null;
+        serviceStatus?: ServiceStatusType;
+    }) {
+        const contract = { ...detail, fields: options.fields };
+        const mirrorState = readyState({ detailPayload: contract });
         const row = {
             id: 11,
             documentId: "doc-1",
@@ -334,85 +305,98 @@ describe("ReconcileCompletedMirroredEformsignDocUsecase with the real linker", (
             createdDate: new Date("2026-07-30T00:00:00.000Z"),
             voidedAt: options.voided ? voidedAt : null,
         };
-        const transaction = {
-            $executeRaw: jest.fn().mockResolvedValue(1),
-            $queryRaw: jest.fn().mockResolvedValue([{ id: 11 }]),
-            eformsign_doc: {
-                findUnique: jest.fn().mockResolvedValue(row),
-                // D3 blocker query: no newer voided contract.
-                findFirst: jest.fn().mockResolvedValue(null),
-                updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-            },
-            client: {
-                findUnique: jest.fn().mockResolvedValue({ id: 7, branchId: "branch-1", eDocId: null }),
-                updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-            },
-            // Empty delegates: the document/client-only seam (no service-record lock surface).
-            employee_schedule: {},
-            service_record_case: {},
+        const recorder = createClientWriteRecorder({
+            id: row.clientId,
+            branchId: row.branchId,
+            eDocId: options.eDocId,
+            endDate: options.endDate,
+            serviceStatus: options.serviceStatus ?? SERVICE_STATUS.WAITING,
+        }, row, () => mirrorState);
+        const module = await Test.createTestingModule({
+            providers: [
+                ReconcileCompletedMirroredEformsignDocUsecase,
+                LinkMirroredEformsignDocByPhoneUsecase,
+                { provide: PrismaService, useValue: recorder.prisma },
+                // The feature module exposes this token if reconciliation starts injecting it.
+                { provide: CLIENT_REPOSITORY, useValue: recorder.clientRepository },
+                { provide: ServiceRecordLifecycleService, useValue: recorder.lifecycle },
+                { provide: ConfigService, useValue: { get: jest.fn() } },
+                { provide: SystemSettingService, useValue: {} },
+                { provide: HolidayCalendarService, useValue: createHolidayCalendarStub() },
+                {
+                    provide: EFORMSIGN_DOCUMENT_MIRROR_REPOSITORY,
+                    useValue: { findState: jest.fn().mockResolvedValue(mirrorState) },
+                },
+            ],
+        }).compile();
+        return {
+            ...recorder,
+            run: () => module.get(ReconcileCompletedMirroredEformsignDocUsecase).execute({
+                documentId: "doc-1",
+                detail: contract,
+            }),
         };
-        const prisma = {
-            eformsign_doc: { findUnique: jest.fn().mockResolvedValue(row) },
-            $transaction: jest.fn((work: (tx: typeof transaction) => Promise<unknown>) => work(transaction)),
-        };
-        const lifecycle = {
-            ensureAllForClient: jest.fn().mockResolvedValue([]),
-            resolveCalendarBeforeTransaction: jest.fn().mockResolvedValue(undefined),
-            completeServiceRecordSnapshotIfReady: jest.fn().mockResolvedValue(false),
-        };
-        const holidayCalendar = createHolidayCalendarStub();
-        const linker = new LinkMirroredEformsignDocByPhoneUsecase(
-            prisma as never,
-            { get: jest.fn() } as never,
-            {} as never,
-            holidayCalendar,
-            undefined,
-            lifecycle as never,
-            undefined,
-        );
-        const mirrorRepository = { findState: jest.fn().mockResolvedValue(readyState({
-            detailPayload: completedDetail(options.fields),
-        })) };
-        const reconciler = new ReconcileCompletedMirroredEformsignDocUsecase(
-            linker,
-            mirrorRepository as never,
-            lifecycle as never,
-        );
-        return { reconciler, transaction, lifecycle };
     }
 
-    const run = (reconciler: ReconcileCompletedMirroredEformsignDocUsecase) => reconciler.execute({
-        documentId: "doc-1",
-        detail,
-    });
-
     it("writes no client pointer, assignment or lifecycle for a voided ready completion", async () => {
-        const { reconciler, transaction, lifecycle } = build({ voided: true, fields: endDateFields });
+        const { run, writes, prisma, lifecycle } = await build({
+            voided: true,
+            fields: endDateFields,
+            eDocId: null,
+            endDate: laterEndDate,
+        });
 
-        await expect(run(reconciler)).resolves.toBe("skipped");
+        await expect(run()).resolves.toBe("skipped");
 
-        expect(transaction.client.updateMany).not.toHaveBeenCalled();
-        expect(transaction.eformsign_doc.updateMany).not.toHaveBeenCalled();
+        expect(writes).toEqual([]);
+        expect(prisma.eformsign_doc.updateMany).not.toHaveBeenCalled();
         expect(lifecycle.ensureAllForClient).not.toHaveBeenCalled();
     });
 
     it("does not throw for a voided completion whose mirror carries no fields", async () => {
-        const { reconciler, transaction } = build({ voided: true, fields: [] });
+        const { run, writes } = await build({ voided: true, fields: [], eDocId: null, endDate: laterEndDate });
 
-        await expect(run(reconciler)).resolves.toBe("skipped");
+        await expect(run()).resolves.toBe("skipped");
 
-        expect(transaction.client.updateMany).not.toHaveBeenCalled();
+        expect(writes).toEqual([]);
     });
 
-    it("still repairs the pointer of a live completion (control)", async () => {
-        const { reconciler, transaction, lifecycle } = build({ voided: false, fields: endDateFields });
+    const endDates = [
+        { customer: "an end date later than the contract's", endDate: laterEndDate },
+        { customer: "an end date earlier than the contract's", endDate: new Date("2026-08-07T00:00:00.000Z") },
+        { customer: "no end date", endDate: null },
+    ];
+    const customers = SERVICE_STATUS_VALUES.flatMap((serviceStatus) =>
+        endDates.map((testCase) => ({ ...testCase, serviceStatus })),
+    );
 
-        await expect(run(reconciler)).resolves.toBe("linked");
+    describe.each(customers)("for a customer with status $serviceStatus and $customer", ({ endDate, serviceStatus }) => {
+        it.each([
+            { scenario: "setting a missing pointer", eDocId: null, result: "linked" },
+            { scenario: "refreshing an existing pointer", eDocId: "doc-1", result: "already_linked" },
+        ])("preserves the customer record when $scenario after contract completion", async ({ eDocId, result }) => {
+            const { run, writes, clientBefore, clientRow, lifecycle, prisma } = await build({
+                voided: false,
+                fields: endDateFields,
+                eDocId,
+                endDate,
+                serviceStatus,
+            });
 
-        expect(transaction.client.updateMany).toHaveBeenCalledWith({
-            where: { id: 7, branchId: "branch-1", eDocId: null },
-            data: { eDocId: "doc-1" },
+            const actualResult = await expectNoLoggerWarningsOrErrors(run);
+
+            expect(actualResult).toBe(result);
+            // Missing table delegates send the linker down a branch production never takes.
+            expect(prisma.employee_schedule.findMany).toHaveBeenCalled();
+            expect(writes).toEqual([{
+                via: "client.updateMany",
+                args: {
+                    where: { id: 7, branchId: "branch-1", eDocId },
+                    data: { eDocId: "doc-1" },
+                },
+            }]);
+            expect(clientRow).toEqual({ ...clientBefore, eDocId: "doc-1" });
+            expect(lifecycle.ensureAllForClient).toHaveBeenCalledTimes(1);
         });
-        expect(lifecycle.ensureAllForClient).toHaveBeenCalledTimes(1);
     });
 });
