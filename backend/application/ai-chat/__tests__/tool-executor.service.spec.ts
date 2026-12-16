@@ -668,6 +668,7 @@ describe("ToolExecutorService", () => {
             const actor = { ...authorizedContext, branchRole: "manager" };
             const client = { id: 7, name: "김산모", serviceStatus: "active" };
             const updatePayload = { clientId: 7, serviceStatus: "terminated" };
+            const confirmedUpdatePayload = { ...updatePayload, terminationConfirmed: true };
             const estimate: Extract<ClientTerminationPreview, { state: "estimate" }> = {
                 state: "estimate",
                 terminatedOn: "2026-12-10",
@@ -717,7 +718,7 @@ describe("ToolExecutorService", () => {
                 expect(clientService.findAllPaginated).toHaveBeenCalledWith("branch-1", 1, 10, "김산모");
                 expect(clientService.findById).toHaveBeenCalledTimes(1);
                 expect(clientService.findById).toHaveBeenCalledWith("branch-1", 7);
-                expect(createIntent).toHaveBeenCalledWith(actor, "updateClient", updatePayload);
+                expect(createIntent).toHaveBeenCalledWith(actor, "updateClient", confirmedUpdatePayload);
                 expect(previewTermination).toHaveBeenCalledWith("branch-1", 7, { actorUserId: "user-1", now: expect.any(Date) });
                 expect(clientService.update).not.toHaveBeenCalled();
                 expect(result).toMatchObject({
@@ -758,6 +759,16 @@ describe("ToolExecutorService", () => {
                 expect(createIntent).not.toHaveBeenCalled();
             });
 
+            it("returns RESOURCE_NOT_FOUND without an intent or preview when the client is missing", async () => {
+                const { executor, clientService, createIntent, previewTermination } = createTerminationExecutor();
+                clientService.findById.mockResolvedValue(null);
+
+                await expect(executor.execute(actor, "updateClient", updatePayload))
+                    .resolves.toMatchObject({ success: false, code: "RESOURCE_NOT_FOUND", outcome: "NOT_APPLIED" });
+                expect(createIntent).not.toHaveBeenCalled();
+                expect(previewTermination).not.toHaveBeenCalled();
+            });
+
             it("keeps the ordinary confirmation for an already-terminated client", async () => {
                 const { executor, clientService, createIntent, previewTermination } = createTerminationExecutor();
                 clientService.findById.mockResolvedValue({ ...client, serviceStatus: "terminated" });
@@ -770,6 +781,27 @@ describe("ToolExecutorService", () => {
                 });
                 expect(createIntent).toHaveBeenCalledWith(actor, "updateClient", args);
                 expect(previewTermination).not.toHaveBeenCalled();
+            });
+
+            it.each([
+                ["stores and executes a two-key payload", updatePayload],
+                ["strips a model-supplied terminationConfirmed key before storing and executing the payload", confirmedUpdatePayload],
+            ])("%s without the flag for an already-terminated client", async (_scenario, args) => {
+                const { executor, clientService, createIntent, previewTermination } = createTerminationExecutor();
+                clientService.findById.mockResolvedValue({ ...client, serviceStatus: "terminated" });
+
+                await expect(executor.execute(actor, "updateClient", args)).resolves.toMatchObject({
+                    requiresConfirmation: true,
+                    confirmationMessage: "산모 7의 정보를 수정하시겠습니까?",
+                });
+                expect(createIntent).toHaveBeenCalledWith(actor, "updateClient", updatePayload);
+                expect(previewTermination).not.toHaveBeenCalled();
+                const [, , payload] = createIntent.mock.calls[0];
+                const intent = await consumeIntent("updateClient", payload);
+
+                await expect(executor.executeAuthorized(actor, "updateClient", intent.payload, intent))
+                    .resolves.toMatchObject({ success: true });
+                expect(clientService.update).toHaveBeenCalledWith("branch-1", 7, { serviceStatus: "terminated" });
             });
 
             it.each([{ name: "새 이름" }, { phone: "01012345678" }])(
@@ -789,7 +821,7 @@ describe("ToolExecutorService", () => {
 
             it("sets the confirmation flag and actor for a consumed termination-only update", async () => {
                 const { executor, clientService } = createTerminationExecutor();
-                const intent = await consumeIntent("updateClient", updatePayload);
+                const intent = await consumeIntent("updateClient", confirmedUpdatePayload);
 
                 await expect(executor.executeAuthorized(actor, "updateClient", intent.payload, intent)).resolves.toEqual({
                     success: true,
@@ -808,7 +840,7 @@ describe("ToolExecutorService", () => {
                     requiresConfirmation: true,
                     confirmationMessage: expect.stringContaining("산모 김산모(#7)의 서비스를 중단할까요?"),
                 });
-                const payload = { clientId: 7, reason: "고객 요청" };
+                const payload = { clientId: 7, reason: "고객 요청", terminationConfirmed: true };
                 expect(createIntent).toHaveBeenCalledWith(actor, "terminateClientService", payload);
                 expect(clientService.terminateService).not.toHaveBeenCalled();
                 const intent = await consumeIntent("terminateClientService", payload);
@@ -845,6 +877,8 @@ describe("ToolExecutorService", () => {
                     confirmationMessage: expect.stringContaining("산모 김산모(#7)의 서비스를 중단할까요?"),
                 });
                 expect(result.confirmationMessage).not.toContain("지금 기준 예상");
+                expect(result.confirmationMessage).not.toContain("오늘 23:59까지");
+                expect(result.confirmationMessage).not.toContain("담당 제공인력이 없어 추가로 제출할 수 있는 기록은 없어요.");
             });
 
             it("uses the ID in the title when the client detail read fails", async () => {

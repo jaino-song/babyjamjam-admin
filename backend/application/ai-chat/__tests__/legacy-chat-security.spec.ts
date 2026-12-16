@@ -343,7 +343,7 @@ describe("legacy chat tool security boundary", () => {
 
         expect(result).toMatchObject({ success: true, requiresConfirmation: true });
         expect(confirmationService.createIntent).toHaveBeenCalledWith(context, "updateClient", {
-            clientId: 7, serviceStatus: "terminated",
+            clientId: 7, serviceStatus: "terminated", terminationConfirmed: true,
         });
         expect(clientService.update).not.toHaveBeenCalled();
         for (const toolName of ["updateClient", "terminateClientService"]) {
