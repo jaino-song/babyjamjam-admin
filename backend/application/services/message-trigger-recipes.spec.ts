@@ -56,6 +56,18 @@ describe("shared message recipes for preview and materialization", () => {
         expect(buildClientMessageRecipe(rule(Template.SERVICE_END_NOTICE), { ...client, serviceEndNoticeSentAt: now }, now)).not.toBeNull();
     });
 
+    it.each([
+        [Event.SERVICE_START, Offset.BEFORE_DAYS, 7, Template.SERVICE_INFO],
+        [Event.SERVICE_END, Offset.SAME_DAY, 0, Template.SERVICE_END_NOTICE],
+        [Event.SERVICE_END, Offset.SAME_DAY, 0, Template.SURVEY],
+    ] as const)("suppresses the %s %s %i %s automatic recipe for terminated clients", (event, offset, days, template) => {
+        const source = MessageTriggerRuleEntity.reconstitute("rule-1", "branch-1", "합성 규칙", true,
+            event, offset, days, Recipient.CLIENT, template, now, now);
+        const datedClient = { ...client, endDate: new Date("2026-09-30T00:00:00Z") };
+        expect(buildClientMessageRecipe(source, { ...datedClient, serviceStatus: "active" }, now)).not.toBeNull();
+        expect(buildClientMessageRecipe(source, { ...datedClient, serviceStatus: "terminated" }, now)).toBeNull();
+    });
+
     it("keeps primary and secondary assignment recipients and source fingerprints separate", () => {
         const primary = buildEmployeeAssignmentMessageRecipe(rule(Template.EMPLOYEE_ASSIGNED, Recipient.PRIMARY_EMPLOYEE), schedule, now)!;
         const secondary = buildEmployeeAssignmentMessageRecipe(rule(Template.EMPLOYEE_ASSIGNED, Recipient.SECONDARY_EMPLOYEE), schedule, now)!;

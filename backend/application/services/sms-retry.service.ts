@@ -12,6 +12,7 @@ import { SmsTriggerDeliverySkipError } from "./sms-trigger-payload-enricher.regi
 import { isStandaloneReceiptJob, STANDALONE_RECEIPT_LOG_REFERENCE } from "domain/entities/standalone-receipt-request";
 import { SERVICE_END_NOTICE_SMS_LOG_TEMPLATE_KEY } from "domain/constants/service-end-notice-message";
 import { OCCURRENCE_ALREADY_ACCEPTED } from "domain/entities/message-occurrence";
+import { CLIENT_TERMINATION_MESSAGE_CANCEL_REASON, isClientServiceDateMessageRule } from "domain/constants/message-automation-policy";
 import { maskSmsRecipient } from "infrastructure/config/outbound-recipient-policy";
 import { normalizePhone } from "application/utils/normalize-phone";
 import { AligoDefaultSenderPolicyService } from "./aligo-default-sender-policy.service";
@@ -1056,11 +1057,9 @@ export class SmsRetryService {
     }
 
     /**
-     * 규칙 메시지-04 at the automatic retry boundary, using the rule values read
-     * under the boundary's lock (so a toggle changed after the retry was
-     * scheduled still applies). Both outcomes are non-failure skips: the source
-     * log is superseded with a greppable reason token, nothing is sent and
-     * nothing is rescheduled. Manual [재발송] never reaches this method.
+     * Recheck the current rule policy and stored termination status before an
+     * automatic retry. Superseding clears the retry schedule before provider
+     * admission. Manual [재발송] bypasses this boundary.
      */
     private async supersedeForRulePolicy(
         transaction: Prisma.TransactionClient,
@@ -1068,14 +1067,27 @@ export class SmsRetryService {
         rulePolicy: AutomaticRetryRulePolicy | undefined,
     ): Promise<MessageLogEntity | null> {
         if (!rulePolicy) return null;
+        const { branchId } = sourceLog;
+        const { clientId, employeeScheduleId } = rulePolicy;
+        if (branchId && clientId !== null && employeeScheduleId === null && isClientServiceDateMessageRule(rulePolicy)) {
+            const client = await transaction.client.findFirst({
+                where: { branchId, id: clientId, deletedAt: null },
+                select: { serviceStatus: true },
+            });
+            if (client?.serviceStatus === SERVICE_STATUS.TERMINATED) {
+                sourceLog.markRetrySuperseded(CLIENT_TERMINATION_MESSAGE_CANCEL_REASON);
+                await this.logRepository.update(sourceLog, transaction);
+                return sourceLog;
+            }
+        }
         if (!rulePolicy.retryOnFailure) {
             sourceLog.markRetrySuperseded(RULE_RETRY_DISABLED_REASON);
             await this.logRepository.update(sourceLog, transaction);
             return sourceLog;
         }
         // A job with no client is not subject to the target-status gate.
-        if (rulePolicy.targetClientStatus === "all" || !sourceLog.branchId || rulePolicy.clientId === null) return null;
-        if (await targetClientStatusAllowsSend(transaction, rulePolicy.targetClientStatus, sourceLog.branchId, rulePolicy.clientId)) return null;
+        if (rulePolicy.targetClientStatus === "all" || !branchId || clientId === null) return null;
+        if (await targetClientStatusAllowsSend(transaction, rulePolicy.targetClientStatus, branchId, clientId)) return null;
         sourceLog.markRetrySuperseded(TARGET_CLIENT_STATUS_MISMATCH_REASON);
         await this.logRepository.update(sourceLog, transaction);
         return sourceLog;

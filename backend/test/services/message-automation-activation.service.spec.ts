@@ -143,7 +143,7 @@ describe("MessageAutomationActivationService automatic retry rule policy (규칙
     const jobId = "40000000-0000-4000-8000-000000009444";
     const ruleId = "30000000-0000-4000-8000-000000009444";
 
-    const run = async (ruleRow: Record<string, unknown>) => {
+    const run = async (ruleRow: Record<string, unknown>, candidateOverrides: Record<string, unknown> = {}) => {
         const transaction = {
             $queryRaw: jest.fn()
                 .mockResolvedValueOnce([ruleRow])
@@ -152,7 +152,9 @@ describe("MessageAutomationActivationService automatic retry rule policy (규칙
             message_trigger_job: {
                 findUnique: jest.fn().mockResolvedValue({
                     id: jobId, branchId, ruleId, status: "failed", templateKey: "SERVICE_INFO",
-                    dedupeKey: `${ruleId}:client:7`, clientId: 7, rule: { id: ruleId },
+                    dedupeKey: `${ruleId}:client:7`, clientId: 7, employeeScheduleId: null,
+                    rule: { id: ruleId, eventType: "SERVICE_START", recipientType: "CLIENT" },
+                    ...candidateOverrides,
                 }),
             },
             message_trigger_rule_branch_override: { findUnique: jest.fn() },
@@ -174,7 +176,10 @@ describe("MessageAutomationActivationService automatic retry rule policy (규칙
         const { result, work, transaction } = await run(lockedRule({ target_client_status: "waiting", retry_on_failure: false }));
 
         expect(result).toEqual({ allowed: true, applies: true, value: "done" });
-        expect(work).toHaveBeenCalledWith(transaction, { targetClientStatus: "waiting", retryOnFailure: false, clientId: 7 });
+        expect(work).toHaveBeenCalledWith(transaction, {
+            targetClientStatus: "waiting", retryOnFailure: false, clientId: 7, employeeScheduleId: null,
+            eventType: "SERVICE_START", recipientType: "CLIENT",
+        });
         const selection = transaction.$queryRaw.mock.calls[0][0] as Prisma.Sql;
         expect(selection.sql).toContain("target_client_status");
         expect(selection.sql).toContain("retry_on_failure");
@@ -185,7 +190,22 @@ describe("MessageAutomationActivationService automatic retry rule policy (규칙
     it("treats a rule row without the columns as 전체 / 재전송 켬", async () => {
         const { work, transaction } = await run(lockedRule({}));
 
-        expect(work).toHaveBeenCalledWith(transaction, { targetClientStatus: "all", retryOnFailure: true, clientId: 7 });
+        expect(work).toHaveBeenCalledWith(transaction, {
+            targetClientStatus: "all", retryOnFailure: true, clientId: 7, employeeScheduleId: null,
+            eventType: "SERVICE_START", recipientType: "CLIENT",
+        });
+    });
+
+    it("leaves automatic transport retries of manually queued receipts to the existing retry path", async () => {
+        const { result, work, transaction } = await run(lockedRule({}), {
+            ruleId: SERVICE_END_NOTICE_RULE_ID, templateKey: "SERVICE_END_NOTICE",
+            dedupeKey: "system:service_end_notice:client:7:manual:70000000-0000-4000-8000-000000000001",
+            rule: { id: SERVICE_END_NOTICE_RULE_ID, eventType: "SERVICE_END", recipientType: "CLIENT" },
+        });
+
+        expect(result).toEqual({ allowed: true, applies: false });
+        expect(transaction.$queryRaw).not.toHaveBeenCalled();
+        expect(work).not.toHaveBeenCalled();
     });
 
     describe("readJobRuleRetryPermission (current value at finalization)", () => {
