@@ -632,7 +632,8 @@ function desktopUtility(token) {
   let modifierStart;
   let pseudoElement = false;
   let depth = 0;
-  for (const { 0: character, index } of token.matchAll(/\\.|[[\]():/]/g)) {
+  const delimiters = new RegExp(String.raw`${CSS_QUOTED_OR_ESCAPED}|[[\]():/]`, "g");
+  for (const { 0: character, index } of token.matchAll(delimiters)) {
     if (character === "[" || character === "(") depth++;
     if ((character === "]" || character === ")") && depth > 0) depth--;
     if (depth !== 0) continue;
@@ -646,7 +647,7 @@ function desktopUtility(token) {
   if (depth !== 0) return undefined;
 
   const base = token.slice(utilityStart, modifierStart);
-  const modifier = modifierStart === undefined ? undefined : token.slice(modifierStart).match(/^\/\[(.+)\]!?[;,)]*$/)?.[1];
+  const modifier = modifierStart === undefined ? undefined : token.slice(modifierStart).match(/^\/\[([\s\S]+)\]!?[;,)]*$/)?.[1];
   const arbitrary = base.match(/^!?-?([\w-]+)-\[(.+)\]!?[;,)]*$/);
   if (arbitrary) return { family: arbitrary[1], value: arbitrary[2], modifier, pseudoElement };
   if (modifier !== undefined && /^!?text-(?:[\w-]+|\(.+\))$/.test(base)) {
@@ -704,10 +705,14 @@ function checkDesktopUtilities(sources, errors) {
   const typeHint = /[a-z-]+:/.source;
   const leadingTypeHint = new RegExp(`^${typeHint}`, "i");
   const fixedLengthCandidate = `(?:${typeHint})?${CSS_NUMBER}(?:px|rem)\\]`;
+  const slashLength = String.raw`(?:${typeHint})?((?:\s*(?:calc)?\()*)\s*${CSS_NUMBER}(?:e[+-]?\d+)?(?:px|rem)((?:\s*\))*)\s*`;
+  const fixedSlashLength = new RegExp(`^${slashLength}$`, "i");
+  // Keep whitespace inside a fixed slash modifier with its utility token.
+  const utilityTokens = new RegExp(String.raw`\S*?/\[${slashLength}\]\S*|\S+`, "gi");
   const scaleCandidate = String.raw`[^\]\r\n]*--glint-ui-(?:(?:text|touch)-)?scale(?![-\w])`;
   const candidate = new RegExp(
     `(?:${[...textFamilies, ...DESKTOP_BOX_FAMILIES].join("|")})-\\[(?:${fixedLengthCandidate}|${scaleCandidate})|` +
-    `/\\[(?:${fixedLengthCandidate}|${scaleCandidate})|` +
+    `/\\[(?:${slashLength}\\]|${scaleCandidate})|` +
     `${HIT_AREA_FAMILY}-\\[[^\\]\\r\\n]*${hitLength.source}|:!?${HIT_AREA_FAMILY}-11(?![\\w.-])`,
     "i",
   );
@@ -724,7 +729,7 @@ function checkDesktopUtilities(sources, errors) {
     if (hasJsxSize) checkDesktopIconSizes(script, file, errors);
     if (!hasUtility) continue;
     for (const list of desktopUtilityLists(css ? withoutComments(source) : source, file, script)) {
-      for (const [token] of list.matchAll(/\S+/g)) {
+      for (const [token] of list.matchAll(utilityTokens)) {
         if (!candidate.test(token)) continue;
         const utility = desktopUtility(token);
         if (!utility) continue;
@@ -734,8 +739,9 @@ function checkDesktopUtilities(sources, errors) {
           if (wrongTextScale.test(value) || wrongTextScale.test(modifier)) {
             errors.push(`Check 3: ${token} in ${file} must use ${DESKTOP_BODY_SCALE_VAR} for text.`);
           }
-          if ((family !== "tracking" && LENGTH.test(unhinted)) ||
-              (family === "text" && LENGTH.test(modifier.replace(leadingTypeHint, "").toLowerCase()))) {
+          const slash = family === "text" && modifier.match(fixedSlashLength);
+          const fixedLineHeight = slash && slash[1].split("(").length === slash[2].split(")").length;
+          if ((family !== "tracking" && LENGTH.test(unhinted)) || fixedLineHeight) {
             errors.push(`Check 3: Fixed ${token} in ${file} must use ${DESKTOP_BODY_SCALE_VAR}.`);
           }
         }

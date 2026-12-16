@@ -454,6 +454,52 @@ const viewport = "p-[calc(4px*var(--glint-ui-viewport-scale,1))]";
   assert.deepEqual(validateDesignTokens({ sources: changed }), []);
 });
 
+const statMini = "frontend/src/components/app/v3/StatMini.tsx";
+
+function withStatMiniUtility(utility) {
+  return withSource(statMini, (source) => source.replace(
+    /(<p data-slot="stat-mini-label" className=)"([^"]*)"/,
+    (_, attribute, classes) => `${attribute}{${JSON.stringify(`${classes} ${utility}`)}}`,
+  ));
+}
+
+for (const [kind, utility, message] of [
+  ["radius on the text scale after a quoted opening parenthesis", "[&_[data-label='(draft']]:rounded-[calc(22px*var(--glint-ui-text-scale,1))]", "must use --glint-ui-scale for box dimensions"],
+  ["fixed radius after a quoted opening parenthesis", "[&_[data-label='(draft']]:rounded-[22px]", "must use --glint-ui-scale."],
+  ["fixed radius after a double-quoted closing parenthesis", '[&_[data-label="a)b"]]:rounded-[22px]', "must use --glint-ui-scale."],
+  ["fixed padding after a quoted aria-label parenthesis", "[&[aria-label^='(']]:p-[12px]", "must use --glint-ui-scale."],
+  ["fixed padding after a quoted bracket", "[&[aria-label^='[']]:p-[12px]", "must use --glint-ui-scale."],
+  ["fixed padding after an escaped quote and quoted delimiters", String.raw`[&[data-label='it\'s(:/']]:p-[12px]`, "must use --glint-ui-scale."],
+]) {
+  test(`rejects ${kind} in a quoted desktop variant`, () => {
+    rejects(withStatMiniUtility(utility), 3, `${utility} in ${statMini} ${message}`, statMini);
+  });
+}
+
+test("accepts radius on the box scale in a quoted desktop variant", () => {
+  const changed = withStatMiniUtility("[&_[data-label='(draft']]:rounded-[calc(22px*var(--glint-ui-scale,1))]");
+  assert.deepEqual(validateDesignTokens({ sources: changed }), []);
+});
+
+for (const [kind, utility] of [
+  ["calc", "text-sm/[calc(20px)]"],
+  ["an exponent", "text-sm/[2e1px]"],
+  ["calc with whitespace", "text-xs/[calc( 1.25rem )]"],
+  ["nested parentheses", "md:text-sm/[calc((20px))]!"],
+  ["plain parentheses and an uppercase exponent with a sign", "text-sm/[(2E+1px)]"],
+  ["a fractional mantissa", "text-sm/[.2e2px]"],
+  ["a leading plus sign inside calc", "text-sm/[calc(+20px)]"],
+]) {
+  test(`rejects a constant desktop slash line height with ${kind}`, () => {
+    rejects(withStatMiniUtility(utility), 3, `Fixed ${utility} in ${statMini} must use --glint-ui-text-scale.`, statMini);
+  });
+}
+
+test("accepts scaled and relative desktop slash line heights", () => {
+  const changed = withStatMiniUtility("text-sm/[calc(20px*var(--glint-ui-text-scale,1))] text-sm/[1.5] text-sm/[calc(125%)]");
+  assert.deepEqual(validateDesignTokens({ sources: changed }), []);
+});
+
 test("accepts length brackets in variants, sub-3px lengths and out-of-scope utility families", () => {
   const changed = withSource(frontendLayout, (source) => `${source}
 const classes = "min-[900px]:w-4 max-[1100px]:h-4 @min-[900px]:w-4 group-[.w-[20px]]:w-4 peer-[.p-[8px]]:p-0 data-[width=20px]:h-4 aria-[width=20px]:h-4 supports-[width:20px]:w-4 w-[2.99px] gap-[0.18rem] top-[-2px] inset-[20%] indent-[2em] h-[90vh] max-h-[calc(100dvh-11rem)] border-[4px] ring-[4px] -translate-x-[6px] grid-cols-[320px_1fr]";
