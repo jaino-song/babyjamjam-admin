@@ -46,7 +46,7 @@ export interface ClientEndDateChangeInput {
     cases: ClientEndDateChangeCase[];
 }
 
-interface TrimCase {
+export interface TrimCase {
     caseId: string;
     before: number;
     after: number;
@@ -74,26 +74,39 @@ function endsBeforeLiveScheduleStart(liveSchedule: ClientEndDateChangeInput["liv
     return liveSchedule !== null && liveSchedule.startDate > requestedEndDate;
 }
 
+export function trimCaseAtDate(
+    entry: Pick<ClientEndDateChangeCase, "caseId" | "planned" | "blockingReasons" | "rows">,
+    endDate: string,
+    count: number,
+):
+    | { kind: "trim"; case: TrimCase }
+    | { kind: "blocked_projection" }
+    | { kind: "conflict"; code: ProblemCode } {
+    if (entry.blockingReasons.length > 0) return { kind: "blocked_projection" };
+    const submitted = new Set(entry.rows.filter((row) => row.submitted).map((row) => row.sessionIndex));
+    const removed = entry.planned
+        .filter(({ sessionIndex, serviceDate }) => serviceDate > endDate && !submitted.has(sessionIndex))
+        .map(({ sessionIndex }) => sessionIndex)
+        .sort(indexesAscending);
+    const after = count - removed.length;
+    if (after < 1 || [...submitted].some((index) => index > after)) {
+        return { kind: "conflict", code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION" };
+    }
+    if (removed.some((index, offset) => index !== after + 1 + offset)) {
+        return { kind: "conflict", code: "REQUEST_CONFLICT" };
+    }
+    return { kind: "trim", case: { caseId: entry.caseId, before: count, after, removedSessionIndexes: removed } };
+}
+
 function evaluateTrim(cases: ClientEndDateChangeCase[], endDate: string, count: number):
     | { kind: "trim"; cases: TrimCase[] }
     | { kind: "blocked_projection" }
     | { kind: "conflict"; code: ProblemCode } {
     const trim: TrimCase[] = [];
     for (const entry of cases) {
-        if (entry.blockingReasons.length > 0) return { kind: "blocked_projection" };
-        const submitted = new Set(entry.rows.filter((row) => row.submitted).map((row) => row.sessionIndex));
-        const removed = entry.planned
-            .filter(({ sessionIndex, serviceDate }) => serviceDate > endDate && !submitted.has(sessionIndex))
-            .map(({ sessionIndex }) => sessionIndex)
-            .sort(indexesAscending);
-        const after = count - removed.length;
-        if (after < 1 || [...submitted].some((index) => index > after)) {
-            return { kind: "conflict", code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION" };
-        }
-        if (removed.some((index, offset) => index !== after + 1 + offset)) {
-            return { kind: "conflict", code: "REQUEST_CONFLICT" };
-        }
-        trim.push({ caseId: entry.caseId, before: count, after, removedSessionIndexes: removed });
+        const result = trimCaseAtDate(entry, endDate, count);
+        if (result.kind !== "trim") return result;
+        trim.push(result.case);
     }
 
     const first = trim[0];
