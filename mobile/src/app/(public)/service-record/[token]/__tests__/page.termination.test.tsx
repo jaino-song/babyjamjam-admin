@@ -16,15 +16,18 @@ jest.mock("@/components/app/service-record/ServiceRecordWizard", () => ({
                 {props.screen === "invalid" ? <Wizard {...props} /> : null}
                 <span data-testid="phone-notice">{props.phoneNotice ?? ""}</span>
                 <span data-testid="phone-error">{props.phoneFieldError ?? ""}</span>
+                <span data-testid="phone-generic-error">{props.phoneError ?? ""}</span>
                 <span data-testid="date">{String(props.draft._date ?? "")}</span>
                 <button onClick={() => props.onOpenDay(1)}>open day</button>
                 <button onClick={props.onOpenDateSheet}>open date sheet</button>
                 <button onClick={props.onOpenSubmitModal}>open submit modal</button>
+                <button onClick={props.onDeleteSession}>open delete modal</button>
                 <button onClick={() => void props.onSaveHeader()}>save header</button>
                 <button onClick={() => props.onPhoneChange("01012345678")}>type phone</button>
                 <button onClick={() => void props.onSubmitPhone()}>verify phone</button>
                 {props.slots?.serviceDateSheet}
                 {props.slots?.submitModal}
+                {props.slots?.deleteModal}
             </div>
         );
     },
@@ -151,6 +154,18 @@ it("clears the date after termination from a restored draft and keeps its answer
     expect(JSON.parse(window.sessionStorage.getItem(key) ?? "null").drafts[1].draft).toMatchObject({ _date: "", notes: "keep me" });
 });
 
+it.each([
+    ["on the termination day", "2026-12-10", TERMINATION],
+    ["without termination", "2026-12-11", undefined],
+] as const)("keeps the date from a restored draft %s", async (_name, date, termination) => {
+    const key = "daily-service-record-draft:test-token";
+    window.sessionStorage.setItem(key, JSON.stringify({ drafts: { 1: { pageIdx: 0, draft: { _date: date } } } }));
+    installFetch({}, jsonResponse({ ...CONTEXT, termination }));
+    await renderPage();
+    await click("open day");
+    expect(screen.getByTestId("date")).toHaveTextContent(date);
+});
+
 it("rechecks exactly at the cutoff, closes the sheet, and stays invalid on browser back", async () => {
     const link = linkResponses(() => jsonResponse({ valid: false }));
     installFetch({ "/link": link });
@@ -274,6 +289,25 @@ it.each([
     else expect(screen.getByTestId("phone-notice")).toHaveTextContent(AUTH_NOTICE);
 });
 
+it("closes a refused submit dialog while the link re-check is pending", async () => {
+    const pending = deferredResponse();
+    const link = linkResponses(() => pending.response);
+    installFetch({ "/link": link, "/sessions/1/submit": () => jsonResponse({}, 401) });
+    await renderPage();
+    await click("open day");
+    await click("open submit modal");
+    expect(screen.getByRole("dialog", { name: "제출하시겠어요?" })).toBeVisible();
+    await click("확인");
+
+    expect(link).toHaveBeenCalledTimes(2);
+    expectStep("day");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    await act(async () => { pending.resolve(jsonResponse({ valid: true })); });
+    expectStep("phone");
+    expect(screen.getByTestId("phone-notice")).toHaveTextContent(AUTH_NOTICE);
+});
+
 it.each([true, false])("rechecks a post-header-save context 401 with link valid=%s", async (valid) => {
     const link = linkResponses(() => jsonResponse({ valid }));
     const context = jest.fn(() => jsonResponse({}, 401)).mockReturnValueOnce(jsonResponse({ ...CONTEXT, header: null }));
@@ -285,6 +319,36 @@ it.each([true, false])("rechecks a post-header-save context 401 with link valid=
         expectStep("phone");
         expect(screen.getByTestId("phone-notice")).toBeEmptyDOMElement();
     } else expectUnavailable();
+});
+
+it.each([
+    ["submit", true],
+    ["submit", false],
+    ["delete", true],
+    ["delete", false],
+] as const)("rechecks a post-%s context 401 with link valid=%s", async (operation, valid) => {
+    const deleting = operation === "delete";
+    const initialContext = deleting
+        ? { ...CONTEXT, totalSessions: 2, sessions: [{ sessionIndex: 1, serviceDate: TERMINATION.day, locked: true }] }
+        : CONTEXT;
+    const link = linkResponses(() => jsonResponse({ valid }));
+    const context = jest.fn(() => jsonResponse({}, 401)).mockReturnValueOnce(jsonResponse(initialContext));
+    const writePath = deleting ? "/sessions/1" : "/sessions/1/submit";
+    const fetch = installFetch({ "/link": link, "/context": context, [writePath]: () => jsonResponse({}) });
+    await renderPage();
+    await click("open day");
+    await click(deleting ? "open delete modal" : "open submit modal");
+    await click(deleting ? "삭제" : "확인");
+
+    expect(fetch).toHaveBeenNthCalledWith(3, `/api/service-record/test-token${writePath}`, expect.objectContaining({
+        method: deleting ? "DELETE" : "POST",
+    }));
+    expect(context).toHaveBeenCalledTimes(2);
+    if (valid) {
+        expectStep("phone");
+        expect(screen.getByTestId("phone-notice")).toBeEmptyDOMElement();
+    } else expectUnavailable();
+    expect(link).toHaveBeenCalledTimes(2);
 });
 
 it.each([true, false])("rechecks a verify failure with link valid=%s and skips rechecking the initial context 401", async (valid) => {
@@ -302,6 +366,23 @@ it.each([true, false])("rechecks a verify failure with link valid=%s and skips r
         expectUnavailable();
         expect(screen.getByTestId("phone-error")).toBeEmptyDOMElement();
     }
+});
+
+it("shows the generic phone error without a link re-check when verify returns a non-JSON 504", async () => {
+    const link = linkResponses(() => jsonResponse({ valid: true }));
+    const verify = () => ({
+        ...jsonResponse({}, 504),
+        json: async () => { throw new SyntaxError("Invalid JSON"); },
+    });
+    installFetch({ "/link": link, "/verify": verify }, jsonResponse({}, 401));
+    await renderPage("phone");
+    await click("type phone");
+    await click("verify phone");
+
+    expectStep("phone");
+    expect(screen.getByTestId("phone-generic-error")).toHaveTextContent("확인 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.");
+    expect(screen.queryByText(MISMATCH)).not.toBeInTheDocument();
+    expect(link).toHaveBeenCalledTimes(1);
 });
 
 it.each(["write", "context"] as const)("ignores a late %s success after the link closes", async (pendingCall) => {

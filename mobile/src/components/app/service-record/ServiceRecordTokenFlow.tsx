@@ -574,6 +574,10 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
      */
     function handleAuthLost(res: Response): boolean {
         if (res.status !== 401 && res.status !== 403) return false;
+        setDateSheetOpen(false);
+        setSubmitModalOpen(false);
+        setDeleteModalOpen(false);
+        setErrorNotificationMessage(null);
         void redirectAfterAuthLoss("replace", AUTH_LOST_PHONE_NOTICE);
         return true;
     }
@@ -584,9 +588,9 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
             const res = await api("/verify", {
                 method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone }),
             });
-            const data = res.ok ? await res.json() : null;
+            const data = await res.json();
             if (!mounted.current || closed.current) return;
-            if (data?.ok) {
+            if (data?.ok === true) {
                 setPhoneNotice(null);
                 await loadContext("push");
             } else {
