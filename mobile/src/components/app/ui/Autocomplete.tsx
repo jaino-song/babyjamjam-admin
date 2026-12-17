@@ -451,7 +451,7 @@ export function Autocomplete<T>({
                     {isLoading && (
                         <LoadingState data-component={sub("actions_loading")} inline label={`${loadingSubject} 목록을 불러오는 중`} size="sm" />
                     )}
-                    {!isLoading && !disabled && (
+                    {!hasSelection && !isLoading && !disabled && (
                         <button
                             type="button"
                             onClick={() => {

@@ -155,7 +155,7 @@ test.describe("Phase 3.1 functional integration matrix", () => {
     );
   });
 
-  test("2. preserves a selected employee on reopen with at most three requests across focus, click, and toggle", async ({ page }) => {
+  test("2. preserves a selected employee on reopen with at most three requests across focus, click, and close", async ({ page }) => {
     let employeeRequests = 0;
     await installPhase3WizardFixture(page, {
       onEmployees: async (route) => {
@@ -179,13 +179,16 @@ test.describe("Phase 3.1 functional integration matrix", () => {
 
     // Reopening used to lose the selected id. Focus calls refetch once and
     // opens the dropdown before the click, which only refetches a closed input.
-    // The bound allows up to three requests across focus, click, and toggle.
+    // The bound allows up to three requests across focus, click, and close.
+    // With a selection the clear button replaces the toggle, so Escape closes.
     await autocompleteInput.focus();
     await autocompleteInput.click();
     await expect(page.locator(selector(`${phase3Selectors.primaryAutocomplete}_dropdown`))).toBeVisible();
     await expect(autocompleteInput).toHaveValue("");
     await expect(autocompleteInput).toHaveAttribute("placeholder", "테스트제공인력");
-    await page.locator(selector(`${phase3Selectors.primaryAutocomplete}_toggle`)).click();
+    await expect(page.locator(selector(`${phase3Selectors.primaryAutocomplete}_toggle`))).toHaveCount(0);
+    await autocompleteInput.press("Escape");
+    await expect(page.locator(selector(`${phase3Selectors.primaryAutocomplete}_dropdown`))).toBeHidden();
     await expect(autocompleteInput).toHaveValue("테스트제공인력");
     await expect.poll(() => employeeRequests, { timeout: 5_000 }).toBeGreaterThanOrEqual(requestsAfterSelect);
     await expect.poll(() => employeeRequests, { timeout: 5_000 }).toBeLessThanOrEqual(requestsAfterSelect + 3);
