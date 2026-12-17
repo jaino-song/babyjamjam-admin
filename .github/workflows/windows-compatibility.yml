@@ -7,8 +7,10 @@ on:
       - '**/.npmrc'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
+      - 'patches/**'
       - '.github/workflows/windows-compatibility.yml'
       - 'scripts/postinstall*.mjs'
+      - 'scripts/tests/jest-glob-compat.test.cjs'
       - 'scripts/windows-compatibility*'
       - 'frontend/scripts/windows-compatibility*'
   workflow_dispatch:
@@ -33,6 +35,8 @@ jobs:
           node-version: '22'
       - name: Install locked dependencies
         run: pnpm install --frozen-lockfile
+      - name: Verify Jest glob compatibility
+        run: node --test scripts/tests/jest-glob-compat.test.cjs
       - name: Exercise cross-spawn with a path containing spaces
         run: node scripts/windows-compatibility-spawn.mjs
       - name: Verify auth, proxy, and client directory behavior
