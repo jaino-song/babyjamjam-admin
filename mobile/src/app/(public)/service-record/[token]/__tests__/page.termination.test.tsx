@@ -44,6 +44,9 @@ const CONTEXT = { totalSessions: 1, startDate: "2026-12-07", endDate: "2026-12-1
 const OPEN_CONTEXT = { ...CONTEXT, totalSessions: 2, termination: undefined };
 const LOCKED_DAY = { sessionIndex: 1, serviceDate: "2026-12-07", locked: true };
 const FIVE_MINUTES = 5 * 60_000;
+const TWO_MINUTES_TO_MIDNIGHT_KST = Date.parse("2026-12-10T23:58:00.000+09:00");
+const UNTIL_MIDNIGHT_REFRESH = 121_000;
+const ONE_DAY = 24 * 60 * 60_000;
 const BANNER = "서비스가 중단되었어요. 오늘 23:59까지 12월 10일까지의 기록만 제출할 수 있어요.";
 const AUTH_NOTICE = "안전을 위해 휴대폰 번호를 다시 확인해 주세요.";
 const MISMATCH = "휴대폰 번호가 일치하지 않아요";
@@ -353,7 +356,146 @@ it("stops polling and refreshing on return once termination is known", async () 
     expect(context).toHaveBeenCalledTimes(2);
 });
 
-it("clears the silent refresh interval and listeners on unmount and ignores an in-flight response", async () => {
+it.each([
+    ["invalid", false],
+    ["phone", true],
+] as const)("rechecks a 401 at 00:00:01 KST and replaces day with %s when link valid=%s", async (step, valid) => {
+    jest.setSystemTime(TWO_MINUTES_TO_MIDNIGHT_KST);
+    const link = linkResponses(() => jsonResponse({ valid }));
+    const context = jest.fn(() => jsonResponse({}, 401)).mockReturnValueOnce(jsonResponse(OPEN_CONTEXT));
+    installFetch({ "/link": link, "/context": context });
+    await renderPage();
+    await click("open day");
+    const push = jest.spyOn(window.history, "pushState");
+    const replace = jest.spyOn(window.history, "replaceState");
+
+    await advance(UNTIL_MIDNIGHT_REFRESH - 1);
+    expectStep("day");
+    expect(context).toHaveBeenCalledTimes(1);
+    expect(link).toHaveBeenCalledTimes(1);
+
+    await advance(1);
+    expect(context).toHaveBeenCalledTimes(2);
+    expect(link).toHaveBeenCalledTimes(2);
+    expectStep(step);
+    if (!valid) expectUnavailable();
+    expect(screen.getByTestId("has-context")).toHaveTextContent("false");
+    expect(window.location.search).toBe(valid ? "?step=phone" : "");
+    expect(push).not.toHaveBeenCalled();
+    expect(replace).toHaveBeenCalledTimes(1);
+});
+
+it("merges only termination learned at KST midnight and switches at its closesAt", async () => {
+    jest.setSystemTime(TWO_MINUTES_TO_MIDNIGHT_KST);
+    const termination = { day: "2026-12-11", closesAt: "2026-12-12T00:00:00.000+09:00" };
+    const link = linkResponses(() => jsonResponse({ valid: false }));
+    const context = jest.fn(() => jsonResponse({ ...OPEN_CONTEXT, sessions: [LOCKED_DAY], termination }))
+        .mockReturnValueOnce(jsonResponse(OPEN_CONTEXT));
+    installFetch({ "/link": link, "/context": context });
+    await renderPage();
+    await click("open day");
+
+    await advance(UNTIL_MIDNIGHT_REFRESH);
+    expectStep("day");
+    expect(screen.getByText(BANNER.replace("10일", "11일"))).toBeInTheDocument();
+    expect(screen.getByTestId("locked-days")).toBeEmptyDOMElement();
+    expect(context).toHaveBeenCalledTimes(2);
+
+    await advance(Date.parse(termination.closesAt) - Date.now() - 1);
+    expectStep("day");
+    expect(link).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expectUnavailable();
+    await advance(1);
+    expect(context).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+    ["open", jsonResponse(OPEN_CONTEXT), 3, "overview"],
+    ["401", jsonResponse({}, 401), 2, "phone"],
+    ["terminated", jsonResponse({ ...OPEN_CONTEXT, termination: { ...TERMINATION, closesAt: "2026-12-12T00:00:00.000+09:00" } }), 2, "overview"],
+] as const)("drains the pending KST midnight check after an in-flight %s response only when still armed", async (_result, response, calls, step) => {
+    jest.setSystemTime(TWO_MINUTES_TO_MIDNIGHT_KST);
+    const pending = deferredResponse();
+    const context = jest.fn((): Response | Promise<Response> => jsonResponse(OPEN_CONTEXT))
+        .mockReturnValueOnce(jsonResponse(OPEN_CONTEXT)).mockReturnValueOnce(pending.response);
+    installFetch({ "/context": context });
+    await renderPage();
+    await advance(UNTIL_MIDNIGHT_REFRESH - 1);
+    await triggerRefresh();
+    expect(context).toHaveBeenCalledTimes(2);
+
+    await advance(1);
+    expect(context).toHaveBeenCalledTimes(2);
+    await act(async () => { pending.resolve(response); });
+    expect(context).toHaveBeenCalledTimes(calls);
+    expectStep(step);
+});
+
+it("keeps the KST midnight check when a previous effect's refresh is still in flight", async () => {
+    jest.setSystemTime(TWO_MINUTES_TO_MIDNIGHT_KST);
+    const initial = { ...OPEN_CONTEXT, header: null };
+    const pending = deferredResponse();
+    const context = jest.fn((): Response | Promise<Response> => jsonResponse(initial))
+        .mockReturnValueOnce(jsonResponse(initial)).mockReturnValueOnce(pending.response);
+    installFetch({ "/context": context });
+    await renderPage("service");
+    await triggerRefresh();
+    await act(async () => {
+        window.history.replaceState(null, "", "?step=phone");
+        window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expectStep("phone");
+    await act(async () => {
+        window.history.replaceState(null, "", "?step=service");
+        window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expectStep("service");
+
+    await advance(UNTIL_MIDNIGHT_REFRESH);
+    expect(context).toHaveBeenCalledTimes(2);
+    await act(async () => { pending.resolve(jsonResponse(initial)); });
+    expect(context).toHaveBeenCalledTimes(3);
+});
+
+it("re-arms the context check for the following KST midnight", async () => {
+    jest.setSystemTime(TWO_MINUTES_TO_MIDNIGHT_KST);
+    const context = jest.fn(() => jsonResponse(OPEN_CONTEXT));
+    installFetch({ "/context": context });
+    await renderPage();
+    await advance(UNTIL_MIDNIGHT_REFRESH);
+    expect(context).toHaveBeenCalledTimes(2);
+
+    // Let each interval response settle so it cannot hide the second midnight check.
+    for (let elapsed = 0; elapsed < ONE_DAY - FIVE_MINUTES; elapsed += FIVE_MINUTES) {
+        await advance(FIVE_MINUTES);
+    }
+    await advance(FIVE_MINUTES - 1);
+    expect(context).toHaveBeenCalledTimes(2 + ONE_DAY / FIVE_MINUTES);
+    await advance(1);
+    expect(context).toHaveBeenCalledTimes(3 + ONE_DAY / FIVE_MINUTES);
+});
+
+it("stops all silent refresh triggers after Back to phone with context retained", async () => {
+    jest.setSystemTime(TWO_MINUTES_TO_MIDNIGHT_KST - FIVE_MINUTES);
+    const context = jest.fn(() => jsonResponse({ ...OPEN_CONTEXT, header: null }));
+    installFetch({ "/context": context });
+    await renderPage("service");
+    await act(async () => {
+        window.history.replaceState(null, "", "?step=phone");
+        window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expectStep("phone");
+    expect(screen.getByTestId("has-context")).toHaveTextContent("true");
+    await triggerRefresh();
+    await triggerRefresh("visibilitychange");
+    await advance(FIVE_MINUTES);
+    await advance(UNTIL_MIDNIGHT_REFRESH);
+    expect(context).toHaveBeenCalledTimes(1);
+});
+
+it("clears both silent refresh timers and listeners on unmount and ignores an in-flight response", async () => {
+    jest.setSystemTime(TWO_MINUTES_TO_MIDNIGHT_KST);
     const pending = deferredResponse();
     const link = linkResponses(() => jsonResponse({ valid: false }));
     const context = jest.fn(() => pending.response).mockResolvedValueOnce(jsonResponse(OPEN_CONTEXT));
@@ -364,23 +506,29 @@ it("clears the silent refresh interval and listeners on unmount and ignores an i
     const removeVisibility = jest.spyOn(document, "removeEventListener");
     const setInterval = jest.spyOn(window, "setInterval");
     const clearInterval = jest.spyOn(window, "clearInterval");
+    const setTimeout = jest.spyOn(window, "setTimeout");
+    const clearTimeout = jest.spyOn(window, "clearTimeout");
     const { unmount } = await renderPage();
     await triggerRefresh();
     const focus = addFocus.mock.calls.find(([event]) => event === "focus")?.[1];
     const visibility = addVisibility.mock.calls.find(([event]) => event === "visibilitychange")?.[1];
     const intervalIndex = setInterval.mock.calls.findIndex(([, delay]) => delay === FIVE_MINUTES);
+    const midnightIndex = setTimeout.mock.calls.findIndex(([, delay]) => delay === UNTIL_MIDNIGHT_REFRESH);
     expect(focus).toEqual(expect.any(Function));
     expect(visibility).toEqual(expect.any(Function));
     expect(intervalIndex).toBeGreaterThanOrEqual(0);
+    expect(midnightIndex).toBeGreaterThanOrEqual(0);
 
     unmount();
     expect(removeFocus).toHaveBeenCalledWith("focus", focus);
     expect(removeVisibility).toHaveBeenCalledWith("visibilitychange", visibility);
     expect(clearInterval).toHaveBeenCalledWith(setInterval.mock.results[intervalIndex].value);
+    expect(clearTimeout).toHaveBeenCalledWith(setTimeout.mock.results[midnightIndex].value);
     await act(async () => { pending.resolve(jsonResponse({}, 401)); });
     await triggerRefresh();
     await triggerRefresh("visibilitychange");
-    await advance(FIVE_MINUTES);
+    await advance(UNTIL_MIDNIGHT_REFRESH);
+    await advance(FIVE_MINUTES - UNTIL_MIDNIGHT_REFRESH);
     expect(context).toHaveBeenCalledTimes(2);
     expect(link).toHaveBeenCalledTimes(1);
 });

@@ -38,6 +38,8 @@ const MOM_APPROVAL_APPROVED = "approved";
 const AUTH_LOST_PHONE_NOTICE = "안전을 위해 휴대폰 번호를 다시 확인해 주세요.";
 const LINK_RECHECK_DELAY_MS = 60_000;
 const CONTEXT_REFRESH_INTERVAL_MS = 5 * 60_000;
+const KST_OFFSET_MS = 9 * 60 * 60_000;
+const DAY_MS = 24 * 60 * 60_000;
 const MAX_WINDOW_TIMER_MS = 24 * 60 * 60 * 1000 - 1;
 const DRAFT_STORAGE_PREFIX = "daily-service-record-draft";
 const FINALIZED_RECORD_STATUSES = new Set([
@@ -228,7 +230,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     const closed = useRef(false);
     const pendingLinkRecheck = useRef<Promise<boolean> | null>(null);
     const contextGeneration = useRef(0);
-    const refreshingContext = useRef(false);
+    const refreshingContext = useRef<Promise<void> | null>(null);
     useLayoutEffect(() => {
         mounted.current = true;
         return () => { mounted.current = false; };
@@ -426,47 +428,75 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         if (!shouldRefreshContext) return;
 
         let active = true;
+        let midnightTimer: number;
+        let midnightRefreshPending = false;
 
-        async function refresh() {
-            if (!active || closed.current || refreshingContext.current) return;
+        async function fetchContext() {
             const generation = contextGeneration.current;
             // A normal context load takes precedence, including while a link re-check is pending.
             const isCurrent = () => active && !closed.current && generation === contextGeneration.current;
-            refreshingContext.current = true;
             try {
                 const response = await api("/context");
                 if (!isCurrent()) return;
                 if (response.status === 401 || response.status === 403) {
                     await redirectAfterAuthLoss("replace", null, isCurrent);
+                    if (isCurrent()) active = false;
                 } else if (response.ok) {
                     const data: TokenServiceRecordContext = await response.json();
                     if (!isCurrent()) return;
                     const termination = data?.termination;
                     if (termination) {
+                        active = false;
                         setCtx((prev) => prev && !prev.termination ? { ...prev, termination } : prev);
                     }
                 }
             } catch {
-                // Try again on the next return to the page or interval tick.
-            } finally {
-                refreshingContext.current = false;
+                // Keep the current screen and let the next trigger retry.
             }
         }
 
         function refreshOnReturn() {
-            void refresh();
+            if (!active || closed.current || refreshingContext.current) return;
+            refreshingContext.current = fetchContext().finally(() => {
+                refreshingContext.current = null;
+            });
         }
 
         function refreshWhenVisible() {
             if (document.visibilityState === "visible") refreshOnReturn();
         }
 
+        async function refreshAtMidnight() {
+            if (!active || closed.current || midnightRefreshPending) return;
+            if (refreshingContext.current) {
+                // The in-flight refresh can belong to a previous effect run.
+                midnightRefreshPending = true;
+                await refreshingContext.current;
+                if (!midnightRefreshPending) return;
+                midnightRefreshPending = false;
+            }
+            refreshOnReturn();
+        }
+
+        function scheduleMidnightRefresh() {
+            const now = Date.now();
+            const nextMidnight = (Math.floor((now + KST_OFFSET_MS) / DAY_MS) + 1) * DAY_MS - KST_OFFSET_MS;
+            // Give the backend one second past the KST cutoff before checking.
+            midnightTimer = window.setTimeout(() => {
+                void refreshAtMidnight();
+                scheduleMidnightRefresh();
+            }, nextMidnight + 1000 - now);
+        }
+
         const timer = window.setInterval(refreshOnReturn, CONTEXT_REFRESH_INTERVAL_MS);
+        scheduleMidnightRefresh();
         document.addEventListener("visibilitychange", refreshWhenVisible);
         window.addEventListener("focus", refreshOnReturn);
         return () => {
             active = false;
+            midnightRefreshPending = false;
             window.clearInterval(timer);
+            window.clearTimeout(midnightTimer);
             document.removeEventListener("visibilitychange", refreshWhenVisible);
             window.removeEventListener("focus", refreshOnReturn);
         };
