@@ -1,6 +1,6 @@
 "use client";
 
-import { useInfiniteQuery, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api/client";
 import { clientsApi } from "@/features/clients/api/clients.api";
 import { registrationScopeHeaders, type ClientRegistrationScope } from "@/features/clients/api/registration-scope";
@@ -218,6 +218,19 @@ export function useUpdateClient() {
     return { ...mutation, mutate, mutateAsync };
 }
 
+export async function invalidateClientTermination(queryClient: QueryClient, id?: number): Promise<void> {
+    invalidateDashboardAfterClientWrite(queryClient);
+    await Promise.all([
+        queryClient.invalidateQueries({ queryKey: clientQueryKeys.all }),
+        queryClient.invalidateQueries({ queryKey: employeeQueryKeys.all }),
+        queryClient.invalidateQueries({
+            queryKey: id === undefined ? serviceRecordKeys.clientOverviews() : serviceRecordKeys.clientOverview(id),
+        }),
+        queryClient.invalidateQueries({ queryKey: messageTriggerKeys.all }),
+        queryClient.invalidateQueries({ queryKey: ["dashboard"] }, { cancelRefetch: false }),
+    ]);
+}
+
 export function useTerminateClient() {
     const queryClient = useQueryClient();
 
@@ -227,16 +240,7 @@ export function useTerminateClient() {
             const { data } = await clientsApi.update(id, { serviceStatus: "terminated", confirmTermination: true });
             return data;
         },
-        onSuccess: async (_updatedClient, id) => {
-            invalidateDashboardAfterClientWrite(queryClient);
-            await Promise.all([
-                queryClient.invalidateQueries({ queryKey: clientQueryKeys.all }),
-                queryClient.invalidateQueries({ queryKey: employeeQueryKeys.all }),
-                queryClient.invalidateQueries({ queryKey: serviceRecordKeys.clientOverview(id) }),
-                queryClient.invalidateQueries({ queryKey: messageTriggerKeys.all }),
-                queryClient.invalidateQueries({ queryKey: ["dashboard"] }, { cancelRefetch: false }),
-            ]);
-        },
+        onSuccess: (_updatedClient, id) => invalidateClientTermination(queryClient, id),
     });
 }
 

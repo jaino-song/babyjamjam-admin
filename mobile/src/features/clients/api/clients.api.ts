@@ -69,8 +69,8 @@ export const clientsApi = {
    * Terminate service for a client
    * Changes serviceStatus to 'terminated'
    */
-  terminateService: (id: number, dto?: TerminateServiceDto) =>
-    api.patch<Client>(`/clients/${id}/terminate`, dto ?? {}),
+  terminateService: (id: number, dto: TerminateServiceDto) =>
+    api.patch<Client>(`/clients/${id}/terminate`, dto),
 
   /**
    * Request employee replacement for a client

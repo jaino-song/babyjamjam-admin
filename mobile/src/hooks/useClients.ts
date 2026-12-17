@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery, useMutation, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, type QueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useCallback } from "react";
 
 import { api } from "@/lib/api/client";
@@ -178,12 +178,33 @@ export function useUpdateClient() {
 
 const terminationDto = { serviceStatus: "terminated", confirmTermination: true } satisfies UpdateClientDto;
 
+function invalidateClientQueries(queryClient: QueryClient, id?: number): void {
+    void queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
+    if (id !== undefined) {
+        void queryClient.invalidateQueries({ queryKey: clientQueryKeys.detail(id) });
+    }
+}
+
+export function invalidateClientTermination(
+    queryClient: QueryClient,
+    id?: number,
+    sources?: ReturnType<typeof acknowledgeDashboardDueEdit>,
+): void {
+    invalidateClientQueries(queryClient, id);
+    void queryClient.invalidateQueries({ queryKey: employeeQueryKeys.all });
+    void queryClient.invalidateQueries({
+        queryKey: id === undefined ? serviceRecordQueryKeys.clientOverviews() : serviceRecordQueryKeys.clientOverview(id),
+    });
+    void queryClient.invalidateQueries({ queryKey: messageTriggerKeys.all });
+    void queryClient.invalidateQueries({ queryKey: ["messages", "logs"] });
+    invalidateDashboardAfterClientWrite(queryClient, sources);
+}
+
 export function useTerminateClient() {
     const queryClient = useQueryClient();
 
     const refreshAfterStale = useCallback((id: number) => {
-        void queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
-        void queryClient.invalidateQueries({ queryKey: clientQueryKeys.detail(id) });
+        invalidateClientQueries(queryClient, id);
     }, [queryClient]);
 
     const { mutateAsync, isPending } = useMutation({
@@ -194,12 +215,7 @@ export function useTerminateClient() {
         },
         onSuccess: (_, id) => {
             const sources = acknowledgeDashboardDueEdit(queryClient, { id, dto: terminationDto });
-            refreshAfterStale(id);
-            void queryClient.invalidateQueries({ queryKey: employeeQueryKeys.all });
-            void queryClient.invalidateQueries({ queryKey: serviceRecordQueryKeys.clientOverview(id) });
-            void queryClient.invalidateQueries({ queryKey: messageTriggerKeys.all });
-            void queryClient.invalidateQueries({ queryKey: ["messages", "logs"] });
-            invalidateDashboardAfterClientWrite(queryClient, sources);
+            invalidateClientTermination(queryClient, id, sources);
         },
     });
 

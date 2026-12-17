@@ -117,7 +117,7 @@ export function useTerminateService() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ id, dto }: { id: number; dto?: TerminateServiceDto }) =>
+    mutationFn: ({ id, dto }: { id: number; dto: TerminateServiceDto }) =>
       clientsApi.terminateService(id, dto).then(r => r.data),
     onSuccess: async (_, { id }) => {
       await queryClient.invalidateQueries({ queryKey: clientKeys.all });

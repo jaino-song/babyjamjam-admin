@@ -226,6 +226,7 @@ export type UpdateClientDto = UpdateClientFields & { endDateChange?: ClientEndDa
 
 // DTO for terminating service
 export interface TerminateServiceDto {
+    confirmTermination: true;
     reason?: string;
 }
 
