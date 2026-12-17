@@ -1,14 +1,14 @@
 {
   "name": "babyjamjam-admin-workspace",
   "private": true,
-  "packageManager": "pnpm@10.33.0",
+  "packageManager": "pnpm@10.34.10",
   "engines": {
     "node": ">=20",
     "pnpm": ">=10 <11"
   },
   "scripts": {
     "preinstall": "npx only-allow pnpm",
-    "postinstall": "case \"$(command -v env-bootstrap)\" in '') : ;; */node_modules/*) echo 'env-bootstrap: shadowed inside node_modules, skipping' >&2 ;; *) env-bootstrap || true ;; esac",
+    "postinstall": "node -e \"if (process.platform !== 'win32') { const { spawnSync } = require('node:child_process'); const bootstrap = spawnSync('/bin/sh', ['-c', 'command -v env-bootstrap'], { encoding: 'utf8' }).stdout?.trimEnd(); if (bootstrap?.includes('/node_modules/')) console.error('env-bootstrap: shadowed inside node_modules, skipping'); else if (bootstrap) spawnSync(bootstrap, [], { stdio: 'inherit' }); }\"",
     "dev:fe": "pnpm --filter ./frontend dev",
     "dev:be": "pnpm --filter ./backend start:dev",
     "dev:mobile": "pnpm --filter ./mobile dev",
@@ -54,7 +54,20 @@
       "proxy-addr@<2.0.8": "2.0.8",
       "handlebars@<4.7.10": "4.7.10",
       "source-map-js@<1.2.2": "1.2.2",
-      "follow-redirects@<1.16.2": "1.16.2"
+      "follow-redirects@<1.16.2": "1.16.2",
+      "cross-spawn@>=7.0.0 <7.1.2": "7.1.2",
+      "ws@>=8.0.0 <8.23.3": "8.23.3",
+      "terser@>=5.0.0 <5.51.3": "5.51.3",
+      "semver@>=6.0.0 <6.3.2": "6.3.2",
+      "semver@>=7.0.0 <7.8.6": "7.8.6",
+      "glob@<14.0.6": "14.0.6",
+      "minimatch@>=7.0.0 <11.0.10": "11.0.10",
+      "test-exclude@6.0.0": "8.0.0"
+    },
+    "patchedDependencies": {
+      "@jest/reporters@29.7.0": "patches/@jest__reporters@29.7.0.patch",
+      "jest-config@29.7.0": "patches/jest-config@29.7.0.patch",
+      "jest-runtime@29.7.0": "patches/jest-runtime@29.7.0.patch"
     },
     "onlyBuiltDependencies": [
       "prisma",
