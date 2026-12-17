@@ -15,6 +15,8 @@ import {
 import type { Client } from "@/lib/client/types";
 import type { EformsignDocument } from "@/lib/eformsign/types";
 
+jest.mock("@/hooks/useBusinessDayCalendar");
+
 const mockRetryHistory = jest.fn();
 const mockResendJob = jest.fn();
 const mockUseResendJob = jest.fn((_clientId?: unknown) => ({ mutateAsync: mockResendJob, isPending: false }));
