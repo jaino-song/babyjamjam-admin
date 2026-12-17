@@ -1,0 +1,45 @@
+name: Windows compatibility
+
+on:
+  pull_request:
+    paths:
+      - '**/package.json'
+      - '**/.npmrc'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'patches/**'
+      - '.github/workflows/windows-compatibility.yml'
+      - 'scripts/postinstall*.mjs'
+      - 'scripts/tests/jest-glob-compat.test.cjs'
+      - 'scripts/windows-compatibility*'
+      - 'frontend/scripts/windows-compatibility*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+        with:
+          run_install: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Verify Jest glob compatibility
+        run: node --test scripts/tests/jest-glob-compat.test.cjs
+      - name: Exercise cross-spawn with a path containing spaces
+        run: node scripts/windows-compatibility-spawn.mjs
+      - name: Verify auth, proxy, and client directory behavior
+        run: pnpm --filter ./frontend test --runInBand --runTestsByPath src/app/api/auth/login/route.test.ts src/lib/auth/session-cookies.test.ts src/proxy.test.ts src/features/clients/hooks/use-clients.directory.test.ts
+      - name: Render the scoped client directory in Edge
+        run: pnpm --filter ./frontend exec playwright test --config scripts/windows-compatibility.config.ts
