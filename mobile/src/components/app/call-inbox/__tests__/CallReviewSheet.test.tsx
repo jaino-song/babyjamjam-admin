@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { normalizeApiError } from "@babyjamjam/shared";
-import { resolveProblemMessage } from "@babyjamjam/shared/errors/problem-details";
+import { createProblemDetails, resolveProblemMessage } from "@babyjamjam/shared/errors/problem-details";
 import type { ClientTerminationPreview } from "@babyjamjam/shared/types/service-record";
 import { AxiosHeaders } from "axios";
 
@@ -136,19 +136,22 @@ describe("CallReviewSheet — client termination", () => {
     return { data, status: 200, statusText: "OK", headers: {}, config: { headers: new AxiosHeaders() } };
   }
 
+  function mockDraft(overrides: Partial<ClientDraftDetail> = {}) {
+    const data: ClientDraftDetail = {
+      ...baseDetail,
+      type: "CLIENT_UPDATE",
+      clientId: client.id,
+      client,
+      proposals: [statusProposal],
+      ...overrides,
+    };
+    mockUseClientDraft.mockReturnValue({ data, isLoading: false });
+    return data;
+  }
+
   function renderDraft(overrides: Partial<ClientDraftDetail> = {}) {
     const onClose = jest.fn();
-    mockUseClientDraft.mockReturnValue({
-      data: {
-        ...baseDetail,
-        type: "CLIENT_UPDATE",
-        clientId: client.id,
-        client,
-        proposals: [statusProposal],
-        ...overrides,
-      },
-      isLoading: false,
-    });
+    mockDraft(overrides);
     render(<CallReviewSheet draftId="draft-1" onClose={onClose} />);
     return onClose;
   }
@@ -215,6 +218,7 @@ describe("CallReviewSheet — client termination", () => {
     expect(mockConfirmMutateAsync).toHaveBeenCalledWith({
       changes: { serviceStatus: "terminated" },
       confirmTermination: true,
+      expectedClientId: client.id,
     });
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -236,6 +240,44 @@ describe("CallReviewSheet — client termination", () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(apply()).toBeEnabled();
+  });
+
+  it("sends the previewed target even if the draft object changes before the next render", async () => {
+    const draft = mockDraft();
+    render(<CallReviewSheet draftId="draft-1" onClose={jest.fn()} />);
+    const confirm = await openConfirmation();
+
+    // Change the hook fixture without committing a re-render. The click must use the open preview's ID.
+    draft.clientId = 8;
+    await act(async () => { fireEvent.click(confirm); });
+
+    expect(preview).toHaveBeenCalledWith(client.id);
+    expect(mockConfirmMutateAsync).toHaveBeenCalledWith({
+      changes: { serviceStatus: "terminated" },
+      confirmTermination: true,
+      expectedClientId: client.id,
+    });
+  });
+
+  it("closes and refreshes without applying when the draft is re-linked during confirmation", async () => {
+    const onClose = jest.fn();
+    const sheet = <CallReviewSheet draftId="draft-1" onClose={onClose} />;
+    mockDraft();
+    const { rerender } = render(sheet);
+    await openConfirmation();
+
+    mockDraft({ clientId: 8, client: { ...client, id: 8 } });
+    rerender(<CallReviewSheet draftId="draft-1" onClose={onClose} />);
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith({
+      title: resolveProblemMessage("REQUEST_CONFLICT", "ko-KR"),
+      variant: "destructive",
+    });
+    expect(mockRefreshAfterStale).toHaveBeenCalledWith(client.id);
+    expect(mockConfirmMutateAsync).not.toHaveBeenCalled();
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("blocks mixed changes before preview and clears the status guidance when the name is excluded", async () => {
@@ -260,6 +302,7 @@ describe("CallReviewSheet — client termination", () => {
     expect(mockConfirmMutateAsync).toHaveBeenCalledWith({
       changes: { serviceStatus: "terminated" },
       confirmTermination: true,
+      expectedClientId: client.id,
     });
     await waitFor(() => expect(toast).toHaveBeenCalledWith({ title: "서비스를 중단했어요", variant: "success" }));
   });
@@ -351,6 +394,25 @@ describe("CallReviewSheet — client termination", () => {
       variant: "destructive",
     });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(apply()).toBeEnabled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("closes the confirmation and refreshes after a REQUEST_CONFLICT answer", async () => {
+    mockConfirmMutateAsync.mockRejectedValueOnce({
+      response: { status: 409, data: createProblemDetails("REQUEST_CONFLICT", "qa-target-changed") },
+    });
+    const onClose = renderDraft();
+    const confirm = await openConfirmation();
+
+    await act(async () => { fireEvent.click(confirm); });
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith({
+      title: resolveProblemMessage("REQUEST_CONFLICT", "ko-KR"),
+      variant: "destructive",
+    });
+    expect(mockRefreshAfterStale).toHaveBeenCalledWith(client.id);
     expect(apply()).toBeEnabled();
     expect(onClose).not.toHaveBeenCalled();
   });

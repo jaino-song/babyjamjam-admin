@@ -2,7 +2,7 @@
 
 import { normalizeBirthdayIsoDate } from "@babyjamjam/shared/utils/birthday";
 
-import { useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { normalizeApiError } from "@babyjamjam/shared";
 import { resolveProblemMessage } from "@babyjamjam/shared/errors/problem-details";
 
@@ -575,9 +575,21 @@ function ClientUpdateReview({
   const isPending = draft.status === "PENDING";
   const isLinked = clientId != null;
   const storedStatus = typeof draft.client?.serviceStatus === "string" ? draft.client.serviceStatus : null;
-  const [terminationOpen, setTerminationOpen] = useState(false);
+  const [terminationTargetId, setTerminationTargetId] = useState<number | null>(null);
   const [showMixedTermination, setShowMixedTermination] = useState(false);
   const terminationInFlight = useRef(false);
+
+  const handleTerminationConflict = useCallback((targetId: number) => {
+    setTerminationTargetId(null);
+    toast({ title: resolveProblemMessage("REQUEST_CONFLICT", "ko-KR"), variant: "destructive" });
+    refreshAfterStale(targetId);
+  }, [refreshAfterStale]);
+
+  useLayoutEffect(() => {
+    if (terminationTargetId !== null && clientId !== terminationTargetId) {
+      handleTerminationConflict(terminationTargetId);
+    }
+  }, [clientId, terminationTargetId, handleTerminationConflict]);
 
   // per-row include toggles (all ON by default)
   const [included, setIncluded] = useState<Record<string, boolean>>(() =>
@@ -663,7 +675,7 @@ function ClientUpdateReview({
         setShowMixedTermination(true);
         return;
       }
-      setTerminationOpen(true);
+      setTerminationTargetId(clientId);
       return;
     }
 
@@ -683,20 +695,26 @@ function ClientUpdateReview({
   };
 
   const handleConfirmTermination = async () => {
-    if (terminationInFlight.current) return;
+    if (terminationTargetId === null || terminationTargetId !== clientId || terminationInFlight.current) return;
     terminationInFlight.current = true;
     try {
       await confirmDraft.mutateAsync({
         changes: { serviceStatus: "terminated" },
         confirmTermination: true,
+        expectedClientId: terminationTargetId,
       });
-      setTerminationOpen(false);
+      setTerminationTargetId(null);
       toastAfterSheetClose({ title: "서비스를 중단했어요", variant: "success" });
       onClose();
     } catch (error) {
-      setTerminationOpen(false);
+      const normalized = normalizeApiError(error, { locale: "ko-KR", operation: "mutation" });
+      if (normalized.problem?.code === "REQUEST_CONFLICT") {
+        handleTerminationConflict(terminationTargetId);
+        return;
+      }
+      setTerminationTargetId(null);
       toast({
-        title: mutationFailureMessage(error, "적용하지 못했어요. 값을 확인해 주세요"),
+        title: normalized.verified ? normalized.message : "적용하지 못했어요. 값을 확인해 주세요",
         variant: "destructive",
       });
     } finally {
@@ -859,36 +877,29 @@ function ClientUpdateReview({
               busyLabel: "적용 중",
               variant: "primary",
               onClick: handleApply,
-              disabled: !isLinked || includedCount === 0 || busy || terminationOpen,
+              disabled: !isLinked || includedCount === 0 || busy || terminationTargetId !== null,
               busy: confirmDraft.isPending,
             },
           ]}
         />
       )}
 
-      {isLinked && isPending && (
+      {terminationTargetId !== null && isPending && (
         <ClientTerminationConfirmation
-          clientId={clientId}
+          clientId={terminationTargetId}
           data-component={`${REVIEW_BASE}_client-update_termination-confirmation`}
-          open={terminationOpen}
+          open
           loading={confirmDraft.isPending}
           onConfirm={handleConfirmTermination}
-          onCancel={() => setTerminationOpen(false)}
+          onCancel={() => setTerminationTargetId(null)}
           onPreviewError={(error) => {
-            setTerminationOpen(false);
+            setTerminationTargetId(null);
             toast({
               title: normalizeApiError(error, { locale: "ko-KR", operation: "read" }).message,
               variant: "destructive",
             });
           }}
-          onStale={() => {
-            setTerminationOpen(false);
-            refreshAfterStale(clientId);
-            toast({
-              title: resolveProblemMessage("REQUEST_CONFLICT", "ko-KR"),
-              variant: "destructive",
-            });
-          }}
+          onStale={() => handleTerminationConflict(terminationTargetId)}
         />
       )}
 

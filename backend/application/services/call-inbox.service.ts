@@ -492,9 +492,13 @@ export class CallInboxService {
             if (!dto.changes || typeof dto.changes !== "object" || Array.isArray(dto.changes)) {
                 throw new BadRequestException(changesRequiredBody());
             }
+            if (draft.clientId === null && (dto.confirmTermination === true || dto.expectedClientId !== undefined)) {
+                throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "termination_target_changed" });
+            }
             return this.confirmClientUpdate(branchId, userId, id, draft, {
                 changes: dto.changes,
                 confirmTermination: dto.confirmTermination,
+                expectedClientId: dto.expectedClientId,
             });
         }
         throw new BadRequestException(unknownDraftTypeBody());
@@ -505,7 +509,7 @@ export class CallInboxService {
         userId: string,
         id: string,
         draft: { clientId: number | null; callRecordId: string },
-        dto: Pick<ConfirmDraftDto, "confirmTermination"> & { changes: Record<string, unknown> },
+        dto: Pick<ConfirmDraftDto, "confirmTermination" | "expectedClientId"> & { changes: Record<string, unknown> },
         alreadyLocked = false,
     ) {
         // Approved-target callers pass the prepared payload from the locked
@@ -524,11 +528,23 @@ export class CallInboxService {
         // not the draft's createdAt, so an in-flight confirm cannot be reverted by the
         // sweep just because the draft has been sitting around for a while.
         if (!alreadyLocked) {
+            const { expectedClientId } = dto;
+            if ((dto.confirmTermination === true || expectedClientId !== undefined) && expectedClientId !== clientId) {
+                throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "termination_target_changed" });
+            }
             const locked = await this.prismaService.client_draft.updateMany({
-                where: { id, status: "PENDING" },
+                where: { id, status: "PENDING", ...(expectedClientId === undefined ? {} : { clientId: expectedClientId }) },
                 data: { status: "CONFIRMING", confirmingStartedAt: new Date() },
             });
             if (locked.count === 0) {
+                if (expectedClientId !== undefined) {
+                    const current = await this.prismaService.client_draft.findFirst({
+                        where: { id, branchId }, select: { status: true },
+                    });
+                    if (current?.status === "PENDING") {
+                        throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "termination_target_changed" });
+                    }
+                }
                 throw new ConflictException(codeOnlyProblemBody("REQUEST_NOT_PENDING"));
             }
         }

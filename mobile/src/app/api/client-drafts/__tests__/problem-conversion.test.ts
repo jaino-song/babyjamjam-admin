@@ -97,7 +97,9 @@ describe("client-drafts BFF problem conversion (BJJ-319 6h2)", () => {
     });
 
     it.each([
-        ["forwards the termination flag", { changes: { serviceStatus: "terminated" }, confirmTermination: true }],
+        ["forwards the termination flag and expected client ID", {
+            changes: { serviceStatus: "terminated" }, confirmTermination: true, expectedClientId: 7,
+        }],
         ["forwards an ordinary update unchanged", { changes: { name: "QA-고객" } }],
     ])("%s in the backend confirm body", async (_name, body) => {
         mockPost.mockResolvedValue({ status: 200, data: { clientId: 7 } });
