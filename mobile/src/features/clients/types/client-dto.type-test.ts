@@ -1,4 +1,6 @@
 import type { ClientAllocationWrite, CreateClientDto, UpdateClientDto } from "./index";
+import type { clientsApi } from "../api/clients.api";
+import type { useTerminateService } from "../hooks/use-clients";
 
 const createFields = { name: "테스트 고객", careCenter: false, breastPump: false };
 const allocation: ClientAllocationWrite = {
@@ -36,3 +38,15 @@ export const invalidLegacyPatchWithBinding: UpdateClientDto = legacyPatchWithBin
 export const outOfPocketAllocationPatch: UpdateClientDto = { ...versionedAllocation, voucherClient: false };
 // @ts-expect-error A create must send a voucher type with the allocation.
 export const allocationCreateWithoutType: CreateClientDto = { ...createFields, ...allocation, voucherClient: true };
+
+type AssertAssignable<Expected, Actual extends Expected> = Actual;
+type TerminationConfirmation = { confirmTermination: true };
+
+export type TerminationApiArgs = AssertAssignable<
+    [number, TerminationConfirmation],
+    Parameters<typeof clientsApi.terminateService>
+>;
+export type TerminationHookVariables = AssertAssignable<
+    { id: number; dto: TerminationConfirmation },
+    Parameters<ReturnType<typeof useTerminateService>["mutateAsync"]>[0]
+>;

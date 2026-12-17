@@ -211,6 +211,7 @@ export type UpdateClientDto =
 
 // DTO for terminating service
 export interface TerminateServiceDto {
+    confirmTermination: true;
     reason?: string;
 }
 
