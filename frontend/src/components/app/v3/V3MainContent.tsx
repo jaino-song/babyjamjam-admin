@@ -4,7 +4,7 @@ import { usePathname } from "next/navigation";
 import { isLayoutExcluded } from "@/lib/constants/v3-layout";
 import { cn } from "@/lib/utils";
 import { FloatingQuickActions } from "./FloatingQuickActions";
-import { useGlintUiScaleStyle } from "./useGlintUiScale";
+import { useGlintUiScaleRoot } from "./useGlintUiScale";
 
 const SOURCE_COMPONENT = "V3MainContent";
 
@@ -22,7 +22,7 @@ export function V3MainContent({
   const isAgentPage = pathname === "/agent";
   const isSelectBranchPage = pathname === "/select-branch";
   const shouldApplyGlintUiScale = !excluded && !isSelectBranchPage;
-  const scaledStyle = useGlintUiScaleStyle(shouldApplyGlintUiScale);
+  useGlintUiScaleRoot(shouldApplyGlintUiScale);
   const shouldRenderQuickActions = !excluded && !isSelectBranchPage;
   const paddingClassName = isSelectBranchPage
     ? "p-0 md:p-0"
@@ -36,7 +36,7 @@ export function V3MainContent({
       data-slot="main-content"
       data-source-component={SOURCE_COMPONENT}
       data-mode="desktop"
-      style={scaledStyle}
+      data-glint-ui-scale-root={shouldApplyGlintUiScale ? "" : undefined}
       className={cn(
         isAgentPage ? "h-dvh overflow-hidden bg-v3-dim-white max-md:!pb-[calc(96px+env(safe-area-inset-bottom))]" : "h-screen overflow-hidden bg-v3-dim-white",
         shouldRenderQuickActions && "md:flex md:flex-row md:items-stretch md:gap-[calc(16px*var(--glint-ui-scale,1))]",

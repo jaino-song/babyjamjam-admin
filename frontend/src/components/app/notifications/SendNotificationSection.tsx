@@ -192,7 +192,7 @@ export function SendNotificationSection({ branchId }: SendNotificationSectionPro
             data-component={`${DATA_COMPONENT}_header_icon`}
             className="flex items-center justify-center w-10 h-10 rounded-xl bg-[hsl(var(--v3-primary))]/10"
           >
-            <Send size={20} className="text-[hsl(var(--v3-primary))]" />
+            <Send className="size-[calc(20px*var(--glint-ui-scale,1))] text-[hsl(var(--v3-primary))]" />
           </div>
           <div data-component={`${DATA_COMPONENT}_header_title-group`} className="flex-1 min-w-0">
             <h2 className="text-lg font-bold text-foreground">알림 보내기</h2>
@@ -232,7 +232,7 @@ export function SendNotificationSection({ branchId }: SendNotificationSectionPro
             data-component={`${DATA_COMPONENT}_empty`}
             className="flex flex-col items-center justify-center py-12 text-muted-foreground"
           >
-            <Users size={40} className="mb-3 opacity-30" />
+            <Users className="size-[calc(40px*var(--glint-ui-scale,1))] mb-3 opacity-30" />
             <p className="text-sm">이 지점에는 알림을 받을 직원이 없습니다.</p>
           </div>
         ) : (

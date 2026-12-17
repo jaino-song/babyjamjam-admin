@@ -195,7 +195,7 @@ export function ContractLinkConfirmDialog({
             <DialogContent
                 data-component={base}
                 showCloseButton
-                className="sm:max-w-[420px]"
+                className="sm:max-w-[calc(420px*var(--glint-ui-scale,1))]"
             >
                 <DialogHeader data-component={`${base}_header`}>
                     <DialogTitle data-component={`${base}_title`}>계약서 연결 확인</DialogTitle>

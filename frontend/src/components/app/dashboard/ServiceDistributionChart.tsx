@@ -19,7 +19,7 @@ export function ServiceDistributionChart() {
         <CardTitle className="text-lg font-semibold">월별 고객 수 비교</CardTitle>
       </CardHeader>
       <CardContent data-component="desktop_dashboard_service-chart_content" className="p-2 sm:p-6">
-        <div data-component="desktop_dashboard_service-chart_content_container" className="h-[300px] w-full">
+        <div data-component="desktop_dashboard_service-chart_content_container" className="h-[calc(300px*var(--glint-ui-scale,1))] w-full">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart 
               data={monthlyClientComparisonData} 

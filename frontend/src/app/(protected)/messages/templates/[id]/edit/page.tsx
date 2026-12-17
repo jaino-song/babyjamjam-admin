@@ -30,14 +30,14 @@ function TemplateEditorPageSkeleton() {
         <div data-component="desktop_messages_sections_template-edit-loading-skeleton" className="space-y-6">
             <div data-component="desktop_messages_sections_template-edit-loading-skeleton_template-edit-loading-field" className="space-y-2">
                 <Skeleton className="h-4 w-24 bg-v3-dim-white" />
-                <Skeleton className="h-11 w-full rounded-[14px] bg-v3-dim-white" />
+                <Skeleton className="h-11 w-full rounded-[calc(14px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
             </div>
             <div data-component="desktop_messages_sections_template-edit-loading-skeleton_template-edit-loading-field" className="space-y-2">
                 <Skeleton className="h-4 w-20 bg-v3-dim-white" />
-                <Skeleton className="h-52 w-full rounded-[14px] bg-v3-dim-white" />
+                <Skeleton className="h-52 w-full rounded-[calc(14px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
             </div>
             <div data-component="desktop_messages_sections_template-edit-loading-skeleton_template-edit-loading-actions" className="flex justify-end">
-                <Skeleton className="h-10 w-24 rounded-[12px] bg-v3-dim-white" />
+                <Skeleton className="h-10 w-24 rounded-[calc(12px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
             </div>
         </div>
     );

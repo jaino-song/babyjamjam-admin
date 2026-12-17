@@ -51,7 +51,7 @@ export function InfoCard({
         contentClassName={contentClassName ?? "block"}
         className={cn(
           sourceComponent === SOURCE_COMPONENT &&
-            "rounded-[16px] border border-[#818b98] bg-white shadow-none",
+            "rounded-[calc(16px*var(--glint-ui-scale,1))] border border-[#818b98] bg-white shadow-none",
           className,
         )}
       >

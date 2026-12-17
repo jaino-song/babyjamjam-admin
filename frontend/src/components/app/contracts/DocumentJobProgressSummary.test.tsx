@@ -70,13 +70,13 @@ test("uses the independent 84/r40/5 SVG geometry, fixed inset, static presentati
   const svg = container.querySelector('[data-slot="progress-ring-svg"]')!;
   expect(svg).toHaveAttribute("viewBox", "0 0 84 84"); expect(svg).toHaveAttribute("width", "84"); expect(svg).toHaveAttribute("height", "84");
   expect(svg).toHaveClass("-rotate-90", "overflow-visible");
-  expect(container.querySelector('[data-slot="progress-ring"]')).toHaveClass("h-[84px]", "w-[84px]");
+  expect(container.querySelector('[data-slot="progress-ring"]')).toHaveClass("h-[calc(84px*var(--glint-ui-scale,1))]", "w-[calc(84px*var(--glint-ui-scale,1))]");
   expect(container.querySelector('[data-slot="progress-track"]')).toHaveClass("stroke-current", "text-v3-border");
   for (const circle of svg.querySelectorAll("circle")) { expect(circle).toHaveAttribute("cx", "42"); expect(circle).toHaveAttribute("cy", "42"); expect(circle).toHaveAttribute("r", "40"); expect(circle).toHaveAttribute("stroke-width", "5"); }
   const arc = container.querySelector('[data-slot="progress-arc"]')!;
   expect(Number(arc.getAttribute("stroke-dasharray"))).toBeCloseTo(251.32741228718345);
   expect(Number(arc.getAttribute("stroke-dashoffset"))).toBeCloseTo(251.32741228718345);
-  expect(container.querySelector('[data-slot="progress-center"]')).toHaveClass("inset-[12px]");
+  expect(container.querySelector('[data-slot="progress-center"]')).toHaveClass("inset-[calc(12px*var(--glint-ui-scale,1))]");
   expect(container.querySelector('[data-slot="progress-center"] svg')).toHaveAttribute("width", "24");
   expect(container.firstElementChild).toHaveAttribute("data-source-component", "DocumentJobProgressSummary");
   expect(container.querySelector('[data-slot="progress-track"]')).toHaveAttribute("data-component", `${BASE}_hero_ring_svg_track`);

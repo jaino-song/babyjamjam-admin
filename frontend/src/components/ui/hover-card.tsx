@@ -127,15 +127,15 @@ function HoverCard({
             if (triggerRef.current?.contains(event.target as Node)) event.preventDefault()
           }}
           className={cn(
-            "z-50 w-[264px] max-w-[calc(100vw-1.5rem)] rounded-[14px] border border-v3-border bg-popover px-3.5 py-3 text-left shadow-v3-hover outline-hidden max-sm:w-[240px] dark:border-border",
+            "z-50 w-[calc(264px*var(--glint-ui-scale,1))] max-w-[calc(100vw-1.5rem)] rounded-[calc(14px*var(--glint-ui-scale,1))] border border-v3-border bg-popover px-3.5 py-3 text-left shadow-v3-hover outline-hidden max-sm:w-[calc(240px*var(--glint-ui-scale,1))] dark:border-border",
             className
           )}
         >
-          <div className="flex items-center gap-[7px]">
+          <div className="flex items-center gap-[calc(7px*var(--glint-ui-scale,1))]">
             <span
               aria-hidden="true"
               className={cn(
-                "inline-flex size-5 shrink-0 items-center justify-center rounded-[7px]",
+                "inline-flex size-5 shrink-0 items-center justify-center rounded-[calc(7px*var(--glint-ui-scale,1))]",
                 TONE_ICON_CLASS[tone]
               )}
             >
@@ -143,14 +143,14 @@ function HoverCard({
             </span>
             <span
               data-slot="title"
-              className="text-[13px] font-bold text-v3-text dark:text-popover-foreground"
+              className="text-[calc(13px*var(--glint-ui-text-scale,1))] font-bold text-v3-text dark:text-popover-foreground"
             >
               {title}
             </span>
           </div>
           <p
             data-slot="description"
-            className="mt-1.5 ml-[27px] text-[12.5px] leading-[1.55] text-v3-text-muted dark:text-muted-foreground [&_b]:font-semibold [&_b]:text-v3-text dark:[&_b]:text-popover-foreground"
+            className="mt-1.5 ml-[calc(27px*var(--glint-ui-scale,1))] text-[calc(12.5px*var(--glint-ui-text-scale,1))] leading-[1.55] text-v3-text-muted dark:text-muted-foreground [&_b]:font-semibold [&_b]:text-v3-text dark:[&_b]:text-popover-foreground"
           >
             {description}
           </p>
@@ -158,7 +158,7 @@ function HoverCard({
             <Link
               data-slot="action"
               href={action.href}
-              className="mt-[9px] ml-[27px] inline-block text-[12.5px] font-semibold text-v3-primary hover:underline"
+              className="mt-[calc(9px*var(--glint-ui-scale,1))] ml-[calc(27px*var(--glint-ui-scale,1))] inline-block text-[calc(12.5px*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary hover:underline"
             >
               {action.label}
             </Link>

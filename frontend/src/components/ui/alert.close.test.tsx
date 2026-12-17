@@ -11,8 +11,8 @@ it("renders a scaled 32px alert close button with a 44px hit area and 16px icon"
     "h-[calc(32px*var(--glint-ui-scale,1))]",
     "w-[calc(32px*var(--glint-ui-scale,1))]",
     "after:absolute", "after:left-1/2", "after:top-1/2",
-    "after:h-[calc(44px*var(--glint-ui-scale,1))]",
-    "after:w-[calc(44px*var(--glint-ui-scale,1))]",
+    "after:h-[calc(44px*var(--glint-ui-touch-scale,1))]",
+    "after:w-[calc(44px*var(--glint-ui-touch-scale,1))]",
     "after:-translate-x-1/2", "after:-translate-y-1/2", "after:content-['']",
     "absolute", "right-1", "top-1", "p-0",
   );

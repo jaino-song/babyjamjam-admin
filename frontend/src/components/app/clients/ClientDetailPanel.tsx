@@ -290,12 +290,12 @@ function ClientMessageHistoryList({
                     data-component={`${dataComponentPrefix}_history-list_skeleton-item`}
                     data-slot="message-history-skeleton-item"
                     className={cn(
-                        "flex h-[calc(94px*var(--glint-ui-scale,1))] min-w-0 max-w-full items-center gap-[calc(12px*var(--glint-ui-scale,1))] overflow-hidden rounded-[18px] p-[calc(16px*var(--glint-ui-scale,1))]"
+                        "flex h-[calc(94px*var(--glint-ui-scale,1))] min-w-0 max-w-full items-center gap-[calc(12px*var(--glint-ui-scale,1))] overflow-hidden rounded-[calc(18px*var(--glint-ui-scale,1))] p-[calc(16px*var(--glint-ui-scale,1))]"
                     )}
                 >
                     <Skeleton
                         data-component={`${dataComponentPrefix}_history-list_skeleton-icon`}
-                        className="h-[calc(44px*var(--glint-ui-scale,1))] w-[calc(44px*var(--glint-ui-scale,1))] shrink-0 rounded-[14px] bg-v3-dim-white shadow-md"
+                        className="h-[calc(44px*var(--glint-ui-scale,1))] w-[calc(44px*var(--glint-ui-scale,1))] shrink-0 rounded-[calc(14px*var(--glint-ui-scale,1))] bg-v3-dim-white shadow-md"
                     />
                     <div
                         data-component={`${dataComponentPrefix}_history-list_skeleton-copy`}
@@ -427,7 +427,7 @@ function ClientMessageHistoryList({
                                     </MessageStatusBadge>
                                     <span
                                         data-component={`${dataComponentPrefix}_history-list_item_date`}
-                                        className="whitespace-nowrap text-[calc(10.4px*var(--glint-ui-scale,1))] text-v3-text-muted"
+                                        className="whitespace-nowrap text-[calc(10.4px*var(--glint-ui-text-scale,1))] text-v3-text-muted"
                                     >
                                         {formatMessageHistoryDate(normalizedRecord.sentAt)}
                                     </span>
@@ -444,7 +444,7 @@ function ClientMessageHistoryList({
                 >
                     <p
                         data-component={`${dataComponentPrefix}_history-list_truncated_notice`}
-                        className="m-0 text-center text-[calc(11.2px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted"
+                        className="m-0 text-center text-[calc(11.2px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted"
                     >
                         최근 발송 기록만 표시하고 있어요
                     </p>
@@ -570,7 +570,7 @@ function ClientUpcomingMessageList({
             >
                 <p
                     data-component={`${sectionPrefix}_error_message`}
-                    className="m-0 text-[calc(12px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted"
+                    className="m-0 text-[calc(12px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted"
                 >
                     예정된 자동 메시지를 불러오지 못했어요
                 </p>
@@ -737,7 +737,7 @@ function ClientContractLinkConfirmations({
             {entries.length > 0 ? (
                 <p
                     data-component={`${base}-count`}
-                    className="px-1 text-[calc(12px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted"
+                    className="px-1 text-[calc(12px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted"
                 >
                     확인 필요 계약서 {entries.length}건
                 </p>
@@ -747,7 +747,7 @@ function ClientContractLinkConfirmations({
                     key={entry.documentId}
                     data-component={`${base}-entry`}
                     data-slot="link-confirmation-entry"
-                    className="space-y-2 rounded-[18px] bg-v3-dim-white p-[calc(16px*var(--glint-ui-scale,1))]"
+                    className="space-y-2 rounded-[calc(18px*var(--glint-ui-scale,1))] bg-v3-dim-white p-[calc(16px*var(--glint-ui-scale,1))]"
                 >
                     <div className="flex items-center justify-between gap-3">
                         <span
@@ -855,7 +855,7 @@ function ClientContractsList({
                     <div
                         key={index}
                         data-component={`${dataComponentPrefix}-contracts-skeleton-card`}
-                        className="rounded-[18px] bg-v3-dim-white p-[calc(16px*var(--glint-ui-scale,1))]"
+                        className="rounded-[calc(18px*var(--glint-ui-scale,1))] bg-v3-dim-white p-[calc(16px*var(--glint-ui-scale,1))]"
                     >
                         <div data-component={`${dataComponentPrefix}-contracts-skeleton-card-head`} className="flex items-center justify-between gap-3">
                             <Skeleton className="h-[calc(14px*var(--glint-ui-scale,1))] w-[calc(112px*var(--glint-ui-scale,1))] bg-white/70" />
@@ -1628,7 +1628,7 @@ function ClientDetailPanelBody({
                     <div
                         data-component={`${dataComponentPrefix}_header_avatar`}
                         className={cn(
-                            "w-16 h-16 rounded-[20px] flex items-center justify-center shadow-lg shrink-0",
+                            "w-16 h-16 rounded-[calc(20px*var(--glint-ui-scale,1))] flex items-center justify-center shadow-lg shrink-0",
                             getClientBadgeAvatarClassName(getClientAvatarBadge(clientBadges))
                         )}
                     >
@@ -1850,7 +1850,7 @@ function ClientDetailPanelBody({
                                         <div
                                             data-component={`${dataComponentPrefix}_content_messages_zone-upcoming_label`}
                                             data-slot="message-zone-label"
-                                            className="flex items-center gap-2 px-1 pb-2 pt-1 text-[calc(11.2px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted"
+                                            className="flex items-center gap-2 px-1 pb-2 pt-1 text-[calc(11.2px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted"
                                         >
                                             예정된 자동 메시지
                                         </div>
@@ -1878,7 +1878,7 @@ function ClientDetailPanelBody({
                                         <div
                                             data-component={`${dataComponentPrefix}_content_messages_zone-past_label`}
                                             data-slot="message-zone-label"
-                                            className="flex items-center gap-2 px-1 pb-2 pt-1 text-[calc(11.2px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted"
+                                            className="flex items-center gap-2 px-1 pb-2 pt-1 text-[calc(11.2px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted"
                                         >
                                             발송 기록
                                         </div>

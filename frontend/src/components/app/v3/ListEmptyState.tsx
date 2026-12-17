@@ -25,7 +25,7 @@ export function ListEmptyState({
     >
       <div data-component={dataComponent} className="text-center text-v3-text-muted">
         <Icon className="mx-auto mb-[calc(12px*var(--glint-ui-scale,1))] h-[calc(48px*var(--glint-ui-scale,1))] w-[calc(48px*var(--glint-ui-scale,1))] opacity-30" />
-        <p className="text-[calc(12.8px*var(--glint-ui-scale,1))]">{message}</p>
+        <p className="text-[calc(12.8px*var(--glint-ui-text-scale,1))]">{message}</p>
         {action ? (
           <div data-component={`${dataComponent}_action`} className="mt-[calc(16px*var(--glint-ui-scale,1))] flex justify-center">
             {action}

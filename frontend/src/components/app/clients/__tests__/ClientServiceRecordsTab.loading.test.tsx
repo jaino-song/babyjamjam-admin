@@ -64,7 +64,7 @@ it("hides refresh and retry text while preserving their accessible busy names", 
   expectBusy("재시도 중", "다시 시도");
   const refresh = expectBusy("제공기록 새로고침 중", "");
   expect(refresh).toHaveAttribute("data-size", "icon");
-  expect(refresh).toHaveClass("h-[calc(32px*var(--glint-ui-scale,1))]", "after:h-[calc(44px*var(--glint-ui-scale,1))]");
+  expect(refresh).toHaveClass("h-[calc(32px*var(--glint-ui-scale,1))]", "after:h-[calc(44px*var(--glint-ui-touch-scale,1))]");
 });
 
 it("centers a spinner and hides the idle send-link label while sending", async () => {

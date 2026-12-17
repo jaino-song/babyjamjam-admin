@@ -29,10 +29,10 @@ describe("MobileSectionNav", () => {
     expect(activeButton).toHaveClass(
       "border",
       "border-[hsl(var(--v3-primary))]",
-      "h-[calc(28px*var(--glint-ui-scale,1))]",
-      "px-[calc(12px*var(--glint-ui-scale,1))]",
+      "h-[28px]",
+      "px-[12px]",
       "py-0",
-      "text-[calc(0.72rem*var(--glint-ui-scale,1))]",
+      "text-[0.72rem]",
       "font-semibold",
     );
     expect(activeButton).not.toHaveClass("min-h-[44px]");

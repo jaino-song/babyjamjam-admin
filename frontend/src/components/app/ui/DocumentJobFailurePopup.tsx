@@ -35,17 +35,17 @@ export function DocumentJobFailurePopup({
       data-component={dataComponent}
       data-slot="document-job-failure-popup"
       data-source-component={SOURCE_COMPONENT}
-      className="pointer-events-auto relative flex items-start gap-[calc(10px*var(--glint-ui-scale,1))] rounded-[14px] border border-status-danger-line bg-card p-[calc(14px*var(--glint-ui-scale,1))] pr-[calc(40px*var(--glint-ui-scale,1))] text-v3-text shadow-lg animate-in slide-in-from-bottom-2 fade-in-0"
+      className="pointer-events-auto relative flex items-start gap-[calc(10px*var(--glint-ui-scale,1))] rounded-[calc(14px*var(--glint-ui-scale,1))] border border-status-danger-line bg-card p-[calc(14px*var(--glint-ui-scale,1))] pr-[calc(40px*var(--glint-ui-scale,1))] text-v3-text shadow-lg animate-in slide-in-from-bottom-2 fade-in-0"
     >
       <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-v3-burgundy" aria-hidden="true" />
       <div data-slot="document-job-failure-popup-body" className="min-w-0">
-        <p data-slot="document-job-failure-popup-title" className="text-[calc(14px*var(--glint-ui-scale,1))] font-bold text-v3-dark">
+        <p data-slot="document-job-failure-popup-title" className="text-[calc(14px*var(--glint-ui-text-scale,1))] font-bold text-v3-dark">
           {title}
         </p>
         {description ? (
           <p
             data-slot="document-job-failure-popup-description"
-            className="mt-1 text-[calc(12px*var(--glint-ui-scale,1))] leading-relaxed text-v3-text-muted"
+            className="mt-1 text-[calc(12px*var(--glint-ui-text-scale,1))] leading-relaxed text-v3-text-muted"
           >
             {description}
           </p>

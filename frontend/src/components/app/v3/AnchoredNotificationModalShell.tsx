@@ -85,7 +85,7 @@ export function AnchoredNotificationModalShell({
           data-source-component="AnchoredNotificationModalShell"
           aria-modal="true"
           aria-describedby={undefined}
-          className="fixed z-[1000] w-[25rem] max-w-[calc(100vw-24px)] bg-white rounded-[28px] shadow-v3 flex flex-col overflow-hidden"
+          className="fixed z-[1000] w-[calc(25rem*var(--glint-ui-scale,1))] max-w-[calc(100vw-24px)] bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 flex flex-col overflow-hidden"
           style={position}
           onEscapeKeyDown={event => { if (interactionPaused) event.preventDefault(); else onEscapeKeyDown?.(event); }}
           onInteractOutside={event => { if (interactionPaused) event.preventDefault(); }}

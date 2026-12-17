@@ -40,7 +40,7 @@ export function DocumentJobFailurePopupStack({
       data-component={dataComponent}
       data-slot="document-job-failure-popup-stack"
       style={{ bottom }}
-      className="pointer-events-none fixed inset-x-4 z-[1000] flex flex-col gap-2 md:inset-x-auto md:right-6 md:w-[380px]"
+      className="pointer-events-none fixed inset-x-4 z-[1000] flex flex-col gap-2 md:inset-x-auto md:right-6 md:w-[calc(380px*var(--glint-ui-scale,1))]"
     >
       {items.map(({ key, ...popup }, index) => (
         <DocumentJobFailurePopup

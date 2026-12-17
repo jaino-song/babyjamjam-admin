@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
  */
 export const FIELD_MESSAGE_LABEL_ROW_CLASS_NAME = "min-w-0";
 export const FIELD_MESSAGE_LABEL_SLOT_CLASS_NAME =
-    "ml-auto h-[1lh] min-w-0 shrink justify-end text-right text-[calc(12px*var(--glint-ui-scale,1))] leading-[1.3]";
+    "ml-auto h-[1lh] min-w-0 shrink justify-end text-right text-[calc(12px*var(--glint-ui-text-scale,1))] leading-[1.3]";
 
 export interface FieldMessageTextProps {
     /** "ok" is a positive status (e.g. an available phone number). */

@@ -17,7 +17,7 @@ export function FunnelBars({
 }: FunnelBarsProps) {
   if (steps.length === 0) {
     return (
-      <p className="text-[0.78rem] text-v3-text-muted py-4 text-center">
+      <p className="text-[calc(0.78rem*var(--glint-ui-text-scale,1))] text-v3-text-muted py-4 text-center">
         펀널 데이터가 아직 없어요.
       </p>
     );
@@ -37,18 +37,18 @@ export function FunnelBars({
               <div
                 className={cn(
                   "shrink-0",
-                  variant === "verbose" ? "w-[200px]" : "w-[150px]"
+                  variant === "verbose" ? "w-[calc(200px*var(--glint-ui-scale,1))]" : "w-[calc(150px*var(--glint-ui-scale,1))]"
                 )}
               >
-                <div className="text-[0.78rem] font-medium text-v3-text leading-tight">
+                <div className="text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-medium text-v3-text leading-tight">
                   {s.label}
                   {isBiggestDrop ? (
-                    <span className="ml-1.5 inline-block rounded bg-red-100 px-1.5 py-0.5 text-[0.6rem] font-semibold text-red-600 align-middle">
+                    <span className="ml-1.5 inline-block rounded bg-red-100 px-1.5 py-0.5 text-[calc(0.6rem*var(--glint-ui-text-scale,1))] font-semibold text-red-600 align-middle">
                       이탈
                     </span>
                   ) : null}
                 </div>
-                <div className="text-[0.6rem] font-mono text-v3-text-muted truncate">
+                <div className="text-[calc(0.6rem*var(--glint-ui-text-scale,1))] font-mono text-v3-text-muted truncate">
                   {s.event}
                 </div>
               </div>
@@ -65,9 +65,9 @@ export function FunnelBars({
                   style={{ width: s.pct === 0 ? "0%" : `${Math.max(s.pct, 1)}%` }}
                 />
               </div>
-              <div className="w-20 text-right text-[0.78rem] font-semibold text-v3-text tabular-nums">
+              <div className="w-20 text-right text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-text tabular-nums">
                 {s.count}
-                <span className="ml-1 text-[0.65rem] font-normal text-v3-text-muted">
+                <span className="ml-1 text-[calc(0.65rem*var(--glint-ui-text-scale,1))] font-normal text-v3-text-muted">
                   {s.pct.toFixed(0)}%
                 </span>
               </div>
@@ -75,8 +75,8 @@ export function FunnelBars({
             {showDropLabel && i > 0 ? (
               <div
                 className={cn(
-                  "mt-1 text-[0.65rem] tabular-nums",
-                  variant === "verbose" ? "pl-[200px]" : "pl-[150px]",
+                  "mt-1 text-[calc(0.65rem*var(--glint-ui-text-scale,1))] tabular-nums",
+                  variant === "verbose" ? "pl-[calc(200px*var(--glint-ui-scale,1))]" : "pl-[calc(150px*var(--glint-ui-scale,1))]",
                   isBiggestDrop ? "text-red-600 font-semibold" : "text-v3-text-muted"
                 )}
               >

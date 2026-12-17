@@ -41,12 +41,12 @@ export function SurfaceFrame({
       <div
         aria-hidden="true"
         data-component={componentSlots.glow}
-        className="pointer-events-none absolute inset-x-0 top-2 mx-auto h-40 w-full max-w-[640px] rounded-full bg-[radial-gradient(circle_at_top,_rgba(18,54,106,0.16),_transparent_72%)] blur-3xl"
+        className="pointer-events-none absolute inset-x-0 top-2 mx-auto h-40 w-full max-w-[calc(640px*var(--glint-ui-scale,1))] rounded-full bg-[radial-gradient(circle_at_top,_rgba(18,54,106,0.16),_transparent_72%)] blur-3xl"
       />
 
       <div
         data-component={componentSlots.inner}
-        className={cn("relative flex min-h-0 w-[85%] max-w-[460px] flex-col", innerClassName)}
+        className={cn("relative flex min-h-0 w-[85%] max-w-[calc(460px*var(--glint-ui-scale,1))] flex-col", innerClassName)}
       >
         {children}
       </div>

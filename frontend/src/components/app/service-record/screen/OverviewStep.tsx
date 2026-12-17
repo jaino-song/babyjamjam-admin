@@ -77,13 +77,13 @@ export function OverviewStep({
             >
                 <div
                     data-component={child("body_overview-title")}
-                    className="text-[calc(20px*var(--glint-ui-scale,1))] leading-[calc(28px*var(--glint-ui-scale,1))] font-bold text-v3-dark"
+                    className="text-[calc(20px*var(--glint-ui-text-scale,1))] leading-[calc(28px*var(--glint-ui-text-scale,1))] font-bold text-v3-dark"
                 >
                     {OVERVIEW_TITLE}
                 </div>
                 <p
                     data-component={child("body_overview-help")}
-                    className="text-[calc(16px*var(--glint-ui-scale,1))] text-v3-text-muted"
+                    className="text-[calc(16px*var(--glint-ui-text-scale,1))] text-v3-text-muted"
                 >
                     {readOnly ? OVERVIEW_HELP_READONLY_COPY : OVERVIEW_HELP_COPY}
                 </p>

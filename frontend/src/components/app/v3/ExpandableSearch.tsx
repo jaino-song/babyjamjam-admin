@@ -105,7 +105,7 @@ export function ExpandableSearch({
               : "calc(32px * var(--glint-ui-scale, 1))",
           }}
           className={cn(
-            "expandable-search-overlay-surface absolute right-0 top-0 flex h-[calc(40px*var(--glint-ui-scale,1))] items-start justify-start overflow-hidden rounded-[12px]",
+            "expandable-search-overlay-surface absolute right-0 top-0 flex h-[calc(40px*var(--glint-ui-scale,1))] items-start justify-start overflow-hidden rounded-[calc(12px*var(--glint-ui-scale,1))]",
             expanded
               // No border and no shadow: the expanded field sits on the panel
               // header, and an outlined, raised box there reads as a separate
@@ -123,7 +123,7 @@ export function ExpandableSearch({
             disabled={disabled}
             aria-label={expanded ? closeLabel : openLabel}
             className={cn(
-              "h-[calc(32px*var(--glint-ui-scale,1))] w-[calc(32px*var(--glint-ui-scale,1))] shrink-0 rounded-[10px] border-0 bg-transparent p-0 shadow-none transition-transform duration-200 hover:bg-v3-dim-white hover:text-v3-text-muted",
+              "h-[calc(32px*var(--glint-ui-scale,1))] w-[calc(32px*var(--glint-ui-scale,1))] shrink-0 rounded-[calc(10px*var(--glint-ui-scale,1))] border-0 bg-transparent p-0 shadow-none transition-transform duration-200 hover:bg-v3-dim-white hover:text-v3-text-muted",
               disabled && "cursor-not-allowed opacity-50 hover:bg-transparent",
             )}
           >
@@ -147,7 +147,7 @@ export function ExpandableSearch({
               pointerEvents: expanded ? "auto" : "none",
             }}
             className={cn(
-              "expandable-search-overlay-input h-[calc(32px*var(--glint-ui-scale,1))] min-h-0 min-w-0 w-auto flex-1 truncate rounded-none border-0 bg-transparent px-0 py-0 text-[calc(12.8px*var(--glint-ui-scale,1))] text-v3-dark shadow-none outline-none caret-v3-primary placeholder:text-v3-text-muted/70 focus-visible:border-0 focus-visible:ring-0 focus-visible:shadow-none",
+              "expandable-search-overlay-input h-[calc(32px*var(--glint-ui-scale,1))] min-h-0 min-w-0 w-auto flex-1 truncate rounded-none border-0 bg-transparent px-0 py-0 text-[calc(12.8px*var(--glint-ui-text-scale,1))] text-v3-dark shadow-none outline-none caret-v3-primary placeholder:text-v3-text-muted/70 focus-visible:border-0 focus-visible:ring-0 focus-visible:shadow-none",
               disabled && "cursor-not-allowed text-v3-text-muted",
             )}
           />
@@ -167,7 +167,7 @@ export function ExpandableSearch({
         disabled={disabled}
         aria-label={expanded ? closeLabel : openLabel}
         className={cn(
-          "h-[calc(32px*var(--glint-ui-scale,1))] w-[calc(32px*var(--glint-ui-scale,1))] shrink-0 rounded-[10px] border-0 bg-transparent p-0 shadow-none transition-transform duration-200 hover:bg-v3-dim-white hover:text-v3-text-muted",
+          "h-[calc(32px*var(--glint-ui-scale,1))] w-[calc(32px*var(--glint-ui-scale,1))] shrink-0 rounded-[calc(10px*var(--glint-ui-scale,1))] border-0 bg-transparent p-0 shadow-none transition-transform duration-200 hover:bg-v3-dim-white hover:text-v3-text-muted",
           disabled && "cursor-not-allowed opacity-50 hover:bg-transparent",
         )}
       >
@@ -191,7 +191,7 @@ export function ExpandableSearch({
           pointerEvents: expanded ? "auto" : "none",
         }}
         className={cn(
-          "h-[calc(32px*var(--glint-ui-scale,1))] min-h-0 min-w-0 truncate rounded-[10px] bg-white py-0 text-[calc(12.8px*var(--glint-ui-scale,1))] text-v3-dark caret-v3-primary placeholder:text-v3-text-muted/70 transition-[width,opacity,padding-inline] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+          "h-[calc(32px*var(--glint-ui-scale,1))] min-h-0 min-w-0 truncate rounded-[calc(10px*var(--glint-ui-scale,1))] bg-white py-0 text-[calc(12.8px*var(--glint-ui-text-scale,1))] text-v3-dark caret-v3-primary placeholder:text-v3-text-muted/70 transition-[width,opacity,padding-inline] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
           expanded ? expandedWidth : "w-0",
           disabled && "cursor-not-allowed text-v3-text-muted",
         )}

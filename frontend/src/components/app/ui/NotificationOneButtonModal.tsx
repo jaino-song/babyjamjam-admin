@@ -58,7 +58,7 @@ export function NotificationOneButtonModal({
       <DialogContent
         data-component={dataComponent}
         data-source-component={SOURCE_COMPONENT}
-        className="flex aspect-[5/3] flex-col sm:max-w-[300px]"
+        className="flex aspect-[5/3] flex-col sm:max-w-[calc(300px*var(--glint-ui-scale,1))]"
       >
         <DialogHeader
           data-component={sub("header")}
@@ -67,14 +67,14 @@ export function NotificationOneButtonModal({
           <DialogTitle
             data-component={sub("title")}
             aria-label={titleAriaLabel}
-            className="text-[calc(14px*var(--v3-ui-scale,1))] leading-5"
+            className="text-[calc(14px*var(--glint-ui-text-scale,1))] leading-5"
           >
             {title}
           </DialogTitle>
           <DialogDescription
             data-component={sub("description")}
             className={cn(
-              "mt-[calc(6px*var(--v3-ui-scale,1))] text-[calc(12px*var(--v3-ui-scale,1))] leading-[calc(20px*var(--v3-ui-scale,1))] text-v3-text-muted",
+              "mt-[calc(6px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] leading-[calc(20px*var(--glint-ui-text-scale,1))] text-v3-text-muted",
               isDescriptionVisuallyHidden && "sr-only",
             )}
           >

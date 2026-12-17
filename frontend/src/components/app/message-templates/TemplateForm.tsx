@@ -211,7 +211,7 @@ export function TemplateForm({ mode, initialData, onSubmit, isPending }: Templat
 
                         <Card
                             data-component="desktop_messages_sections_template-form-variables"
-                            className="flex-1 p-4 max-h-[500px] overflow-y-auto bg-muted/50"
+                            className="flex-1 p-4 max-h-[calc(500px*var(--glint-ui-scale,1))] overflow-y-auto bg-muted/50"
                         >
                             <p className="text-sm font-semibold mb-4">
                                 감지된 변수 ({variables.length}개)

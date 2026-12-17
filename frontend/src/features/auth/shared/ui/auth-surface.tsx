@@ -47,7 +47,7 @@ export function AuthSurface({
           dataComponents={dataComponents}
           title={typeof title === "string" ? title : undefined}
           subtitle={typeof subtitle === "string" ? subtitle : undefined}
-          className={cn("max-w-[400px] border bg-card text-card-foreground shadow-lg", className)}
+          className={cn("max-w-[calc(400px*var(--glint-ui-scale,1))] border bg-card text-card-foreground shadow-lg", className)}
           contentClassName={contentClassName}
           disableAnimation={disableAnimation}
         >

@@ -144,7 +144,7 @@ export function DocumentJobRecoverySummary({
       data-slot="document-job-recovery-summary"
       data-source-component={SOURCE_COMPONENT}
       aria-label="저장된 내용"
-      className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 rounded-xl bg-v3-dim-white px-4 py-3 text-[calc(13px*var(--glint-ui-scale,1))]"
+      className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 rounded-xl bg-v3-dim-white px-4 py-3 text-[calc(13px*var(--glint-ui-text-scale,1))]"
     >
       {rows.map((row) => (
         <div key={row.key} data-slot="document-job-recovery-summary-row" className="contents">

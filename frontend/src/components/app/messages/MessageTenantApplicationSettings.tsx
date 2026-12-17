@@ -652,7 +652,7 @@ export function MessageTenantApplicationSettings() {
     return (
       <div
         data-component="desktop_messages_sections_settings-layout"
-        className="grid min-h-[560px] flex-1 gap-6 lg:grid-cols-[380px_1fr]"
+        className="grid min-h-[calc(560px*var(--glint-ui-scale,1))] flex-1 gap-6 lg:grid-cols-[380px_1fr]"
       >
         <ListPanel data-component="desktop_messages_sections_split-layout_list-panel"
           title="설정"
@@ -674,13 +674,13 @@ export function MessageTenantApplicationSettings() {
   return (
     <div
       data-component="desktop_messages_sections_settings-tenant-application"
-      className="grid min-h-[560px] flex-1 gap-6 lg:grid-cols-[380px_1fr]"
+      className="grid min-h-[calc(560px*var(--glint-ui-scale,1))] flex-1 gap-6 lg:grid-cols-[380px_1fr]"
     >
       <ListPanel data-component="desktop_messages_sections_split-layout_list-panel-2"
         title="설정"
         subtitle="메시지에 관련된 설정들을 정할 수 있어요"
         headerActions={
-          <span className="inline-flex items-center whitespace-nowrap rounded-full bg-v3-primary-light px-3 py-1 text-[0.72rem] font-semibold text-v3-primary">
+          <span className="inline-flex items-center whitespace-nowrap rounded-full bg-v3-primary-light px-3 py-1 text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary">
             {listItems.length}개
           </span>
         }
@@ -739,7 +739,7 @@ export function MessageTenantApplicationSettings() {
                 subtitle={item.subtitle}
                 status={
                   item.kind === "canceled-retry" ? undefined : item.kind === "tenant-application" ? (
-                    <span className="inline-flex items-center rounded-full bg-white/85 px-2 py-0.5 text-[0.68rem] font-semibold text-v3-primary">
+                    <span className="inline-flex items-center rounded-full bg-white/85 px-2 py-0.5 text-[calc(0.68rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary">
                       {item.statusLabel}
                     </span>
                   ) : item.id === QUIET_POLICY_ID && item.activationUnavailable ? <span>확인 필요</span> : item.requiresApproval &&
@@ -790,14 +790,14 @@ export function MessageTenantApplicationSettings() {
       ) : selectedItem?.kind === "automation-policy" ? (
         <DetailPanel data-component="desktop_messages_sections_split-layout_detail-panel-2"
           avatar={
-            <div className="flex h-12 w-12 items-center justify-center rounded-[16px] bg-v3-primary-light text-v3-primary">
+            <div className="flex h-12 w-12 items-center justify-center rounded-[calc(16px*var(--glint-ui-scale,1))] bg-v3-primary-light text-v3-primary">
               <SelectedItemIcon className="h-5 w-5" />
             </div>
           }
           title={selectedItem.title}
           subtitle={selectedItem.subtitle}
           trailing={
-            <span className="inline-flex items-center rounded-full bg-v3-primary-light px-3 py-1 text-[0.72rem] font-semibold text-v3-primary">
+            <span className="inline-flex items-center rounded-full bg-v3-primary-light px-3 py-1 text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary">
               {selectedItem.statusLabel}
             </span>
           }
@@ -863,7 +863,7 @@ export function MessageTenantApplicationSettings() {
                         <div className="flex min-w-0 items-center justify-end gap-2">
                           <div className="min-w-0 text-right">
                             <span className="block truncate">{item.name}</span>
-                            <span className="block truncate text-[0.7rem] font-medium text-v3-text-muted">
+                            <span className="block truncate text-[calc(0.7rem*var(--glint-ui-text-scale,1))] font-medium text-v3-text-muted">
                               {getTriggerRuleSummary(item)}
                             </span>
                           </div>
@@ -915,7 +915,7 @@ export function MessageTenantApplicationSettings() {
       ) : selectedItem?.kind === "duplicate-send-policy" ? (
         <DetailPanel data-component="desktop_messages_sections_split-layout_detail-panel-4"
           avatar={
-            <div className="flex h-12 w-12 items-center justify-center rounded-[16px] bg-v3-primary-light text-v3-primary">
+            <div className="flex h-12 w-12 items-center justify-center rounded-[calc(16px*var(--glint-ui-scale,1))] bg-v3-primary-light text-v3-primary">
               <Repeat2 className="h-5 w-5" />
             </div>
           }
@@ -923,7 +923,7 @@ export function MessageTenantApplicationSettings() {
           title="중복 전송 확인"
           subtitle="같은 번호에 같은 메시지를 짧은 시간 안에 다시 보낼 때 재확인합니다."
           trailing={
-            <span className="inline-flex items-center rounded-full bg-v3-primary-light px-3 py-1 text-[0.72rem] font-semibold text-v3-primary">
+            <span className="inline-flex items-center rounded-full bg-v3-primary-light px-3 py-1 text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary">
               활성
             </span>
           }
@@ -955,15 +955,15 @@ export function MessageTenantApplicationSettings() {
 
             <div
               data-component="desktop_messages_sections_split-layout_detail-panel-4_duplicate-send-policy_preview"
-              className="rounded-[18px] border border-v3-border bg-white p-4"
+              className="rounded-[calc(18px*var(--glint-ui-scale,1))] border border-v3-border bg-white p-4"
             >
               <div className="flex items-start gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] bg-v3-primary-light text-v3-primary">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[calc(14px*var(--glint-ui-scale,1))] bg-v3-primary-light text-v3-primary">
                   <Clock3 className="h-4 w-4" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-[0.82rem] font-semibold text-v3-dark">중복 전송 확인</p>
-                  <p className="mt-1 text-[0.74rem] leading-5 text-v3-text-muted">
+                  <p className="text-[calc(0.82rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-dark">중복 전송 확인</p>
+                  <p className="mt-1 text-[calc(0.74rem*var(--glint-ui-text-scale,1))] leading-5 text-v3-text-muted">
                     최근 같은 내용의 메시지를 보낸 기록이 있으면, 발송 버튼을 누른 뒤 최근 전송 시각과 함께 재전송 여부를 확인합니다.
                   </p>
                 </div>
@@ -974,7 +974,7 @@ export function MessageTenantApplicationSettings() {
       ) : (
         <DetailPanel data-component="desktop_messages_sections_split-layout_detail-panel-5"
           avatar={
-            <div className="flex h-12 w-12 items-center justify-center rounded-[16px] bg-v3-primary-light text-v3-primary">
+            <div className="flex h-12 w-12 items-center justify-center rounded-[calc(16px*var(--glint-ui-scale,1))] bg-v3-primary-light text-v3-primary">
               <ShieldCheck className="h-5 w-5" />
             </div>
           }
@@ -982,7 +982,7 @@ export function MessageTenantApplicationSettings() {
           subtitle="메시지 발송 기능 사용을 위해 아래의 항목들을 확인 및 동의해 주세요."
           trailing={
             requestedAt ? (
-              <span className="inline-flex items-center rounded-full bg-v3-primary-light px-3 py-1 text-[0.72rem] font-semibold text-v3-primary">
+              <span className="inline-flex items-center rounded-full bg-v3-primary-light px-3 py-1 text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary">
                 접수 {requestedAt}
               </span>
             ) : undefined
@@ -991,25 +991,25 @@ export function MessageTenantApplicationSettings() {
           <div data-component="desktop_messages_sections_split-layout_detail-panel-5_tenant-form" className="space-y-5 pb-2">
             <div
               data-component="desktop_messages_sections_split-layout_detail-panel-5_tenant-form_card"
-              className="rounded-[18px] border border-v3-border bg-v3-dim-white/35 p-4"
+              className="rounded-[calc(18px*var(--glint-ui-scale,1))] border border-v3-border bg-v3-dim-white/35 p-4"
             >
               <div className="flex items-center gap-3">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] bg-white text-v3-primary shadow-sm">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[calc(14px*var(--glint-ui-scale,1))] bg-white text-v3-primary shadow-sm">
                   <Building2 className="h-5 w-5" />
                 </div>
                 <div className="min-w-0 flex h-11 items-center">
-                  <p className="text-[0.92rem] font-semibold leading-none text-v3-dark">{tenantName}</p>
+                  <p className="text-[calc(0.92rem*var(--glint-ui-text-scale,1))] font-semibold leading-none text-v3-dark">{tenantName}</p>
                 </div>
               </div>
             </div>
 
             <div
               data-component="desktop_messages_sections_split-layout_detail-panel-5_tenant-form_sender-info"
-              className="rounded-[18px] border border-v3-border bg-v3-dim-white/35 p-4"
+              className="rounded-[calc(18px*var(--glint-ui-scale,1))] border border-v3-border bg-v3-dim-white/35 p-4"
             >
-              <p className="text-[0.76rem] font-semibold text-v3-dark">발신번호</p>
-              <p className="mt-1 text-[1rem] font-semibold text-v3-primary">{UNIFIED_SENDER_PHONE}</p>
-              <p className="mt-1 text-[0.72rem] leading-5 text-v3-text-muted">
+              <p className="text-[calc(0.76rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-dark">발신번호</p>
+              <p className="mt-1 text-[calc(1rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary">{UNIFIED_SENDER_PHONE}</p>
+              <p className="mt-1 text-[calc(0.72rem*var(--glint-ui-text-scale,1))] leading-5 text-v3-text-muted">
                 모든 메시지는 사전 등록된 대표 발신번호 {UNIFIED_SENDER_PHONE} 으로 발송됩니다. 별도의 발신번호 입력이 필요하지 않습니다.
               </p>
             </div>
@@ -1024,7 +1024,7 @@ export function MessageTenantApplicationSettings() {
                       data-component={`desktop_messages_sections_split-layout_detail-panel-5_tenant-form_agreements_${policy.id}`}
                       data-selected={checked}
                       htmlFor={policy.id}
-                      className="block cursor-pointer rounded-[18px] px-4 py-3"
+                      className="block cursor-pointer rounded-[calc(18px*var(--glint-ui-scale,1))] px-4 py-3"
                     >
                       <div className="flex items-start gap-3">
                         <Checkbox
@@ -1034,12 +1034,12 @@ export function MessageTenantApplicationSettings() {
                           className="mt-0.5"
                         />
                         <div className="min-w-0 flex-1">
-                          <p className="text-[0.76rem] leading-5 text-v3-dark">{policy.text}</p>
+                          <p className="text-[calc(0.76rem*var(--glint-ui-text-scale,1))] leading-5 text-v3-dark">{policy.text}</p>
                           <a
                             href={policy.sourceHref}
                             target="_blank"
                             rel="noreferrer"
-                            className="mt-2 inline-flex items-center gap-1 text-[0.7rem] font-semibold text-v3-primary hover:underline"
+                            className="mt-2 inline-flex items-center gap-1 text-[calc(0.7rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary hover:underline"
                           >
                             {policy.sourceLabel}
                             <ExternalLink className="h-3.5 w-3.5" />
@@ -1057,7 +1057,7 @@ export function MessageTenantApplicationSettings() {
               type="button"
               onClick={handleSubmit}
               disabled={!canSubmit}
-              className="h-11 w-full rounded-[14px]"
+              className="h-11 w-full rounded-[calc(14px*var(--glint-ui-scale,1))]"
             >
               <Send className="h-4 w-4" />
               메시지 발송 신청하기
@@ -1066,13 +1066,13 @@ export function MessageTenantApplicationSettings() {
             {requestedAt ? (
               <div
                 data-component="desktop_messages_sections_split-layout_detail-panel-5_tenant-form_success"
-                className="rounded-[18px] border border-emerald-200 bg-emerald-50 px-4 py-3"
+                className="rounded-[calc(18px*var(--glint-ui-scale,1))] border border-emerald-200 bg-emerald-50 px-4 py-3"
               >
                 <div className="flex items-start gap-3">
                   <CheckCircle2 className="mt-0.5 h-4.5 w-4.5 text-emerald-600" />
                   <div>
-                    <p className="text-[0.78rem] font-semibold text-emerald-700">신청 접수 완료</p>
-                    <p className="mt-1 text-[0.72rem] leading-5 text-emerald-700/90">
+                    <p className="text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-semibold text-emerald-700">신청 접수 완료</p>
+                    <p className="mt-1 text-[calc(0.72rem*var(--glint-ui-text-scale,1))] leading-5 text-emerald-700/90">
                       {tenantName} 기준 신청이 접수되었습니다. 접수 시각: {requestedAt}
                     </p>
                   </div>

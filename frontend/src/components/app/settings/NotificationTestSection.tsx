@@ -36,7 +36,7 @@ export function NotificationTestSection() {
     <div data-component="desktop_settings_sections_notification-test" className="space-y-4">
       <div className="flex flex-col gap-4">
         <div className="flex min-w-0 flex-1 items-center gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-v3-primary-light text-v3-primary">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[calc(12px*var(--glint-ui-scale,1))] bg-v3-primary-light text-v3-primary">
             <Bell className="h-5 w-5" aria-hidden="true" />
           </div>
           <div className="min-w-0">
@@ -65,7 +65,7 @@ export function NotificationTestSection() {
         {result ? (
           <div
             role="status"
-            className="rounded-[12px] border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800"
+            className="rounded-[calc(12px*var(--glint-ui-scale,1))] border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800"
           >
             전송 완료: 성공 {result.sent}건, 실패 {result.failed}건
           </div>
@@ -74,7 +74,7 @@ export function NotificationTestSection() {
         {error ? (
           <div
             role="alert"
-            className="rounded-[12px] border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700"
+            className="rounded-[calc(12px*var(--glint-ui-scale,1))] border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700"
           >
             {error}
           </div>

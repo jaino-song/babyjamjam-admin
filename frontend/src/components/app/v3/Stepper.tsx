@@ -56,32 +56,32 @@ const SIZE_MAP: Record<
   sm: {
     root: "px-[calc(4px*var(--glint-ui-scale,1))] py-[calc(4px*var(--glint-ui-scale,1))]",
     circle: "w-[calc(24px*var(--glint-ui-scale,1))] h-[calc(24px*var(--glint-ui-scale,1))]",
-    font: "text-[calc(8.8px*var(--glint-ui-scale,1))]",
-    label: "text-[calc(8px*var(--glint-ui-scale,1))]",
+    font: "text-[calc(8.8px*var(--glint-ui-text-scale,1))]",
+    label: "text-[calc(8px*var(--glint-ui-text-scale,1))]",
     connector: "min-w-[calc(40px*var(--glint-ui-scale,1))] px-[calc(6px*var(--glint-ui-scale,1))]",
     connectorOffset: "mt-[calc(11px*var(--glint-ui-scale,1))]",
   },
   md: {
     root: "px-[calc(4px*var(--glint-ui-scale,1))] py-[calc(4px*var(--glint-ui-scale,1))]",
     circle: "w-[calc(32px*var(--glint-ui-scale,1))] h-[calc(32px*var(--glint-ui-scale,1))]",
-    font: "text-[calc(10.4px*var(--glint-ui-scale,1))]",
-    label: "text-[calc(9.6px*var(--glint-ui-scale,1))]",
+    font: "text-[calc(10.4px*var(--glint-ui-text-scale,1))]",
+    label: "text-[calc(9.6px*var(--glint-ui-text-scale,1))]",
     connector: "min-w-[calc(64px*var(--glint-ui-scale,1))] px-[calc(8px*var(--glint-ui-scale,1))]",
     connectorOffset: "mt-[calc(15px*var(--glint-ui-scale,1))]",
   },
   lg: {
     root: "px-[calc(4px*var(--glint-ui-scale,1))] py-[calc(4px*var(--glint-ui-scale,1))]",
     circle: "w-[calc(40px*var(--glint-ui-scale,1))] h-[calc(40px*var(--glint-ui-scale,1))]",
-    font: "text-[calc(12px*var(--glint-ui-scale,1))]",
-    label: "text-[calc(11.2px*var(--glint-ui-scale,1))]",
+    font: "text-[calc(12px*var(--glint-ui-text-scale,1))]",
+    label: "text-[calc(11.2px*var(--glint-ui-text-scale,1))]",
     connector: "min-w-[calc(80px*var(--glint-ui-scale,1))] px-[calc(10px*var(--glint-ui-scale,1))]",
     connectorOffset: "mt-[calc(19px*var(--glint-ui-scale,1))]",
   },
   fluid: {
     root: "px-[calc(4px*var(--glint-ui-scale,1))] py-[calc(4px*var(--glint-ui-scale,1))]",
     circle: "w-[calc(32px*var(--glint-ui-scale,1))] h-[calc(32px*var(--glint-ui-scale,1))]",
-    font: "text-[calc(10.4px*var(--glint-ui-scale,1))]",
-    label: "text-[calc(9.6px*var(--glint-ui-scale,1))]",
+    font: "text-[calc(10.4px*var(--glint-ui-text-scale,1))]",
+    label: "text-[calc(9.6px*var(--glint-ui-text-scale,1))]",
     connector: "min-w-[calc(64px*var(--glint-ui-scale,1))] px-[calc(8px*var(--glint-ui-scale,1))]",
     connectorOffset: "mt-[calc(15px*var(--glint-ui-scale,1))]",
   },
@@ -334,7 +334,7 @@ export function Stepper({
           ref={measurementRef}
           aria-hidden="true"
           className={cn(
-            "pointer-events-none invisible fixed -left-[9999px] top-0 flex items-start",
+            "pointer-events-none invisible fixed -left-[calc(9999px*var(--glint-ui-scale,1))] top-0 flex items-start",
             tokens.root,
             className,
           )}

@@ -922,7 +922,7 @@ export function MessagesHistoryPage() {
           <div
             data-component={`${HISTORY_SHEET_BASE}_screen_content`}
             data-slot="messages-content"
-            className="shell-content relative min-h-0 flex-1 flex-col gap-[calc(8px*var(--glint-ui-scale,1))] !overflow-hidden"
+            className="shell-content relative min-h-0 flex-1 flex-col gap-[8px] !overflow-hidden"
           >
             <MessageSectionNav
               data-component={`${HISTORY_SHEET_BASE}_screen_content_section-nav`}

@@ -1083,8 +1083,8 @@ describe("mobile message data pages (merged 발송 기록 screen)", () => {
     const detailHero = detailPaneElement.querySelector('[data-slot="detail-hero"]');
     expect(detailHero).toBeInTheDocument();
     expect(detailPaneElement.querySelector('[data-component$="_content_icon"]')).toHaveClass(
-      "h-[calc(46px*var(--glint-ui-scale,1))]",
-      "w-[calc(46px*var(--glint-ui-scale,1))]",
+      "h-[46px]",
+      "w-[46px]",
     );
     expect(detailPaneElement.querySelector('[data-component$="_content_status"]')).not.toBeInTheDocument();
     expect(detailPaneElement.querySelector('[data-slot="detail-pane-header-trailing"]')).toHaveTextContent("발송 성공");

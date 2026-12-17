@@ -40,7 +40,7 @@
 
   /* Categorical accents (was --v3-*) — each pairs with a -light tint */
   --green: hsl(137 34% 31%);
-  --green-light: hsl(137 60% 94%);
+  --green-light: hsl(137 40% 93%);
   --orange: hsl(34 100% 55%);
   --orange-light: hsl(34 100% 94%);
   --burgundy: hsl(355 36% 45%);           /* destructive actions */
@@ -56,7 +56,7 @@
   --success: hsl(142 76% 36%);
   --warning: hsl(38 92% 50%);
   --warning-deep: hsl(38 92% 35%);
-  --destructive: hsl(0 84% 60%);
+  --destructive: hsl(0 84.2% 60.2%);
   --info: hsl(217 91% 60%);
 
   /* StatusBadge variant triads (bg / border / fg) */
@@ -136,7 +136,7 @@
   --gold: hsl(45 100% 55%);
   --gold-light: hsl(45 40% 15%);
 
-  --destructive: hsl(0 63% 51%);
+  --destructive: hsl(0 62.8% 50.6%);
 
   --status-neutral-bg: hsl(220 15% 16%);
   --status-neutral-border: hsl(220 12% 24%);

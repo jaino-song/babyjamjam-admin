@@ -51,14 +51,14 @@ export function ServiceRecordStepHeader({
     >
       <h1
         data-component={`${dataComponent}_title`}
-        className="m-0 text-[calc(18px*var(--glint-ui-scale,1))] leading-[calc(28px*var(--glint-ui-scale,1))] font-bold tracking-tight"
+        className="m-0 text-[calc(18px*var(--glint-ui-text-scale,1))] leading-[calc(28px*var(--glint-ui-text-scale,1))] font-bold tracking-tight"
       >
         {title}
       </h1>
       {meta || crumbs ? (
         <div
           data-component={`${dataComponent}_meta-row`}
-          className="mt-0.5 flex items-center justify-between gap-[calc(12px*var(--glint-ui-scale,1))] text-[calc(14px*var(--glint-ui-scale,1))] leading-[calc(20px*var(--glint-ui-scale,1))]"
+          className="mt-0.5 flex items-center justify-between gap-[calc(12px*var(--glint-ui-scale,1))] text-[calc(14px*var(--glint-ui-text-scale,1))] leading-[calc(20px*var(--glint-ui-text-scale,1))]"
         >
           <div data-component={`${dataComponent}_meta-row_meta`} className="min-w-0 opacity-90">
             {meta}

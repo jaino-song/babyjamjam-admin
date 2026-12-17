@@ -52,7 +52,7 @@ function isoOf(year: number, month: number, day: number): string {
     return `${String(year).padStart(4, "0")}-${pad(month)}-${pad(day)}`;
 }
 
-const CELL_BASE = "relative flex aspect-[1/0.78] min-w-0 flex-col items-center justify-center rounded-[10px] border-[1.35px] p-0 text-xs font-bold leading-none";
+const CELL_BASE = "relative flex aspect-[1/0.78] min-w-0 flex-col items-center justify-center rounded-[calc(10px*var(--glint-ui-scale,1))] border-[1.35px] p-0 text-xs font-bold leading-none";
 
 const CELL_STYLE: Record<ServiceDayCellState, string> = {
     "before-start": "border-v3-border bg-v3-dim-white text-v3-text-muted/60",
@@ -105,7 +105,7 @@ export function ServiceDayCalendar({
                         type="button"
                         variant="neutral"
                         size="icon"
-                        className="h-8 w-8 rounded-[10px] after:hidden"
+                        className="h-8 w-8 rounded-[calc(10px*var(--glint-ui-scale,1))] after:hidden"
                         data-component={`${dataComponent}_header_nav_previous`}
                         aria-label={t(locale, `${TEXT}.prev-month`)}
                         disabled={!canGoPrevious}
@@ -117,7 +117,7 @@ export function ServiceDayCalendar({
                         type="button"
                         variant="neutral"
                         size="icon"
-                        className="h-8 w-8 rounded-[10px] after:hidden"
+                        className="h-8 w-8 rounded-[calc(10px*var(--glint-ui-scale,1))] after:hidden"
                         data-component={`${dataComponent}_header_nav_next`}
                         aria-label={t(locale, `${TEXT}.next-month`)}
                         disabled={!canGoNext}
@@ -134,7 +134,7 @@ export function ServiceDayCalendar({
                         key={weekday}
                         data-slot="weekday"
                         className={cn(
-                            "py-1 text-center text-[10.5px] font-extrabold text-v3-text-muted",
+                            "py-1 text-center text-[calc(10.5px*var(--glint-ui-text-scale,1))] font-extrabold text-v3-text-muted",
                             weekday === 0 && "text-v3-burgundy",
                             weekday === 6 && "text-v3-primary",
                         )}
@@ -175,13 +175,13 @@ export function ServiceDayCalendar({
                             onClick={() => onSelectDay(iso)}
                         >
                             {isSession && cell.order !== null ? (
-                                <span aria-hidden="true" className="absolute left-1.5 top-1 text-[8.5px] font-extrabold opacity-75 max-sm:hidden">
+                                <span aria-hidden="true" className="absolute left-1.5 top-1 text-[calc(8.5px*var(--glint-ui-text-scale,1))] font-extrabold opacity-75 max-sm:hidden">
                                     {cell.order}
                                 </span>
                             ) : null}
                             <span>{day}</span>
                             {cell.holiday ? (
-                                <small className="mt-0.5 text-[8.5px] font-extrabold leading-none">{t(locale, `${TEXT}.holiday-label`)}</small>
+                                <small className="mt-0.5 text-[calc(8.5px*var(--glint-ui-text-scale,1))] font-extrabold leading-none">{t(locale, `${TEXT}.holiday-label`)}</small>
                             ) : null}
                         </button>
                     );
@@ -190,7 +190,7 @@ export function ServiceDayCalendar({
 
             <div
                 data-component={`${dataComponent}_legend`}
-                className="mt-2 flex flex-wrap gap-3 text-[11px] font-bold text-v3-text-muted"
+                className="mt-2 flex flex-wrap gap-3 text-[calc(11px*var(--glint-ui-text-scale,1))] font-bold text-v3-text-muted"
             >
                 <span>
                     <i aria-hidden="true" className="mr-1.5 inline-block size-3 rounded bg-v3-primary align-[-2px]" />

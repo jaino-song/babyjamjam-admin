@@ -389,7 +389,7 @@ export function EmployeeDetailPanel({
                 avatar={(
                     <div
                         data-component={`${dataComponent}_employees-detail-avatar`}
-                        className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-[16px] shadow-lg ${getEmployeeAvatarClassName(openToNextWork)}`}
+                        className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-[calc(16px*var(--glint-ui-scale,1))] shadow-lg ${getEmployeeAvatarClassName(openToNextWork)}`}
                     >
                         <UserCheck className="h-5 w-5 shrink-0" aria-hidden="true" />
                     </div>
@@ -414,7 +414,7 @@ export function EmployeeDetailPanel({
                                 <MoreVertical className="h-5 w-5 text-v3-text-muted" aria-hidden="true" />
                             </Button>
                         </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="min-w-[140px]">
+                        <DropdownMenuContent align="end" className="min-w-[calc(140px*var(--glint-ui-scale,1))]">
                             <DropdownMenuItem onClick={() => onEdit(employee)} className="gap-2">
                                 수정
                             </DropdownMenuItem>

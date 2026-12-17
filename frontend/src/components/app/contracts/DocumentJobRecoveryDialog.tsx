@@ -220,7 +220,7 @@ function RoutedDocumentJobRecoveryDialog(props: RoutedDocumentJobRecoveryDialogP
       >
         {pending
           ? <LoadingState label="작업 불러오는 중" data-component={`${base}_loading`} className="min-h-24" size="sm" />
-          : <p data-component={`${base}_failure`} className="text-[calc(14px*var(--glint-ui-scale,1))] text-v3-text">{job?.documentKind === "service_record" ? SERVICE_RECORD_RECOVERY_COPY.recoveryUnsupported : unavailable ? COPY.unavailable : COPY.gone}</p>}
+          : <p data-component={`${base}_failure`} className="text-[calc(14px*var(--glint-ui-text-scale,1))] text-v3-text">{job?.documentKind === "service_record" ? SERVICE_RECORD_RECOVERY_COPY.recoveryUnsupported : unavailable ? COPY.unavailable : COPY.gone}</p>}
       </FormDialogShell>
     </Dialog>
   );
@@ -437,7 +437,7 @@ function LegacyDocumentJobRecoveryDialog({
 
     if (effectiveFailure) {
       return (
-        <p data-component={sub("failure")} className="text-[calc(14px*var(--glint-ui-scale,1))] text-v3-text">
+        <p data-component={sub("failure")} className="text-[calc(14px*var(--glint-ui-text-scale,1))] text-v3-text">
           {describeFailure(effectiveFailure, expiredCopy)}
         </p>
       );
@@ -445,7 +445,7 @@ function LegacyDocumentJobRecoveryDialog({
 
     if (job && recoveryKind === "verify_result") {
       return (
-        <p data-component={sub("verify-result")} className="text-[calc(14px*var(--glint-ui-scale,1))] text-v3-text">
+        <p data-component={sub("verify-result")} className="text-[calc(14px*var(--glint-ui-text-scale,1))] text-v3-text">
           자동 처리 중 응답이 끊겨 eformsign에 전송됐는지 확인하지 못했어요. 중복 전송을 막기 위해 다시 보내지 않아요.
         </p>
       );
@@ -454,11 +454,11 @@ function LegacyDocumentJobRecoveryDialog({
     if (job && resendInput) {
       return (
         <div data-component={sub("manual-send")} className="space-y-3">
-          <p className="text-[calc(14px*var(--glint-ui-scale,1))] text-v3-text">
+          <p className="text-[calc(14px*var(--glint-ui-text-scale,1))] text-v3-text">
             {jobType === "finalize_document" ? COPY.manualSendFinalize : COPY.manualSend}
           </p>
           {jobType === "create_document" ? (
-            <p className="text-[calc(14px*var(--glint-ui-scale,1))] text-v3-text">{COPY.manualSendFresh}</p>
+            <p className="text-[calc(14px*var(--glint-ui-text-scale,1))] text-v3-text">{COPY.manualSendFresh}</p>
           ) : null}
           <DocumentJobRecoverySummary data-component={sub("summary")} job={job} input={resendInput} />
         </div>

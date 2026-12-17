@@ -26,8 +26,8 @@ import { appendSafeReturnPath } from "@/lib/auth/safe-return-path";
 import { LinkVerificationStep } from "@/components/auth/link-verification-step";
 import { completeKakaoOnboarding, verifyKakaoLink } from "./actions";
 
-const PANEL_CLASS_NAME = "gap-5 !p-5 sm:!p-6 [&_[data-component='auth-kakao-onboarding-title']]:!text-[1.72rem] md:[&_[data-component='auth-kakao-onboarding-title']]:!text-[1.5rem] [&_[data-component='auth-kakao-onboarding-subtitle']]:!max-w-[34ch] [&_[data-component='auth-kakao-onboarding-subtitle']]:!text-[0.82rem] md:[&_[data-component='auth-kakao-onboarding-subtitle']]:!text-[0.76rem]";
-const PRIMARY_BUTTON_CLASS_NAME = "h-10 px-5 gap-1.5 text-[0.72rem] md:text-[0.77rem] font-bold";
+const PANEL_CLASS_NAME = "gap-5 !p-5 sm:!p-6 [&_[data-component='auth-kakao-onboarding-title']]:!text-[calc(1.72rem*var(--glint-ui-text-scale,1))] md:[&_[data-component='auth-kakao-onboarding-title']]:!text-[calc(1.5rem*var(--glint-ui-text-scale,1))] [&_[data-component='auth-kakao-onboarding-subtitle']]:!max-w-[34ch] [&_[data-component='auth-kakao-onboarding-subtitle']]:!text-[calc(0.82rem*var(--glint-ui-text-scale,1))] md:[&_[data-component='auth-kakao-onboarding-subtitle']]:!text-[calc(0.76rem*var(--glint-ui-text-scale,1))]";
+const PRIMARY_BUTTON_CLASS_NAME = "h-10 px-5 gap-1.5 text-[calc(0.72rem*var(--glint-ui-text-scale,1))] md:text-[calc(0.77rem*var(--glint-ui-text-scale,1))] font-bold";
 
 interface OnboardingFormProps {
     email?: string;
@@ -233,7 +233,7 @@ export function OnboardingForm({
             title={title}
             subtitle={subtitle}
             className={PANEL_CLASS_NAME}
-            contentClassName="gap-[18px]"
+            contentClassName="gap-[calc(18px*var(--glint-ui-scale,1))]"
         >
             {challenge ? <LinkVerificationStep data-component="desktop_auth_kakao-onboarding_link-verification" onRestart={() => setChallenge(null)} onVerify={async (code) => {
                 const result = await verifyKakaoLink(challenge, code);
@@ -248,7 +248,7 @@ export function OnboardingForm({
                 </div>
             )}
 
-            <form ref={formRef} onSubmit={handleSubmit} className="flex flex-col gap-[14px]" data-component="desktop_auth_kakao-onboarding_form">
+            <form ref={formRef} onSubmit={handleSubmit} className="flex flex-col gap-[calc(14px*var(--glint-ui-scale,1))]" data-component="desktop_auth_kakao-onboarding_form">
                 <FormField
                     label="이메일"
                     type="email"

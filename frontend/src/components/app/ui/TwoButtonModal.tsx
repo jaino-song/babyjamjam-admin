@@ -132,10 +132,10 @@ export function TwoButtonModal({
         className={cn(
           "flex flex-col",
           layer === "nested" && "z-[1010]",
-          size === "compact" && "aspect-[5/3] sm:max-w-[300px]",
-          size === "review" && "min-h-0 sm:max-w-[300px]",
-          size === "detail" && "min-h-0 sm:max-w-[420px]",
-          isQuestion && "min-h-[180px]",
+          size === "compact" && "aspect-[5/3] sm:max-w-[calc(300px*var(--glint-ui-scale,1))]",
+          size === "review" && "min-h-0 sm:max-w-[calc(300px*var(--glint-ui-scale,1))]",
+          size === "detail" && "min-h-0 sm:max-w-[calc(420px*var(--glint-ui-scale,1))]",
+          isQuestion && "min-h-[calc(180px*var(--glint-ui-scale,1))]",
         )}
       >
         <DialogHeader
@@ -150,7 +150,7 @@ export function TwoButtonModal({
             data-component={titleDataComponent ?? sub("title")}
             aria-label={titleAriaLabel}
             className={cn(
-              "break-keep [overflow-wrap:anywhere] text-center text-[calc(16px*var(--v3-ui-scale,1))] leading-[calc(24px*var(--v3-ui-scale,1))]",
+              "break-keep [overflow-wrap:anywhere] text-center text-[calc(16px*var(--glint-ui-text-scale,1))] leading-[calc(24px*var(--glint-ui-text-scale,1))]",
               isQuestion && "sr-only",
             )}
           >
@@ -159,7 +159,7 @@ export function TwoButtonModal({
           <DialogDescription
             data-component={descriptionDataComponent ?? sub("description")}
             className={cn(
-              "break-keep [overflow-wrap:anywhere] text-[calc(12px*var(--v3-ui-scale,1))] leading-[calc(20px*var(--v3-ui-scale,1))]",
+              "break-keep [overflow-wrap:anywhere] text-[calc(12px*var(--glint-ui-text-scale,1))] leading-[calc(20px*var(--glint-ui-text-scale,1))]",
               isQuestion
                 ? "my-auto py-5 text-center text-balance font-semibold text-v3-dark"
                 : "mt-0 text-left text-v3-text-muted",

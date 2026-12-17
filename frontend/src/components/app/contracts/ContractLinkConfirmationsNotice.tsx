@@ -55,7 +55,7 @@ export function ContractLinkConfirmationsNotice() {
                     <ul
                         data-component={`${BASE}_entries`}
                         data-slot="entries"
-                        className="max-h-[200px] space-y-1 overflow-y-auto"
+                        className="max-h-[calc(200px*var(--glint-ui-scale,1))] space-y-1 overflow-y-auto"
                     >
                         {(expanded ? entries : entries.slice(0, COLLAPSED_ENTRY_COUNT)).map((entry) => (
                             <li

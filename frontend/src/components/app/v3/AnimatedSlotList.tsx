@@ -143,7 +143,7 @@ export function AnimatedSlotList<T>({
                 "flex items-center gap-[calc(12px*var(--glint-ui-scale,1))] overflow-hidden text-left duration-200 [&>*:only-child]:w-full",
                 size === "compact"
                   ? "h-auto rounded-[calc(16px*var(--glint-ui-scale,1))] px-[calc(14px*var(--glint-ui-scale,1))] py-[calc(10px*var(--glint-ui-scale,1))]"
-                  : "h-[calc(94px*var(--glint-ui-scale,1))] rounded-[18px] p-[calc(16px*var(--glint-ui-scale,1))]",
+                  : "h-[calc(94px*var(--glint-ui-scale,1))] rounded-[calc(18px*var(--glint-ui-scale,1))] p-[calc(16px*var(--glint-ui-scale,1))]",
                 itemVariant === "job" && "hover:bg-v3-primary-light/55",
                 itemVariant === "job" && slotState.isEmphasized && "bg-v3-primary-light/20",
                 isInteractive && "cursor-pointer"

@@ -151,7 +151,7 @@ export function HolidaySettingsSection({ branchId, branchName }: HolidaySettings
             data-component={`${DATA_COMPONENT}_header_icon`}
             className="flex h-10 w-10 items-center justify-center rounded-xl bg-v3-burgundy/10"
           >
-            <CalendarDays size={20} className="text-v3-burgundy" />
+            <CalendarDays className="size-[calc(20px*var(--glint-ui-scale,1))] text-v3-burgundy" />
           </div>
           <div data-component={`${DATA_COMPONENT}_header_title-group`} className="min-w-0 flex-1">
             <h2 className="text-lg font-bold text-foreground">
@@ -159,7 +159,7 @@ export function HolidaySettingsSection({ branchId, branchName }: HolidaySettings
               {branchName ? (
                 <span
                   data-slot="holiday-branch-pill"
-                  className="ml-2 rounded-full bg-v3-primary-light px-2 py-0.5 align-middle text-[11px] font-semibold text-v3-primary"
+                  className="ml-2 rounded-full bg-v3-primary-light px-2 py-0.5 align-middle text-[calc(11px*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary"
                 >
                   {branchName}
                 </span>

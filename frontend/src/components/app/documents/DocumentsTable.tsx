@@ -243,7 +243,7 @@ export function DocumentsTable() {
                 key: "createdAt",
                 header: "등록일",
                 align: "center",
-                width: "110px",
+                width: "calc(110px*var(--glint-ui-scale,1))",
                 render: (row: DocumentRow) => (
                     <span className="text-sm text-muted-foreground">
                         {formatDate(row.raw.createdAt)}
@@ -257,7 +257,7 @@ export function DocumentsTable() {
                 key: "categoryId",
                 header: "카테고리",
                 align: "center",
-                width: "120px",
+                width: "calc(120px*var(--glint-ui-scale,1))",
                 render: (row: DocumentRow) => {
                     const category = categories.find((c) => c.id === row.raw.categoryId);
                     const label = getCategoryLabel(row.raw.categoryId, categories);
@@ -299,7 +299,7 @@ export function DocumentsTable() {
                 subtitle="문서 및 파일을 관리합니다"
                 sx={{ minHeight: "70vh", flexGrow: 1, width: "100%" }}
             >
-                <LoadingState label="문서를 불러오는 중" data-component="desktop_contracts_documents-table_loading" className="min-h-[400px]" />
+                <LoadingState label="문서를 불러오는 중" data-component="desktop_contracts_documents-table_loading" className="min-h-[calc(400px*var(--glint-ui-scale,1))]" />
             </ContentPaper>
         );
     }
@@ -343,7 +343,7 @@ export function DocumentsTable() {
                     emptyMessage="등록된 문서가 없습니다"
                     toolbarActions={(
                         <Button
-                            className="gap-2 w-[100px]"
+                            className="gap-2 w-[calc(100px*var(--glint-ui-scale,1))]"
                             onClick={() => setIsUploadOpen(true)}
                         >
                             <Plus className="h-4 w-4" />
@@ -358,7 +358,7 @@ export function DocumentsTable() {
                 open={isUploadOpen}
                 onOpenChange={handleUploadOpenChange}
             >
-                <DialogContent className="sm:max-w-[600px]">
+                <DialogContent className="sm:max-w-[calc(600px*var(--glint-ui-scale,1))]">
                     <DialogHeader>
                         <DialogTitle className="flex items-center gap-2">
                             <Upload className="h-5 w-5 text-primary" />

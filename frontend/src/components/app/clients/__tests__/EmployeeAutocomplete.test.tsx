@@ -1,8 +1,16 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+
+import { useGlintUiScaleRoot } from "@/components/app/v3/useGlintUiScale";
+import { PopoverContent } from "@/components/ui/popover";
 
 import { EmployeeAutocomplete } from "../EmployeeAutocomplete";
 import type { Employee } from "@/hooks/useEmployees";
 import { expectNoFieldMessageBelowControl, getFieldMessages } from "@/test-utils/field-message-slot";
+
+jest.mock("@/components/ui/popover", () => {
+  const actual = jest.requireActual<typeof import("@/components/ui/popover")>("@/components/ui/popover");
+  return { ...actual, PopoverContent: jest.fn(actual.PopoverContent) };
+});
 
 let mockEmployees: Employee[] = [];
 const mockSetPrefillName = jest.fn();
@@ -52,6 +60,43 @@ describe("EmployeeAutocomplete", () => {
     mockEmployees = [employee];
   });
 
+  it("updates the offset on resize while the popover stays open", () => {
+    const { innerWidth, outerWidth } = window;
+    const setWidth = (width: number, outer = width) => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+      Object.defineProperty(window, "outerWidth", { configurable: true, value: outer });
+    };
+
+    jest.useFakeTimers();
+    try {
+      setWidth(1280);
+      const root = renderHook(() => useGlintUiScaleRoot(true));
+      try {
+        render(<EmployeeAutocomplete value={null} onChange={jest.fn()} label="제공인력 1 성함" allowManualInput manualValue="" />);
+        const trigger = screen.getByRole("combobox", { name: "제공인력 1 성함" });
+        fireEvent.click(trigger);
+        expect(trigger).toHaveAttribute("aria-expanded", "true");
+
+        const offset = () => jest.mocked(PopoverContent).mock.lastCall?.[0].sideOffset;
+        expect(offset()).toBeCloseTo(-35.2);
+
+        setWidth(1440);
+        act(() => {
+          window.dispatchEvent(new Event("resize"));
+          jest.advanceTimersByTime(16);
+        });
+
+        expect(trigger).toHaveAttribute("aria-expanded", "true");
+        expect(offset()).toBeCloseTo(-39.6);
+      } finally {
+        root.unmount();
+      }
+    } finally {
+      setWidth(innerWidth, outerWidth);
+      jest.useRealTimers();
+    }
+  });
+
   it("refetches the provider list when the dropdown opens", async () => {
     render(
       <EmployeeAutocomplete
@@ -85,9 +130,7 @@ describe("EmployeeAutocomplete", () => {
     fireEvent.click(screen.getByRole("combobox", { name: "제공인력 1 성함" }));
 
     expect(await screen.findByText("일치하는 제공인력이 없습니다.")).toBeInTheDocument();
-    expect(document.querySelector('[data-component="desktop_clients_employee-autocomplete_dropdown"]')).toHaveClass(
-      "glint-ui-scale-scope",
-    );
+    expect(document.querySelector('[data-component="desktop_clients_employee-autocomplete_dropdown"]')).toBeInTheDocument();
     expect(screen.queryByText("김제공")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "수동 입력으로 진행" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "새 제공인력 등록" }));
@@ -154,7 +197,7 @@ describe("EmployeeAutocomplete", () => {
     const trigger = screen.getByRole("combobox", { name: "제공인력 1 성함" });
     expect(trigger).toHaveTextContent("홍길동");
     expect(trigger).toHaveClass("h-[calc(38px*var(--glint-ui-scale,1))]");
-    expect(trigger).toHaveClass("rounded-[12px]");
+    expect(trigger).toHaveClass("rounded-[calc(12px*var(--glint-ui-scale,1))]");
     expect(trigger).toHaveClass("border-[1.35px]");
   });
 

@@ -2203,7 +2203,7 @@ describe("ClientServiceRecordsTab", () => {
         expect(resendButton).toHaveAttribute("data-variant", "positive");
         expect(overviewCards[2]).not.toHaveTextContent("기존 링크가 그대로 전송됩니다.");
         expect(overviewCards[0].querySelector(`[data-component="${TEST_COMPONENT}_overview-grid_status-card_row"] > span`)).toHaveClass(
-            "text-[calc(12px*var(--glint-ui-scale,1))]",
+            "text-[calc(12px*var(--glint-ui-text-scale,1))]",
         );
         expect(overviewCards[0].querySelector('[data-slot="status-badge"]')).not.toBeInTheDocument();
         expect(
@@ -2226,14 +2226,14 @@ describe("ClientServiceRecordsTab", () => {
         expect(sessionValues.length).toBeGreaterThan(0);
         sessionValues.forEach((value) => {
             expect(value).toHaveClass(
-                "text-[calc(12px*var(--glint-ui-scale,1))]",
+                "text-[calc(12px*var(--glint-ui-text-scale,1))]",
                 "font-medium",
                 "text-v3-dark",
             );
         });
-        expect(within(sessionDetail!).getByText("이상없음")).not.toHaveClass("rounded-[8px]");
+        expect(within(sessionDetail!).getByText("이상없음")).not.toHaveClass("rounded-[calc(8px*var(--glint-ui-scale,1))]");
         expect(within(sessionDetail!).getByText("이상없음")).not.toHaveClass("bg-v3-dim-white");
-        expect(within(sessionDetail!).getByText("실시")).not.toHaveClass("rounded-[8px]");
+        expect(within(sessionDetail!).getByText("실시")).not.toHaveClass("rounded-[calc(8px*var(--glint-ui-scale,1))]");
         expect(within(sessionDetail!).getByText("실시")).not.toHaveClass("bg-v3-primary-light");
         expect(sessionDetail).not.toHaveTextContent("✓");
         expect(within(sessionDetail!).getByText("완료")).not.toHaveClass("text-v3-green");

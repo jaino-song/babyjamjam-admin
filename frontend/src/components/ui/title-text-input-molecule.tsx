@@ -96,7 +96,7 @@ export const TitleTextInputMolecule = React.forwardRef<
           <Label
             htmlFor={fieldId}
             className={cn(
-              "shrink-0 whitespace-nowrap text-[calc(12px*var(--glint-ui-scale,1))] font-semibold leading-[1.3] text-v3-text-muted",
+              "shrink-0 whitespace-nowrap text-[calc(12px*var(--glint-ui-text-scale,1))] font-semibold leading-[1.3] text-v3-text-muted",
               labelClassName,
             )}
           >
@@ -107,7 +107,7 @@ export const TitleTextInputMolecule = React.forwardRef<
             <div
               data-component={labelTrailingDataComponent}
               className={cn(
-                "flex min-h-[0.6875rem] shrink-0 items-center",
+                "flex min-h-[calc(0.6875rem*var(--glint-ui-scale,1))] shrink-0 items-center",
                 helperText ? FIELD_MESSAGE_LABEL_SLOT_CLASS_NAME : undefined,
                 labelTrailingClassName,
               )}

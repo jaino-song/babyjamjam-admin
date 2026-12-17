@@ -28,7 +28,6 @@ import { ROLES } from "@/lib/constants/roles";
 import { SidebarNotifications } from "@/components/app/v3/SidebarNotifications";
 import { SidebarAccountMenu } from "@/components/app/v3/SidebarAccountMenu";
 import { useConsultationInquiries } from "@/hooks/useConsultationInquiries";
-import { useGlintUiScaleStyle } from "./useGlintUiScale";
 
 interface NavItem {
   label: string;
@@ -90,7 +89,6 @@ export const V3Sidebar = () => {
   const locale = useLocale();
   const isOwner = user?.role === ROLES.owner;
   const isExcluded = isLayoutExcluded(pathname);
-  const scaledStyle = useGlintUiScaleStyle(!isExcluded);
   const [isNavScrolling, setIsNavScrolling] = React.useState(false);
   const scrollResetTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const consultationUnreadParams = React.useMemo(
@@ -167,10 +165,9 @@ export const V3Sidebar = () => {
 
   return (
     <aside
-      className="hidden md:flex flex-col fixed left-0 top-0 h-full w-[calc(min(20vw,240px)*var(--glint-ui-scale,1))] bg-white z-40 rounded-tr-[32px] rounded-br-[32px] shadow-v3 animate-v3-slide-right overflow-hidden"
+      className="hidden md:flex flex-col fixed left-0 top-0 h-full w-[calc(min(20vw,240px)*var(--glint-ui-scale,1))] bg-white z-40 rounded-tr-[calc(32px*var(--glint-ui-scale,1))] rounded-br-[calc(32px*var(--glint-ui-scale,1))] shadow-v3 animate-v3-slide-right overflow-hidden"
       aria-label="Sidebar Navigation"
       data-component="desktop_chrome_sidebar"
-      style={scaledStyle}
     >
       <div className="flex items-center justify-between gap-[calc(12px*var(--glint-ui-scale,1))] px-[calc(24px*var(--glint-ui-scale,1))] pt-[calc(32px*var(--glint-ui-scale,1))] pb-[calc(24px*var(--glint-ui-scale,1))]" data-component="desktop_chrome_sidebar_brand">
         <div className="flex min-w-0 items-center gap-[calc(12px*var(--glint-ui-scale,1))]">
@@ -178,11 +175,11 @@ export const V3Sidebar = () => {
             <Image src="/assets/logo.svg" alt="아가잼잼 로고" width={48} height={48} className="w-full h-full object-cover" />
           </div>
           <div className="min-w-0">
-            <span className="block truncate text-[calc(20px*var(--glint-ui-scale,1))] font-bold text-v3-primary tracking-tight">
+            <span className="block truncate text-[calc(20px*var(--glint-ui-text-scale,1))] font-bold text-v3-primary tracking-tight">
               아가잼잼
             </span>
             {user?.branchName && (
-              <span className="mt-[calc(2px*var(--glint-ui-scale,1))] block truncate text-[calc(11.52px*var(--glint-ui-scale,1))] font-medium leading-none text-v3-text-muted">
+              <span className="mt-[calc(2px*var(--glint-ui-scale,1))] block truncate text-[calc(11.52px*var(--glint-ui-text-scale,1))] font-medium leading-none text-v3-text-muted">
                 {user.branchName}
               </span>
             )}
@@ -199,7 +196,7 @@ export const V3Sidebar = () => {
       >
         {navSections.map((section, idx) => (
           <div key={section.title + idx}>
-            <h3 className="mb-[calc(8px*var(--glint-ui-scale,1))] px-[calc(16px*var(--glint-ui-scale,1))] text-[calc(10.4px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted uppercase tracking-[0.15em]">
+            <h3 className="mb-[calc(8px*var(--glint-ui-scale,1))] px-[calc(16px*var(--glint-ui-scale,1))] text-[calc(10.4px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted uppercase tracking-[0.15em]">
               {section.title}
             </h3>
             <ul className="space-y-[calc(4px*var(--glint-ui-scale,1))]">
@@ -226,7 +223,7 @@ export const V3Sidebar = () => {
                       className={iconClassName}
                       strokeWidth={2}
                     />
-                    <span className="pt-[calc(2px*var(--glint-ui-scale,1))] text-[calc(14px*var(--glint-ui-scale,1))] font-medium leading-none">
+                    <span className="pt-[calc(2px*var(--glint-ui-scale,1))] text-[calc(14px*var(--glint-ui-text-scale,1))] font-medium leading-none">
                       {item.label}
                     </span>
 
@@ -234,7 +231,7 @@ export const V3Sidebar = () => {
                       <span
                         data-component={`sidebar-nav-${itemName}-badge`}
                         className={`
-                          ml-auto inline-flex h-[calc(20px*var(--glint-ui-scale,1))] min-w-[calc(20px*var(--glint-ui-scale,1))] items-center justify-center rounded-full px-[calc(8px*var(--glint-ui-scale,1))] text-center text-[calc(10.4px*var(--glint-ui-scale,1))] font-bold leading-none
+                          ml-auto inline-flex h-[calc(20px*var(--glint-ui-scale,1))] min-w-[calc(20px*var(--glint-ui-scale,1))] items-center justify-center rounded-full px-[calc(8px*var(--glint-ui-scale,1))] text-center text-[calc(10.4px*var(--glint-ui-text-scale,1))] font-bold leading-none
                           bg-v3-burgundy text-white
                         `}
                       >

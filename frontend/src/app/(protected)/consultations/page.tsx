@@ -282,7 +282,7 @@ export default function ConsultationsPage() {
                             if (slotLoading) {
                                 return (
                                     <>
-                                        <Skeleton className="h-11 w-11 shrink-0 rounded-[14px] bg-v3-dim-white" />
+                                        <Skeleton className="h-11 w-11 shrink-0 rounded-[calc(14px*var(--glint-ui-scale,1))] bg-v3-dim-white" />
                                         <div data-component="desktop_consultations_page_split-layout_list-panel_consultations-list-item-skeleton-content" className="min-w-0 flex-1">
                                             <Skeleton className="mb-2 h-4 w-28 bg-v3-dim-white" />
                                             <Skeleton className="h-3 w-44 bg-v3-dim-white" />
@@ -321,7 +321,7 @@ export default function ConsultationsPage() {
                 {activeInquiry ? (
                     <DetailPanel data-component="desktop_consultations_page_split-layout_detail-panel"
                         avatar={
-                            <div data-component="desktop_consultations_page_split-layout_detail-panel_consultations-detail-avatar" className={cn("flex h-16 w-16 shrink-0 items-center justify-center rounded-[20px] shadow-lg", getConsultationAvatarClassName(activeInquiry.readAt))}>
+                            <div data-component="desktop_consultations_page_split-layout_detail-panel_consultations-detail-avatar" className={cn("flex h-16 w-16 shrink-0 items-center justify-center rounded-[calc(20px*var(--glint-ui-scale,1))] shadow-lg", getConsultationAvatarClassName(activeInquiry.readAt))}>
                                 <UserRound className="h-7 w-7" />
                             </div>
                         }
@@ -385,8 +385,8 @@ export default function ConsultationsPage() {
                                                 />
                                                 {previousConsultationDates.length > 0 ? (
                                                     <div data-component="desktop_consultations_page_detail-panel_info-card-2_consultations-phone-history" className="flex items-start gap-4 py-2.5 border-b border-v3-border last:border-b-0">
-                                                        <span className="shrink-0 text-[0.8rem] text-v3-text-muted">이전 상담</span>
-                                                        <span data-component="desktop_consultations_page_detail-panel_info-card-2_consultations-phone-history_values" className="ml-auto min-w-0 flex-1 text-[0.8rem] font-semibold text-v3-dark text-right">
+                                                        <span className="shrink-0 text-[calc(0.8rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">이전 상담</span>
+                                                        <span data-component="desktop_consultations_page_detail-panel_info-card-2_consultations-phone-history_values" className="ml-auto min-w-0 flex-1 text-[calc(0.8rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-dark text-right">
                                                             {previousConsultationDates.map((date) => (
                                                                 <span key={date} className="block">
                                                                     {date}

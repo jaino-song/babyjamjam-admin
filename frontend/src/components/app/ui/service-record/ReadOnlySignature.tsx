@@ -19,7 +19,7 @@ export interface ReadOnlySignatureProps {
 // The global border reset is in @layer base, so Tailwind utilities win.
 // Border colours keep `!` only as a harmless explicit override.
 const BOX_CLASS =
-  "h-[calc(150px*var(--glint-ui-scale,1))] overflow-hidden rounded-[12px] border-[1.5px] border-v3-border!";
+  "h-[calc(150px*var(--glint-ui-scale,1))] overflow-hidden rounded-[calc(12px*var(--glint-ui-scale,1))] border-[1.5px] border-v3-border!";
 
 /** A saved signature shown read-only: label row with one message, then the image box. */
 export function ReadOnlySignature({
@@ -45,7 +45,7 @@ export function ReadOnlySignature({
         <span
           data-component={`${dataComponent}_label`}
           data-slot="lab"
-          className="shrink-0 text-[calc(16px*var(--glint-ui-scale,1))] font-semibold leading-snug text-v3-text"
+          className="shrink-0 text-[calc(16px*var(--glint-ui-text-scale,1))] font-semibold leading-snug text-v3-text"
         >
           {label}
         </span>
@@ -56,7 +56,7 @@ export function ReadOnlySignature({
           data-tone="hint"
           aria-live="polite"
           title={message}
-          className="ml-auto h-[1lh] min-w-0 truncate text-right text-[calc(14px*var(--glint-ui-scale,1))] leading-[1.3] text-v3-text-muted"
+          className="ml-auto h-[1lh] min-w-0 truncate text-right text-[calc(14px*var(--glint-ui-text-scale,1))] leading-[1.3] text-v3-text-muted"
         >
           {message}
         </span>

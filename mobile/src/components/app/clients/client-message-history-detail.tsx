@@ -117,37 +117,37 @@ export function ClientMessageHistoryDetail({
       <section
         data-component={sub("head")}
         data-slot="detail-hero"
-        className="flex items-center gap-[calc(12px*var(--glint-ui-scale,1))]"
+        className="flex items-center gap-[12px]"
       >
         <div
-          className={`flex h-[calc(46px*var(--glint-ui-scale,1))] w-[calc(46px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-[calc(14px*var(--glint-ui-scale,1))] ${HERO_ICON_TONE_CLASS[view.statusTone]}`}
+          className={`flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-[14px] ${HERO_ICON_TONE_CLASS[view.statusTone]}`}
           data-component={sub("icon")}
           aria-hidden="true"
         >
           {isFailed ? (
             <CircleAlert
-              className="h-[calc(20px*var(--glint-ui-scale,1))] w-[calc(20px*var(--glint-ui-scale,1))]"
+              className="h-[20px] w-[20px]"
               strokeWidth={2.25}
             />
           ) : (
             <MessageCircle
-              className="h-[calc(20px*var(--glint-ui-scale,1))] w-[calc(20px*var(--glint-ui-scale,1))]"
+              className="h-[20px] w-[20px]"
               strokeWidth={2.25}
             />
           )}
         </div>
         <div
-          className="flex min-w-0 flex-1 flex-col gap-[calc(4px*var(--glint-ui-scale,1))]"
+          className="flex min-w-0 flex-1 flex-col gap-[4px]"
           data-component={sub("head-text")}
         >
           <h2
-            className="text-[calc(0.94rem*var(--glint-ui-scale,1))] font-bold leading-[calc(1.25rem*var(--glint-ui-scale,1))] text-v3-dark"
+            className="text-[0.94rem] font-bold leading-[1.25rem] text-v3-dark"
             data-component={sub("title")}
           >
             {view.title}
           </h2>
           <p
-            className="text-[calc(0.7rem*var(--glint-ui-scale,1))] leading-[calc(1.05rem*var(--glint-ui-scale,1))] text-v3-text-muted"
+            className="text-[0.7rem] leading-[1.05rem] text-v3-text-muted"
             data-component={sub("subtitle")}
           >
             {view.channelLabel} · {view.sentAtLabel}

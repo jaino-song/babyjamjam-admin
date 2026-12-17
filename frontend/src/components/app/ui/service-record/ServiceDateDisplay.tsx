@@ -46,7 +46,7 @@ export function ServiceDateDisplay({
         <div
           data-component={`${dataComponent}_chip`}
           data-slot="datechip"
-          className="inline-block min-w-0 rounded-full bg-v3-primary-light px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(4px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-scale,1))] font-bold text-v3-primary"
+          className="inline-block min-w-0 rounded-full bg-v3-primary-light px-[calc(12px*var(--glint-ui-scale,1))] py-[calc(4px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] font-bold text-v3-primary"
         >
           <span data-component={`${dataComponent}_chip_label`}>{label}</span>
           {" · "}

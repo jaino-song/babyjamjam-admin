@@ -15,7 +15,7 @@ function InfoRow({
   label,
   value,
   icon,
-  labelWidth = "w-[120px]",
+  labelWidth = "w-[calc(120px*var(--glint-ui-scale,1))]",
   className,
   ...props
 }: InfoRowProps) {

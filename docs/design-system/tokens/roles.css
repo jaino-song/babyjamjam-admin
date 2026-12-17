@@ -1,0 +1,51 @@
+/* Mirror of packages/shared/src/tokens/roles.css — design-token-parity-gate enforces equality. */
+:root {
+  --radius-checkbox: 4px;
+  --radius-chip: 8px;
+  --radius-control: 12px;
+  --radius-card: 16px;
+  --radius-card-elevated: 20px;
+  --radius-modal: 24px;
+
+  --text-badge: 10px;
+  --text-badge--line-height: 12px;
+  --text-badge--font-weight: 600;
+  --text-caption: 11px;
+  --text-caption--line-height: 16px;
+  --text-caption--font-weight: 400;
+  --text-label: 12px;
+  --text-label--line-height: 16px;
+  --text-label--font-weight: 600;
+  --text-body-sm: 13px;
+  --text-body-sm--line-height: 20px;
+  --text-body-sm--font-weight: 400;
+  --text-body: 14px;
+  --text-body--line-height: 20px;
+  --text-body--font-weight: 400;
+  --text-title-panel: 18px;
+  --text-title-panel--line-height: 26px;
+  --text-title-panel--font-weight: 700;
+  --text-title-detail: 20px;
+  --text-title-detail--line-height: 28px;
+  --text-title-detail--font-weight: 700;
+  --text-stat: 24px;
+  --text-stat--line-height: 32px;
+  --text-stat--font-weight: 700;
+  --text-title-page: 28px;
+  --text-title-page--line-height: 36px;
+  --text-title-page--font-weight: 700;
+  --text-input-touch: 16px;
+  --text-input-touch--line-height: 24px;
+  --text-input-touch--font-weight: 400;
+
+  --shadow-card: 0 4px 24px hsla(214, 50%, 20%, 0.06);
+  --shadow-hover: 0 12px 48px hsla(214, 50%, 20%, 0.12);
+  --shadow-float: 0 20px 60px hsla(214, 50%, 20%, 0.15);
+  --shadow-popover: 0 12px 36px hsla(214, 50%, 20%, 0.12);
+  --shadow-thumb: 0 1px 3px rgba(0, 0, 0, 0.2);
+  --shadow-content: 0 1px 8px rgba(31, 42, 61, 0.06);
+
+  --control-height-sm: 36px;
+  --control-height-md: 40px;
+  --control-height-touch: 44px;
+}

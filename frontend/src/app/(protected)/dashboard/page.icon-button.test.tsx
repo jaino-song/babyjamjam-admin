@@ -38,8 +38,8 @@ it("uses the shared 32px icon button with a 44px hit area for the customer menu"
     "h-[calc(32px*var(--glint-ui-scale,1))]",
     "w-[calc(32px*var(--glint-ui-scale,1))]",
     "relative", "after:absolute",
-    "after:h-[calc(44px*var(--glint-ui-scale,1))]",
-    "after:w-[calc(44px*var(--glint-ui-scale,1))]",
+    "after:h-[calc(44px*var(--glint-ui-touch-scale,1))]",
+    "after:w-[calc(44px*var(--glint-ui-touch-scale,1))]",
   );
   expect(trigger).not.toHaveClass("h-9");
   expect(trigger).not.toHaveClass("w-9");

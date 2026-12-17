@@ -242,7 +242,7 @@ describe("DocumentJobRecoveryDialog", () => {
       const view = renderRouted();
       expect(lookupSpy).not.toHaveBeenCalled();
       await clickButton(await button("다시 시도"));
-      expect(await screen.findByText(unavailableCopy)).toHaveClass("text-[calc(14px*var(--glint-ui-scale,1))]", "text-v3-text");
+      expect(await screen.findByText(unavailableCopy)).toHaveClass("text-[calc(14px*var(--glint-ui-text-scale,1))]", "text-v3-text");
       expect(screen.getByRole("button", { name: "다시 시도" })).toHaveAttribute("data-component", `${base}_retry-metadata`);
       lookupSpy.mockResolvedValueOnce(makeJobList({ requiresAttention: [metadataJob()] }));
       await clickButton(await button("다시 시도"));

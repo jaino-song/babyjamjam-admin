@@ -21,7 +21,8 @@
     "build": "pnpm -r --workspace-concurrency=1 build",
     "lint": "pnpm -r --workspace-concurrency=1 --if-present run lint",
     "lint:ui-architecture": "node packages/shared/scripts/ui-architecture-gate.mjs",
-    "lint:e2e-strings": "node packages/shared/scripts/e2e-string-drift-gate.mjs"
+    "lint:e2e-strings": "node packages/shared/scripts/e2e-string-drift-gate.mjs",
+    "lint:design-tokens": "node packages/shared/scripts/design-token-parity-gate.mjs"
   },
   "pnpm": {
     "overrides": {

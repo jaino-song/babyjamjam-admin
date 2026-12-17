@@ -77,7 +77,7 @@ export default function AllMenuPage() {
       <section
         data-component="desktop_all_menu_profile"
         className={cn(
-          "bg-white rounded-[28px] shadow-v3 p-5",
+          "bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-5",
           "border border-black/5",
           "opacity-0 animate-v3-slide-up"
         )}
@@ -104,16 +104,16 @@ export default function AllMenuPage() {
             ) : (
               <>
                 <div data-component="desktop_all_menu_profile_content_text_name-row" className="flex items-center gap-2">
-                  <p className="text-[1.05rem] font-extrabold text-v3-dark truncate">
+                  <p className="text-[calc(1.05rem*var(--glint-ui-text-scale,1))] font-extrabold text-v3-dark truncate">
                     {user?.name ?? "사용자"}
                   </p>
                   {user?.role && (
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-v3-primary-light text-v3-primary shrink-0">
+                    <span className="text-[calc(10px*var(--glint-ui-text-scale,1))] font-bold px-2 py-0.5 rounded-full bg-v3-primary-light text-v3-primary shrink-0">
                       {user.role}
                     </span>
                   )}
                 </div>
-                <p className="text-[0.8rem] text-v3-text-muted truncate">{user?.email ?? ""}</p>
+                <p className="text-[calc(0.8rem*var(--glint-ui-text-scale,1))] text-v3-text-muted truncate">{user?.email ?? ""}</p>
               </>
             )}
           </div>
@@ -121,7 +121,7 @@ export default function AllMenuPage() {
           <Link href="/settings" className="shrink-0">
             <Button
               variant="outline"
-              className="rounded-2xl border-v3-border text-[0.8rem] px-3"
+              className="rounded-2xl border-v3-border text-[calc(0.8rem*var(--glint-ui-text-scale,1))] px-3"
             >
               설정
             </Button>
@@ -131,7 +131,7 @@ export default function AllMenuPage() {
 
       <div
         data-component="desktop_all_menu_content"
-        className="bg-white rounded-tl-[28px] rounded-tr-[28px] -mx-4 p-4 opacity-0 animate-v3-slide-up"
+        className="bg-white rounded-tl-[calc(28px*var(--glint-ui-scale,1))] rounded-tr-[calc(28px*var(--glint-ui-scale,1))] -mx-4 p-4 opacity-0 animate-v3-slide-up"
         style={{ animationDelay: "0.1s", animationFillMode: "both" }}
       >
         <ShortcutGrid shortcuts={shortcuts} className="mb-4" />
@@ -174,13 +174,13 @@ export default function AllMenuPage() {
                     data-component="desktop_all_menu_content_nav_list_item"
                     className={cn(
                       "flex items-center gap-3 px-3 py-1",
-                      "rounded-[18px]",
+                      "rounded-[calc(18px*var(--glint-ui-scale,1))]",
                       "active:scale-[0.98] transition-all",
                       "opacity-0 animate-v3-pop-up"
                     )}
                     style={{ animationDelay: `${0.35 + idx * 0.04}s`, animationFillMode: "both" }}
                   >
-                    <div data-component="desktop_all_menu_content_nav_list_item_icon" className="w-11 h-11 rounded-[14px] bg-v3-dim-white flex items-center justify-center shrink-0">
+                    <div data-component="desktop_all_menu_content_nav_list_item_icon" className="w-11 h-11 rounded-[calc(14px*var(--glint-ui-scale,1))] bg-v3-dim-white flex items-center justify-center shrink-0">
                       <Icon className="w-5 h-5 text-v3-text-muted" strokeWidth={2.5} />
                     </div>
                     <div data-component="desktop_all_menu_content_nav_list_item_content" className="min-w-0 flex-1 flex items-center justify-between">

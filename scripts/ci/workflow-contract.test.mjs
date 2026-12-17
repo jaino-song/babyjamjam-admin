@@ -4,6 +4,8 @@ import { test } from "node:test";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { COMPONENT_GATES } from "./aggregate-gate.mjs";
+
 const WORKSPACE_ROOT = resolve(fileURLToPath(new URL(".", import.meta.url)), "../..");
 const BABY_CASE_KEYS_MIGRATION_NAME = "20261126010000_baby_case_keys";
 const MANUAL_BABY_CASE_KEYS_MIGRATION = `prisma/migrations/${BABY_CASE_KEYS_MIGRATION_NAME}/migration.sql`;
@@ -131,6 +133,13 @@ function assertHasPath(workflow, path, fileName) {
     }
 }
 
+function triggerPaths(workflow, trigger, fileName) {
+    const paths = triggerBlock(workflow, trigger, fileName)
+        .match(/^    paths:\s*\n((?:^      - [^\n]+\n?)+)/m);
+    assert.ok(paths, `${fileName} ${trigger} must define paths`);
+    return Array.from(paths[1].matchAll(/^      - (['"]?)([^'"\n]+)\1$/gm), (match) => match[2]);
+}
+
 function assertUsesPinnedActions(workflow, fileName) {
     const actionLines = workflow.split("\n").filter((line) => line.includes(" uses:") || line.trimStart().startsWith("uses:"));
     assert.ok(actionLines.length > 0, `${fileName} must use setup actions`);
@@ -191,6 +200,28 @@ test("shared contract gate covers the package and all three consumers", async ()
     assert.match(workflow, /run: pnpm --filter @babyjamjam\/shared test/);
     assert.doesNotMatch(workflow, /continue-on-error:/, "shared tests must remain a truthful gate");
     assertUsesPinnedActions(workflow, "shared-contracts-ci.yml");
+});
+
+test("Shared Contracts workflow and aggregate select the same paths including design-system docs", async () => {
+    const fileName = "shared-contracts-ci.yml";
+    const workflow = await readWorkflow(fileName);
+    const push = triggerPaths(workflow, "push", fileName);
+    const pullRequest = triggerPaths(workflow, "pull_request", fileName);
+    assert.deepEqual(pullRequest, push, "Shared Contracts push and pull_request paths must match");
+    assert.ok(push.includes("docs/design-system/**"), "Shared Contracts must select design-system docs");
+
+    const aggregate = COMPONENT_GATES.find(({ workflow }) => workflow === "Shared Contracts CI");
+    assert.deepEqual(aggregate?.paths, push, "Shared Contracts aggregate paths must match the workflow");
+});
+
+test("Shared Contracts runs design-token lint after the shared package tests", async () => {
+    const fileName = "shared-contracts-ci.yml";
+    const jobId = "shared-contracts";
+    const workflow = await readWorkflow(fileName);
+    const steps = stepBlocks(jobBlock(workflow, jobId, fileName), jobId, fileName);
+    const sharedTests = steps.findIndex((step) => step.includes("        run: pnpm --filter @babyjamjam/shared test"));
+    const tokenLint = steps.findIndex((step) => step.includes("        run: pnpm lint:design-tokens"));
+    assert.ok(sharedTests >= 0 && tokenLint > sharedTests, "Design-token lint must run after the shared package tests");
 });
 
 test("full-flow gate invokes only the local stubbed harness with bounded runtime", async () => {

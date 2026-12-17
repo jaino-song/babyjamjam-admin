@@ -54,7 +54,7 @@ describe("AgentActionApprovalCard", () => {
         const card = screen.getByLabelText("처리된 작업 제안");
         expect(card).toHaveClass("border", "rounded-lg", "!shadow-sm", "border-border", "bg-card", "text-card-foreground");
         expect(card).not.toHaveClass("border-0");
-        expect(card).not.toHaveClass("rounded-[16px]");
+        expect(card).not.toHaveClass("rounded-[calc(16px*var(--glint-ui-scale,1))]");
     });
 
     it("renders the contact node directly under the summary", () => {

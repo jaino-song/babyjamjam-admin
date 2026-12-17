@@ -10,6 +10,7 @@ on:
       - 'frontend/**'
       - 'mobile/**'
       - 'backend/**'
+      - 'docs/design-system/**'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
@@ -23,6 +24,7 @@ on:
       - 'frontend/**'
       - 'mobile/**'
       - 'backend/**'
+      - 'docs/design-system/**'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
@@ -68,3 +70,6 @@ jobs:
         run: pnpm --filter @babyjamjam/shared test
         env:
           CI: true
+
+      - name: Design token parity gate
+        run: pnpm lint:design-tokens

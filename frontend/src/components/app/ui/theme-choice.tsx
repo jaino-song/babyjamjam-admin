@@ -31,14 +31,14 @@ export function ThemeChoice({ "data-component": base }: { "data-component"?: str
                 data-component={sub(`${theme.id}_icon`)}
                 className={`flex h-12 w-12 items-center justify-center rounded-full ${isSelected ? "bg-v3-primary/10" : "bg-muted/50"}`}
               >
-                <Icon size={24} className={isSelected ? "text-v3-primary" : "text-muted-foreground"} />
+                <Icon className={`size-[calc(24px*var(--glint-ui-scale,1))] ${isSelected ? "text-v3-primary" : "text-muted-foreground"}`} />
               </div>
               <div data-component={sub(`${theme.id}_text`)} className="text-center">
                 <p className="text-sm font-medium">{theme.label}</p>
                 <p className="mt-0.5 text-xs text-muted-foreground">{theme.description}</p>
               </div>
               {!isSelected && (
-                <span className="absolute right-2 top-2 rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">준비 중</span>
+                <span className="absolute right-2 top-2 rounded-full bg-muted px-2 py-0.5 text-[calc(10px*var(--glint-ui-text-scale,1))] text-muted-foreground">준비 중</span>
               )}
             </button>
           </SelectableItemFrame>

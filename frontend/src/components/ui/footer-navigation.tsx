@@ -68,7 +68,7 @@ export function FooterNavigation({
         "mt-auto items-center gap-3 border-t border-v3-border pt-3",
         hasPositionLabel ? "grid grid-cols-[1fr_auto_1fr]" : "flex justify-between",
         stickyOnMobile &&
-          "sticky bottom-0 bg-white rounded-b-[28px] shadow-[0_-4px_20px_hsla(214,50%,20%,0.06)]",
+          "sticky bottom-0 bg-white rounded-b-[calc(28px*var(--glint-ui-scale,1))] shadow-[0_-4px_20px_hsla(214,50%,20%,0.06)]",
         className,
       )}
     >
@@ -89,7 +89,7 @@ export function FooterNavigation({
         <div
           data-component={positionDataComponent}
           className={cn(
-            "justify-self-center text-[0.72rem] font-semibold text-v3-text-muted md:text-[0.77rem]",
+            "justify-self-center text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted md:text-[calc(0.77rem*var(--glint-ui-text-scale,1))]",
             positionClassName,
           )}
         >

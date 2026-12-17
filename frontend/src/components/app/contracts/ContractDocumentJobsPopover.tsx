@@ -305,7 +305,7 @@ export function ContractDocumentJobsPopover({
           data-slot="document-jobs-popover"
           data-source-component={SOURCE_COMPONENT}
           className={cn(
-            "!z-[60] max-h-[85dvh] gap-0 overflow-hidden rounded-t-[28px] border-b-0 p-0 pb-[env(safe-area-inset-bottom)]",
+            "!z-[60] max-h-[85dvh] gap-0 overflow-hidden rounded-t-[calc(28px*var(--glint-ui-scale,1))] border-b-0 p-0 pb-[env(safe-area-inset-bottom)]",
             className,
           )}
           onEscapeKeyDown={event => { if (interactionPaused) event.preventDefault(); else panes.current?.onEscapeKeyDown(event); }}

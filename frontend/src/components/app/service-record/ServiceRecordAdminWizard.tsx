@@ -1272,7 +1272,7 @@ export function ServiceRecordAdminWizard({
                         },
                         serviceDateEditor: ({ "data-component": component, disabled, onOpen }) => (
                             <Button data-component={component} data-slot="sec-edit" type="button" variant="ghost" size="sm"
-                                className="h-[calc(32px*var(--glint-ui-scale,1))] min-h-[calc(32px*var(--glint-ui-scale,1))] rounded-[6px] border-0 px-[calc(4px*var(--glint-ui-scale,1))] text-[calc(14px*var(--glint-ui-scale,1))] leading-[calc(20px*var(--glint-ui-scale,1))] font-bold text-v3-primary"
+                                className="h-[calc(32px*var(--glint-ui-scale,1))] min-h-[calc(32px*var(--glint-ui-scale,1))] rounded-[calc(6px*var(--glint-ui-scale,1))] border-0 px-[calc(4px*var(--glint-ui-scale,1))] text-[calc(14px*var(--glint-ui-text-scale,1))] leading-[calc(20px*var(--glint-ui-text-scale,1))] font-bold text-v3-primary"
                                 disabled={disabled || !calendarReady || Boolean(baseView.scheduleProjectionBlockingReasons.length)} aria-label="제공일 수정" onClick={onOpen}>수정</Button>
                         ),
                         adminSessionAction: ({ hasInvalidNumericAnswers: slotHasInvalidNumericAnswers }) => (
@@ -1318,13 +1318,13 @@ export function ServiceRecordAdminWizard({
                 <FormDialogShell mobileSheet size="compact" title="뒷 회차들도 변경할까요?"
                     description="변경한 서비스 제공일에 맞춰 뒷 회차들도 함께 변경할지 확인합니다."
                     data-component={`${ADMIN_WIZARD_COMPONENT}_date-follow-modal`}
-                    footerClassName="grid grid-cols-2 gap-2.5 px-[22px] pb-[max(22px,env(safe-area-inset-bottom))]"
+                    footerClassName="grid grid-cols-2 gap-2.5 px-[calc(22px*var(--glint-ui-scale,1))] pb-[max(22px,env(safe-area-inset-bottom))]"
                     footer={<>
-                        <Button type="button" variant="neutral" className="h-[52px] rounded-xl text-base"
+                        <Button type="button" variant="neutral" className="h-[calc(52px*var(--glint-ui-scale,1))] rounded-xl text-base"
                             disabled={!followPrompt?.canKeep}
                             data-component={`${ADMIN_WIZARD_COMPONENT}_date-follow-modal_actions_keep`}
                             onClick={() => { if (!followPrompt) return; const applied = applyDate(followPrompt.date, false); setFollowPrompt(null); if (!applied) setDateDialogOpen(true); }}>그대로 두기</Button>
-                        <Button type="button" variant="positive" className="h-[52px] rounded-xl text-base"
+                        <Button type="button" variant="positive" className="h-[calc(52px*var(--glint-ui-scale,1))] rounded-xl text-base"
                             disabled={!followPrompt?.canShift}
                             data-component={`${ADMIN_WIZARD_COMPONENT}_date-follow-modal_actions_apply`}
                             onClick={() => { if (!followPrompt) return; const applied = applyDate(followPrompt.date, true); setFollowPrompt(null); if (!applied) setDateDialogOpen(true); }}>변경하기</Button>
@@ -1361,9 +1361,9 @@ export function ServiceRecordAdminWizard({
                 <FormDialogShell mobileSheet size="compact" showCloseButton={false} title="새로운 수정 사항이 있어서 새로고침이 필요해요"
                     description="다른 곳에서 이 기록이 수정되었어요. 최신 내용을 불러온 뒤 다시 수정해 주세요."
                     data-component={`${ADMIN_WIZARD_COMPONENT}_refresh-modal`}
-                    footerClassName="grid grid-cols-1 gap-2.5 px-[22px] pb-[max(22px,env(safe-area-inset-bottom))]"
+                    footerClassName="grid grid-cols-1 gap-2.5 px-[calc(22px*var(--glint-ui-scale,1))] pb-[max(22px,env(safe-area-inset-bottom))]"
                     footer={(
-                        <Button type="button" variant="positive" className="h-[52px] rounded-xl text-base" disabled={busy}
+                        <Button type="button" variant="positive" className="h-[calc(52px*var(--glint-ui-scale,1))] rounded-xl text-base" disabled={busy}
                             data-component={`${ADMIN_WIZARD_COMPONENT}_refresh-modal_actions_confirm`}
                             onClick={() => void acceptRefresh()}>확인</Button>
                     )}>

@@ -31,7 +31,7 @@ export function HeroBanner({
     <div
       data-component="desktop_dashboard_hero"
       className={cn(
-        "relative overflow-hidden rounded-[24px] p-8",
+        "relative overflow-hidden rounded-[calc(24px*var(--glint-ui-scale,1))] p-8",
         "bg-gradient-to-br from-primary via-primary to-accent",
         "shadow-[var(--shadow-v3)] hover:shadow-[var(--shadow-v3-hover)] transition-all duration-300",
         "opacity-0 animate-fade-in"

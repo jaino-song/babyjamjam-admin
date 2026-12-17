@@ -3,7 +3,8 @@ import {
   getGlintUiScaleForViewport,
   getGlintUiScaleForWindow,
   getUnzoomedViewportWidth,
-  useGlintUiScaleStyle,
+  useGlintUiScaleRoot,
+  useGlintUiScaleValue,
 } from "../useGlintUiScale";
 
 describe("Glint UI Scale", () => {
@@ -97,109 +98,120 @@ describe("Glint UI Scale", () => {
     );
   });
 
-  it("starts with the CSS fallback and hydrates to the same width-based value", () => {
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
-    Object.defineProperty(window, "outerWidth", { configurable: true, value: 1440 });
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
-    const queuedFrames: FrameRequestCallback[] = [];
-    const requestFrameSpy = jest
-      .spyOn(window, "requestAnimationFrame")
-      .mockImplementation((callback) => {
-        queuedFrames.push(callback);
-        return queuedFrames.length;
-      });
-    const cancelFrameSpy = jest
-      .spyOn(window, "cancelAnimationFrame")
-      .mockImplementation(() => undefined);
+  describe("root scale", () => {
+    const rootStyle = document.documentElement.style;
+    const readScale = () => rootStyle.getPropertyValue("--glint-ui-scale");
 
-    try {
-      const { result } = renderHook(() => useGlintUiScaleStyle(true));
-
-      expect(result.current?.["--glint-ui-scale"]).toBe(
-        "var(--glint-ui-viewport-scale, 1)",
-      );
-
-      act(() => {
-        queuedFrames.splice(0).forEach((callback) => callback(0));
-      });
-
-      expect(result.current?.["--glint-ui-scale"]).toBe("0.9");
-    } finally {
-      requestFrameSpy.mockRestore();
-      cancelFrameSpy.mockRestore();
+    function setWidth(innerWidth: number, outerWidth = innerWidth) {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: innerWidth });
+      Object.defineProperty(window, "outerWidth", { configurable: true, value: outerWidth });
     }
-  });
 
-  it("does not resize the scale when only the viewport height changes", () => {
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
-    Object.defineProperty(window, "outerWidth", { configurable: true, value: 1280 });
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 720 });
-    const queuedFrames: FrameRequestCallback[] = [];
-    const requestFrameSpy = jest
-      .spyOn(window, "requestAnimationFrame")
-      .mockImplementation((callback) => {
-        queuedFrames.push(callback);
-        return queuedFrames.length;
-      });
-    const cancelFrameSpy = jest
-      .spyOn(window, "cancelAnimationFrame")
-      .mockImplementation(() => undefined);
+    beforeEach(() => {
+      setWidth(1280);
+      jest.useFakeTimers();
+    });
 
-    try {
-      const { result } = renderHook(() => useGlintUiScaleStyle(true));
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    function resize(target: EventTarget = window) {
       act(() => {
-        queuedFrames.splice(0).forEach((callback) => callback(0));
+        target.dispatchEvent(new Event("resize"));
+        jest.advanceTimersByTime(16);
       });
-      expect(result.current?.["--glint-ui-scale"]).toBe("0.8");
+    }
+
+    it("writes the root scale immediately and updates it on the next frame after resize", () => {
+      renderHook(() => useGlintUiScaleRoot(true));
+      expect(readScale()).toBe("0.8");
+
+      setWidth(1440);
+      act(() => window.dispatchEvent(new Event("resize")));
+      expect(readScale()).toBe("0.8");
+      act(() => jest.advanceTimersByTime(16));
+      expect(readScale()).toBe("0.9");
+    });
+
+    it("writes only while enabled and removes the scale on disable and unmount", () => {
+      const { rerender, unmount } = renderHook(({ enabled }) => useGlintUiScaleRoot(enabled), {
+        initialProps: { enabled: false },
+      });
+
+      resize();
+      expect(readScale()).toBe("");
+
+      rerender({ enabled: true });
+      expect(readScale()).toBe("0.8");
+      act(() => window.dispatchEvent(new Event("resize")));
+      rerender({ enabled: false });
+      expect(readScale()).toBe("");
+      setWidth(1440);
+      resize();
+      expect(readScale()).toBe("");
+
+      rerender({ enabled: true });
+      expect(readScale()).toBe("0.9");
+      unmount();
+      expect(readScale()).toBe("");
+    });
+
+    it("publishes the written scale to a separately mounted subscriber", () => {
+      const { result } = renderHook(() => useGlintUiScaleValue());
+      expect(result.current).toBe(1);
+
+      const { unmount } = renderHook(() => useGlintUiScaleRoot(true));
+      expect(result.current).toBe(0.8);
+
+      setWidth(1440);
+      resize();
+      expect(result.current).toBe(0.9);
+
+      unmount();
+      expect(result.current).toBe(1);
+    });
+
+    it("updates on visual viewport resize", () => {
+      const viewport = new EventTarget();
+      const originalViewport = Object.getOwnPropertyDescriptor(window, "visualViewport");
+      Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
+
+      try {
+        const { unmount } = renderHook(() => useGlintUiScaleRoot(true));
+        setWidth(1440);
+        resize(viewport);
+        expect(readScale()).toBe("0.9");
+        unmount();
+        resize(viewport);
+        expect(readScale()).toBe("");
+      } finally {
+        if (originalViewport) {
+          Object.defineProperty(window, "visualViewport", originalViewport);
+        } else {
+          Reflect.deleteProperty(window, "visualViewport");
+        }
+      }
+    });
+
+    it("does not resize the scale when only the viewport height changes", () => {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 720 });
+      renderHook(() => useGlintUiScaleRoot(true));
+      expect(readScale()).toBe("0.8");
 
       Object.defineProperty(window, "innerHeight", { configurable: true, value: 420 });
-      act(() => {
-        window.dispatchEvent(new Event("resize"));
-        queuedFrames.splice(0).forEach((callback) => callback(0));
-      });
+      resize();
+      expect(readScale()).toBe("0.8");
+    });
 
-      expect(result.current?.["--glint-ui-scale"]).toBe("0.8");
-    } finally {
-      requestFrameSpy.mockRestore();
-      cancelFrameSpy.mockRestore();
-    }
-  });
+    it("keeps the scale when browser zoom narrows the page", () => {
+      setWidth(1440);
+      renderHook(() => useGlintUiScaleRoot(true));
+      expect(readScale()).toBe("0.9");
 
-  it("keeps the scale when browser zoom narrows the page, so zoom enlarges the UI", () => {
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
-    Object.defineProperty(window, "outerWidth", { configurable: true, value: 1440 });
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
-    Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1 });
-    const queuedFrames: FrameRequestCallback[] = [];
-    const requestFrameSpy = jest
-      .spyOn(window, "requestAnimationFrame")
-      .mockImplementation((callback) => {
-        queuedFrames.push(callback);
-        return queuedFrames.length;
-      });
-    const cancelFrameSpy = jest
-      .spyOn(window, "cancelAnimationFrame")
-      .mockImplementation(() => undefined);
-
-    try {
-      const { result } = renderHook(() => useGlintUiScaleStyle(true));
-      act(() => {
-        queuedFrames.splice(0).forEach((callback) => callback(0));
-      });
-      expect(result.current?.["--glint-ui-scale"]).toBe("0.9");
-
-      // 125% zoom: the page is 1152 CSS px wide inside the same 1440px window.
-      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1152 });
-      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1.25 });
-      act(() => {
-        window.dispatchEvent(new Event("resize"));
-        queuedFrames.splice(0).forEach((callback) => callback(0));
-      });
-
-      expect(result.current?.["--glint-ui-scale"]).toBe("0.9");
-    } finally {
-      requestFrameSpy.mockRestore();
-      cancelFrameSpy.mockRestore();
-    }
+      setWidth(1152, 1440);
+      resize();
+      expect(readScale()).toBe("0.9");
+    });
   });
 });

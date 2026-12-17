@@ -27,7 +27,7 @@ describe("TemplatePreview", () => {
             background: "#fff",
             border: "1px solid #818b98",
             boxShadow: "none",
-            borderRadius: "16px",
+            borderRadius: "calc(16px*var(--glint-ui-scale,1))",
         });
     });
 });

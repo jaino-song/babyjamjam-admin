@@ -210,14 +210,14 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
       <Block name="desktop_stats-traffic_page_trend">
         <div
           data-component="desktop_stats-traffic_page_trend_card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-4">
-            <h3 className="text-[0.95rem] font-bold text-v3-text">조회수 · 방문자 추이 ({statsPeriodLabel(period)})</h3>
-            <span className="text-[0.6rem] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 bg-purple-100 text-purple-700">
+            <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">조회수 · 방문자 추이 ({statsPeriodLabel(period)})</h3>
+            <span className="text-[calc(0.6rem*var(--glint-ui-text-scale,1))] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 bg-purple-100 text-purple-700">
               PostHog
             </span>
-            <div className="ml-auto flex gap-3 text-[0.7rem]">
+            <div className="ml-auto flex gap-3 text-[calc(0.7rem*var(--glint-ui-text-scale,1))]">
               <span className="flex items-center gap-1.5">
                 <span className="inline-block w-3 h-0.5 bg-v3-primary" />
                 조회수
@@ -233,7 +233,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
           ) : trend === null ? (
             <Skeleton data-component="desktop_stats-traffic_page_trend_card_skeleton" className="h-32 w-full" />
           ) : selectedRange.every((point) => point.pv === 0) ? (
-            <p className="text-center py-10 text-[0.85rem] text-v3-text-muted">
+            <p className="text-center py-10 text-[calc(0.85rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">
               {statsPeriodLabel(period)} 트래픽 데이터가 없어요.
             </p>
           ) : (
@@ -306,11 +306,11 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
       >
         <div
           data-component="desktop_stats-traffic_page_pages-sources_top-pages-card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-3">
-            <h3 className="text-[0.95rem] font-bold text-v3-text">인기 페이지</h3>
-            <span className="text-[0.6rem] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 bg-purple-100 text-purple-700">
+            <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">인기 페이지</h3>
+            <span className="text-[calc(0.6rem*var(--glint-ui-text-scale,1))] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 bg-purple-100 text-purple-700">
               PostHog
             </span>
           </header>
@@ -319,15 +319,15 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
           ) : topPages === null ? (
             <Skeleton data-component="desktop_stats-traffic_page_pages-sources_top-pages-card_skeleton" className="h-32 w-full" />
           ) : topPages.length === 0 ? (
-            <p className="text-center py-6 text-[0.85rem] text-v3-text-muted">데이터 없음</p>
+            <p className="text-center py-6 text-[calc(0.85rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">데이터 없음</p>
           ) : (
-            <table className="w-full text-[0.82rem]">
+            <table className="w-full text-[calc(0.82rem*var(--glint-ui-text-scale,1))]">
               <thead>
                 <tr className="bg-v3-dim-white border-b border-v3-border">
-                  <th className="text-left font-semibold uppercase tracking-wider text-[0.65rem] text-v3-text-muted px-3 py-2.5">경로</th>
-                  <th className="text-right font-semibold uppercase tracking-wider text-[0.65rem] text-v3-text-muted px-3 py-2.5">조회수</th>
-                  <th className="text-right font-semibold uppercase tracking-wider text-[0.65rem] text-v3-text-muted px-3 py-2.5">방문자</th>
-                  <th className="text-right font-semibold uppercase tracking-wider text-[0.65rem] text-v3-text-muted px-3 py-2.5">비중</th>
+                  <th className="text-left font-semibold uppercase tracking-wider text-[calc(0.65rem*var(--glint-ui-text-scale,1))] text-v3-text-muted px-3 py-2.5">경로</th>
+                  <th className="text-right font-semibold uppercase tracking-wider text-[calc(0.65rem*var(--glint-ui-text-scale,1))] text-v3-text-muted px-3 py-2.5">조회수</th>
+                  <th className="text-right font-semibold uppercase tracking-wider text-[calc(0.65rem*var(--glint-ui-text-scale,1))] text-v3-text-muted px-3 py-2.5">방문자</th>
+                  <th className="text-right font-semibold uppercase tracking-wider text-[calc(0.65rem*var(--glint-ui-text-scale,1))] text-v3-text-muted px-3 py-2.5">비중</th>
                 </tr>
               </thead>
               <tbody>
@@ -360,11 +360,11 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
 
         <div
           data-component="desktop_stats-traffic_page_pages-sources_sources-card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-3">
-            <h3 className="text-[0.95rem] font-bold text-v3-text">유입 소스</h3>
-            <span className="text-[0.6rem] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 bg-purple-100 text-purple-700">
+            <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">유입 소스</h3>
+            <span className="text-[calc(0.6rem*var(--glint-ui-text-scale,1))] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 bg-purple-100 text-purple-700">
               PostHog
             </span>
           </header>
@@ -373,21 +373,21 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
           ) : sources === null ? (
             <Skeleton data-component="desktop_stats-traffic_page_pages-sources_sources-card_skeleton" className="h-32 w-full" />
           ) : sources.length === 0 ? (
-            <p className="text-center py-6 text-[0.85rem] text-v3-text-muted">데이터 없음</p>
+            <p className="text-center py-6 text-[calc(0.85rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">데이터 없음</p>
           ) : (
             <div className="space-y-2.5">
               {sources.slice(0, 6).map((s) => (
                 <div key={s.source} className="flex items-center gap-3">
-                  <span className="w-[110px] truncate text-[0.78rem] font-medium">{s.source}</span>
+                  <span className="w-[calc(110px*var(--glint-ui-scale,1))] truncate text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-medium">{s.source}</span>
                   <div className="flex-1 h-5 rounded-md bg-v3-dim-white overflow-hidden">
                     <div
                       className="h-full bg-gradient-to-r from-v3-primary to-blue-700"
                       style={{ width: `${s.pct}%` }}
                     />
                   </div>
-                  <span className="w-16 text-right text-[0.78rem] font-semibold tabular-nums">
+                  <span className="w-16 text-right text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-semibold tabular-nums">
                     {s.count}
-                    <span className="ml-1 text-[0.65rem] font-normal text-v3-text-muted">{s.pct.toFixed(0)}%</span>
+                    <span className="ml-1 text-[calc(0.65rem*var(--glint-ui-text-scale,1))] font-normal text-v3-text-muted">{s.pct.toFixed(0)}%</span>
                   </span>
                 </div>
               ))}
@@ -402,11 +402,11 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
       >
         <div
           data-component="desktop_stats-traffic_page_device-region_device-card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-4">
-            <h3 className="text-[0.95rem] font-bold text-v3-text">디바이스 · 브라우저</h3>
-            <span className="text-[0.6rem] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 bg-purple-100 text-purple-700">
+            <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">디바이스 · 브라우저</h3>
+            <span className="text-[calc(0.6rem*var(--glint-ui-text-scale,1))] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 bg-purple-100 text-purple-700">
               PostHog
             </span>
           </header>
@@ -414,7 +414,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
             <StatsSourceEmpty source="PostHog" dataComponent="desktop_stats-traffic_page_device-unavailable" />
           ) : <div className="space-y-5">
             <div>
-              <div className="text-[0.62rem] font-bold uppercase tracking-wider text-v3-text-muted mb-2">
+              <div className="text-[calc(0.62rem*var(--glint-ui-text-scale,1))] font-bold uppercase tracking-wider text-v3-text-muted mb-2">
                 디바이스
               </div>
               {devices === null ? (
@@ -425,7 +425,7 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
                     <div className="bg-v3-primary" style={{ width: `${mobile.pct}%` }} />
                     <div className="bg-blue-400" style={{ width: `${desktop.pct}%` }} />
                   </div>
-                  <div className="mt-1.5 flex justify-between text-[0.72rem]">
+                  <div className="mt-1.5 flex justify-between text-[calc(0.72rem*var(--glint-ui-text-scale,1))]">
                     <span>
                       <strong>📱 Mobile</strong> {mobile.pct.toFixed(0)}% · {mobile.count}
                     </span>
@@ -437,19 +437,19 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
               )}
             </div>
             <div>
-              <div className="text-[0.62rem] font-bold uppercase tracking-wider text-v3-text-muted mb-2">
+              <div className="text-[calc(0.62rem*var(--glint-ui-text-scale,1))] font-bold uppercase tracking-wider text-v3-text-muted mb-2">
                 브라우저
               </div>
               {browsers === null ? (
                 <Skeleton data-component="desktop_stats-traffic_page_device-region_device-card_browsers_skeleton" className="h-32 w-full" />
               ) : browsers.length === 0 ? (
-                <p className="text-[0.78rem] text-v3-text-muted">데이터 없음</p>
+                <p className="text-[calc(0.78rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">데이터 없음</p>
               ) : (
                 <div>
                   {browsers.slice(0, 6).map((b) => (
                     <div
                       key={b.browser}
-                      className="flex justify-between items-center py-1.5 border-b border-v3-border last:border-0 text-[0.78rem]"
+                      className="flex justify-between items-center py-1.5 border-b border-v3-border last:border-0 text-[calc(0.78rem*var(--glint-ui-text-scale,1))]"
                     >
                       <span className="text-v3-text">{b.browser}</span>
                       <span className="font-semibold tabular-nums">
@@ -465,11 +465,11 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
 
         <div
           data-component="desktop_stats-traffic_page_device-region_region-card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-3">
-            <h3 className="text-[0.95rem] font-bold text-v3-text">지역</h3>
-            <span className="text-[0.6rem] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 bg-purple-100 text-purple-700">
+            <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">지역</h3>
+            <span className="text-[calc(0.6rem*var(--glint-ui-text-scale,1))] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 bg-purple-100 text-purple-700">
               PostHog
             </span>
           </header>
@@ -478,23 +478,23 @@ export default async function TrafficDetailPage({ searchParams }: TrafficDetailP
           ) : regions === null ? (
             <Skeleton data-component="desktop_stats-traffic_page_device-region_region-card_skeleton" className="h-32 w-full" />
           ) : regions.length === 0 ? (
-            <p className="text-center py-6 text-[0.85rem] text-v3-text-muted">
+            <p className="text-center py-6 text-[calc(0.85rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">
               지역 데이터가 없어요.
             </p>
           ) : (
             <div className="space-y-2.5">
               {regions.slice(0, 8).map((r) => (
                 <div key={r.region} className="flex items-center gap-3">
-                  <span className="w-[180px] truncate text-[0.78rem] font-medium">{r.region}</span>
+                  <span className="w-[calc(180px*var(--glint-ui-scale,1))] truncate text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-medium">{r.region}</span>
                   <div className="flex-1 h-5 rounded-md bg-v3-dim-white overflow-hidden">
                     <div
                       className="h-full bg-gradient-to-r from-v3-primary to-blue-700"
                       style={{ width: `${r.pct}%` }}
                     />
                   </div>
-                  <span className="w-16 text-right text-[0.78rem] font-semibold tabular-nums">
+                  <span className="w-16 text-right text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-semibold tabular-nums">
                     {r.count}
-                    <span className="ml-1 text-[0.65rem] font-normal text-v3-text-muted">{r.pct.toFixed(0)}%</span>
+                    <span className="ml-1 text-[calc(0.65rem*var(--glint-ui-text-scale,1))] font-normal text-v3-text-muted">{r.pct.toFixed(0)}%</span>
                   </span>
                 </div>
               ))}

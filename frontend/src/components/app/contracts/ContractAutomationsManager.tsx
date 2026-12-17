@@ -151,7 +151,7 @@ export function ContractAutomationsManager({ dataComponent }: ContractAutomation
             onSlotClick={(item) => setSelectedId(item.id)}
             getItemKey={(item) => item.id}
             render={({ item, isLoading }) => {
-              if (isLoading) return <Skeleton className="h-16 w-full rounded-[18px] bg-v3-dim-white" />;
+              if (isLoading) return <Skeleton className="h-16 w-full rounded-[calc(18px*var(--glint-ui-scale,1))] bg-v3-dim-white" />;
               if (!item || !saved || query.isError) return null;
               return (
                 <AnimatedSlotListItemContent

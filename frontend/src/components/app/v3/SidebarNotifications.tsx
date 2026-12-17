@@ -224,13 +224,13 @@ export function SidebarNotifications() {
                           iconContainerClassName={getNotificationIconContainerClassName(item)}
                           title={item.name}
                           subtitle={item.message}
-                          subtitleTextClassName="overflow-visible whitespace-normal break-words text-clip leading-[calc(16px*var(--glint-ui-scale,1))]"
+                          subtitleTextClassName="overflow-visible whitespace-normal break-words text-clip leading-[calc(16px*var(--glint-ui-text-scale,1))]"
                           status={
                             <div className="flex shrink-0 flex-col items-end gap-[calc(4px*var(--glint-ui-scale,1))]">
                               {item.unread ? (
                                 <span
                                   data-component="desktop_chrome_sidebar_notifications-modal_item_unread"
-                                  className="text-[calc(10.4px*var(--glint-ui-scale,1))] font-semibold text-v3-primary"
+                                  className="text-[calc(10.4px*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary"
                                 >
                                   읽지 않음
                                 </span>
@@ -245,7 +245,7 @@ export function SidebarNotifications() {
                               ) : null}
                               <span
                                 data-component="desktop_chrome_sidebar_notifications-modal_item_time"
-                                className="inline-flex items-center whitespace-nowrap text-right text-[calc(10.4px*var(--glint-ui-scale,1))] font-medium text-v3-text-muted"
+                                className="inline-flex items-center whitespace-nowrap text-right text-[calc(10.4px*var(--glint-ui-text-scale,1))] font-medium text-v3-text-muted"
                               >
                                 {item.timeLabel}
                               </span>
@@ -264,8 +264,8 @@ export function SidebarNotifications() {
                       <Bell className="h-5 w-5" />
                     </div>
                     <div>
-                      <p className="text-[0.85rem] font-semibold text-v3-dark">새 알림이 없습니다</p>
-                      <p className="mt-1 text-[0.74rem] leading-5 text-v3-text-muted">
+                      <p className="text-[calc(0.85rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-dark">새 알림이 없습니다</p>
+                      <p className="mt-1 text-[calc(0.74rem*var(--glint-ui-text-scale,1))] leading-5 text-v3-text-muted">
                         확인이 필요한 일정이나 상태 변경이 생기면 여기에 표시됩니다.
                       </p>
                     </div>
@@ -292,11 +292,11 @@ export function SidebarNotifications() {
         )}
         onClick={() => setOpen((current) => !current)}
       >
-        <Bell size={20} />
+        <Bell className="size-[calc(20px*var(--glint-ui-scale,1))]" />
         {unreadCount > 0 ? (
           <span
             data-component="desktop_chrome_sidebar_notifications_trigger_badge"
-            className="absolute -right-[calc(4px*var(--glint-ui-scale,1))] -top-[calc(4px*var(--glint-ui-scale,1))] inline-flex h-[calc(16px*var(--glint-ui-scale,1))] w-[calc(16px*var(--glint-ui-scale,1))] items-center justify-center rounded-full bg-v3-primary p-0 text-[calc(8.8px*var(--glint-ui-scale,1))] font-bold leading-none text-white"
+            className="absolute -right-[calc(4px*var(--glint-ui-scale,1))] -top-[calc(4px*var(--glint-ui-scale,1))] inline-flex h-[calc(16px*var(--glint-ui-scale,1))] w-[calc(16px*var(--glint-ui-scale,1))] items-center justify-center rounded-full bg-v3-primary p-0 text-[calc(8.8px*var(--glint-ui-text-scale,1))] font-bold leading-none text-white"
           >
             {unreadCount > 9 ? "9+" : unreadCount}
           </span>

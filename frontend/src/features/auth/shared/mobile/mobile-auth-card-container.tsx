@@ -51,7 +51,7 @@ export function MobileAuthCardContainer({
         data-component={componentSlots.card}
         className={cn(
           "flex flex-1 flex-col gap-6 overflow-hidden rounded-2xl border-none bg-white p-6 text-foreground shadow-v3",
-          "w-full max-w-[440px]",
+          "w-full max-w-[calc(440px*var(--glint-ui-scale,1))]",
           "max-h-[85dvh] overflow-x-hidden overflow-y-auto lg:max-h-[85%]",
           !disableAnimation && "animate-scale-in",
           className,
@@ -68,7 +68,7 @@ export function MobileAuthCardContainer({
               </h2>
             ) : null}
             {subtitle ? (
-              <p data-component={componentSlots.subtitle} className="break-keep text-xs text-v3-text-muted md:text-[0.8rem]">
+              <p data-component={componentSlots.subtitle} className="break-keep text-xs text-v3-text-muted md:text-[calc(0.8rem*var(--glint-ui-text-scale,1))]">
                 {subtitle}
               </p>
             ) : null}

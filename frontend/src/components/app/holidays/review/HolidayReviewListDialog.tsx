@@ -162,7 +162,7 @@ export function HolidayReviewListDialog({
               aria-label="고객 이름 검색"
               autoComplete="off"
               maxLength={SEARCH_MAX_LENGTH}
-              className="max-w-[220px]"
+              className="max-w-[calc(220px*var(--glint-ui-scale,1))]"
               data-component={`${dataComponent}_tools_search`}
               onChange={(changeEvent) => setSearch(changeEvent.target.value)}
             />
@@ -243,7 +243,7 @@ export function HolidayReviewListDialog({
                               {row.category === "risk" ? (
                                 <span
                                   data-slot="holiday-review-risk-hint"
-                                  className="mt-0.5 block text-[11px] text-v3-text-muted"
+                                  className="mt-0.5 block text-[calc(11px*var(--glint-ui-text-scale,1))] text-v3-text-muted"
                                 >
                                   고객 정보에서 직접 수정해 주세요
                                 </span>

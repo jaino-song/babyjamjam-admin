@@ -704,7 +704,7 @@ export function TemplateSendForm({
           <button
             type="button"
             data-component="desktop_messages_sections_template-send-form-recipient_remove"
-            className="relative after:absolute after:left-1/2 after:top-1/2 after:h-[calc(44px*var(--glint-ui-scale,1))] after:w-[calc(44px*var(--glint-ui-scale,1))] after:-translate-x-1/2 after:-translate-y-1/2 after:content-[''] flex h-[calc(12px*var(--glint-ui-scale,1))] w-[calc(12px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-full text-v3-primary/70 transition-colors hover:text-v3-primary"
+            className="relative after:absolute after:left-1/2 after:top-1/2 after:h-[calc(44px*var(--glint-ui-touch-scale,1))] after:w-[calc(44px*var(--glint-ui-touch-scale,1))] after:-translate-x-1/2 after:-translate-y-1/2 after:content-[''] flex h-[calc(12px*var(--glint-ui-scale,1))] w-[calc(12px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-full text-v3-primary/70 transition-colors hover:text-v3-primary"
             aria-label="수신자 제거"
             onClick={() => handleRemoveQueuedRecipient(item)}
           >
@@ -1265,14 +1265,14 @@ export function TemplateSendForm({
       id={resolvedFormId}
       data-component="desktop_messages_sections_template-send-form"
       data-template-id={templateId}
-      className={cn("flex min-h-0 flex-col gap-4 rounded-[20px] bg-v3-dim-white p-5", className)}
+      className={cn("flex min-h-0 flex-col gap-4 rounded-[calc(20px*var(--glint-ui-scale,1))] bg-v3-dim-white p-5", className)}
       onSubmit={handleSubmit}
     >
       <div data-component="desktop_messages_sections_template-send-form_header" className="flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <h3 className="text-[calc(14.4px*var(--glint-ui-scale,1))] font-bold text-v3-dark">전송 정보</h3>
+          <h3 className="text-[calc(14.4px*var(--glint-ui-text-scale,1))] font-bold text-v3-dark">전송 정보</h3>
           {!isServiceRecordLinkDelivery ? (
-            <p className="mt-0.5 text-[calc(12px*var(--glint-ui-scale,1))] text-v3-text-muted">
+            <p className="mt-0.5 text-[calc(12px*var(--glint-ui-text-scale,1))] text-v3-text-muted">
               메시지 전송에 필요한 정보를 입력해 주세요.
             </p>
           ) : null}
@@ -1355,7 +1355,7 @@ export function TemplateSendForm({
           ref={feedbackRef}
           data-component="desktop_messages_sections_template-send-form_feedback"
           className={cn(
-            "mt-4 rounded-[14px] px-4 py-3 text-[calc(12.48px*var(--glint-ui-scale,1))] font-semibold",
+            "mt-4 rounded-[calc(14px*var(--glint-ui-scale,1))] px-4 py-3 text-[calc(12.48px*var(--glint-ui-text-scale,1))] font-semibold",
             feedback.tone === "success"
               ? "bg-v3-primary-light text-v3-primary"
               : "bg-v3-burgundy-light text-v3-burgundy",
@@ -1367,7 +1367,7 @@ export function TemplateSendForm({
           {feedback.requestId ? (
             <span
               data-component="desktop_messages_sections_template-send-form_feedback_request-id"
-              className="mt-1 block text-[0.72rem] font-medium"
+              className="mt-1 block text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-medium"
             >
               요청 ID: {feedback.requestId}
             </span>
@@ -1412,18 +1412,18 @@ export function TemplateSendForm({
               <div
                 key={match.recipient.phone}
                 data-component="desktop_messages_sections_template-send-form_duplicate-send-confirm-list_recent"
-                className="rounded-[16px] bg-v3-dim-white px-4 py-3"
+                className="rounded-[calc(16px*var(--glint-ui-scale,1))] bg-v3-dim-white px-4 py-3"
               >
                 {shouldShowRecipientNameInPill && match.recipient.name ? (
-                  <p className="mb-1 truncate text-[0.78rem] font-semibold text-v3-dark">
+                  <p className="mb-1 truncate text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-dark">
                     {match.recipient.name} · {match.recipient.formattedPhone}
                   </p>
                 ) : (
-                  <p className="mb-1 truncate text-[0.78rem] font-semibold text-v3-dark">
+                  <p className="mb-1 truncate text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-dark">
                     {match.recipient.formattedPhone}
                   </p>
                 )}
-                <span className="flex min-w-0 shrink-0 items-center gap-[calc(4px*var(--glint-ui-scale,1))] text-[0.78rem] font-semibold text-v3-text-muted">
+                <span className="flex min-w-0 shrink-0 items-center gap-[calc(4px*var(--glint-ui-scale,1))] text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted">
                   <Calendar className="h-[calc(12px*var(--glint-ui-scale,1))] w-[calc(12px*var(--glint-ui-scale,1))] shrink-0" />
                   최근 전송 {match.preflight.latestSentAt ? formatDuplicateSentAt(match.preflight.latestSentAt) : "기록 확인됨"}
                 </span>

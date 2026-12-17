@@ -25,7 +25,7 @@ describe("AnimatedSlotList", () => {
     // mix of skeletons and real cards reads as one list.
     skeletonSlots.forEach((slot) => {
       expect(slot).toHaveClass(
-        "bg-white", "rounded-[18px]", "border-2", "border-v3-selectable-border",
+        "bg-white", "rounded-[calc(18px*var(--glint-ui-scale,1))]", "border-2", "border-v3-selectable-border",
       );
       expect(slot).not.toHaveAttribute("role");
       expect(slot).not.toHaveAttribute("aria-pressed");

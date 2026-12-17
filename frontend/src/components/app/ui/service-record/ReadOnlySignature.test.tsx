@@ -9,8 +9,8 @@ describe("ReadOnlySignature", () => {
   it("separates the signature with a dashed top border and a 16px label beside the signing date", () => {
     const { container } = render(<ReadOnlySignature data-component={BASE} value={DATA_URI} message="2026.11.09 서명" messageId="signed-at" />);
     expect(container.firstElementChild).toHaveClass("border-t", "border-dashed", "pt-[calc(14px*var(--glint-ui-scale,1))]");
-    expect(screen.getByText("산모 서명")).toHaveClass("text-[calc(16px*var(--glint-ui-scale,1))]", "font-semibold");
-    expect(screen.getByText("2026.11.09 서명")).toHaveClass("text-[calc(14px*var(--glint-ui-scale,1))]", "text-v3-text-muted");
+    expect(screen.getByText("산모 서명")).toHaveClass("text-[calc(16px*var(--glint-ui-text-scale,1))]", "font-semibold");
+    expect(screen.getByText("2026.11.09 서명")).toHaveClass("text-[calc(14px*var(--glint-ui-text-scale,1))]", "text-v3-text-muted");
     expect(screen.getByText("산모 서명").parentElement).toContainElement(screen.getByText("2026.11.09 서명"));
   });
 
@@ -59,7 +59,7 @@ describe("ReadOnlySignature", () => {
     expect(screen.queryByRole("img")).toBeNull();
     const empty = container.querySelector(`[data-component="${BASE}_empty"]`);
     expect(empty).toHaveAttribute("aria-hidden", "true");
-    expect(empty).toHaveClass("h-[calc(150px*var(--glint-ui-scale,1))]", "rounded-[12px]", "bg-v3-dim-white");
+    expect(empty).toHaveClass("h-[calc(150px*var(--glint-ui-scale,1))]", "rounded-[calc(12px*var(--glint-ui-scale,1))]", "bg-v3-dim-white");
   });
 
   it("puts the image in a 150px solid-bordered 12px-radius box", () => {
@@ -69,7 +69,7 @@ describe("ReadOnlySignature", () => {
     const wrap = container.querySelector(`[data-component="${BASE}_image-wrap"]`);
     expect(wrap).toHaveClass(
       "h-[calc(150px*var(--glint-ui-scale,1))]",
-      "rounded-[12px]",
+      "rounded-[calc(12px*var(--glint-ui-scale,1))]",
       "border-[1.5px]",
       "border-v3-border!",
     );

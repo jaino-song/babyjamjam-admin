@@ -11,7 +11,7 @@ import { usePathname } from "next/navigation";
  * and the primary content column. Mobile centres them above the tab bar
  * instead — see the mobile Toaster.
  */
-const TOASTER_POSITION = "fixed bottom-6 right-6 w-[calc(100vw-48px)] max-w-[420px]";
+const TOASTER_POSITION = "fixed bottom-6 right-6 w-[calc(100vw-48px)] max-w-[calc(420px*var(--glint-ui-scale,1))]";
 
 /**
  * Above the dialog layer (z-50). At the same z-index a dialog portalled to the
@@ -81,7 +81,7 @@ export function Toaster({ closeSize = "touch" }: ToasterProps = {}) {
               "absolute rounded-md opacity-0 transition-opacity focus:opacity-100 focus:outline-none focus:ring-2 group-hover:opacity-100",
               compact
                 ? "right-2 top-2 p-1"
-                : "right-1 top-1 inline-flex items-center justify-center h-[calc(32px*var(--glint-ui-scale,1))] w-[calc(32px*var(--glint-ui-scale,1))] p-0 after:absolute after:left-1/2 after:top-1/2 after:h-[calc(44px*var(--glint-ui-scale,1))] after:w-[calc(44px*var(--glint-ui-scale,1))] after:-translate-x-1/2 after:-translate-y-1/2 after:content-['']",
+                : "right-1 top-1 inline-flex items-center justify-center h-[calc(32px*var(--glint-ui-scale,1))] w-[calc(32px*var(--glint-ui-scale,1))] p-0 after:absolute after:left-1/2 after:top-1/2 after:h-[calc(44px*var(--glint-ui-touch-scale,1))] after:w-[calc(44px*var(--glint-ui-touch-scale,1))] after:-translate-x-1/2 after:-translate-y-1/2 after:content-['']",
             )}
           >
             <X className="h-4 w-4" />

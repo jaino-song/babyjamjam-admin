@@ -322,20 +322,20 @@ function WorkAreaMultiSelect({
                 sideOffset={6}
                 avoidCollisions
                 data-component={`${dataComponentPrefix}-select-popover`}
-                className="w-[var(--radix-popover-trigger-width)] min-w-[240px] rounded-[13px] border-[1.35px] border-v3-border bg-white p-0 shadow-lg"
+                className="w-[var(--radix-popover-trigger-width)] min-w-[calc(240px*var(--glint-ui-scale,1))] rounded-[calc(13px*var(--glint-ui-scale,1))] border-[1.35px] border-v3-border bg-white p-0 shadow-lg"
             >
                 <div
                     data-component={`${dataComponentPrefix}-select-head`}
                     className="flex items-center justify-between gap-3 border-b border-v3-border px-3.5 py-2.5"
                 >
-                    <span className="text-[calc(11.2px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted">
+                    <span className="text-[calc(11.2px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted">
                         {value.length}개 지역 선택
                     </span>
                     <div className="flex items-center gap-2">
                         <button
                             type="button"
                             onClick={() => onChange(selectableOptions.map((option) => option.value))}
-                            className="text-[calc(11.2px*var(--glint-ui-scale,1))] font-semibold text-v3-primary hover:text-v3-primary/80"
+                            className="text-[calc(11.2px*var(--glint-ui-text-scale,1))] font-semibold text-v3-primary hover:text-v3-primary/80"
                             data-component={`${dataComponentPrefix}-select-all`}
                         >
                             전체 선택
@@ -344,7 +344,7 @@ function WorkAreaMultiSelect({
                             type="button"
                             onClick={() => onChange([])}
                             disabled={value.length === 0}
-                            className="text-[calc(11.2px*var(--glint-ui-scale,1))] font-semibold text-v3-text-muted hover:text-v3-dark disabled:cursor-not-allowed disabled:opacity-45"
+                            className="text-[calc(11.2px*var(--glint-ui-text-scale,1))] font-semibold text-v3-text-muted hover:text-v3-dark disabled:cursor-not-allowed disabled:opacity-45"
                             data-component={`${dataComponentPrefix}-clear`}
                         >
                             선택 해제
@@ -357,7 +357,7 @@ function WorkAreaMultiSelect({
                     role="group"
                     aria-label="근무 지역 목록"
                     data-component={`${dataComponentPrefix}-options`}
-                    className="grid max-h-[280px] gap-0.5 overflow-y-auto p-2"
+                    className="grid max-h-[calc(280px*var(--glint-ui-scale,1))] gap-0.5 overflow-y-auto p-2"
                 >
                     {selectableOptions.map((option, index) => {
                         const checkboxId = `${id}-option-${index}`;
@@ -367,13 +367,13 @@ function WorkAreaMultiSelect({
                             <label
                                 key={option.value}
                                 htmlFor={checkboxId}
-                                className="flex min-h-[36px] cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-[calc(12px*var(--glint-ui-scale,1))] font-medium text-v3-dark hover:bg-v3-primary/5"
+                                className="flex min-h-[calc(36px*var(--glint-ui-scale,1))] cursor-pointer items-center gap-2.5 rounded-[calc(8px*var(--glint-ui-scale,1))] px-2.5 py-2 text-[calc(12px*var(--glint-ui-text-scale,1))] font-medium text-v3-dark hover:bg-v3-primary/5"
                             >
                                 <Checkbox
                                     id={checkboxId}
                                     checked={isSelected}
                                     onCheckedChange={(checked) => setAreaChecked(option.value, checked === true)}
-                                    className="h-4 w-4 rounded-[4px] border-v3-border data-[state=checked]:border-v3-primary data-[state=checked]:bg-v3-primary"
+                                    className="h-4 w-4 rounded-[calc(4px*var(--glint-ui-scale,1))] border-v3-border data-[state=checked]:border-v3-primary data-[state=checked]:bg-v3-primary"
                                     data-component={`${dataComponentPrefix}-option-${index}`}
                                 />
                                 <span>{option.label}</span>
@@ -791,7 +791,7 @@ function EmployeeFormContent({
     };
 
     const dialogFooter = (
-        <div className="ml-auto flex w-full flex-col-reverse gap-2 sm:w-[300px] sm:flex-row sm:justify-end">
+        <div className="ml-auto flex w-full flex-col-reverse gap-2 sm:w-[calc(300px*var(--glint-ui-scale,1))] sm:flex-row sm:justify-end">
             <Button
                 variant="neutral"
                 size="sm"
@@ -867,7 +867,7 @@ function EmployeeFormContent({
         <Alert
             variant="destructive"
             data-component="desktop_employees_form-dialog_error"
-            className="rounded-[18px] border-none bg-v3-burgundy-light px-4 py-3 text-v3-burgundy [&>svg]:text-v3-burgundy"
+            className="rounded-[calc(18px*var(--glint-ui-scale,1))] border-none bg-v3-burgundy-light px-4 py-3 text-v3-burgundy [&>svg]:text-v3-burgundy"
         >
             <AlertDescription>
                 <div className="flex flex-col gap-2">
@@ -1189,7 +1189,7 @@ function EmployeeFormContent({
             >
                 <FormSwitchRow
                     data-component="desktop_employees_form-panel_open-status-field_control"
-                    className="h-[calc(38px*var(--glint-ui-scale,1))] min-h-[calc(38px*var(--glint-ui-scale,1))] rounded-[13px] border-[1.35px] px-[calc(14px*var(--glint-ui-scale,1))] py-0"
+                    className="h-[calc(38px*var(--glint-ui-scale,1))] min-h-[calc(38px*var(--glint-ui-scale,1))] rounded-[calc(13px*var(--glint-ui-scale,1))] border-[1.35px] px-[calc(14px*var(--glint-ui-scale,1))] py-0"
                     title="다음 근무 배정 가능"
                     checked={formData.openToNextWork}
                     onToggle={() => handleChange("openToNextWork", !formData.openToNextWork)}
@@ -1202,7 +1202,7 @@ function EmployeeFormContent({
 
             <FormSwitchRow
                 data-component="desktop_employees_form-panel_sms-automation-field"
-                className="min-h-[calc(38px*var(--glint-ui-scale,1))] rounded-[13px] border-[1.35px] px-[calc(14px*var(--glint-ui-scale,1))] py-[calc(8px*var(--glint-ui-scale,1))]"
+                className="min-h-[calc(38px*var(--glint-ui-scale,1))] rounded-[calc(13px*var(--glint-ui-scale,1))] border-[1.35px] px-[calc(14px*var(--glint-ui-scale,1))] py-[calc(8px*var(--glint-ui-scale,1))]"
                 title={t(locale, "employees.form.message-automation")}
                 description={t(locale, "employees.form.message-automation-helper")}
                 checked={formData.smsAutomationEnabled}

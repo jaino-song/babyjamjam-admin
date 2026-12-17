@@ -99,7 +99,7 @@ export function ContractInfoChangeList({
     <div
       data-component={dataComponent}
       data-source-component="ContractInfoChangeList"
-      className="grid gap-[calc(10px*var(--glint-ui-scale,1))] rounded-[18px] bg-white p-[calc(16px*var(--glint-ui-scale,1))]"
+      className="grid gap-[calc(10px*var(--glint-ui-scale,1))] rounded-[calc(18px*var(--glint-ui-scale,1))] bg-white p-[calc(16px*var(--glint-ui-scale,1))]"
     >
       <p data-component={`${dataComponent}_title`} className={APP_CONTENT_CARD_TITLE_CLASS_NAME}>
         {title}
@@ -110,7 +110,7 @@ export function ContractInfoChangeList({
             key={row.key}
             data-component={`${dataComponent}_row`}
             data-field={row.key}
-            className="flex items-center justify-between gap-[calc(12px*var(--glint-ui-scale,1))] text-[calc(12.8px*var(--glint-ui-scale,1))]"
+            className="flex items-center justify-between gap-[calc(12px*var(--glint-ui-scale,1))] text-[calc(12.8px*var(--glint-ui-text-scale,1))]"
           >
             <dt className="shrink-0 font-semibold text-v3-text-muted">{row.label}</dt>
             <dd className="m-0 flex min-w-0 flex-wrap items-center justify-end gap-[calc(6px*var(--glint-ui-scale,1))] text-v3-text-muted">

@@ -45,7 +45,7 @@ export function StatsHero({
         <Link
           href={resolvedBackHref}
           data-component={`${dataComponent}_back-link`}
-          className="inline-flex items-center gap-1 text-[0.78rem] font-medium text-v3-text-muted hover:text-v3-primary transition-colors"
+          className="inline-flex items-center gap-1 text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-medium text-v3-text-muted hover:text-v3-primary transition-colors"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
           <span>{backLabel}</span>
@@ -55,7 +55,7 @@ export function StatsHero({
         data-component={`${dataComponent}_banner`}
         aria-label={ariaLabel}
         className={cn(
-          "relative overflow-hidden rounded-[24px] p-7",
+          "relative overflow-hidden rounded-[calc(24px*var(--glint-ui-scale,1))] p-7",
           "bg-gradient-to-br from-v3-primary via-v3-primary to-blue-700",
           "shadow-v3"
         )}
@@ -66,14 +66,14 @@ export function StatsHero({
           <div className="space-y-1.5">
             <h1
               data-component={`${dataComponent}_banner_title`}
-              className="text-[1.4rem] font-bold tracking-tight text-white"
+              className="text-[calc(1.4rem*var(--glint-ui-text-scale,1))] font-bold tracking-tight text-white"
             >
               {title}
             </h1>
             {subtitle ? (
               <p
                 data-component={`${dataComponent}_banner_subtitle`}
-                className="text-[0.85rem] text-white/75 leading-relaxed"
+                className="text-[calc(0.85rem*var(--glint-ui-text-scale,1))] text-white/75 leading-relaxed"
               >
                 {subtitle}
               </p>
@@ -85,7 +85,7 @@ export function StatsHero({
               className="text-right shrink-0"
             >
               {rightLabel ? (
-                <div className="text-[0.65rem] font-semibold uppercase tracking-[0.15em] text-white/60">
+                <div className="text-[calc(0.65rem*var(--glint-ui-text-scale,1))] font-semibold uppercase tracking-[0.15em] text-white/60">
                   {rightLabel}
                 </div>
               ) : null}

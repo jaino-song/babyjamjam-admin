@@ -9,9 +9,9 @@ describe("Card surfaces", () => {
     const { container } = render(<Card variant={variant}>내용</Card>);
 
     expect(container.firstElementChild).toHaveAttribute("data-source-component", "Card");
-    expect(container.firstElementChild).toHaveClass("bg-white", "border-0", "shadow-v3", "rounded-[16px]");
+    expect(container.firstElementChild).toHaveClass("bg-white", "border-0", "shadow-v3", "rounded-[calc(16px*var(--glint-ui-scale,1))]");
     expect(container.firstElementChild).not.toHaveClass("rounded-lg");
-    expect(container.firstElementChild).not.toHaveClass("rounded-[24px]");
+    expect(container.firstElementChild).not.toHaveClass("rounded-[calc(24px*var(--glint-ui-scale,1))]");
   });
 
   it("applies the 16px radius to SurfaceCard without changing other CardShell consumers", () => {
@@ -20,10 +20,10 @@ describe("Card surfaces", () => {
     );
 
     expect(container.firstElementChild).toHaveAttribute("data-source-component", "SurfaceCard");
-    expect(container.firstElementChild).toHaveClass("bg-white", "border-0", "shadow-v3", "rounded-[16px]");
-    expect(container.firstElementChild).not.toHaveClass("rounded-[28px]");
+    expect(container.firstElementChild).toHaveClass("bg-white", "border-0", "shadow-v3", "rounded-[calc(16px*var(--glint-ui-scale,1))]");
+    expect(container.firstElementChild).not.toHaveClass("rounded-[calc(28px*var(--glint-ui-scale,1))]");
 
     rerender(<CardShell animated={false}>내용</CardShell>);
-    expect(container.firstElementChild).toHaveClass("rounded-[28px]");
+    expect(container.firstElementChild).toHaveClass("rounded-[calc(28px*var(--glint-ui-scale,1))]");
   });
 });

@@ -116,18 +116,18 @@ function inventory(source: string, context = ""): Rule[] {
 }
 const c = ".contract-document-jobs-";
 const expectedRules: Rule[] = [
-  ["", `${c}list`, "display:flex;flex-direction:column;gap:20px;"],
-  ["", `${c}section`, "display:flex;flex-direction:column;gap:8px;"],
-  ["", `${c}toggle`, "width:100%;height:auto;display:flex;align-items:center;justify-content:flex-start;gap:8px;padding:0;border:0;border-radius:0;background:transparent;color:hsl(21410%55%);font-size:11.2px;line-height:16.8px;font-weight:700;text-align:left;"],
+  ["", `${c}list`, "display:flex;flex-direction:column;gap:calc(20px*var(--glint-ui-scale,1));"],
+  ["", `${c}section`, "display:flex;flex-direction:column;gap:calc(8px*var(--glint-ui-scale,1));"],
+  ["", `${c}toggle`, "width:100%;height:auto;display:flex;align-items:center;justify-content:flex-start;gap:calc(8px*var(--glint-ui-scale,1));padding:0;border:0;border-radius:0;background:transparent;color:hsl(21410%55%);font-size:calc(11.2px*var(--glint-ui-text-scale,1));line-height:calc(16.8px*var(--glint-ui-text-scale,1));font-weight:700;text-align:left;"],
   ["", `${c}toggle:hover`, "background:transparent;color:hsl(21410%55%);"],
-  ["", `${c}count`, "margin-left:auto;font-size:10.4px;font-weight:500;"],
-  ["", `${c}chevron`, "width:14px;height:14px;transform:rotate(0deg);transition:transform250msease;"],
+  ["", `${c}count`, "margin-left:auto;font-size:calc(10.4px*var(--glint-ui-text-scale,1));font-weight:500;"],
+  ["", `${c}chevron`, "width:calc(14px*var(--glint-ui-scale,1));height:calc(14px*var(--glint-ui-scale,1));transform:rotate(0deg);transition:transform250msease;"],
   ["", `${c}toggle[aria-expanded="true"] ${c}chevron`, "transform:rotate(180deg);"],
   ["", `${c}content`, "display:grid;grid-template-rows:1fr;min-height:0;transition:grid-template-rows250msease;"],
   ["", `${c}content[data-expanded="false"]`, "grid-template-rows:0fr;"],
   ["", `${c}inner`, "min-height:0;overflow:hidden;"],
-  ["", `${c}empty`, "margin:0;min-height:116px;display:grid;place-items:center;padding:16px8px20px;text-align:center;font-size:11.2px;color:hsl(21410%55%);"],
-  ["", `${c}state`, "display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px;padding:24px;text-align:center;"],
+  ["", `${c}empty`, "margin:0;min-height:calc(116px*var(--glint-ui-scale,1));display:grid;place-items:center;padding:calc(16px*var(--glint-ui-scale,1))calc(8px*var(--glint-ui-scale,1))calc(20px*var(--glint-ui-scale,1));text-align:center;font-size:calc(11.2px*var(--glint-ui-text-scale,1));color:hsl(21410%55%);"],
+  ["", `${c}state`, "display:flex;align-items:center;justify-content:center;flex-direction:column;gap:calc(12px*var(--glint-ui-scale,1));padding:calc(24px*var(--glint-ui-scale,1));text-align:center;"],
   ["@media (prefers-reduced-motion: reduce)", `${c}content, ${c}chevron`, "transition:none;"],
 ];
 test("actual CSS preserves 250ms accordion/chevron, centered gray cards and reduced-motion none without later overrides", () => {

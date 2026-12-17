@@ -19,7 +19,7 @@ import { Label } from "@/components/ui/label";
 import { LoadingState } from "@/components/app/ui/LoadingState";
 import { Button } from "@/components/ui/button";
 import { V3_INPUT_CONTROL_CLASS_NAME } from "@/components/ui/input";
-import { getGlintUiScaleForWindow } from "@/components/app/v3/useGlintUiScale";
+import { useGlintUiScaleValue } from "@/components/app/v3/useGlintUiScale";
 import {
     Popover,
     PopoverContent,
@@ -110,11 +110,7 @@ export function EmployeeAutocomplete({
     const typedSearchRef = useRef<string | undefined>(undefined);
     const internalTriggerRef = useRef<HTMLButtonElement>(null);
     const triggerRef = triggerButtonRef ?? internalTriggerRef;
-    const popoverSideOffset = -44 * (
-        typeof window === "undefined"
-            ? 1
-            : getGlintUiScaleForWindow(window)
-    );
+    const popoverSideOffset = -44 * useGlintUiScaleValue();
 
     const availableEmployees = useMemo(() => {
         if (!employees) return [];
@@ -238,7 +234,7 @@ export function EmployeeAutocomplete({
     const labelNode = label ? (
         <Label
             className={cn(
-                "shrink-0 whitespace-nowrap text-[calc(12px*var(--glint-ui-scale,1))] font-semibold leading-[1.3] text-v3-text-muted",
+                "shrink-0 whitespace-nowrap text-[calc(12px*var(--glint-ui-text-scale,1))] font-semibold leading-[1.3] text-v3-text-muted",
                 error && "text-destructive",
             )}
         >
@@ -270,7 +266,7 @@ export function EmployeeAutocomplete({
             {label && (
                 <div
                     data-component={`${dataComponent}_label-row`}
-                    className="flex h-[1lh] min-w-0 items-center justify-between gap-2 text-[calc(12px*var(--glint-ui-scale,1))] leading-[1.3]"
+                    className="flex h-[1lh] min-w-0 items-center justify-between gap-2 text-[calc(12px*var(--glint-ui-text-scale,1))] leading-[1.3]"
                 >
                     {labelNode}
                     {slotNode ? (
@@ -320,7 +316,7 @@ export function EmployeeAutocomplete({
                                         role="button"
                                         tabIndex={0}
                                         aria-label="제공인력 선택 해제"
-                                        className="relative flex h-[calc(32px*var(--glint-ui-scale,1))] w-[calc(32px*var(--glint-ui-scale,1))] cursor-pointer items-center justify-center after:absolute after:left-1/2 after:top-1/2 after:h-[calc(44px*var(--glint-ui-scale,1))] after:w-[calc(44px*var(--glint-ui-scale,1))] after:-translate-x-1/2 after:-translate-y-1/2 after:content-[''] text-muted-foreground transition-colors hover:text-foreground"
+                                        className="relative flex h-[calc(32px*var(--glint-ui-scale,1))] w-[calc(32px*var(--glint-ui-scale,1))] cursor-pointer items-center justify-center after:absolute after:left-1/2 after:top-1/2 after:h-[calc(44px*var(--glint-ui-touch-scale,1))] after:w-[calc(44px*var(--glint-ui-touch-scale,1))] after:-translate-x-1/2 after:-translate-y-1/2 after:content-[''] text-muted-foreground transition-colors hover:text-foreground"
                                         onPointerDown={(event) => {
                                             event.preventDefault();
                                             event.stopPropagation();
@@ -343,7 +339,7 @@ export function EmployeeAutocomplete({
                 </div>
                 <PopoverContent
                     data-component={`${dataComponent}_dropdown`}
-                    className="glint-ui-scale-scope w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-[22px] border-none bg-white p-0 text-v3-dark shadow-[0_0_0_2px_hsla(214,30%,40%,0.12),0_0_12px_hsla(214,30%,40%,0.05)]"
+                    className="w-[var(--radix-popover-trigger-width)] overflow-hidden rounded-[calc(22px*var(--glint-ui-scale,1))] border-none bg-white p-0 text-v3-dark shadow-[0_0_0_2px_hsla(214,30%,40%,0.12),0_0_12px_hsla(214,30%,40%,0.05)]"
                     align="start"
                     sideOffset={popoverSideOffset}
                 >
@@ -400,7 +396,7 @@ export function EmployeeAutocomplete({
                                             key={employee.id}
                                             value={employee.id.toString()}
                                             onSelect={() => handleSelect(employee)}
-                                            className="group flex flex-col items-start gap-1 rounded-[16px] px-3 py-2.5 data-[selected=true]:not-hover:bg-transparent data-[selected=true]:not-hover:text-current hover:text-white hover:rounded-none"
+                                            className="group flex flex-col items-start gap-1 rounded-[calc(16px*var(--glint-ui-scale,1))] px-3 py-2.5 data-[selected=true]:not-hover:bg-transparent data-[selected=true]:not-hover:text-current hover:text-white hover:rounded-none"
                                         >
                                             <div className="flex items-center gap-2 w-full">
                                                 <Check
@@ -428,7 +424,7 @@ export function EmployeeAutocomplete({
                                 <button
                                     type="button"
                                     aria-label={t(locale, "contract-msg.employee-manual-entry")}
-                                    className="group flex w-full flex-col rounded-[16px] px-3 py-3 text-left transition-colors hover:bg-accent hover:text-white hover:rounded-t-none"
+                                    className="group flex w-full flex-col rounded-[calc(16px*var(--glint-ui-scale,1))] px-3 py-3 text-left transition-colors hover:bg-accent hover:text-white hover:rounded-t-none"
                                     onClick={handleManualEntry}
                                     data-testid="employee-autocomplete-add-button"
                                 >

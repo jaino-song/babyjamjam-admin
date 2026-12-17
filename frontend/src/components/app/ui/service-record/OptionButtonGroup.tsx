@@ -33,7 +33,7 @@ export interface OptionButtonGroupProps {
 // The global border reset is in @layer base, so Tailwind utilities win.
 // Border colours keep `!` only as a harmless explicit override.
 const OPTION_BASE =
-  "inline-flex min-h-[calc(36px*var(--glint-ui-scale,1))] items-center gap-[calc(7px*var(--glint-ui-scale,1))] rounded-[12px] border-[1.5px] px-[calc(11px*var(--glint-ui-scale,1))] text-left text-[calc(12.5px*var(--glint-ui-scale,1))] transition-colors " +
+  "inline-flex min-h-[calc(36px*var(--glint-ui-scale,1))] items-center gap-[calc(7px*var(--glint-ui-scale,1))] rounded-[calc(12px*var(--glint-ui-scale,1))] border-[1.5px] px-[calc(11px*var(--glint-ui-scale,1))] text-left text-[calc(12.5px*var(--glint-ui-text-scale,1))] transition-colors " +
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-v3-primary focus-visible:ring-offset-1 " +
   "disabled:cursor-not-allowed disabled:opacity-45";
 
@@ -91,8 +91,8 @@ export function OptionButtonGroup({
               aria-hidden="true"
               data-component={`${optionBase}_indicator`}
               className={cn(
-                "grid size-[calc(15px*var(--glint-ui-scale,1))] shrink-0 place-items-center border-2 text-[calc(10px*var(--glint-ui-scale,1))] leading-none",
-                single ? "rounded-full" : "rounded-[5px]",
+                "grid size-[calc(15px*var(--glint-ui-scale,1))] shrink-0 place-items-center border-2 text-[calc(10px*var(--glint-ui-text-scale,1))] leading-none",
+                single ? "rounded-full" : "rounded-[calc(5px*var(--glint-ui-scale,1))]",
                 isSelected
                   ? "border-v3-primary! bg-v3-primary text-white"
                   : "border-v3-text-muted/60! text-transparent",

@@ -149,7 +149,7 @@ export default function SelectBranchPage() {
                     content: "desktop_select-branch_content",
                 }}
                 containerClassName="!h-full min-h-0 items-center overflow-hidden py-0 md:py-0"
-                className="min-h-[70vh] gap-5 !p-5 sm:!p-6 [&_[data-component='select-branch-title']]:!text-[1.72rem] md:[&_[data-component='select-branch-title']]:!text-[1.5rem] [&_[data-component='select-branch-subtitle']]:!max-w-[30ch] [&_[data-component='select-branch-subtitle']]:!text-[0.82rem] md:[&_[data-component='select-branch-subtitle']]:!text-[0.76rem]"
+                className="min-h-[70vh] gap-5 !p-5 sm:!p-6 [&_[data-component='select-branch-title']]:!text-[calc(1.72rem*var(--glint-ui-text-scale,1))] md:[&_[data-component='select-branch-title']]:!text-[calc(1.5rem*var(--glint-ui-text-scale,1))] [&_[data-component='select-branch-subtitle']]:!max-w-[30ch] [&_[data-component='select-branch-subtitle']]:!text-[calc(0.82rem*var(--glint-ui-text-scale,1))] md:[&_[data-component='select-branch-subtitle']]:!text-[calc(0.76rem*var(--glint-ui-text-scale,1))]"
                 contentClassName="flex-1 gap-5"
                 title={<LoadingState data-component="desktop_select-branch_title_loading" label="지점 불러오는 중" inline />}
             >
@@ -183,7 +183,7 @@ export default function SelectBranchPage() {
                     content: "desktop_select-branch_content",
                 }}
                 containerClassName="!h-full min-h-0 items-center overflow-hidden py-0 md:py-0"
-                className="min-h-[70vh] gap-5 !p-5 sm:!p-6 [&_[data-component='select-branch-title']]:!text-[1.72rem] md:[&_[data-component='select-branch-title']]:!text-[1.5rem] [&_[data-component='select-branch-subtitle']]:!max-w-[30ch] [&_[data-component='select-branch-subtitle']]:!text-[0.82rem] md:[&_[data-component='select-branch-subtitle']]:!text-[0.76rem]"
+                className="min-h-[70vh] gap-5 !p-5 sm:!p-6 [&_[data-component='select-branch-title']]:!text-[calc(1.72rem*var(--glint-ui-text-scale,1))] md:[&_[data-component='select-branch-title']]:!text-[calc(1.5rem*var(--glint-ui-text-scale,1))] [&_[data-component='select-branch-subtitle']]:!max-w-[30ch] [&_[data-component='select-branch-subtitle']]:!text-[calc(0.82rem*var(--glint-ui-text-scale,1))] md:[&_[data-component='select-branch-subtitle']]:!text-[calc(0.76rem*var(--glint-ui-text-scale,1))]"
                 contentClassName="flex-1 gap-5"
                 title="지점을 불러오지 못했습니다"
                 subtitle="권한 확인 또는 다시 로그인이 필요할 수 있습니다."
@@ -212,7 +212,7 @@ export default function SelectBranchPage() {
                     content: "desktop_select-branch_content",
                 }}
                 containerClassName="!h-full min-h-0 items-center overflow-hidden py-0 md:py-0"
-                className="min-h-[70vh] gap-5 !p-5 sm:!p-6 [&_[data-component='select-branch-title']]:!text-[1.72rem] md:[&_[data-component='select-branch-title']]:!text-[1.5rem] [&_[data-component='select-branch-subtitle']]:!max-w-[30ch] [&_[data-component='select-branch-subtitle']]:!text-[0.82rem] md:[&_[data-component='select-branch-subtitle']]:!text-[0.76rem]"
+                className="min-h-[70vh] gap-5 !p-5 sm:!p-6 [&_[data-component='select-branch-title']]:!text-[calc(1.72rem*var(--glint-ui-text-scale,1))] md:[&_[data-component='select-branch-title']]:!text-[calc(1.5rem*var(--glint-ui-text-scale,1))] [&_[data-component='select-branch-subtitle']]:!max-w-[30ch] [&_[data-component='select-branch-subtitle']]:!text-[calc(0.82rem*var(--glint-ui-text-scale,1))] md:[&_[data-component='select-branch-subtitle']]:!text-[calc(0.76rem*var(--glint-ui-text-scale,1))]"
                 contentClassName="flex-1 gap-5"
                 title="접근 가능한 지점이 없습니다"
                 subtitle="관리자에게 지점 접근 권한을 요청한 뒤 다시 시도해 주세요."
@@ -276,7 +276,7 @@ export default function SelectBranchPage() {
                 content: "desktop_select-branch_content",
             }}
             containerClassName="!h-full min-h-0 items-center overflow-hidden py-0 md:py-0"
-            className="min-h-[70vh] gap-5 !p-5 sm:!p-6 [&_[data-component='select-branch-title']]:!text-[1.72rem] md:[&_[data-component='select-branch-title']]:!text-[1.5rem] [&_[data-component='select-branch-subtitle']]:!max-w-[30ch] [&_[data-component='select-branch-subtitle']]:!text-[0.82rem] md:[&_[data-component='select-branch-subtitle']]:!text-[0.76rem]"
+            className="min-h-[70vh] gap-5 !p-5 sm:!p-6 [&_[data-component='select-branch-title']]:!text-[calc(1.72rem*var(--glint-ui-text-scale,1))] md:[&_[data-component='select-branch-title']]:!text-[calc(1.5rem*var(--glint-ui-text-scale,1))] [&_[data-component='select-branch-subtitle']]:!max-w-[30ch] [&_[data-component='select-branch-subtitle']]:!text-[calc(0.82rem*var(--glint-ui-text-scale,1))] md:[&_[data-component='select-branch-subtitle']]:!text-[calc(0.76rem*var(--glint-ui-text-scale,1))]"
             contentClassName="flex-1 gap-5"
             title="지점 선택"
             subtitle="지점을 선택해 주세요."
@@ -304,8 +304,8 @@ export default function SelectBranchPage() {
                             <span className="block w-full p-4">
                                 <span data-component="desktop_select-branch_list_card-row" className="flex items-center justify-between gap-4">
                                     <span data-component="desktop_select-branch_list_card-row_main" className="flex items-center gap-3">
-                                        <Avatar className="h-11 w-11 rounded-[18px] bg-[linear-gradient(180deg,hsl(214,100%,34%),hsl(214,92%,28%))] ring-1 ring-v3-primary/15">
-                                            <AvatarFallback className="rounded-[18px] bg-transparent text-primary-foreground">
+                                        <Avatar className="h-11 w-11 rounded-[calc(18px*var(--glint-ui-scale,1))] bg-[linear-gradient(180deg,hsl(214,100%,34%),hsl(214,92%,28%))] ring-1 ring-v3-primary/15">
+                                            <AvatarFallback className="rounded-[calc(18px*var(--glint-ui-scale,1))] bg-transparent text-primary-foreground">
                                                 <Building2 className="w-5 h-5" />
                                             </AvatarFallback>
                                         </Avatar>
@@ -325,7 +325,7 @@ export default function SelectBranchPage() {
                                     ) : (
                                         <Badge
                                             variant={getRoleBadgeVariant(org.role)}
-                                            className="px-2.5 py-1 text-[0.72rem] font-semibold"
+                                            className="px-2.5 py-1 text-[calc(0.72rem*var(--glint-ui-text-scale,1))] font-semibold"
                                         >
                                             {getRoleLabel(org.role)}
                                         </Badge>
@@ -348,8 +348,8 @@ export default function SelectBranchPage() {
                 nextDisabled={currentPage === totalPages || Boolean(selecting)}
                 onPrev={() => setCurrentPage((prev) => Math.max(1, prev - 1))}
                 onNext={() => setCurrentPage((prev) => Math.min(totalPages, prev + 1))}
-                prevClassName="w-1/4 min-w-[96px] justify-self-start"
-                nextClassName="w-1/4 min-w-[96px] justify-self-end"
+                prevClassName="w-1/4 min-w-[calc(96px*var(--glint-ui-scale,1))] justify-self-start"
+                nextClassName="w-1/4 min-w-[calc(96px*var(--glint-ui-scale,1))] justify-self-end"
             />
         </AuthPanel>
     );

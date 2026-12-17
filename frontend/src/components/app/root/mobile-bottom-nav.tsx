@@ -78,7 +78,7 @@ export function MobileBottomNav() {
               )}
               strokeWidth={item.kind === "chat" ? 2 : 2.5}
             />
-            <span className="text-[10px] font-medium leading-none">
+            <span className="text-[calc(10px*var(--glint-ui-text-scale,1))] font-medium leading-none">
               {item.label}
             </span>
           </Link>

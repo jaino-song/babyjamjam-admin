@@ -255,7 +255,7 @@ export function DataTable<T extends Record<string, unknown>>({
         </>
       )}
 
-      <div className="min-h-[200px] w-full">
+      <div className="min-h-[calc(200px*var(--glint-ui-scale,1))] w-full">
         {paginatedData.length > 0 || isLoading ? (
           <>
             <Table className="table-fixed w-full">

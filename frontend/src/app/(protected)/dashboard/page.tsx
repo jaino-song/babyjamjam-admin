@@ -260,7 +260,7 @@ export default function DashboardPage() {
                       <MoreVertical className="w-5 h-5 text-v3-text-muted" aria-hidden="true" />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="min-w-[140px]">
+                  <DropdownMenuContent align="end" className="min-w-[calc(140px*var(--glint-ui-scale,1))]">
                     <DropdownMenuItem asChild className="gap-2">
                       <Link href={`/clients?id=${selectedClientData.id}`}>
                         <ExternalLink className="w-4 h-4" />

@@ -136,7 +136,7 @@ export function ClientDetailModal({
         <Dialog data-component="desktop_clients-detail_modal" open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
             <DialogContent className={`max-w-lg bg-white ${APP_DIALOG_FLUSH_CONTENT_CLASS_NAME}`}>
                 <DialogHeader data-component="desktop_clients-detail_modal_header" className="p-6 text-center border-b border-border bg-gradient-to-br from-[hsl(214,80%,98%)] to-white relative">
-                    <div className="mx-auto w-20 h-20 rounded-[24px] flex items-center justify-center text-2xl font-bold text-white mb-4 shadow-[0_12px_32px_hsla(214,100%,34%,0.3)] bg-gradient-to-br from-[hsl(214,100%,34%)] to-[hsl(214,100%,28%)]">
+                    <div className="mx-auto w-20 h-20 rounded-[calc(24px*var(--glint-ui-scale,1))] flex items-center justify-center text-2xl font-bold text-white mb-4 shadow-[0_12px_32px_hsla(214,100%,34%,0.3)] bg-gradient-to-br from-[hsl(214,100%,34%)] to-[hsl(214,100%,28%)]">
                         {client.name.charAt(0)}
                     </div>
                     <DialogTitle className="text-xl font-bold text-[hsl(214,40%,18%)] mb-1">
@@ -175,23 +175,23 @@ export function ClientDetailModal({
                 </DialogHeader>
 
                 <div className="flex gap-2 justify-center p-4 border-b border-border bg-white">
-                     <Button variant="ghost" className="flex-1 flex-col h-auto py-3 gap-1 hover:bg-[hsl(214,80%,95%)] hover:text-[hsl(214,100%,34%)] rounded-[14px]">
+                     <Button variant="ghost" className="flex-1 flex-col h-auto py-3 gap-1 hover:bg-[hsl(214,80%,95%)] hover:text-[hsl(214,100%,34%)] rounded-[calc(14px*var(--glint-ui-scale,1))]">
                         <span className="text-lg">📞</span>
-                        <span className="text-[10px] font-semibold">전화</span>
+                        <span className="text-[calc(10px*var(--glint-ui-text-scale,1))] font-semibold">전화</span>
                      </Button>
-                     <Button variant="ghost" className="flex-1 flex-col h-auto py-3 gap-1 hover:bg-[hsl(214,80%,95%)] hover:text-[hsl(214,100%,34%)] rounded-[14px]">
+                     <Button variant="ghost" className="flex-1 flex-col h-auto py-3 gap-1 hover:bg-[hsl(214,80%,95%)] hover:text-[hsl(214,100%,34%)] rounded-[calc(14px*var(--glint-ui-scale,1))]">
                         <span className="text-lg">💬</span>
-                        <span className="text-[10px] font-semibold">메시지</span>
+                        <span className="text-[calc(10px*var(--glint-ui-text-scale,1))] font-semibold">메시지</span>
                      </Button>
-                     <Button variant="ghost" className="flex-1 flex-col h-auto py-3 gap-1 hover:bg-[hsl(214,80%,95%)] hover:text-[hsl(214,100%,34%)] rounded-[14px]">
+                     <Button variant="ghost" className="flex-1 flex-col h-auto py-3 gap-1 hover:bg-[hsl(214,80%,95%)] hover:text-[hsl(214,100%,34%)] rounded-[calc(14px*var(--glint-ui-scale,1))]">
                         <span className="text-lg">📝</span>
-                        <span className="text-[10px] font-semibold">계약</span>
+                        <span className="text-[calc(10px*var(--glint-ui-text-scale,1))] font-semibold">계약</span>
                      </Button>
                 </div>
 
-                <div data-component="desktop_clients-detail_modal_content" className="p-6 space-y-6 max-h-[400px] overflow-y-auto">
+                <div data-component="desktop_clients-detail_modal_content" className="p-6 space-y-6 max-h-[calc(400px*var(--glint-ui-scale,1))] overflow-y-auto">
                     <div>
-                        <h4 className="text-[11px] font-bold text-muted-foreground uppercase tracking-widest mb-3">
+                        <h4 className="text-[calc(11px*var(--glint-ui-text-scale,1))] font-bold text-muted-foreground uppercase tracking-widest mb-3">
                             {t(locale, "clients.form.section-basic")}
                         </h4>
                         <div className="space-y-3">
@@ -207,7 +207,7 @@ export function ClientDetailModal({
                     <Separator />
 
                     <div>
-                        <h4 className="text-[11px] font-bold text-muted-foreground uppercase tracking-widest mb-3">
+                        <h4 className="text-[calc(11px*var(--glint-ui-text-scale,1))] font-bold text-muted-foreground uppercase tracking-widest mb-3">
                             {t(locale, "clients.form.section-employee")}
                         </h4>
                         <div className="space-y-3">
@@ -231,7 +231,7 @@ export function ClientDetailModal({
                     <Separator />
 
                     <div>
-                        <h4 className="text-[11px] font-bold text-muted-foreground uppercase tracking-widest mb-3">
+                        <h4 className="text-[calc(11px*var(--glint-ui-text-scale,1))] font-bold text-muted-foreground uppercase tracking-widest mb-3">
                             {t(locale, "clients.form.section-service")}
                         </h4>
                          <div className="space-y-3">
@@ -246,7 +246,7 @@ export function ClientDetailModal({
                     <Separator />
 
                     <div>
-                        <h4 className="text-[11px] font-bold text-muted-foreground uppercase tracking-widest mb-3">
+                        <h4 className="text-[calc(11px*var(--glint-ui-text-scale,1))] font-bold text-muted-foreground uppercase tracking-widest mb-3">
                             {t(locale, "clients.form.section-pricing")}
                         </h4>
                         <div className="space-y-3">
@@ -259,7 +259,7 @@ export function ClientDetailModal({
                     <Separator />
 
                     <div>
-                        <h4 className="text-[11px] font-bold text-muted-foreground uppercase tracking-widest mb-3">
+                        <h4 className="text-[calc(11px*var(--glint-ui-text-scale,1))] font-bold text-muted-foreground uppercase tracking-widest mb-3">
                             {t(locale, "clients.form.section-flags")}
                         </h4>
                         <div className="flex flex-wrap gap-2 mt-2">
@@ -292,7 +292,7 @@ export function ClientDetailModal({
                     <Separator />
 
                     <div>
-                        <h4 className="text-[11px] font-bold text-muted-foreground uppercase tracking-widest mb-3">
+                        <h4 className="text-[calc(11px*var(--glint-ui-text-scale,1))] font-bold text-muted-foreground uppercase tracking-widest mb-3">
                             {t(locale, "clients.form.section-document")}
                         </h4>
                         <div className="flex items-center justify-between py-2">

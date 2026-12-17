@@ -166,14 +166,14 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
       <Block name="desktop_stats-inquiries_page_daily">
         <div
           data-component="desktop_stats-inquiries_page_daily_card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-4">
-            <h3 className="text-[0.95rem] font-bold text-v3-text">일별 상담 신청 ({statsPeriodLabel(period)})</h3>
-            <span className="text-[0.6rem] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 bg-purple-100 text-purple-700">
+            <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">일별 상담 신청 ({statsPeriodLabel(period)})</h3>
+            <span className="text-[calc(0.6rem*var(--glint-ui-text-scale,1))] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 bg-purple-100 text-purple-700">
               PostHog
             </span>
-            <div className="ml-auto text-[0.7rem] text-v3-text-muted">
+            <div className="ml-auto text-[calc(0.7rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">
               {!posthogConfigured ? "—" : summary === null ? (
                 <Skeleton data-component="desktop_stats-inquiries_page_daily_card_total-skeleton" className="h-4 w-16" />
               ) : `총 ${summary.selectedRange.total}건`}
@@ -184,12 +184,12 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
           ) : daily === null ? (
             <Skeleton data-component="desktop_stats-inquiries_page_daily_card_skeleton" className="h-32 w-full" />
           ) : daily.every((point) => point.count === 0) ? (
-              <p className="text-center py-10 text-[0.85rem] text-v3-text-muted">
+              <p className="text-center py-10 text-[calc(0.85rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">
               {statsPeriodLabel(period)} 상담 신청이 없어요.
             </p>
           ) : (
             <>
-              <div className="flex items-end gap-1.5 h-[160px]">
+              <div className="flex items-end gap-1.5 h-[calc(160px*var(--glint-ui-scale,1))]">
                 {selectedRange.map((p, i) => {
                   const pct = (p.count / maxDaily) * 100;
                   const isToday = i === period - 1;
@@ -205,7 +205,7 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
                   );
                 })}
               </div>
-              <div className="mt-2 flex justify-between text-[0.65rem] text-v3-text-muted">
+              <div className="mt-2 flex justify-between text-[calc(0.65rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">
                 <span>{formatDateForDisplay(selectedRange[0].date)}</span>
                 <span>{formatDateForDisplay(selectedRange[Math.floor((period - 1) / 2)].date)}</span>
                 <span className="text-v3-primary font-semibold">오늘 ({selectedRange[period - 1].count})</span>
@@ -222,11 +222,11 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
         {/* Hourly today */}
         <div
           data-component="desktop_stats-inquiries_page_breakdown_hourly-card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-3">
-            <h3 className="text-[0.95rem] font-bold text-v3-text">오늘 시간대별</h3>
-            <span className="text-[0.6rem] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 bg-purple-100 text-purple-700">
+            <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">오늘 시간대별</h3>
+            <span className="text-[calc(0.6rem*var(--glint-ui-text-scale,1))] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 bg-purple-100 text-purple-700">
               PostHog
             </span>
           </header>
@@ -235,12 +235,12 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
           ) : hourly === null ? (
             <Skeleton data-component="desktop_stats-inquiries_page_breakdown_hourly-card_skeleton" className="h-32 w-full" />
           ) : hourly.every((p) => p.count === 0) ? (
-            <p className="text-center py-6 text-[0.85rem] text-v3-text-muted">
+            <p className="text-center py-6 text-[calc(0.85rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">
               오늘은 아직 상담 신청이 없어요.
             </p>
           ) : (
             <>
-              <div className="flex items-end gap-[3px] h-[110px]">
+              <div className="flex items-end gap-[calc(3px*var(--glint-ui-scale,1))] h-[calc(110px*var(--glint-ui-scale,1))]">
                 {hourly.map((p) => {
                   const pct = (p.count / maxHourly) * 100;
                   const currentHour = new Date().getHours();
@@ -261,7 +261,7 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
                   );
                 })}
               </div>
-              <div className="mt-1.5 flex justify-between text-[0.65rem] text-v3-text-muted">
+              <div className="mt-1.5 flex justify-between text-[calc(0.65rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">
                 <span>00시</span>
                 <span>06시</span>
                 <span>12시</span>
@@ -275,11 +275,11 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
         {isOwner && (
           <div
             data-component="desktop_stats-inquiries_page_breakdown_branch-card"
-            className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+            className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
           >
             <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-3">
-              <h3 className="text-[0.95rem] font-bold text-v3-text">지점별 분포 ({statsPeriodLabel(period)})</h3>
-              <span className="text-[0.6rem] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 bg-purple-100 text-purple-700">
+              <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">지점별 분포 ({statsPeriodLabel(period)})</h3>
+              <span className="text-[calc(0.6rem*var(--glint-ui-text-scale,1))] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 bg-purple-100 text-purple-700">
                 PostHog
               </span>
             </header>
@@ -288,14 +288,14 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
             ) : byBranch === null ? (
               <Skeleton data-component="desktop_stats-inquiries_page_breakdown_branch-card_skeleton" className="h-32 w-full" />
             ) : byBranch.length === 0 ? (
-              <p className="text-center py-6 text-[0.85rem] text-v3-text-muted">
+              <p className="text-center py-6 text-[calc(0.85rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">
                 지점별 데이터가 아직 없어요.
               </p>
             ) : (
               <div className="space-y-2">
                 {byBranch.slice(0, 6).map((b) => (
                   <div key={b.branchSlug} className="flex items-center gap-3">
-                    <span className="w-[120px] truncate text-[0.78rem] font-medium">
+                    <span className="w-[calc(120px*var(--glint-ui-scale,1))] truncate text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-medium">
                       {b.branchSlug}
                     </span>
                     <div className="flex-1 h-5 rounded-md bg-v3-dim-white overflow-hidden">
@@ -304,7 +304,7 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
                         style={{ width: `${(b.count / maxBranch) * 100}%` }}
                       />
                     </div>
-                    <span className="w-10 text-right text-[0.78rem] font-semibold tabular-nums">
+                    <span className="w-10 text-right text-[calc(0.78rem*var(--glint-ui-text-scale,1))] font-semibold tabular-nums">
                       {b.count}
                     </span>
                   </div>
@@ -318,14 +318,14 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
       <Block name="desktop_stats-inquiries_page_recent">
         <div
           data-component="desktop_stats-inquiries_page_recent_card"
-          className="animate-v3-slide-up bg-white rounded-[28px] shadow-v3 p-6"
+          className="animate-v3-slide-up bg-white rounded-[calc(28px*var(--glint-ui-scale,1))] shadow-v3 p-6"
         >
           <header className="flex items-center gap-2.5 pb-3.5 border-b border-v3-border mb-3">
-            <h3 className="text-[0.95rem] font-bold text-v3-text">최근 상담 신청</h3>
-            <span className="text-[0.6rem] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 bg-purple-100 text-purple-700">
+            <h3 className="text-[calc(0.95rem*var(--glint-ui-text-scale,1))] font-bold text-v3-text">최근 상담 신청</h3>
+            <span className="text-[calc(0.6rem*var(--glint-ui-text-scale,1))] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 bg-purple-100 text-purple-700">
               PostHog
             </span>
-            <span className="ml-auto text-[0.65rem] font-mono text-v3-text-muted">
+            <span className="ml-auto text-[calc(0.65rem*var(--glint-ui-text-scale,1))] font-mono text-v3-text-muted">
               PII 마스킹 적용
             </span>
           </header>
@@ -334,18 +334,18 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
           ) : recent === null ? (
             <Skeleton data-component="desktop_stats-inquiries_page_recent_card_skeleton" className="h-32 w-full" />
           ) : recent.length === 0 ? (
-            <p className="text-center py-8 text-[0.85rem] text-v3-text-muted">
+            <p className="text-center py-8 text-[calc(0.85rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">
               {statsPeriodLabel(period)} 상담 신청이 없어요.
             </p>
           ) : (
-            <table className="w-full text-[0.82rem]">
+            <table className="w-full text-[calc(0.82rem*var(--glint-ui-text-scale,1))]">
               <thead>
                 <tr className="bg-v3-dim-white border-b border-v3-border">
-                  <th className="text-left font-semibold uppercase tracking-wider text-[0.65rem] text-v3-text-muted px-3 py-2.5">신청 ID</th>
-                  <th className="text-left font-semibold uppercase tracking-wider text-[0.65rem] text-v3-text-muted px-3 py-2.5">지점</th>
-                  <th className="text-left font-semibold uppercase tracking-wider text-[0.65rem] text-v3-text-muted px-3 py-2.5">경로</th>
-                  <th className="text-right font-semibold uppercase tracking-wider text-[0.65rem] text-v3-text-muted px-3 py-2.5">시간</th>
-                  <th className="text-right font-semibold uppercase tracking-wider text-[0.65rem] text-v3-text-muted px-3 py-2.5">디바이스</th>
+                  <th className="text-left font-semibold uppercase tracking-wider text-[calc(0.65rem*var(--glint-ui-text-scale,1))] text-v3-text-muted px-3 py-2.5">신청 ID</th>
+                  <th className="text-left font-semibold uppercase tracking-wider text-[calc(0.65rem*var(--glint-ui-text-scale,1))] text-v3-text-muted px-3 py-2.5">지점</th>
+                  <th className="text-left font-semibold uppercase tracking-wider text-[calc(0.65rem*var(--glint-ui-text-scale,1))] text-v3-text-muted px-3 py-2.5">경로</th>
+                  <th className="text-right font-semibold uppercase tracking-wider text-[calc(0.65rem*var(--glint-ui-text-scale,1))] text-v3-text-muted px-3 py-2.5">시간</th>
+                  <th className="text-right font-semibold uppercase tracking-wider text-[calc(0.65rem*var(--glint-ui-text-scale,1))] text-v3-text-muted px-3 py-2.5">디바이스</th>
                 </tr>
               </thead>
               <tbody>
@@ -355,21 +355,21 @@ export default async function InquiriesDetailPage({ searchParams }: InquiriesDet
                     data-component="desktop_stats-inquiries_page_recent_card_body_row"
                     className="border-b border-v3-border last:border-0 hover:bg-v3-dim-white"
                   >
-                    <td className="px-3 py-3 font-mono text-[0.72rem] text-v3-text-muted">
+                    <td className="px-3 py-3 font-mono text-[calc(0.72rem*var(--glint-ui-text-scale,1))] text-v3-text-muted">
                       #{r.distinctId}
                     </td>
                     <td className="px-3 py-3">{r.branchSlug ?? "—"}</td>
-                    <td className="px-3 py-3 truncate max-w-[260px]">
+                    <td className="px-3 py-3 truncate max-w-[calc(260px*var(--glint-ui-scale,1))]">
                       {r.pathname ?? "—"}
                       {r.source ? ` · ${r.source}` : ""}
                     </td>
-                    <td className="px-3 py-3 text-right text-v3-text-muted text-[0.75rem]">
+                    <td className="px-3 py-3 text-right text-v3-text-muted text-[calc(0.75rem*var(--glint-ui-text-scale,1))]">
                       {new Date(r.timestamp).toLocaleTimeString("ko-KR", {
                         hour: "2-digit",
                         minute: "2-digit",
                       })}
                     </td>
-                    <td className="px-3 py-3 text-right text-[0.75rem]">
+                    <td className="px-3 py-3 text-right text-[calc(0.75rem*var(--glint-ui-text-scale,1))]">
                       {r.deviceType === "Mobile"
                         ? "📱 Mobile"
                         : r.deviceType === "Desktop"

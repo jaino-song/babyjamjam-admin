@@ -21,7 +21,7 @@ export function HolidayBranchRequired() {
             data-component={`${DATA_COMPONENT}_header_icon`}
             className="flex h-10 w-10 items-center justify-center rounded-xl bg-v3-burgundy/10"
           >
-            <CalendarDays size={20} className="text-v3-burgundy" />
+            <CalendarDays className="size-[calc(20px*var(--glint-ui-scale,1))] text-v3-burgundy" />
           </div>
           <div data-component={`${DATA_COMPONENT}_header_title-group`} className="min-w-0 flex-1">
             <h2 className="text-lg font-bold text-foreground">공휴일</h2>

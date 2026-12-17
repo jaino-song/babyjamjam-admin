@@ -89,7 +89,7 @@ export function HolidayAddForm({
         error={dateError !== null}
         aria-invalid={dateError !== null}
         aria-describedby={dateError ? `${dataComponent}-date-error` : undefined}
-        containerClassName="min-w-[190px] max-w-[220px] flex-1"
+        containerClassName="min-w-[calc(190px*var(--glint-ui-scale,1))] max-w-[calc(220px*var(--glint-ui-scale,1))] flex-1"
         labelRowClassName={FIELD_MESSAGE_LABEL_ROW_CLASS_NAME}
         labelTrailingClassName={FIELD_MESSAGE_LABEL_SLOT_CLASS_NAME}
         labelTrailing={
@@ -118,7 +118,7 @@ export function HolidayAddForm({
         error={nameError !== null}
         aria-invalid={nameError !== null}
         aria-describedby={nameError ? `${dataComponent}-name-error` : undefined}
-        containerClassName="min-w-[150px] flex-1"
+        containerClassName="min-w-[calc(150px*var(--glint-ui-scale,1))] flex-1"
         labelRowClassName={FIELD_MESSAGE_LABEL_ROW_CLASS_NAME}
         labelTrailingClassName={FIELD_MESSAGE_LABEL_SLOT_CLASS_NAME}
         labelTrailing={

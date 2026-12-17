@@ -222,7 +222,7 @@ export function SystemTemplatesManager({
                 if (!isSaving) setSelectedTemplateKey(template.templateKey);
               }}
               render={({ item, isLoading }) => {
-                if (isLoading) return <Skeleton className="h-16 w-full rounded-[18px] bg-v3-dim-white" />;
+                if (isLoading) return <Skeleton className="h-16 w-full rounded-[calc(18px*var(--glint-ui-scale,1))] bg-v3-dim-white" />;
                 if (!item) return null;
 
                 return (
@@ -265,7 +265,7 @@ export function SystemTemplatesManager({
               ) : undefined
             }
             footer={footer}
-            footerClassName="max-md:pb-[96px]"
+            footerClassName="max-md:pb-[calc(96px*var(--glint-ui-scale,1))]"
           >
             {detailQuery.isError && !detail ? (
               <DetailEmptyState message="선택한 템플릿 정보를 불러오지 못했습니다." />

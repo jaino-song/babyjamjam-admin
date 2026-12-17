@@ -54,7 +54,7 @@ function TogglePill({
   };
 
   const buttonClassName =
-    "relative z-10 inline-flex min-w-0 items-center justify-center rounded-full border-0 bg-transparent px-[calc(20px*var(--glint-ui-scale,1))] text-[calc(13px*var(--glint-ui-scale,1))] font-extrabold leading-none tracking-[-0.025em] outline-none transition-colors duration-200 focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-v3-primary/25 disabled:cursor-not-allowed disabled:opacity-55";
+    "relative z-10 inline-flex min-w-0 items-center justify-center rounded-full border-0 bg-transparent px-[calc(20px*var(--glint-ui-scale,1))] text-[calc(13px*var(--glint-ui-text-scale,1))] font-extrabold leading-none tracking-[-0.025em] outline-none transition-colors duration-200 focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-v3-primary/25 disabled:cursor-not-allowed disabled:opacity-55";
 
   return (
     <div

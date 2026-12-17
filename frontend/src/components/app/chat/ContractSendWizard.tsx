@@ -15,7 +15,7 @@ export default function ContractSendWizard({ onComplete }: ContractSendWizardPro
   const [activeStep, setActiveStep] = useState(0);
 
   return (
-    <div data-component="desktop_chat_page_wizard-contract-send" className="flex min-h-[560px] flex-col">
+    <div data-component="desktop_chat_page_wizard-contract-send" className="flex min-h-[calc(560px*var(--glint-ui-scale,1))] flex-col">
       <div className="mb-4">
         <h3 className="mb-1 text-base font-bold">
           계약서 전송

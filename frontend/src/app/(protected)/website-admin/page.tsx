@@ -299,21 +299,21 @@ export default function WebsiteAdminPage() {
                           style={{
                             background: form.backgroundColor,
                             color: form.textColor,
-                            padding: "10px 24px",
-                            fontSize: "13px",
+                            padding: "calc(10px*var(--glint-ui-scale,1)) calc(24px*var(--glint-ui-scale,1))",
+                            fontSize: "calc(13px*var(--glint-ui-text-scale,1))",
                             fontWeight: 500,
                             display: "flex",
                             alignItems: "center",
                             justifyContent: "center",
-                            gap: "8px",
+                            gap: "calc(8px*var(--glint-ui-scale,1))",
                             letterSpacing: "-0.01em",
                             opacity: form.enabled ? 1 : 0.4,
                           }}
                         >
                           <span
                             style={{
-                              width: 6,
-                              height: 6,
+                              width: "calc(6px*var(--glint-ui-scale,1))",
+                              height: "calc(6px*var(--glint-ui-scale,1))",
                               borderRadius: "50%",
                               background: form.linkColor,
                               flexShrink: 0,
@@ -350,7 +350,7 @@ export default function WebsiteAdminPage() {
                         `}
                       >
                         <ButtonLoadingContent loading={updateMutation.isPending} loadingLabel="저장 중">
-                          <Save size={16} />
+                          <Save className="size-[calc(16px*var(--glint-ui-scale,1))]" />
                           저장
                         </ButtonLoadingContent>
                       </button>

@@ -2807,7 +2807,7 @@ function ClientFormContent({
         ? t(locale, "clients.form.edit-title")
         : t(locale, "clients.form.add-title");
     const dialogFormActions = (
-        <div className="ml-auto flex w-full flex-col-reverse gap-2 sm:w-[300px] sm:flex-row sm:justify-end">
+        <div className="ml-auto flex w-full flex-col-reverse gap-2 sm:w-[calc(300px*var(--glint-ui-scale,1))] sm:flex-row sm:justify-end">
             <Button
                 variant="neutral"
                 size="sm"

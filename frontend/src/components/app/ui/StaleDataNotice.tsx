@@ -21,7 +21,7 @@ export function StaleDataNotice({ dataComponent, message }: StaleDataNoticeProps
       data-component={dataComponent}
       data-source-component={SOURCE_COMPONENT}
       data-slot="stale-data-notice"
-      className="flex items-center gap-1.5 text-[13px] text-status-warning-fg"
+      className="flex items-center gap-1.5 text-[calc(13px*var(--glint-ui-text-scale,1))] text-status-warning-fg"
     >
       <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
       {message}

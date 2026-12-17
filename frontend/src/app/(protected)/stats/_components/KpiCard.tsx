@@ -58,7 +58,7 @@ export function KpiCard({
         ) : iconEmoji ? (
           <span className="text-base leading-none">{iconEmoji}</span>
         ) : null}
-        <span className="text-[0.7rem] font-medium text-v3-text-muted truncate">{label}</span>
+        <span className="text-[calc(0.7rem*var(--glint-ui-text-scale,1))] font-medium text-v3-text-muted truncate">{label}</span>
         {infoText ? (
           <InfoTooltip
             text={infoText}
@@ -75,7 +75,7 @@ export function KpiCard({
           <span
             className={cn(
               "font-bold leading-none tabular-nums",
-              valueSize === "lg" ? "text-[1.9rem]" : valueSize === "sm" ? "text-[1.15rem]" : "text-[1.55rem]",
+              valueSize === "lg" ? "text-[calc(1.9rem*var(--glint-ui-text-scale,1))]" : valueSize === "sm" ? "text-[calc(1.15rem*var(--glint-ui-text-scale,1))]" : "text-[calc(1.55rem*var(--glint-ui-text-scale,1))]",
               TONE_CLASSES[tone]
             )}
           >
@@ -83,12 +83,12 @@ export function KpiCard({
           </span>
         )}
         {!isLoading && unit ? (
-          <span className="text-[0.78rem] text-v3-text-muted font-medium">{unit}</span>
+          <span className="text-[calc(0.78rem*var(--glint-ui-text-scale,1))] text-v3-text-muted font-medium">{unit}</span>
         ) : null}
         {!isLoading && delta ? (
           <span
             className={cn(
-              "ml-auto text-[0.65rem] font-semibold rounded px-1.5 py-0.5 tabular-nums",
+              "ml-auto text-[calc(0.65rem*var(--glint-ui-text-scale,1))] font-semibold rounded px-1.5 py-0.5 tabular-nums",
               DELTA_TONE_CLASSES[delta.tone]
             )}
           >
@@ -99,7 +99,7 @@ export function KpiCard({
       {!isLoading && meta ? (
         <div
           data-component={`${dataComponent}_meta`}
-          className="mt-1.5 text-[0.68rem] text-v3-text-muted leading-tight"
+          className="mt-1.5 text-[calc(0.68rem*var(--glint-ui-text-scale,1))] text-v3-text-muted leading-tight"
         >
           {meta}
         </div>

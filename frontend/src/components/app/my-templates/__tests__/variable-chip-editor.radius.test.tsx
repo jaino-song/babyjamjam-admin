@@ -19,7 +19,7 @@ describe("VariableChipEditor radius", () => {
     );
 
     const editor = await screen.findByRole("textbox", { name: "메시지 본문" });
-    expect(editor).toHaveClass("rounded-[12px]");
-    expect(editor).not.toHaveClass("rounded-[13px]");
+    expect(editor).toHaveClass("rounded-[calc(12px*var(--glint-ui-scale,1))]");
+    expect(editor).not.toHaveClass("rounded-[calc(13px*var(--glint-ui-scale,1))]");
   });
 });

@@ -19,8 +19,8 @@ const ICON_WRAP =
   "flex h-[calc(36px*var(--glint-ui-scale,1))] w-[calc(36px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center rounded-xl";
 const ICON_SIZE = "h-[calc(18px*var(--glint-ui-scale,1))] w-[calc(18px*var(--glint-ui-scale,1))]";
 const ITEM_LABEL =
-  "truncate text-[calc(13.6px*var(--glint-ui-scale,1))] font-semibold text-gray-900 transition-colors";
-const ITEM_SUB = "truncate text-[calc(11.2px*var(--glint-ui-scale,1))] text-v3-text-muted";
+  "truncate text-[calc(13.6px*var(--glint-ui-text-scale,1))] font-semibold text-gray-900 transition-colors";
+const ITEM_SUB = "truncate text-[calc(11.2px*var(--glint-ui-text-scale,1))] text-v3-text-muted";
 
 /**
  * Account menu in the sidebar footer. The profile card is the trigger; the menu
@@ -135,15 +135,15 @@ export function SidebarAccountMenu({
       >
         <Avatar className="h-[calc(40px*var(--glint-ui-scale,1))] w-[calc(40px*var(--glint-ui-scale,1))] shrink-0 rounded-full shadow-inner">
           <AvatarImage src={profileImage || ""} alt="" />
-          <AvatarFallback className="bg-gradient-to-br from-v3-primary to-blue-600 text-[calc(14px*var(--glint-ui-scale,1))] font-bold text-white">
+          <AvatarFallback className="bg-gradient-to-br from-v3-primary to-blue-600 text-[calc(14px*var(--glint-ui-text-scale,1))] font-bold text-white">
             {initials}
           </AvatarFallback>
         </Avatar>
         <span className="flex min-w-0 flex-col">
-          <span className="truncate text-[calc(13.6px*var(--glint-ui-scale,1))] font-semibold text-gray-900 transition-colors group-hover:text-v3-primary">
+          <span className="truncate text-[calc(13.6px*var(--glint-ui-text-scale,1))] font-semibold text-gray-900 transition-colors group-hover:text-v3-primary">
             {name}
           </span>
-          <span className="truncate text-[calc(11.2px*var(--glint-ui-scale,1))] text-v3-text-muted">
+          <span className="truncate text-[calc(11.2px*var(--glint-ui-text-scale,1))] text-v3-text-muted">
             {roleLabel}
           </span>
         </span>

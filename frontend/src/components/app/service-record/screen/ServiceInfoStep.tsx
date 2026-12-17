@@ -44,7 +44,7 @@ const SOURCE_COMPONENT = "ServiceInfoStep";
 const FIELD_KEYS = ["momName", "momBirth", "babyName", "babyBirth", "deliveryType", "babyWeight"] as const;
 
 const READONLY_ROW_CLASS =
-    "flex min-h-[calc(38px*var(--glint-ui-scale,1))] min-w-0 items-center justify-between gap-[calc(12px*var(--glint-ui-scale,1))] rounded-[13px] bg-v3-dim-white px-[calc(14px*var(--glint-ui-scale,1))] py-[calc(8px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-scale,1))] text-v3-text";
+    "flex min-h-[calc(38px*var(--glint-ui-scale,1))] min-w-0 items-center justify-between gap-[calc(12px*var(--glint-ui-scale,1))] rounded-[calc(13px*var(--glint-ui-scale,1))] bg-v3-dim-white px-[calc(14px*var(--glint-ui-scale,1))] py-[calc(8px*var(--glint-ui-scale,1))] text-[calc(12px*var(--glint-ui-text-scale,1))] text-v3-text";
 
 export type ServiceInfoStepProps = Pick<
     ServiceRecordWizardProps,
@@ -148,7 +148,7 @@ export function ServiceInfoStep({
                 </Button>
                 <div
                     data-component={child("body_service-title")}
-                    className="text-[calc(17px*var(--glint-ui-scale,1))] font-extrabold text-v3-dark"
+                    className="text-[calc(17px*var(--glint-ui-text-scale,1))] font-extrabold text-v3-dark"
                 >
                     {SERVICE_TITLE}
                 </div>
@@ -215,7 +215,7 @@ export function ServiceInfoStep({
                                     id={inputId}
                                     data-component={`${inputComponent}_control`}
                                     variant="v3"
-                                    className="rounded-[13px] focus-visible:border-v3-primary! aria-[invalid=true]:border-v3-burgundy!"
+                                    className="rounded-[calc(13px*var(--glint-ui-scale,1))] focus-visible:border-v3-primary! aria-[invalid=true]:border-v3-burgundy!"
                                     placeholder={field.ph}
                                     inputMode={field.inputMode}
                                     maxLength={HEADER_DATE_KEYS.includes(key) ? 10 : undefined}

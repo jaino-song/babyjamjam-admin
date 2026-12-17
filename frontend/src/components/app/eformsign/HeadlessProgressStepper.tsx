@@ -90,7 +90,7 @@ export function HeadlessProgressStepper({
               <span
                 data-component={sub("connector")}
                 className={cn(
-                  "absolute left-[15px] top-8 h-[calc(100%-2rem)] w-0.5 rounded-full",
+                  "absolute left-[calc(15px*var(--glint-ui-scale,1))] top-8 h-[calc(100%-2rem)] w-0.5 rounded-full",
                   idx < currentIndex ? "bg-v3-primary" : "bg-v3-border",
                 )}
                 aria-hidden="true"
@@ -99,7 +99,7 @@ export function HeadlessProgressStepper({
             <span
               data-component={sub("circle")}
               className={cn(
-                "relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[0.7rem] font-bold transition-colors",
+                "relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[calc(0.7rem*var(--glint-ui-text-scale,1))] font-bold transition-colors",
                 state === "done" && "bg-v3-primary text-white",
                 state === "active" && "bg-v3-primary text-white ring-2 ring-v3-primary/25 ring-offset-2",
                 state === "error" && "bg-destructive text-destructive-foreground",
