@@ -1,6 +1,7 @@
 import { lockMessageAutomationBranch, MESSAGE_AUTOMATION_TRANSACTION_OPTIONS } from "./message-automation-branch-lock.service";
 import {
     Injectable,
+    Inject,
     Logger,
     NotFoundException,
     UnauthorizedException,
@@ -17,6 +18,7 @@ import {
     CaregiverDateAlignmentError,
     hasRoomForCaregiverDate,
 } from "application/policies/service-record-caregiver-date.policy";
+import { resolveServiceRecordScheduleProjection } from "application/policies/service-record-edit-preview.policy";
 import {
     lockClientForScheduleWrite,
     lockEmployeesForScheduleWrite,
@@ -30,6 +32,7 @@ import {
 import { validateServiceRecordAnswers } from "application/policies/service-record-answer-validation.policy";
 import { SERVICE_RECORD_TEXT_LIMITS } from "domain/constants/service-record-text-limits";
 import { getServiceRecordKstDay } from "domain/constants/service-record-link-message";
+import { SERVICE_RECORD_EDIT_REPOSITORY, type IServiceRecordEditRepository } from "domain/repositories/service-record-edit.repository.interface";
 import { UnsupportedKoreanHolidayYearError, type KrBusinessDayCalendar } from "domain/utils/business-days";
 import { withClientServiceDays } from "domain/utils/client-service-days";
 import { serviceRecordSessionCount } from "domain/utils/service-record-session-count";
@@ -234,6 +237,8 @@ export class ServiceRecordEntryService {
         private readonly holidayCalendar: HolidayCalendarService,
         @Optional() private readonly periodMismatchService?: ServiceRecordPeriodMismatchService,
         @Optional() private readonly messageTriggerService?: MessageTriggerService,
+        @Optional() @Inject(SERVICE_RECORD_EDIT_REPOSITORY)
+        private readonly editRepository?: Pick<IServiceRecordEditRepository, "loadSourceInTransaction">,
     ) {}
 
     /** Is this SMS link still usable (before asking for the phone number)? No PII returned. */
@@ -584,7 +589,7 @@ export class ServiceRecordEntryService {
                     try {
                         aligned = alignPlannedSessionsToCaregiverDate(
                             vector.entries, sessionIndex, dateIso,
-                            new Set(others.map((day) => day.caseSessionIndex)), clientCalendar,
+                            new Set(others.map((day) => day.caseSessionIndex)), clientCalendar, { shiftFollowing: lock },
                         );
                         aligned = validateServiceRecordScheduleVector(aligned, total, clientCalendar, { persisted: true });
                     } catch (error) {
@@ -599,7 +604,24 @@ export class ServiceRecordEntryService {
                     if (isDeepStrictEqual(aligned, vector.entries)) aligned = null;
                 }
             }
-            const realignedPlanEnd = aligned?.at(-1)?.serviceDate ?? null;
+            const readPlannedEnd = async (): Promise<string | null> => {
+                if (!lock || (lockedEdit && !dateChanged)) return null;
+                const alignedEnd = aligned?.at(-1)?.serviceDate ?? null;
+                if (!this.editRepository) {
+                    // Callers without source access keep the existing extension trigger.
+                    return alignedEnd && fitTarget.endDate && alignedEnd > toIso(fitTarget.endDate) ? alignedEnd : null;
+                }
+                if (alignedEnd) return alignedEnd;
+                const vector = plannedSessionVector(record.plannedSessions, total, clientCalendar);
+                if (vector.state !== "absent") return vector.entries?.at(-1)?.serviceDate ?? null;
+                if (typeof fitTarget.clientId !== "number" || !fitTarget.endDate) return null;
+                const source = await this.editRepository.loadSourceInTransaction(tx, ctx.branchId, {
+                    clientId: fitTarget.clientId, caseId: record.id,
+                });
+                if (!source) return null;
+                const projection = resolveServiceRecordScheduleProjection(source, clientCalendar);
+                return projection.blockingReasons.length === 0 ? projection.entries.at(-1)?.serviceDate ?? null : null;
+            };
             const writeAlignedVector = async (): Promise<void> => {
                 if (!aligned) return;
                 await tx.service_record_case.update({
@@ -730,7 +752,7 @@ export class ServiceRecordEntryService {
                 lockedEditOutcome = "edited";
                 await writeAlignedVector();
                 await this.lifecycleService.recompute(record.id, tx, calendar, { preserveVersion: !dateChanged, onClientLatched, beforeClientCompletion });
-                return { saved: editedRow, fitTarget, realignedPlanEnd };
+                return { saved: editedRow, fitTarget, realignedPlanEnd: await readPlannedEnd() };
             }
 
             const submittedAt = lock ? new Date() : existing?.submittedAt ?? null;
@@ -789,7 +811,7 @@ export class ServiceRecordEntryService {
                 onClientLatched,
                 beforeClientCompletion,
             });
-            return { saved: row, fitTarget, realignedPlanEnd };
+            return { saved: row, fitTarget, realignedPlanEnd: await readPlannedEnd() };
         });
         if (completedClientId !== undefined) {
             await this.lifecycleService.dispatchCompletionMessages(ctx.branchId, completedClientId);
@@ -818,7 +840,7 @@ export class ServiceRecordEntryService {
 
         try {
             const oldEndDate = toIso(previousEnd);
-            if (toIso(serviceDate) <= oldEndDate && (realignedPlanEnd === null || realignedPlanEnd <= oldEndDate)) return;
+            if (toIso(serviceDate) <= oldEndDate && (realignedPlanEnd === null || realignedPlanEnd === oldEndDate)) return;
             // The submit is already committed. Fit takes the full write set in a new transaction.
             const result = await this.prisma.$transaction(
                 (tx) => periodMismatchService.fitInTransaction(tx, params, { actor: "provider", extendEndOnly: true }),
