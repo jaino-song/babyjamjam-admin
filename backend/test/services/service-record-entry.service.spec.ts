@@ -2310,6 +2310,46 @@ describe("caregiver-selected service dates", () => {
         expect(h.editLogCreate).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+        { state: "on-plan draft", draftDate: "2026-07-07", plannedTail: ["2026-07-07", "2026-07-08", "2026-07-10"], submittedAt: null,
+            expectedTail: ["2026-07-06", "2026-07-07", "2026-07-09"], movedDraftDate: "2026-07-06" },
+        { state: "off-plan draft that the shift would cross", draftDate: "2026-07-08", plannedTail: ["2026-07-07", "2026-07-08", "2026-07-10"], submittedAt: null,
+            expectedTail: ["2026-07-07", "2026-07-08", "2026-07-10"], movedDraftDate: null },
+        { state: "off-plan draft that leaves room for the shift", draftDate: "2026-07-08", plannedTail: ["2026-07-07", "2026-07-10", "2026-07-13"], submittedAt: null,
+            expectedTail: ["2026-07-06", "2026-07-09", "2026-07-10"], movedDraftDate: null },
+        { state: "submitted but unlocked session", draftDate: "2026-07-07", plannedTail: ["2026-07-07", "2026-07-08", "2026-07-10"], submittedAt: new Date("2026-07-07"),
+            expectedTail: ["2026-07-07", "2026-07-08", "2026-07-10"], movedDraftDate: null },
+    ])("moves locked session 2 earlier with a $state in session 3", async ({ draftDate, plannedTail, submittedAt, expectedTail, movedDraftDate }) => {
+        const existing = createDay({ id: "day-2", caseSessionIndex: 2, sessionIndex: 2, serviceDate: new Date("2026-07-03") });
+        const draft = createDay({ id: "day-3", caseSessionIndex: 3, sessionIndex: 3, serviceDate: new Date(draftDate), locked: false, submittedAt });
+        const h = createHarness({ existing, days: [createDay(), existing, draft], transactionRecord: createRecord({
+            plannedSessions: caregiverVector(["2026-07-01", "2026-07-03", ...plannedTail]),
+        }) });
+        h.updateMany.mockImplementation(async ({ data }) => {
+            Object.assign(draft, data);
+            return { count: 1 };
+        });
+
+        await expect(h.service.upsertSession(context, 2, createDto({ serviceDate: "2026-07-02" }), true))
+            .resolves.toMatchObject({ locked: true, serviceDate: new Date("2026-07-02") });
+
+        const vectorWrite = h.transactionClient.service_record_case.update;
+        expect(vectorWrite.mock.calls[0]![0].data.plannedSessions.slice(2).map((e: { serviceDate: string }) => e.serviceDate))
+            .toEqual(expectedTail);
+        expect(draft.serviceDate).toEqual(new Date(movedDraftDate ?? draftDate));
+        if (movedDraftDate) {
+            expect(h.updateMany).toHaveBeenCalledWith({
+                where: { id: draft.id, branchId: BRANCH_ID, serviceRecordCaseId: CASE_ID, locked: false, submittedAt: null,
+                    serviceDate: new Date(draftDate) },
+                data: { serviceDate: new Date(movedDraftDate) },
+            });
+            expect(h.updateMany.mock.invocationCallOrder[0]).toBeLessThan(vectorWrite.mock.invocationCallOrder[0]!);
+        } else {
+            expect(h.updateMany).not.toHaveBeenCalled();
+        }
+        expect(h.prisma.$transaction).toHaveBeenCalledTimes(1);
+    });
+
     it.each([false, true])("accepts new session 4 when session 1 was deleted but 2 and 3 are submitted (submit=%s)", async (lock) => {
         const h = createHarness({ days: [
             createDay({ caseSessionIndex: 2, sessionIndex: 2, serviceDate: new Date("2026-07-02") }),
@@ -2797,8 +2837,11 @@ describe("ServiceRecordEntryService automatic end-date fit", () => {
                     updateMany: jest.fn(async ({ data }) => { Object.assign(client, data); return { count: 1 }; }),
                 },
                 client_baby: { findMany: jest.fn().mockResolvedValue([]) },
-                service_record_case: { ...h.transactionClient.service_record_case,
-                    findFirst: jest.fn().mockResolvedValue(record), findMany: jest.fn().mockResolvedValue([record]) },
+                service_record_case: {
+                    ...h.transactionClient.service_record_case,
+                    findFirst: jest.fn().mockResolvedValue(record),
+                    findMany: jest.fn(async ({ where }) => where.id?.not === record.id ? [] : [record]),
+                },
                 service_record_day: { ...h.transactionClient.service_record_day, findMany: jest.fn(async () => days) },
                 employee_schedule: { ...h.transactionClient.employee_schedule, findMany: jest.fn().mockResolvedValue([schedule]),
                     findFirst: jest.fn().mockResolvedValue(null),
@@ -2852,6 +2895,28 @@ describe("ServiceRecordEntryService automatic end-date fit", () => {
             expect([h.record, h.client, h.schedule].map(({ endDate }) => endDate)).toEqual(Array(3).fill(new Date(december(29))));
             expect(h.token.expiresAt).toEqual(new Date("2027-01-08"));
             expect(h.messages.syncEmployeeAssignmentRulesForSchedule).toHaveBeenCalledWith(BRANCH_ID, context.scheduleId, true);
+        });
+
+        it.each([
+            { replacementStart: 30, expectedEnd: 30, changed: false },
+            { replacementStart: 28, expectedEnd: 29, changed: true },
+        ])("fits a vector-null submit with a replacement starting December $replacementStart", async ({ replacementStart, expectedEnd, changed }) => {
+            const h = setupProjection({ end: 30 });
+            const replacement = { ...h.schedule, id: h.schedule.id + 1, startDate: new Date(december(replacementStart)) };
+            const schedules = [h.schedule, replacement];
+            h.fitTx.employee_schedule.findMany.mockResolvedValue(schedules);
+            h.fitTx.employee_schedule.updateMany.mockImplementation(async ({ where, data }) => {
+                Object.assign(schedules.find(({ id }) => id === where.id)!, data);
+                return { count: 1 };
+            });
+
+            await expect(h.service.upsertSession(writeContext, 10, createDto({ serviceDate: december(24) }), true))
+                .resolves.toMatchObject({ locked: true, serviceDate: new Date(december(24)) });
+
+            expect(h.fitSpy).toHaveBeenCalledTimes(1);
+            await expect(h.fitSpy.mock.results[0]?.value).resolves.toMatchObject({ changed, endDate: december(expectedEnd) });
+            expect(h.record.plannedSessions).toBeNull();
+            expect([h.record, h.client, ...schedules].map(({ endDate }) => endDate)).toEqual(Array(4).fill(new Date(december(expectedEnd))));
         });
 
         it("triggers and shrinks a vector-null fit using Saturday service", async () => {
