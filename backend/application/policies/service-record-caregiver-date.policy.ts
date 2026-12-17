@@ -43,7 +43,7 @@ export function alignPlannedSessionsToCaregiverDate(
     dateIso: string,
     writtenIndexes: ReadonlySet<number>,
     calendar: KrBusinessDayCalendar,
-    { shiftFollowing = true }: { shiftFollowing?: boolean } = {},
+    { shiftFollowing = true, offPlanDraftDates }: { shiftFollowing?: boolean; offPlanDraftDates?: ReadonlyMap<number, string> } = {},
 ): ServiceRecordPlannedSession[] {
     const aligned = entries.map((entry) => ({ ...entry })).sort((a, b) => a.sessionIndex - b.sessionIndex);
     const target = aligned.findIndex((entry) => entry.sessionIndex === sessionIndex);
@@ -59,8 +59,8 @@ export function alignPlannedSessionsToCaregiverDate(
         }
     };
     if (shiftFollowing && dateIso !== plannedDate) {
-        const boundary = aligned.findIndex((entry, k) => k > target && writtenIndexes.has(entry.sessionIndex));
-        const tail = aligned.slice(target + 1, boundary < 0 ? aligned.length : boundary);
+        const writtenBoundary = aligned.findIndex((entry, k) => k > target && writtenIndexes.has(entry.sessionIndex));
+        const tail = aligned.slice(target + 1, writtenBoundary < 0 ? aligned.length : writtenBoundary);
         let shifted: string[];
         try {
             const delta = calendar.diffBusinessDays(dateIso, plannedDate)!;
@@ -75,17 +75,30 @@ export function alignPlannedSessionsToCaregiverDate(
             const delta = (Date.parse(dateIso) - Date.parse(plannedDate)) / 86_400_000;
             shifted = tail.map((entry) => calendarDay(entry.serviceDate, delta));
         }
-        // If a written boundary leaves too little room to preserve a pause,
-        // retain the existing gap repair between the fixed dates.
-        const last = shifted.at(-1);
-        if (boundary < 0 || !last || last < aligned[boundary]!.serviceDate) {
-            tail.forEach((entry, index) => { entry.serviceDate = shifted[index]!; });
+        const draftBoundary = tail.findIndex((entry, index) => {
+            const draftDate = offPlanDraftDates?.get(entry.sessionIndex);
+            if (!draftDate) return false;
+            const before = shifted[index - 1] ?? dateIso;
+            const after = shifted[index + 1] ?? aligned[target + index + 2]?.serviceDate;
+            const moved = shifted[index]!;
+            return before >= draftDate || (after !== undefined && after <= draftDate)
+                || moved === draftDate || (entry.serviceDate < draftDate) !== (moved < draftDate);
+        });
+        const shiftLength = draftBoundary < 0 ? tail.length : draftBoundary;
+        const last = shifted[shiftLength - 1];
+        const boundary = aligned[target + 1 + shiftLength];
+        const boundaryDraftDate = boundary && offPlanDraftDates?.get(boundary.sessionIndex);
+        // When the delta would cross a fixed date, keep the existing gap repair.
+        if (!last || (!boundary || last < boundary.serviceDate) && (!boundaryDraftDate || last < boundaryDraftDate)) {
+            for (let index = 0; index < shiftLength; index++) {
+                tail[index]!.serviceDate = shifted[index]!;
+            }
         }
     }
     for (let k = target + 1; k < aligned.length; k++) {
         const entry = aligned[k]!;
         const prev = aligned[k - 1]!;
-        if (writtenIndexes.has(entry.sessionIndex) || entry.serviceDate > prev.serviceDate) break;
+        if (writtenIndexes.has(entry.sessionIndex) || offPlanDraftDates?.has(entry.sessionIndex) || entry.serviceDate > prev.serviceDate) break;
         entry.serviceDate = step(prev.serviceDate, 1);
     }
     for (let k = target - 1; k >= 0; k--) {

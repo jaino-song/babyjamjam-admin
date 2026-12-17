@@ -549,6 +549,7 @@ export class ServiceRecordEntryService {
             const forwardDetail = "뒷 회차보다 늦게 바꿀 수 없어요. 뒷 회차를 먼저 변경해 주세요.";
             const backwardDetail = "앞 회차보다 이르게 바꿀 수 없어요. 앞 회차를 먼저 변경해 주세요.";
             let aligned: ServiceRecordPlannedSession[] | null = null;
+            const movedDrafts: Array<{ id: string; oldDate: Date; serviceDate: string }> = [];
             if (dateChanged) {
                 const offsetDate = (date: Date, days: number): string => {
                     const copy = new Date(`${toIso(date)}T00:00:00.000Z`);
@@ -574,22 +575,37 @@ export class ServiceRecordEntryService {
                     .map((day) => ({ ...day, caseSessionIndex: day.caseSessionIndex ?? day.sessionIndex }))
                     .filter((day) => day.caseSessionIndex !== sessionIndex)
                     .sort((a, b) => a.caseSessionIndex - b.caseSessionIndex);
-                const prev = others.filter((day) => day.caseSessionIndex < sessionIndex).at(-1);
-                const next = others.find((day) => day.caseSessionIndex > sessionIndex);
+                const vector = plannedSessionVector(record.plannedSessions, total, clientCalendar);
+                const movableDrafts = lock && vector.state === "valid" && vector.entries
+                    ? others.filter((day) => day.caseSessionIndex > sessionIndex && !day.locked && !day.submittedAt
+                        && vector.entries?.[day.caseSessionIndex - 1]?.serviceDate === toIso(day.serviceDate))
+                    : [];
+                const movableDraftIds = new Set(movableDrafts.map((day) => day.id));
+                const fixedRows = others.filter((day) => !movableDraftIds.has(day.id));
+                const prev = fixedRows.filter((day) => day.caseSessionIndex < sessionIndex).at(-1);
+                const next = fixedRows.find((day) => day.caseSessionIndex > sessionIndex);
                 if (prev && dateIso <= toIso(prev.serviceDate)) throw dateFailure(backwardDetail, "BEFORE_PREVIOUS");
                 if (next && dateIso >= toIso(next.serviceDate)) throw dateFailure(forwardDetail, "AFTER_NEXT");
-                if (others.some((day) => toIso(day.serviceDate) === dateIso)) {
+                if (fixedRows.some((day) => toIso(day.serviceDate) === dateIso)) {
                     throw dateFailure("다른 회차가 이미 고른 날이에요.", "TAKEN");
                 }
-                if (!hasRoomForCaregiverDate(others, sessionIndex, dateIso, clientCalendar, record.startDate, record.endDate)) {
+                if (!hasRoomForCaregiverDate(fixedRows, sessionIndex, dateIso, clientCalendar, record.startDate, record.endDate)) {
                     throw dateFailure("사이에 아직 안 쓴 회차가 있어요. 그 회차의 날짜를 남겨 주세요.", "NO_ROOM_FOR_GAP");
                 }
-                const vector = plannedSessionVector(record.plannedSessions, total, clientCalendar);
                 if (vector.state === "valid" && vector.entries) {
+                    const writtenIndexes = new Set<number>();
+                    const offPlanDraftDates = new Map<number, string>();
+                    for (const day of fixedRows) {
+                        if (lock && day.caseSessionIndex > sessionIndex && !day.locked && !day.submittedAt) {
+                            offPlanDraftDates.set(day.caseSessionIndex, toIso(day.serviceDate));
+                        } else {
+                            writtenIndexes.add(day.caseSessionIndex);
+                        }
+                    }
                     try {
                         aligned = alignPlannedSessionsToCaregiverDate(
-                            vector.entries, sessionIndex, dateIso,
-                            new Set(others.map((day) => day.caseSessionIndex)), clientCalendar, { shiftFollowing: lock },
+                            vector.entries, sessionIndex, dateIso, writtenIndexes, clientCalendar,
+                            { shiftFollowing: lock, offPlanDraftDates },
                         );
                         aligned = validateServiceRecordScheduleVector(aligned, total, clientCalendar, { persisted: true });
                     } catch (error) {
@@ -600,6 +616,12 @@ export class ServiceRecordEntryService {
                             direction === "forward" ? forwardDetail : backwardDetail,
                             direction === "forward" ? "AFTER_NEXT" : "BEFORE_PREVIOUS",
                         );
+                    }
+                    for (const day of movableDrafts) {
+                        const serviceDate = aligned[day.caseSessionIndex - 1]!.serviceDate;
+                        if (serviceDate !== toIso(day.serviceDate)) {
+                            movedDrafts.push({ id: day.id, oldDate: day.serviceDate, serviceDate });
+                        }
                     }
                     if (isDeepStrictEqual(aligned, vector.entries)) aligned = null;
                 }
@@ -624,6 +646,14 @@ export class ServiceRecordEntryService {
             };
             const writeAlignedVector = async (): Promise<void> => {
                 if (!aligned) return;
+                for (const draft of movedDrafts) {
+                    const result = await tx.service_record_day.updateMany({
+                        where: { id: draft.id, branchId: ctx.branchId, serviceRecordCaseId: record.id,
+                            locked: false, submittedAt: null, serviceDate: draft.oldDate },
+                        data: { serviceDate: new Date(draft.serviceDate) },
+                    });
+                    if (result.count !== 1) throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
+                }
                 await tx.service_record_case.update({
                     where: { id: record.id, branchId: ctx.branchId },
                     data: {

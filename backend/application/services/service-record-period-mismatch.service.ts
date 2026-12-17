@@ -285,38 +285,48 @@ export class ServiceRecordPeriodMismatchService {
                 if (last && projection.blockingReasons.length === 0) projectedEnds.push(last);
             }
         }
-        const useProjections = projectedEnds.length > 0;
-        const mayShrink = projectedEnds.length === participants.length;
-        const plannedEnds = useProjections ? projectedEnds : participants.map((row) => plannedEndAfterPeriod(row, calendar))
+        let useProjections = projectedEnds.length > 0;
+        let mayShrink = projectedEnds.length === participants.length;
+        const extensionPlannedEnds = () => participants.map((row) => plannedEndAfterPeriod(row, calendar))
             .filter((date): date is string => date !== null);
+        const plannedEnds = useProjections ? projectedEnds : extensionPlannedEnds();
         if (submittedDates.length === 0 && plannedEnds.length === 0) return unchanged;
         let startDate = !extendEndOnly && unchanged.startDate ? [unchanged.startDate, ...submittedDates].sort()[0]! : unchanged.startDate;
         const clientStartDate = isoDate(client.startDate);
         const clientEndDate = isoDate(client.endDate);
-        const endCandidates: Array<string | null> = [...submittedDates, ...plannedEnds];
-        if (!mayShrink) endCandidates.push(unchanged.endDate);
+        const storedEnds = [unchanged.endDate, ...(household
+            ? [clientEndDate, ...household.syncRecords.map((row) => isoDate(row.endDate))]
+            : [])].filter((date): date is string => date !== null);
+        const endCandidates = [...submittedDates, ...plannedEnds];
+        if (!mayShrink) endCandidates.push(...storedEnds);
         if (useProjections) {
             endCandidates.push(...writtenDates);
-            for (const sibling of household?.records ?? []) {
-                if (sibling.id !== record.id && IMMUTABLE_FINALIZATION_STATUSES.has(sibling.status)) {
-                    endCandidates.push(isoDate(sibling.endDate));
-                }
+            const finalizedSiblings = mayShrink
+                ? await tx.service_record_case.findMany({
+                    where: { branchId, clientId, id: { not: record.id }, status: { in: [...IMMUTABLE_FINALIZATION_STATUSES] } },
+                    select: { endDate: true },
+                })
+                : household?.records.filter((sibling) => sibling.id !== record.id && IMMUTABLE_FINALIZATION_STATUSES.has(sibling.status)) ?? [];
+            for (const sibling of finalizedSiblings) {
+                if (sibling.endDate) endCandidates.push(isoDate(sibling.endDate)!);
             }
         }
         if (household) {
             startDate = [startDate, clientStartDate, ...household.syncRecords.map((row) => isoDate(row.startDate))]
                 .filter((value): value is string => value !== null).sort()[0] ?? null;
-            if (!mayShrink) endCandidates.push(clientEndDate, ...household.syncRecords.map((row) => isoDate(row.endDate)));
         }
-        let endDate = endCandidates.filter((date): date is string => date !== null).sort().at(-1)!;
+        let endDate = endCandidates.sort().at(-1)!;
         if (mayShrink && [clientEndDate, ...participants.map((row) => isoDate(row.endDate))]
             .some((storedEnd) => storedEnd !== null && endDate < storedEnd)) {
-            // The household write lock also covers cases excluded from period synchronization.
+            // The household write lock covers excluded cases and all client schedules.
             const writtenDays = await tx.service_record_day.findMany({
                 where: {
                     branchId,
-                    serviceRecordCase: { branchId, clientId },
-                    OR: [{ locked: true }, { submittedAt: { not: null } }],
+                    OR: [
+                        { serviceRecordCase: { branchId, clientId } },
+                        { serviceRecordCaseId: null, schedule: { branchId, clientId } },
+                    ],
+                    AND: [{ OR: [{ locked: true }, { submittedAt: { not: null } }] }],
                 },
                 select: { serviceDate: true },
             });
@@ -324,6 +334,15 @@ export class ServiceRecordPeriodMismatchService {
                 const writtenDate = serviceDate.toISOString().slice(0, 10);
                 if (writtenDate > endDate) endDate = writtenDate;
             }
+        }
+        if (mayShrink && clientEndDate && endDate < clientEndDate && schedules.some((schedule) =>
+            isoDate(schedule.endDate) === clientEndDate && isoDate(schedule.startDate)! > endDate)) {
+            // A schedule that follows the client end still needs a valid period after the fit.
+            const extensionDates = [...submittedDates, ...extensionPlannedEnds()];
+            if (extensionDates.length === 0) return unchanged;
+            endDate = [...storedEnds, ...extensionDates].sort().at(-1)!;
+            mayShrink = false;
+            useProjections = false;
         }
         const setClientStart = !!household || !extendEndOnly;
         const newStart = setClientStart ? (startDate ? new Date(`${startDate}T00:00:00.000Z`) : null) : record.startDate;
