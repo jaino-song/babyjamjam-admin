@@ -174,6 +174,10 @@ describe("CallReviewSheet — client termination", () => {
     }));
   });
 
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   it("shows a read-only 중단 proposal with the include switch and low-confidence caution", () => {
     renderDraft();
 
@@ -201,6 +205,7 @@ describe("CallReviewSheet — client termination", () => {
     expect(screen.getByText("5일")).toBeVisible();
     expect(screen.getByRole("button", { name: "취소" })).toBeVisible();
 
+    jest.useFakeTimers();
     await act(async () => {
       fireEvent.click(confirm);
       fireEvent.click(confirm);
@@ -213,7 +218,12 @@ describe("CallReviewSheet — client termination", () => {
     });
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    await waitFor(() => expect(toast).toHaveBeenCalledWith({ title: "서비스를 중단했어요", variant: "success" }));
+
+    const successToast = { title: "서비스를 중단했어요", variant: "success" };
+    act(() => jest.advanceTimersByTime(419));
+    expect(toast).not.toHaveBeenCalledWith(successToast);
+    act(() => jest.advanceTimersByTime(1));
+    expect(toast).toHaveBeenCalledWith(successToast);
   });
 
   it("closes on cancel without applying the draft", async () => {
@@ -272,6 +282,31 @@ describe("CallReviewSheet — client termination", () => {
     expect(input).toHaveAttribute("aria-describedby", fieldId);
   });
 
+  it("blocks mixed termination with an included boolean proposal", async () => {
+    renderDraft({
+      proposals: [statusProposal, { field: "breastPump", value: true, confidence: "high", evidence: "" }],
+    });
+
+    await act(async () => { fireEvent.click(apply()); });
+
+    expect(preview).not.toHaveBeenCalled();
+    expect(mockConfirmMutateAsync).not.toHaveBeenCalled();
+    expect(screen.getByText(mixedGuidance)).toBeVisible();
+  });
+
+  it("blocks mixed termination with an address cleared to null", async () => {
+    renderDraft({
+      proposals: [statusProposal, { field: "address", value: "서울", confidence: "high", evidence: "" }],
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "주소" }), { target: { value: "" } });
+
+    await act(async () => { fireEvent.click(apply()); });
+
+    expect(preview).not.toHaveBeenCalled();
+    expect(mockConfirmMutateAsync).not.toHaveBeenCalled();
+    expect(screen.getByText(mixedGuidance)).toBeVisible();
+  });
+
   it("closes after a preview error, shows the read error, and enables apply", async () => {
     const error = new Error("preview unavailable");
     preview.mockRejectedValueOnce(error);
@@ -299,6 +334,7 @@ describe("CallReviewSheet — client termination", () => {
       title: resolveProblemMessage("REQUEST_CONFLICT", "ko-KR"),
       variant: "destructive",
     });
+    expect(screen.getByRole("button", { name: /변경 적용/ })).toBeEnabled();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(mockConfirmMutateAsync).not.toHaveBeenCalled();
   });
