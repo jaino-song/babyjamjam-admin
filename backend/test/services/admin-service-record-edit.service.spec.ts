@@ -142,7 +142,7 @@ function draft(overrides: Record<string, unknown> = {}) {
     };
 }
 
-function previewSourceSnapshot(): ServiceRecordEditSource {
+function previewSourceSnapshot(...additionalWrittenIndexes: Array<2 | 3>): ServiceRecordEditSource {
     const base = sourceSnapshot();
     const assignmentId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const assignment = { ...base.assignments[0]!, id: assignmentId };
@@ -159,6 +159,21 @@ function previewSourceSnapshot(): ServiceRecordEditSource {
         },
         startDate: dates[0]!,
         endDate: dates.at(-1)!,
+        sessions: [
+            ...base.sessions,
+            ...additionalWrittenIndexes.map((sessionIndex) => ({
+                ...base.sessions[0]!,
+                id: `day-${sessionIndex}`,
+                sourceRowId: `day-${sessionIndex}`,
+                sessionIndex,
+                rawCaseSessionIndex: sessionIndex,
+                rawSessionIndex: sessionIndex,
+                serviceDate: dates[sessionIndex - 1]!,
+                clientSignature: null,
+                clientSignedAt: null,
+                submittedAt: null,
+            })),
+        ],
         assignments: [assignment],
         plannedSessions: dates.map((serviceDate, index) => ({
             sessionIndex: index + 1,
@@ -2061,7 +2076,7 @@ describe("AdminServiceRecordEditService", () => {
 
         it("normalizes a date move with the fresh branch calendar before persisting the draft", async () => {
             const harness = createHarness({
-                source: previewSourceSnapshot(),
+                source: previewSourceSnapshot(2),
                 calendar: branchCalendar("2026-09-04", "kr-db-branch-a"),
             });
             await harness.service.updateDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
@@ -2079,7 +2094,7 @@ describe("AdminServiceRecordEditService", () => {
                 [3, "2026-09-07"],
             ]);
 
-            const builtin = createHarness({ source: previewSourceSnapshot() });
+            const builtin = createHarness({ source: previewSourceSnapshot(2) });
             await builtin.service.updateDraft(BRANCH_ID, DRAFT_ID, ACTOR_ID, {
                 expectedDraftVersion: 1,
                 changes: { header: { momName: "수정" } },
@@ -3426,7 +3441,8 @@ describe("AdminServiceRecordEditService service-day schedule replacement", () =>
         const calendar = createKrBusinessDayCalendar([...KOREAN_HOLIDAY_CALENDAR[2026]!, "2026-09-04"], {
             version: "branch-admin-dates", supportedYears: [2026],
         });
-        const harness = createHarness({ source: previewSourceSnapshot(), calendar });
+        const source = sessionIndex === 3 ? previewSourceSnapshot(3) : previewSourceSnapshot();
+        const harness = createHarness({ source, calendar });
         const error = await rejection(() => patch(harness, { dateMove: { sessionIndex, toDate, shiftFollowing } }));
         expect(error.getStatus()).toBe(400);
         expect(error.getResponse()).toMatchObject({ scheduleCode, sessionIndex });
@@ -3440,7 +3456,7 @@ describe("AdminServiceRecordEditService service-day schedule replacement", () =>
         ["Saturday on", 3, "2026-09-05", true, false],
         ["branch holiday on", 3, "2026-09-04", false, true],
     ] as const)("allows an admin dateMove at %s", async (_label, sessionIndex, toDate, saturday, holiday) => {
-        const source = previewSourceSnapshot();
+        const source = sessionIndex === 3 ? previewSourceSnapshot(3) : previewSourceSnapshot();
         source.client.allowSaturdayService = saturday;
         source.client.allowHolidayService = holiday;
         const calendar = createKrBusinessDayCalendar([...KOREAN_HOLIDAY_CALENDAR[2026]!, "2026-09-04"], {
@@ -3499,8 +3515,12 @@ describe("AdminServiceRecordEditService service-day schedule replacement", () =>
         await patch(stored, { schedule: { serviceDays: saturdayOn, dates: ["2026-09-01", "2026-09-02", "2026-09-05"] } });
         expect(stored.repository.updateDraft).toHaveBeenCalled();
         // A date move on a stored-Saturday client may land on a Saturday without any schedule.
-        await patch(stored, { dateMove: { sessionIndex: 3, toDate: "2026-09-05", shiftFollowing: false } });
-        expect(stored.repository.updateDraft).toHaveBeenCalledTimes(2);
+        const written = previewSourceSnapshot(3);
+        written.client.allowSaturdayService = true;
+        const moved = createHarness({ source: written });
+        await patch(moved, { dateMove: { sessionIndex: 3, toDate: "2026-09-05", shiftFollowing: false } });
+        expect(moved.repository.updateDraft).toHaveBeenCalledTimes(1);
+        expect(savedChanges(moved)["sessions"]).toEqual([{ sessionIndex: 3, serviceDate: "2026-09-05" }]);
     });
 
     it("refuses a schedule together with a dateMove or any per-session serviceDate", async () => {
@@ -6158,8 +6178,7 @@ describe("AdminServiceRecordEditService batched date moves", () => {
     const content = { header: { momName: "새산모" }, sessions: [{ sessionIndex: 2, notes: "새 메모" }] };
     type UpdateDto = Parameters<AdminServiceRecordEditService["updateDraft"]>[3];
 
-    function statefulHarness() {
-        const source = previewSourceSnapshot();
+    function statefulHarness(source = previewSourceSnapshot(2, 3)) {
         let persisted = draft({ changes: { sessions: [{ sessionIndex: 1, notes: "기존 메모" }] }, draftVersion: 4 });
         const harness = createHarness({ source });
         const loadDraftWithSource = jest.fn(async () => ({ draft: persisted, source }));
@@ -6207,6 +6226,21 @@ describe("AdminServiceRecordEditService batched date moves", () => {
         const batchError = await rejection(() => patch(batch, { changes: content, dateMoves: [moves[0]!, invalid, moves[2]!] }));
         expect(batchError.getResponse()).toEqual(singleError.getResponse());
         expect(batchError.getResponse()).toMatchObject({ code: "VALIDATION_FAILED", scheduleCode: "SERVICE_DATE_OUT_OF_RANGE", sessionIndex: 2 });
+        expect(batch.repository.updateDraft).not.toHaveBeenCalled();
+    });
+
+    it("rejects an unwritten second dateMoves entry before saving the batch", async () => {
+        const first = { sessionIndex: 1, toDate: "2026-08-31", shiftFollowing: false };
+        const second = { sessionIndex: 3, toDate: "2026-09-04", shiftFollowing: false };
+        const allowed = statefulHarness(previewSourceSnapshot());
+        const result = await patch(allowed, { dateMoves: [first] });
+        expect(result.draft?.draftVersion).toBe(5);
+        expect(allowed.repository.updateDraft).toHaveBeenCalledTimes(1);
+
+        const batch = statefulHarness(previewSourceSnapshot());
+        const error = await rejection(() => patch(batch, { dateMoves: [first, second] }));
+        expect(error.getStatus()).toBe(400);
+        expect(error.getResponse()).toMatchObject({ scheduleCode: "UNWRITTEN_SESSION_DATE_LOCKED", sessionIndex: 3 });
         expect(batch.repository.updateDraft).not.toHaveBeenCalled();
     });
 

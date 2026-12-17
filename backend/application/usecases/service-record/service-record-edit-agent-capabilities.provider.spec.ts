@@ -187,6 +187,23 @@ function smallSource(): ServiceRecordEditSource {
     };
 }
 
+function smallSourceWithWrittenLastSession(): ServiceRecordEditSource {
+    const source = smallSource();
+    source.sessions = [...source.sessions, {
+        ...source.sessions[0]!,
+        id: "day-3",
+        sourceRowId: "day-3",
+        sessionIndex: 3,
+        rawCaseSessionIndex: 3,
+        rawSessionIndex: 3,
+        serviceDate: "2026-09-03",
+        clientSignature: null,
+        clientSignedAt: null,
+        submittedAt: null,
+    }];
+    return source;
+}
+
 function goldenSource(): ServiceRecordEditSource {
     const base = smallSource();
     const row = (index: number) => ({
@@ -925,7 +942,7 @@ describe("ServiceRecordEditAgentCapabilitiesProvider", () => {
         });
 
         it("applies several operations in order to one draft (header + dateMove)", async () => {
-            const harness = createHarness(smallSource());
+            const harness = createHarness(smallSourceWithWrittenLastSession());
             const { inspection } = await propose(harness, {
                 clientId: CLIENT_ID,
                 operations: [
@@ -955,8 +972,18 @@ describe("ServiceRecordEditAgentCapabilitiesProvider", () => {
             expect(activeDrafts(harness)).toEqual([]);
         });
 
+        it("rejects a dateMove on an unwritten session through the capability", async () => {
+            const harness = createHarness(smallSource());
+            await expect(propose(harness, {
+                clientId: CLIENT_ID,
+                operations: [{ kind: "dateMove", sessionIndex: 3, toDate: "2026-09-04" }],
+            })).rejects.toThrow("[UNWRITTEN_SESSION_DATE_LOCKED] 작성되지 않은 회차의 날짜는 바꿀 수 없어요.");
+            expect(harness.repository.updateDraft).not.toHaveBeenCalled();
+            expect(activeDrafts(harness)).toEqual([]);
+        });
+
         it("says nothing about the contract when the observed scope has none linked", async () => {
-            const source = { ...smallSource(), documentScope: {
+            const source = { ...smallSourceWithWrittenLastSession(), documentScope: {
                 evidence: "observed",
                 serviceRecordSnapshot: { documentIds: [], snapshotVersion: null, chunks: [] },
                 currentRevision: { id: null, revisionNumber: null, formVersion: null },
@@ -1021,7 +1048,7 @@ describe("ServiceRecordEditAgentCapabilitiesProvider", () => {
                 requiredSessionCount: 70,
                 startDate: dates[0]!,
                 endDate: dates.at(-1)!,
-                sessions: [],
+                sessions: [{ ...base.sessions[0]!, serviceDate: dates[0]!, submittedAt: null, clientSignature: null, clientSignedAt: null }],
                 client: { ...base.client, startDate: dates[0]!, endDate: dates.at(-1)! },
                 caseLifecycle: { ...base.caseLifecycle, finalizationDueAt: null },
                 plannedSessions: dates.map((serviceDate, index) => ({
@@ -1208,7 +1235,7 @@ describe("ServiceRecordEditAgentCapabilitiesProvider", () => {
         };
 
         it("refuses a preview that carries a household block", async () => {
-            const harness = createHarness(smallSource());
+            const harness = createHarness(smallSourceWithWrittenLastSession());
             const previewDraft = harness.editor.previewDraft.bind(harness.editor);
             jest.spyOn(harness.editor, "previewDraft").mockImplementationOnce(async (...args) => ({
                 ...await previewDraft(...args),
@@ -1220,7 +1247,7 @@ describe("ServiceRecordEditAgentCapabilitiesProvider", () => {
         });
 
         it("refuses a dry-run plan that carries household", async () => {
-            const harness = createHarness(smallSource());
+            const harness = createHarness(smallSourceWithWrittenLastSession());
             const planConfirmDryRun = harness.editor.planConfirmDryRun.bind(harness.editor);
             jest.spyOn(harness.editor, "planConfirmDryRun").mockImplementationOnce(async (...args) => ({
                 ...await planConfirmDryRun(...args),
@@ -1232,7 +1259,7 @@ describe("ServiceRecordEditAgentCapabilitiesProvider", () => {
         });
 
         it("refuses at execute before confirming", async () => {
-            const harness = createHarness(smallSource());
+            const harness = createHarness(smallSourceWithWrittenLastSession());
             const confirmDraft = jest.spyOn(harness.editor, "confirmDraft");
             const { parsed, inspection } = await propose(harness, input);
             const { revalidation, run } = await approve(harness, parsed, inspection);
@@ -1255,7 +1282,7 @@ describe("ServiceRecordEditAgentCapabilitiesProvider", () => {
             ["HOUSEHOLD_SIBLING_BLOCKED", "같은 가정의 기록지에 이 변경을 함께 적용할 수 없어요. 편집기에서 확인해 달라고 안내하세요."],
             ["HOUSEHOLD_SCHEDULE_OVERLAP", "바뀌는 기간이 이 산모의 다른 관리사 일정과 겹쳐요. 사용자에게 날짜를 다시 물어보세요."],
         ])("explains household blocking code %s", async (code, hint) => {
-            const harness = createHarness(smallSource());
+            const harness = createHarness(smallSourceWithWrittenLastSession());
             const previewDraft = harness.editor.previewDraft.bind(harness.editor);
             jest.spyOn(harness.editor, "previewDraft").mockImplementationOnce(async (...args) => ({
                 ...await previewDraft(...args),
