@@ -1,9 +1,13 @@
 import { readClientRecordCompletionLatch } from "../utils/client-service-record-completion-latch";
+import { readSessionCutRule } from "../utils/client-session-cut-rule";
+import { readLatestTerminationState, readTerminationSnapshotSource } from "../utils/client-termination-latch";
 import { resolveAdminServiceRecordTarget } from "application/services/admin-service-record-target";
+import { readClientCaseSessionCounts } from "application/services/client-session-cut";
 import { ConflictException, Injectable } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { createHash, randomUUID } from "node:crypto";
 
+import { buildTerminationSnapshot, compareTerminationSnapshot } from "application/policies/client-termination-snapshot.policy";
 import {
     assertNoActiveEmployeeScheduleOverlap,
     CLIENT_LIVE_SCHEDULE_ORDER,
@@ -45,6 +49,8 @@ import { RECEIPT_LINK_KIND } from "domain/repositories/receipt-link-token.reposi
 import {
     type AppendServiceRecordRevisionInput,
     type ClientEndDateChangeFacts,
+    type ClientTerminationFacts,
+    type ClientTerminationPreviewMarker,
     type ServiceRecordEditConfirmInput,
     type ServiceRecordEditConfirmStage,
     type ServiceRecordEditConfirmPlan,
@@ -1813,6 +1819,20 @@ async function lockBlockingRevisionDocumentStates(
     `);
 }
 
+async function clientDateChangeDocumentsBlockTrim(
+    db: Prisma.TransactionClient,
+    scope: { branchId: string; clientId: number },
+    { id, currentRevisionId, currentUsableRevisionId, currentUsableDocumentVersion }: Pick<
+        Prisma.service_record_caseGetPayload<object>,
+        "id" | "currentRevisionId" | "currentUsableRevisionId" | "currentUsableDocumentVersion"
+    >,
+): Promise<boolean> {
+    if (currentUsableRevisionId !== null || currentUsableDocumentVersion !== null) return true;
+    if (currentRevisionId === null) return false;
+    const states = await lockBlockingRevisionDocumentStates(db, { ...scope, serviceRecordCaseId: id }, { lock: false });
+    return states.length > 0;
+}
+
 function unresolvedRevisionDocumentState(row: BlockingRevisionDocumentStateRow, reason: string | null) {
     const detail = reason ?? `${row.operation}:${row.step}`;
     return new ServiceRecordRevisionOperationUnresolvedError(
@@ -2390,17 +2410,121 @@ export class ServiceRecordEditRepository implements IServiceRecordEditRepository
                 startDate: liveSchedule.startDate.toISOString().slice(0, 10),
                 endDate: liveSchedule.endDate.toISOString().slice(0, 10),
             } : null,
-            cases: await Promise.all(cases.map(async ({ id, status, version, babyId, days, currentRevisionId, currentUsableRevisionId, currentUsableDocumentVersion }) => ({
-                caseId: id, status, version, babyId,
-                documentsBlockTrim: currentUsableRevisionId !== null || currentUsableDocumentVersion !== null
-                    || (currentRevisionId !== null && (await lockBlockingRevisionDocumentStates(
-                        db, { ...scope, serviceRecordCaseId: id }, { lock: false },
-                    )).length > 0),
-                submittedDates: days.flatMap(({ serviceDate, locked }) => locked ? dateOnly(serviceDate) ?? [] : []),
-                sessionDates: days.flatMap(({ serviceDate }) => dateOnly(serviceDate) ?? []),
+            cases: await Promise.all(cases.map(async (entry) => ({
+                caseId: entry.id, status: entry.status, version: entry.version, babyId: entry.babyId,
+                documentsBlockTrim: await clientDateChangeDocumentsBlockTrim(db, scope, entry),
+                submittedDates: entry.days.flatMap(({ serviceDate, locked }) => locked ? dateOnly(serviceDate) ?? [] : []),
+                sessionDates: entry.days.flatMap(({ serviceDate }) => dateOnly(serviceDate) ?? []),
             }))),
             babies,
             hasArchivedSubmission,
+        };
+    }
+
+    async loadClientTerminationFacts(
+        tx: Prisma.TransactionClient | null,
+        branchId: string,
+        clientId: number,
+    ): Promise<ClientTerminationFacts | null> {
+        const db = tx ?? this.prisma;
+        const scope = { branchId, clientId };
+        const liveClient = { branchId, deletedAt: null };
+        const client = await db.client.findFirst({
+            where: { ...liveClient, id: clientId },
+            select: {
+                serviceStatus: true, startDate: true, endDate: true, duration: true,
+                fullPrice: true, grant: true, actualPrice: true,
+                originalDuration: true, originalFullPrice: true, originalGrant: true, originalActualPrice: true,
+                allowSaturdayService: true, allowSundayService: true, allowHolidayService: true,
+            },
+        });
+        if (!client) return null;
+
+        const [cases, babies, liveSchedule] = await Promise.all([
+            db.service_record_case.findMany({
+                where: { ...scope, client: liveClient },
+                orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+                select: {
+                    id: true, status: true, version: true, babyId: true, requiredSessionCount: true, finalizedAt: true,
+                    currentRevisionId: true, currentUsableRevisionId: true, currentUsableDocumentVersion: true,
+                    days: {
+                        where: { branchId },
+                        orderBy: [{ caseSessionIndex: "asc" }, { sessionIndex: "asc" }, { id: "asc" }],
+                        select: { caseSessionIndex: true, sessionIndex: true, serviceDate: true, locked: true },
+                    },
+                },
+            }),
+            db.client_baby.findMany({
+                where: scope,
+                select: { id: true, active: true },
+                orderBy: { ordinal: "asc" },
+            }),
+            db.employee_schedule.findFirst({
+                where: { ...clientLiveScheduleWhere(scope), client: liveClient },
+                orderBy: CLIENT_LIVE_SCHEDULE_ORDER,
+                select: { id: true },
+            }),
+        ]);
+        return {
+            client: {
+                ...client,
+                startDate: dateOnly(client.startDate),
+                endDate: dateOnly(client.endDate),
+                allowSaturdayService: client.allowSaturdayService ?? false,
+                allowSundayService: client.allowSundayService ?? false,
+                allowHolidayService: client.allowHolidayService ?? false,
+            },
+            hasLiveSchedule: liveSchedule !== null,
+            cases: await Promise.all(cases.map(async (entry) => ({
+                caseId: entry.id, status: entry.status, version: entry.version, babyId: entry.babyId,
+                requiredSessionCount: entry.requiredSessionCount,
+                finalizedAt: instant(entry.finalizedAt),
+                documentsBlockTrim: await clientDateChangeDocumentsBlockTrim(db, scope, entry),
+                hasCurrentRevision: entry.currentRevisionId !== null,
+                rows: entry.days.map(({ caseSessionIndex, sessionIndex, serviceDate, locked }) => ({
+                    sessionIndex: caseSessionIndex ?? sessionIndex,
+                    serviceDate: serviceDate.toISOString().slice(0, 10),
+                    submitted: locked,
+                })),
+            }))),
+            babies,
+        };
+    }
+
+    async loadSessionCutRule(branchId: string, clientId: number, { requestedEndDate }: { requestedEndDate: string | null }) {
+        const scope = { branchId, clientId };
+        const client = await this.prisma.client.findFirst({
+            where: { id: clientId, branchId, deletedAt: null },
+            select: { serviceStatus: true },
+        });
+        const rule = await readSessionCutRule(this.prisma, scope, {
+            serviceStatus: client?.serviceStatus ?? null, requestedEndDate,
+        });
+        const counts = await readClientCaseSessionCounts(this.prisma, scope);
+        return { rule, counts };
+    }
+
+    async loadClientTerminationPreviewMarker(branchId: string, clientId: number): Promise<ClientTerminationPreviewMarker | null> {
+        const scope = { branchId, clientId };
+        const state = await readLatestTerminationState(this.prisma, scope);
+        if (!state) return null;
+        const { requested, resolution } = state;
+        if (resolution) {
+            return {
+                kind: resolution.kind, reason: resolution.reason, resolvedAt: resolution.createdAt,
+                beforePayload: resolution.beforePayload, afterPayload: resolution.afterPayload,
+            };
+        }
+        const current = await readTerminationSnapshotSource(this.prisma, scope);
+        return {
+            kind: "pending",
+            actorUserId: requested.actorUserId,
+            cases: requested.cases,
+            terminatedAt: requested.terminatedAt,
+            recordWindowClosesAt: requested.window ? requested.closesAt : null,
+            snapshotComparison: current
+                ? compareTerminationSnapshot(requested.snapshot, buildTerminationSnapshot(current.client, current.schedules))
+                : null,
         };
     }
 

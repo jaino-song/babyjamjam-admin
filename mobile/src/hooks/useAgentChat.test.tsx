@@ -1,8 +1,18 @@
+import type { ReactNode } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TextDecoder as NodeTextDecoder } from "node:util";
 import { AgentTaskSchema, type AgentTask } from "@babyjamjam/shared/agent";
 
 import { useAgentChat, useAgentCapabilities } from "./useAgentChat";
+
+function renderAgentChat(queryClient = new QueryClient()) {
+    return renderHook(useAgentChat, {
+        wrapper: ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+        ),
+    });
+}
 
 const TASK_IDS = {
     task: "11111111-1111-4111-8111-111111111111",
@@ -91,7 +101,7 @@ describe("mobile useAgentChat", () => {
             if (url.endsWith("/sessions/session-card")) return { ok: true, json: async () => ({ id: "session-card", messages: resolved ? messages : [] }) } as Response;
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result, unmount } = renderHook(() => useAgentChat());
+        const { result, unmount } = renderAgentChat();
         await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining("/sessions/session-card"), expect.anything()));
         await act(async () => {
             if (operation === "approve") await result.current.approveAction("action-card", "r1");
@@ -100,7 +110,7 @@ describe("mobile useAgentChat", () => {
         expect(result.current.messages).toEqual(messages);
         unmount();
 
-        const restored = renderHook(() => useAgentChat());
+        const restored = renderAgentChat();
         await waitFor(() => expect(restored.result.current.messages).toEqual(messages));
         restored.unmount();
     });
@@ -117,7 +127,7 @@ describe("mobile useAgentChat", () => {
             return { ok: true, json: async () => payload } as Response;
         });
 
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         await waitFor(() => expect(result.current.messages).toEqual(restoredMessages));
     });
@@ -152,7 +162,7 @@ describe("mobile useAgentChat", () => {
         });
         global.fetch = fetchMock;
 
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await act(async () => { await result.current.selectSession("session-active"); });
         await waitFor(() => expect(result.current.task?.taskId).toBe(TASK_IDS.newTask));
 
@@ -193,7 +203,7 @@ describe("mobile useAgentChat", () => {
         });
         global.fetch = fetchMock;
 
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await act(async () => { await result.current.selectSession("session-transition"); });
         await waitFor(() => expect(result.current.task?.taskId).toBe(TASK_IDS.oldTask));
         expect(result.current.taskSnapshot?.revision).toBe(8);
@@ -227,7 +237,7 @@ describe("mobile useAgentChat", () => {
         });
         global.fetch = fetchMock;
 
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await act(async () => { await result.current.refreshTask(TASK_IDS.oldTask); });
         expect(result.current.task?.taskId).toBe(TASK_IDS.oldTask);
 
@@ -265,7 +275,7 @@ describe("mobile useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         await act(async () => { await result.current.sendMessage("질문"); });
 
@@ -317,7 +327,7 @@ describe("mobile useAgentChat", () => {
                 },
             } as unknown as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         let sendPromise: Promise<void> | undefined;
         await act(async () => {
@@ -387,7 +397,7 @@ describe("mobile useAgentChat", () => {
                 },
             } as unknown as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         let sendPromise: Promise<void> | undefined;
         await act(async () => {
@@ -463,7 +473,7 @@ describe("mobile useAgentChat", () => {
                 },
             } as unknown as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         let firstSend: Promise<void> | undefined;
         await act(async () => {
@@ -540,7 +550,7 @@ describe("mobile useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         let sendPromise: Promise<void> | undefined;
         await act(async () => {
@@ -591,7 +601,7 @@ describe("mobile useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         let sendPromise: Promise<void> | undefined;
         await act(async () => {
@@ -636,7 +646,7 @@ describe("mobile useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         let formPromise: Promise<void> | undefined;
         await act(async () => {
@@ -687,7 +697,7 @@ describe("mobile useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         let sessionAPromise: Promise<void> | undefined;
         await act(async () => {
@@ -736,7 +746,7 @@ describe("mobile useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         await act(async () => { await result.current.selectSession("session-a"); });
         let selectionB: Promise<void> | undefined;
@@ -790,7 +800,7 @@ describe("mobile useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         let selectionA: Promise<void> | undefined;
         await act(async () => {
@@ -826,7 +836,7 @@ describe("mobile useAgentChat", () => {
             }
             return { ok: true, json: async () => [] } as Response;
         });
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
 
         await act(async () => { await result.current.approveAction("action-outcome", "revision-a"); });
 
@@ -869,7 +879,7 @@ describe("mobile useAgentChat", () => {
             return jsonResponse([]);
         });
 
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await act(async () => { await result.current.refreshTask(TASK_IDS.task); });
         expect(result.current.taskSnapshot?.revision).toBe(3);
 
@@ -913,7 +923,7 @@ describe("mobile useAgentChat", () => {
         });
         global.fetch = fetchMock;
 
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await act(async () => { await result.current.refreshTask(TASK_IDS.oldTask); });
         expect(result.current.task?.state).toBe("completed");
 
@@ -957,7 +967,7 @@ describe("mobile useAgentChat", () => {
         });
         global.fetch = fetchMock;
 
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await act(async () => { await result.current.refreshTask(TASK_IDS.oldTask); });
         await act(async () => { await result.current.sendMessage("현재 업무 계속"); });
 
@@ -984,7 +994,7 @@ describe("mobile useAgentChat", () => {
         });
         global.fetch = fetchMock;
 
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await act(async () => { await result.current.refreshTask(TASK_IDS.task); });
         let mutation;
         await act(async () => {
@@ -1030,7 +1040,7 @@ describe("mobile useAgentChat", () => {
             return jsonResponse([]);
         });
 
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await act(async () => { await result.current.refreshTask(TASK_IDS.task); });
         await act(async () => {
             await result.current.patchTask(
@@ -1064,7 +1074,7 @@ describe("mobile useAgentChat", () => {
         });
         global.fetch = fetchMock;
 
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await act(async () => { await result.current.refreshTask(TASK_IDS.task); });
         let mutation: Promise<unknown> | undefined;
         act(() => {
@@ -1095,7 +1105,7 @@ describe("mobile useAgentChat", () => {
             return jsonResponse([]);
         });
 
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await act(async () => { await result.current.refreshTask(TASK_IDS.task); });
         await act(async () => {
             await result.current.patchTask(TASK_IDS.task, [{ op: "set", field: "name", value: "확인 필요" }], { clientEventId: TASK_IDS.event });
@@ -1118,7 +1128,7 @@ describe("mobile useAgentChat", () => {
             return jsonResponse([]);
         });
 
-        const { result } = renderHook(() => useAgentChat());
+        const { result } = renderAgentChat();
         await act(async () => { await result.current.refreshTask(TASK_IDS.task); });
         await act(async () => {
             await result.current.patchTask(TASK_IDS.task, [{ op: "set", field: "name", value: "만료 확인" }], { clientEventId: TASK_IDS.event });
@@ -1215,5 +1225,90 @@ describe("mobile useAgentCapabilities capability discovery", () => {
         expect(result.current).toBe("loading");
         expect(global.fetch).toHaveBeenCalledWith("/api/ai/agent/capabilities", expect.anything());
         await waitFor(() => expect(result.current).toBe("discovery-error"));
+    });
+});
+
+describe("chat termination approvals", () => {
+    const clientUpdate = { id: 22, serviceStatus: "terminated" };
+    const draftConfirm = { id: "draft-22", changes: { serviceStatus: "terminated" } };
+
+    function setupApproval(payload: unknown, failure?: "http" | "network") {
+        const queryClient = new QueryClient();
+        const invalidate = jest.spyOn(queryClient, "invalidateQueries");
+        window.sessionStorage.clear();
+        global.fetch = jest.fn().mockImplementation(async (input: string | URL | Request) => {
+            const url = String(input);
+            if (url.endsWith("/actions/action-terminate/approve")) {
+                if (failure === "network") throw new Error("Connection lost");
+                return { ok: failure !== "http", json: async () => payload } as Response;
+            }
+            if (url.endsWith("/actions/action-terminate")) {
+                return { ok: true, json: async () => ({ status: "succeeded" }) } as Response;
+            }
+            return { ok: true, json: async () => [] } as Response;
+        });
+        const { result } = renderAgentChat(queryClient);
+
+        return {
+            invalidate,
+            approve: () => act(async () => { await result.current.approveAction("action-terminate", "revision-22"); }),
+        };
+    }
+
+    it.each([
+        ["succeeded client update uses the result ID", "clients.update", "succeeded", clientUpdate, 75, 75],
+        ["uncertain client update falls back to the input ID", "clients.update", "uncertain", clientUpdate, undefined, 22],
+        ["succeeded draft confirmation uses the result ID", "drafts.confirm", "succeeded", draftConfirm, 75, 75],
+        ["uncertain draft confirmation uses the result ID", "drafts.confirm", "uncertain", draftConfirm, 75, 75],
+        ["uncertain draft confirmation without a client ID", "drafts.confirm", "uncertain", draftConfirm, undefined, undefined],
+        ["uncertain client update without a client ID", "clients.update", "uncertain", { serviceStatus: "terminated" }, undefined, undefined],
+    ] as const)("refreshes affected views when %s", async (_name, capability, status, input, resultId, clientId) => {
+        const { invalidate, approve } = setupApproval({
+            action: { capability, status, proposal: { input } },
+            result: resultId === undefined ? undefined : { id: resultId },
+        });
+
+        await approve();
+
+        const recordOverview = ["service-records", "client-overview"];
+        const expectedInvalidations = [
+            [{ queryKey: ["clients"] }],
+            ...(clientId === undefined ? [] : [[{ queryKey: ["clients", "detail", clientId] }]]),
+            [{ queryKey: ["employees"] }],
+            [{ queryKey: clientId === undefined ? recordOverview : [...recordOverview, clientId] }],
+            [{ queryKey: ["message-triggers"] }],
+            [{ queryKey: ["messages", "logs"] }],
+            [{ queryKey: ["dashboard", "due"] }],
+        ];
+        expect(invalidate).toHaveBeenCalledTimes(expectedInvalidations.length);
+        expect(invalidate.mock.calls).toEqual(expect.arrayContaining(expectedInvalidations));
+    });
+
+    it.each([
+        ["a normal client update", "clients.update", "succeeded", { id: 22, serviceStatus: "scheduled" }],
+        ["a normal draft confirmation", "drafts.confirm", "succeeded", { id: "draft-22", changes: { serviceStatus: "scheduled" } }],
+        ["a different capability", "clients.create", "succeeded", clientUpdate],
+        ["a failed action", "clients.update", "failed", clientUpdate],
+        ["an executing action", "drafts.confirm", "executing", draftConfirm],
+    ] as const)("does not refresh client views for %s", async (_name, capability, status, input) => {
+        const { invalidate, approve } = setupApproval({
+            action: { capability, status, proposal: { input } },
+            result: { id: 75 },
+        });
+
+        await approve();
+
+        expect(invalidate).not.toHaveBeenCalled();
+    });
+
+    it.each(["http", "network"] as const)("does not refresh client views when the %s approval fails", async (failure) => {
+        const { invalidate, approve } = setupApproval({
+            action: { capability: "clients.update", status: "succeeded", proposal: { input: clientUpdate } },
+            result: { id: 75 },
+        }, failure);
+
+        await approve();
+
+        expect(invalidate).not.toHaveBeenCalled();
     });
 });

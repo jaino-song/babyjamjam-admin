@@ -5,7 +5,7 @@ import { validate } from "class-validator";
 
 import { ServiceRecordEntryService } from "application/services/service-record-entry.service";
 import type { MessageTriggerService } from "application/services/message-trigger.service";
-import type { ServiceRecordPeriodMismatchService } from "application/services/service-record-period-mismatch.service";
+import { ServiceRecordPeriodMismatchService } from "application/services/service-record-period-mismatch.service";
 import {
     SERVICE_RECORD_CASE_STATUS,
     ServiceRecordLifecycleService,
@@ -14,6 +14,7 @@ import { ServiceRecordTokenService } from "application/services/service-record-t
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import { KOREAN_HOLIDAY_CALENDAR, createKrBusinessDayCalendar } from "domain/utils/business-days";
 import { PrismaService } from "infrastructure/database/prisma.service";
+import { CLIENT_TERMINATION_REQUESTED_ACTION } from "infrastructure/database/utils/client-termination-latch";
 import { UpsertSessionDto } from "interface/dto/service-record-entry.dto";
 import { createHolidayCalendarStub } from "../utils/holiday-calendar.stub";
 
@@ -122,6 +123,7 @@ function createHarness(options: {
     openReviewItem?: { id: string; recalculatedEnd: Date } | null;
     /** Overrides for the caregiver token row re-read inside the transaction. */
     token?: Record<string, unknown> | null;
+    currentEmployeeForWrite?: jest.Mock;
 } = {}) {
     const aggregate = createRecord();
     const existing = options.existing === undefined ? null : options.existing;
@@ -149,6 +151,7 @@ function createHarness(options: {
     const caseFindUnique = jest.fn().mockResolvedValue(transactionRecord);
     const ensureForClient = options.ensureForClient ?? jest.fn().mockResolvedValue(null);
     const transactionClient = {
+        admin_audit_event: { findFirst: jest.fn().mockResolvedValue(null) },
         $queryRaw: jest.fn().mockResolvedValue([{ id: CASE_ID }]),
         service_record_token: {
             findUnique: jest.fn().mockResolvedValue(
@@ -211,6 +214,7 @@ function createHarness(options: {
     const tokenService = {
         lockAccessTokenForWrite,
         extendExpiryForCase: options.extendExpiryForCase ?? jest.fn().mockResolvedValue(undefined),
+        ...(options.currentEmployeeForWrite ? { currentEmployeeForWrite: options.currentEmployeeForWrite } : {}),
     };
     const service = new ServiceRecordEntryService(
         prisma as unknown as PrismaService,
@@ -247,6 +251,7 @@ function branchHolidayCalendar(...extraHolidays: string[]): HolidayCalendarServi
 
 function createContextPrisma(record: ReturnType<typeof createRecord>) {
     return {
+        admin_audit_event: { findFirst: jest.fn().mockResolvedValue(null) },
         service_record_case: {
             findFirst: jest.fn().mockResolvedValue(record),
             findUnique: jest.fn().mockResolvedValue({ ...record, days: [] }),
@@ -1877,10 +1882,11 @@ describe("caregiver access token re-check inside the write transaction", () => {
     });
 
     describe("finalize", () => {
-        function createFinalizeHarness(token: Record<string, unknown> | null) {
-            const aggregate = createRecord();
+        function createFinalizeHarness(token: Record<string, unknown> | null, serviceStatus = "in_progress") {
+            const aggregate = createRecord({ clientId: 100 });
             const transaction = {
                 $queryRaw: jest.fn().mockResolvedValue([{ id: context.tokenId }]),
+                client: { findFirst: jest.fn().mockResolvedValue({ serviceStatus }) },
                 service_record_token: {
                     findUnique: jest.fn().mockResolvedValue(token === null ? null : createToken(token)),
                 },
@@ -1913,10 +1919,200 @@ describe("caregiver access token re-check inside the write transaction", () => {
             await expect(h.service.finalize(context)).resolves.toEqual(
                 expect.objectContaining({ status: SERVICE_RECORD_CASE_STATUS.IN_PROGRESS, chunkCount: 0 }),
             );
-            expect(h.transaction.$queryRaw).toHaveBeenCalledTimes(1);
+            const lockQueries = h.transaction.$queryRaw.mock.calls.map(([sql]) => (sql as Prisma.Sql).strings.join(""));
+            expect(lockQueries.at(-1)).toContain('FROM "service_record_token"');
+            expect(h.transaction.client.findFirst).toHaveBeenCalledWith({
+                where: { id: 100, branchId: BRANCH_ID }, select: { serviceStatus: true },
+            });
             expect(h.lifecycle.recompute).toHaveBeenCalledWith(CASE_ID, h.transaction, expect.anything(),
                 expect.objectContaining({ beforeClientCompletion: expect.any(Function) }));
         });
+
+        it("refuses a terminated client under the lock before recompute, even without a marker", async () => {
+            const h = createFinalizeHarness({}, "terminated");
+
+            await expect(h.service.finalize(context)).rejects.toMatchObject({
+                status: 409, response: { code: "REQUEST_CONFLICT", reason: "client_terminated" },
+            });
+            expect(h.transaction.$queryRaw.mock.invocationCallOrder[0])
+                .toBeLessThan(h.transaction.client.findFirst.mock.invocationCallOrder[0]!);
+            expect(h.lifecycle.recompute).not.toHaveBeenCalled();
+        });
+    });
+});
+
+describe("ServiceRecordEntryService termination window", () => {
+    const clientId = 100;
+    const terminatedAt = "2026-12-10T06:00:00.000Z";
+    const closesAt = "2026-12-10T15:00:00.000Z";
+    const client = { id: clientId, name: "고객", fetalConfirmation: "UNCONFIRMED", serviceStatus: "terminated" };
+    const schedule = {
+        id: context.scheduleId, branchId: BRANCH_ID, clientId, primaryEmployeeId: context.employeeId,
+        secondaryEmployeeId: null, replaced: false, terminatedAt: new Date(terminatedAt),
+        primaryEmployee: { name: "제공자" }, client,
+    };
+
+    function mockTermination(findFirst: jest.Mock, press = terminatedAt) {
+        const request = {
+            id: "press-1", actorUserId: null, createdAt: new Date(press),
+            beforePayload: { snapshot: { client: {
+                startDate: null, endDate: null, duration: null, fullPrice: null, grant: null, actualPrice: null,
+                originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+            }, schedules: [] }, cases: [] },
+            afterPayload: { terminatedAt: press, closesAt, stampedScheduleIds: [schedule.id],
+                window: { scheduleId: schedule.id, employeeIds: [context.employeeId] } },
+        };
+        findFirst.mockImplementation(async ({ where }) =>
+            where.action === CLIENT_TERMINATION_REQUESTED_ACTION ? request : null);
+        return request;
+    }
+
+    function harness({
+        serviceStatus = "terminated",
+        existing = null,
+        employee = { name: "제공자" },
+        press = terminatedAt,
+    }: {
+        serviceStatus?: string;
+        existing?: ReturnType<typeof createDay> | null;
+        employee?: { name: string } | null;
+        press?: string;
+    } = {}) {
+        const currentEmployeeForWrite = jest.fn().mockResolvedValue(employee);
+        const h = createHarness({
+            schedule: { ...schedule, terminatedAt: new Date(press), client: { ...client, serviceStatus } },
+            transactionRecord: createRecord({ startDate: new Date("2026-12-01"), endDate: new Date("2026-12-15") }),
+            existing, currentEmployeeForWrite,
+        });
+        mockTermination(h.transactionClient.admin_audit_event.findFirst, press);
+        return { ...h, currentEmployeeForWrite };
+    }
+
+    beforeEach(() => jest.useFakeTimers().setSystemTime(new Date("2026-12-10T14:00:00.000Z")));
+    afterEach(() => jest.useRealTimers());
+
+    it("accepts a submit dated the termination day", async () => {
+        const h = harness();
+        await expect(h.service.upsertSession(context, 1, createDto({ serviceDate: "2026-12-10" }), true))
+            .resolves.toMatchObject({ serviceDate: new Date("2026-12-10"), locked: true });
+    });
+
+    it("uses the KST termination day when the press falls on the previous UTC date", async () => {
+        const press = "2026-12-09T23:00:00.000Z";
+        const accepted = harness({ press });
+        await expect(accepted.service.upsertSession(context, 1, createDto({ serviceDate: "2026-12-10" }), true))
+            .resolves.toMatchObject({ serviceDate: new Date("2026-12-10"), employeeId: context.employeeId, locked: true });
+        expect(accepted.currentEmployeeForWrite).toHaveBeenCalledWith(accepted.transactionClient, context, CASE_ID);
+        expect(accepted.upsert).toHaveBeenCalledTimes(1);
+
+        const refused = harness({ press });
+        await expect(refused.service.upsertSession(context, 1, createDto({ serviceDate: "2026-12-11" }), true))
+            .rejects.toMatchObject({ status: 400, response: { code: "VALIDATION_FAILED", serviceDateReason: "OUT_OF_RANGE" } });
+        expect(refused.upsert).not.toHaveBeenCalled();
+        expect(refused.editLogCreate).not.toHaveBeenCalled();
+        expect(refused.updateMany).not.toHaveBeenCalled();
+        expect(refused.transactionClient.service_record_case.update).not.toHaveBeenCalled();
+        expect(refused.lifecycle.recompute).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ["first submit", true, null],
+        ["first save", false, null],
+        ["unchanged-date edit of a submitted session", true, createDay({ serviceDate: new Date("2026-12-11") })],
+        ["unchanged-date save of a draft", false, createDay({ serviceDate: new Date("2026-12-11"), locked: false })],
+    ] as const)("refuses a %s dated after the termination day", async (_label, lock, existing) => {
+        const h = harness({ existing });
+        await expect(h.service.upsertSession(context, 1, createDto({ serviceDate: "2026-12-11", notes: "수정" }), lock))
+            .rejects.toMatchObject({ status: 400, response: { code: "VALIDATION_FAILED", serviceDateReason: "OUT_OF_RANGE" } });
+        expect(h.upsert).not.toHaveBeenCalled();
+        expect(h.editLogCreate).not.toHaveBeenCalled();
+        expect(h.updateMany).not.toHaveBeenCalled();
+        expect(h.lifecycle.recompute).not.toHaveBeenCalled();
+    });
+
+    it("leaves the date rule unchanged for an active client", async () => {
+        const h = harness({ serviceStatus: "in_progress" });
+        await expect(h.service.upsertSession(context, 1, createDto({ serviceDate: "2026-12-11" }), true))
+            .resolves.toMatchObject({ serviceDate: new Date("2026-12-11"), locked: true });
+        expect(h.transactionClient.admin_audit_event.findFirst).not.toHaveBeenCalled();
+    });
+
+    it("maps a failed locked provider check to AUTH_REQUIRED without writing", async () => {
+        const h = harness({ employee: null });
+        await expect(h.service.upsertSession(context, 1, createDto({ serviceDate: "2026-12-10" }), true))
+            .rejects.toMatchObject({ status: 401, response: { code: "AUTH_REQUIRED" } });
+        expect(h.currentEmployeeForWrite).toHaveBeenCalledWith(h.transactionClient, context, CASE_ID);
+        expect(h.upsert).not.toHaveBeenCalled();
+        expect(h.updateMany).not.toHaveBeenCalled();
+        expect(h.editLogCreate).not.toHaveBeenCalled();
+        expect(h.lifecycle.recompute).not.toHaveBeenCalled();
+    });
+
+    it("reports the KST day and closing instant only while the window is open", async () => {
+        const prisma = createContextPrisma(createRecord());
+        prisma.employee_schedule.findUnique.mockResolvedValue(schedule);
+        mockTermination(prisma.admin_audit_event.findFirst, "2026-12-09T18:00:00.000Z");
+        const service = new ServiceRecordEntryService(prisma as never, {} as never, {} as never, createHolidayCalendarStub());
+
+        await expect(service.getContext(context)).resolves.toMatchObject({ termination: { day: "2026-12-10", closesAt } });
+        jest.setSystemTime(new Date(closesAt));
+        expect(await service.getContext(context)).not.toHaveProperty("termination");
+        prisma.admin_audit_event.findFirst.mockResolvedValue(null);
+        jest.setSystemTime(new Date(terminatedAt));
+        expect(await service.getContext(context)).not.toHaveProperty("termination");
+    });
+
+    it("allows two submits during the same window with the real post-commit fit doing no writes", async () => {
+        const caseId = "33333333-3333-4333-8333-333333333333";
+        const record = createRecord({ id: caseId, clientId, babyId: null,
+            startDate: new Date("2026-12-01"), endDate: new Date("2026-12-08") });
+        const writeContext = { ...context, serviceRecordCaseId: caseId };
+        const currentEmployeeForWrite = jest.fn().mockResolvedValue({ name: "제공자" });
+        const h = createHarness({ schedule, transactionRecord: record, currentEmployeeForWrite });
+        h.prisma.service_record_case.findFirst.mockResolvedValue(record);
+        const marker = mockTermination(h.transactionClient.admin_audit_event.findFirst);
+        const submitted: ReturnType<typeof createDay>[] = [];
+        const upsertDay = h.upsert.getMockImplementation()!;
+        h.upsert.mockImplementation(async (args) => {
+            const day = await upsertDay(args);
+            submitted.push(day);
+            return day;
+        });
+        h.transactionClient.service_record_day.findMany.mockResolvedValue(submitted);
+
+        const fitTx = {
+            ...h.transactionClient,
+            client: { ...h.transactionClient.client, findFirst: jest.fn().mockResolvedValue(client), updateMany: jest.fn() },
+            client_baby: { findMany: jest.fn().mockResolvedValue([]) },
+            service_record_case: { ...h.transactionClient.service_record_case,
+                findFirst: jest.fn().mockResolvedValue(record), findMany: jest.fn().mockResolvedValue([record]) },
+            employee_schedule: { ...h.transactionClient.employee_schedule,
+                findMany: jest.fn().mockResolvedValue([schedule]), updateMany: jest.fn() },
+        };
+        h.prisma.$transaction.mockImplementation((work) => work(fitTx));
+        const fence = { appendScheduleWriteFence: jest.fn() };
+        const fit = new ServiceRecordPeriodMismatchService(h.lifecycle as never, fence as never);
+        const fitSpy = jest.spyOn(fit, "fitInTransaction");
+        const messages = { syncEmployeeAssignmentRulesForSchedule: jest.fn(), syncClientRulesForClient: jest.fn() };
+        const service = new ServiceRecordEntryService(h.prisma as never, h.tokenService as never,
+            h.lifecycle as never, createHolidayCalendarStub(), fit, messages as never);
+
+        for (const [index, date] of [[1, "2026-12-09"], [2, "2026-12-10"]] as const) {
+            await expect(service.upsertSession(writeContext, index, createDto({ serviceDate: date }), true))
+                .resolves.toMatchObject({ sessionIndex: index, serviceDate: new Date(date), locked: true });
+            await expect(fitSpy.mock.results[index - 1]?.value).resolves.toMatchObject({ changed: false, endDate: "2026-12-08" });
+        }
+        expect(currentEmployeeForWrite).toHaveBeenCalledTimes(2);
+        expect(fitSpy).toHaveBeenCalledTimes(2);
+        expect(fence.appendScheduleWriteFence).not.toHaveBeenCalled();
+        expect(fitTx.client.updateMany).not.toHaveBeenCalled();
+        expect(fitTx.employee_schedule.updateMany).not.toHaveBeenCalled();
+        expect(fitTx.service_record_case.update).not.toHaveBeenCalled();
+        expect(messages.syncEmployeeAssignmentRulesForSchedule).not.toHaveBeenCalled();
+        expect(messages.syncClientRulesForClient).not.toHaveBeenCalled();
+        expect(client.serviceStatus).toBe("terminated");
+        expect(schedule.terminatedAt).toEqual(new Date(terminatedAt));
+        expect(marker.afterPayload).toMatchObject({ terminatedAt, closesAt, window: { scheduleId: schedule.id } });
     });
 });
 

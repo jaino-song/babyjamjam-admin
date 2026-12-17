@@ -1,4 +1,4 @@
-import { ConflictException, Injectable } from "@nestjs/common";
+import { ConflictException, Injectable, Logger, Optional } from "@nestjs/common";
 import { z } from "zod";
 
 import { AgentActionCertainFailureError, AgentActionUncertainError } from "./action-coordinator.service";
@@ -19,6 +19,10 @@ import { AgentIntelligenceService } from "./agent-intelligence.service";
 import { SystemAdminService } from "application/services/system-admin.service";
 import { readAgentActionEffect, recordAgentActionEffect } from "./agent-action-effect-receipt";
 import { runWithAdminAuditActor } from "application/services/admin-audit-context";
+import { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
+import { buildClientTerminationConfirmation } from "application/services/client-termination-confirmation";
+import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
+import { CAPABILITY_CATALOG_BY_NAME } from "./capability-catalog";
 
 const QuerySchema = z.object({
     query: z.string().trim().max(100).optional().describe(
@@ -155,6 +159,8 @@ function rows(value: unknown): Record<string, unknown>[] {
 @Injectable()
 @AgentCapabilityProvider()
 export class ExtendedReadAgentCapabilitiesProvider implements AgentCapabilityProviderContract {
+    private readonly logger = new Logger(ExtendedReadAgentCapabilitiesProvider.name);
+
     constructor(
         private readonly prisma: PrismaService,
         private readonly callInbox: CallInboxService,
@@ -163,6 +169,7 @@ export class ExtendedReadAgentCapabilitiesProvider implements AgentCapabilityPro
         private readonly documents: DocumentService,
         private readonly intelligence: AgentIntelligenceService,
         private readonly systemAdmin: SystemAdminService,
+        @Optional() private readonly clientEndDateChangeService?: ClientEndDateChangeService,
     ) {}
 
     getCapabilities(): CapabilityDefinition[] {
@@ -480,7 +487,7 @@ export class ExtendedReadAgentCapabilitiesProvider implements AgentCapabilityPro
     private draftConfirm(): CapabilityDefinition {
         return {
             meta: {
-                name: "drafts.confirm", domain: "drafts", version: "1.0.0",
+                name: "drafts.confirm", domain: "drafts", version: CAPABILITY_CATALOG_BY_NAME.get("drafts.confirm")!.version,
                 description: "Confirm a pending client draft through the canonical draft workflow",
                 risk: "reversible-write", requiredRoles: ["owner", "admin", "manager"], renderer: "action-proposal",
                 flagKey: "agent.capability.drafts.confirm", sideEffect: true, approvalPolicy: "structured", idempotencyPolicy: "action-id",
@@ -488,12 +495,13 @@ export class ExtendedReadAgentCapabilitiesProvider implements AgentCapabilityPro
             inputSchema: DraftConfirmSchema,
             outputSchema: ActionResultSchema,
             formFields: DRAFT_CONFIRM_FORM_FIELDS,
-            inspect: async (context, rawInput) => this.inspectDraftConfirmation(context.principal.branchId, DraftConfirmSchema.parse(rawInput)),
+            inspect: async (context, rawInput) => this.inspectDraftConfirmation(context.principal, DraftConfirmSchema.parse(rawInput)),
             execute: async (context, rawInput) => {
                 const input = DraftConfirmSchema.parse(rawInput);
                 const result = await this.callInbox.confirm(context.principal.branchId, context.principal.userId, input.id, {
                     ...(input.fields === undefined ? {} : { fields: input.fields }),
                     ...(input.changes === undefined ? {} : { changes: input.changes }),
+                    ...(input.changes?.["serviceStatus"] === SERVICE_STATUS.TERMINATED ? { confirmTermination: true } : {}),
                     // Greeting SMS is an external side effect and remains a separate Release C action.
                     suppressGreetingSms: true,
                 });
@@ -513,6 +521,7 @@ export class ExtendedReadAgentCapabilitiesProvider implements AgentCapabilityPro
                     result = await this.callInbox.confirmApprovedTarget(context.principal.branchId, context.principal.userId, input.id, {
                         ...(input.fields === undefined ? {} : { fields: input.fields }),
                         ...(input.changes === undefined ? {} : { changes: input.changes }),
+                        ...(input.changes?.["serviceStatus"] === SERVICE_STATUS.TERMINATED ? { confirmTermination: true } : {}),
                         suppressGreetingSms: true,
                     }, expectedTargetVersion);
                 } catch (error) {
@@ -870,7 +879,10 @@ export class ExtendedReadAgentCapabilitiesProvider implements AgentCapabilityPro
         };
     }
 
-    private async inspectDraftConfirmation(branchId: string, input: z.infer<typeof DraftConfirmSchema>) {
+    private async inspectDraftConfirmation(
+        { branchId, userId }: AgentContext["principal"],
+        input: z.infer<typeof DraftConfirmSchema>,
+    ) {
         const record = await this.findBranchRecord("client_draft", branchId, input.id);
         if (!record) throw new Error("Draft was not found in the current branch");
         if (record["type"] === "NEW_CLIENT") {
@@ -886,9 +898,31 @@ export class ExtendedReadAgentCapabilitiesProvider implements AgentCapabilityPro
         } else {
             throw new Error("Draft type is not supported");
         }
-        return {
+        const target = {
             targetVersion: this.targetVersion(record),
             targetSnapshot: this.targetSnapshot(record),
+        };
+        const clientId = record["clientId"];
+        if (record["type"] === "CLIENT_UPDATE" && typeof clientId === "number"
+            && input.changes?.["serviceStatus"] === SERVICE_STATUS.TERMINATED) {
+            const client = await this.prisma.client.findFirst({
+                where: { branchId, id: clientId, deletedAt: null },
+                select: { id: true, name: true, serviceStatus: true },
+            });
+            if (client && client.serviceStatus !== SERVICE_STATUS.TERMINATED) {
+                const preview = await this.clientEndDateChangeService?.previewTermination(branchId, client.id, {
+                    actorUserId: userId,
+                    now: new Date(),
+                }).catch(() => {
+                    this.logger.warn("Could not preview the termination for the draft confirmation");
+                    return undefined;
+                });
+                const { title, lines } = buildClientTerminationConfirmation({ clientId: client.id, clientName: client.name, preview });
+                return { ...target, title, summary: lines.join("\n") };
+            }
+        }
+        return {
+            ...target,
             title: "고객 초안 확정",
             summary: `${input.id} 초안을 확정합니다.`,
         };

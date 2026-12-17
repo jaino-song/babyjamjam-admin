@@ -17,7 +17,7 @@
       "approvalPolicy": "strong",
       "idempotencyPolicy": "action-id",
       "sourceFile": "application/agent/extended-read-agent-capabilities.provider.ts",
-      "sourceDigest": "dd0f4895fbdb37bb4b7d78efd4c0bb32e27191a46729b4e7267f8cc558d202ca"
+      "sourceDigest": "5d1a533713f68478ecfed3ef5f6c86c4bf244abfbaab6471138fcfbba1a09af3"
     },
     {
       "name": "analytics.summary",
@@ -35,7 +35,7 @@
       "flagKey": "agent.capability.analytics.summary",
       "sideEffect": false,
       "sourceFile": "application/agent/extended-read-agent-capabilities.provider.ts",
-      "sourceDigest": "dd0f4895fbdb37bb4b7d78efd4c0bb32e27191a46729b4e7267f8cc558d202ca"
+      "sourceDigest": "5d1a533713f68478ecfed3ef5f6c86c4bf244abfbaab6471138fcfbba1a09af3"
     },
     {
       "name": "automation.create",
@@ -165,7 +165,7 @@
       "flagKey": "agent.capability.calls.list",
       "sideEffect": false,
       "sourceFile": "application/agent/extended-read-agent-capabilities.provider.ts",
-      "sourceDigest": "dd0f4895fbdb37bb4b7d78efd4c0bb32e27191a46729b4e7267f8cc558d202ca"
+      "sourceDigest": "5d1a533713f68478ecfed3ef5f6c86c4bf244abfbaab6471138fcfbba1a09af3"
     },
     {
       "name": "calls.transcriptSummary",
@@ -183,7 +183,7 @@
       "flagKey": "agent.capability.calls.transcriptSummary",
       "sideEffect": false,
       "sourceFile": "application/agent/extended-read-agent-capabilities.provider.ts",
-      "sourceDigest": "dd0f4895fbdb37bb4b7d78efd4c0bb32e27191a46729b4e7267f8cc558d202ca"
+      "sourceDigest": "5d1a533713f68478ecfed3ef5f6c86c4bf244abfbaab6471138fcfbba1a09af3"
     },
     {
       "name": "clients.create",
@@ -202,7 +202,7 @@
       "approvalPolicy": "structured",
       "idempotencyPolicy": "action-id",
       "sourceFile": "application/usecases/client/client-write-agent-capabilities.provider.ts",
-      "sourceDigest": "f4cb03647b526f0916b184315daea4df6f870c3a79e19810c5b804c8300d2eca"
+      "sourceDigest": "1f51d2513e42193b150f685a56a1f482580014dd198c80b51846b5af8043351c"
     },
     {
       "name": "clients.get",
@@ -243,7 +243,7 @@
     {
       "name": "clients.update",
       "domain": "clients",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "Update an existing client after explicit approval",
       "risk": "reversible-write",
       "requiredRoles": [
@@ -257,7 +257,7 @@
       "approvalPolicy": "structured",
       "idempotencyPolicy": "action-id",
       "sourceFile": "application/usecases/client/client-write-agent-capabilities.provider.ts",
-      "sourceDigest": "f4cb03647b526f0916b184315daea4df6f870c3a79e19810c5b804c8300d2eca"
+      "sourceDigest": "1f51d2513e42193b150f685a56a1f482580014dd198c80b51846b5af8043351c"
     },
     {
       "name": "consultations.list",
@@ -275,7 +275,7 @@
       "flagKey": "agent.capability.consultations.list",
       "sideEffect": false,
       "sourceFile": "application/agent/extended-read-agent-capabilities.provider.ts",
-      "sourceDigest": "dd0f4895fbdb37bb4b7d78efd4c0bb32e27191a46729b4e7267f8cc558d202ca"
+      "sourceDigest": "5d1a533713f68478ecfed3ef5f6c86c4bf244abfbaab6471138fcfbba1a09af3"
     },
     {
       "name": "consultations.markRead",
@@ -294,7 +294,7 @@
       "approvalPolicy": "structured",
       "idempotencyPolicy": "action-id",
       "sourceFile": "application/agent/extended-read-agent-capabilities.provider.ts",
-      "sourceDigest": "dd0f4895fbdb37bb4b7d78efd4c0bb32e27191a46729b4e7267f8cc558d202ca"
+      "sourceDigest": "5d1a533713f68478ecfed3ef5f6c86c4bf244abfbaab6471138fcfbba1a09af3"
     },
     {
       "name": "consultations.search",
@@ -312,7 +312,7 @@
       "flagKey": "agent.capability.consultations.search",
       "sideEffect": false,
       "sourceFile": "application/agent/extended-read-agent-capabilities.provider.ts",
-      "sourceDigest": "dd0f4895fbdb37bb4b7d78efd4c0bb32e27191a46729b4e7267f8cc558d202ca"
+      "sourceDigest": "5d1a533713f68478ecfed3ef5f6c86c4bf244abfbaab6471138fcfbba1a09af3"
     },
     {
       "name": "consultations.unread",
@@ -330,7 +330,7 @@
       "flagKey": "agent.capability.consultations.unread",
       "sideEffect": false,
       "sourceFile": "application/agent/extended-read-agent-capabilities.provider.ts",
-      "sourceDigest": "dd0f4895fbdb37bb4b7d78efd4c0bb32e27191a46729b4e7267f8cc558d202ca"
+      "sourceDigest": "5d1a533713f68478ecfed3ef5f6c86c4bf244abfbaab6471138fcfbba1a09af3"
     },
     {
       "name": "contracts.dispatch",
@@ -408,7 +408,7 @@
     {
       "name": "drafts.confirm",
       "domain": "drafts",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "Confirm a pending client draft through the canonical draft workflow",
       "risk": "reversible-write",
       "requiredRoles": [
@@ -422,7 +422,7 @@
       "approvalPolicy": "structured",
       "idempotencyPolicy": "action-id",
       "sourceFile": "application/agent/extended-read-agent-capabilities.provider.ts",
-      "sourceDigest": "dd0f4895fbdb37bb4b7d78efd4c0bb32e27191a46729b4e7267f8cc558d202ca"
+      "sourceDigest": "5d1a533713f68478ecfed3ef5f6c86c4bf244abfbaab6471138fcfbba1a09af3"
     },
     {
       "name": "drafts.list",
@@ -440,7 +440,7 @@
       "flagKey": "agent.capability.drafts.list",
       "sideEffect": false,
       "sourceFile": "application/agent/extended-read-agent-capabilities.provider.ts",
-      "sourceDigest": "dd0f4895fbdb37bb4b7d78efd4c0bb32e27191a46729b4e7267f8cc558d202ca"
+      "sourceDigest": "5d1a533713f68478ecfed3ef5f6c86c4bf244abfbaab6471138fcfbba1a09af3"
     },
     {
       "name": "drafts.update",
@@ -459,7 +459,7 @@
       "approvalPolicy": "structured",
       "idempotencyPolicy": "action-id",
       "sourceFile": "application/agent/extended-read-agent-capabilities.provider.ts",
-      "sourceDigest": "dd0f4895fbdb37bb4b7d78efd4c0bb32e27191a46729b4e7267f8cc558d202ca"
+      "sourceDigest": "5d1a533713f68478ecfed3ef5f6c86c4bf244abfbaab6471138fcfbba1a09af3"
     },
     {
       "name": "employees.changeAvailability",
@@ -591,7 +591,7 @@
       "approvalPolicy": "strong",
       "idempotencyPolicy": "action-id",
       "sourceFile": "application/agent/extended-read-agent-capabilities.provider.ts",
-      "sourceDigest": "dd0f4895fbdb37bb4b7d78efd4c0bb32e27191a46729b4e7267f8cc558d202ca"
+      "sourceDigest": "5d1a533713f68478ecfed3ef5f6c86c4bf244abfbaab6471138fcfbba1a09af3"
     },
     {
       "name": "files.metadata",
@@ -609,7 +609,7 @@
       "flagKey": "agent.capability.files.metadata",
       "sideEffect": false,
       "sourceFile": "application/agent/extended-read-agent-capabilities.provider.ts",
-      "sourceDigest": "dd0f4895fbdb37bb4b7d78efd4c0bb32e27191a46729b4e7267f8cc558d202ca"
+      "sourceDigest": "5d1a533713f68478ecfed3ef5f6c86c4bf244abfbaab6471138fcfbba1a09af3"
     },
     {
       "name": "files.search",
@@ -627,7 +627,7 @@
       "flagKey": "agent.capability.files.search",
       "sideEffect": false,
       "sourceFile": "application/agent/extended-read-agent-capabilities.provider.ts",
-      "sourceDigest": "dd0f4895fbdb37bb4b7d78efd4c0bb32e27191a46729b4e7267f8cc558d202ca"
+      "sourceDigest": "5d1a533713f68478ecfed3ef5f6c86c4bf244abfbaab6471138fcfbba1a09af3"
     },
     {
       "name": "messages.createTemplate",
@@ -793,7 +793,7 @@
       "flagKey": "agent.capability.policy.retrieve",
       "sideEffect": false,
       "sourceFile": "application/agent/extended-read-agent-capabilities.provider.ts",
-      "sourceDigest": "dd0f4895fbdb37bb4b7d78efd4c0bb32e27191a46729b4e7267f8cc558d202ca"
+      "sourceDigest": "5d1a533713f68478ecfed3ef5f6c86c4bf244abfbaab6471138fcfbba1a09af3"
     },
     {
       "name": "schedules.list",
@@ -848,7 +848,7 @@
       "flagKey": "agent.capability.service-records.oversight",
       "sideEffect": false,
       "sourceFile": "application/agent/extended-read-agent-capabilities.provider.ts",
-      "sourceDigest": "dd0f4895fbdb37bb4b7d78efd4c0bb32e27191a46729b4e7267f8cc558d202ca"
+      "sourceDigest": "5d1a533713f68478ecfed3ef5f6c86c4bf244abfbaab6471138fcfbba1a09af3"
     },
     {
       "name": "settings.read",
@@ -866,7 +866,7 @@
       "flagKey": "agent.capability.settings.read",
       "sideEffect": false,
       "sourceFile": "application/agent/extended-read-agent-capabilities.provider.ts",
-      "sourceDigest": "dd0f4895fbdb37bb4b7d78efd4c0bb32e27191a46729b4e7267f8cc558d202ca"
+      "sourceDigest": "5d1a533713f68478ecfed3ef5f6c86c4bf244abfbaab6471138fcfbba1a09af3"
     },
     {
       "name": "vouchers.prices",
@@ -902,7 +902,7 @@
       "flagKey": "agent.capability.website.settings",
       "sideEffect": false,
       "sourceFile": "application/agent/extended-read-agent-capabilities.provider.ts",
-      "sourceDigest": "dd0f4895fbdb37bb4b7d78efd4c0bb32e27191a46729b4e7267f8cc558d202ca"
+      "sourceDigest": "5d1a533713f68478ecfed3ef5f6c86c4bf244abfbaab6471138fcfbba1a09af3"
     },
     {
       "name": "website.updateSettings",
@@ -919,7 +919,7 @@
       "approvalPolicy": "structured",
       "idempotencyPolicy": "action-id",
       "sourceFile": "application/agent/extended-read-agent-capabilities.provider.ts",
-      "sourceDigest": "dd0f4895fbdb37bb4b7d78efd4c0bb32e27191a46729b4e7267f8cc558d202ca"
+      "sourceDigest": "5d1a533713f68478ecfed3ef5f6c86c4bf244abfbaab6471138fcfbba1a09af3"
     }
   ]
 }

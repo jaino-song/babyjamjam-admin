@@ -124,13 +124,15 @@ describe("ClientFormDialog API errors", () => {
       bookingConfirmedAt: null, serviceStatus: "pre_booking", ...overrides,
     });
 
-    it("renders an enabled create select with every status, defaulting to pre-booking", async () => {
+    it("offers five create statuses without termination and defaults to pre-booking", async () => {
       renderForm();
       await flushOpenEffect();
       const status = screen.getByLabelText("계약 상태");
       expect(status).toBeEnabled();
       expect(status).toHaveValue("pre_booking");
-      expect(within(status).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual(SERVICE_STATUS_OPTIONS.map((option) => option.value));
+      expect(within(status).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual([
+        "pre_booking", "waiting", "replacement_requested", "active", "completed",
+      ]);
       expect(screen.queryByText("대기·진행·완료는 고객 상세의 [예약 확정]으로 바뀝니다.")).not.toBeInTheDocument();
     });
 

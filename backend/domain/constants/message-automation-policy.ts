@@ -1,6 +1,8 @@
 // Single source for automation policy values. A later endpoint exposes these
 // values to the 설정 UI, so runtime code must import from here rather than
 // inlining numbers.
+import { MessageTriggerEventType, MessageTriggerRecipientType } from "./message-trigger-catalog";
+
 export {
     SMS_DELIVERY_MAX_ATTEMPTS,
     SMS_DELIVERY_RETRY_DELAY_MS,
@@ -14,6 +16,14 @@ export const TRIGGER_JOB_PROCESSING_RECLAIM_MS = 10 * 60 * 1000;
 export const PAST_OCCURRENCE_GRACE_MS = 24 * 60 * 60 * 1000;
 export const CLIENT_RECIPIENT_PHONE_CHANGED_REASON = "고객 전화번호가 변경되어 이전 번호로 발송하지 않았습니다";
 export const MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON = "메시지 발송 승인 필요";
+export const CLIENT_TERMINATION_MESSAGE_CANCEL_REASON = "서비스 중단으로 취소";
+
+export const TERMINATION_MESSAGE_EVENTS = [MessageTriggerEventType.SERVICE_START, MessageTriggerEventType.SERVICE_END] as const;
+
+export function isClientServiceDateMessageRule(rule: { eventType: string; recipientType: string }): boolean {
+    return rule.recipientType === MessageTriggerRecipientType.CLIENT
+        && TERMINATION_MESSAGE_EVENTS.some(event => event === rule.eventType);
+}
 
 export function isSenderApprovalCancellation(job: { status: string; cancelReason: string | null }): boolean {
     return job.status === "canceled" && job.cancelReason === MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON;

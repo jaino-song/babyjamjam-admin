@@ -1,6 +1,6 @@
 import { hasAllocationInput } from "application/services/client-allocation.service";
 import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Header, HttpCode, Optional, Param, ParseIntPipe, Query, Patch, Post, UseGuards } from "@nestjs/common";
-import type { ClientEndDateChangePreview } from "@babyjamjam/shared/types/service-record";
+import type { ClientEndDateChangePreview, ClientTerminationPreview } from "@babyjamjam/shared/types/service-record";
 import { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
 import { ClientService } from "application/services/client.service";
 import {
@@ -16,7 +16,7 @@ import type { ClientListTab } from "interface/dto/client.dto";
 import { JwtGuard } from "infrastructure/auth/jwt.guard";
 import { CurrentTenant, TenantGuard, type VerifiedTenantPrincipal } from "infrastructure/tenant";
 import { parseInteger } from "interface/parse-integer";
-import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
+import { codeOnlyProblemBody, codeOnlyProblemException, problemBody } from "application/utils/problem-bodies";
 
 function parseClientListTab(value: string | undefined): ClientListTab {
     if (value === undefined || value === "") return "all";
@@ -237,6 +237,7 @@ export class ClientController {
             dueDate: dto.dueDate,
             birthDate: dto.birthDate,
             serviceStatus: dto.serviceStatus,
+            confirmTermination: dto.confirmTermination,
             breastPump: dto.breastPump,
             allowSaturdayService: dto.allowSaturdayService,
             allowSundayService: dto.allowSundayService,
@@ -273,6 +274,16 @@ export class ClientController {
         return this.clientService.delete(tenant.branchId ?? "", id);
     }
 
+    @Post(":id/terminate/preview")
+    @HttpCode(200)
+    previewTermination(
+        @CurrentTenant() tenant: { branchId?: string; userId?: string },
+        @Param("id", ParseIntPipe) id: number,
+    ): Promise<ClientTerminationPreview> {
+        if (!this.endDateChange) throw new ConflictException(codeOnlyProblemBody("REQUEST_CONFLICT"));
+        return this.endDateChange.previewTermination(tenant.branchId ?? "", id, { actorUserId: tenant.userId, now: new Date() });
+    }
+
     /**
      * Terminate a client's service
      * Sets status to 'terminated' and ends the service immediately
@@ -283,6 +294,9 @@ export class ClientController {
         @Param("id", ParseIntPipe) id: number,
         @Body() dto: TerminateServiceDto
     ) {
+        if (dto.confirmTermination !== true) {
+            throw codeOnlyProblemException("REQUEST_CONFLICT", { reason: "termination_requires_confirmation" });
+        }
         return this.clientService.terminateService(tenant.branchId ?? "", id, dto.reason, tenant.userId);
     }
 

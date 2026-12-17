@@ -87,6 +87,8 @@ import {
     isSenderApprovalCancellation,
     expiredPendingJobCancelReason,
     CLIENT_RECIPIENT_PHONE_CHANGED_REASON,
+    CLIENT_TERMINATION_MESSAGE_CANCEL_REASON,
+    isClientServiceDateMessageRule,
     MISSING_CATCH_UP_PREDECESSOR_CANCEL_REASON,
     MESSAGE_SENDER_APPROVAL_REQUIRED_CANCEL_REASON,
     PAST_OCCURRENCE_GRACE_MS,
@@ -115,6 +117,7 @@ import { AGENT_AUTOMATION_JOB_SEAL_PAYLOAD_KEY, isReservedAutomationJob } from "
 import { SERVICE_RECORD_LINK_ENDED_REASON, SERVICE_RECORD_LINK_PRE_BOOKING_REASON, SERVICE_RECORD_LINK_RULE_ID, getServiceRecordServiceEndedAt } from "domain/constants/service-record-link-message";
 import { getEffectiveClientServiceStatus } from "domain/repositories/client.repository.interface";
 import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
+import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
 import {
     MESSAGE_TRIGGER_JOB_REPOSITORY,
     IMessageTriggerJobRepository,
@@ -2397,7 +2400,7 @@ export class MessageTriggerService {
         if (epoch?.getTime() !== parent.recoveryEpoch.getTime()) return null;
         const client = await this.readClientAutomationSource(branchId, clientId, tx);
         if (!client) return null;
-        const recipe = buildClientMessageRecipe(rule, client, parent.scheduledFor);
+        const recipe = buildClientMessageRecipe(rule, client, parent.scheduledFor, { manual: isManualMessageTriggerJob(parent) });
         if (!recipe) return null;
         return { job: MessageTriggerJobEntity.create({ ...recipe, branchId }),
             targetMatches: await targetClientStatusAllowsSend(tx, rule.targetClientStatus, branchId, clientId) };
@@ -3769,6 +3772,7 @@ export class MessageTriggerService {
                 type: true,
                 startDate: true,
                 endDate: true,
+                serviceStatus: true,
                 serviceEndNoticeSentAt: true,
                 duration: true,
                 fullPrice: true,
@@ -4804,6 +4808,8 @@ export class MessageTriggerService {
             return true;
         }
 
+        if (!isManualMessageTriggerJob(job) && await this.cancelTerminatedClientServiceDateJob(job)) return true;
+
         let linkClient: { serviceStatus: string | null; startDate: Date | null; endDate: Date | null; bookingConfirmedAt: Date | null } | null = null;
         if (automaticRecordLink && !usesRecordLinkFence) {
             // 늦게 등록한 링크 문자는 명목 예약 시각을 유지하고 종료일까지 발송한다.
@@ -5171,7 +5177,7 @@ export class MessageTriggerService {
                 }
             } else if (job.employeeScheduleId === null) {
                 const client = await this.readClientAutomationSource(job.branchId, job.clientId);
-                if (client) recipe = buildClientMessageRecipe(rule, client, now);
+                if (client) recipe = buildClientMessageRecipe(rule, client, now, { manual: isManualMessageTriggerJob(job) });
             } else {
                 const schedule = (await this.readClientAutomationSchedules(job.branchId, job.clientId))
                     .find((source) => source.id === job.employeeScheduleId);
@@ -5251,6 +5257,21 @@ export class MessageTriggerService {
             await this.persistTriggerJobStatus(job, "persist resend rebuild setup failure");
             return false;
         }
+        return true;
+    }
+
+    private async cancelTerminatedClientServiceDateJob(job: MessageTriggerJobEntity): Promise<boolean> {
+        const { branchId, clientId, employeeScheduleId, ruleId } = job;
+        if (!branchId || clientId === null || employeeScheduleId !== null) return false;
+        const rule = await this.ruleRepository.findByIdIncludingGlobal(branchId, ruleId);
+        if (!rule || !isClientServiceDateMessageRule(rule)) return false;
+        const client = await this.prisma.client.findFirst({
+            where: { branchId, id: clientId, deletedAt: null },
+            select: { serviceStatus: true },
+        });
+        if (client?.serviceStatus !== SERVICE_STATUS.TERMINATED) return false;
+        job.cancel(CLIENT_TERMINATION_MESSAGE_CANCEL_REASON);
+        await this.persistTriggerJobStatus(job, "persist terminated client skipped job");
         return true;
     }
 

@@ -96,6 +96,7 @@ export class ClientDueDateSchedulerService {
                     lte: upcomingDueDate,
                 },
                 startDate: null,
+                OR: [{ serviceStatus: null }, { serviceStatus: { not: "terminated" } }],
             },
             select: {
                 id: true, branchId: true, dueDate: true,
@@ -111,6 +112,7 @@ export class ClientDueDateSchedulerService {
                 );
                 break;
             }
+            if (client.serviceStatus === "terminated") continue;
             // The lifecycle sync reads the branch calendar through the root
             // client, so it is resolved before the owning transaction takes a
             // connection. The transaction is about to set startDate to dueDate.

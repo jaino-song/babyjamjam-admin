@@ -199,6 +199,32 @@ const noWrites = (w: ReturnType<typeof world>) => {
 describe("ServiceRecordPeriodMismatchService", () => {
     beforeEach(() => jest.clearAllMocks());
 
+    it("provider fit does no writes when the locked client is terminated", async () => {
+        const w = world([day(5, "2026-11-16")]);
+        w.tx.client.findFirst.mockResolvedValueOnce({ ...w.client });
+        w.client.serviceStatus = "terminated";
+        const original = clone({ record: w.record, client: w.client, schedules: w.schedules });
+
+        await expect(w.service.fitInTransaction(w.tx as never, { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR },
+            { actor: "provider", extendEndOnly: true })).resolves.toEqual({
+            startDate: "2026-11-09", endDate: "2026-11-13", changed: false, scheduleIds: [],
+        });
+        noWrites(w);
+        expect(w.lifecycle.recompute).not.toHaveBeenCalled();
+        expect(persistScheduleMessageAutomationIntent).not.toHaveBeenCalled();
+        expect({ record: w.record, client: w.client, schedules: w.schedules }).toEqual(original);
+    });
+
+    it("admin fit still corrects a terminated client's period", async () => {
+        const w = world();
+        w.client.serviceStatus = "terminated";
+
+        await expect(w.fit()).resolves.toMatchObject({ changed: true, startDate: "2026-11-06" });
+        expect(w.fence.appendScheduleWriteFence).toHaveBeenCalled();
+        expect(w.tx.client.updateMany).toHaveBeenCalled();
+        expect(w.client.serviceStatus).toBe("terminated");
+    });
+
     it("writes completed when fitting the period after all records are submitted", async () => {
         const completedAt = new Date("2026-12-08T03:00:00Z");
         const w = world([day(1, "2026-12-08")]);

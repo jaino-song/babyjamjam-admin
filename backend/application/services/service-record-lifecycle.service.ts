@@ -4,7 +4,9 @@ import { Prisma } from "@prisma/client";
 
 import { AgentAutomationRecordStoreService } from "application/agent/agent-automation-record-store.service";
 import { reconcileClientSessionCut } from "./client-session-cut";
+import { TODAY_SESSION_CUT_RULE } from "domain/services/client-session-cut";
 import { applyClientServiceRecordCompletion, isCountedServiceRecordDay } from "./service-record-client-completion.service";
+import { readSessionCutRule } from "infrastructure/database/utils/client-session-cut-rule";
 import {
     CLIENT_RECORD_COMPLETION_ACTION, readClientRecordCompletionLatch,
 } from "infrastructure/database/utils/client-service-record-completion-latch";
@@ -99,7 +101,7 @@ type RecomputeOptions = {
 };
 
 type DbClient = Prisma.TransactionClient | PrismaService;
-type SessionCutOptions = { deferSessionCut?: boolean };
+type SessionCutOptions = { deferSessionCut?: boolean; terminationGuard?: boolean };
 type InitialSnapshotTerminalOutcomeInput = {
     branchId: string;
     documentId: string;
@@ -536,6 +538,8 @@ export class ServiceRecordLifecycleService {
         let records: ServiceRecordCaseRecord[] = [];
         const beforeCounts = options?.deferSessionCut ? null
             : new Map(existing.map(({ id, requiredSessionCount }) => [id, requiredSessionCount]));
+        const rule = options?.terminationGuard === false ? TODAY_SESSION_CUT_RULE
+            : await readSessionCutRule(db, scope, { serviceStatus: client.serviceStatus });
         const latched = Boolean(await readClientRecordCompletionLatch(db, scope));
         let becameComplete = false;
         for (const target of targets) {
@@ -556,7 +560,8 @@ export class ServiceRecordLifecycleService {
                 records.push(await this.syncCase(db, tx, {
                     ...scope, ...target, client, ownedSchedules, resolveCalendar,
                     legacyArtifacts: target.babyId === null && existing.length <= 1,
-                    canCreateBabyArtifacts, latched, onFirstCompletion: () => { becameComplete = true; },
+                    canCreateBabyArtifacts, latched, holdDurationBackfill: rule.kind === "hold",
+                    onFirstCompletion: () => { becameComplete = true; },
                 }));
             } catch (error) {
                 if (target.babyId !== null && isLegacyBabyCaseKeyConflict(error)) {
@@ -573,7 +578,7 @@ export class ServiceRecordLifecycleService {
                 records = records.map((record) => byId.get(record.id) ?? record);
             }
         }
-        if (beforeCounts) await reconcileClientSessionCut(db, scope, beforeCounts);
+        if (beforeCounts) await reconcileClientSessionCut(db, scope, beforeCounts, rule);
         return records;
     }
 
@@ -592,6 +597,7 @@ export class ServiceRecordLifecycleService {
         canCreateBabyArtifacts: boolean;
         firstAllocationAt?: Date;
         latched: boolean;
+        holdDurationBackfill: boolean;
         onFirstCompletion: () => void;
     }): Promise<ServiceRecordCaseRecord> {
         const { branchId, clientId, babyId, existing, client, ownedSchedules, resolveCalendar, legacyArtifacts } = params;
@@ -605,7 +611,8 @@ export class ServiceRecordLifecycleService {
             : deriveInitialSessionCount({
                 startDate: client.startDate, endDate: client.endDate, calendar: await resolveCalendar(),
             });
-        if (!existing && client.duration === null && sessionCount !== null && typeof db.client.updateMany === "function") {
+        if (!params.holdDurationBackfill && !existing && client.duration === null && sessionCount !== null
+            && typeof db.client.updateMany === "function") {
             await db.client.updateMany({ where: { id: clientId, branchId, duration: null }, data: { duration: sessionCount } });
         }
 

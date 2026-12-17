@@ -679,4 +679,46 @@ export interface ClientEndDateChangePreview {
         };
     } | null;
 }
+interface ClientTerminationEstimate {
+    /** Calendar date in Korea. */
+    terminatedOn: string;
+    /** ISO timestamp for the end of the record window. */
+    recordWindowClosesAt: string | null;
+    endDate: {
+        before: string | null;
+        estimate: string | null;
+        basis: "RETRY_FINALIZING" | "NO_RECORD" | "BEFORE_START" | "SETTLE";
+    };
+    sessionCount: {
+        before: number | null;
+        estimate: number | null;
+    };
+    sessionCut: NonNullable<ClientEndDateChangePreview["sessionCut"]> | null;
+    cases: Array<{
+        caseId: string;
+        result: "TRIMMED" | "UNCHANGED" | "KEPT" | "NOT_COUNTED";
+        before: number | null;
+        after: number | null;
+        reason: string | null;
+    }>;
+}
+/** Answer of the client termination preview. */
+export type ClientTerminationPreview = (ClientTerminationEstimate & {
+    state: "estimate";
+}) | (ClientTerminationEstimate & {
+    state: "pending";
+    editedAfterPress: boolean;
+    differences: string[];
+}) | {
+    state: "settled";
+    resolvedAt: string;
+    details: unknown;
+} | {
+    state: "skipped";
+    resolvedAt: string;
+    reason: string | null;
+    details: unknown;
+} | {
+    state: "legacy";
+};
 export {};

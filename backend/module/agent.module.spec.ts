@@ -15,6 +15,7 @@ import type { AgentTaskEntity } from "domain/entities/agent-task.entity";
 import type { PreparedAgentTaskReview } from "domain/repositories/agent-linked-action.types";
 import { AgentTaskController } from "interface/controllers/agent-task.controller";
 import { AgentModule } from "./agent.module";
+import { ClientModule } from "./client.module";
 import { AGENT_TASK_REPOSITORY } from "domain/repositories/agent-task.repository.interface";
 import { CLIENT_REPOSITORY } from "domain/repositories/client.repository.interface";
 import { PrismaAgentTaskRepository } from "infrastructure/database/repositories/prisma-agent-task.repository";
@@ -29,6 +30,10 @@ function getTaskReviewProvider(): Provider {
 }
 
 describe("AgentModule task wiring", () => {
+    it("imports the module that supplies the client termination preview", () => {
+        expect(Reflect.getMetadata(MODULE_METADATA.IMPORTS, AgentModule)).toContain(ClientModule);
+    });
+
     it("registers task service, controller, and scoped repository adapters", () => {
         const providers = Reflect.getMetadata(MODULE_METADATA.PROVIDERS, AgentModule) as unknown[];
         const controllers = Reflect.getMetadata(MODULE_METADATA.CONTROLLERS, AgentModule) as unknown[];

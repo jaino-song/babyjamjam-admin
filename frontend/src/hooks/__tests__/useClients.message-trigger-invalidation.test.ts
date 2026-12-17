@@ -2,8 +2,12 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
 import { serviceRecordKeys } from "@/features/service-records/hooks/keys";
+import { api } from "@/lib/api/client";
+import { dashboardQueryKeys } from "@/hooks/dashboard-due-keys";
 import { employeeQueryKeys } from "@/hooks/useEmployees";
-import { clientQueryKeys, useCreateClient, useUpdateClient } from "../useClients";
+import { clientQueryKeys, useCreateClient, useTerminateClient, useUpdateClient } from "../useClients";
+
+jest.mock("@/lib/api/client", () => ({ api: { patch: jest.fn() } }));
 
 jest.mock("@tanstack/react-query", () => ({
     useMutation: jest.fn((options) => options),
@@ -49,6 +53,33 @@ describe("legacy client mutation message job invalidation", () => {
         expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: messageTriggerKeys.upcoming() });
         expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: serviceRecordKeys.clientOverview(42) });
         expect(invalidateQueries).not.toHaveBeenCalledWith({ queryKey: employeeQueryKeys.all });
+    });
+
+    it("sends the status-only termination and invalidates every affected view", async () => {
+        const client = { id: 42, serviceStatus: "terminated" };
+        jest.mocked(api.patch).mockResolvedValue({ data: client });
+        const mutation = useTerminateClient() as unknown as {
+            mutationFn: (id: number) => Promise<typeof client>;
+            onSuccess: (updated: typeof client, id: number) => Promise<void>;
+        };
+
+        const updated = await mutation.mutationFn(42);
+        expect(api.patch).toHaveBeenCalledTimes(1);
+        expect(api.patch).toHaveBeenCalledWith("/clients/42", {
+            serviceStatus: "terminated",
+            confirmTermination: true,
+        });
+        expect(updated).toEqual(client);
+        await mutation.onSuccess(updated, 42);
+
+        expect(invalidateQueries.mock.calls).toEqual(expect.arrayContaining([
+            [{ queryKey: clientQueryKeys.all }],
+            [{ queryKey: employeeQueryKeys.all }],
+            [{ queryKey: serviceRecordKeys.clientOverview(42) }],
+            [{ queryKey: messageTriggerKeys.all }],
+            [{ queryKey: dashboardQueryKeys.overviewAll() }],
+            [{ queryKey: ["dashboard"] }, { cancelRefetch: false }],
+        ]));
     });
 
     it.each([{ primaryEmployeeId: 9 }, { primaryEmployeeId: null }, { secondaryEmployeeId: 9 }, { secondaryEmployeeId: null }])(

@@ -1,10 +1,15 @@
 import { ConflictException } from "@nestjs/common";
+import { GUARDS_METADATA, HTTP_CODE_METADATA, METHOD_METADATA, PATH_METADATA } from "@nestjs/common/constants";
+import { RequestMethod } from "@nestjs/common/enums";
 import { plainToInstance } from "class-transformer";
 import { validate } from "class-validator";
 import type { ClientEndDateChangeService } from "application/services/client-end-date-change.service";
 import type { ClientService } from "application/services/client.service";
+import { JwtGuard } from "infrastructure/auth/jwt.guard";
+import { GlobalValidationPipe } from "infrastructure/pipes/global-validation.pipe";
+import { TenantGuard } from "infrastructure/tenant";
 import { ClientController } from "interface/controllers/client.controller";
-import { ClientEndDateChangePreviewDto, UpdateClientDto } from "interface/dto/client.dto";
+import { ClientEndDateChangePreviewDto, TerminateServiceDto, UpdateClientDto } from "interface/dto/client.dto";
 
 const branchId = "branch";
 const dto = { endDate: "2026-04-28", expectedEndDate: null };
@@ -23,6 +28,90 @@ describe("ClientController end-date preview", () => {
     it("returns a conflict if the optional controller dependency is absent", () => {
         const controller = new ClientController(clientService);
         expect(() => controller.previewEndDateChange({ branchId }, 19, dto)).toThrow(ConflictException);
+    });
+});
+
+describe("ClientController termination preview", () => {
+    it("registers a guarded POST that returns 200", () => {
+        const route = ClientController.prototype.previewTermination;
+        expect(Reflect.getMetadata(PATH_METADATA, route)).toBe(":id/terminate/preview");
+        expect(Reflect.getMetadata(METHOD_METADATA, route)).toBe(RequestMethod.POST);
+        expect(Reflect.getMetadata(HTTP_CODE_METADATA, route)).toBe(200);
+        expect(Reflect.getMetadata(GUARDS_METADATA, ClientController)).toEqual([JwtGuard, TenantGuard]);
+    });
+
+    it("passes the tenant branch and actor, client id and current time directly to the service", async () => {
+        const answer = { state: "legacy" };
+        const previewTermination = jest.fn().mockResolvedValue(answer);
+        const controller = new ClientController(clientService, { previewTermination } as unknown as ClientEndDateChangeService);
+        const now = new Date("2026-12-10T06:00:00.000Z");
+        jest.useFakeTimers().setSystemTime(now);
+        try {
+            await expect(controller.previewTermination({ branchId, userId: "user" }, 19)).resolves.toBe(answer);
+            await expect(controller.previewTermination({}, 19)).resolves.toBe(answer);
+            expect(previewTermination.mock.calls).toEqual([
+                [branchId, 19, { actorUserId: "user", now }],
+                ["", 19, { actorUserId: undefined, now }],
+            ]);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it("returns the 409 request conflict problem if the optional dependency is absent", () => {
+        const controller = new ClientController(clientService);
+        expect(() => controller.previewTermination({ branchId }, 19)).toThrow(ConflictException);
+        expect(() => controller.previewTermination({ branchId }, 19)).toThrow(expect.objectContaining({
+            status: 409,
+            response: expect.objectContaining({ code: "REQUEST_CONFLICT" }),
+        }));
+    });
+});
+
+describe("ClientController termination confirmation", () => {
+    const tenant = { branchId, userId: "user" };
+    const pipe = new GlobalValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
+
+    it.each([{}, { confirmTermination: false }])("refuses PATCH /terminate with %j before calling the service", (body) => {
+        const terminateService = jest.fn();
+        const controller = new ClientController({ terminateService } as unknown as ClientService);
+
+        expect(() => controller.terminate(tenant, 19, body)).toThrow(expect.objectContaining({
+            status: 409,
+            response: expect.objectContaining({ code: "REQUEST_CONFLICT", reason: "termination_requires_confirmation" }),
+        }));
+        expect(terminateService).not.toHaveBeenCalled();
+    });
+
+    it("validates a confirmed PATCH /terminate and forwards the tenant actor", async () => {
+        const terminateService = jest.fn();
+        const controller = new ClientController({ terminateService } as unknown as ClientService);
+        const body = await pipe.transform({ confirmTermination: true, reason: "Client requested" }, {
+            type: "body", metatype: TerminateServiceDto,
+        });
+
+        expect(body).toBeInstanceOf(TerminateServiceDto);
+        controller.terminate(tenant, 19, body as TerminateServiceDto);
+        expect(terminateService).toHaveBeenCalledWith(branchId, 19, "Client requested", tenant.userId);
+    });
+
+    it("validates and forwards confirmTermination on PATCH /clients/:id", async () => {
+        const update = jest.fn();
+        const controller = new ClientController({ update } as unknown as ClientService);
+        const body = await pipe.transform({ confirmTermination: true, serviceStatus: "terminated" }, {
+            type: "body", metatype: UpdateClientDto,
+        });
+
+        expect(body).toBeInstanceOf(UpdateClientDto);
+        controller.update(tenant, 19, body as UpdateClientDto);
+        expect(update).toHaveBeenCalledWith(branchId, 19, expect.objectContaining({
+            confirmTermination: true, serviceStatus: "terminated", actorUserId: tenant.userId,
+        }));
+    });
+
+    it.each([TerminateServiceDto, UpdateClientDto])("rejects a string confirmation in %p", async (metatype) => {
+        await expect(pipe.transform({ confirmTermination: "true" }, { type: "body", metatype }))
+            .rejects.toMatchObject({ status: 400 });
     });
 });
 

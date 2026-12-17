@@ -1,11 +1,12 @@
 "use client";
 
-import { useQuery, useMutation, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, type QueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useCallback } from "react";
 
 import { api } from "@/lib/api/client";
 import { acknowledgeDashboardDueEdit, confirmClientDeleted, invalidateDashboardAfterClientWrite } from "@/hooks/useDashboardDue";
 import { messageTriggerKeys } from "@/features/message-triggers/hooks/keys";
+import { employeeQueryKeys } from "@/hooks/useEmployees";
 import { serviceRecordQueryKeys } from "@/hooks/useServiceRecords";
 import {
     removeById,
@@ -173,6 +174,52 @@ export function useUpdateClient() {
         (variables, options) => mutateAsync({ ...variables }, options), [mutateAsync],
     );
     return { ...mutation, mutate: submit, mutateAsync: submitAsync };
+}
+
+const terminationDto = { serviceStatus: "terminated", confirmTermination: true } satisfies UpdateClientDto;
+
+function invalidateClientQueries(queryClient: QueryClient, id?: number): void {
+    void queryClient.invalidateQueries({ queryKey: clientQueryKeys.all });
+    if (id !== undefined) {
+        void queryClient.invalidateQueries({ queryKey: clientQueryKeys.detail(id) });
+    }
+}
+
+export function invalidateClientTermination(
+    queryClient: QueryClient,
+    id?: number,
+    sources?: ReturnType<typeof acknowledgeDashboardDueEdit>,
+): void {
+    invalidateClientQueries(queryClient, id);
+    void queryClient.invalidateQueries({ queryKey: employeeQueryKeys.all });
+    void queryClient.invalidateQueries({
+        queryKey: id === undefined ? serviceRecordQueryKeys.clientOverviews() : serviceRecordQueryKeys.clientOverview(id),
+    });
+    void queryClient.invalidateQueries({ queryKey: messageTriggerKeys.all });
+    void queryClient.invalidateQueries({ queryKey: ["messages", "logs"] });
+    invalidateDashboardAfterClientWrite(queryClient, sources);
+}
+
+export function useTerminateClient() {
+    const queryClient = useQueryClient();
+
+    const refreshAfterStale = useCallback((id: number) => {
+        invalidateClientQueries(queryClient, id);
+    }, [queryClient]);
+
+    const { mutateAsync, isPending } = useMutation({
+        mutationKey: clientMutationKeys.update(),
+        mutationFn: async (id: number) => {
+            const { data } = await api.patch<Client>(`/clients/${id}`, terminationDto);
+            return data;
+        },
+        onSuccess: (_, id) => {
+            const sources = acknowledgeDashboardDueEdit(queryClient, { id, dto: terminationDto });
+            invalidateClientTermination(queryClient, id, sources);
+        },
+    });
+
+    return { mutateAsync, isPending, refreshAfterStale };
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

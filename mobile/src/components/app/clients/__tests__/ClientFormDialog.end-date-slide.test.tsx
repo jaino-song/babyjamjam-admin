@@ -18,7 +18,11 @@ jest.mock("@/features/clients/api/clients.api", () => ({
   ...jest.requireActual("@/features/clients/api/clients.api"),
   clientsApi: { previewEndDateChange: jest.fn() },
 }));
-jest.mock("@/hooks/useClients", () => ({ useCreateClient: jest.fn(), useUpdateClient: jest.fn() }));
+jest.mock("@/hooks/useClients", () => ({
+    useCreateClient: jest.fn(),
+    useUpdateClient: jest.fn(),
+    useTerminateClient: () => ({ mutateAsync: jest.fn(), isPending: false, refreshAfterStale: jest.fn() }),
+}));
 jest.mock("@/hooks/useVoucherData", () => ({ useOutOfPocketPriceInfos: jest.fn(), useVoucherPriceInfos: jest.fn() }));
 jest.mock("@/providers/LocaleProvider", () => ({ useLocale: jest.fn() }));
 jest.mock("@/stores/client-dialog-store", () => ({ useClientDialogStore: jest.fn() }));

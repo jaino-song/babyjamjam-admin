@@ -318,7 +318,7 @@ test.describe('Client Creation Flow', () => {
             await expect(endDate).toHaveValue('2026-12-19');
         });
 
-        test('offers all six create statuses in order and saves the selected status', async ({ page }) => {
+        test('offers five create statuses in order and saves the selected status', async ({ page }) => {
             const panel = clientFormPanel(page);
             const status = panel.getByRole('combobox', { name: '계약 상태' });
 
@@ -332,12 +332,11 @@ test.describe('Client Creation Flow', () => {
                 ['replacement_requested', '교체 요청'],
                 ['active', '진행중'],
                 ['completed', '완료'],
-                ['terminated', '중단'],
             ]);
-            await status.selectOption('terminated');
-            await expect(status).toHaveValue('terminated');
+            await status.selectOption('active');
+            await expect(status).toHaveValue('active');
             const body = await submitClientForm(page, panel);
-            expect(body.serviceStatus).toBe('terminated');
+            expect(body.serviceStatus).toBe('active');
         });
 
         test('toggles the optional service flags', async ({ page }) => {

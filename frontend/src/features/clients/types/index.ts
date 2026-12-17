@@ -177,6 +177,8 @@ export type ClientFormData = Omit<CreateClientFields, "allowBusinessDayMismatch"
 
 // Update client DTO - Frontend sends employeeId, backend converts to scheduleId
 interface UpdateClientFields {
+    /** Set only after the service termination confirmation. */
+    confirmTermination?: boolean;
     /** Set only after an explicit start-date change confirmation for this save. */
     startDateChangeMode?: StartDateChangeMode;
     name?: string;
@@ -224,6 +226,7 @@ export type UpdateClientDto = UpdateClientFields & { endDateChange?: ClientEndDa
 
 // DTO for terminating service
 export interface TerminateServiceDto {
+    confirmTermination: true;
     reason?: string;
 }
 

@@ -300,6 +300,13 @@
   color: hsl(var(--v3-burgundy));
 }
 
+.mixedTermination {
+  margin: 6px 0 0;
+  color: hsl(var(--v3-burgundy));
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+
 .slot_pending {
   color: hsl(var(--v3-primary));
 }

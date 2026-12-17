@@ -7,6 +7,7 @@ export interface ClientAutomationWriteValues {
     name?: string;
     phone?: string | null;
     type?: string | null;
+    serviceStatus?: string | null;
     startDate?: Date | null;
     endDate?: Date | null;
     duration?: number | null;

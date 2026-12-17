@@ -35,6 +35,7 @@ jest.mock("@/hooks/useClients", () => ({
   useClient: () => ({}),
   useCreateClient: () => ({ isPending: false, mutateAsync: mockCreateClient }),
   useUpdateClient: () => ({ isPending: false }),
+  useTerminateClient: () => ({ mutateAsync: jest.fn(), isPending: false, refreshAfterStale: jest.fn() }),
 }));
 jest.mock("@/hooks/useEmployees", () => ({
   useEmployees: () => ({ data: mockEmployees, isLoading: false }),

@@ -13,6 +13,8 @@ import { ClientAutomationImpactService } from "./client-automation-impact.servic
 import { SmsTriggerDeliveryService } from "./sms-trigger-delivery.service";
 import { buildClientMessageRecipe, buildEmployeeAssignmentMessageRecipe, type ClientTriggerSource } from "./message-trigger-recipes";
 import { SERVICE_RECORD_LINK_RULE_ID } from "domain/constants/service-record-link-message";
+import { canonicalAgentAutomationEffects } from "application/agent/agent-automation-consent";
+import { agentBindingHash } from "domain/repositories/agent-linked-action.types";
 
 const branchId = "76000000-0000-4000-8000-000000000001";
 const taskId = "76000000-0000-4000-8000-000000000002";
@@ -203,6 +205,109 @@ describe("read-only normalized client automation impact", () => {
         expect(result.effects[0]).toMatchObject({ ruleId: "info", change: "cancel" });
         expect(job.status).toBe("pending");
         expect(f.repository.update).not.toHaveBeenCalled();
+    });
+
+    describe("a write that terminates service", () => {
+        const write = { kind: "update", clientId: 41, values: { serviceStatus: "terminated" } } as const;
+
+        function setupTermination() {
+            const f = setup();
+            f.client.serviceStatus = "active";
+            const receipt = new MessageTriggerRuleEntity("receipt", branchId, "본인부담금 영수증 발송", true,
+                MessageTriggerEventType.SERVICE_END, MessageTriggerOffsetType.AFTER_DAYS, 1,
+                MessageTriggerRecipientType.CLIENT, MessageTriggerTemplateKey.SERVICE_END_NOTICE, now, now);
+            f.rules.push(receipt);
+            return { ...f, receipt };
+        }
+
+        function reviewedJob(job: MessageTriggerJobReviewSnapshot) {
+            return { id: job.id, version: expect.stringMatching(/^[a-f0-9]{64}$/) };
+        }
+
+        it("lists the pending automatic SERVICE_END receipt with a cancel effect", async () => {
+            const f = setupTermination();
+            const job = f.pending(f.receipt);
+            const result = await f.service.planClientWrite(branchId, write);
+            expect(result).toMatchObject({ availability: "available", complete: true, affectedJobs: [reviewedJob(job)] });
+            expect(result.effects).toEqual([expect.objectContaining({ ruleId: f.receipt.id, change: "cancel" })]);
+        });
+
+        it("leaves a pending receipt untouched when the client is already terminated", async () => {
+            const f = setupTermination();
+            f.pending(f.receipt);
+            f.client.serviceStatus = "terminated";
+
+            const result = await f.service.planClientWrite(branchId, write);
+
+            expect(result).toMatchObject({ availability: "none", complete: true, effects: [], affectedJobs: [] });
+        });
+
+        it("describes a cancellation from the lowest-id covered job when both recipes are null", async () => {
+            const f = setupTermination();
+            const later = Object.assign(f.pending(), { id: "job-z", recipientPhone: "01000000049" });
+            const first = Object.assign(f.pending(), { id: "job-a", status: "needs_setup" });
+            f.client.startDate = null;
+            const result = await f.service.planClientWrite(branchId, write);
+            expect(result).toMatchObject({ availability: "available", complete: true, affectedJobs: [reviewedJob(first), reviewedJob(later)] });
+            expect(result.effects).toEqual([expect.objectContaining({ ruleId: f.info.id, change: "cancel",
+                templateDigest: agentBindingHash({ version: "client-automation-impact-v1", unavailable: "client-terminated", templateKey: f.info.templateKey }),
+                recipientDigest: agentBindingHash({ subject: { kind: "client", clientId: f.client.id, clientIdentity: result.clientIdentity },
+                    branchId, type: MessageTriggerRecipientType.CLIENT, receiver: first.recipientPhone }),
+            })]);
+            expect(JSON.stringify(result)).not.toContain(first.recipientPhone);
+            f.jobs.reverse();
+            expect(await f.service.planClientWrite(branchId, write)).toEqual(result);
+        });
+
+        it("lists pending and needs-setup jobs under one canonical cancel effect", async () => {
+            const f = setupTermination();
+            const pending = f.pending(f.receipt);
+            const needsSetup = Object.assign(f.pending(f.receipt), { id: "job-setup", status: "needs_setup", dedupeKey: "receipt-setup" });
+            const result = await f.service.planClientWrite(branchId, write);
+            expect(result.affectedJobs).toEqual([reviewedJob(pending), reviewedJob(needsSetup)]);
+            expect(canonicalAgentAutomationEffects(result.effects)).toEqual([expect.objectContaining({ ruleId: f.receipt.id, change: "cancel" })]);
+        });
+
+        it("still refuses a dispatching covered rule when both recipes are null", async () => {
+            const f = setupTermination();
+            f.pending().status = "dispatching";
+            f.client.startDate = null;
+            expect(await f.service.planClientWrite(branchId, write)).toMatchObject({
+                availability: "unavailable", reason: "source-unavailable", complete: false, effects: [], affectedJobs: [],
+            });
+        });
+
+        it("leaves a processing occurrence and a manually queued receipt untouched", async () => {
+            const f = setupTermination();
+            f.pending().status = "processing";
+            f.pending(f.receipt).dedupeKey = "agent-sms-retry:synthetic-receipt";
+            expect(await f.service.planClientWrite(branchId, write)).toMatchObject({
+                availability: "none", complete: true, effects: [], affectedJobs: [],
+            });
+        });
+
+        it("binds identical jobs and impact hashes in review and in the transaction", async () => {
+            const f = setupTermination();
+            const start = f.pending();
+            const receipt = f.pending(f.receipt);
+            receipt.status = "needs_setup";
+            const transaction = {} as never;
+            const review = await f.service.planClientWrite(branchId, write);
+            const execution = await f.service.planClientWriteInTransaction(transaction, branchId, write);
+            expect(execution.affectedJobs).toEqual([reviewedJob(start), reviewedJob(receipt)]);
+            expect(execution.affectedJobs).toEqual(review.affectedJobs);
+            expect(agentBindingHash(execution)).toBe(agentBindingHash(review));
+            expect(f.repository.findForClientAutomationReview).toHaveBeenLastCalledWith(
+                branchId, f.client.id, ["greeting", "info", "receipt", SERVICE_RECORD_LINK_RULE_ID], transaction);
+        });
+
+        it("does not change the impact hash for a projected termination with no changed effects or jobs", async () => {
+            const f = setupTermination();
+            f.client.startDate = null;
+            f.client.endDate = null;
+            const previous = await f.service.planClientWrite(branchId, { ...write, values: {} });
+            expect(await f.service.planClientWrite(branchId, write)).toEqual(previous);
+        });
     });
 
     it("does not re-arm a terminal dedupe row or a past occurrence", async () => {

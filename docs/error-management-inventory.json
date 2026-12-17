@@ -77154,6 +77154,66 @@
       "review_task": null,
       "spec_mapping_status": "mapped-em-v1",
       "spec_mapping_note": "The completion conflict uses the catalog body with recovery action NONE and retry mode NEVER. The completion spec covers overlap handling, and the catalog spec checks the conflict code and 409 status."
+    },
+    {
+      "id": "owner-135564817175",
+      "path": "backend/application/services/client-termination-settle.service.ts",
+      "root": "backend/application/",
+      "classification": "migrated",
+      "reason": "Settlement uses the registered SERVICE_RECORD_WRITE_TARGET_CHANGED conflict for guarded writes and inspects HTTP 409s to classify retries after rollback.",
+      "seams": [
+        {
+          "line": 1,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "raw_http_exception"
+          ]
+        },
+        {
+          "line": 227,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 234,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        },
+        {
+          "line": 238,
+          "kinds": [
+            "throw_or_reject"
+          ]
+        }
+      ],
+      "discovery_task_id": "client-termination-settle-error-ownership",
+      "spec_ids": [
+        "EM-CAT-01",
+        "EM-STATE-01"
+      ],
+      "public_codes": [
+        "SERVICE_RECORD_WRITE_TARGET_CHANGED",
+        "CLIENT_END_DATE_CHANGE_STALE"
+      ],
+      "outcome_evidence": "A transaction error rolls back all settlement writes. Document finalization and transient conflicts retry. Other failures share one durable failure marker and retry after a cooldown.",
+      "consumer_paths": [
+        "ClientTerminationSettleService.settleDue"
+      ],
+      "test_evidence": [
+        "backend/test/services/client-termination-settle.service.spec.ts",
+        "backend/test/services/client-termination-settle.store.spec.ts"
+      ],
+      "followup_task": null,
+      "review_task": null,
+      "spec_mapping_status": "mapped-em-v1",
+      "spec_mapping_note": "The compare-and-set refusal is catalog-shaped. Known conflicts and durable failures retain separate retry and reporting behavior."
     }
   ]
 }

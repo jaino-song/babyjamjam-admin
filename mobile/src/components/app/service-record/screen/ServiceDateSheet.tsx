@@ -51,7 +51,8 @@ export function classifyServiceDate(iso: string, { context, day, calendar, calen
     if (context.sessions.some((row) => row.sessionIndex !== day && row.serviceDate.slice(0, 10) === iso)) return "used";
     const first = offsetServiceDate(context.startDate, -7);
     const last = offsetServiceDate(context.endDate, 7);
-    if ((first && iso < first) || (last && iso > last) || !calendarReady) return "blocked";
+    const terminationDay = context.termination?.day;
+    if ((first && iso < first) || (last && iso > last) || (terminationDay && iso > terminationDay) || !calendarReady) return "blocked";
     try {
         if (!calendar.isBusinessDay(iso)) return "blocked";
         return hasServiceDaysForGap({ sessionIndex: day, serviceDate: iso, rows: context.sessions, calendar, first, last }) ? "available" : "gap";
@@ -74,7 +75,9 @@ export interface ServiceDateSheetProps extends DateRules {
 export function ServiceDateSheet({ "data-component": root, context, day, calendar, calendarReady, value, editing, onClose, onSelect, onOrderBlocked }: ServiceDateSheetProps) {
     const { open, close, exitWatcher } = useSheetExit();
     const first = offsetServiceDate(context.startDate, -7);
-    const last = offsetServiceDate(context.endDate, 7);
+    const endBound = offsetServiceDate(context.endDate, 7);
+    const terminationDay = context.termination?.day;
+    const last = terminationDay && (!endBound || terminationDay < endBound) ? terminationDay : endBound;
     const current = context.sessions.find((row) => row.sessionIndex === day)?.serviceDate.slice(0, 10) ?? "";
     const pending = value !== current;
     const today = isoDateInKorea();

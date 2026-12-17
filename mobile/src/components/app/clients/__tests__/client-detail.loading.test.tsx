@@ -77,6 +77,7 @@ jest.mock("@/hooks/useClients", () => ({
   clientQueryKeys: { detail: (id: number) => ["clients", "detail", id] },
   useCreateClient: () => ({ mutateAsync: mockCreateClient, isPending: mockClientPending }),
   useUpdateClient: () => ({ mutateAsync: mockUpdateClient, isPending: mockClientPending }),
+  useTerminateClient: () => ({ mutateAsync: jest.fn(), isPending: false, refreshAfterStale: jest.fn() }),
 }));
 
 jest.mock("@/hooks/use-toast", () => ({
