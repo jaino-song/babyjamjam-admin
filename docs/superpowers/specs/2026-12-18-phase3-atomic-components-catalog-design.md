@@ -5,6 +5,8 @@ Roadmap: Codex plan "UI CSS 토큰 통일 방안 검토", Phase 3 "Atomic Compon
 Earlier phases: `docs/superpowers/plans/2026-12-16-design-token-semantic-layer.md` (Phase 1), `docs/superpowers/plans/2026-12-16-desktop-one-scale.md` (Phase 2).
 Census of today's values, read from source at `2d3e54f20` (not rendered; counts approximate): `~/.local/state/dev-guru-briefs/design-tokens-phase3/census-desktop.md` and `census-mobile.md`.
 
+**Status:** draft for the operator's approval. Nothing is built before approval. "Calls made without asking" at the end are part of what gets approved.
+
 ## Why
 
 The same kind of part looks different depending on the app, and on which copy a screen imports:
@@ -137,6 +139,14 @@ A pick applies to both apps unless the row is marked per app. Every candidate ke
 
 #### Cards
 
+C1 and C2 apply to three groups of surfaces. Every candidate cell shows each kind in all three groups, so the operator sees what follows before picking. During QA the operator can move a kind to another group.
+
+| Group | Members | Takes |
+|---|---|---|
+| Content cards | Desktop: InfoCard, AppContentCard default (so the FormSection cards that render it follow too), Card, CardShell, SurfaceCard. Mobile: v3 InfoCard, Card, `.list-card`, the detail sheet's `.info-card`. | C1 and C2 |
+| Contrast surfaces | AppContentCard `muted` (a gray well that holds white rows, as on the messages page) and `outlined`, the `APP_CONTENT_BODY_CARD_*` body cards, FormCard's transparent card | C1 only; they keep their surface |
+| Tiles and alerts | StatMini (both sizes), QuickActionButton tiles and `Alert`, in both apps (alerts are 8px on desktop and 28px on mobile today) | C1 only; they keep their surface |
+
 **C1. Card corners**
 - Today, desktop:
   - 16px on InfoCard, Card, AppContentCard and SurfaceCard;
@@ -218,11 +228,14 @@ A pick applies to both apps unless the row is marked per app. Every candidate ke
 - Today, desktop:
   - 12px in most fields: v3 inputs regular, form fields medium;
   - 12.8px in textareas, 13.6px in select rows, 14px in plain `Input`s.
-  - All scale with the window (12px renders at 10.5px at 1280px). Phase 2 keeps field text at 16px on touch screens.
+  - All scale with the window (12px renders at 10.5px at 1280px), on touch screens too.
+  - Role `text-input-touch` is 16px on touch screens, but no field reads it yet. The Phase 1 audit left that decision to Phase 3.
 - Today, mobile:
   - 16px in text fields, textareas and native selects (keeps iOS from zooming in);
   - 14px in select boxes and their rows.
-- Candidates, desktop: 12, 13 (role `text-body-sm`) or 14px (`text-body`), each in regular or medium weight.
+- Candidates, desktop:
+  - 12, 13 (role `text-body-sm`) or 14px (`text-body`), each in regular or medium weight;
+  - on touch screens, either the scaled size or 16px (`text-input-touch`). The operator previews this with a coarse pointer.
 - Candidates, mobile: today, or 16px in select boxes and rows too.
 
 **C7. Field borders, disabled and error states**
@@ -254,7 +267,8 @@ A pick applies to both apps unless the row is marked per app. Every candidate ke
 - Candidates:
   - Ring color for buttons, checkboxes and chips: navy (mobile today), primary blue, or light blue (desktop today).
   - Field focus: the border turns primary plus today's 10% glow, a stronger 25% glow, or the same 2px ring as buttons.
-  - Every candidate except "today" drops mobile's global outline rule.
+  - Every candidate except "today" narrows mobile's global outline rule instead of deleting it. The atoms in scope use the row's ring. The rule keeps marking everything without a focus style of its own: list rows, links and menu items. Only about seven selectors in `redesign.css` have one. The rule's 28px corner override goes. No element loses its focus mark.
+  - The C8 cells include a plain link and a list row, so this effect shows.
 
 **C9. Button text weight**
 - Today: semibold (600) on desktop, medium (500) on mobile.
@@ -285,8 +299,14 @@ A pick applies to both apps unless the row is marked per app. Every candidate ke
   - today;
   - the light card in both apps (12 or 16px corners);
   - the dark bar in both apps.
+- Each candidate is one app's whole toast look. These move together:
+  - how tones show: a tinted card, or icon discs on the dark bar;
+  - the close button's shape and place;
+  - the text sizes;
+  - the action text color.
 
-  Each app keeps its own position.
+  On the light card, action text uses primary blue, since mobile's `#9cc3ff` is about 1.8:1 on white. Each app keeps its own position.
+- **Stage 1:** each toaster learns to show the other app's look, with today's look as the default.
 
 **C14. Small-text minimum (desktop only)**
 - Today: Phase 2 lets text shrink to 87.5% of its design size below 1400px wide. At 1280px, 12px labels render at 10.5px and 10px badges at 8.75px. There is no absolute minimum.
@@ -333,7 +353,7 @@ A pick applies to both apps unless the row is marked per app. Every candidate ke
   - The unused `lg` badge size is removed.
 - **Shared values:**
   - Muted gray: `--v3-text-muted`.
-  - Focus ring: `--ring` (its allowlist entry goes), and mobile's global outline rule if a non-today candidate is picked.
+  - Focus ring: `--ring` (its allowlist entry goes). If a non-today candidate is picked, mobile's global outline rule is narrowed as C8 describes.
   - Fonts: `--font-sans` and `--font-mono`, with the bundled Pretendard wired in through `--font-pretendard` and its weight range declared (BJJ-717). The `--font-geist-*` allowlist entries go.
   - Small-text minimum: applied to all scaled desktop text at once, in both the tokens and the fixed text classes, with a gate update. A partial minimum would let one design size render at two sizes again.
 - **Deferred items that land here:**
@@ -348,7 +368,7 @@ A pick applies to both apps unless the row is marked per app. Every candidate ke
 - **Stage 1 changes nothing outside `/catalog`.**
   - **Inventory first:** stage 1 builds the part-2 inventory before any component changes, and records the computed styles of every inventory cell at 1280px and 1600px (desktop) and 390px (mobile). After the settings land, the same record must come out identical.
   - **Real screens:** the same before/after comparison runs on:
-    - desktop: the clients list and detail panel, settings, a dialog and a toast;
+    - desktop: the clients list and detail panel, settings, the messages page (its gray wells), a dialog and a toast;
     - mobile: the clients list, a detail sheet, a redesign list and a toast.
 
     The Phase 2 cascade probe covers the desktop scale states.
@@ -366,6 +386,7 @@ A pick applies to both apps unless the row is marked per app. Every candidate ke
 - The catalog component structure, and the setting names after the `--choice-` prefix.
 - How a cell applies its settings: inline custom properties or a data attribute.
 - The page-level switcher for portaled parts.
+- How each toaster switches looks: settings, or a look variant that defaults to today's look.
 - The readout, the sample content, the test layout and the unit split.
 - Each candidate's exact padding and corner values within what its row states, labeled in the cell.
 - How the zero-change record is built, as long as it covers the cells, widths and screens above.
@@ -377,11 +398,13 @@ A pick applies to both apps unless the row is marked per app. Every candidate ke
   - The `--choice-*` settings are temporary; stage 2 removes them, and the gate refuses leftovers.
   - They hold unscaled design values.
   - Portaled parts (dialogs, dropdowns, toasts) use a page-level switcher instead of side-by-side cells.
-- **Rows added after the census** (same families, not in the confirmed outline): C6 field text, C7 field borders and states, C9 button weight, C10 button colors, C11 checkbox shape, the body-font part of C15, and the light-border option in C2. Each is a difference that stage 2 could not fix without a pick.
+- **Rows added after the census** (same families, not in the confirmed outline): C6 field text with its touch-screen option, C7 field borders and states, C9 button weight, C10 button colors, C11 checkbox shape, the body-font part of C15, and the light-border option in C2. Each is a difference that stage 2 could not fix without a pick.
+- **Card groups:** content cards take both card picks; contrast surfaces, tiles and alerts take only the corner pick (table above C1). This covers mobile's redesign card classes and both apps' alerts.
+- **Toasts:** each candidate is one app's whole look. On the light card, action text uses primary blue.
+- **Mobile's global focus outline:** narrowed, never deleted. Its 28px corner override goes.
 - **Small-text minimum:**
   - It means "stop shrinking at min(design size, F)", so it never enlarges text designed below F.
   - Stage 2 applies it to all scaled desktop text at once.
-- **Mobile redesign cards:** the `.list-card` and detail-sheet `.info-card` CSS rules follow the card picks in both stages.
 - **Moved to Phase 4:** field labels (12px semibold in text-input molecules, 14px medium in the select and textarea molecules), FilterChips and filter pills, sheets, InfoRow, Tabs and `DetailTabs` (BJJ-713).
 - **Cleanup:**
   - Stage 2 merges only the StatusBadge duplicate.
