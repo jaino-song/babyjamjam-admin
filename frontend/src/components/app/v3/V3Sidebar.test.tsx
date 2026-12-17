@@ -66,7 +66,10 @@ describe("V3Sidebar brand", () => {
 
     expect(title.parentElement).toBe(name.parentElement);
     expect(title.parentElement).toBe(logo.parentElement?.nextElementSibling);
-    expect(logo.parentElement?.parentElement).toHaveClass("flex-col", "min-[1152px]:flex-row");
+    const group = logo.parentElement?.parentElement;
+    if (!group) throw new Error("The logo group is missing");
+    expect(group).toHaveClass("flex-col", "items-center", "min-[1152px]:flex-row");
+    expect(Array.from(group.classList).filter((c) => c.startsWith("gap-"))).toEqual([]);
     expect(name).toHaveClass(
       "mt-[calc(6px*var(--glint-ui-scale,1))]",
       "min-[1152px]:mt-[calc(2px*var(--glint-ui-scale,1))]",
@@ -83,5 +86,17 @@ describe("V3Sidebar brand", () => {
     const logo = screen.getByRole("img", { name: "아가잼잼 로고" });
     expect(logo.closest('[data-component="desktop_chrome_sidebar_brand"]')?.textContent).toBe("아가잼잼");
     expect(document.querySelector('[data-component="desktop_chrome_sidebar_brand_logo-group_branch-name"]')).toBeNull();
+    const group = logo.parentElement?.parentElement;
+    if (!group) throw new Error("The logo group is missing");
+    expect(Array.from(group.classList).filter((c) => c.startsWith("gap-"))).toEqual([]);
+  });
+
+  it("keeps a long branch name inside the centered compact brand", () => {
+    mockUser = { ...defaultUser, branchName: "개발QA점" };
+    render(<V3Sidebar />);
+
+    const name = screen.getByText("개발QA점");
+    expect(name.parentElement).toHaveClass("min-w-0", "max-w-full");
+    expect(name).toHaveClass("block", "truncate");
   });
 });

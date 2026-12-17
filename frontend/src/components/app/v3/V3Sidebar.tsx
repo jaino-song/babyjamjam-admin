@@ -172,12 +172,12 @@ export const V3Sidebar = () => {
       <div className="flex items-start justify-between gap-[calc(12px*var(--glint-ui-scale,1))] px-[calc(24px*var(--glint-ui-scale,1))] pt-[calc(32px*var(--glint-ui-scale,1))] pb-[calc(24px*var(--glint-ui-scale,1))] min-[1152px]:items-center" data-component="desktop_chrome_sidebar_brand">
         <div
           data-component="desktop_chrome_sidebar_brand_logo-group"
-          className="flex min-w-0 flex-1 flex-col min-[1152px]:flex-row min-[1152px]:items-center min-[1152px]:gap-[calc(12px*var(--glint-ui-scale,1))]"
+          className="flex min-w-0 flex-1 flex-col items-center min-[1152px]:flex-row min-[1152px]:gap-[calc(12px*var(--glint-ui-scale,1))]"
         >
           <div className="flex h-[calc(48px*var(--glint-ui-scale,1))] w-[calc(48px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center overflow-hidden rounded-xl shadow-sm">
             <Image src="/assets/logo.svg" alt="아가잼잼 로고" width={48} height={48} className="w-full h-full object-cover" />
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 max-w-full">
             <span
               data-component="desktop_chrome_sidebar_brand_logo-group_title"
               className="hidden truncate text-[calc(20px*var(--glint-ui-text-scale,1))] font-bold text-v3-primary tracking-tight min-[1152px]:block"
