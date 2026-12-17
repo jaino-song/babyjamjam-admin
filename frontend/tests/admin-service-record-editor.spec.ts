@@ -656,10 +656,8 @@ async function applyDateMove(page: Page, dayAccessibleName: string): Promise<voi
     const dialog = page.getByRole("dialog", { name: "1회차 서비스 제공일 수정" });
     await dialog.getByRole("button", { name: dayAccessibleName, exact: true }).click();
     await dialog.getByRole("button", { name: "선택", exact: true }).click();
-    const followModal = page.locator('[data-component$="_date-follow-modal"]');
-    await expect(followModal).toBeVisible();
-    await followModal.getByRole("button", { name: "변경하기", exact: true }).click();
-    await expect(followModal).toBeHidden();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole("dialog", { name: "뒷 회차들도 변경할까요?" })).toHaveCount(0);
 }
 
 const REFRESH_MODAL_TITLE = "새로운 수정 사항이 있어서 새로고침이 필요해요";

@@ -1316,7 +1316,7 @@ describe("ClientServiceRecordsTab", () => {
         expect(screen.getByText("서명 완료")).toBeInTheDocument();
     });
 
-    it("shows unwritten sessions as undated even when business-day dates are available", () => {
+    it("shows planned business-day dates for unwritten sessions", () => {
         const assignment = {
             ...createAssignment(1, "none"),
             startDate: "2026-09-23T00:00:00.000Z",
@@ -1333,11 +1333,12 @@ describe("ClientServiceRecordsTab", () => {
             />,
         );
 
-        expect(screen.getAllByText("날짜 미정")).toHaveLength(2);
-        expect(screen.queryByText(/^예정일 /)).not.toBeInTheDocument();
+        expect(screen.getAllByText(/^예정 /).map((label) => label.textContent)).toEqual([
+            "예정 2026.09.23", "예정 2026.09.28",
+        ]);
     });
 
-    it("keeps empty session dates undecided with a branch holiday", () => {
+    it("skips a branch holiday when showing planned dates for unwritten sessions", () => {
         const branchCalendar = createKrBusinessDayCalendar(
             [...KR_BUILTIN_HOLIDAYS, "2026-09-28"],
             { version: "kr-db-test", supportedYears: [2025, 2026, 2027] },
@@ -1368,17 +1369,18 @@ describe("ClientServiceRecordsTab", () => {
                 />,
             );
 
-            expect(screen.getAllByText("날짜 미정")).toHaveLength(2);
-            expect(screen.queryByText(/^예정일 /)).not.toBeInTheDocument();
+            expect(screen.getAllByText(/^예정 /).map((label) => label.textContent)).toEqual([
+                "예정 2026.09.23", "예정 2026.09.29",
+            ]);
         } finally {
             jest.mocked(useBusinessDayCalendar).mockImplementation(defaultImplementation!);
         }
     });
 
     it.each([
-        ["without Saturday service", undefined],
-        ["with Saturday service", { saturday: true, sunday: false, holiday: false }],
-    ] as const)("shows undated sessions %s", (_label, serviceDays) => {
+        ["without Saturday service", undefined, "예정 2026.12.21"],
+        ["with Saturday service", { saturday: true, sunday: false, holiday: false }, "예정 2026.12.19"],
+    ] as const)("shows planned dates %s", (_label, serviceDays, thirdDate) => {
         const assignment = {
             ...createAssignment(1, "none"),
             startDate: "2026-12-17T00:00:00.000Z",
@@ -1396,11 +1398,12 @@ describe("ClientServiceRecordsTab", () => {
             />,
         );
 
-        expect(screen.getAllByText("날짜 미정")).toHaveLength(3);
-        expect(screen.queryByText(/^예정일 /)).not.toBeInTheDocument();
+        expect(screen.getAllByText(/^예정 /).map((label) => label.textContent)).toEqual([
+            "예정 2026.12.17", "예정 2026.12.18", thirdDate,
+        ]);
     });
 
-    it("keeps unwritten slots undated alongside postponed written sessions", () => {
+    it("shows planned dates alongside postponed written sessions", () => {
         function writtenSession(sessionIndex: number, serviceDate: string): ServiceRecordSession {
             return {
                 sessionIndex,
@@ -1435,11 +1438,14 @@ describe("ClientServiceRecordsTab", () => {
             />,
         );
 
-        expect(screen.getAllByText("날짜 미정")).toHaveLength(13);
-        expect(screen.queryByText(/^예정일 /)).not.toBeInTheDocument();
+        expect(screen.getAllByText(/^예정 /).map((label) => label.textContent)).toEqual([
+            "예정 2026.08.03", "예정 2026.08.04", "예정 2026.08.05", "예정 2026.08.06", "예정 2026.08.07",
+            "예정 2026.08.10", "예정 2026.08.11", "예정 2026.08.12", "예정 2026.08.13", "예정 2026.08.14",
+            "예정 2026.08.18", "예정 2026.09.01", "예정 2026.09.02",
+        ]);
     });
 
-    it("shows an unwritten slot as undated and keeps its original date visible", () => {
+    it("shows projected dates for unwritten slots and keeps their original dates visible", () => {
         const assignment = {
             ...createAssignment(7, "sent"),
             startDate: "2026-09-01T00:00:00.000Z",
@@ -1466,10 +1472,51 @@ describe("ClientServiceRecordsTab", () => {
             />,
         );
 
-        expect(screen.getAllByText("날짜 미정")).toHaveLength(2);
+        expect(screen.getByText("예정 2026.09.08")).toBeInTheDocument();
+        expect(screen.getByText("예정 2026.09.09")).toBeInTheDocument();
         expect(screen.getByText("원본 2026.09.01")).toBeInTheDocument();
         expect(screen.getByText("원본 2026.09.02")).toBeInTheDocument();
-        expect(screen.queryByText(/^예정일 /)).not.toBeInTheDocument();
+    });
+
+    it.each([
+        ["on weekdays", false, false, ["예정 2026.12.24", "예정 2026.12.28", "예정 2026.12.29"]],
+        ["with Saturday service", true, false, ["예정 2026.12.24", "예정 2026.12.26", "예정 2026.12.28"]],
+        ["with a blocked projection", false, true, ["날짜 미정", "날짜 미정", "날짜 미정"]],
+    ] as const)("shows December dates for sessions 10–12 %s", (_label, saturday, blocked, expected) => {
+        const writtenDates = ["10", "11", "14", "15", "17", "18", "21", "22", "23"].map((day) => `2026-12-${day}`);
+        const assignment = {
+            ...createAssignment(1, "sent"),
+            startDate: "2026-12-10",
+            endDate: "2026-12-29",
+            totalSessions: 12,
+            sessions: writtenDates.map((serviceDate, index) => ({
+                ...createSession(index + 1),
+                serviceDate,
+                locked: true,
+                submittedAt: `${serviceDate}T10:00:00Z`,
+                updatedAt: `${serviceDate}T10:00:00Z`,
+            })),
+        };
+        const scheduleProjection = blocked ? {
+            entries: [...writtenDates, "2026-12-24", "2026-12-28", "2026-12-29"].map((date, index) =>
+                createPlannedSession(index + 1, date)),
+            blockingReasons: [{ code: "INVALID_SCHEDULE_VECTOR", message: "Invalid schedule" }],
+        } : undefined;
+
+        render(
+            <ClientServiceRecordsTab data-component={TEST_COMPONENT}
+                overview={{ assignments: [assignment], scheduleProjection }}
+                clientId={100}
+                isLoading={false}
+                isError={false}
+                serviceDays={{ saturday, sunday: false, holiday: false }}
+            />,
+        );
+
+        for (const [index, label] of expected.entries()) {
+            const row = screen.getByRole("button", { name: new RegExp(`\\b${index + 10}회차`) });
+            expect(row.querySelector('[data-slot="revised-date"]')?.textContent).toBe(label);
+        }
     });
 
     it("uses revised projected dates for the missing-record threshold", () => {
@@ -1995,7 +2042,9 @@ describe("ClientServiceRecordsTab", () => {
         expect(screen.getByText("기간 밖")).toBeInTheDocument();
         expect(screen.getAllByText("기간 외 기록")).toHaveLength(2);
         expect(screen.getByText(/7회차 · 2026.08.11/)).toBeInTheDocument();
-        expect(screen.getAllByText("날짜 미정")).toHaveLength(5);
+        expect(screen.getAllByText(/^예정 /).map((label) => label.textContent)).toEqual([
+            "예정 2026.08.03", "예정 2026.08.04", "예정 2026.08.05", "예정 2026.08.06", "예정 2026.08.07",
+        ]);
         expect(
             container.querySelector(`[data-component="${TEST_COMPONENT}_out-of-period-sessions"]`),
         ).toBeInTheDocument();

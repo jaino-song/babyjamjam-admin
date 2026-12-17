@@ -632,6 +632,9 @@ export function ServiceRecordAdminWizard({
     const confirmedContext = overlayChanges(baseView, confirmedOverlay?.overview === overview ? confirmedOverlay.changes : null);
     const displayContext = pendingChanges ? overlayChanges(baseView, pendingChanges) : confirmedContext;
     const changedSessionIndexes = new Set((pendingChanges?.sessions ?? []).map((session) => session.sessionIndex));
+    const writtenSessionIndexes = new Set(baseView.context.sessions
+        .filter((session) => session.submittedAt || session.locked)
+        .map((session) => session.sessionIndex));
     const [pageConfirmedSessionIndexes, setPageConfirmedSessionIndexes] = useState<ReadonlySet<number>>(() => new Set());
     const adminEditedSessionIndexes = new Set([
         ...(overview.adminEditConfirmedAtBySession ?? []).map((session) => session.sessionIndex),
@@ -705,6 +708,8 @@ export function ServiceRecordAdminWizard({
     const recordLabel = ({ caseId, babyName }: ServiceRecordEditHouseholdRecordRef) =>
         caseLabels && Object.hasOwn(caseLabels, caseId) ? caseLabels[caseId] : babyName?.trim() || "다른 아기";
     const locked = busy || needsReload || Boolean(supplemental) || selectedCase?.retired === true;
+    const dateEditingDisabled = locked || !writtenSessionIndexes.has(day) || !calendarReady
+        || baseView.scheduleProjectionBlockingReasons.length > 0;
     const resetLocal = () => {
         setScreen("overview");
         setDateMove(null);
@@ -773,10 +778,12 @@ export function ServiceRecordAdminWizard({
         }
     };
     const selectDate = (next: string) => {
-        if (locked || !calendarReady || baseView.scheduleProjectionBlockingReasons.length) return;
+        if (dateEditingDisabled) return;
         const nextSession = vector.find((item) => item.sessionIndex === day + 1);
         const currentDate = vector.find((item) => item.sessionIndex === day)?.serviceDate;
         if (!nextSession || next === currentDate) { applyDate(next, false); return; }
+        const hasLaterWrittenSession = [...writtenSessionIndexes].some((index) => index > day);
+        if (!hasLaterWrittenSession) { applyDate(next, true); return; }
         // Probe each option on its own: a suffix shift can fail (e.g. into an unloaded calendar year)
         // while keeping later sessions is still valid, and vice versa.
         const probe = (shiftFollowing: boolean) => {
@@ -1206,7 +1213,7 @@ export function ServiceRecordAdminWizard({
                     editing={Boolean(currentSession) || Boolean(sourceDate)}
                     readOnly={locked} adminMode clientSignature={currentSession?.clientSignature ?? null}
                     busy={busy} isRecordFinalized={false}
-                    lockedDays={new Set(baseView.context.sessions.filter((item) => item.submittedAt || item.locked).map((item) => item.sessionIndex))}
+                    lockedDays={writtenSessionIndexes}
                     nextOpenDay={() => 1} hasServiceDateMismatch={false}
                     defaultDate={(index) => dateOnly(displayContext.sessions.find((item) => item.sessionIndex === index)?.serviceDate)
                         || baseView.plannedSessions.find((item) => item.sessionIndex === index)?.serviceDate || ""}
@@ -1215,7 +1222,7 @@ export function ServiceRecordAdminWizard({
                     onHeaderChange={(key, value) => { if (!locked) setHeaderDraft((current) => ({ ...current, [key]: value })); }}
                     onDeliveryTypeChange={(value) => { if (!locked) setHeaderDraft((current) => ({ ...current, deliveryType: value })); }}
                     onSaveHeader={() => void accept()} onOpenDay={openDay}
-                    onOpenServiceDateEditor={() => { if (!locked && calendarReady && !baseView.scheduleProjectionBlockingReasons.length) { setDateError(null); setDateDialogOpen(true); } }}
+                    onOpenServiceDateEditor={() => { if (!dateEditingDisabled) { setDateError(null); setDateDialogOpen(true); } }}
                     onServiceDateChange={selectDate}
                     onFieldChange={(key, value) => { if (!locked) setDraft((current) => ({ ...current, [key]: value })); }}
                     onToggleMulti={(key, option) => {
@@ -1273,7 +1280,7 @@ export function ServiceRecordAdminWizard({
                         serviceDateEditor: ({ "data-component": component, disabled, onOpen }) => (
                             <Button data-component={component} data-slot="sec-edit" type="button" variant="ghost" size="sm"
                                 className="h-[calc(32px*var(--glint-ui-scale,1))] min-h-[calc(32px*var(--glint-ui-scale,1))] rounded-[6px] border-0 px-[calc(4px*var(--glint-ui-scale,1))] text-[calc(14px*var(--glint-ui-scale,1))] leading-[calc(20px*var(--glint-ui-scale,1))] font-bold text-v3-primary"
-                                disabled={disabled || !calendarReady || Boolean(baseView.scheduleProjectionBlockingReasons.length)} aria-label="제공일 수정" onClick={onOpen}>수정</Button>
+                                disabled={disabled || dateEditingDisabled} aria-label="제공일 수정" onClick={onOpen}>수정</Button>
                         ),
                         adminSessionAction: ({ hasInvalidNumericAnswers: slotHasInvalidNumericAnswers }) => (
                             <Button data-component={`${ADMIN_WIZARD_COMPONENT}_body_confirmation-action_confirm`} type="button" variant="positive"
@@ -1312,7 +1319,7 @@ export function ServiceRecordAdminWizard({
                 windowStart={offsetCaseDate(overview.record?.startDate, -CAREGIVER_DATE_WINDOW_DAYS)}
                 windowEnd={offsetCaseDate(overview.record?.endDate, CAREGIVER_DATE_WINDOW_DAYS)}
                 startDate={overview.record?.startDate} endDate={overview.record?.endDate} otherSessions={otherDateSessions}
-                onApply={selectDate} error={dateError} disabled={locked || !calendarReady}
+                onApply={selectDate} error={dateError} disabled={dateEditingDisabled}
                 data-component={`${ADMIN_WIZARD_COMPONENT}_date-selection-dialog`} />
             <Dialog open={Boolean(followPrompt)} onOpenChange={(open) => { if (!open) { setFollowPrompt(null); setDateDialogOpen(true); } }}>
                 <FormDialogShell mobileSheet size="compact" title="뒷 회차들도 변경할까요?"
