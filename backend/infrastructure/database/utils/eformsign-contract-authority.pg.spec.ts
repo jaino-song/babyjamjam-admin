@@ -3133,7 +3133,8 @@ async function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
             }
 
             async function fit(fixture: CutoffCase, runtime: ReturnType<typeof cutoffRuntime>, connection: CutoffConnection = db) {
-                const service = new ServiceRecordPeriodMismatchService(runtime.lifecycle);
+                const service = new ServiceRecordPeriodMismatchService(runtime.lifecycle,
+                    new ServiceRecordEditRepository(connection as unknown as PrismaService));
                 return connection.$transaction(tx => service.fitInTransaction(tx, {
                     branchId: fixture.record.branchId, clientId: fixture.record.clientId!,
                     caseId: fixture.record.id, calendar: closeCalendar,

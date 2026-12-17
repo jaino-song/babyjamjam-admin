@@ -36,17 +36,19 @@ export function hasRoomForCaregiverDate(
     });
 }
 
-/** Repair only adjacent unwritten slots; written dates are immovable boundaries. */
+/** Shift the unwritten suffix on submission; drafts retain adjacent collision repair. */
 export function alignPlannedSessionsToCaregiverDate(
     entries: ReadonlyArray<ServiceRecordPlannedSession>,
     sessionIndex: number,
     dateIso: string,
     writtenIndexes: ReadonlySet<number>,
     calendar: KrBusinessDayCalendar,
+    { shiftFollowing = true }: { shiftFollowing?: boolean } = {},
 ): ServiceRecordPlannedSession[] {
     const aligned = entries.map((entry) => ({ ...entry })).sort((a, b) => a.sessionIndex - b.sessionIndex);
     const target = aligned.findIndex((entry) => entry.sessionIndex === sessionIndex);
     if (target < 0) throw new Error("Planned session is missing");
+    const plannedDate = aligned[target]!.serviceDate;
     aligned[target]!.serviceDate = dateIso;
     const step = (iso: string, direction: 1 | -1): string => {
         try {
@@ -56,6 +58,30 @@ export function alignPlannedSessionsToCaregiverDate(
             return calendarDay(iso, direction);
         }
     };
+    if (shiftFollowing && dateIso !== plannedDate) {
+        const boundary = aligned.findIndex((entry, k) => k > target && writtenIndexes.has(entry.sessionIndex));
+        const tail = aligned.slice(target + 1, boundary < 0 ? aligned.length : boundary);
+        let shifted: string[];
+        try {
+            const delta = calendar.diffBusinessDays(dateIso, plannedDate)!;
+            let previousDate = dateIso;
+            shifted = tail.map((entry) => {
+                const shiftedDate = calendar.shiftBusinessDays(entry.serviceDate, delta);
+                previousDate = shiftedDate > previousDate ? shiftedDate : calendar.nextBusinessDay(previousDate);
+                return previousDate;
+            });
+        } catch (error) {
+            if (!(error instanceof UnsupportedKoreanHolidayYearError)) throw error;
+            const delta = (Date.parse(dateIso) - Date.parse(plannedDate)) / 86_400_000;
+            shifted = tail.map((entry) => calendarDay(entry.serviceDate, delta));
+        }
+        // If a written boundary leaves too little room to preserve a pause,
+        // retain the existing gap repair between the fixed dates.
+        const last = shifted.at(-1);
+        if (boundary < 0 || !last || last < aligned[boundary]!.serviceDate) {
+            tail.forEach((entry, index) => { entry.serviceDate = shifted[index]!; });
+        }
+    }
     for (let k = target + 1; k < aligned.length; k++) {
         const entry = aligned[k]!;
         const prev = aligned[k - 1]!;

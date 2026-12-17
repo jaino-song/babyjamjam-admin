@@ -49,7 +49,6 @@ import { HolidayModule } from "./holiday.module";
     providers: [
         AdminAuditEventWriter,
         AdminServiceRecordService,
-        ServiceRecordPeriodMismatchService,
         AdminServiceRecordEditService,
         ServiceRecordCaseEventBus,
         ServiceRecordEntryService,
@@ -77,6 +76,7 @@ import { HolidayModule } from "./holiday.module";
         ServiceRecordGuard,
         ServiceRecordEditAgentCapabilitiesProvider,
         { provide: SERVICE_RECORD_EDIT_REPOSITORY, useClass: ServiceRecordEditRepository },
+        ServiceRecordPeriodMismatchService,
         { provide: SERVICE_RECORD_FORM_SOURCE_REPOSITORY, useClass: ServiceRecordFormSourceRepository },
         ServiceRecordFormService,
         ServiceRecordFormRenderer,

@@ -13,6 +13,7 @@ import {
 import { ServiceRecordTokenService } from "application/services/service-record-token.service";
 import { HolidayCalendarService } from "application/services/holiday-calendar.service";
 import { KOREAN_HOLIDAY_CALENDAR, createKrBusinessDayCalendar } from "domain/utils/business-days";
+import type { IServiceRecordEditRepository, ServiceRecordEditSource } from "domain/repositories/service-record-edit.repository.interface";
 import { PrismaService } from "infrastructure/database/prisma.service";
 import { CLIENT_TERMINATION_REQUESTED_ACTION } from "infrastructure/database/utils/client-termination-latch";
 import { UpsertSessionDto } from "interface/dto/service-record-entry.dto";
@@ -2091,7 +2092,8 @@ describe("ServiceRecordEntryService termination window", () => {
         };
         h.prisma.$transaction.mockImplementation((work) => work(fitTx));
         const fence = { appendScheduleWriteFence: jest.fn() };
-        const fit = new ServiceRecordPeriodMismatchService(h.lifecycle as never, fence as never);
+        const fit = new ServiceRecordPeriodMismatchService(h.lifecycle as never,
+            { loadSourceInTransaction: jest.fn().mockResolvedValue(null) }, fence as never);
         const fitSpy = jest.spyOn(fit, "fitInTransaction");
         const messages = { syncEmployeeAssignmentRulesForSchedule: jest.fn(), syncClientRulesForClient: jest.fn() };
         const service = new ServiceRecordEntryService(h.prisma as never, h.tokenService as never,
@@ -2303,7 +2305,7 @@ describe("caregiver-selected service dates", () => {
         h.transactionClient.service_record_day.findUnique.mockImplementation(({ where }) =>
             Promise.resolve(where.serviceRecordCaseId_caseSessionIndex.caseSessionIndex === 3 ? existing : null));
         await h.service.upsertSession(context, 3, createDto({ serviceDate: "2026-07-01" }), true);
-        expect(h.transactionClient.service_record_case.update.mock.calls[0]![0].data.plannedSessions.map((e: { serviceDate: string }) => e.serviceDate)).toEqual(["2026-06-29", "2026-06-30", "2026-07-01", "2026-07-06", "2026-07-07"]);
+        expect(h.transactionClient.service_record_case.update.mock.calls[0]![0].data.plannedSessions.map((e: { serviceDate: string }) => e.serviceDate)).toEqual(["2026-06-29", "2026-06-30", "2026-07-01", "2026-07-02", "2026-07-03"]);
         expect(h.upsert).toHaveBeenCalledTimes(1);
         expect(h.editLogCreate).toHaveBeenCalledTimes(1);
     });
@@ -2463,6 +2465,21 @@ describe("caregiver-selected service dates", () => {
         expect(edit.transactionClient.service_record_case.update).not.toHaveBeenCalled();
     });
 
+    it("accepts a submission whose shifted tail crosses into an unsupported holiday year", async () => {
+        const holidayCalendar = createHolidayCalendarStub();
+        (holidayCalendar.forBranch as jest.Mock).mockResolvedValue(createKrBusinessDayCalendar([], { supportedYears: [2027] }));
+        const plannedSessions = caregiverVector(["2027-12-29", "2027-12-30", "2027-12-31"]);
+        const h = createHarness({ holidayCalendar, transactionRecord: createRecord({
+            startDate: new Date("2027-12-29"), endDate: new Date("2027-12-31"), requiredSessionCount: 3, plannedSessions,
+        }) });
+
+        await expect(h.service.upsertSession(context, 1, createDto({ serviceDate: "2027-12-31" }), true))
+            .resolves.toMatchObject({ locked: true, serviceDate: new Date("2027-12-31") });
+        expect(h.transactionClient.service_record_case.update.mock.calls[0]![0].data.plannedSessions
+            .map(({ serviceDate }: { serviceDate: string }) => serviceDate))
+            .toEqual(["2027-12-31", "2028-01-01", "2028-01-02"]);
+    });
+
     it.each([false, true])("does not write the vector or increment its version for a new session on its planned date (submit=%s)", async (lock) => {
         const plannedSessions = caregiverVector();
         const previous = createDay();
@@ -2510,6 +2527,7 @@ describe("ServiceRecordEntryService automatic end-date fit", () => {
         inject?: "fit-only" | "messages-only";
         transactionRecord?: ReturnType<typeof createRecord>;
         days?: ReturnType<typeof createDay>[];
+        editRepository?: Pick<IServiceRecordEditRepository, "loadSourceInTransaction">;
     } = {}) {
         const calendar = branchHolidayCalendar();
         const h = createHarness({
@@ -2538,6 +2556,7 @@ describe("ServiceRecordEntryService automatic end-date fit", () => {
             calendar,
             options.inject === "messages-only" ? undefined : { fitInTransaction } as unknown as ServiceRecordPeriodMismatchService,
             options.inject === "fit-only" ? undefined : messages as unknown as MessageTriggerService,
+            options.editRepository,
         );
         return { ...h, automaticService: service, fitInTransaction, messages, calendar };
     }
@@ -2664,6 +2683,7 @@ describe("ServiceRecordEntryService automatic end-date fit", () => {
                 }),
                 days: dates.slice(0, submittedIndex - 1).map((serviceDate, index) => writtenDay(serviceDate, index + 1)),
                 existing,
+                editRepository: { loadSourceInTransaction: jest.fn().mockResolvedValue(null) },
             });
             h.fitInTransaction.mockResolvedValue({ startDate: dates[0], endDate: realignedEnd, changed: true, scheduleIds: [10] });
             return h;
@@ -2696,7 +2716,6 @@ describe("ServiceRecordEntryService automatic end-date fit", () => {
         });
 
         it.each([
-            { reason: "a submit on its planned date", hasPlan: true, contentEdit: false },
             { reason: "a content-only edit", hasPlan: true, contentEdit: true },
             { reason: "a submit without a stored plan", hasPlan: false, contentEdit: false },
         ])("does not fit an in-period date for $reason", async ({ hasPlan, contentEdit }) => {
@@ -2711,6 +2730,201 @@ describe("ServiceRecordEntryService automatic end-date fit", () => {
             expect(h.transactionClient.service_record_case.update).not.toHaveBeenCalled();
             expect(h.prisma.$transaction).toHaveBeenCalledTimes(1);
             expect(h.fitInTransaction).not.toHaveBeenCalled();
+        });
+
+        it("fits an in-period submit on its planned date when the plan ends after the stored end", async () => {
+            const serviceDate = dates[submittedIndex - 1]!;
+            const h = planSetup(shortenedEnd, caregiverVector([...dates.slice(0, -1), realignedEnd]));
+
+            await expect(h.automaticService.upsertSession(context, submittedIndex, createDto({ serviceDate }), true))
+                .resolves.toMatchObject({ serviceDate: new Date(serviceDate), locked: true });
+
+            expect(h.transactionClient.service_record_case.update).not.toHaveBeenCalled();
+            expect(h.prisma.$transaction).toHaveBeenCalledTimes(2);
+            expect(h.fitInTransaction).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe("provider projection through submit and fit", () => {
+        const caseId = "33333333-3333-4333-8333-333333333333";
+        const writeContext = { ...context, serviceRecordCaseId: caseId };
+        const december = (day: number) => `2026-12-${day}`;
+        const writtenDates = [11, 14, 15, 16, 17, 18, 21, 22, 23].map(december);
+        const vector = (tail: number[]) => caregiverVector([...writtenDates, ...tail.map(december)])
+            .map((entry) => ({ ...entry, assignmentId: "assignment-10" }));
+
+        function setupProjection({ end = 29, plannedSessions = null, terminated = false, existingDate, allowSaturdayService = false }: {
+            end?: number;
+            plannedSessions?: ReturnType<typeof vector> | null;
+            terminated?: boolean;
+            existingDate?: number;
+            allowSaturdayService?: boolean;
+        } = {}) {
+            const endDate = new Date(december(end));
+            const client = {
+                id: clientId, startDate: new Date(writtenDates[0]!), endDate, fetalConfirmation: "UNCONFIRMED",
+                serviceStatus: terminated ? "terminated" : "active", bookingConfirmedAt: new Date("2026-12-01"),
+                allowSaturdayService,
+            };
+            const record = { ...createRecord({ id: caseId, startDate: client.startDate, requiredSessionCount: 12 }),
+                clientId, babyId: null, endDate, plannedSessions };
+            const schedule = { id: context.scheduleId, branchId: BRANCH_ID, clientId, primaryEmployeeId: context.employeeId,
+                secondaryEmployeeId: null, replaced: false, startDate: client.startDate, endDate,
+                primaryEmployee: { name: "제공자" }, client };
+            const savedDay = (serviceDate: string, index: number) => createDay({
+                id: `day-${index}`, serviceRecordCaseId: caseId, caseSessionIndex: index, sessionIndex: index, serviceDate: new Date(serviceDate),
+            });
+            const days = writtenDates.map((date, index) => savedDay(date, index + 1));
+            const existing = existingDate ? savedDay(december(existingDate), 10) : undefined;
+            if (existing) days.push(existing);
+            const calendar = branchHolidayCalendar("2026-12-25");
+            const h = createHarness({ transactionRecord: record, days, existing, schedule, holidayCalendar: calendar });
+            h.prisma.service_record_case.findFirst.mockResolvedValue(record);
+            const upsertDay = h.upsert.getMockImplementation()!;
+            h.upsert.mockImplementation(async (args) => {
+                const row = await upsertDay(args) as ReturnType<typeof createDay>;
+                days.splice(row.caseSessionIndex - 1, 1, row);
+                return row;
+            });
+            h.transactionClient.service_record_case.update.mockImplementation(async ({ data }) => Object.assign(record, data));
+            const expiresAt = new Date("2027-01-08");
+            const token = { expiresAt };
+            const fitTx = {
+                ...h.transactionClient,
+                client: {
+                    ...h.transactionClient.client,
+                    findFirst: jest.fn().mockResolvedValue(client),
+                    updateMany: jest.fn(async ({ data }) => { Object.assign(client, data); return { count: 1 }; }),
+                },
+                client_baby: { findMany: jest.fn().mockResolvedValue([]) },
+                service_record_case: { ...h.transactionClient.service_record_case,
+                    findFirst: jest.fn().mockResolvedValue(record), findMany: jest.fn().mockResolvedValue([record]) },
+                service_record_day: { ...h.transactionClient.service_record_day, findMany: jest.fn(async () => days) },
+                employee_schedule: { ...h.transactionClient.employee_schedule, findMany: jest.fn().mockResolvedValue([schedule]),
+                    findFirst: jest.fn().mockResolvedValue(null),
+                    updateMany: jest.fn(async ({ data }) => { Object.assign(schedule, data); return { count: 1 }; }),
+                },
+                service_record_token: { ...h.transactionClient.service_record_token,
+                    updateMany: jest.fn(async ({ where, data }) => {
+                        if (!where.expiresAt || token.expiresAt < where.expiresAt.lt) Object.assign(token, data);
+                    }),
+                },
+            };
+            const readSource = jest.fn(async (): Promise<ServiceRecordEditSource> => ({
+                caseId, caseVersion: 1, requiredSessionCount: 12, startDate: writtenDates[0]!, endDate: december(end),
+                client: { startDate: writtenDates[0]!, endDate: december(end) }, plannedSessions: record.plannedSessions,
+                assignments: [{ id: "assignment-10", scheduleId: 10, employeeId: 20, replaced: false,
+                    startDate: writtenDates[0]!, endDate: december(end) }],
+                sessions: days.map((day) => ({ ...day, serviceDate: day.serviceDate.toISOString().slice(0, 10), ambiguous: false })),
+            } as unknown as ServiceRecordEditSource));
+            const editRepository = { loadSourceInTransaction: readSource };
+            const fit = new ServiceRecordPeriodMismatchService(h.lifecycle as never, editRepository);
+            const fitSpy = jest.spyOn(fit, "fitInTransaction");
+            const messages = { syncEmployeeAssignmentRulesForSchedule: jest.fn(), syncClientRulesForClient: jest.fn() };
+            const service = new ServiceRecordEntryService(h.prisma as never, h.tokenService as never,
+                h.lifecycle as never, calendar, fit, messages as never, editRepository);
+            h.prisma.$transaction.mockImplementationOnce((work) => work(h.transactionClient))
+                .mockImplementationOnce((work) => work(fitTx));
+            return { ...h, service, client, record, schedule, token, fitTx, fitSpy, readSource, messages };
+        }
+
+        it("extends a vector-null case after session 10 rechains sessions 11 and 12", async () => {
+            const h = setupProjection();
+
+            await expect(h.service.upsertSession(writeContext, 10, createDto({ serviceDate: december(28) }), true))
+                .resolves.toMatchObject({ locked: true, serviceDate: new Date(december(28)) });
+
+            expect(h.readSource.mock.calls).toEqual([
+                [h.transactionClient, BRANCH_ID, { clientId, caseId }], [h.fitTx, BRANCH_ID, { clientId, caseId }],
+            ]);
+            expect(h.record.plannedSessions).toBeNull();
+            expect(h.client.endDate).toEqual(new Date(december(30)));
+            expect(h.schedule.endDate).toEqual(new Date(december(30)));
+        });
+
+        it("shrinks the stored plan and schedule across Christmas without shortening the token", async () => {
+            const h = setupProjection({ end: 30, plannedSessions: vector([28, 29, 30]) });
+
+            await expect(h.service.upsertSession(writeContext, 10, createDto({ serviceDate: december(24) }), true))
+                .resolves.toMatchObject({ locked: true });
+
+            expect(h.record.plannedSessions?.slice(9).map(({ serviceDate }) => serviceDate)).toEqual([24, 28, 29].map(december));
+            expect([h.record, h.client, h.schedule].map(({ endDate }) => endDate)).toEqual(Array(3).fill(new Date(december(29))));
+            expect(h.token.expiresAt).toEqual(new Date("2027-01-08"));
+            expect(h.messages.syncEmployeeAssignmentRulesForSchedule).toHaveBeenCalledWith(BRANCH_ID, context.scheduleId, true);
+        });
+
+        it("triggers and shrinks a vector-null fit using Saturday service", async () => {
+            const h = setupProjection({ allowSaturdayService: true });
+
+            await expect(h.service.upsertSession(writeContext, 10, createDto({ serviceDate: december(24) }), true))
+                .resolves.toMatchObject({ locked: true, serviceDate: new Date(december(24)) });
+
+            expect(h.fitSpy).toHaveBeenCalledTimes(1);
+            await expect(h.fitSpy.mock.results[0]?.value).resolves.toMatchObject({ changed: true, endDate: december(28) });
+            expect([h.record, h.client, h.schedule].map(({ endDate }) => endDate)).toEqual(Array(3).fill(new Date(december(28))));
+        });
+
+        it("aligns an off-plan draft only for collisions without fitting the end", async () => {
+            const h = setupProjection({ end: 31, plannedSessions: vector([24, 28, 31]) });
+
+            await expect(h.service.upsertSession(writeContext, 10, createDto({ serviceDate: december(28) }), false))
+                .resolves.toMatchObject({ locked: false, serviceDate: new Date(december(28)) });
+
+            expect(h.record.plannedSessions?.slice(9).map(({ serviceDate }) => serviceDate)).toEqual([28, 29, 31].map(december));
+            expect(h.fitSpy).not.toHaveBeenCalled();
+            expect(h.readSource).not.toHaveBeenCalled();
+        });
+
+        it("accepts session 10 during a pending termination settle without moving the end", async () => {
+            const h = setupProjection({ terminated: true });
+            const terminatedAt = "2026-12-28T06:00:00.000Z";
+            h.transactionClient.admin_audit_event.findFirst.mockImplementation(async ({ where }) =>
+                where.action === CLIENT_TERMINATION_REQUESTED_ACTION ? {
+                    id: "press-1", actorUserId: null, createdAt: new Date(terminatedAt),
+                    beforePayload: { snapshot: { client: {
+                        startDate: "2026-12-11", endDate: "2026-12-29", duration: 12,
+                        fullPrice: null, grant: null, actualPrice: null,
+                        originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+                    }, schedules: [] }, cases: [] },
+                    afterPayload: { terminatedAt, closesAt: "2026-12-28T15:00:00.000Z", stampedScheduleIds: [context.scheduleId],
+                        window: { scheduleId: context.scheduleId, employeeIds: [context.employeeId] } },
+                } : null);
+
+            await expect(h.service.upsertSession(writeContext, 10, createDto({ serviceDate: december(28) }), true))
+                .resolves.toMatchObject({ locked: true });
+
+            await expect(h.fitSpy.mock.results[0]?.value).resolves.toMatchObject({ changed: false, endDate: december(29) });
+            expect(h.transactionClient.admin_audit_event.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+                where: expect.objectContaining({ correlationId: "press-1" }),
+            }));
+            expect(h.client.endDate).toEqual(new Date(december(29)));
+            expect(h.fitTx.client.updateMany).not.toHaveBeenCalled();
+        });
+
+        it("does not fit an in-period content-only locked edit with a different projected end", async () => {
+            const h = setupProjection({ end: 30, plannedSessions: vector([24, 28, 29]), existingDate: 24 });
+
+            await expect(h.service.upsertSession(writeContext, 10, createDto({ serviceDate: december(24), notes: "updated" }), true))
+                .resolves.toMatchObject({ locked: true, notes: "updated" });
+
+            expect(h.fitSpy).not.toHaveBeenCalled();
+        });
+
+        it("uses the schedule projection re-read after the submit commits", async () => {
+            const h = setupProjection();
+            h.prisma.$transaction.mockReset()
+                .mockImplementationOnce((work) => work(h.transactionClient))
+                .mockImplementationOnce((work) => {
+                    h.record.plannedSessions = vector([28, 29, 31]);
+                    return work(h.fitTx);
+                });
+
+            await expect(h.service.upsertSession(writeContext, 10, createDto({ serviceDate: december(28) }), true))
+                .resolves.toMatchObject({ locked: true });
+
+            expect(h.client.endDate).toEqual(new Date(december(31)));
+            expect(h.schedule.endDate).toEqual(new Date(december(31)));
         });
     });
 
