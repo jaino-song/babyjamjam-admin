@@ -12,6 +12,7 @@ import type {
     ServiceRecordCase,
     ServiceRecordOverview,
 } from "@babyjamjam/shared/types/service-record";
+import { createKrBusinessDayCalendar, KR_BUILTIN_HOLIDAYS } from "@babyjamjam/shared/utils/business-days";
 
 const mockMutateAsync = jest.fn();
 const mockKeep = jest.fn();
@@ -789,6 +790,37 @@ describe("ClientServiceRecords", () => {
         dates.forEach((date, index) => {
             expect(screen.getByRole("button", { name: new RegExp(`${index + 10}회차`) })).toHaveTextContent(`예정 ${date}`);
         });
+    });
+
+    it("skips branch holidays when the projection is absent", () => {
+        const calendar = createKrBusinessDayCalendar([...KR_BUILTIN_HOLIDAYS, "2026-12-24"], {
+            supportedYears: [2026],
+        });
+        jest.mocked(useBusinessDayCalendar).mockReturnValueOnce({
+            calendar,
+            ready: true,
+            error: null,
+            retry: jest.fn(),
+            refreshForSave: async () => ({ ok: true, calendar, changed: false }),
+            version: calendar.version,
+        });
+
+        renderComponent({ assignments: [createDecemberAssignment(1)] });
+
+        expect(screen.getByRole("button", { name: /10회차/ })).toHaveTextContent("예정 2026.12.28");
+    });
+
+    it("shows an undetermined date when the fallback crosses into an unsupported year", () => {
+        const assignment = {
+            ...createAssignment(1, "sent"),
+            startDate: "2027-12-31",
+            endDate: "2028-01-03",
+            totalSessions: 2,
+        };
+
+        renderComponent({ assignments: [assignment] });
+
+        expect(screen.getByRole("button", { name: /2회차/ })).toHaveTextContent("날짜 미정");
     });
 });
 
