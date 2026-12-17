@@ -9,8 +9,9 @@ const { test } = require('node:test');
 const frontendRequire = createRequire(resolve(__dirname, '../../frontend/package.json'));
 
 function makeFixture(t, files) {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), 'jest-glob-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fixtureDir = mkdtempSync(join(tmpdir(), 'jest-glob-'));
+  t.after(() => rmSync(fixtureDir, { recursive: true, force: true }));
+  const root = realpathSync.native(fixtureDir);
   for (const [name, contents] of Object.entries(files)) {
     const path = join(root, name);
     mkdirSync(dirname(path), { recursive: true });
