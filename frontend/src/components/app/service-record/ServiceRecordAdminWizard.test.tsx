@@ -573,9 +573,9 @@ describe("per-session administrator editing", () => {
             assignmentId: "assignment-7", scheduleId: 7, employeeId: 7, provenanceVersion: "projection-1",
         })), blockingReasons: [] },
     } as unknown as AdminServiceRecordEditorOverview;
-    function open(overview = sessionOverview) {
+    function open(overview = sessionOverview, sessionIndex = 1) {
         const result = render(<ServiceRecordAdminWizard clientId="42" overview={overview} initialDraftState={{ ...makeDraftState(), draft: null }} />);
-        fireEvent.click(result.container.querySelectorAll('[data-slot="day"]')[0]);
+        fireEvent.click(result.container.querySelectorAll('[data-slot="day"]')[sessionIndex - 1]);
         return result;
     }
     function editNote(container: HTMLElement) {
@@ -712,23 +712,129 @@ describe("per-session administrator editing", () => {
         expect(within(screen.getByRole("group", { name: "서비스 제공일" })).getAllByText("2026.09.07(월)")).toHaveLength(1);
     });
 
-    it("compares a staged date move on an unrecorded day with its base planned date", async () => {
+    it("disables the date editor on an unrecorded day", () => {
         const unrecorded = {
             ...sessionOverview,
             record: { ...sessionOverview.record!, sessions: sessionOverview.record!.sessions.filter((session) => session.sessionIndex !== 1) },
         };
-        const { container } = render(<ServiceRecordAdminWizard clientId="42" overview={unrecorded} initialDraftState={{ ...makeDraftState(), draft: null }} />);
-        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[0]);
-        pickDate(container, "1회차", "4일", "그대로 두기");
-        acceptEdit();
-        await screen.findByRole("button", { name: "수정 확정" });
-        fireEvent.click(container.querySelectorAll('[data-slot="day"]')[0]);
+        open(unrecorded);
+        expect(screen.getByRole("button", { name: "제공일 수정" })).toBeDisabled();
+    });
 
-        const row = screen.getByRole("group", { name: "서비스 제공일" });
-        expect(row.querySelector('[data-slot="old-value"]')).toHaveTextContent(/^2026.09.07\(월\)$/);
-        expect(row.querySelector('[data-slot="old-value"]')).toHaveClass("line-through");
-        expect(row.querySelector('[data-slot="new-value"]')).toHaveTextContent(/^2026.09.04\(금\)$/);
-        expect(container.querySelector('[data-component$="_body_submitted-badge"]')).toHaveTextContent("수정중");
+    describe("December date moves", () => {
+        const decemberDates = ["10", "11", "14", "15", "17", "18", "21", "22", "23", "24", "28", "29"]
+            .map((day) => `2026-12-${day}`);
+        const decemberEntries = decemberDates.map((serviceDate, index) => ({
+            ...sessionOverview.scheduleProjection!.entries[0],
+            sessionIndex: index + 1, serviceDate, originalDate: serviceDate,
+        }));
+        const decemberOverview = {
+            ...sessionOverview,
+            record: {
+                ...sessionOverview.record!,
+                startDate: decemberDates[0], endDate: decemberDates[11], totalSessions: 12,
+                sessions: decemberDates.slice(0, 9).map((serviceDate, index) =>
+                    makeSession(index + 1, { serviceDate, submittedAt: `${serviceDate}T10:00:00Z` })),
+            },
+            scheduleProjection: { entries: decemberEntries, blockingReasons: [] },
+        } as unknown as AdminServiceRecordEditorOverview;
+
+        function selectDecemberDate(sessionIndex: number, date: string) {
+            fireEvent.click(screen.getByRole("button", { name: "제공일 수정" }));
+            const dialog = screen.getByRole("dialog", { name: `${sessionIndex}회차 서비스 제공일 수정` });
+            fireEvent.click(within(dialog).getByRole("button", { name: new RegExp(`^2026\\.12\\.${date}\\(`) }));
+            fireEvent.click(within(dialog).getByRole("button", { name: "선택" }));
+            return dialog;
+        }
+
+        function mockDecemberPreview(datesAfter: string[]) {
+            const afterEntries = decemberEntries.map((entry, index) => ({ ...entry, serviceDate: datesAfter[index] }));
+            movedDates = Object.fromEntries(afterEntries.filter((entry, index) => entry.serviceDate !== decemberDates[index])
+                .map((entry) => [entry.sessionIndex, entry.serviceDate]));
+            jest.mocked(adminServiceRecordEditApi.previewDraft).mockResolvedValue({
+                ...confirmPreviewResponse, draftVersion: 2,
+                before: { startDate: decemberDates[0], endDate: decemberDates[11], sessions: decemberEntries },
+                after: { startDate: datesAfter[0], endDate: datesAfter[11], sessions: afterEntries },
+            } as Awaited<ReturnType<typeof adminServiceRecordEditApi.previewDraft>>);
+        }
+
+        it("disables the date control for unwritten session 10 without a message or tooltip", () => {
+            open(decemberOverview, 10);
+            const trigger = screen.getByRole("button", { name: "제공일 수정" });
+            expect(trigger).toBeDisabled();
+            expect(trigger).not.toHaveAccessibleDescription();
+            expect(trigger).not.toHaveAttribute("title");
+            fireEvent.click(trigger);
+            expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+            expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+            expect(screen.queryByText("작성되지 않은 회차의 날짜는 바꿀 수 없어요.")).not.toBeInTheDocument();
+        });
+
+        it("moves the last written session and its unwritten tail without prompting", async () => {
+            mockDecemberPreview([...decemberDates.slice(0, 8), "2026-12-24", "2026-12-28", "2026-12-29", "2026-12-30"]);
+            const { container } = open(decemberOverview, 9);
+            expect(screen.getByRole("button", { name: "제공일 수정" })).toBeEnabled();
+            selectDecemberDate(9, "24");
+            expect(screen.queryByRole("dialog", { name: "뒷 회차들도 변경할까요?" })).not.toBeInTheDocument();
+            acceptEdit();
+            await screen.findByRole("button", { name: "수정 확정" });
+            const days = container.querySelectorAll('[data-slot="day"]');
+            expect(days[9]).toHaveTextContent("2026.12.28");
+            expect(days[10]).toHaveTextContent("2026.12.29");
+            expect(days[11]).toHaveTextContent("2026.12.30");
+            await startCommit();
+            expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledWith("draft-1", 1, {}, undefined, undefined, [
+                { sessionIndex: 9, toDate: "2026-12-24", shiftFollowing: true },
+            ]);
+        });
+
+        it.each([
+            ["그대로 두기", false, ["16", "18", "21", "22", "23", "24", "28", "29"]],
+            ["변경하기", true, ["16", "17", "18", "21", "22", "23", "24", "28"]],
+        ] as const)("prompts for session 5 and submits the choice %s", async (label, shiftFollowing, suffix) => {
+            mockDecemberPreview([...decemberDates.slice(0, 4), ...suffix.map((day) => `2026-12-${day}`)]);
+            open(decemberOverview, 5);
+            selectDecemberDate(5, "16");
+            const prompt = screen.getByRole("dialog", { name: "뒷 회차들도 변경할까요?" });
+            fireEvent.click(within(prompt).getByRole("button", { name: label }));
+            acceptEdit();
+            await screen.findByRole("button", { name: "수정 확정" });
+            await startCommit();
+            expect(adminServiceRecordEditApi.updateDraft).toHaveBeenCalledWith("draft-1", 1, {}, undefined, undefined, [
+                { sessionIndex: 5, toDate: "2026-12-16", shiftFollowing },
+            ]);
+        });
+
+        it("shows a date error when the unwritten tail cannot shift into an unloaded year", () => {
+            const calendar = createKrBusinessDayCalendar(KR_BUILTIN_HOLIDAYS, {
+                version: "kr-2026-only", supportedYears: [2026],
+            });
+            const calendarMock = jest.mocked(useBusinessDayCalendar);
+            const defaultImplementation = calendarMock.getMockImplementation()!;
+            calendarMock.mockReturnValue({ ...defaultImplementation(), calendar });
+            try {
+                const yearEndDates = ["2026-12-29", "2026-12-30", "2026-12-31"];
+                open({
+                    ...decemberOverview,
+                    record: { ...decemberOverview.record!, endDate: "2026-12-31" },
+                    scheduleProjection: {
+                        entries: decemberEntries.map((entry, index) => index < 9 ? entry : {
+                            ...entry, serviceDate: yearEndDates[index - 9], originalDate: yearEndDates[index - 9],
+                        }),
+                        blockingReasons: [],
+                    },
+                }, 9);
+                const dialog = selectDecemberDate(9, "24");
+                expect(within(dialog).getByText("앞 회차보다 늦은 영업일을 선택해 주세요. 회차 순서와 예정일을 확인해 주세요.")).toBeVisible();
+                expect(screen.queryByRole("dialog", { name: "뒷 회차들도 변경할까요?" })).not.toBeInTheDocument();
+                fireEvent.click(within(dialog).getByRole("button", { name: "취소" }));
+                expect(screen.queryByRole("button", { name: "수정 확인" })).not.toBeInTheDocument();
+                expect(adminServiceRecordEditApi.startDraft).not.toHaveBeenCalled();
+                expect(adminServiceRecordEditApi.updateDraft).not.toHaveBeenCalled();
+            } finally {
+                calendarMock.mockImplementation(defaultImplementation);
+            }
+        });
     });
 
     it("shows only the served date on the overview card and day-page date chip when the planned original date differs", () => {
