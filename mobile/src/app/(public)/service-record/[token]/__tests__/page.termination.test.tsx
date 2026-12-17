@@ -18,6 +18,10 @@ jest.mock("@/components/app/service-record/ServiceRecordWizard", () => ({
                 <span data-testid="phone-error">{props.phoneFieldError ?? ""}</span>
                 <span data-testid="phone-generic-error">{props.phoneError ?? ""}</span>
                 <span data-testid="date">{String(props.draft._date ?? "")}</span>
+                <span data-testid="locked-days">{Array.from(props.lockedDays).join(",")}</span>
+                <span data-testid="has-context">{String(props.context !== null)}</span>
+                <span data-testid="busy">{String(props.busy)}</span>
+                <input aria-label="Draft notes" value={String(props.draft.notes ?? "")} onChange={(event) => props.onFieldChange("notes", event.target.value)} />
                 <button onClick={() => props.onOpenDay(1)}>open day</button>
                 <button onClick={props.onOpenDateSheet}>open date sheet</button>
                 <button onClick={props.onOpenSubmitModal}>open submit modal</button>
@@ -37,6 +41,9 @@ const PRESS_TIME = Date.parse("2026-12-10T06:00:00.000Z");
 const TERMINATION = { day: "2026-12-10", closesAt: "2026-12-10T15:00:00.000Z" };
 const UNTIL_CUTOFF = Date.parse(TERMINATION.closesAt) - PRESS_TIME;
 const CONTEXT = { totalSessions: 1, startDate: "2026-12-07", endDate: "2026-12-15", sessions: [], header: {}, termination: TERMINATION };
+const OPEN_CONTEXT = { ...CONTEXT, totalSessions: 2, termination: undefined };
+const LOCKED_DAY = { sessionIndex: 1, serviceDate: "2026-12-07", locked: true };
+const FIVE_MINUTES = 5 * 60_000;
 const BANNER = "서비스가 중단되었어요. 오늘 23:59까지 12월 10일까지의 기록만 제출할 수 있어요.";
 const AUTH_NOTICE = "안전을 위해 휴대폰 번호를 다시 확인해 주세요.";
 const MISMATCH = "휴대폰 번호가 일치하지 않아요";
@@ -90,6 +97,12 @@ function advance(ms: number) {
     return act(async () => { jest.advanceTimersByTime(ms); });
 }
 
+function triggerRefresh(event: "focus" | "visibilitychange" = "focus") {
+    return act(async () => {
+        (event === "focus" ? window : document).dispatchEvent(new Event(event));
+    });
+}
+
 function click(name: string) {
     return act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
 }
@@ -122,6 +135,254 @@ it("shows the banner on overview and day and blocks the day after termination in
     expect(friday).toHaveAttribute("data-day-state", "blocked");
     fireEvent.click(friday);
     expect(sheet.getByRole("button", { name: "선택" })).toBeDisabled();
+});
+
+it.each(["focus", "visibilitychange", "five-minute interval"] as const)("learns termination on %s without changing the draft, sheet, history or sessions", async (trigger) => {
+    const initial = { ...OPEN_CONTEXT, endDate: "2026-12-28" };
+    const context = jest.fn(() => jsonResponse({ ...initial, sessions: [LOCKED_DAY], termination: TERMINATION }))
+        .mockReturnValueOnce(jsonResponse(initial));
+    const link = linkResponses(() => jsonResponse({ valid: false }));
+    installFetch({ "/context": context, "/link": link });
+    await renderPage();
+    await click("open day");
+    const notes = screen.getByRole("textbox", { name: "Draft notes" });
+    fireEvent.change(notes, { target: { value: "notes in progress" } });
+    await click("open date sheet");
+
+    const dialog = screen.getByRole("dialog", { name: "1회차 서비스 제공일" });
+    const sheet = within(dialog);
+    const thursday = sheet.getByRole("button", { name: "2026.12.10(목) 오늘" });
+    const friday = sheet.getByRole("button", { name: "2026.12.11(금)" });
+    const nextMonth = sheet.getByRole("button", { name: "다음 달 1월" });
+    fireEvent.click(thursday);
+    expect(thursday).toHaveAttribute("aria-pressed", "true");
+    expect(friday).toHaveAttribute("data-day-state", "available");
+    expect(nextMonth).toBeEnabled();
+    expect(screen.queryByText(BANNER)).toBeNull();
+    const url = window.location.href;
+    const push = jest.spyOn(window.history, "pushState");
+    const replace = jest.spyOn(window.history, "replaceState");
+    let elapsed = 0;
+
+    if (trigger === "visibilitychange") {
+        const visibility = jest.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+        await triggerRefresh(trigger);
+        expect(context).toHaveBeenCalledTimes(1);
+        visibility.mockReturnValue("visible");
+        await triggerRefresh(trigger);
+    } else if (trigger === "five-minute interval") {
+        await advance(FIVE_MINUTES - 1);
+        expect(context).toHaveBeenCalledTimes(1);
+        await advance(1);
+        elapsed = FIVE_MINUTES;
+    } else {
+        await triggerRefresh();
+    }
+
+    expect(context).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(BANNER)).toBeInTheDocument();
+    expectStep("day");
+    expect(screen.getByRole("dialog", { name: "1회차 서비스 제공일" })).toBe(dialog);
+    expect(thursday).toHaveAttribute("aria-pressed", "true");
+    expect(friday).toHaveAttribute("data-day-state", "blocked");
+    expect(nextMonth).toBeDisabled();
+    expect(notes).toHaveValue("notes in progress");
+    expect(screen.getByTestId("locked-days")).toBeEmptyDOMElement();
+    expect(window.location.href).toBe(url);
+    expect(push).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+
+    await advance(UNTIL_CUTOFF - elapsed - 1);
+    expect(link).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expectUnavailable();
+    expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it.each([
+    ["service", { header: null }],
+    ["overview", {}],
+    ["done", { totalSessions: 1, sessions: [LOCKED_DAY] }],
+] as const)("learns termination while staying on %s", async (step, fields) => {
+    const initial = { ...OPEN_CONTEXT, ...fields };
+    const context = jest.fn(() => jsonResponse({ ...initial, termination: TERMINATION }))
+        .mockReturnValueOnce(jsonResponse(initial));
+    installFetch({ "/context": context });
+    await renderPage(step);
+    await triggerRefresh();
+    expect(screen.getByText(BANNER)).toBeInTheDocument();
+    expectStep(step);
+});
+
+it("coalesces refresh triggers and keeps a submit dialog open while loading termination silently", async () => {
+    const pending = deferredResponse();
+    const context = jest.fn(() => pending.response).mockResolvedValueOnce(jsonResponse(OPEN_CONTEXT));
+    installFetch({ "/context": context });
+    await renderPage();
+    await click("open day");
+    await click("open submit modal");
+    const modal = screen.getByRole("dialog", { name: "제출하시겠어요?" });
+    await triggerRefresh();
+    await triggerRefresh("visibilitychange");
+    await advance(FIVE_MINUTES);
+    expect(context).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("busy")).toHaveTextContent("false");
+    await act(async () => { pending.resolve(jsonResponse({ ...OPEN_CONTEXT, termination: TERMINATION })); });
+    expect(screen.getByText(BANNER)).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "제출하시겠어요?" })).toBe(modal);
+});
+
+it("drops termination from a silent response that arrives after a submit reload and keeps day 1 locked", async () => {
+    const pending = deferredResponse();
+    const context = jest.fn((): Response | Promise<Response> => jsonResponse({ ...OPEN_CONTEXT, sessions: [LOCKED_DAY] }))
+        .mockReturnValueOnce(jsonResponse(OPEN_CONTEXT)).mockReturnValueOnce(pending.response);
+    installFetch({ "/context": context, "/sessions/1/submit": () => jsonResponse({}) });
+    await renderPage();
+    await click("open day");
+    await triggerRefresh();
+    await click("open submit modal");
+    await click("확인");
+    expectStep("overview");
+    expect(screen.getByTestId("locked-days")).toHaveTextContent("1");
+
+    await act(async () => { pending.resolve(jsonResponse({ ...OPEN_CONTEXT, termination: TERMINATION })); });
+    expect(context).toHaveBeenCalledTimes(3);
+    expectStep("overview");
+    expect(screen.getByTestId("locked-days")).toHaveTextContent("1");
+    expect(screen.queryByText(BANNER)).toBeNull();
+});
+
+it.each(["context", "link"] as const)("drops a stale %s auth refusal as soon as a submit reload starts", async (pendingCall) => {
+    const pending = deferredResponse();
+    const reload = deferredResponse();
+    const link = linkResponses(() => pending.response);
+    const context = jest.fn(() => reload.response).mockResolvedValueOnce(jsonResponse(OPEN_CONTEXT))
+        .mockReturnValueOnce(pendingCall === "context" ? pending.response : Promise.resolve(jsonResponse({}, 401)));
+    installFetch({ "/link": link, "/context": context, "/sessions/1/submit": () => jsonResponse({}) });
+    await renderPage();
+    await click("open day");
+    await triggerRefresh();
+    await click("open submit modal");
+    await click("확인");
+    expect(context).toHaveBeenCalledTimes(3);
+
+    await act(async () => { pending.resolve(pendingCall === "context" ? jsonResponse({}, 401) : jsonResponse({ valid: false })); });
+    expect(link).toHaveBeenCalledTimes(pendingCall === "context" ? 1 : 2);
+    expectStep("day");
+    await act(async () => { reload.resolve(jsonResponse({ ...OPEN_CONTEXT, sessions: [LOCKED_DAY] })); });
+    expectStep("overview");
+});
+
+it("does not restore context or let Back reach overview after a write sends the provider to phone", async () => {
+    const pending = deferredResponse();
+    const context = jest.fn(() => pending.response).mockResolvedValueOnce(jsonResponse(OPEN_CONTEXT));
+    installFetch({ "/context": context, "/sessions/1/submit": () => jsonResponse({}, 401) });
+    await renderPage();
+    await click("open day");
+    await triggerRefresh();
+    await click("open submit modal");
+    await click("확인");
+    expectStep("phone");
+
+    await act(async () => { pending.resolve(jsonResponse({ ...OPEN_CONTEXT, termination: TERMINATION })); });
+    expect(screen.getByTestId("has-context")).toHaveTextContent("false");
+    await act(async () => {
+        window.history.replaceState(null, "", "/service-record/test-token?step=overview");
+        window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expectStep("phone");
+    await triggerRefresh();
+    await triggerRefresh("visibilitychange");
+    await advance(FIVE_MINUTES);
+    expect(context).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+    [401, false, "invalid"],
+    [401, true, "phone"],
+    [403, true, "phone"],
+] as const)("rechecks a silent %s with link valid=%s and replaces the current history entry", async (status, valid, step) => {
+    const link = linkResponses(() => jsonResponse({ valid }));
+    const context = jest.fn(() => jsonResponse({}, status)).mockReturnValueOnce(jsonResponse(OPEN_CONTEXT));
+    installFetch({ "/link": link, "/context": context });
+    await renderPage();
+    const push = jest.spyOn(window.history, "pushState");
+    const replace = jest.spyOn(window.history, "replaceState");
+    await triggerRefresh();
+
+    expect(link).toHaveBeenCalledTimes(2);
+    expectStep(step);
+    if (valid) expect(screen.getByTestId("phone-notice")).toBeEmptyDOMElement();
+    else expectUnavailable();
+    expect(screen.getByTestId("has-context")).toHaveTextContent("false");
+    expect(push).not.toHaveBeenCalled();
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(window.location.search).toBe(valid ? "?step=phone" : "");
+    await triggerRefresh();
+    await advance(FIVE_MINUTES);
+    expect(context).toHaveBeenCalledTimes(2);
+});
+
+it("ignores a silent 500 and tries again at the next trigger", async () => {
+    const link = linkResponses(() => jsonResponse({ valid: false }));
+    const context = jest.fn(() => jsonResponse({ ...OPEN_CONTEXT, termination: TERMINATION }))
+        .mockReturnValueOnce(jsonResponse(OPEN_CONTEXT)).mockReturnValueOnce(jsonResponse({}, 500));
+    installFetch({ "/link": link, "/context": context });
+    await renderPage();
+    const replace = jest.spyOn(window.history, "replaceState");
+    await triggerRefresh();
+    expectStep("overview");
+    expect(screen.queryByText(BANNER)).toBeNull();
+    expect(replace).not.toHaveBeenCalled();
+    expect(link).toHaveBeenCalledTimes(1);
+    await triggerRefresh("visibilitychange");
+    expect(context).toHaveBeenCalledTimes(3);
+    expect(screen.getByText(BANNER)).toBeInTheDocument();
+});
+
+it("stops polling and refreshing on return once termination is known", async () => {
+    const context = jest.fn(() => jsonResponse({ ...OPEN_CONTEXT, termination: TERMINATION }))
+        .mockReturnValueOnce(jsonResponse(OPEN_CONTEXT));
+    installFetch({ "/context": context });
+    await renderPage();
+    await triggerRefresh();
+    expect(screen.getByText(BANNER)).toBeInTheDocument();
+    await triggerRefresh();
+    await triggerRefresh("visibilitychange");
+    await advance(FIVE_MINUTES);
+    expect(context).toHaveBeenCalledTimes(2);
+});
+
+it("clears the silent refresh interval and listeners on unmount and ignores an in-flight response", async () => {
+    const pending = deferredResponse();
+    const link = linkResponses(() => jsonResponse({ valid: false }));
+    const context = jest.fn(() => pending.response).mockResolvedValueOnce(jsonResponse(OPEN_CONTEXT));
+    installFetch({ "/context": context, "/link": link });
+    const addFocus = jest.spyOn(window, "addEventListener");
+    const addVisibility = jest.spyOn(document, "addEventListener");
+    const removeFocus = jest.spyOn(window, "removeEventListener");
+    const removeVisibility = jest.spyOn(document, "removeEventListener");
+    const setInterval = jest.spyOn(window, "setInterval");
+    const clearInterval = jest.spyOn(window, "clearInterval");
+    const { unmount } = await renderPage();
+    await triggerRefresh();
+    const focus = addFocus.mock.calls.find(([event]) => event === "focus")?.[1];
+    const visibility = addVisibility.mock.calls.find(([event]) => event === "visibilitychange")?.[1];
+    const intervalIndex = setInterval.mock.calls.findIndex(([, delay]) => delay === FIVE_MINUTES);
+    expect(focus).toEqual(expect.any(Function));
+    expect(visibility).toEqual(expect.any(Function));
+    expect(intervalIndex).toBeGreaterThanOrEqual(0);
+
+    unmount();
+    expect(removeFocus).toHaveBeenCalledWith("focus", focus);
+    expect(removeVisibility).toHaveBeenCalledWith("visibilitychange", visibility);
+    expect(clearInterval).toHaveBeenCalledWith(setInterval.mock.results[intervalIndex].value);
+    await act(async () => { pending.resolve(jsonResponse({}, 401)); });
+    await triggerRefresh();
+    await triggerRefresh("visibilitychange");
+    await advance(FIVE_MINUTES);
+    expect(context).toHaveBeenCalledTimes(2);
+    expect(link).toHaveBeenCalledTimes(1);
 });
 
 it.each([

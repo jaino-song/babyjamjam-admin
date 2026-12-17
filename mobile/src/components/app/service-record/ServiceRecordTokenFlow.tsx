@@ -37,6 +37,7 @@ import {
 const MOM_APPROVAL_APPROVED = "approved";
 const AUTH_LOST_PHONE_NOTICE = "안전을 위해 휴대폰 번호를 다시 확인해 주세요.";
 const LINK_RECHECK_DELAY_MS = 60_000;
+const CONTEXT_REFRESH_INTERVAL_MS = 5 * 60_000;
 const MAX_WINDOW_TIMER_MS = 24 * 60 * 60 * 1000 - 1;
 const DRAFT_STORAGE_PREFIX = "daily-service-record-draft";
 const FINALIZED_RECORD_STATUSES = new Set([
@@ -226,6 +227,8 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     const mounted = useRef(false);
     const closed = useRef(false);
     const pendingLinkRecheck = useRef<Promise<boolean> | null>(null);
+    const contextGeneration = useRef(0);
+    const refreshingContext = useRef(false);
     useLayoutEffect(() => {
         mounted.current = true;
         return () => { mounted.current = false; };
@@ -397,9 +400,13 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         };
     }, [closesAt, recheckLinkUnavailable, showUnavailable]);
 
-    const redirectAfterAuthLoss = useCallback(async (mode: HistoryMode, notice: string | null = null) => {
+    const redirectAfterAuthLoss = useCallback(async (
+        mode: HistoryMode,
+        notice: string | null = null,
+        isCurrent?: () => boolean,
+    ) => {
         const unavailable = await recheckLinkUnavailable();
-        if (!mounted.current || closed.current) return;
+        if (!mounted.current || closed.current || isCurrent?.() === false) return;
         if (unavailable) {
             showUnavailable();
             return;
@@ -412,6 +419,58 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
         }
         navigateTo("phone", { mode });
     }, [navigateTo, recheckLinkUnavailable, showUnavailable]);
+
+    const isVerifiedScreen = screen === "service" || screen === "overview" || screen === "day" || screen === "done";
+    const shouldRefreshContext = isVerifiedScreen && ctx !== null && !ctx.termination;
+    useLayoutEffect(() => {
+        if (!shouldRefreshContext) return;
+
+        let active = true;
+
+        async function refresh() {
+            if (!active || closed.current || refreshingContext.current) return;
+            const generation = contextGeneration.current;
+            // A normal context load takes precedence, including while a link re-check is pending.
+            const isCurrent = () => active && !closed.current && generation === contextGeneration.current;
+            refreshingContext.current = true;
+            try {
+                const response = await api("/context");
+                if (!isCurrent()) return;
+                if (response.status === 401 || response.status === 403) {
+                    await redirectAfterAuthLoss("replace", null, isCurrent);
+                } else if (response.ok) {
+                    const data: TokenServiceRecordContext = await response.json();
+                    if (!isCurrent()) return;
+                    const termination = data?.termination;
+                    if (termination) {
+                        setCtx((prev) => prev && !prev.termination ? { ...prev, termination } : prev);
+                    }
+                }
+            } catch {
+                // Try again on the next return to the page or interval tick.
+            } finally {
+                refreshingContext.current = false;
+            }
+        }
+
+        function refreshOnReturn() {
+            void refresh();
+        }
+
+        function refreshWhenVisible() {
+            if (document.visibilityState === "visible") refreshOnReturn();
+        }
+
+        const timer = window.setInterval(refreshOnReturn, CONTEXT_REFRESH_INTERVAL_MS);
+        document.addEventListener("visibilitychange", refreshWhenVisible);
+        window.addEventListener("focus", refreshOnReturn);
+        return () => {
+            active = false;
+            window.clearInterval(timer);
+            document.removeEventListener("visibilitychange", refreshWhenVisible);
+            window.removeEventListener("focus", refreshOnReturn);
+        };
+    }, [api, redirectAfterAuthLoss, shouldRefreshContext]);
 
     // Branch calendar for this token. The access cookie only exists once the
     // context has loaded, so loading starts then (not on the first link check).
@@ -436,6 +495,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     );
     const loadContext = useCallback(async (historyMode: HistoryMode = "replace", { afterWrite = false } = {}) => {
         if (closed.current) return;
+        contextGeneration.current += 1;
         const res = await api("/context");
         if (!mounted.current || closed.current) return;
         if (!res.ok) {
@@ -574,6 +634,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
      */
     function handleAuthLost(res: Response): boolean {
         if (res.status !== 401 && res.status !== 403) return false;
+        contextGeneration.current += 1;
         setDateSheetOpen(false);
         setSubmitModalOpen(false);
         setDeleteModalOpen(false);
@@ -786,9 +847,7 @@ export function ServiceRecordTokenFlow({ rawToken, token }: { rawToken: string; 
     const showCalendarNotice = ctx !== null
         && (screen === "overview" || screen === "day")
         && calendarError !== null;
-    const termination = screen === "service" || screen === "overview" || screen === "day" || screen === "done"
-        ? ctx?.termination
-        : undefined;
+    const termination = isVerifiedScreen ? ctx?.termination : undefined;
 
     return (
         <>
