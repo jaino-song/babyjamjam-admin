@@ -169,23 +169,31 @@ export const V3Sidebar = () => {
       aria-label="Sidebar Navigation"
       data-component="desktop_chrome_sidebar"
     >
-      <div className="flex items-start justify-between gap-[calc(12px*var(--glint-ui-scale,1))] px-[calc(24px*var(--glint-ui-scale,1))] pt-[calc(32px*var(--glint-ui-scale,1))] pb-[calc(24px*var(--glint-ui-scale,1))]" data-component="desktop_chrome_sidebar_brand">
+      <div className="flex items-start justify-between gap-[calc(12px*var(--glint-ui-scale,1))] px-[calc(24px*var(--glint-ui-scale,1))] pt-[calc(32px*var(--glint-ui-scale,1))] pb-[calc(24px*var(--glint-ui-scale,1))] min-[1152px]:items-center" data-component="desktop_chrome_sidebar_brand">
         <div
           data-component="desktop_chrome_sidebar_brand_logo-group"
-          className="flex min-w-0 flex-1 flex-col gap-[calc(6px*var(--glint-ui-scale,1))]"
+          className="flex min-w-0 flex-1 flex-col min-[1152px]:flex-row min-[1152px]:items-center min-[1152px]:gap-[calc(12px*var(--glint-ui-scale,1))]"
         >
           <div className="flex h-[calc(48px*var(--glint-ui-scale,1))] w-[calc(48px*var(--glint-ui-scale,1))] shrink-0 items-center justify-center overflow-hidden rounded-xl shadow-sm">
             <Image src="/assets/logo.svg" alt="아가잼잼 로고" width={48} height={48} className="w-full h-full object-cover" />
           </div>
-          {user?.branchName && (
+          <div className="min-w-0">
             <span
-              data-component="desktop_chrome_sidebar_brand_logo-group_branch-name"
-              className="block truncate text-[calc(11.52px*var(--glint-ui-text-scale,1))] font-medium leading-none text-v3-text-muted"
-              title={user.branchName}
+              data-component="desktop_chrome_sidebar_brand_logo-group_title"
+              className="hidden truncate text-[calc(20px*var(--glint-ui-text-scale,1))] font-bold text-v3-primary tracking-tight min-[1152px]:block"
             >
-              {user.branchName}
+              아가잼잼
             </span>
-          )}
+            {user?.branchName && (
+              <span
+                data-component="desktop_chrome_sidebar_brand_logo-group_branch-name"
+                className="mt-[calc(6px*var(--glint-ui-scale,1))] block truncate text-[calc(11.52px*var(--glint-ui-text-scale,1))] font-medium leading-none text-v3-text-muted min-[1152px]:mt-[calc(2px*var(--glint-ui-scale,1))]"
+                title={user.branchName}
+              >
+                {user.branchName}
+              </span>
+            )}
+          </div>
         </div>
         <div data-slot="notifications-alignment" className="flex h-[calc(48px*var(--glint-ui-scale,1))] shrink-0 items-center *:flex">
           <SidebarNotifications />

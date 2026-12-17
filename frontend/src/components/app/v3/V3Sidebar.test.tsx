@@ -50,25 +50,38 @@ describe("V3Sidebar agent navigation", () => {
 });
 
 describe("V3Sidebar brand", () => {
-  it("shows the branch name under the logo instead of the brand title", () => {
+  it("keeps the brand title for wide windows and shows it only from 1152 px", () => {
     mockUser = { ...defaultUser, branchName: "개발QA점" };
     render(<V3Sidebar />);
 
-    expect(screen.queryByText("아가잼잼")).toBeNull();
+    const title = screen.getByText("아가잼잼");
+    expect(title).toHaveAttribute("data-component", "desktop_chrome_sidebar_brand_logo-group_title");
+    expect(title).toHaveClass("hidden", "min-[1152px]:block");
+
     const logo = screen.getByRole("img", { name: "아가잼잼 로고" });
     expect(logo).toBeInTheDocument();
     const name = screen.getByText("개발QA점");
     expect(name).toHaveAttribute("title", "개발QA점");
-    expect(logo.compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(name.parentElement).toBe(logo.parentElement?.parentElement);
+    expect(title.compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    expect(title.parentElement).toBe(name.parentElement);
+    expect(title.parentElement).toBe(logo.parentElement?.nextElementSibling);
+    expect(logo.parentElement?.parentElement).toHaveClass("flex-col", "min-[1152px]:flex-row");
+    expect(name).toHaveClass(
+      "mt-[calc(6px*var(--glint-ui-scale,1))]",
+      "min-[1152px]:mt-[calc(2px*var(--glint-ui-scale,1))]",
+    );
+    expect(logo.closest('[data-component="desktop_chrome_sidebar_brand"]')).toHaveClass(
+      "items-start",
+      "min-[1152px]:items-center",
+    );
   });
 
-  it("shows only the logo when the user has no branch name", () => {
+  it("shows no caption when the user has no branch name", () => {
     render(<V3Sidebar />);
 
-    expect(screen.queryByText("아가잼잼")).toBeNull();
     const logo = screen.getByRole("img", { name: "아가잼잼 로고" });
-    expect(logo).toBeInTheDocument();
-    expect(logo.closest('[data-component="desktop_chrome_sidebar_brand"]')?.textContent).toBe("");
+    expect(logo.closest('[data-component="desktop_chrome_sidebar_brand"]')?.textContent).toBe("아가잼잼");
+    expect(document.querySelector('[data-component="desktop_chrome_sidebar_brand_logo-group_branch-name"]')).toBeNull();
   });
 });
