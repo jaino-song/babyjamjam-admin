@@ -70,6 +70,12 @@ export function isOutOfPeriodDay(
         && (date < record.startDate.toISOString().slice(0, 10) || afterEnd);
 }
 
+function isKeptOutOfPeriodDay(day: PeriodFitDay, record: Pick<service_record_case, "startDate" | "endDate">): boolean {
+    return day.periodMismatchKeptAt != null
+        && ((record.startDate !== null && day.serviceDate < record.startDate)
+            || (record.endDate !== null && day.serviceDate > record.endDate));
+}
+
 export function plannedEndAfterPeriod(
     record: Pick<service_record_case, "endDate" | "requiredSessionCount" | "plannedSessions">,
     calendar: KrBusinessDayCalendar,
@@ -239,6 +245,7 @@ export class ServiceRecordPeriodMismatchService {
         const candidates: PeriodFitDay[] = [...outOfPeriod];
         const siblings = household?.syncRecords.filter(({ id }) => id !== record.id) ?? [];
         const writtenDates = days.map((day) => isoDate(day.serviceDate)!);
+        let hasKeptOutOfPeriodDay = days.some((day) => isKeptOutOfPeriodDay(day, record));
         if (siblings.length > 0) {
             const siblingPeriods = new Map(siblings.map((sibling) => [sibling.id, {
                 record: sibling,
@@ -257,13 +264,15 @@ export class ServiceRecordPeriodMismatchService {
                 if (!sibling) continue;
                 writtenDates.push(isoDate(day.serviceDate)!);
                 if (isOutOfPeriodDay(day, sibling.record, sibling.total, extendEndOnly)) candidates.push(day);
+                hasKeptOutOfPeriodDay ||= isKeptOutOfPeriodDay(day, sibling.record);
             }
         }
         const submittedDates = candidates.filter((day) => day.periodMismatchKeptAt == null)
             .map((day) => day.serviceDate.toISOString().slice(0, 10));
         const participants = [record, ...siblings];
         const projectedEnds: string[] = [];
-        if (actor === "provider") {
+        // Projections include kept sessions, so a keep decision retains the extension-only path.
+        if (actor === "provider" && !hasKeptOutOfPeriodDay) {
             // The submit transaction's candidate can be stale by the time these locks are acquired.
             for (const { id: caseId } of participants) {
                 const source = await this.editRepository.loadSourceInTransaction(tx, branchId, { clientId, caseId });
@@ -299,7 +308,23 @@ export class ServiceRecordPeriodMismatchService {
                 .filter((value): value is string => value !== null).sort()[0] ?? null;
             if (!mayShrink) endCandidates.push(clientEndDate, ...household.syncRecords.map((row) => isoDate(row.endDate)));
         }
-        const endDate = endCandidates.filter((date): date is string => date !== null).sort().at(-1)!;
+        let endDate = endCandidates.filter((date): date is string => date !== null).sort().at(-1)!;
+        if (mayShrink && [clientEndDate, ...participants.map((row) => isoDate(row.endDate))]
+            .some((storedEnd) => storedEnd !== null && endDate < storedEnd)) {
+            // The household write lock also covers cases excluded from period synchronization.
+            const writtenDays = await tx.service_record_day.findMany({
+                where: {
+                    branchId,
+                    serviceRecordCase: { branchId, clientId },
+                    OR: [{ locked: true }, { submittedAt: { not: null } }],
+                },
+                select: { serviceDate: true },
+            });
+            for (const { serviceDate } of writtenDays) {
+                const writtenDate = serviceDate.toISOString().slice(0, 10);
+                if (writtenDate > endDate) endDate = writtenDate;
+            }
+        }
         const setClientStart = !!household || !extendEndOnly;
         const newStart = setClientStart ? (startDate ? new Date(`${startDate}T00:00:00.000Z`) : null) : record.startDate;
         const newEnd = new Date(`${endDate}T00:00:00.000Z`);

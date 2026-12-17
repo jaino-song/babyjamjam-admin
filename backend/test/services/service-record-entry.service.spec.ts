@@ -2753,16 +2753,18 @@ describe("ServiceRecordEntryService automatic end-date fit", () => {
         const vector = (tail: number[]) => caregiverVector([...writtenDates, ...tail.map(december)])
             .map((entry) => ({ ...entry, assignmentId: "assignment-10" }));
 
-        function setupProjection({ end = 29, plannedSessions = null, terminated = false, existingDate }: {
+        function setupProjection({ end = 29, plannedSessions = null, terminated = false, existingDate, allowSaturdayService = false }: {
             end?: number;
             plannedSessions?: ReturnType<typeof vector> | null;
             terminated?: boolean;
             existingDate?: number;
+            allowSaturdayService?: boolean;
         } = {}) {
             const endDate = new Date(december(end));
             const client = {
                 id: clientId, startDate: new Date(writtenDates[0]!), endDate, fetalConfirmation: "UNCONFIRMED",
                 serviceStatus: terminated ? "terminated" : "active", bookingConfirmedAt: new Date("2026-12-01"),
+                allowSaturdayService,
             };
             const record = { ...createRecord({ id: caseId, startDate: client.startDate, requiredSessionCount: 12 }),
                 clientId, babyId: null, endDate, plannedSessions };
@@ -2850,6 +2852,28 @@ describe("ServiceRecordEntryService automatic end-date fit", () => {
             expect([h.record, h.client, h.schedule].map(({ endDate }) => endDate)).toEqual(Array(3).fill(new Date(december(29))));
             expect(h.token.expiresAt).toEqual(new Date("2027-01-08"));
             expect(h.messages.syncEmployeeAssignmentRulesForSchedule).toHaveBeenCalledWith(BRANCH_ID, context.scheduleId, true);
+        });
+
+        it("triggers and shrinks a vector-null fit using Saturday service", async () => {
+            const h = setupProjection({ allowSaturdayService: true });
+
+            await expect(h.service.upsertSession(writeContext, 10, createDto({ serviceDate: december(24) }), true))
+                .resolves.toMatchObject({ locked: true, serviceDate: new Date(december(24)) });
+
+            expect(h.fitSpy).toHaveBeenCalledTimes(1);
+            await expect(h.fitSpy.mock.results[0]?.value).resolves.toMatchObject({ changed: true, endDate: december(28) });
+            expect([h.record, h.client, h.schedule].map(({ endDate }) => endDate)).toEqual(Array(3).fill(new Date(december(28))));
+        });
+
+        it("aligns an off-plan draft only for collisions without fitting the end", async () => {
+            const h = setupProjection({ end: 31, plannedSessions: vector([24, 28, 31]) });
+
+            await expect(h.service.upsertSession(writeContext, 10, createDto({ serviceDate: december(28) }), false))
+                .resolves.toMatchObject({ locked: false, serviceDate: new Date(december(28)) });
+
+            expect(h.record.plannedSessions?.slice(9).map(({ serviceDate }) => serviceDate)).toEqual([28, 29, 31].map(december));
+            expect(h.fitSpy).not.toHaveBeenCalled();
+            expect(h.readSource).not.toHaveBeenCalled();
         });
 
         it("accepts session 10 during a pending termination settle without moving the end", async () => {

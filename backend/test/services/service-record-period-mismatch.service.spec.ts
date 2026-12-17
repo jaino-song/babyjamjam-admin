@@ -34,6 +34,7 @@ const clone = <T>(row: T): T => {
 const day = (index: number, iso: string, overrides: Record<string, unknown> = {}) => ({
     id: `day-${index}`, branchId, serviceRecordCaseId: caseId, caseSessionIndex: index as number | null,
     sessionIndex: index + 10, locked: true, serviceDate: date(iso), periodMismatchKeptAt: null as Date | null,
+    submittedAt: null as Date | null,
     scheduleId: 10, notes: "keep notes", ...overrides,
 });
 const plannedVector = (...dates: string[]) => dates.map((serviceDate, index) => ({
@@ -70,11 +71,16 @@ function world(days = [day(1, "2026-11-06")]) {
             if (key === "OR" && Array.isArray(value)) return value.some((condition) => whereMatches(condition, row));
             if (value && typeof value === "object" && "in" in value) return (value.in as unknown[]).includes(row[key]);
             if (value && typeof value === "object" && "notIn" in value) return !(value.notIn as unknown[]).includes(row[key]);
+            if (value && typeof value === "object" && "not" in value) return row[key] !== value.not;
             if (value && typeof value === "object" && "lt" in value) {
                 return row[key] instanceof Date && (row[key] as Date).getTime() < (value.lt as Date).getTime();
             }
             if (key === "client" && value && typeof value === "object") {
                 return row["clientId"] === clientId && whereMatches(value as Record<string, unknown>, client);
+            }
+            if (key === "serviceRecordCase" && value && typeof value === "object") {
+                return records.some((record) => record.id === row["serviceRecordCaseId"]
+                    && whereMatches(value as Record<string, unknown>, record));
             }
             return row[key] === value;
         });
@@ -283,6 +289,71 @@ describe("ServiceRecordPeriodMismatchService", () => {
             expect([w.client, ...w.records, ...w.schedules].map(({ endDate }) => endDate))
                 .toEqual(Array(4).fill(date("2026-12-29")));
             expect(w.tokens.map(({ expiresAt }) => expiresAt)).toEqual(Array(2).fill(date("2027-01-08")));
+        });
+
+        it.each([
+            { state: "a locked session", locked: true, endDate: "2026-12-30", changed: false },
+            { state: "only a draft", locked: false, endDate: "2026-12-29", changed: true },
+        ])("fits when the migration-review twin has $state on the stored end", async ({ locked, endDate, changed }) => {
+            const w = setup();
+            w.sibling.status = "MIGRATION_REVIEW_REQUIRED";
+            w.days.push(day(3, "2026-12-30", { serviceRecordCaseId: siblingId, locked }));
+
+            await expect(w.fit()).resolves.toMatchObject({ endDate, changed });
+
+            expect(w.editRepository.loadSourceInTransaction.mock.calls).toEqual([[w.tx, branchId, { clientId, caseId }]]);
+            expect(w.lifecycle.ensureForClient).not.toHaveBeenCalled();
+            expect([w.record, w.client, ...w.schedules].map((row) => row.endDate)).toEqual(Array(3).fill(date(endDate)));
+        });
+
+        it.each([
+            { state: "locked", locked: true, submittedAt: null },
+            { state: "submitted but unlocked", locked: false, submittedAt: date("2026-12-30") },
+        ])("keeps the singleton end for a $state session of a retired baby", async ({ locked, submittedAt }) => {
+            const w = setup();
+            w.babies[0]!.active = false;
+            w.days.push(day(3, "2026-12-30", { serviceRecordCaseId: siblingId, locked, submittedAt }));
+
+            await expect(w.fit()).resolves.toMatchObject({ endDate: "2026-12-30", changed: false });
+
+            expect(w.tx.service_record_case.findMany).not.toHaveBeenCalledWith(expect.objectContaining({
+                select: expect.objectContaining({ plannedSessions: true }),
+            }));
+            expect(w.editRepository.loadSourceInTransaction.mock.calls).toEqual([[w.tx, branchId, { clientId, caseId }]]);
+            noWrites(w);
+        });
+
+        it.each([
+            { decision: "kept", periodMismatchKeptAt: date("2027-01-01"), endDate: "2026-12-30", changed: false },
+            { decision: "unkept", periodMismatchKeptAt: null, endDate: "2026-12-31", changed: true },
+        ])("fits the household with a $decision late session on the sibling", async ({ periodMismatchKeptAt, endDate, changed }) => {
+            const w = setup();
+            w.sibling.plannedSessions = null;
+            w.days.push(day(3, "2026-12-31", { serviceRecordCaseId: siblingId, employeeId: 7, periodMismatchKeptAt }));
+
+            await expect(w.fit()).resolves.toMatchObject({ endDate, changed });
+
+            expect([w.client, ...w.records, ...w.schedules].map((row) => row.endDate)).toEqual(Array(4).fill(date(endDate)));
+        });
+
+        it("does not shrink a projection after an early target session is kept", async () => {
+            const w = setup(false);
+            w.record.plannedSessions = null;
+            w.days.push(day(1, "2026-12-22", { employeeId: 7, periodMismatchKeptAt: date("2026-12-23") }));
+
+            await expect(w.fit()).resolves.toMatchObject({ endDate: "2026-12-30", changed: false });
+
+            noWrites(w);
+        });
+
+        it("keeps the admin fit end without reading the shorter projection", async () => {
+            const w = setup(false);
+
+            await expect(w.service.fitInTransaction(w.tx as never, { branchId, clientId, caseId, calendar: KR_BUILTIN_CALENDAR },
+                { actor: "admin" })).resolves.toMatchObject({ endDate: "2026-12-30", changed: false });
+
+            expect(w.editRepository.loadSourceInTransaction).not.toHaveBeenCalled();
+            noWrites(w);
         });
     });
 
