@@ -17,7 +17,7 @@ for (const file of [".env", ".env.local", ".env.development", ".env.development.
 
 export default defineConfig({
   testDir: ".",
-  testMatch: "windows-compatibility.spec.ts",
+  testMatch: "windows-compatibility.e2e.ts",
   workers: 1,
   forbidOnly: true,
   reporter: "list",
