@@ -256,7 +256,6 @@ describeE2E("job-producing message-automation crons (real DB)", () => {
                 phone: clientPhone(clientTag),
                 primaryEmployeeId: employee.id,
                 voucherClient: false,
-                duration: 10,
                 fullPrice: "1,000,000원",
                 startDate: kstDate(0),
                 endDate: kstDate(16),
