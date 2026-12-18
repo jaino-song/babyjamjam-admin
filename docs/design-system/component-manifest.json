@@ -2063,6 +2063,88 @@
         "file": "frontend/src/components/app/ui/warning-triangle-icon.tsx",
         "exports": ["WarningTriangleIcon"],
         "requiredFor": ["caution symbol shown in place of a status badge in list rows"]
+      },
+      {
+        "name": "DesktopCatalog",
+        "layer": "organism",
+        "import": "@/components/app/catalog/DesktopCatalog",
+        "file": "frontend/src/components/app/catalog/DesktopCatalog.tsx",
+        "exports": [
+          "DesktopCatalog"
+        ],
+        "note": "Catalog-only. Desktop development component inventory."
+      },
+      {
+        "name": "CatalogReadout",
+        "layer": "organism",
+        "import": "@/components/app/catalog/CatalogReadout",
+        "file": "frontend/src/components/app/catalog/CatalogReadout.tsx",
+        "exports": [
+          "CatalogReadout"
+        ],
+        "note": "Catalog-only. Desktop development component inventory."
+      },
+      {
+        "name": "CatalogSection",
+        "layer": "organism",
+        "import": "@/components/app/catalog/CatalogSection",
+        "file": "frontend/src/components/app/catalog/CatalogSection.tsx",
+        "exports": [
+          "catalogSampleComponent",
+          "CatalogSection",
+          "CatalogSample"
+        ],
+        "note": "Catalog-only. Desktop development component inventory."
+      },
+      {
+        "name": "InventoryButtons",
+        "layer": "organism",
+        "import": "@/components/app/catalog/inventory/InventoryButtons",
+        "file": "frontend/src/components/app/catalog/inventory/InventoryButtons.tsx",
+        "exports": [
+          "InventoryButtons"
+        ],
+        "note": "Catalog-only. Desktop development component inventory."
+      },
+      {
+        "name": "InventoryInputs",
+        "layer": "organism",
+        "import": "@/components/app/catalog/inventory/InventoryInputs",
+        "file": "frontend/src/components/app/catalog/inventory/InventoryInputs.tsx",
+        "exports": [
+          "InventoryInputs"
+        ],
+        "note": "Catalog-only. Desktop development component inventory."
+      },
+      {
+        "name": "InventoryCards",
+        "layer": "organism",
+        "import": "@/components/app/catalog/inventory/InventoryCards",
+        "file": "frontend/src/components/app/catalog/inventory/InventoryCards.tsx",
+        "exports": [
+          "InventoryCards"
+        ],
+        "note": "Catalog-only. Desktop development component inventory."
+      },
+      {
+        "name": "InventoryBadges",
+        "layer": "organism",
+        "import": "@/components/app/catalog/inventory/InventoryBadges",
+        "file": "frontend/src/components/app/catalog/inventory/InventoryBadges.tsx",
+        "exports": [
+          "InventoryBadges"
+        ],
+        "note": "Catalog-only. Desktop development component inventory."
+      },
+      {
+        "name": "InventoryToasts",
+        "layer": "organism",
+        "import": "@/components/app/catalog/inventory/InventoryToasts",
+        "file": "frontend/src/components/app/catalog/inventory/InventoryToasts.tsx",
+        "exports": [
+          "InventoryToasts"
+        ],
+        "note": "Catalog-only. Desktop development component inventory."
       }
     ],
     "mobile": [
