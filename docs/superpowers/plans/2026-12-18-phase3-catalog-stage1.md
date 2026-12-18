@@ -24,7 +24,7 @@
 | D4 | C5 (field and dropdown corners), C6 (field text), C12 (modal corners) and C13 (toasts) are page-level rows, because each reaches a part that renders in a portal: dropdowns, select rows, dialogs, toasts. The switcher applies one candidate of a row to the whole catalog page, part 2 included, until you pick "today" again or leave the page. Cell rows don't reach portaled parts. A dropdown opened from a C14, C15 or C16 cell shows today's look, and those cells say so. | The switcher always shows which candidate is active. |
 | D5 | C7's disabled opacity covers text fields, selects, textareas, checkboxes and switches. Its gray fill covers text fields, selects and textareas. Its error looks cover the fields with an error state today: inputs (the `error` prop), desktop form text inputs, select boxes (`aria-invalid`) and mobile's InputField. Buttons keep 50% disabled opacity in every candidate. | Buttons don't change in the C7 cells. Checkboxes and switches change only their disabled opacity. |
 | D6 | C4: icon buttons keep 32px with the 44px touch area in every candidate. | Icon buttons look the same in all C4 cells. |
-| D7 | C15 adds a catalog-only instance of the bundled `Pretendard.woff2`: preload off, its full weight range `45 930`, exposed as `--font-pretendard-catalog`. The five `font-[Pretendard]` fields inside atoms (`input.tsx` ×2, `textarea.tsx`, `form-section.tsx` ×2) read a field-font setting. The other three (the template variable editor ×2 and the client registration page) wait for stage 2. The range is read from the font's `fvar` table: `node ~/.local/state/dev-guru-briefs/design-tokens-phase3/fvar-read.cjs <font>` prints `wght min 45 default 400 max 930` for both apps' copies, which are byte-identical. | Only the font cells change. No other page loads the second instance. |
+| D7 | C15 adds a catalog-only instance of the bundled `Pretendard.woff2`: preload off, its full weight range `45 930`, exposed as `--font-pretendard-catalog`. The five `font-[Pretendard]` fields inside atoms (`input.tsx` ×2, `textarea.tsx`, `form-section.tsx` ×2) keep their class, and C15's body candidates are a drawn look ("Drawn looks"). tailwind-merge files `font-[Pretendard]` under font weight, so a later `font-normal` or `font-medium` in the same `cn()` drops it at some call sites (select triggers, both autocompletes, `FormTextInput`, `FormNativeSelect`), and a setting-backed `font-(family-name:…)` class would survive there and change their font (U3 review, 2026-12-18). The other three (the template variable editor ×2 and the client registration page) wait for stage 2. The range is read from the font's `fvar` table: `node ~/.local/state/dev-guru-briefs/design-tokens-phase3/fvar-read.cjs <font>` prints `wght min 45 default 400 max 930` for both apps' copies, which are byte-identical. | Only the font cells change. No other page loads the second instance. |
 | D8 | C14 cells apply "stop shrinking at min(design size, F)" to the whole text ladder inside the cell: Tailwind `--text-*`, the role text tokens with their px line heights, and every text setting except a line height held as a ratio, such as `calc(1 / 0.75)`, which follows the floored size already. The cells hold only atoms whose text sizes all come from that ladder; an atom with a fixed size, such as StatusBadge `lg`, waits for stage 2. | Resizing the window shows text in those cells stop at F. |
 | D9 | The zero-change proof is a recorder outside the repo, written and run by Main. For each unit it records the base and the candidate back to back and compares computed styles at rest, on hover, on keyboard focus and with a touch pointer, with no cap on elements. A screen is recorded only once it shows it has loaded, so two error or loading screens can't pass as identical. <ul><li>Desktop at 1280 and 1600, and at 1280 with a touch pointer: `/catalog` part 2, the clients list, a client detail panel, settings, messages, the notifications dialog and `/forgot-password`.</li><li>Mobile at 390: `/catalog` part 2, the clients list, a client detail sheet and the employees list (redesign cards).</li><li>Toasts are recorded from part 2's buttons, which fire the real global `Toaster`. Select dropdowns and dialogs are recorded open, from part 2's openers.</li></ul> | Each unit comes with a diff report. "Identical" is the pass. |
 | D10 | Route: direct subagents, as in Phases 1–2. One `codex-worker` per unit plus a `claude-reviewer` review, then a two-lane phase audit. Units merge into the PR #1119 branch, and nothing merges to `dev`. The alternative is dev-guru. | — |
@@ -76,7 +76,7 @@
 U3, U4 and U5 create the settings, and U6 and U7 set them in cells.
 
 Names follow `--choice-<kind>[-<variant>][-<state>]-<property>`:
-- properties: `radius`, `bg`, `fg`, `border-width`, `border-color`, `shadow`, `height`, `min-height`, `text-size`, `font-weight`, `line-height`, `padding-x`, `padding-y`, `opacity`, `lift`, `font-family`;
+- properties: `radius`, `bg`, `fg`, `border-width`, `border-color`, `shadow`, `height`, `min-height`, `text-size`, `font-weight`, `line-height`, `padding-x`, `padding-y`, `opacity`, `lift`;
 - states: `hover`, `disabled`, `error`;
 - examples: `--choice-content-card-muted-radius`, `--choice-button-outline-hover-bg`, `--choice-field-disabled-opacity`.
 
@@ -112,7 +112,7 @@ Kinds and properties per row. "D" is desktop and "M" mobile. A kind is split fur
 | C11 | `checkbox` | `radius` |
 | C12 | `modal`. D: `APP_DIALOG_SURFACE_CLASS_NAME`. M: dialog content and `two-button-modal-look` | `radius` |
 | C13 | `toast-card` (created in U5) | `radius` |
-| C15 | D `field`: the five sites in D7 | `font-family` |
+| C15 | none: a drawn look (D7) | — |
 
 - **C2, C8, C14 and C16 add no setting.** C2 and C8 are drawn (below). C8 cells also set `--ring`, which buttons, checkboxes and mobile's select boxes already read. C14 cells rewrite existing text tokens and text settings (D8). C16 cells set `--v3-text-muted`.
 - **Values from the other app** (C10, C13) are that app's computed values, written as literals, since a variable such as `--secondary` holds different colors in the two apps.
@@ -141,6 +141,7 @@ Both are unlayered, so a rule beats every utility on its element, in every state
 | C8 field focus (whole) | `data-choice-field-focus`: `glow-10`, `glow-25`, `ring` | focused `input`, `textarea`, `select`, `[data-slot=select-trigger]` and `[data-slot=switch]` (the spec puts switches with fields) | primary border, plus a 3px inset glow at 10% or 25%, or a 2px `--ring` ring outside a 2px white gap. A switch has no border, so it shows only the glow or the ring. On mobile, a switch in the `ring` cell also gets `outline: none`, because it now has a ring of its own |
 | C8 narrowing (mobile) | `data-choice-focus="narrow"`, on every non-today C8 cell | read by mobile's `globals.css` (U4), not by the catalog CSS | the global outline leaves buttons, checkboxes and select boxes, and the 28px focus corners leave everything in the cell. Switches keep the outline: their own mark is a faint 10% glow |
 | C10 desktop look (mobile) | `data-choice-button-look`: `primary`, `destructive`, `outline` | `[data-slot=button]` in the cell | primary and destructive: on hover, `translate: 0 -2px`, and `--tw-shadow` set to desktop's hover shadow for that variant (setting `box-shadow` itself would hide the focus ring). Outline: resting text `--v3-text-muted` |
+| C15 field font | `data-choice-field-font="inherit"`, on the C15 body cells | `input`, `textarea`, `select` and `[data-slot=select-trigger]` in the cell | `font-family: inherit`, so the five `font-[Pretendard]` fields follow the cell's candidate `font-family` (D7) |
 
 ---
 
@@ -291,14 +292,14 @@ Both are unlayered, so a rule beats every utility on its element, in every state
 
 **Interfaces:**
 - Consumes: "Settings" above.
-- Produces: desktop `CHOICE_SETTINGS`, and every desktop setting in rows C1–C12 and C15, declared and consumed.
+- Produces: desktop `CHOICE_SETTINGS`, and every desktop setting in rows C1–C12, declared and consumed.
 
 - [ ] **Write the failing tests.**
   - `choice-settings.test.ts` reads `src/app/globals.css` and checks that:
     - the `--choice-*` declarations in `:root` are exactly the registry's names, each with its `today` value;
     - no `--choice-*` is declared anywhere else in the file;
     - each consumer file contains its setting's name;
-    - every row is in C1–C13 or C15.
+    - every row is in C1–C13.
   - `choice-settings-merge.test.ts`: for each setting-backed family, `cn(<the class the component now uses>, <override>)` returns the override alone. Families and overrides:
 
     | Family | Override |
