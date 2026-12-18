@@ -26,7 +26,7 @@
 | D6 | C4: icon buttons keep 32px with the 44px touch area in every candidate. | Icon buttons look the same in all C4 cells. |
 | D7 | C15 adds a catalog-only instance of the bundled `Pretendard.woff2`: preload off, its full weight range `45 930`, exposed as `--font-pretendard-catalog`. The five `font-[Pretendard]` fields inside atoms (`input.tsx` ×2, `textarea.tsx`, `form-section.tsx` ×2) read a field-font setting. The other three (the template variable editor ×2 and the client registration page) wait for stage 2. The range is read from the font's `fvar` table: `node ~/.local/state/dev-guru-briefs/design-tokens-phase3/fvar-read.cjs <font>` prints `wght min 45 default 400 max 930` for both apps' copies, which are byte-identical. | Only the font cells change. No other page loads the second instance. |
 | D8 | C14 cells apply "stop shrinking at min(design size, F)" to the whole text ladder inside the cell: Tailwind `--text-*`, the role text tokens with their px line heights, and every text setting. The cells hold only atoms whose text sizes all come from that ladder; an atom with a fixed size, such as StatusBadge `lg`, waits for stage 2. | Resizing the window shows text in those cells stop at F. |
-| D9 | The zero-change proof is a recorder outside the repo, written and run by Main. For each unit it records the base and the candidate back to back and compares computed styles at rest, on hover, on keyboard focus and with a touch pointer, with no cap on elements. A screen is recorded only once it shows it has loaded, so two error or loading screens can't pass as identical. <ul><li>Desktop at 1280 and 1600, and at 1280 with a touch pointer: `/catalog` part 2, the clients list, a client detail panel, settings, messages, the notifications dialog and `/select-branch`.</li><li>Mobile at 390: `/catalog` part 2, the clients list, a client detail sheet and the employees list (redesign cards).</li><li>Toasts are recorded from part 2's buttons, which fire the real global `Toaster`. Select dropdowns and dialogs are recorded open, from part 2's openers.</li></ul> | Each unit comes with a diff report. "Identical" is the pass. |
+| D9 | The zero-change proof is a recorder outside the repo, written and run by Main. For each unit it records the base and the candidate back to back and compares computed styles at rest, on hover, on keyboard focus and with a touch pointer, with no cap on elements. A screen is recorded only once it shows it has loaded, so two error or loading screens can't pass as identical. <ul><li>Desktop at 1280 and 1600, and at 1280 with a touch pointer: `/catalog` part 2, the clients list, a client detail panel, settings, messages, the notifications dialog and `/forgot-password`.</li><li>Mobile at 390: `/catalog` part 2, the clients list, a client detail sheet and the employees list (redesign cards).</li><li>Toasts are recorded from part 2's buttons, which fire the real global `Toaster`. Select dropdowns and dialogs are recorded open, from part 2's openers.</li></ul> | Each unit comes with a diff report. "Identical" is the pass. |
 | D10 | Route: direct subagents, as in Phases 1–2. One `codex-worker` per unit plus a `claude-reviewer` review, then a two-lane phase audit. Units merge into the PR #1119 branch, and nothing merges to `dev`. The alternative is dev-guru. | — |
 
 ## Global Constraints
@@ -59,7 +59,7 @@
 ## Review Focus
 
 1. **Same value, every path.** A setting must compute today's value wherever the old class did:
-   - on scaled shell routes, and on `/select-branch`, where nothing scales (the `,1` fallback);
+   - on scaled shell routes, and on an unscaled screen such as `/forgot-password`, where the `,1` fallback applies;
    - on hover, on keyboard focus, when disabled, and with a touch pointer.
 
    Expected: the recorder's resting, hover, focus and touch passes are identical. Owner: T0 builds the passes; every unit is run through them.
@@ -178,12 +178,12 @@ Both are unlayered, so a rule beats every utility on its element, in every state
   - **Touch:** a context with `hasTouch: true`. Each record stores `matchMedia("(pointer: coarse)").matches`, and a touch run fails if it is false. The touch context records rest and focus only: Tailwind 4 applies `hover:` classes only under `(hover: hover)`, which a touch context doesn't match.
   - **Normalize before comparing:** drop shadow layers whose offsets, blur and spread are all zero, and round lengths to 0.01px.
 - [ ] **Write the targets.** The recorder only navigates and opens dialogs, sheets and menus. It never submits.
-  - **Desktop real screens** at 1280 and 1600, and at 1280 with touch: the clients list; the detail panel of the test client (dev id 523, 개발QA점); settings; messages; the notifications dialog, opened; `/select-branch`.
+  - **Desktop real screens** at 1280 and 1600, and at 1280 with touch: the clients list; the detail panel of the test client (dev id 523, 개발QA점); settings; messages; the notifications dialog, opened; `/forgot-password`. It replaces `/select-branch`, which picks the test account's only branch at once and moves to `/dashboard` (`select-branch/page.tsx`, the auto-select for one branch and a non-owner). Like `/select-branch`, `/forgot-password` sits outside the scaled shell, so every scaled class takes its `,1` fallback, and it has a v3 field and a button.
   - **Mobile real screens** at 390: the clients list, the test client's detail sheet, and the employees list.
   - **Catalog:** desktop `/catalog` at 1280 and 1600, and at 1280 with touch; mobile `/catalog` at 390.
   - **Ready conditions,** one per target, so an error page, the login page or a half-loaded list is never recorded:
     - the URL path is the target's;
-    - real screens: the target's marker is visible, and no `[aria-busy="true"]` or skeleton element is left (T0 notes each target's skeleton markup from its loading state). Markers: the test client's row on the clients list, which also places the session in 개발QA점; the test client's name in the detail panel or sheet; the test provider's row (dev id 187) on the employees list; the page heading on settings and messages; `[aria-modal=true]` for the notifications dialog; the 개발QA점 entry on `/select-branch`;
+    - real screens: the target's marker is visible, and no `[aria-busy="true"]` or skeleton element is left (T0 notes each target's skeleton markup from its loading state). Markers: the test client's row on the clients list, which also places the session in 개발QA점; the test client's name in the detail panel or sheet; the test provider's row (dev id 187) on the employees list; the page heading on settings and messages; `[aria-modal=true]` for the notifications dialog; the `비밀번호 찾기` heading on `/forgot-password`;
     - the catalog: `[data-catalog-part="inventory"]`, and `[data-catalog-part="choices"]` once U6 or U7 has landed.
 - [ ] **Self-test on real screens,** at the integration tip:
   - two recordings give `diff.cjs` exit 0;
@@ -223,8 +223,9 @@ Both are unlayered, so a rule beats every utility on its element, in every state
     - no file outside `components/app/catalog/` and `app/(protected)/catalog/` imports `components/app/catalog`;
     - no source outside them contains a route literal matching `/["'`]\/catalog(?=["'`/?#])/`. (`@/features/system-templates/catalog` must not match.)
   - `CatalogReadout.test.tsx`:
-    - The readout reads the scales only through the literal calls `getPropertyValue("--glint-ui-scale")` and `getPropertyValue("--glint-ui-text-scale")`.
+    - The readout reads the scales only through the literal calls `getPropertyValue("--glint-ui-scale")` and `getPropertyValue("--glint-ui-text-scale")`. A value that isn't a plain number is resolved by a hidden probe element whose width is the literal `calc(var(--glint-ui-scale) * 1000px)` or `calc(var(--glint-ui-text-scale) * 1000px)`, read back through `getComputedStyle(probe).width` and divided by 1000. On `<html>` at 1280 the scale reads `0.8`, because the root hook writes it inline, but the text scale reads the unresolved `max(0.8, .875)` (checked 2026-12-18).
     - The test stubs `CSSStyleDeclaration.prototype.getPropertyValue` to answer by `name.endsWith("-text-scale")` (0.875) and `name.endsWith("-ui-scale")` (0.8), so the test never writes a scale variable's name. It sets `innerWidth` 1280 and makes `matchMedia("(pointer: coarse)")` false. The readout shows `1280`, `0.8`, `0.875` and `fine`.
+    - A second case answers the text scale with `max(0.8, .875)` and stubs the probe's computed width as `875px`. The readout still shows `0.875`.
     - After a `resize` with new values, it shows them.
   - `inventory.test.tsx`: every family section renders; inside `[data-catalog-part="inventory"]`, every id in `INVENTORY_SAMPLE_IDS` is present once, and no other sample is; each sample shows its import path.
 - [ ] **Run them.** `pnpm --filter babyjamjam-admin test -- catalog` fails: the modules don't exist.
@@ -244,7 +245,7 @@ Both are unlayered, so a rule beats every utility on its element, in every state
 - [ ] **Verify.**
   - Frontend `test`, `tsc --noEmit`, `lint` and `build` pass.
   - `pnpm lint:design-tokens` passes, and `lint:ui-architecture --platform frontend` shows no rise.
-  - On `pnpm qa:fe` at 1280, `/catalog` renders and the readout shows 0.8.
+  - On `pnpm qa:fe` at 1280, `/catalog` renders and the readout shows 0.8 and 0.875; at 1600 it shows 0.99 and 0.99.
   - Main's recorder: desktop `real`, base against candidate, is identical.
 - [ ] **Commit:** `feat(catalog): desktop /catalog page with the component inventory`
 
