@@ -76,12 +76,14 @@ function settings(
 }
 
 function badgeSize(px: number, lineHeight: number) {
-  const y = (20 - lineHeight - 2) / 2;
+  const tagPillPaddingY = (20 - lineHeight) / 2;
+  const borderedPaddingY = (20 - lineHeight - 2) / 2;
   return candidate(`size-${px}`, `${px}px · 600 · 20px`, settings("C3", ({ name, today }) => {
     if (name.endsWith("-text-size")) return `${px}px`;
     if (name.endsWith("-font-weight")) return "600";
     if (name.endsWith("-line-height")) return `${lineHeight}px`;
-    if (name.endsWith("-padding-y")) return `${y}px`;
+    if (name === "--choice-tag-pill-padding-y") return `${tagPillPaddingY}px`;
+    if (name.endsWith("-padding-y")) return `${borderedPaddingY}px`;
     return today;
   }), { "data-choice-badge-line-height": String(lineHeight) });
 }

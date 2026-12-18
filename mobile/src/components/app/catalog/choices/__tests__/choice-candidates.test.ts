@@ -46,6 +46,32 @@ it("defines all fifteen rows and their exact facet options", () => {
   });
 });
 
+describe.each([
+  { id: "size-10", tagPillPadding: "4px", borderedPadding: "3px" },
+  { id: "size-11", tagPillPadding: "3px", borderedPadding: "2px" },
+  { id: "size-12", tagPillPadding: "2px", borderedPadding: "1px" },
+])("C3 $id", ({ id, tagPillPadding, borderedPadding }) => {
+  const candidate = MOBILE_CHOICE_ROWS.find((row) => row.id === "C3")?.facets[0].candidates
+    .find((choice) => choice.id === id);
+  const borders = { badge: 2, "badge-v3": 2, "status-badge": 2, "tag-pill": 0 };
+
+  it("sets the tag pill's vertical padding", () => {
+    expect(candidate?.values["--choice-tag-pill-padding-y"]).toBe(tagPillPadding);
+  });
+
+  it("sets the bordered badges' vertical padding", () => {
+    expect(candidate?.values["--choice-badge-padding-y"]).toBe(borderedPadding);
+    expect(candidate?.values["--choice-badge-v3-padding-y"]).toBe(borderedPadding);
+    expect(candidate?.values["--choice-status-badge-padding-y"]).toBe(borderedPadding);
+  });
+
+  it.each(Object.entries(borders))("draws %s at 20px tall", (kind, border) => {
+    const lineHeight = Number(candidate?.attributes?.["data-choice-badge-line-height"]);
+    const padding = Number.parseFloat(candidate?.values[`--choice-${kind}-padding-y`] ?? "");
+    expect(lineHeight + 2 * padding + border).toBe(20);
+  });
+});
+
 it("defines a 4px radius for the C11 square checkbox", () => {
   const row = MOBILE_CHOICE_ROWS.find(({ id }) => id === "C11");
   expect(row?.facets[0].candidates[1].values["--choice-checkbox-radius"]).toBe("4px");
