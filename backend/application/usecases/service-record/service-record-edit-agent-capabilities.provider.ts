@@ -62,9 +62,9 @@ const OperationSchema = z.object({
     outgoingLastServedDate: z.string().optional().describe("resumeReplan: YYYY-MM-DD last day the outgoing 관리사 served"),
     incomingAssignmentId: z.string().optional().describe("resumeReplan: service-record assignment UUID if known; prefer incomingEmployeeId from employees.search"),
     incomingEmployeeId: z.number().int().positive().optional().describe("resumeReplan: new 관리사 employee id from employees.search; omit both handover fields when the same 관리사 continues or only one successor exists"),
-    sessionIndex: z.number().optional().describe("dateMove / sessionContent: 1-based 회차 index"),
+    sessionIndex: z.number().optional().describe("dateMove / sessionContent: 1-based 회차 index. dateMove can only move a written (submitted) 회차."),
     toDate: z.string().optional().describe("dateMove: YYYY-MM-DD"),
-    shiftFollowing: z.boolean().optional().describe("dateMove: move the following 회차 as well"),
+    shiftFollowing: z.boolean().optional().describe("dateMove: move the following 회차 as well. Unwritten following 회차 move automatically with the suffix shift."),
     serviceDays: z.object({
         saturday: z.boolean().optional(),
         sunday: z.boolean().optional(),

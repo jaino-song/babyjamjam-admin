@@ -9,6 +9,8 @@ import type { ServiceRecordAssignment, ServiceRecordCase, ServiceRecordOverview 
 
 import { ClientServiceRecords } from "../client-service-records";
 
+jest.mock("@/hooks/useBusinessDayCalendar");
+
 const mockUseGetAuthUser = jest.fn();
 const mockUseClientServiceRecords = jest.fn<ServiceRecordOverview | undefined, Parameters<typeof useClientServiceRecords>>();
 const mockMutateAsync = jest.fn();

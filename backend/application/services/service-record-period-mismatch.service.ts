@@ -1,15 +1,17 @@
 import { resolveAdminServiceRecordTarget } from "./admin-service-record-target";
 import { resolveServiceRecordCaseTarget } from "./service-record-case-target";
-import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from "@nestjs/common";
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { Prisma, type service_record_case, type service_record_day } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { AgentAutomationRecordStoreService } from "application/agent/agent-automation-record-store.service";
 import { assertNoActiveEmployeeScheduleOverlap } from "application/policies/employee-schedule-invariants.policy";
+import { resolveServiceRecordScheduleProjection } from "application/policies/service-record-edit-preview.policy";
 import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
 import { lockMessageAutomationBranch } from "./message-automation-branch-lock.service";
 import { lockServiceRecordWriteSet } from "application/policies/service-record-write-lock.policy";
 import { codeOnlyProblemBody, problemBody } from "application/utils/problem-bodies";
 import { getServiceRecordFinalizationDueAt } from "domain/constants/service-record-link-message";
+import { SERVICE_RECORD_EDIT_REPOSITORY, type IServiceRecordEditRepository } from "domain/repositories/service-record-edit.repository.interface";
 import { type KrBusinessDayCalendar, UnsupportedKoreanHolidayYearError } from "domain/utils/business-days";
 import { withClientServiceDays } from "domain/utils/client-service-days";
 import { serviceRecordSessionCount } from "domain/utils/service-record-session-count";
@@ -68,6 +70,12 @@ export function isOutOfPeriodDay(
         && (date < record.startDate.toISOString().slice(0, 10) || afterEnd);
 }
 
+function isKeptOutOfPeriodDay(day: PeriodFitDay, record: Pick<service_record_case, "startDate" | "endDate">): boolean {
+    return day.periodMismatchKeptAt != null
+        && ((record.startDate !== null && day.serviceDate < record.startDate)
+            || (record.endDate !== null && day.serviceDate > record.endDate));
+}
+
 export function plannedEndAfterPeriod(
     record: Pick<service_record_case, "endDate" | "requiredSessionCount" | "plannedSessions">,
     calendar: KrBusinessDayCalendar,
@@ -119,6 +127,8 @@ export function servicePeriodSessionCount(
 export class ServiceRecordPeriodMismatchService {
     constructor(
         private readonly lifecycleService: ServiceRecordLifecycleService,
+        @Inject(SERVICE_RECORD_EDIT_REPOSITORY)
+        private readonly editRepository: Pick<IServiceRecordEditRepository, "loadSourceInTransaction">,
         @Optional() private readonly agentAutomationRecordStore?: AgentAutomationRecordStoreService,
     ) {}
 
@@ -165,7 +175,7 @@ export class ServiceRecordPeriodMismatchService {
             orderBy: { caseSessionIndex: "asc" },
         });
         const outOfPeriod = days.filter((day) => isOutOfPeriodDay(day, record, total, extendEndOnly));
-        return { record, client, schedules: currentSchedules, outOfPeriod, calendar, total };
+        return { record, client, schedules: currentSchedules, days, outOfPeriod, calendar, total };
     }
 
     async keepInTransaction(tx: Prisma.TransactionClient, params: PeriodParams & { sessionIndexes: number[] }): Promise<{ keptSessionIndexes: number[] }> {
@@ -221,7 +231,7 @@ export class ServiceRecordPeriodMismatchService {
     ): Promise<PeriodFitResult> {
         const { branchId, clientId } = params;
         await lockMessageAutomationBranch(tx, branchId);
-        const { record, client, schedules, outOfPeriod, calendar, total } = await this.loadLocked(tx, params, {
+        const { record, client, schedules, days, outOfPeriod, calendar, total } = await this.loadLocked(tx, params, {
             actor, extendEndOnly, householdLock: true,
         });
         const unchanged = { startDate: isoDate(record.startDate), endDate: isoDate(record.endDate), changed: false, scheduleIds: [] as number[] };
@@ -229,12 +239,13 @@ export class ServiceRecordPeriodMismatchService {
         if (actor === "provider"
             && (client.serviceStatus === "terminated" || await readClientRecordCompletionLatch(tx, { branchId, clientId }))) return unchanged;
         const singleton = await resolveAdminServiceRecordTarget(tx, { branchId, clientId }, "overview");
-        // 한 기록으로 좁힐 수 없는 가구는 기존 기록의 기간을 줄이지 않고 함께 맞춘다.
         const household = singleton?.caseId !== record.id
             ? await this.householdSyncRecords(tx, { branchId, clientId }, client.fetalConfirmation === "CONFIRMED")
             : null;
         const candidates: PeriodFitDay[] = [...outOfPeriod];
         const siblings = household?.syncRecords.filter(({ id }) => id !== record.id) ?? [];
+        const writtenDates = days.map((day) => isoDate(day.serviceDate)!);
+        let hasKeptOutOfPeriodDay = days.some((day) => isKeptOutOfPeriodDay(day, record));
         if (siblings.length > 0) {
             const siblingPeriods = new Map(siblings.map((sibling) => [sibling.id, {
                 record: sibling,
@@ -250,29 +261,96 @@ export class ServiceRecordPeriodMismatchService {
             });
             for (const day of siblingDays) {
                 const sibling = day.serviceRecordCaseId === null ? undefined : siblingPeriods.get(day.serviceRecordCaseId);
-                if (sibling && isOutOfPeriodDay(day, sibling.record, sibling.total, extendEndOnly)) candidates.push(day);
+                if (!sibling) continue;
+                writtenDates.push(isoDate(day.serviceDate)!);
+                if (isOutOfPeriodDay(day, sibling.record, sibling.total, extendEndOnly)) candidates.push(day);
+                hasKeptOutOfPeriodDay ||= isKeptOutOfPeriodDay(day, sibling.record);
             }
         }
         const submittedDates = candidates.filter((day) => day.periodMismatchKeptAt == null)
             .map((day) => day.serviceDate.toISOString().slice(0, 10));
-        const plannedEnds = [record, ...siblings].map((row) => plannedEndAfterPeriod(row, calendar))
+        const participants = [record, ...siblings];
+        const projectedEnds: string[] = [];
+        // Projections include kept sessions, so a keep decision retains the extension-only path.
+        if (actor === "provider" && !hasKeptOutOfPeriodDay) {
+            // The submit transaction's candidate can be stale by the time these locks are acquired.
+            for (const { id: caseId } of participants) {
+                const source = await this.editRepository.loadSourceInTransaction(tx, branchId, { clientId, caseId });
+                if (!source) continue;
+                for (const day of source.sessions) {
+                    if ((day.locked || day.submittedAt) && day.serviceDate) writtenDates.push(day.serviceDate);
+                }
+                const projection = resolveServiceRecordScheduleProjection(source, calendar);
+                const last = projection.entries.at(-1)?.serviceDate;
+                if (last && projection.blockingReasons.length === 0) projectedEnds.push(last);
+            }
+        }
+        let useProjections = projectedEnds.length > 0;
+        let mayShrink = projectedEnds.length === participants.length;
+        const extensionPlannedEnds = () => participants.map((row) => plannedEndAfterPeriod(row, calendar))
             .filter((date): date is string => date !== null);
+        const plannedEnds = useProjections ? projectedEnds : extensionPlannedEnds();
         if (submittedDates.length === 0 && plannedEnds.length === 0) return unchanged;
         let startDate = !extendEndOnly && unchanged.startDate ? [unchanged.startDate, ...submittedDates].sort()[0]! : unchanged.startDate;
-        let endDate = [unchanged.endDate, ...submittedDates, ...plannedEnds].sort().at(-1)!;
         const clientStartDate = isoDate(client.startDate);
         const clientEndDate = isoDate(client.endDate);
+        const storedEnds = [unchanged.endDate, ...(household
+            ? [clientEndDate, ...household.syncRecords.map((row) => isoDate(row.endDate))]
+            : [])].filter((date): date is string => date !== null);
+        const endCandidates = [...submittedDates, ...plannedEnds];
+        if (!mayShrink) endCandidates.push(...storedEnds);
+        if (useProjections) {
+            endCandidates.push(...writtenDates);
+            const finalizedSiblings = mayShrink
+                ? await tx.service_record_case.findMany({
+                    where: { branchId, clientId, id: { not: record.id }, status: { in: [...IMMUTABLE_FINALIZATION_STATUSES] } },
+                    select: { endDate: true },
+                })
+                : household?.records.filter((sibling) => sibling.id !== record.id && IMMUTABLE_FINALIZATION_STATUSES.has(sibling.status)) ?? [];
+            for (const sibling of finalizedSiblings) {
+                if (sibling.endDate) endCandidates.push(isoDate(sibling.endDate)!);
+            }
+        }
         if (household) {
             startDate = [startDate, clientStartDate, ...household.syncRecords.map((row) => isoDate(row.startDate))]
                 .filter((value): value is string => value !== null).sort()[0] ?? null;
-            endDate = [endDate, clientEndDate, ...household.syncRecords.map((row) => isoDate(row.endDate))]
-                .filter((value): value is string => value !== null).sort().at(-1)!;
+        }
+        let endDate = endCandidates.sort().at(-1)!;
+        if (mayShrink && [clientEndDate, ...participants.map((row) => isoDate(row.endDate))]
+            .some((storedEnd) => storedEnd !== null && endDate < storedEnd)) {
+            // The household write lock covers excluded cases and all client schedules.
+            const writtenDays = await tx.service_record_day.findMany({
+                where: {
+                    branchId,
+                    OR: [
+                        { serviceRecordCase: { branchId, clientId } },
+                        { serviceRecordCaseId: null, schedule: { branchId, clientId } },
+                    ],
+                    AND: [{ OR: [{ locked: true }, { submittedAt: { not: null } }] }],
+                },
+                select: { serviceDate: true },
+            });
+            for (const { serviceDate } of writtenDays) {
+                const writtenDate = serviceDate.toISOString().slice(0, 10);
+                if (writtenDate > endDate) endDate = writtenDate;
+            }
+        }
+        if (mayShrink && clientEndDate && endDate < clientEndDate && schedules.some((schedule) =>
+            isoDate(schedule.endDate) === clientEndDate && isoDate(schedule.startDate)! > endDate)) {
+            // A schedule that follows the client end still needs a valid period after the fit.
+            const extensionDates = [...submittedDates, ...extensionPlannedEnds()];
+            if (extensionDates.length === 0) return unchanged;
+            endDate = [...storedEnds, ...extensionDates].sort().at(-1)!;
+            mayShrink = false;
+            useProjections = false;
         }
         const setClientStart = !!household || !extendEndOnly;
         const newStart = setClientStart ? (startDate ? new Date(`${startDate}T00:00:00.000Z`) : null) : record.startDate;
         const newEnd = new Date(`${endDate}T00:00:00.000Z`);
-        const newClientEnd = !household && extendEndOnly && clientEndDate && clientEndDate >= endDate ? client.endDate : newEnd;
+        const newClientEnd = !mayShrink && !household && extendEndOnly && clientEndDate && clientEndDate >= endDate ? client.endDate : newEnd;
         const clientEndMoves = isoDate(newClientEnd) !== clientEndDate;
+        if (useProjections && !clientEndMoves && !participants.some((row) => isoDate(row.endDate) !== endDate)
+            && (!setClientStart || (startDate === clientStartDate && participants.every((row) => isoDate(row.startDate) === startDate)))) return unchanged;
         const writes = schedules.map((schedule) => ({
             schedule,
             data: {

@@ -1,6 +1,7 @@
 import { lockMessageAutomationBranch, MESSAGE_AUTOMATION_TRANSACTION_OPTIONS } from "./message-automation-branch-lock.service";
 import {
     Injectable,
+    Inject,
     Logger,
     NotFoundException,
     UnauthorizedException,
@@ -17,6 +18,7 @@ import {
     CaregiverDateAlignmentError,
     hasRoomForCaregiverDate,
 } from "application/policies/service-record-caregiver-date.policy";
+import { resolveServiceRecordScheduleProjection } from "application/policies/service-record-edit-preview.policy";
 import {
     lockClientForScheduleWrite,
     lockEmployeesForScheduleWrite,
@@ -30,6 +32,7 @@ import {
 import { validateServiceRecordAnswers } from "application/policies/service-record-answer-validation.policy";
 import { SERVICE_RECORD_TEXT_LIMITS } from "domain/constants/service-record-text-limits";
 import { getServiceRecordKstDay } from "domain/constants/service-record-link-message";
+import { SERVICE_RECORD_EDIT_REPOSITORY, type IServiceRecordEditRepository } from "domain/repositories/service-record-edit.repository.interface";
 import { UnsupportedKoreanHolidayYearError, type KrBusinessDayCalendar } from "domain/utils/business-days";
 import { withClientServiceDays } from "domain/utils/client-service-days";
 import { serviceRecordSessionCount } from "domain/utils/service-record-session-count";
@@ -234,6 +237,8 @@ export class ServiceRecordEntryService {
         private readonly holidayCalendar: HolidayCalendarService,
         @Optional() private readonly periodMismatchService?: ServiceRecordPeriodMismatchService,
         @Optional() private readonly messageTriggerService?: MessageTriggerService,
+        @Optional() @Inject(SERVICE_RECORD_EDIT_REPOSITORY)
+        private readonly editRepository?: Pick<IServiceRecordEditRepository, "loadSourceInTransaction">,
     ) {}
 
     /** Is this SMS link still usable (before asking for the phone number)? No PII returned. */
@@ -544,6 +549,7 @@ export class ServiceRecordEntryService {
             const forwardDetail = "뒷 회차보다 늦게 바꿀 수 없어요. 뒷 회차를 먼저 변경해 주세요.";
             const backwardDetail = "앞 회차보다 이르게 바꿀 수 없어요. 앞 회차를 먼저 변경해 주세요.";
             let aligned: ServiceRecordPlannedSession[] | null = null;
+            const movedDrafts: Array<{ id: string; oldDate: Date; serviceDate: Date }> = [];
             if (dateChanged) {
                 const offsetDate = (date: Date, days: number): string => {
                     const copy = new Date(`${toIso(date)}T00:00:00.000Z`);
@@ -569,25 +575,45 @@ export class ServiceRecordEntryService {
                     .map((day) => ({ ...day, caseSessionIndex: day.caseSessionIndex ?? day.sessionIndex }))
                     .filter((day) => day.caseSessionIndex !== sessionIndex)
                     .sort((a, b) => a.caseSessionIndex - b.caseSessionIndex);
-                const prev = others.filter((day) => day.caseSessionIndex < sessionIndex).at(-1);
-                const next = others.find((day) => day.caseSessionIndex > sessionIndex);
+                const vector = plannedSessionVector(record.plannedSessions, total, clientCalendar);
+                const movableDrafts = lock && vector.state === "valid" && vector.entries
+                    ? others.filter((day) => day.caseSessionIndex > sessionIndex && !day.locked && !day.submittedAt
+                        && vector.entries?.[day.caseSessionIndex - 1]?.serviceDate === toIso(day.serviceDate))
+                    : [];
+                const movableDraftIds = new Set(movableDrafts.map((day) => day.id));
+                const fixedRows = others.filter((day) => !movableDraftIds.has(day.id));
+                const prev = fixedRows.filter((day) => day.caseSessionIndex < sessionIndex).at(-1);
+                const next = fixedRows.find((day) => day.caseSessionIndex > sessionIndex);
                 if (prev && dateIso <= toIso(prev.serviceDate)) throw dateFailure(backwardDetail, "BEFORE_PREVIOUS");
                 if (next && dateIso >= toIso(next.serviceDate)) throw dateFailure(forwardDetail, "AFTER_NEXT");
-                if (others.some((day) => toIso(day.serviceDate) === dateIso)) {
+                if (fixedRows.some((day) => toIso(day.serviceDate) === dateIso)) {
                     throw dateFailure("다른 회차가 이미 고른 날이에요.", "TAKEN");
                 }
-                if (!hasRoomForCaregiverDate(others, sessionIndex, dateIso, clientCalendar, record.startDate, record.endDate)) {
-                    throw dateFailure("사이에 아직 안 쓴 회차가 있어요. 그 회차의 날짜를 남겨 주세요.", "NO_ROOM_FOR_GAP");
-                }
-                const vector = plannedSessionVector(record.plannedSessions, total, clientCalendar);
+                const gapRows = [...fixedRows];
+                const assertRoomForGap = () => {
+                    if (!hasRoomForCaregiverDate(gapRows, sessionIndex, dateIso, clientCalendar, record.startDate, record.endDate)) {
+                        throw dateFailure("사이에 아직 안 쓴 회차가 있어요. 그 회차의 날짜를 남겨 주세요.", "NO_ROOM_FOR_GAP");
+                    }
+                };
                 if (vector.state === "valid" && vector.entries) {
+                    const writtenIndexes = new Set<number>();
+                    const offPlanDraftDates = new Map<number, string>();
+                    for (const day of fixedRows) {
+                        if (lock && day.caseSessionIndex > sessionIndex && !day.locked && !day.submittedAt) {
+                            offPlanDraftDates.set(day.caseSessionIndex, toIso(day.serviceDate));
+                        } else {
+                            writtenIndexes.add(day.caseSessionIndex);
+                        }
+                    }
                     try {
                         aligned = alignPlannedSessionsToCaregiverDate(
-                            vector.entries, sessionIndex, dateIso,
-                            new Set(others.map((day) => day.caseSessionIndex)), clientCalendar,
+                            vector.entries, sessionIndex, dateIso, writtenIndexes, clientCalendar,
+                            { shiftFollowing: lock, offPlanDraftDates },
                         );
                         aligned = validateServiceRecordScheduleVector(aligned, total, clientCalendar, { persisted: true });
                     } catch (error) {
+                        // Preserve gap-error precedence when alignment cannot supply draft dates.
+                        assertRoomForGap();
                         const direction = error instanceof CaregiverDateAlignmentError
                             ? error.direction
                             : dateIso > vector.entries[sessionIndex - 1]!.serviceDate ? "forward" : "backward";
@@ -596,12 +622,46 @@ export class ServiceRecordEntryService {
                             direction === "forward" ? "AFTER_NEXT" : "BEFORE_PREVIOUS",
                         );
                     }
+                    for (const day of movableDrafts) {
+                        const alignedDate = aligned[day.caseSessionIndex - 1]!.serviceDate;
+                        const serviceDate = new Date(alignedDate);
+                        gapRows.push({ ...day, serviceDate });
+                        if (alignedDate !== toIso(day.serviceDate)) {
+                            movedDrafts.push({ id: day.id, oldDate: day.serviceDate, serviceDate });
+                        }
+                    }
                     if (isDeepStrictEqual(aligned, vector.entries)) aligned = null;
                 }
+                assertRoomForGap();
             }
-            const realignedPlanEnd = aligned?.at(-1)?.serviceDate ?? null;
+            const readPlannedEnd = async (): Promise<string | null> => {
+                if (!lock || (lockedEdit && !dateChanged)) return null;
+                const alignedEnd = aligned?.at(-1)?.serviceDate ?? null;
+                if (!this.editRepository) {
+                    // Callers without source access keep the existing extension trigger.
+                    return alignedEnd && fitTarget.endDate && alignedEnd > toIso(fitTarget.endDate) ? alignedEnd : null;
+                }
+                if (alignedEnd) return alignedEnd;
+                const vector = plannedSessionVector(record.plannedSessions, total, clientCalendar);
+                if (vector.state !== "absent") return vector.entries?.at(-1)?.serviceDate ?? null;
+                if (typeof fitTarget.clientId !== "number" || !fitTarget.endDate) return null;
+                const source = await this.editRepository.loadSourceInTransaction(tx, ctx.branchId, {
+                    clientId: fitTarget.clientId, caseId: record.id,
+                });
+                if (!source) return null;
+                const projection = resolveServiceRecordScheduleProjection(source, clientCalendar);
+                return projection.blockingReasons.length === 0 ? projection.entries.at(-1)?.serviceDate ?? null : null;
+            };
             const writeAlignedVector = async (): Promise<void> => {
                 if (!aligned) return;
+                for (const draft of movedDrafts) {
+                    const result = await tx.service_record_day.updateMany({
+                        where: { id: draft.id, branchId: ctx.branchId, serviceRecordCaseId: record.id,
+                            locked: false, submittedAt: null, serviceDate: draft.oldDate },
+                        data: { serviceDate: draft.serviceDate },
+                    });
+                    if (result.count !== 1) throw new ConflictException(codeOnlyProblemBody("SERVICE_RECORD_WRITE_TARGET_CHANGED"));
+                }
                 await tx.service_record_case.update({
                     where: { id: record.id, branchId: ctx.branchId },
                     data: {
@@ -730,7 +790,7 @@ export class ServiceRecordEntryService {
                 lockedEditOutcome = "edited";
                 await writeAlignedVector();
                 await this.lifecycleService.recompute(record.id, tx, calendar, { preserveVersion: !dateChanged, onClientLatched, beforeClientCompletion });
-                return { saved: editedRow, fitTarget, realignedPlanEnd };
+                return { saved: editedRow, fitTarget, realignedPlanEnd: await readPlannedEnd() };
             }
 
             const submittedAt = lock ? new Date() : existing?.submittedAt ?? null;
@@ -789,7 +849,7 @@ export class ServiceRecordEntryService {
                 onClientLatched,
                 beforeClientCompletion,
             });
-            return { saved: row, fitTarget, realignedPlanEnd };
+            return { saved: row, fitTarget, realignedPlanEnd: await readPlannedEnd() };
         });
         if (completedClientId !== undefined) {
             await this.lifecycleService.dispatchCompletionMessages(ctx.branchId, completedClientId);
@@ -818,7 +878,7 @@ export class ServiceRecordEntryService {
 
         try {
             const oldEndDate = toIso(previousEnd);
-            if (toIso(serviceDate) <= oldEndDate && (realignedPlanEnd === null || realignedPlanEnd <= oldEndDate)) return;
+            if (toIso(serviceDate) <= oldEndDate && (realignedPlanEnd === null || realignedPlanEnd === oldEndDate)) return;
             // The submit is already committed. Fit takes the full write set in a new transaction.
             const result = await this.prisma.$transaction(
                 (tx) => periodMismatchService.fitInTransaction(tx, params, { actor: "provider", extendEndOnly: true }),

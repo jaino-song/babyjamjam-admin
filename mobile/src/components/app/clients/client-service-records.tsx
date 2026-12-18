@@ -24,15 +24,18 @@ import type {
     ServiceRecordHeader,
     ServiceRecordLinkStatus,
     ServiceRecordOverview,
+    ServiceRecordScheduleProjection,
     ServiceRecordSession,
     SignatureDocStatus,
 } from "@babyjamjam/shared/types/service-record";
 import { formatBirthdayYYMMDD } from "@babyjamjam/shared/utils/birthday";
+import { UnsupportedKoreanHolidayYearError, type KrBusinessDayCalendar } from "@babyjamjam/shared/utils/business-days";
 import {
     formatDateForDisplay,
     formatDateTimeKo,
     parseDateForDisplay,
 } from "@babyjamjam/shared/utils/date";
+import { getExpectedSessionDateFromRecords } from "@babyjamjam/shared/utils/service-record-schedule";
 
 import { InfoCard, InfoRow } from "@/components/app/mobile-redesign/detail-sheet";
 import { ServiceRecordFormViewer } from "@/components/app/service-record/ServiceRecordFormViewer";
@@ -42,6 +45,7 @@ import { Button, ButtonLoadingContent } from "@/components/ui/button";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import { StatusBadge } from "@/components/app/ui/status-badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useBusinessDayCalendar } from "@/hooks/useBusinessDayCalendar";
 import { useClientServiceRecords, useKeepPeriodMismatch, useFitPeriodMismatch, useSendServiceRecordLink } from "@/hooks/useServiceRecords";
 import { toast } from "@/hooks/use-toast";
 import type { Client } from "@/lib/client/types";
@@ -85,6 +89,7 @@ function useClientServiceRecordsDataComponent(...parts: string[]): string {
 interface SessionSlot {
     sessionIndex: number;
     record: ServiceRecordSession | null;
+    expectedDate: string | null;
 }
 
 type LinkBadgeTone = "gray" | "blue" | "green" | "burgundy";
@@ -153,6 +158,7 @@ function ClientServiceRecordsContent({
         caseId: selectedCaseId, enabled: Boolean(selectedCaseId) && activeTab === "serviceRecords",
     });
     const overview = selectedCaseId ? selectedQuery.data : householdOverview;
+    const scheduleProjection = overview?.scheduleProjection;
     const isLoading = selectedCaseId ? selectedQuery.isLoading : isHouseholdLoading;
     const isError = selectedCaseId ? selectedQuery.isError : isHouseholdError;
     const onRefresh = selectedCaseId ? () => void selectedQuery.refetch() : refreshHousehold;
@@ -231,10 +237,6 @@ function ClientServiceRecordsContent({
     const selectedAssignment = selectedEntry?.key === detailKey
         ? assignments.find((assignment) => assignment.scheduleId === selectedEntry.assignmentScheduleId) ?? null
         : null;
-    const selectedSession = selectedAssignment
-        ? selectedAssignment.sessions.find((session) => session.sessionIndex === selectedEntry?.sessionIndex) ?? null
-        : null;
-
     if (isLoading) {
         return <>{picker}<ServiceRecordsSkeleton /></>;
     }
@@ -286,11 +288,19 @@ function ClientServiceRecordsContent({
                 data-source-component="ClientServiceRecords"
             >
                 {staleNotice}
-                <ServiceRecordSessionDetail
-                    record={selectedSession ?? null}
-                    sessionIndex={selectedEntry.sessionIndex}
-                    onBack={() => setSelectedEntry(null)}
-                />
+                <ServiceSessionSlots assignment={selectedAssignment} client={client} projection={scheduleProjection}>
+                    {(slots) => {
+                        const slot = slots[selectedEntry.sessionIndex - 1];
+                        return (
+                            <ServiceRecordSessionDetail
+                                record={slot?.record ?? null}
+                                expectedDate={slot?.expectedDate ?? null}
+                                sessionIndex={selectedEntry.sessionIndex}
+                                onBack={() => setSelectedEntry(null)}
+                            />
+                        );
+                    }}
+                </ServiceSessionSlots>
             </div>
         );
     }
@@ -332,68 +342,73 @@ function ClientServiceRecordsContent({
                         showStatus={!record}
                     />
                     {!record ? <ServiceHeaderCard header={assignment.header} delay={assignmentIndex * 180 + 60} /> : null}
-                    <ServiceSessionsCard
-                        assignment={assignment}
-                        delay={assignmentIndex * 180 + 120}
-                        mismatchDates={mismatchDates}
-                        periodMismatchAlert={assignmentIndex === 0 && record && !retired && !PERIOD_MISMATCH_ACTIONS_LOCKED_STATUSES.has(record.status) && periodStart && periodEnd && unkept.length > 0 ? (
-                            <Alert
-                                variant="warning"
-                                className="mt-1 mb-2.5"
-                                data-component={alertDataComponent}
-                                dataComponents={{ icon: `${alertDataComponent}_icon`, content: `${alertDataComponent}_content` }}
-                            >
-                                <AlertTitle className="leading-[1.35]" data-component={`${alertDataComponent}_content_title`}>{PERIOD_MISMATCH_WARNING_TITLE}</AlertTitle>
-                                <AlertDescription data-component={`${alertDataComponent}_content_description`}>
-                                    {[...unkept.map((session) =>
-                                        `${session.sessionIndex}회차 서비스 제공일(${displayPeriodDate(session.serviceDate)})이 고객의 서비스 기간(${displayPeriodDate(periodStart)} ~ ${displayPeriodDate(periodEnd)})보다 ${session.serviceDate.slice(0, 10) < periodStart.slice(0, 10) ? "앞이에요." : "뒤예요."}`,
-                                    ), periodMismatchQuestion(unkept, periodStart, periodEnd, record.plannedEndDate)].join(" ")}
-                                </AlertDescription>
-                                {canEditServiceRecord ? (
-                                    <div className="flex gap-2 mt-2.5" data-component={`${alertDataComponent}_content_actions`}>
-                                        <button
-                                            type="button"
-                                            data-component={`${alertDataComponent}_content_actions_keep`}
-                                            data-slot="period-mismatch-keep"
-                                            className="btn btn-secondary flex-1"
-                                            disabled={isPeriodPending}
-                                            onClick={() => void handlePeriodMismatch("keep")}
-                                        >
-                                            유지
-                                        </button>
-                                        <button
-                                            type="button"
-                                            data-component={`${alertDataComponent}_content_actions_fit`}
-                                            data-slot="period-mismatch-fit"
-                                            className="btn btn-primary flex-1"
-                                            disabled={isPeriodPending}
-                                            onClick={() => void handlePeriodMismatch("fit")}
-                                        >
-                                            변경
-                                        </button>
-                                    </div>
+                    <ServiceSessionSlots assignment={assignment} client={client} projection={scheduleProjection}>
+                        {(slots) => (
+                            <ServiceSessionsCard
+                                assignment={assignment}
+                                slots={slots}
+                                delay={assignmentIndex * 180 + 120}
+                                mismatchDates={mismatchDates}
+                                periodMismatchAlert={assignmentIndex === 0 && record && !retired && !PERIOD_MISMATCH_ACTIONS_LOCKED_STATUSES.has(record.status) && periodStart && periodEnd && unkept.length > 0 ? (
+                                    <Alert
+                                        variant="warning"
+                                        className="mt-1 mb-2.5"
+                                        data-component={alertDataComponent}
+                                        dataComponents={{ icon: `${alertDataComponent}_icon`, content: `${alertDataComponent}_content` }}
+                                    >
+                                        <AlertTitle className="leading-[1.35]" data-component={`${alertDataComponent}_content_title`}>{PERIOD_MISMATCH_WARNING_TITLE}</AlertTitle>
+                                        <AlertDescription data-component={`${alertDataComponent}_content_description`}>
+                                            {[...unkept.map((session) =>
+                                                `${session.sessionIndex}회차 서비스 제공일(${displayPeriodDate(session.serviceDate)})이 고객의 서비스 기간(${displayPeriodDate(periodStart)} ~ ${displayPeriodDate(periodEnd)})보다 ${session.serviceDate.slice(0, 10) < periodStart.slice(0, 10) ? "앞이에요." : "뒤예요."}`,
+                                            ), periodMismatchQuestion(unkept, periodStart, periodEnd, record.plannedEndDate)].join(" ")}
+                                        </AlertDescription>
+                                        {canEditServiceRecord ? (
+                                            <div className="flex gap-2 mt-2.5" data-component={`${alertDataComponent}_content_actions`}>
+                                                <button
+                                                    type="button"
+                                                    data-component={`${alertDataComponent}_content_actions_keep`}
+                                                    data-slot="period-mismatch-keep"
+                                                    className="btn btn-secondary flex-1"
+                                                    disabled={isPeriodPending}
+                                                    onClick={() => void handlePeriodMismatch("keep")}
+                                                >
+                                                    유지
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    data-component={`${alertDataComponent}_content_actions_fit`}
+                                                    data-slot="period-mismatch-fit"
+                                                    className="btn btn-primary flex-1"
+                                                    disabled={isPeriodPending}
+                                                    onClick={() => void handlePeriodMismatch("fit")}
+                                                >
+                                                    변경
+                                                </button>
+                                            </div>
+                                        ) : null}
+                                    </Alert>
                                 ) : null}
-                            </Alert>
-                        ) : null}
-                        isRefreshing={isRefreshing}
-                        onRefresh={onRefresh}
-                        onSelectSession={(sessionIndex, trigger) => {
-                            const selectSession = () => setSelectedEntry({
-                                key: detailKey,
-                                assignmentScheduleId: assignment.scheduleId,
-                                sessionIndex,
-                            });
-                            const scrollContainer = trigger.closest(".detail-body");
+                                isRefreshing={isRefreshing}
+                                onRefresh={onRefresh}
+                                onSelectSession={(sessionIndex, trigger) => {
+                                    const selectSession = () => setSelectedEntry({
+                                        key: detailKey,
+                                        assignmentScheduleId: assignment.scheduleId,
+                                        sessionIndex,
+                                    });
+                                    const scrollContainer = trigger.closest(".detail-body");
 
-                            if (scrollContainer instanceof HTMLElement && scrollContainer.scrollTop > 0) {
-                                scrollContainer.scrollTop = 0;
-                                window.requestAnimationFrame(selectSession);
-                                return;
-                            }
+                                    if (scrollContainer instanceof HTMLElement && scrollContainer.scrollTop > 0) {
+                                        scrollContainer.scrollTop = 0;
+                                        window.requestAnimationFrame(selectSession);
+                                        return;
+                                    }
 
-                            selectSession();
-                        }}
-                    />
+                                    selectSession();
+                                }}
+                            />
+                        )}
+                    </ServiceSessionSlots>
                 </div>
             ))}
             {record?.signatureDocs.map((signatureDoc) => (
@@ -731,6 +746,7 @@ function ServiceHeaderCard({
 
 function ServiceSessionsCard({
     assignment,
+    slots,
     delay,
     mismatchDates,
     periodMismatchAlert,
@@ -739,6 +755,7 @@ function ServiceSessionsCard({
     onSelectSession,
 }: {
     assignment: ServiceRecordAssignment;
+    slots: SessionSlot[];
     delay: number;
     mismatchDates: Map<number, string>;
     periodMismatchAlert: ReactNode;
@@ -747,7 +764,6 @@ function ServiceSessionsCard({
     onSelectSession: (sessionIndex: number, trigger: HTMLElement) => void;
 }) {
     const dataComponent = useClientServiceRecordsDataComponent("sessions-card");
-    const slots = buildSessionSlots(assignment);
     const lockedCount = assignment.sessions.filter((session) => session.locked).length;
     const draftCount = assignment.sessions.filter((session) => !session.locked).length;
 
@@ -820,7 +836,7 @@ function SessionRow({
         ? record.locked
             ? `제출 ${formatDateTimeKo(record.submittedAt ?? record.updatedAt)}`
             : `마지막 저장 ${formatDateTimeKo(record.updatedAt)} · 작성 중`
-        : "날짜 미정";
+        : formatUnwrittenSessionDate(slot.expectedDate);
     const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
         if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
@@ -852,10 +868,12 @@ function SessionRow({
 
 function ServiceRecordSessionDetail({
     record,
+    expectedDate,
     sessionIndex,
     onBack,
 }: {
     record: ServiceRecordSession | null;
+    expectedDate: string | null;
     sessionIndex: number;
     onBack: () => void;
 }) {
@@ -886,7 +904,7 @@ function ServiceRecordSessionDetail({
                             ? <>제공일 {formatDateKo(record.serviceDate)} · {record.locked
                                 ? `제출 ${formatTimeKo(record.submittedAt ?? record.updatedAt)}`
                                 : `마지막 저장 ${formatTimeKo(record.updatedAt)}`}</>
-                            : <>날짜 미정</>}
+                            : formatUnwrittenSessionDate(expectedDate)}
                     </div>
                 </div>
                 <span className="message-detail-subtitle">
@@ -1011,7 +1029,60 @@ function sortAssignmentsNewestFirst(assignments: ServiceRecordAssignment[]): Ser
     });
 }
 
-function buildSessionSlots(assignment: ServiceRecordAssignment): SessionSlot[] {
+interface ServiceSessionSlotsProps {
+    assignment: ServiceRecordAssignment;
+    client: Client;
+    projection?: ServiceRecordScheduleProjection;
+    children: (slots: SessionSlot[]) => ReactNode;
+}
+
+function ServiceSessionSlots({ assignment, client, projection, children }: ServiceSessionSlotsProps) {
+    if (projection === undefined) {
+        return <FallbackServiceSessionSlots assignment={assignment} client={client}>{children}</FallbackServiceSessionSlots>;
+    }
+
+    const plannedSessions = projection.blockingReasons.length === 0
+        ? projection.entries.filter((entry) => entry.scheduleId === assignment.scheduleId)
+        : [];
+    const datesByIndex = new Map(plannedSessions.map((entry) => [entry.sessionIndex, entry.serviceDate]));
+    return children(buildSessionSlots(assignment, (sessionIndex) => datesByIndex.get(sessionIndex) ?? null));
+}
+
+function FallbackServiceSessionSlots({ assignment, client, children }: Omit<ServiceSessionSlotsProps, "projection">) {
+    const calendarYears = useMemo(() => {
+        const years = new Set<number>();
+        for (const date of [assignment.startDate, ...assignment.sessions.map((session) => session.serviceDate)]) {
+            const datePart = datePartOf(date);
+            if (datePart) {
+                const year = Number(datePart.slice(0, 4));
+                years.add(year);
+                years.add(year + 1);
+            }
+        }
+        return [...years];
+    }, [assignment.startDate, assignment.sessions]);
+    const { calendar: branchCalendar } = useBusinessDayCalendar({ extraYears: calendarYears });
+    const saturday = client.allowSaturdayService ?? false;
+    const sunday = client.allowSundayService ?? false;
+    const holiday = client.allowHolidayService ?? false;
+    const calendar = useMemo(
+        () => branchCalendar.withServiceDays({ saturday, sunday, holiday }),
+        [branchCalendar, saturday, sunday, holiday],
+    );
+
+    return children(buildSessionSlots(assignment, (sessionIndex) => getFallbackSessionDate(assignment, sessionIndex, calendar)));
+}
+
+function getFallbackSessionDate(assignment: ServiceRecordAssignment, sessionIndex: number, calendar: KrBusinessDayCalendar): string | null {
+    try {
+        return getExpectedSessionDateFromRecords(assignment.startDate, sessionIndex, assignment.sessions, calendar);
+    } catch (error) {
+        if (error instanceof UnsupportedKoreanHolidayYearError) return null;
+        throw error;
+    }
+}
+
+function buildSessionSlots(assignment: ServiceRecordAssignment, getExpectedDate: (sessionIndex: number) => string | null): SessionSlot[] {
     const total = Math.max(
         assignment.totalSessions,
         assignment.sessions.reduce((max, session) => Math.max(max, session.sessionIndex), 0),
@@ -1019,11 +1090,17 @@ function buildSessionSlots(assignment: ServiceRecordAssignment): SessionSlot[] {
     const sessionsByIndex = new Map(assignment.sessions.map((session) => [session.sessionIndex, session]));
     return Array.from({ length: total }, (_, index) => {
         const sessionIndex = index + 1;
+        const record = sessionsByIndex.get(sessionIndex) ?? null;
         return {
             sessionIndex,
-            record: sessionsByIndex.get(sessionIndex) ?? null,
+            record,
+            expectedDate: record ? null : getExpectedDate(sessionIndex),
         };
     });
+}
+
+function formatUnwrittenSessionDate(expectedDate: string | null): string {
+    return expectedDate ? `예정 ${formatDateKo(expectedDate)}` : "날짜 미정";
 }
 
 // Mirrors getServiceRecordTokenExpiresAt (end + CAREGIVER_DATE_WINDOW_DAYS + 1)
