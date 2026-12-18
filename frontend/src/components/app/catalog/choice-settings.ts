@@ -24,6 +24,7 @@ const tagPillFile = "frontend/src/components/app/ui/tag-pill.tsx";
 const infoCardFile = "frontend/src/components/app/v3/InfoCard.tsx";
 const statMiniFile = "frontend/src/components/app/v3/StatMini.tsx";
 const quickActionButtonFile = "frontend/src/components/app/v3/QuickActionButton.tsx";
+const toasterFile = "frontend/src/components/ui/toaster.tsx";
 
 export const CHOICE_SETTINGS: readonly ChoiceSetting[] = [
   { name: "--choice-info-card-radius", row: "C1", today: "16px", consumers: [infoCardFile] },
@@ -109,4 +110,5 @@ export const CHOICE_SETTINGS: readonly ChoiceSetting[] = [
   { name: "--choice-button-outline-border-width", row: "C10", today: "2px", consumers: [buttonFile] },
   { name: "--choice-checkbox-radius", row: "C11", today: "calc(0.5rem - 4px)", consumers: [checkboxFile] },
   { name: "--choice-modal-radius", row: "C12", today: "28px", consumers: [appSurfaceFile] },
+  { name: "--choice-toast-card-radius", row: "C13", today: "0.5rem", consumers: [toasterFile] },
 ];

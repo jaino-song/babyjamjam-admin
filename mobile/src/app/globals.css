@@ -83,6 +83,7 @@
   --choice-button-soft-hover-bg: color-mix(in oklab, hsl(var(--secondary)) 80%, transparent);
   --choice-checkbox-radius: 28px;
   --choice-modal-radius: 28px;
+  --choice-toast-card-radius: 0.5rem;
 
   /* Motion duration scale - by intent, not magnitude */
   --duration-instant: 100ms;

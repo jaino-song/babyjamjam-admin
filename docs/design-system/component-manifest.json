@@ -522,6 +522,18 @@
         ]
       },
       {
+        "name": "useToasterLook",
+        "layer": "hook",
+        "import": "@/components/ui/toaster-look",
+        "file": "frontend/src/components/ui/toaster-look.ts",
+        "exports": [
+          "useToasterLook",
+          "setToasterLook",
+          "DEFAULT_TOASTER_LOOK"
+        ],
+        "note": "Phase 3 catalog preview. Only the catalog's C13 switcher changes the toaster look."
+      },
+      {
         "name": "Tooltip",
         "layer": "atom",
         "import": "@/components/ui/tooltip",
@@ -2970,6 +2982,18 @@
           "mobile shell toast feedback",
           "service-record public route toast feedback"
         ]
+      },
+      {
+        "name": "useToasterLook",
+        "layer": "hook",
+        "import": "@/components/ui/toaster-look",
+        "file": "mobile/src/components/ui/toaster-look.ts",
+        "exports": [
+          "useToasterLook",
+          "setToasterLook",
+          "DEFAULT_TOASTER_LOOK"
+        ],
+        "note": "Phase 3 catalog preview. Only the catalog's C13 switcher changes the toaster look."
       },
       {
         "name": "V3MainContent",

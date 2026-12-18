@@ -3,6 +3,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-li
 import { toast, useToast } from "@/hooks/use-toast";
 
 import { ToastAction, Toaster } from "./toaster";
+import { setToasterLook } from "./toaster-look";
 
 afterEach(async () => {
   // The toast store is module-level; empty it so tests do not see each other.
@@ -155,5 +156,61 @@ describe("toast timing", () => {
       jest.advanceTimersByTime(300);
     });
     expect(screen.queryByText("액션 알림")).not.toBeInTheDocument();
+  });
+});
+
+describe("card look", () => {
+  afterEach(() => {
+    act(() => setToasterLook(null));
+  });
+
+  it.each([
+    ["default", "bg-card border-v3-border text-v3-text"],
+    ["success", "bg-status-success border-status-success-line text-status-success-fg"],
+    ["destructive", "bg-status-danger border-status-danger-line text-status-danger-fg"],
+  ] as const)("uses the %s surface and omits the title when absent", (variant, surface) => {
+    render(<Toaster />);
+    const viewport = screen.getByRole("status");
+    const viewportClasses = viewport.className;
+
+    act(() => {
+      setToasterLook("card");
+      toast({ variant, description: "기록이 저장되었습니다." });
+    });
+
+    expect(screen.getByRole("status")).toBe(viewport);
+    expect(viewport.className).toBe(viewportClasses);
+    expect(viewport).toHaveAttribute("data-component", "mobile_shell_toaster");
+    expect(viewport).toHaveAttribute("aria-live", "polite");
+    const card = viewport.firstElementChild;
+    expect(card).toHaveClass(...surface.split(" "), "border", "shadow-lg", "rounded-(--choice-toast-card-radius)");
+    expect(card?.querySelector('[data-slot="toast-title"]')).toBeNull();
+    const description = screen.getByText("기록이 저장되었습니다.");
+    expect(description).toHaveAttribute("data-slot", "toast-description");
+    expect(description).toHaveClass("text-sm");
+    expect(description.parentElement?.childElementCount).toBe(1);
+    expect(screen.getByRole("button", { name: "알림 닫기" })).toHaveClass(
+      "right-1", "top-1", "opacity-0", "group-hover:opacity-100", "focus:opacity-100",
+    );
+  });
+
+  it("changes the current action to primary blue and still dismisses the toast", async () => {
+    const onClick = jest.fn();
+    render(<Toaster closeSize="compact" />);
+    act(() => {
+      toast({ title: "저장 완료", action: <ToastAction onClick={onClick}>기록 보기</ToastAction> });
+    });
+    expect(screen.getByRole("button", { name: "기록 보기" })).toHaveClass("text-[#9cc3ff]");
+
+    act(() => setToasterLook("card"));
+
+    expect(screen.getByText("저장 완료")).toHaveClass("text-sm");
+    const action = screen.getByRole("button", { name: "기록 보기" });
+    expect(action).toHaveClass("text-primary");
+    expect(action).not.toHaveClass("text-[#9cc3ff]");
+    expect(screen.getByRole("button", { name: "알림 닫기" })).toHaveClass("right-2", "top-2");
+    fireEvent.click(action);
+    expect(onClick).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByText("저장 완료")).not.toBeInTheDocument());
   });
 });

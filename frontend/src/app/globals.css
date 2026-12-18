@@ -93,6 +93,7 @@
   --choice-button-outline-border-width: 2px;
   --choice-checkbox-radius: calc(0.5rem - 4px);
   --choice-modal-radius: 28px;
+  --choice-toast-card-radius: 0.5rem;
 
   /* Background & Foreground - Gray-blue tint for subtle warmth */
   --background: 210 20% 98%;

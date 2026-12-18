@@ -26,6 +26,7 @@ const switchFile = "mobile/src/components/ui/switch.tsx";
 const inputFieldFile = "mobile/src/components/app/v3/InputField.tsx";
 const dialogFile = "mobile/src/components/ui/dialog.tsx";
 const twoButtonModalLookFile = "mobile/src/components/app/ui/two-button-modal-look.ts";
+const toasterFile = "mobile/src/components/ui/toaster.tsx";
 
 export const CHOICE_SETTINGS: readonly ChoiceSetting[] = [
   { name: "--choice-info-card-radius", row: "C1", today: "28px", consumers: [infoCardFile] },
@@ -101,6 +102,7 @@ export const CHOICE_SETTINGS: readonly ChoiceSetting[] = [
   { name: "--choice-button-soft-hover-bg", row: "C10", today: "color-mix(in oklab, hsl(var(--secondary)) 80%, transparent)", consumers: [buttonFile] },
   { name: "--choice-checkbox-radius", row: "C11", today: "28px", consumers: [checkboxFile] },
   { name: "--choice-modal-radius", row: "C12", today: "28px", consumers: [dialogFile, twoButtonModalLookFile] },
+  { name: "--choice-toast-card-radius", row: "C13", today: "0.5rem", consumers: [toasterFile] },
 ];
 
 export const NARROW_FOCUS_ATOM_SELECTORS: readonly string[] = [
