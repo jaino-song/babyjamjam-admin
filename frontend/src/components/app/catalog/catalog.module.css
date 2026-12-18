@@ -37,3 +37,51 @@
 .catalog-sample-body-card {
   inline-size: calc(320px*var(--glint-ui-scale,1));
 }
+
+.catalog-choices,
+.catalog-choice-row,
+.catalog-choice-facet {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.catalog-choices {
+  gap: calc(24px*var(--glint-ui-scale,1));
+}
+
+.catalog-choice-row {
+  gap: calc(12px*var(--glint-ui-scale,1));
+}
+
+.catalog-choice-facet {
+  gap: calc(8px*var(--glint-ui-scale,1));
+}
+
+.catalog-choice-cells,
+.catalog-choice-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: calc(16px*var(--glint-ui-scale,1));
+}
+
+.catalog-choice-cell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: calc(8px*var(--glint-ui-scale,1));
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.catalog-choice-label {
+  overflow-wrap: anywhere;
+}
+
+.catalog-choice-surface {
+  display: flex;
+  gap: calc(16px*var(--glint-ui-scale,1));
+  flex-wrap: wrap;
+  align-items: flex-start;
+  max-inline-size: 100%;
+}

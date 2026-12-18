@@ -2104,7 +2104,8 @@
         "exports": [
           "catalogSampleComponent",
           "CatalogSection",
-          "CatalogSample"
+          "CatalogSample",
+          "defineCatalogSample"
         ],
         "note": "Catalog-only. Desktop development component inventory."
       },
@@ -2114,7 +2115,8 @@
         "import": "@/components/app/catalog/inventory/InventoryButtons",
         "file": "frontend/src/components/app/catalog/inventory/InventoryButtons.tsx",
         "exports": [
-          "InventoryButtons"
+          "InventoryButtons",
+          "renderButtonSample"
         ],
         "note": "Catalog-only. Desktop development component inventory."
       },
@@ -2124,7 +2126,8 @@
         "import": "@/components/app/catalog/inventory/InventoryInputs",
         "file": "frontend/src/components/app/catalog/inventory/InventoryInputs.tsx",
         "exports": [
-          "InventoryInputs"
+          "InventoryInputs",
+          "renderInputSample"
         ],
         "note": "Catalog-only. Desktop development component inventory."
       },
@@ -2134,7 +2137,8 @@
         "import": "@/components/app/catalog/inventory/InventoryCards",
         "file": "frontend/src/components/app/catalog/inventory/InventoryCards.tsx",
         "exports": [
-          "InventoryCards"
+          "InventoryCards",
+          "renderCardSample"
         ],
         "note": "Catalog-only. Desktop development component inventory."
       },
@@ -2144,7 +2148,8 @@
         "import": "@/components/app/catalog/inventory/InventoryBadges",
         "file": "frontend/src/components/app/catalog/inventory/InventoryBadges.tsx",
         "exports": [
-          "InventoryBadges"
+          "InventoryBadges",
+          "renderBadgeSample"
         ],
         "note": "Catalog-only. Desktop development component inventory."
       },
@@ -2157,6 +2162,56 @@
           "InventoryToasts"
         ],
         "note": "Catalog-only. Desktop development component inventory."
+      },
+      {
+        "name": "CatalogChoices",
+        "import": "@/components/app/catalog/choices/CatalogChoices",
+        "file": "frontend/src/components/app/catalog/choices/CatalogChoices.tsx",
+        "layer": "organism",
+        "exports": [
+          "CatalogChoices"
+        ],
+        "note": "Catalog-only. Desktop catalog comparison rows."
+      },
+      {
+        "name": "ChoiceRow",
+        "import": "@/components/app/catalog/choices/ChoiceRow",
+        "file": "frontend/src/components/app/catalog/choices/ChoiceRow.tsx",
+        "layer": "organism",
+        "exports": [
+          "ChoiceRow"
+        ],
+        "note": "Catalog-only. Local comparison row with isolated facets."
+      },
+      {
+        "name": "ChoiceCell",
+        "import": "@/components/app/catalog/choices/ChoiceCell",
+        "file": "frontend/src/components/app/catalog/choices/ChoiceCell.tsx",
+        "layer": "organism",
+        "exports": [
+          "ChoiceCell"
+        ],
+        "note": "Catalog-only. Scoped candidate values and inventory twins."
+      },
+      {
+        "name": "ChoiceSamples",
+        "import": "@/components/app/catalog/choices/ChoiceSamples",
+        "file": "frontend/src/components/app/catalog/choices/ChoiceSamples.tsx",
+        "layer": "organism",
+        "exports": [
+          "renderChoiceSamples"
+        ],
+        "note": "Catalog-only. Desktop comparison sample selections."
+      },
+      {
+        "name": "PageChoiceSwitcher",
+        "import": "@/components/app/catalog/choices/PageChoiceSwitcher",
+        "file": "frontend/src/components/app/catalog/choices/PageChoiceSwitcher.tsx",
+        "layer": "organism",
+        "exports": [
+          "PageChoiceSwitcher"
+        ],
+        "note": "Catalog-only. Page-wide previews for portaled parts."
       }
     ],
     "mobile": [

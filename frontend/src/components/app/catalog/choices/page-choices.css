@@ -1,0 +1,24 @@
+html[data-choice-field-weight="400"] :is(input, textarea, select, [data-slot="select-trigger"], [data-slot="select-item"]) {
+  font-weight: 400;
+}
+
+html[data-choice-field-weight="500"] :is(
+  input,
+  textarea,
+  select:not(:has(> option[value=""]:checked)),
+  [data-slot="select-trigger"]:not([data-placeholder]),
+  [data-slot="select-item"]
+) {
+  font-weight: 500;
+}
+
+@media (pointer: coarse) {
+  html[data-choice-touch-text="16"] {
+    --choice-input-text-size: calc(16px / var(--glint-ui-text-scale, 1)) !important;
+    --choice-field-text-size: calc(16px / var(--glint-ui-text-scale, 1)) !important;
+    --choice-form-field-text-size: calc(16px / var(--glint-ui-text-scale, 1)) !important;
+    --choice-textarea-text-size: calc(16px / var(--glint-ui-text-scale, 1)) !important;
+    --choice-select-item-text-size: calc(16px / var(--glint-ui-text-scale, 1)) !important;
+    --choice-field-sm-text-size: calc(16px / var(--glint-ui-text-scale, 1)) !important;
+  }
+}

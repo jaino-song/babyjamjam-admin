@@ -1,6 +1,6 @@
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { CatalogSample, CatalogSection, catalogSampleComponent } from "../CatalogSection";
+import { CatalogSection, defineCatalogSample } from "../CatalogSection";
 import { catalogCopy } from "../catalog-sample-content";
 
 const variants = [
@@ -16,54 +16,61 @@ const widths = [
 ] as const;
 const importPath = "@/components/ui/button";
 
+const samples = new Map([
+  ...variants.flatMap((variant) => sizes.flatMap((size) => states.map((state) => defineCatalogSample({
+    sampleId: `button/ui-button/${variant}/${size}/${state}`,
+    label: `${variant} · ${size} · ${state}`,
+    importPath,
+    frame: "inline",
+    children: (base) => (
+      <Button
+        type="button"
+        variant={variant}
+        size={size}
+        disabled={state === "disabled"}
+        loading={state === "loading"}
+        loadingLabel={catalogCopy.loading}
+        aria-label={size === "icon" && state !== "loading" ? catalogCopy.add : undefined}
+        data-component={`${base}_control`}
+      >
+        {size === "icon" ? <Plus aria-hidden="true" /> : catalogCopy.save}
+      </Button>
+    ),
+  })))),
+  ...widths.map(({ name, prop }) => defineCatalogSample({
+    sampleId: `button/ui-button/positive.${name}/md/rest`,
+    label: `positive · md · width=${prop}`,
+    importPath,
+    frame: "card",
+    children: (base) => (
+      <Button type="button" variant="positive" size="md" width={prop} data-component={`${base}_control`}>
+        {catalogCopy.save}
+      </Button>
+    ),
+  })),
+  defineCatalogSample({
+    sampleId: "button/ui-button/link/default/as-child",
+    label: "link · asChild",
+    importPath,
+    frame: "inline",
+    children: (base) => (
+      <Button variant="link" asChild>
+        <a href="#catalog-inventory" data-component={`${base}_control`}>{catalogCopy.inventory}</a>
+      </Button>
+    ),
+  }),
+]);
+
+export function renderButtonSample(id: string, choiceBase?: string) {
+  const render = samples.get(id);
+  if (!render) throw new Error(`Unknown catalog sample ${id}`);
+  return render(choiceBase);
+}
+
 export function InventoryButtons() {
   return (
     <CatalogSection family="button">
-      {variants.flatMap((variant) => sizes.flatMap((size) => states.map((state) => {
-        const id = `button/ui-button/${variant}/${size}/${state}`;
-        return (
-          <CatalogSample key={id} sampleId={id} label={`${variant} · ${size} · ${state}`} importPath={importPath} frame="inline">
-            <Button
-              type="button"
-              variant={variant}
-              size={size}
-              disabled={state === "disabled"}
-              loading={state === "loading"}
-              loadingLabel={catalogCopy.loading}
-              aria-label={size === "icon" && state !== "loading" ? catalogCopy.add : undefined}
-              data-component={`${catalogSampleComponent(id)}_control`}
-            >
-              {size === "icon" ? <Plus aria-hidden="true" /> : catalogCopy.save}
-            </Button>
-          </CatalogSample>
-        );
-      })))}
-      {widths.map(({ name, prop }) => {
-        const id = `button/ui-button/positive.${name}/md/rest`;
-        return (
-          <CatalogSample key={id} sampleId={id} label={`positive · md · width=${prop}`} importPath={importPath} frame="card">
-            <Button
-              type="button"
-              variant="positive"
-              size="md"
-              width={prop}
-              data-component={`${catalogSampleComponent(id)}_control`}
-            >
-              {catalogCopy.save}
-            </Button>
-          </CatalogSample>
-        );
-      })}
-      <CatalogSample sampleId="button/ui-button/link/default/as-child" label="link · asChild" importPath={importPath} frame="inline">
-        <Button variant="link" asChild>
-          <a
-            href="#catalog-inventory"
-            data-component="desktop_catalog_page_inventory_buttons_ui-button_link-default-as-child_control"
-          >
-            {catalogCopy.inventory}
-          </a>
-        </Button>
-      </CatalogSample>
+      {Array.from(samples.keys(), (id) => renderButtonSample(id))}
     </CatalogSection>
   );
 }

@@ -13,7 +13,7 @@ import {
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { CardShell } from "@/components/ui/card-shell";
 import { SurfaceCard } from "@/components/ui/surface-card";
-import { CatalogSample, CatalogSection, catalogSampleComponent } from "../CatalogSection";
+import { CatalogSection, defineCatalogSample } from "../CatalogSection";
 import { catalogCopy as copy } from "../catalog-sample-content";
 
 const cardVariants = ["default", "v3"] as const;
@@ -40,7 +40,7 @@ const statSamples: Array<{
   { variant: "default.interactive", state: "disabled", props: { interactive: true, disabled: true } },
 ];
 
-function CardSample({
+function defineCardSample({
   component, variant = "-", state = "rest", importPath, choiceKind, children,
 }: {
   component: string; variant?: string; state?: string; importPath: string; choiceKind?: string;
@@ -49,11 +49,7 @@ function CardSample({
   const id = `card/${component}/${variant}/-/${state}`;
   const label = [component.replace(/^(ui|v3)-/, ""), variant, state]
     .filter((part) => part !== "-").join(" · ");
-  return (
-    <CatalogSample sampleId={id} label={label} importPath={importPath} frame="card" choiceKind={choiceKind}>
-      {children(catalogSampleComponent(id))}
-    </CatalogSample>
-  );
+  return defineCatalogSample({ sampleId: id, label, importPath, frame: "card", choiceKind, children });
 }
 
 function DismissibleAlert({ base }: { base: string }) {
@@ -68,135 +64,147 @@ function DismissibleAlert({ base }: { base: string }) {
   );
 }
 
+const samples = new Map([
+  ...cardVariants.map((variant) => (
+    defineCardSample({
+      component: "ui-card", variant, importPath: "@/components/ui/card", choiceKind: "content-card",
+      children: (base) => (
+        <Card data-component={`${base}_surface`} variant={variant}>
+          <CardHeader data-component={`${base}_surface_header`} variant={variant}>
+            <CardTitle data-component={`${base}_surface_header_title`}>{copy.cardTitle}</CardTitle>
+            <CardDescription>{copy.cardDescription}</CardDescription>
+          </CardHeader>
+          <CardContent data-component={`${base}_surface_content`}>{copy.notesValue}</CardContent>
+        </Card>
+      ),
+    })
+  )),
+  ...([
+    ["default", "rest", true],
+    ["default", "static", false],
+    ["v3", "rest", true],
+  ] as const).map(([variant, state, animated]) => (
+    defineCardSample({
+      component: "ui-card-shell", variant, state, importPath: "@/components/ui/card-shell", choiceKind: "content-card",
+      children: (base) => (
+        <CardShell data-component={`${base}_surface`} variant={variant} animated={animated}>
+          {copy.cardDescription}
+        </CardShell>
+      ),
+    })
+  )),
+  ...[true, false].map((animated) => (
+    defineCardSample({
+      component: "ui-surface-card", state: animated ? "rest" : "static", importPath: "@/components/ui/surface-card", choiceKind: "content-card",
+      children: (base) => (
+        <SurfaceCard
+          data-component={`${base}_surface`}
+          dataComponents={{ card: `${base}_surface` }}
+          title={copy.cardTitle}
+          subtitle={copy.cardDescription}
+          animated={animated}
+        >
+          {copy.notesValue}
+        </SurfaceCard>
+      ),
+    })
+  )),
+  ...contentVariants.map((variant) => (
+    defineCardSample({
+      component: "ui-app-content-card", variant, importPath: "@/components/ui/app-surface", choiceKind: variant === "default" ? "content-card" : undefined,
+      children: (base) => (
+        <AppContentCard data-component={`${base}_surface`} title={copy.cardTitle} description={copy.cardDescription} variant={variant}>
+          {copy.notesValue}
+        </AppContentCard>
+      ),
+    })
+  )),
+  defineCardSample({
+    component: "ui-app-content-card", variant: "default.eyebrow", importPath: "@/components/ui/app-surface", choiceKind: "content-card",
+    children: (base) => (
+      <AppContentCard data-component={`${base}_surface`} title={copy.cardTitle} titleVariant="eyebrow">
+        {copy.notesValue}
+      </AppContentCard>
+    ),
+  }),
+  ...bodyCards.map(([variant, className]) => (
+    defineCardSample({
+      component: "ui-app-content-card", variant, importPath: "@/components/ui/app-surface",
+      children: (base) => (
+        <AppContentCard data-component={`${base}_surface`} variant="muted" title={copy.cardTitle}>
+          <div data-component={`${base}_surface_body_card`} className={className}>{copy.notesValue}</div>
+        </AppContentCard>
+      ),
+    })
+  )),
+  defineCardSample({
+    component: "v3-info-card", importPath: "@/components/app/v3/InfoCard", choiceKind: "content-card",
+    children: (base) => (
+      <InfoCard data-component={`${base}_surface`} title={copy.cardTitle} description={copy.cardDescription}>
+        {copy.notesValue}
+      </InfoCard>
+    ),
+  }),
+  defineCardSample({
+    component: "v3-form-card", importPath: "@/components/app/v3/FormCard",
+    children: (base) => (
+      <FormCard data-component={`${base}_surface`} title={copy.cardTitle} description={copy.cardDescription}>
+        {copy.notesValue}
+      </FormCard>
+    ),
+  }),
+  ...statSamples.map(({ variant, state, props }) => (
+    defineCardSample({
+      component: "v3-stat-mini", variant, state, importPath: "@/components/app/v3/StatMini",
+      children: (base) => (
+        <StatMini
+          data-component={`${base}_tile`}
+          icon={CalendarDays}
+          value={copy.statValue}
+          label={copy.statLabel}
+          counter={copy.statCounter}
+          {...props}
+        />
+      ),
+    })
+  )),
+  ...DEFAULT_QUICK_ACTION_COLORS.map((color, index) => (
+    defineCardSample({
+      component: "v3-quick-action-button", variant: `color-${index}`, importPath: "@/components/app/v3/QuickActionButton",
+      children: () => <QuickActionButton href="#catalog-inventory" label={copy.quickAction} icon={CalendarDays} color={color} />,
+    })
+  )),
+  defineCardSample({
+    component: "v3-quick-action-button", variant: "color-0", state: "animated", importPath: "@/components/app/v3/QuickActionButton",
+    children: () => <QuickActionButton href="#catalog-inventory" label={copy.quickAction} icon={CalendarDays} animationDelay={0.1} />,
+  }),
+  ...alertVariants.map((variant) => (
+    defineCardSample({
+      component: "ui-alert", variant, importPath: "@/components/ui/alert",
+      children: (base) => (
+        <Alert data-component={`${base}_surface`} variant={variant}>
+          <AlertTitle>{copy.alert}</AlertTitle>
+          <AlertDescription>{copy.cardDescription}</AlertDescription>
+        </Alert>
+      ),
+    })
+  )),
+  defineCardSample({
+    component: "ui-alert", variant: "default", state: "dismissible", importPath: "@/components/ui/alert",
+    children: (base) => <DismissibleAlert base={base} />,
+  }),
+]);
+
+export function renderCardSample(id: string, choiceBase?: string) {
+  const render = samples.get(id);
+  if (!render) throw new Error(`Unknown catalog sample ${id}`);
+  return render(choiceBase);
+}
+
 export function InventoryCards() {
   return (
     <CatalogSection family="card">
-      {cardVariants.map((variant) => (
-        <CardSample key={variant} component="ui-card" variant={variant} importPath="@/components/ui/card" choiceKind="content-card">
-          {(base) => (
-            <Card data-component={`${base}_surface`} variant={variant}>
-              <CardHeader data-component={`${base}_surface_header`} variant={variant}>
-                <CardTitle data-component={`${base}_surface_header_title`}>{copy.cardTitle}</CardTitle>
-                <CardDescription>{copy.cardDescription}</CardDescription>
-              </CardHeader>
-              <CardContent data-component={`${base}_surface_content`}>{copy.notesValue}</CardContent>
-            </Card>
-          )}
-        </CardSample>
-      ))}
-      {([
-        ["default", "rest", true],
-        ["default", "static", false],
-        ["v3", "rest", true],
-      ] as const).map(([variant, state, animated]) => (
-        <CardSample key={`shell-${variant}-${state}`} component="ui-card-shell" variant={variant} state={state} importPath="@/components/ui/card-shell" choiceKind="content-card">
-          {(base) => (
-            <CardShell data-component={`${base}_surface`} variant={variant} animated={animated}>
-              {copy.cardDescription}
-            </CardShell>
-          )}
-        </CardSample>
-      ))}
-      {[true, false].map((animated) => (
-        <CardSample key={String(animated)} component="ui-surface-card" state={animated ? "rest" : "static"} importPath="@/components/ui/surface-card" choiceKind="content-card">
-          {(base) => (
-            <SurfaceCard
-              data-component={`${base}_surface`}
-              dataComponents={{ card: `${base}_surface` }}
-              title={copy.cardTitle}
-              subtitle={copy.cardDescription}
-              animated={animated}
-            >
-              {copy.notesValue}
-            </SurfaceCard>
-          )}
-        </CardSample>
-      ))}
-      {contentVariants.map((variant) => (
-        <CardSample
-          key={variant}
-          component="ui-app-content-card"
-          variant={variant}
-          importPath="@/components/ui/app-surface"
-          choiceKind={variant === "default" ? "content-card" : undefined}
-        >
-          {(base) => (
-            <AppContentCard data-component={`${base}_surface`} title={copy.cardTitle} description={copy.cardDescription} variant={variant}>
-              {copy.notesValue}
-            </AppContentCard>
-          )}
-        </CardSample>
-      ))}
-      <CardSample component="ui-app-content-card" variant="default.eyebrow" importPath="@/components/ui/app-surface" choiceKind="content-card">
-        {(base) => (
-          <AppContentCard data-component={`${base}_surface`} title={copy.cardTitle} titleVariant="eyebrow">
-            {copy.notesValue}
-          </AppContentCard>
-        )}
-      </CardSample>
-      {bodyCards.map(([variant, className]) => (
-        <CardSample key={variant} component="ui-app-content-card" variant={variant} importPath="@/components/ui/app-surface">
-          {(base) => (
-            <AppContentCard data-component={`${base}_surface`} variant="muted" title={copy.cardTitle}>
-              <div data-component={`${base}_surface_body_card`} className={className}>{copy.notesValue}</div>
-            </AppContentCard>
-          )}
-        </CardSample>
-      ))}
-      <CardSample component="v3-info-card" importPath="@/components/app/v3/InfoCard" choiceKind="content-card">
-        {(base) => (
-          <InfoCard data-component={`${base}_surface`} title={copy.cardTitle} description={copy.cardDescription}>
-            {copy.notesValue}
-          </InfoCard>
-        )}
-      </CardSample>
-      <CardSample component="v3-form-card" importPath="@/components/app/v3/FormCard">
-        {(base) => (
-          <FormCard data-component={`${base}_surface`} title={copy.cardTitle} description={copy.cardDescription}>
-            {copy.notesValue}
-          </FormCard>
-        )}
-      </CardSample>
-      {statSamples.map(({ variant, state, props }) => (
-        <CardSample key={`stat-${variant}-${state}`} component="v3-stat-mini" variant={variant} state={state} importPath="@/components/app/v3/StatMini">
-          {(base) => (
-            <StatMini
-              data-component={`${base}_tile`}
-              icon={CalendarDays}
-              value={copy.statValue}
-              label={copy.statLabel}
-              counter={copy.statCounter}
-              {...props}
-            />
-          )}
-        </CardSample>
-      ))}
-      {DEFAULT_QUICK_ACTION_COLORS.map((color, index) => (
-        <CardSample
-          key={color.bg}
-          component="v3-quick-action-button"
-          variant={`color-${index}`}
-          importPath="@/components/app/v3/QuickActionButton"
-        >
-          {() => <QuickActionButton href="#catalog-inventory" label={copy.quickAction} icon={CalendarDays} color={color} />}
-        </CardSample>
-      ))}
-      <CardSample component="v3-quick-action-button" variant="color-0" state="animated" importPath="@/components/app/v3/QuickActionButton">
-        {() => <QuickActionButton href="#catalog-inventory" label={copy.quickAction} icon={CalendarDays} animationDelay={0.1} />}
-      </CardSample>
-      {alertVariants.map((variant) => (
-        <CardSample key={variant} component="ui-alert" variant={variant} importPath="@/components/ui/alert">
-          {(base) => (
-            <Alert data-component={`${base}_surface`} variant={variant}>
-              <AlertTitle>{copy.alert}</AlertTitle>
-              <AlertDescription>{copy.cardDescription}</AlertDescription>
-            </Alert>
-          )}
-        </CardSample>
-      ))}
-      <CardSample component="ui-alert" variant="default" state="dismissible" importPath="@/components/ui/alert">
-        {(base) => <DismissibleAlert base={base} />}
-      </CardSample>
+      {Array.from(samples.keys(), (id) => renderCardSample(id))}
     </CatalogSection>
   );
 }

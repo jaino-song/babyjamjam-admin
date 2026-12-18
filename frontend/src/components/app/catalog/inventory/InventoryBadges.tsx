@@ -3,7 +3,7 @@ import { StatusBadge, StatusPill } from "@/components/app/ui/status-badge";
 import { TagPill } from "@/components/app/ui/tag-pill";
 import { StatusBadge as LegacyStatusBadge } from "@/components/app/v3/StatusBadge";
 import { Badge } from "@/components/ui/badge";
-import { CatalogSample, CatalogSection, catalogSampleComponent } from "../CatalogSection";
+import { CatalogSection, defineCatalogSample } from "../CatalogSection";
 import { catalogCopy as copy } from "../catalog-sample-content";
 
 const badgeVariants = [
@@ -25,59 +25,82 @@ const tagVariants = ["amber", "emerald", "sky", "cyan", "indigo", "neutral"] as 
 const sizes = ["default", "sm", "lg"] as const;
 const statusPath = "@/components/app/ui/status-badge";
 
+const samples = new Map([
+  ...statusVariants.flatMap((variant) => sizes.flatMap((size) => {
+    const slug = variant.replaceAll("_", "-");
+    const legacySamples = size === "sm"
+      ? legacyStatuses.filter(([status]) => (
+          status === "rejected_by_reviewer" ? variant === status : getDefaultClientBadgeStatusToken(status).variant === variant
+        ))
+      : [];
+    return [
+      defineCatalogSample({
+        sampleId: `badge/app-ui-status-badge/${slug}/${size}/rest`,
+        label: `StatusBadge · ${variant} · ${size}`,
+        importPath: statusPath,
+        frame: "inline",
+        children: (base) => <StatusBadge variant={variant} size={size} data-component={`${base}_badge`}>{copy.badge}</StatusBadge>,
+      }),
+      defineCatalogSample({
+        sampleId: `badge/app-ui-status-pill/${slug}/${size}/rest`,
+        label: `StatusPill · ${variant} · ${size}`,
+        importPath: statusPath,
+        frame: "inline",
+        children: (base) => <StatusPill variant={variant} size={size} data-component={`${base}_badge`}>{copy.badge}</StatusPill>,
+      }),
+      ...legacySamples.map(([status, legacySlug]) => defineCatalogSample({
+        sampleId: `badge/v3-status-badge/${legacySlug}/sm/rest`,
+        label: `StatusBadge · ${status} · sm`,
+        importPath: "@/components/app/v3/StatusBadge",
+        frame: "inline",
+        children: () => <LegacyStatusBadge status={status} />,
+      })),
+    ];
+  })),
+  ...tagVariants.flatMap((variant) => sizes.map((size) => defineCatalogSample({
+    sampleId: `badge/app-ui-tag-pill/${variant}/${size}/rest`,
+    label: `TagPill · ${variant} · ${size}`,
+    importPath: "@/components/app/ui/tag-pill",
+    frame: "inline",
+    children: (base) => <TagPill variant={variant} size={size} data-component={`${base}_badge`}>{copy.badge}</TagPill>,
+  }))),
+  ...badgeVariants.map((variant) => defineCatalogSample({
+    sampleId: `badge/ui-badge/${variant}/-/rest`,
+    label: `Badge · ${variant}`,
+    importPath: "@/components/ui/badge",
+    frame: "inline",
+    children: (base) => <Badge variant={variant} data-component={`${base}_badge`}>{copy.badge}</Badge>,
+  })),
+  defineCatalogSample({
+    sampleId: "badge/ui-badge/default/-/error",
+    label: "Badge · aria-invalid",
+    importPath: "@/components/ui/badge",
+    frame: "inline",
+    children: (base) => <Badge aria-invalid="true" data-component={`${base}_badge`}>{copy.badge}</Badge>,
+  }),
+  defineCatalogSample({
+    sampleId: "badge/ui-badge/link/-/as-child",
+    label: "Badge · link · asChild",
+    importPath: "@/components/ui/badge",
+    frame: "inline",
+    children: (base) => (
+      <Badge variant="link" asChild>
+        <a href="#catalog-inventory" data-component={`${base}_badge`}>{copy.badge}</a>
+      </Badge>
+    ),
+  }),
+]);
+
+export function renderBadgeSample(id: string, choiceBase?: string) {
+  const render = samples.get(id);
+  if (!render) throw new Error(`Unknown catalog sample ${id}`);
+  return render(choiceBase);
+}
+
 export function InventoryBadges() {
   return (
     <CatalogSection family="badge">
-      {statusVariants.flatMap((variant) => sizes.flatMap((size) => {
-        const slug = variant.replaceAll("_", "-");
-        const badgeId = `badge/app-ui-status-badge/${slug}/${size}/rest`;
-        const pillId = `badge/app-ui-status-pill/${slug}/${size}/rest`;
-        const legacySamples = size === "sm"
-          ? legacyStatuses.filter(([status]) => (
-              status === "rejected_by_reviewer" ? variant === status : getDefaultClientBadgeStatusToken(status).variant === variant
-            ))
-          : [];
-        return [
-          <CatalogSample key={badgeId} sampleId={badgeId} label={`StatusBadge · ${variant} · ${size}`} importPath={statusPath} frame="inline">
-            <StatusBadge variant={variant} size={size} data-component={`${catalogSampleComponent(badgeId)}_badge`}>{copy.badge}</StatusBadge>
-          </CatalogSample>,
-          <CatalogSample key={pillId} sampleId={pillId} label={`StatusPill · ${variant} · ${size}`} importPath={statusPath} frame="inline">
-            <StatusPill variant={variant} size={size} data-component={`${catalogSampleComponent(pillId)}_badge`}>{copy.badge}</StatusPill>
-          </CatalogSample>,
-          ...legacySamples.map(([status, slug]) => {
-            const id = `badge/v3-status-badge/${slug}/sm/rest`;
-            return (
-              <CatalogSample key={id} sampleId={id} label={`StatusBadge · ${status} · sm`} importPath="@/components/app/v3/StatusBadge" frame="inline">
-                <LegacyStatusBadge status={status} />
-              </CatalogSample>
-            );
-          }),
-        ];
-      }))}
-      {tagVariants.flatMap((variant) => sizes.map((size) => {
-        const id = `badge/app-ui-tag-pill/${variant}/${size}/rest`;
-        return (
-          <CatalogSample key={id} sampleId={id} label={`TagPill · ${variant} · ${size}`} importPath="@/components/app/ui/tag-pill" frame="inline">
-            <TagPill variant={variant} size={size} data-component={`${catalogSampleComponent(id)}_badge`}>{copy.badge}</TagPill>
-          </CatalogSample>
-        );
-      }))}
-      {badgeVariants.map((variant) => {
-        const id = `badge/ui-badge/${variant}/-/rest`;
-        return (
-          <CatalogSample key={id} sampleId={id} label={`Badge · ${variant}`} importPath="@/components/ui/badge" frame="inline">
-            <Badge variant={variant} data-component={`${catalogSampleComponent(id)}_badge`}>{copy.badge}</Badge>
-          </CatalogSample>
-        );
-      })}
-      <CatalogSample sampleId="badge/ui-badge/default/-/error" label="Badge · aria-invalid" importPath="@/components/ui/badge" frame="inline">
-        <Badge aria-invalid="true" data-component="desktop_catalog_page_inventory_badges_ui-badge_default-error_badge">{copy.badge}</Badge>
-      </CatalogSample>
-      <CatalogSample sampleId="badge/ui-badge/link/-/as-child" label="Badge · link · asChild" importPath="@/components/ui/badge" frame="inline">
-        <Badge variant="link" asChild>
-          <a href="#catalog-inventory" data-component="desktop_catalog_page_inventory_badges_ui-badge_link-as-child_badge">{copy.badge}</a>
-        </Badge>
-      </CatalogSample>
+      {Array.from(samples.keys(), (id) => renderBadgeSample(id))}
     </CatalogSection>
   );
 }

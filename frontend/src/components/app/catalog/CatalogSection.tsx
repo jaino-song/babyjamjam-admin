@@ -13,10 +13,11 @@ const sectionComponents: Record<Family, string> = {
   toast: "desktop_catalog_page_inventory_toasts",
 };
 
-export function catalogSampleComponent(sampleId: string) {
+export function catalogSampleComponent(sampleId: string, choiceBase?: string) {
   const [family, component, variant, size, state] = sampleId.split("/");
   const descriptor = [variant, size, state].filter((part) => part !== "-").join("-").replaceAll(".", "-");
-  return `${sectionComponents[family as Family]}_${component}_${descriptor}`;
+  const base = choiceBase ?? sectionComponents[family as Family];
+  return `${base}_${component}_${descriptor}`;
 }
 
 export function CatalogSection({ family, children }: { family: Family; children: ReactNode }) {
@@ -47,13 +48,14 @@ interface CatalogSampleProps {
   importPath: string;
   frame: "inline" | "card";
   choiceKind?: string;
+  choiceBase?: string;
   children: ReactNode;
 }
 
-export function CatalogSample({ sampleId, label, importPath, frame, choiceKind, children }: CatalogSampleProps) {
+export function CatalogSample({ sampleId, label, importPath, frame, choiceKind, choiceBase, children }: CatalogSampleProps) {
   return (
     <div
-      data-component={catalogSampleComponent(sampleId)}
+      data-component={catalogSampleComponent(sampleId, choiceBase)}
       data-slot="catalog-sample"
       data-source-component="CatalogSample"
       data-catalog-sample={sampleId}
@@ -71,4 +73,16 @@ export function CatalogSample({ sampleId, label, importPath, frame, choiceKind, 
       <code className="text-caption break-all">{importPath}</code>
     </div>
   );
+}
+
+type SampleDefinition = Omit<CatalogSampleProps, "children" | "choiceBase"> & {
+  children: (base: string) => ReactNode;
+};
+
+export function defineCatalogSample({ children, ...props }: SampleDefinition) {
+  return [props.sampleId, (choiceBase?: string) => (
+    <CatalogSample key={props.sampleId} {...props} choiceBase={choiceBase}>
+      {children(catalogSampleComponent(props.sampleId, choiceBase))}
+    </CatalogSample>
+  )] as const;
 }
