@@ -1,0 +1,38 @@
+.catalog-layout {
+  display: grid;
+  align-content: start;
+  gap: 28px;
+}
+
+.catalog-inventory {
+  display: grid;
+  gap: 24px;
+}
+
+.catalog-readout-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.catalog-section {
+  display: grid;
+  gap: 12px;
+}
+
+.catalog-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.catalog-sample {
+  display: grid;
+  gap: 4px;
+  max-inline-size: 100%;
+}
+
+.catalog-sample-body-card {
+  inline-size: 320px;
+}

@@ -3324,6 +3324,88 @@
         "requiredFor": [
           "caution symbol shown in place of a status badge in list rows"
         ]
+      },
+      {
+        "name": "CatalogReadout",
+        "layer": "organism",
+        "import": "@/components/app/catalog/CatalogReadout",
+        "file": "mobile/src/components/app/catalog/CatalogReadout.tsx",
+        "exports": [
+          "CatalogReadout"
+        ],
+        "note": "Catalog-only. Mobile development component inventory."
+      },
+      {
+        "name": "CatalogSection",
+        "layer": "organism",
+        "import": "@/components/app/catalog/CatalogSection",
+        "file": "mobile/src/components/app/catalog/CatalogSection.tsx",
+        "exports": [
+          "catalogSampleComponent",
+          "CatalogSection",
+          "CatalogSample"
+        ],
+        "note": "Catalog-only. Mobile development component inventory."
+      },
+      {
+        "name": "MobileCatalog",
+        "layer": "organism",
+        "import": "@/components/app/catalog/MobileCatalog",
+        "file": "mobile/src/components/app/catalog/MobileCatalog.tsx",
+        "exports": [
+          "MobileCatalog"
+        ],
+        "note": "Catalog-only. Mobile development component inventory."
+      },
+      {
+        "name": "InventoryBadges",
+        "layer": "organism",
+        "import": "@/components/app/catalog/inventory/InventoryBadges",
+        "file": "mobile/src/components/app/catalog/inventory/InventoryBadges.tsx",
+        "exports": [
+          "InventoryBadges"
+        ],
+        "note": "Catalog-only. Mobile development component inventory."
+      },
+      {
+        "name": "InventoryButtons",
+        "layer": "organism",
+        "import": "@/components/app/catalog/inventory/InventoryButtons",
+        "file": "mobile/src/components/app/catalog/inventory/InventoryButtons.tsx",
+        "exports": [
+          "InventoryButtons"
+        ],
+        "note": "Catalog-only. Mobile development component inventory."
+      },
+      {
+        "name": "InventoryCards",
+        "layer": "organism",
+        "import": "@/components/app/catalog/inventory/InventoryCards",
+        "file": "mobile/src/components/app/catalog/inventory/InventoryCards.tsx",
+        "exports": [
+          "InventoryCards"
+        ],
+        "note": "Catalog-only. Mobile development component inventory."
+      },
+      {
+        "name": "InventoryInputs",
+        "layer": "organism",
+        "import": "@/components/app/catalog/inventory/InventoryInputs",
+        "file": "mobile/src/components/app/catalog/inventory/InventoryInputs.tsx",
+        "exports": [
+          "InventoryInputs"
+        ],
+        "note": "Catalog-only. Mobile development component inventory."
+      },
+      {
+        "name": "InventoryToasts",
+        "layer": "organism",
+        "import": "@/components/app/catalog/inventory/InventoryToasts",
+        "file": "mobile/src/components/app/catalog/inventory/InventoryToasts.tsx",
+        "exports": [
+          "InventoryToasts"
+        ],
+        "note": "Catalog-only. Mobile development component inventory."
       }
     ]
   }
