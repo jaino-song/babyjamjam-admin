@@ -9,6 +9,7 @@
 - **Settings.** Each fixed value that a part-1 row changes and today's classes already set becomes a `--choice-*` custom property in the app's `globals.css` `:root`, holding today's unscaled value. The component reads it. The recorder proves every screen still computes the same.
 - **Cells.** A part-1 cell overrides settings for its subtree with inline custom properties. A look no setting can reach is drawn by the catalog's own CSS under a `data-choice-*` attribute on the cell ("Drawn looks", D3). Rows that reach portaled parts use a page-level switcher, which puts the same values and attributes on `<html>`.
 - **Toasts.** Each `Toaster` learns the other app's look behind a small look store. Today's look stays the default.
+- **Demo pages.** Under `/catalog/demo`, a few realistic screens built from the real components this work touches, with static content. A choice bar applies any row's candidates to them, so a pick can be judged in context (D11).
 
 **Tech stack:** Next.js 16 app router (client components, `notFound()`, `next/font/local`), Tailwind CSS 4.2.1 (arbitrary values, `(--var)` syntax, type hints such as `length:`), tailwind-merge 3.5 through `cn()`, React 19 `useSyncExternalStore`, jest/jsdom, Node gate scripts, Playwright Chromium for the recorder.
 
@@ -18,16 +19,17 @@
 
 | # | Decision | Effect you will see |
 |---|---|---|
-| D1 | Order: recorder (T0) → inventory (U1 desktop, U2 mobile) → the recorder's catalog self-test (R1) → settings (U3 desktop, U4 mobile) → toaster looks (U5) → part 1 (U6 desktop, U7 mobile). | Part 2 appears first and part 1 last. Every unit is checked against its base, recorded right before it. |
+| D1 | Order: recorder (T0) → inventory (U1 desktop, U2 mobile) → the recorder's catalog self-test (R1) → settings (U3 desktop, U4 mobile) → toaster looks (U5) → part 1 (U6 desktop, U7 mobile) → demo pages (U8 desktop, U9 mobile). | Part 2 appears first, then part 1, and the demo pages last. Every unit is checked against its base, recorded right before it. |
 | D2 | One setting per component kind and property, split wherever today's values differ (see "Settings" below). Its default is exactly what today's class emits, read from the built CSS. | Nothing changes on any screen until a cell or the switcher overrides a setting. |
 | D3 | **Shared code gains no class and no CSS declaration.** A setting only replaces a value that today's class or redesign rule already sets, in the state where it sets it. One exception: desktop's outline and neutral buttons get their own border-width class reading their setting, because their 2px comes from the shared base `border-2`. The catalog's own CSS draws everything else a candidate needs, under a `data-choice-*` attribute ("Drawn looks" lists each one): <ul><li>a property a kind doesn't set today, such as a border on mobile's InfoCard or medium weight on desktop inputs;</li><li>a state look a kind lacks, such as a disabled or error fill;</li><li>a media query (C6 touch text) and C8's focus looks.</li></ul> Where most kinds in a facet can't take a setting, the facet is drawn whole: C2's surface, C6's weight and C8. **This narrows the spec's Settings section**, which has every changed property read a setting. The reason: a new base, `disabled:`, `aria-invalid:` or `focus-visible:` class would override call-site and error styles on screens the recorder doesn't visit. Stage 2 builds a picked drawn look into the components as a deliberate visible change. The catalog CSS is only a preview. | Real screens can't change through a new class. Each cell's label says which of its looks the catalog draws. |
 | D4 | C5 (field and dropdown corners), C6 (field text), C12 (modal corners) and C13 (toasts) are page-level rows, because each reaches a part that renders in a portal: dropdowns, select rows, dialogs, toasts. The switcher applies one candidate of a row to the whole catalog page, part 2 included, until you pick "today" again or leave the page. Cell rows don't reach portaled parts. A dropdown opened from a C14, C15 or C16 cell shows today's look, and those cells say so. | The switcher always shows which candidate is active. |
 | D5 | C7's disabled opacity covers text fields, selects, textareas, checkboxes and switches. Its gray fill covers text fields, selects and textareas. Its error looks cover the fields with an error state today: inputs (the `error` prop), desktop form text inputs, select boxes (`aria-invalid`) and mobile's InputField. Buttons keep 50% disabled opacity in every candidate. | Buttons don't change in the C7 cells. Checkboxes and switches change only their disabled opacity. |
 | D6 | C4: icon buttons keep 32px with the 44px touch area in every candidate. | Icon buttons look the same in all C4 cells. |
-| D7 | C15 adds a catalog-only instance of the bundled `Pretendard.woff2`: preload off, its full weight range `45 930`, exposed as `--font-pretendard-catalog`. The five `font-[Pretendard]` fields inside atoms (`input.tsx` ×2, `textarea.tsx`, `form-section.tsx` ×2) keep their class, and C15's body candidates are a drawn look ("Drawn looks"). tailwind-merge files `font-[Pretendard]` under font weight, so a later `font-normal` or `font-medium` in the same `cn()` drops it at some call sites (select triggers, both autocompletes, `FormTextInput`, `FormNativeSelect`), and a setting-backed `font-(family-name:…)` class would survive there and change their font (U3 review, 2026-12-18). The other three (the template variable editor ×2 and the client registration page) wait for stage 2. The range is read from the font's `fvar` table: `node ~/.local/state/dev-guru-briefs/design-tokens-phase3/fvar-read.cjs <font>` prints `wght min 45 default 400 max 930` for both apps' copies, which are byte-identical. | Only the font cells change. No other page loads the second instance. |
+| D7 | C15 adds a catalog-only instance of the bundled `Pretendard.woff2`: preload off, its full weight range `45 930`, exposed as `--font-pretendard-catalog`. The five `font-[Pretendard]` fields inside atoms (`input.tsx` ×2, `textarea.tsx`, `form-section.tsx` ×2) keep their class, and C15's body candidates are a drawn look ("Drawn looks"). tailwind-merge files `font-[Pretendard]` under font weight, so a later `font-normal` or `font-medium` in the same `cn()` drops it at some call sites (select triggers, both autocompletes, `FormTextInput`, `FormNativeSelect`), and a setting-backed `font-(family-name:…)` class would survive there and change their font (U3 review, 2026-12-18). The other three (the template variable editor ×2 and the client registration page) wait for stage 2. The range is read from the font's `fvar` table: `node ~/.local/state/dev-guru-briefs/design-tokens-phase3/fvar-read.cjs <font>` prints `wght min 45 default 400 max 930` for both apps' copies, which are byte-identical. | Only the font cells change. No other page loads the second instance, apart from the demo pages (D11). |
 | D8 | C14 cells apply "stop shrinking at min(design size, F)" to the whole text ladder inside the cell: Tailwind `--text-*`, the role text tokens with their px line heights, and every text setting except a line height held as a ratio, such as `calc(1 / 0.75)`, which follows the floored size already. The cells hold only atoms whose text sizes all come from that ladder; an atom with a fixed size, such as StatusBadge `lg`, waits for stage 2. | Resizing the window shows text in those cells stop at F. |
 | D9 | The zero-change proof is a recorder outside the repo, written and run by Main. For each unit it records the base and the candidate back to back and compares computed styles at rest, on hover, on keyboard focus and with a touch pointer, with no cap on elements. A screen is recorded only once it shows it has loaded, so two error or loading screens can't pass as identical. <ul><li>Desktop at 1280 and 1600, and at 1280 with a touch pointer: `/catalog` part 2, the clients list, a client detail panel, settings, messages, the notifications dialog and `/forgot-password`.</li><li>Mobile at 390: `/catalog` part 2, the clients list, a client detail sheet and the employees list (redesign cards).</li><li>Toasts are recorded from part 2's buttons, which fire the real global `Toaster`. Select dropdowns and dialogs are recorded open, from part 2's openers.</li></ul> | Each unit comes with a diff report. "Identical" is the pass. |
 | D10 | Route: direct subagents, as in Phases 1–2. One `codex-worker` per unit plus a `claude-reviewer` review, then a two-lane phase audit. Units merge into the PR #1119 branch, and nothing merges to `dev`. The alternative is dev-guru. | — |
+| D11 | **Demo pages** (operator request, 2026-12-18: "create multi pages of demo with real components that will change because this design system refactoring"; shape confirmed the same day). Each app gets four pages under `/catalog/demo`, with the same production 404 as `/catalog`: a list, a detail panel (a sheet on mobile), a form, and dialogs with toasts. They are built from the real components U3, U4 and U5 changed, with static invented content and no API calls. A choice bar offers every row's candidates, not only the page rows the operator confirmed: <ul><li>settings go on `<html>`, so they reach the whole window: the sidebar and header, dialogs, dropdowns and toasts;</li><li>a cell row's drawn look and C15's font apply inside the page content only, as in a cell (D4); C6's drawn weight and touch looks, like every page row, go on `<html>`;</li><li>a page row takes one candidate at a time, as in part 1; cell rows combine, with the rules in Task U8;</li><li>picks hold while moving between demo pages and reset on leaving them or reloading.</li></ul> The bar says all of this. | You open `/catalog/demo/list`, pick candidates in the bar, and see them on whole screens. No other screen changes. |
 
 ## Global Constraints
 
@@ -50,10 +52,10 @@
   - So a setting never reads a variable that a subtree overrides, because it would ignore the override. Today that is `--v3-selectable-border`, set inline by `AnimatedSlotList.tsx:181,228`; the classes that read it stay.
 - **Gate.** U3 adds `{ name: "--choice-*", reason: "Phase 3 catalog choice; stage 2 removes" }` to `APP_DIVERGENCE_ALLOWLIST`. Check 3 needs no change: setting-backed classes carry no fixed px or rem (`desktopUtility`, `design-token-parity-gate.mjs:630`), and the recorder catches a missing scale factor.
 - **Scale variable names.** Check 3 scans tests too. Desktop code names a `--glint-ui-*` variable only inside `var(…)` or in a literal `getPropertyValue("--glint-ui-…")`. Mobile files never contain `--glint-ui-` or `--v3-ui-scale`, comments and tests included.
-- **Catalog code** lives in `components/app/catalog/` of each app and is imported only by the `/catalog` route (U1/U2 add a test). Tests that read a catalog registry live in the catalog's `__tests__/`.
+- **Catalog code** lives in `components/app/catalog/` of each app and is imported only by the `/catalog` routes, `/catalog/demo/*` included (U1/U2 add a test). Tests that read a catalog registry live in the catalog's `__tests__/`.
   - `data-component` values start with `desktop_catalog_` or `mobile_catalog_`.
   - Manifest entries, one per component file (`.tsx` outside `__tests__/`), use `"layer": "organism"` and a `note` that starts "Catalog-only."
-- **Sample content:** static Korean text from one file per app (`catalog-sample-content.ts`). Invented names only, no contact values, no API calls.
+- **Sample content:** static Korean text from one file per app (`catalog-sample-content.ts`), and `catalog/demo/demo-content.ts` for the demo pages. Invented names only, no API calls, and no contact values: the demo pages show the placeholder `010-0000-0000` wherever a phone number appears, and no other phone-shaped value or e-mail address.
 - **UI protocol:** each unit follows the start and finish report protocol in `AGENT_UI_RULES.md`.
 - **Recorder runs.** Workers and reviewers can't log in to the local servers. For every unit, Main records the base and the candidate (T0, "How each unit is checked") and gives the diff report and both recordings to the reviewer.
 
@@ -131,16 +133,16 @@ Both are unlayered, so a rule beats every utility on its element, in every state
 
 | Row and facet | Attribute and values | Where | What the CSS sets |
 |---|---|---|---|
-| C2 surface (whole) | `data-choice-card-surface`: `border-gray`, `border-light`, `shadow`, `fill` | Content-card roots: the child of a sample body with `data-choice-kind="content-card"`, and the `.list-card` and `.info-card` inside the redesign samples (mobile) | white, or `--v3-dim-white` for `fill`; a 1px border in `#818b98` or `--v3-border`, or none; box shadow `--shadow-card`, or none |
+| C2 surface (whole) | `data-choice-card-surface`: `border-gray`, `border-light`, `shadow`, `fill` | Content-card roots: the child of a sample body with `data-choice-kind="content-card"`, and every `.list-card` and `.info-card` in the cell, with no sample id in the selector (mobile) | white, or `--v3-dim-white` for `fill`; a 1px border in `#818b98` or `--v3-border`, or none; box shadow `--shadow-card`, or none |
 | C3 badge line height | `data-choice-badge-line-height`: `12`, `14`, `16` | The StatusBadge and TagPill roots in the cell, selected by sample id: `[data-catalog-sample^="badge/app-ui-status-badge/"] > [data-catalog-sample-body] > *`, and likewise for `badge/app-ui-tag-pill/`. Mobile's StatusBadge renders no `data-slot`, and part 2's DOM stays as it is | line height: that many px on mobile, `calc(<n>px * var(--glint-ui-text-scale, 1))` on desktop. The cell's `badge` gets its line height from its setting |
 | C6 weight (whole, desktop) | `data-choice-field-weight`: `400`, `500`, on `<html>` | `input`, `textarea`, `select`, `[data-slot=select-trigger]`, `[data-slot=select-item]` | font weight. An empty native select (`:has(> option[value=""]:checked)`) and a select trigger showing its placeholder (`[data-placeholder]`) keep regular weight, and placeholders keep their own class |
-| C6 touch (desktop) | `data-choice-touch-text="16"`, on `<html>` | `html`, inside `@media (pointer: coarse)` | each C6 text-size setting, to `calc(16px / var(--glint-ui-text-scale, 1))` |
+| C6 touch (desktop) | `data-choice-touch-text="16"`, on `<html>` | `html`, inside `@media (pointer: coarse)` | each C6 text-size setting, to `calc(16px / var(--glint-ui-text-scale, 1))`. The declarations are `!important`, so the demo pages' inline C14 values on `<html>` don't hide them (U8); cells still override what they inherit |
 | C7 disabled fill | `data-choice-disabled-fill="gray"` | disabled `input`, `textarea`, `select` and `[data-slot=select-trigger]` | background `hsl(220 20% 97%)`, which mobile's `field` already has through its `disabled-bg` setting |
 | C7 error fill | `data-choice-error-fill="light"` | `input`, `textarea`, `select` and `[data-slot=select-trigger]` in samples whose id ends in `/error` | background `--v3-burgundy-light`, which InputField already has through its `error-bg` setting |
 | C8 chips (desktop) | `data-choice-ring`: `navy`, `primary`, `light-blue` | a focused `[data-slot=form-chip]` | ring color `--ring` |
 | C8 field focus (whole) | `data-choice-field-focus`: `glow-10`, `glow-25`, `ring` | focused `input`, `textarea`, `select`, `[data-slot=select-trigger]` and `[data-slot=switch]` (the spec puts switches with fields) | primary border, plus a 3px inset glow at 10% or 25%, or a 2px `--ring` ring outside a 2px white gap. A switch has no border, so it shows only the glow or the ring. On mobile, a switch in the `ring` cell also gets `outline: none`, because it now has a ring of its own |
 | C8 narrowing (mobile) | `data-choice-focus="narrow"`, on every non-today C8 cell | read by mobile's `globals.css` (U4), not by the catalog CSS | the global outline leaves buttons, checkboxes and select boxes, and the 28px focus corners leave everything in the cell. Switches keep the outline: their own mark is a faint 10% glow |
-| C10 desktop look (mobile) | `data-choice-button-look`: `primary`, `destructive`, `outline` | `[data-slot=button]` in the cell | primary and destructive: on hover, `translate: 0 -2px`, and `--tw-shadow` set to desktop's hover shadow for that variant (setting `box-shadow` itself would hide the focus ring). Outline: resting text `--v3-text-muted` |
+| C10 desktop look (mobile) | `data-choice-button-look`: `primary`, `destructive`, `outline`, matched with `~=`, because the demo scope can carry several at once (U9) | the cell's `[data-slot=button]` with the matching `data-variant`: `default` for `primary`, `destructive`, or `outline` | primary and destructive: on hover, `translate: 0 -2px`, and `--tw-shadow` set to desktop's hover shadow for that variant (setting `box-shadow` itself would hide the focus ring). Outline: resting text `--v3-text-muted` |
 | C15 field font | `data-choice-field-font="inherit"`, on the C15 body cells | `input`, `textarea`, `select` and `[data-slot=select-trigger]` in the cell | `font-family: inherit`, so the five `font-[Pretendard]` fields follow the cell's candidate `font-family` (D7) |
 
 ---
@@ -424,8 +426,10 @@ Both are unlayered, so a rule beats every utility on its element, in every state
   interface ChoiceFacet { title: string; candidates: readonly ChoiceCandidate[] } // [0] is { id: "today", values: {} }
   interface ChoiceRowSpec { id: ChoiceRowId; title: string; scope: "cell" | "page"; facets: readonly ChoiceFacet[] }
   export const DESKTOP_CHOICE_ROWS: readonly ChoiceRowSpec[];
-  export function smallTextMinimumValues(minPx: 11 | 12): Record<string, string>;
+  export function smallTextMinimumValues(minPx: 11 | 12, base?: Readonly<Record<string, string>>): Record<string, string>;
   ```
+- `smallTextMinimumValues` floors each text setting from `base[name]` where `base` gives one, and from the registry's `today` otherwise. The demo pages pass the text sizes other picks set (U8).
+- `choices.module.css` exports `cell`, the class `ChoiceCell` carries. `.cell` has no declarations of its own (the cell's layout lives in `catalog.module.css`), and every "Drawn looks" rule for a cell row starts with `.cell`. `catalog-fonts.ts` exports the `localFont` result as `catalogPretendard`.
 - `CatalogChoices` renders part 1 under `data-catalog-part="choices"`.
 - `ChoiceRow` renders `<section data-choice-row={id}>`, and each facet `<div data-choice-facet={index}>`. The recorder keys samples by both (T0).
 - A cell sample that part 2 doesn't hold uses the family `cell-only`: the C8 link and list row, the C14 text ladder, the C15 text and the C16 labels and captions. Every other cell sample has the id of its part-2 twin.
@@ -473,7 +477,8 @@ Row contents:
     - `--text-xs` becomes `max(calc(0.75rem * var(--glint-ui-text-scale, 1)), min(0.75rem, 12px))`;
     - a 10.4px text setting becomes `max(10.4px, calc(min(10.4px, 12px) / var(--glint-ui-text-scale, 1)))`;
     - a role token designed at 12px with a 16px line height gets the line height `max(calc(16px * var(--glint-ui-text-scale, 1)), 16px)`, i.e. the factor `max(s, min(1, F / D))` with `min(1, F / D)` computed in TS.
-    - a line-height setting held as a ratio, such as `calc(1 / 0.75)`, is not in the result.
+    - a line-height setting held as a ratio, such as `calc(1 / 0.75)`, is not in the result;
+    - with `base` giving a text setting `12px`, that setting becomes `max(12px, calc(min(12px, 12px) / var(--glint-ui-text-scale, 1)))`, and a setting `base` doesn't name is floored from its `today`.
   - `ChoiceCell.test.tsx`: a candidate with `--choice-card-radius: 20px` and `font-family: X` renders a cell whose `style` holds `--choice-card-radius` and `fontFamily`, with no console warning.
   - `PageChoiceSwitcher.test.tsx`:
     - C12 "24px" sets `--choice-modal-radius: 24px` on `document.documentElement.style`;
@@ -514,6 +519,121 @@ Differences from U6's table:
 - [ ] **Verify** as in U6, for mobile.
 - [ ] **Commit:** `feat(catalog): mobile open-choice previews`
 
+### Task U8: Desktop demo pages
+
+**Files:**
+- Create:
+  - under `frontend/src/app/(protected)/catalog/demo/`: `layout.tsx`, `page.tsx`, `list/page.tsx`, `detail/page.tsx`, `form/page.tsx`, `feedback/page.tsx`, and `pages.test.tsx`;
+  - under `frontend/src/components/app/catalog/demo/`: `DesktopDemoShell.tsx`, `DemoChoiceBar.tsx`, `DemoMark.tsx`, `demo-picks.ts`, `demo-content.ts`, `DemoListScreen.tsx`, `DemoDetailScreen.tsx`, `DemoFormScreen.tsx`, `DemoFeedbackScreen.tsx`, `demo.module.css` (layout only), `__tests__/`.
+- Modify: `choices/choices.module.css` (demo-marker selectors, below) and the manifest. `DesktopCatalog.tsx` stays as it is: a link there would add recorder keys to `/catalog`. The demo pages are reached by URL, and the shell links back to `/catalog`.
+
+**Interfaces:**
+- Consumes: `DESKTOP_CHOICE_ROWS`, `ChoiceRowSpec`, `ChoiceCandidate`, `smallTextMinimumValues`, `CHOICE_SETTINGS`, `choices.module.css`'s `cell`, `catalogPretendard`, `page-choices.css`, `setToasterLook`, and the real components.
+- Produces:
+  ```ts
+  type DemoPageId = "list" | "detail" | "form" | "feedback";
+  type DemoPicks = Readonly<Record<string, string>>; // `${rowId}/${facetIndex}` → candidate id; no key means "today"
+  interface DemoApplied {
+    rootValues: Record<string, string>;      // custom properties, for document.documentElement.style
+    rootAttributes: Record<string, string>;  // page rows' data-choice-* attributes, for <html>
+    scopeStyle: Record<string, string>;      // C15's values: `fontFamily`, `fontVariantNumeric` and its custom properties
+    scopeAttributes: Record<string, string>; // cell rows' data-choice-* attributes, for the scope element
+    toasterLook: ToasterLook | null;
+  }
+  export function applyPick(rows: readonly ChoiceRowSpec[], picks: DemoPicks, rowId: ChoiceRowId, facetIndex: number, candidateId: string): DemoPicks;
+  export function resolveDemoPicks(rows: readonly ChoiceRowSpec[], picks: DemoPicks): DemoApplied;
+  ```
+- `applyPick` sets one pick; "today" removes the key. In a page row it also clears the row's other facets, so a page row holds one candidate at a time, as the part-1 switcher does (D4).
+- `resolveDemoPicks` walks rows and facets in table order, with these rules:
+  - **Where a value goes.** A custom property goes to `rootValues`. C15's values all go to `scopeStyle`, its custom properties included, with `font-family` and `font-variant-numeric` written as `fontFamily` and `fontVariantNumeric`, as `ChoiceCell` does: the catalog font's variable exists only on the scope. A page row's attributes go to `rootAttributes`, a cell row's to `scopeAttributes`.
+  - **Derived settings.** From a candidate that sets `--ring` or `--v3-text-muted`, leave out each registry setting whose `today` reads that variable. On `<html>` the `:root` declaration re-resolves it, and the copy would overwrite another pick for that setting, such as C10's outline text color.
+  - **C14 last.** C14's values are `smallTextMinimumValues(minPx, base)`, with `base` holding every text-size setting the other picks resolved, so a C3 or C6 size is floored, not replaced.
+  - **Same attribute.** When picked facets of one cell row set the same attribute, the scope carries their distinct values, in table order, joined by a space. A value that two facets share appears once.
+  - **Same name otherwise.** A later candidate's value replaces an earlier one's.
+- Each `page.tsx` calls `notFound()` unless `process.env.NODE_ENV === "development"`, then renders one screen organism. `demo/page.tsx` redirects to `/catalog/demo/list` after the same check. `layout.tsx` does the same check and renders `<DesktopDemoShell>{children}</DesktopDemoShell>`.
+- `DesktopDemoShell` (client) holds the picks in state, so they survive moving between the four pages and reset on leaving `/catalog/demo` or reloading. It renders:
+  - links to the four pages and back to `/catalog`;
+  - `DemoChoiceBar`: one control per facet of every row in `DESKTOP_CHOICE_ROWS`, "today" first, each option labelled as in part 1, with a mark on each cell-row candidate that sets an attribute and on each C15 candidate, and a "reset all" button. It says: "Settings apply to the whole window, sidebar and header included. Marked looks apply only to the page content, not to dialogs, dropdowns or toasts. C14 stops only text sizes that come from the text scale.";
+  - the scope: `<div data-demo-scope style={scopeStyle} {...scopeAttributes}>{children}</div>`, with the classes `cell` and `catalogPretendard.variable`, so every "Drawn looks" rule for a cell row applies in the scope and C15's font resolves.
+  - Its root is the page's only scroll container, as `DesktopCatalog`'s is.
+- An effect applies `rootValues` and `rootAttributes` to `document.documentElement` and calls `setToasterLook`. A changed pick first removes what the previous picks set. Unmounting, or "reset all", removes everything and calls `setToasterLook(null)`. The shell imports `page-choices.css`.
+- `DemoMark({ kind, children })` renders `<div data-demo-kind={kind} style={{ display: "contents" }}>`, with `kind`: `"content-card" | "status-badge" | "tag-pill" | "error-field"`. Three drawn looks find their targets by sample id in a cell. U8 adds one selector to each of those rules in `choices.module.css`, starting with `.cell`, and changes no declaration:
+  - C2 surface: `[data-demo-kind="content-card"] > *`;
+  - C3 badge line height: `[data-demo-kind="status-badge"] > *` and `[data-demo-kind="tag-pill"] > *`. These marks wrap only `sm` and `default` badges, the sizes C3 reaches;
+  - C7 error fill: `[data-demo-kind="error-field"] :is(input, textarea, select, [data-slot=select-trigger])`.
+
+Screens. Each is one organism built from the real components, with the props real screens use. All text comes from `demo-content.ts`.
+
+| Page | Modelled on | Holds |
+|---|---|---|
+| `list` | the clients list | a title row with primary, soft, outline and destructive buttons and an icon button; a search `Input`, a `v3-pill` `Input`, and a filter `Select` in its default and `sm` sizes; a `StatMini` row; about eight rows on content cards with a `Checkbox`, a `StatusBadge`, a `TagPill`, a `ui/badge` (its variants, `v3` included) and row buttons; paging buttons |
+| `detail` | the client detail panel | the list beside an open panel built on `AppContentCard` (default, muted and outlined), a `FormCard`, the body-card class constants and a `CardShell`: `InfoCard`s, `StatMini`, `QuickActionButton`s, badges and pills, an `Alert`, and the panel's button row |
+| `form` | the client and employee forms, and the wizard's step card | a `SurfaceCard` and a `Card` holding `FormSection`s with `FormTextInput`, `FormNativeSelect`, `Select`, `Textarea`, `Input` (each variant), `Checkbox`, `Switch` and `FormChip`; an `Input`, a `Select` (`aria-invalid`) and a `FormTextInput` in their error states; one field disabled; submit and cancel buttons |
+| `feedback` | dialogs and toasts across the app | buttons that open a `Dialog` whose `DialogContent` carries the app's dialog surface (holding a field, a `Select` and its button row) and a `TwoButtonModal`; buttons that call `toast()` for default, success and destructive, each with and without a title; each `Alert` variant |
+
+Content cards, `sm` and `default` status badges and tag pills, and each error field sit inside a `DemoMark`. The coverage test below decides what else a screen must hold; add it where a real screen would show it.
+
+- [ ] **Write the failing tests.**
+  - `pages.test.tsx`, with `notFound` and `redirect` mocked to throw: each of the six route files calls `notFound()` when `NODE_ENV` is `production` and when it is `test`; with `development`, each page renders its screen (mocked), `demo/page.tsx` redirects to `/catalog/demo/list`, and the layout renders the shell.
+  - `demo-picks.test.ts`:
+    - no picks gives five empty results and `toasterLook: null`;
+    - a C1 candidate puts its custom properties in `rootValues`; a C2 candidate puts `data-choice-card-surface` in `scopeAttributes`; a C6 weight candidate puts `data-choice-field-weight` in `rootAttributes`; a C15 body candidate puts `fontFamily` and every custom property it sets in `scopeStyle`, and `data-choice-field-font` in `scopeAttributes`; C13 "dark bar" gives `toasterLook: "bar"`;
+    - for every candidate of every row, alone: the union of the five results holds exactly the candidate's values, minus the settings the derived-settings rule leaves out, plus its attributes and toaster look;
+    - **page rows:** `applyPick` of C6 "touch screens: 16px" after "13px medium" leaves only the touch pick;
+    - **derived settings:** C10 outline "mobile look" with C16 keeps C10's outline text color in `rootValues`, and C16 alone has `--v3-text-muted` and no setting whose `today` reads it;
+    - **C14:** C3 "12px" with C14 "11px" gives each C3 badge text setting floored from 12px, not from today's value;
+    - **same attribute:** two facets of one row setting the same attribute to different values give both, joined by a space, and to the same value give it once (a synthetic row; desktop has no such pair);
+    - two candidates of different rows that set the same custom property: the later row's value wins.
+  - `DesktopDemoShell.test.tsx`:
+    - picking a C1 candidate sets its values on `document.documentElement.style`; picking C2 "gray fill" sets the attribute on `[data-demo-scope]` and not on `<html>`;
+    - the scope carries `cell` and `catalogPretendard.variable`;
+    - re-rendering the shell with different children keeps the picks;
+    - "reset all" and unmount both leave `document.documentElement`'s `style` and attributes exactly as they started (compare `getAttribute("style")` and the attribute names) and call `setToasterLook(null)`;
+    - the bar has one control per facet of every row, each control's first option is "today", and the bar shows the notice above.
+  - `demo-coverage.test.tsx`: it renders the four screens, opens the `Dialog` and the `TwoButtonModal` with user events, and collects every `className` under `document.body`. Every `CHOICE_SETTINGS` name appears as a whole token (`/--choice-x(?![\w-])/`) in some class. The exemptions are a literal list: `--choice-toast-card-radius` (the toaster's own tests cover it), and the select content and item settings, which render in a portal jsdom can't open reliably (checked in QA).
+  - `demo-content.test.ts`: every string in `demo-content.ts` that matches `/\d{2,3}-\d{3,4}-\d{4}/` is `010-0000-0000`, and none contains `@`. No other file under `catalog/demo/` contains a Hangul string literal.
+  - `demo-no-api.test.tsx`: files under `catalog/demo/` import only from `react`, `next/link`, `next/navigation`, `lucide-react`, `@/lib/utils`, `@/hooks/use-toast`, `@/components/ui/*`, `@/components/app/ui/*`, `@/components/app/v3/*` and the catalog folder. Each screen renders with `global.fetch` and `XMLHttpRequest.prototype.open` replaced by throwing mocks and with no `QueryClientProvider`, and neither mock is called.
+  - `choices-demo-markers.test.ts`: it removes every selector that holds `data-demo-kind` from each selector list of `choices.module.css` and checks that the SHA-256 of the result equals the hash of the file at U8's base, a literal Main gives in the brief. Each of the four `data-demo-kind` selectors appears exactly once, in the rule whose selector holds its attribute, and no other rule holds `data-demo-kind`.
+- [ ] **Run them.** They fail.
+- [ ] **Build the routes, the shell, the bar and the four screens.** `page.tsx` files hold no local component and no visual class. Register the new organisms in the manifest.
+- [ ] **Verify.**
+  - Frontend `test`, `tsc`, `lint` and `build` pass, and so do `lint:design-tokens` and `lint:ui-architecture` with no rise.
+  - Main's recorder: desktop `real`, and the whole catalog, base against candidate, are identical; `--twins` on the candidate passes.
+  - Main, on `pnpm qa:fe` at 1280: each page renders with no API call; for each facet of each row, picking its first candidate changes the computed value its label names on a component of some demo page; a setting-backed candidate also shows in the feedback dialog, an open `Select` dropdown or a toast wherever its kinds appear there; picks hold across the four pages; after "reset all", and after leaving for `/clients`, `<html>` has no `data-choice-*` attribute and none of the inline properties the shell set.
+- [ ] **Commit:** `feat(catalog): desktop demo pages`
+
+### Task U9: Mobile demo pages
+
+**Files:** U8's set under `mobile/src/app/(shell)/catalog/demo/` and `mobile/src/components/app/catalog/demo/`, with `MobileDemoShell.tsx`. The layout imports `@/components/app/mobile-redesign/redesign.css`, as the catalog page does. `MobileCatalog.tsx` stays as it is.
+
+**Interfaces:** as U8, with `MOBILE_CHOICE_ROWS`. Mobile has no `page-choices.css`, so `rootAttributes` stays empty, and no C14.
+
+Differences from U8:
+- `MobileDemoShell`'s root is `flex h-[calc(100dvh-176px)] min-h-0 flex-col`, as `MobileCatalog`'s is, because mobile's shell doesn't scroll: the bar on top, then a `min-h-0 flex-1 overflow-y-auto` region holding the links and the scope.
+- The bar is a collapsible panel, closed at first, and it shows how many picks are set.
+- A picked C8 candidate puts `data-choice-focus="narrow"` on the scope, since U7's cells carry it as an attribute.
+- C10's three desktop-look facets set the same attribute, so with several picked the scope carries `data-choice-button-look="primary outline"` and the like ("Same attribute", U8). The drawn rules match with `~=` and by `data-variant` ("Drawn looks"), so each look reaches only its own variant's buttons.
+- Screens, each 390px wide:
+
+  | Page | Modelled on | Holds |
+  |---|---|---|
+  | `list` | the clients list | a title row with buttons, destructive included; an `InputField` search; a `.mini-stat` row; one redesign `ListCard` with about eight `ClientLikeRow`s, inside a bare `div.shell-content` with no `data-slot`, as part 2 does (`redesign.css` styles `.shell-content .list-card`). Each row's badge is the `sm` `StatusPill` that `ClientLikeRow` renders itself; it can't be marked, so C3's drawn line height doesn't reach it, and the page says so. In the `ListCard`'s `beforeScroll` slot: a `sm` and a `default` `StatusBadge` and a `TagPill`, each in a `DemoMark`, and each `ui/badge` variant |
+  | `detail` | the client detail sheet | the list under an open sheet holding the redesign `InfoCard` (`.info-card`), the v3 `InfoCard`, `StatMini`, `QuickActionButton`s, badges and an `Alert`. The sheet is rendered inline in the scope, not in a portal, and the page says so |
+  | `form` | the client form | `InputField`s (one in its error state, one disabled), `Input` (each variant), `Select` in its default and `sm` sizes, `FormNativeSelect`, `Textarea`, `Checkbox`, `Switch`, in a `Card`; submit and cancel buttons |
+  | `feedback` | dialogs and toasts | buttons that open a `Dialog` and a `MobileTwoButtonModal`; buttons that call `toast()` for each tone, with and without a title, and one with a `ToastAction`; each `Alert` variant |
+
+- The import allowlist adds `@/components/app/mobile-redesign/primitives` and `@/components/app/mobile-redesign/detail-sheet`.
+- The coverage test's exemptions are the toast radius, the select content and item settings, and the three redesign settings, which `redesign.css` reads: for those it finds a `.list-card`, an `.info-card` and a `.mini-stat` element on the screens instead.
+- `--choice-modal-radius` reaches the two-button modal through `two-button-modal-look.ts`, which `MobileTwoButtonModal` imports.
+- No mobile file contains `--glint-ui-` or `--v3-ui-scale`.
+
+- [ ] **Write the failing tests and run them:** U8's tests for mobile, without the C14 case. Where a U8 case names a candidate mobile doesn't have: `rootAttributes` stays empty for every candidate; the page-row case uses a synthetic two-facet page row; C13 "light card 12px" gives `toasterLook: "card"`; C16 alone puts only `--v3-text-muted` in `rootValues`, and there is no C10-with-C16 case. The bar's notice leaves out "sidebar and header included" and the C14 sentence. The import allowlist covers `components/app/catalog/demo/` only; the route `layout.tsx` may import `redesign.css`. Plus:
+  - a picked C8 candidate puts `data-choice-focus="narrow"` on the scope, and "today" removes it; a "ring color" candidate with a "field focus" candidate gives `data-choice-focus` exactly `narrow`, because mobile's focus rule matches that exact value;
+  - C10 "primary: desktop look" with "outline: desktop look" gives `data-choice-button-look` holding both `primary` and `outline`.
+- [ ] **Build the routes, the shell, the bar and the four screens.**
+- [ ] **Verify** as in U8, for mobile at 390.
+- [ ] **Commit:** `feat(catalog): mobile demo pages`
+
 ### Phase close
 
 - [ ] **Final recorder runs on the tip,** with every page row at "today". Main starts the bases from temporary worktrees at `BASE0` and `BASE1` (`env-bootstrap` first) and removes them afterwards. All three must pass:
@@ -529,6 +649,7 @@ Differences from U6's table:
   Fix confirmed findings in one follow-up unit if needed. Main then repeats the step above on the new tip, and the audit reviews that tip with its own recordings.
 - [ ] **QA by Main** on the local servers, read-only. Desktop at 1024, 1280, 1440, 1600 and 1920, and at 1280 with a touch pointer; mobile at 390. Check:
   - every row and cell renders;
+  - **the demo pages:** all four render in each app at each width; for every facet of every row, a picked candidate shows what its label says on the demo screens, and a setting-backed one also in the feedback dialog, an open `Select` dropdown or a toast wherever its kinds appear there; "reset all", a reload and leaving the demo pages each leave `<html>` with no `data-choice-*` attribute and none of the inline properties the shell set; no demo page makes an API call;
   - **each cell and page candidate shows what its label says.** Main reads the tip's `--cells` and `--page` reports against the labels: every kind the row names takes the candidate's values, unless it already had them, and nothing outside the row's properties changes apart from the layout they cause;
   - page rows switch, and reset when leaving the page (every `--page` run's leave-and-return check passed);
   - both toast looks work in each app;
@@ -543,7 +664,7 @@ Differences from U6's table:
   - `tsc`, `lint`, `test` and `build` for both apps;
   - `node --test scripts/ci/*.test.mjs`.
 - [ ] **Run `security-review`,** then update the PR #1119 body with Phase 3 stage 1. The PR stays a draft.
-- [ ] **Hand over for the operator's picks.** Start the servers in Terminal-panel tabs and give both `/catalog` URLs. A variation the operator asks for is added as a candidate before they pick. Stage 2 is planned from the picks.
+- [ ] **Hand over for the operator's picks.** Start the servers in Terminal-panel tabs and give both `/catalog` URLs and both `/catalog/demo/list` URLs. Say that the demo bar offers every row's candidates, not only the page rows, and what its notice says. A variation the operator asks for is added as a candidate before they pick. Stage 2 is planned from the picks.
 
 ## Out of scope (stage 2)
 
