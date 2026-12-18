@@ -49,6 +49,28 @@ it("defines all sixteen rows and their exact facet options", () => {
   });
 });
 
+it("compensates for the desktop scale in the C11 circle radius", () => {
+  const checkboxRow = DESKTOP_CHOICE_ROWS.find(({ id }) => id === "C11");
+  const circle = checkboxRow?.facets.flatMap(({ candidates }) => candidates)
+    .find(({ id }) => id === "circle");
+
+  expect(circle?.values["--choice-checkbox-radius"]).toBe("calc(50% / var(--glint-ui-scale, 1))");
+});
+
+it("rejects bare percentages in candidate radius settings", () => {
+  for (const { facets } of DESKTOP_CHOICE_ROWS) {
+    for (const { candidates } of facets) {
+      for (const { values } of candidates) {
+        for (const [name, value] of Object.entries(values)) {
+          if (name.startsWith("--choice-") && name.endsWith("-radius")) {
+            expect(value).not.toMatch(/^\d+(\.\d+)?%$/);
+          }
+        }
+      }
+    }
+  }
+});
+
 it("lists every supported value, attribute and toaster look in the label", () => {
   const names = new Set([
     ...CHOICE_SETTINGS.map(({ name }) => name), ...Object.keys(smallTextMinimumValues(12)),

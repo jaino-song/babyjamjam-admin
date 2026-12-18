@@ -213,7 +213,9 @@ export const DESKTOP_CHOICE_ROWS: readonly ChoiceRowSpec[] = [
   ),
   row("C9", "cell", facet("weight", candidate("weight-500", "500", settings("C9", "500")))),
   row("C10", "cell", ...mobileButtonLooks),
-  row("C11", "cell", facet("shape", candidate("circle", copy.candidates.circle, settings("C11", "50%")))),
+  row("C11", "cell", facet("shape", candidate(
+    "circle", copy.candidates.circle, settings("C11", "calc(50% / var(--glint-ui-scale, 1))"),
+  ))),
   row("C12", "page", facet("corners", candidate("radius-24", "24px", settings("C12", "24px")))),
   row("C13", "page", facet("toast",
     candidate("card-12", copy.candidates.card12, settings("C13", "12px"), undefined, "card"),

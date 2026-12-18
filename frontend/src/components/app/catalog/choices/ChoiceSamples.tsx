@@ -126,7 +126,6 @@ const textRoles = [
   ["title-detail", "text-title-detail"],
   ["stat", "text-stat"],
   ["title-page", "text-title-page"],
-  ["input-touch", "text-input-touch"],
 ];
 
 const renderTextLadder = defineCatalogSample({
