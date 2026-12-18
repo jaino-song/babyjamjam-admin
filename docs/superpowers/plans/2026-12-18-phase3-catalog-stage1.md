@@ -421,10 +421,10 @@ Both are unlayered, so a rule beats every utility on its element, in every state
 - Consumes: `CHOICE_SETTINGS`, `setToasterLook`, `CatalogSample`.
 - Produces:
   ```ts
-  interface ChoiceCandidate { id: string; label: string; values: Readonly<Record<string, string>>;
+  export interface ChoiceCandidate { id: string; label: string; values: Readonly<Record<string, string>>;
     attributes?: Readonly<Record<`data-choice-${string}`, string>>; toasterLook?: ToasterLook }
-  interface ChoiceFacet { title: string; candidates: readonly ChoiceCandidate[] } // [0] is { id: "today", values: {} }
-  interface ChoiceRowSpec { id: ChoiceRowId; title: string; scope: "cell" | "page"; facets: readonly ChoiceFacet[] }
+  export interface ChoiceFacet { title: string; candidates: readonly ChoiceCandidate[] } // [0] is { id: "today", values: {} }
+  export interface ChoiceRowSpec { id: ChoiceRowId; title: string; scope: "cell" | "page"; facets: readonly ChoiceFacet[] }
   export const DESKTOP_CHOICE_ROWS: readonly ChoiceRowSpec[];
   export function smallTextMinimumValues(minPx: 11 | 12, base?: Readonly<Record<string, string>>): Record<string, string>;
   ```
