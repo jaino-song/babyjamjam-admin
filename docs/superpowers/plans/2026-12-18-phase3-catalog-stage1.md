@@ -51,7 +51,7 @@
 - **Scale variable names.** Check 3 scans tests too. Desktop code names a `--glint-ui-*` variable only inside `var(…)` or in a literal `getPropertyValue("--glint-ui-…")`. Mobile files never contain `--glint-ui-` or `--v3-ui-scale`, comments and tests included.
 - **Catalog code** lives in `components/app/catalog/` of each app and is imported only by the `/catalog` route (U1/U2 add a test). Tests that read a catalog registry live in the catalog's `__tests__/`.
   - `data-component` values start with `desktop_catalog_` or `mobile_catalog_`.
-  - Manifest entries use `"layer": "organism"` and a `note` that starts "Catalog-only."
+  - Manifest entries, one per component file (`.tsx` outside `__tests__/`), use `"layer": "organism"` and a `note` that starts "Catalog-only."
 - **Sample content:** static Korean text from one file per app (`catalog-sample-content.ts`). Invented names only, no contact values, no API calls.
 - **UI protocol:** each unit follows the start and finish report protocol in `AGENT_UI_RULES.md`.
 - **Recorder runs.** Workers and reviewers can't log in to the local servers. For every unit, Main records the base and the candidate (T0, "How each unit is checked") and gives the diff report and both recordings to the reviewer.
@@ -208,12 +208,12 @@ Both are unlayered, so a rule beats every utility on its element, in every state
 **Interfaces:**
 - Produces:
   - `export default function CatalogPage()`: calls `notFound()` unless `process.env.NODE_ENV === "development"`, otherwise renders `<DesktopCatalog />`.
-  - `DesktopCatalog()` (client): the readout, then part 2 under `data-catalog-part="inventory"`. U6 inserts part 1 between them.
+  - `DesktopCatalog()` (client): the readout, then part 2 under `data-catalog-part="inventory"`. U6 inserts part 1 between them. Its root is `h-full min-h-0 overflow-y-auto`, the page's only scroll container, because desktop `<main>` and its body wrapper are `overflow-hidden` (`V3MainContent.tsx:41,51`).
   - `CatalogSample({ sampleId, label, importPath, frame, choiceKind, children })`:
     - It renders `<div data-catalog-sample={sampleId}>`, holding `<div data-catalog-sample-body data-choice-kind={choiceKind}>{children}</div>` and then its label and import path. Part 1's CSS finds content cards through `choiceKind` (U6).
     - `frame: "inline" | "card"`. A card frame has a fixed width: `calc(320px*var(--glint-ui-scale,1))` on desktop, `320px` on mobile. It is the same in part 2 and in cells, so twins match.
     - A sample's ancestors (sections, rows, cells) set no inherited text style: font, size, weight, line height, color or letter spacing. Labels style themselves, so a sample inherits the same text in part 2 and in a cell.
-  - Sample ids follow `<family>/<component>/<variant>/<size>/<state>`, e.g. `button/ui-button/positive/sm/disabled`. The last segment is the state: `rest`, `disabled`, `error`, `loading`, `selected`, `checked`, or another the source checklist names. The family `cell-only` is reserved for part 1 (U6).
+  - Sample ids follow `<family>/<component>/<variant>/<size>/<state>`, e.g. `button/ui-button/positive/sm/disabled`. The last segment is the state: `rest`, `disabled`, `error`, `loading`, `selected`, `checked`, or another the source checklist names. Another variant dimension, or a combined state, joins its segment after a `.` (`positive.full`, `checked.disabled`), and underscores in prop values become hyphens. The family `cell-only` is reserved for part 1 (U6).
   - `export const INVENTORY_SAMPLE_IDS: readonly string[]` in `inventory/inventory-checklist.ts`: the source checklist below, each id with a comment citing its source line.
 
 - [ ] **Write the source checklist.** For each component in the build table below, list from its source every `cva` variant value and every prop that changes its classes, such as `size`, `density`, `colorIndex`, `disabled`, `isLoading`, `error`, `checked`, `selected` and `interactive`. Part 2 shows each variant value and each state at least once, besides what the table asks. The table misses some, such as StatMini's loading state (both apps), desktop StatMini's `interactive` and `disabled`, and its four `colorIndex` colors. The reviewer checks the checklist against the source.
@@ -226,7 +226,7 @@ Both are unlayered, so a rule beats every utility on its element, in every state
     - The readout reads the scales only through the literal calls `getPropertyValue("--glint-ui-scale")` and `getPropertyValue("--glint-ui-text-scale")`. A value that isn't a plain number is resolved by a hidden probe element whose width is the literal `calc(var(--glint-ui-scale) * 1000px)` or `calc(var(--glint-ui-text-scale) * 1000px)`, read back through `getComputedStyle(probe).width` and divided by 1000. On `<html>` at 1280 the scale reads `0.8`, because the root hook writes it inline, but the text scale reads the unresolved `max(0.8, .875)` (checked 2026-12-18).
     - The test stubs `CSSStyleDeclaration.prototype.getPropertyValue` to answer by `name.endsWith("-text-scale")` (0.875) and `name.endsWith("-ui-scale")` (0.8), so the test never writes a scale variable's name. It sets `innerWidth` 1280 and makes `matchMedia("(pointer: coarse)")` false. The readout shows `1280`, `0.8`, `0.875` and `fine`.
     - A second case answers the text scale with `max(0.8, .875)` and stubs the probe's computed width as `875px`. The readout still shows `0.875`.
-    - After a `resize` with new values, it shows them.
+    - It re-reads the width and pointer type on `resize`, and both scales whenever `useGlintUiScaleValue()` changes: the root hook writes the new scale in the animation frame after a resize and only then publishes it (`useGlintUiScale.ts:96-104`), so a read during the resize event shows the previous scale. After the mocked hook value changes from 0.8 to 0.99 with new stubbed reads, it shows the new values.
   - `inventory.test.tsx`: every family section renders; inside `[data-catalog-part="inventory"]`, every id in `INVENTORY_SAMPLE_IDS` is present once, and no other sample is; each sample shows its import path.
 - [ ] **Run them.** `pnpm --filter babyjamjam-admin test -- catalog` fails: the modules don't exist.
 - [ ] **Build the page, readout and part 2.** Use the real components and the props real screens use:
@@ -238,14 +238,14 @@ Both are unlayered, so a rule beats every utility on its element, in every state
   | Cards | `ui/card`, `ui/card-shell`, `ui/surface-card`, `ui/app-surface` (AppContentCard default, muted, outlined, and the body-card constants), `app/v3/InfoCard`, `app/v3/FormCard`, `app/v3/StatMini` (both densities), `app/v3/QuickActionButton`, `ui/alert` (each variant) | at rest, and each state the source checklist names, such as StatMini loading; hover is shown by pointing |
   | Badges and pills | `app/ui/status-badge` (StatusBadge each tone, `sm` and `lg`; StatusPill), `app/v3/StatusBadge` (deprecated wrapper), `app/ui/tag-pill`, `ui/badge` (each variant) | each tone |
   | Toasts | buttons that call `toast()` from `@/hooks/use-toast` | default, success and destructive; with and without description; a long title |
-  | Overlays (for C5 and C12) | a `ui/dialog` Dialog opened by a button | open |
+  | Overlays (for C5 and C12) | a `ui/dialog` Dialog opened by a button | open, through its opener |
 
-  Duplicates sit next to each other. Every button that opens a portaled part (the dialog, and each Select trigger) carries `data-catalog-opener`.
+  Duplicates sit next to each other. Every enabled button that opens a portaled part (the dialog's trigger, and each enabled Select trigger) carries `data-catalog-opener`. A disabled trigger carries none, because the recorder would click it and find nothing open. Nothing renders open on load: an open overlay blocks pointer events and traps focus for the whole page.
 - [ ] **Register the catalog organisms in the manifest** (see Global Constraints).
 - [ ] **Verify.**
   - Frontend `test`, `tsc --noEmit`, `lint` and `build` pass.
   - `pnpm lint:design-tokens` passes, and `lint:ui-architecture --platform frontend` shows no rise.
-  - On `pnpm qa:fe` at 1280, `/catalog` renders and the readout shows 0.8 and 0.875; at 1600 it shows 0.99 and 0.99.
+  - On `pnpm qa:fe` at 1280, `/catalog` renders and the readout shows 0.8 and 0.875; at 1600 it shows 0.99 and 0.99, also after resizing from 1280; the wheel scrolls the page to its last sample.
   - Main's recorder: desktop `real`, base against candidate, is identical.
 - [ ] **Commit:** `feat(catalog): desktop /catalog page with the component inventory`
 
@@ -253,15 +253,15 @@ Both are unlayered, so a rule beats every utility on its element, in every state
 
 **Files:** the same set under `mobile/src/app/(shell)/catalog/` and `mobile/src/components/app/catalog/`, with `MobileCatalog.tsx` in place of `DesktopCatalog.tsx`, plus the manifest.
 
-**Interfaces:** as U1, with `MobileCatalog()`. The readout shows the width and pointer type, and "no scale". Card frames are 320px wide, as in cells. The shell root and app shell are `overflow-hidden` (`(shell)/layout.tsx:64,69`), so `MobileCatalog`'s root is its own scroll container: `flex h-full min-h-0 flex-col`, with a `min-h-0 flex-1 overflow-y-auto` region inside, as in `SettingsListCard.tsx:90`.
+**Interfaces:** as U1, with `MobileCatalog()`. The readout shows the width and pointer type, and "no scale". Card frames are 320px wide, as in cells. The shell root and app shell are `overflow-hidden` (`(shell)/layout.tsx:64,69`), so `MobileCatalog`'s root is its own scroll container: `flex h-[calc(100dvh-176px)] min-h-0 flex-col`, with a `min-h-0 flex-1 overflow-y-auto` region inside. On this route `<main>` is `min-h-[100dvh] flex flex-col p-4 pb-24 pt-20` (`V3MainContent.tsx:44-50`), a minimum height, so `h-full` wouldn't bound the root; 176px is main's top and bottom padding.
 
 - [ ] **Write the failing tests and run them**, as in U1, without the scale stubs (`pnpm --filter babyjamjam-admin-mobile test -- catalog`).
 - [ ] **Build the page and part 2:**
   - U1's sections with the mobile components, including the Button variants `v3`, `v3-soft`, `v3-outline` and `neutral`;
   - `app/v3/Input`, `app/v3/InputField`, and StatMini in both densities (the compact one renders `.mini-stat`);
   - a toast with `ToastAction`;
-  - overlays: a `ui/dialog` Dialog and a `MobileTwoButtonModal`, each opened by a button with `data-catalog-opener`;
-  - redesign samples: `.list-card` in a list wrapper and the detail sheet's `.info-card`. They use the wrapper classes `detail-sheet.tsx` and the employees page use, and import `redesign.css` as those pages do.
+  - overlays: a `ui/dialog` Dialog and a `MobileTwoButtonModal`, each opened by a button with `data-catalog-opener`. The modal is controlled, so its opener sets local `open`, with `onOpenChange={setOpen}`, and `onCancel` and `onConfirm` close it;
+  - redesign samples, rendered with the real components and importing `redesign.css` as those pages do: `ListCard` (`mobile-redesign/primitives`) inside a bare `div.shell-content` with no `data-slot`, since the employees page's `data-slot="employees-content"` switches on page-wide `body:has()` rules; and the detail sheet's `InfoCard` with `InfoRow`, plain, `padded` and loading.
 - [ ] **Register the catalog organisms in the manifest.**
 - [ ] **Verify** as in U1, for mobile, on `pnpm qa:mobile -- --port <port>` at 390.
 - [ ] **Commit:** `feat(catalog): mobile /catalog page with the component inventory`
