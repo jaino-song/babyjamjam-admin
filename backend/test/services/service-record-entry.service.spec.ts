@@ -2199,6 +2199,50 @@ describe("caregiver-selected service dates", () => {
         expect(h.upsert).toHaveBeenCalledTimes(1);
     });
 
+    describe("moving a locked session before a non-service Saturday", () => {
+        function setup(withDraft: boolean) {
+            const existing = createDay({ id: "day-2", caseSessionIndex: 2, sessionIndex: 2, serviceDate: new Date("2026-07-02") });
+            const draft = createDay({ id: "day-3", caseSessionIndex: 3, sessionIndex: 3, serviceDate: new Date("2026-07-04"),
+                locked: false, submittedAt: null, clientSignature: null, clientSignedAt: null });
+            const next = createDay({ id: "day-4", caseSessionIndex: 4, sessionIndex: 4, serviceDate: new Date("2026-07-06") });
+            const days = [createDay(), existing, ...(withDraft ? [draft] : []), next];
+            const h = createHarness({ existing, days, schedule: {
+                id: 10, clientId: 100, branchId: BRANCH_ID, primaryEmployeeId: 20,
+                primaryEmployee: { name: "제공자" },
+                client: { allowSaturdayService: false, allowSundayService: false, allowHolidayService: false },
+            }, transactionRecord: createRecord({
+                plannedSessions: caregiverVector(["2026-07-01", "2026-07-02", "2026-07-04", "2026-07-06", "2026-07-07"]),
+            }) });
+            return { h, draft, next };
+        }
+
+        it("counts the saved on-plan draft that stays before the next written session", async () => {
+            const { h, draft, next } = setup(true);
+
+            await expect(h.service.upsertSession(context, 2, createDto({ serviceDate: "2026-07-03" }), true))
+                .resolves.toMatchObject({ caseSessionIndex: 2, locked: true, serviceDate: new Date("2026-07-03") });
+
+            expect(h.transactionClient.service_record_case.update.mock.calls[0]![0].data.plannedSessions.slice(1, 4)
+                .map(({ serviceDate }: { serviceDate: string }) => serviceDate))
+                .toEqual(["2026-07-03", "2026-07-04", "2026-07-06"]);
+            expect(h.updateMany).not.toHaveBeenCalled();
+            expect(h.upsert).toHaveBeenCalledTimes(1);
+            expect(draft.serviceDate).toEqual(new Date("2026-07-04"));
+            expect(next.serviceDate).toEqual(new Date("2026-07-06"));
+        });
+
+        it("returns NO_ROOM_FOR_GAP when the intervening session has no saved row", async () => {
+            const { h } = setup(false);
+
+            await expectDateFailure(h.service.upsertSession(context, 2, createDto({ serviceDate: "2026-07-03" }), true),
+                gapDetail, "NO_ROOM_FOR_GAP");
+
+            expect(h.upsert).not.toHaveBeenCalled();
+            expect(h.updateMany).not.toHaveBeenCalled();
+            expect(h.transactionClient.service_record_case.update).not.toHaveBeenCalled();
+        });
+    });
+
     it("keeps an unchanged locked date editable even when an empty session has no room", async () => {
         const existing = createDay({ caseSessionIndex: 3, sessionIndex: 3, serviceDate: new Date("2026-11-03") });
         const h = createHarness({ existing, days: [gapDays()[0]!], transactionRecord: gapRecord() });
