@@ -2,7 +2,8 @@ import { Injectable, Logger, Optional } from "@nestjs/common";
 import { Cron } from "@nestjs/schedule";
 import { captureBackendError } from "infrastructure/observability/service-record-sentry";
 import { PrismaService } from "infrastructure/database/prisma.service";
-import { computeServiceStatus } from "domain/value-objects/service-status.vo";
+import type { Prisma } from "@prisma/client";
+import { loadClientServiceStatus } from "infrastructure/database/utils/client-record-completion.loader";
 import { ClientAutomationSourceChangedError, MessageTriggerService } from "./message-trigger.service";
 import { MessageAutomationIntentService } from "./message-automation-intent.service";
 import { SchedulerExecutionGuard } from "./scheduler-execution.guard";
@@ -95,6 +96,7 @@ export class ClientDueDateSchedulerService {
                     lte: upcomingDueDate,
                 },
                 startDate: null,
+                OR: [{ serviceStatus: null }, { serviceStatus: { not: "terminated" } }],
             },
             select: {
                 id: true, branchId: true, dueDate: true,
@@ -110,6 +112,7 @@ export class ClientDueDateSchedulerService {
                 );
                 break;
             }
+            if (client.serviceStatus === "terminated") continue;
             // The lifecycle sync reads the branch calendar through the root
             // client, so it is resolved before the owning transaction takes a
             // connection. The transaction is about to set startDate to dueDate.
@@ -122,27 +125,19 @@ export class ClientDueDateSchedulerService {
                 endDate: client.endDate,
                 bookingConfirmedAt: client.bookingConfirmedAt,
             };
-            const dateAndStatus = {
-                startDate: client.dueDate,
-                serviceStatus: computeServiceStatus(
-                    client.serviceStatus,
-                    client.dueDate,
-                    client.endDate,
-                    client.bookingConfirmedAt,
-                    referenceDate,
-                ),
+            const write = async (db: Pick<Prisma.TransactionClient, "client" | "service_record_case">) => {
+                const startDate = client.dueDate;
+                const serviceStatus = await loadClientServiceStatus(
+                    db, client.branchId, client.id, { ...statusInputs, startDate }, referenceDate,
+                );
+                return db.client.updateMany({
+                    where: { id: client.id, dueDate: client.dueDate, startDate: null, ...statusInputs },
+                    data: { startDate, serviceStatus },
+                });
             };
             const result = this.serviceRecordLifecycleService || this.messageAutomationIntentService
                 ? await this.prisma.$transaction(async (tx) => {
-                    const updated = await tx.client.updateMany({
-                        where: {
-                            id: client.id,
-                            dueDate: client.dueDate,
-                            startDate: null,
-                            ...statusInputs,
-                        },
-                        data: dateAndStatus,
-                    });
+                    const updated = await write(tx);
                     if (updated.count > 0) {
                         if (this.serviceRecordLifecycleService) {
                             await this.serviceRecordLifecycleService.ensureAllForClient(client.id, tx, calendar);
@@ -159,15 +154,7 @@ export class ClientDueDateSchedulerService {
                     }
                     return updated;
                 })
-                : await this.prisma.client.updateMany({
-                    where: {
-                        id: client.id,
-                        dueDate: client.dueDate,
-                        startDate: null,
-                        ...statusInputs,
-                    },
-                    data: dateAndStatus,
-                });
+                : await write(this.prisma);
 
             if (result.count === 0) {
                 continue;

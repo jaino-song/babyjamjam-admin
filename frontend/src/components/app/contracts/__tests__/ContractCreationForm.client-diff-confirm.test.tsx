@@ -178,6 +178,20 @@ describe("ContractCreationForm — confirm before writing form edits back to the
     useFormStore.getState().resetAll();
   });
 
+  it("the left button uses the secondary text colour", async () => {
+    renderExistingClient(BASE_CLIENT);
+    act(() => {
+      useFormStore.getState().setPhone("010-9999-8888");
+    });
+
+    submit();
+
+    const dialog = await screen.findByRole("dialog");
+    const contractOnly = within(dialog).getByRole("button", { name: CONTRACT_ONLY_LABEL });
+    expect(contractOnly).toHaveClass("text-v3-text-secondary");
+    expect(contractOnly).not.toHaveClass("text-v3-text-muted");
+  });
+
   it("lists the changed phone and, for 계약서에만 반영, enqueues the contract without updating the client", async () => {
     renderExistingClient(BASE_CLIENT);
     act(() => {

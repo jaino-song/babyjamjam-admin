@@ -38,6 +38,7 @@ function fixture() {
         primaryEmployee: employee(11, "합성 주", "01000000011"), secondaryEmployee: employee(12, "합성 보조", "01000000012") };
     const branch = { id: branchId, name: "합성 지점", systemTemplateSnapshot: null as unknown };
     const database = { client: { findFirst: jest.fn(async () => client) }, branch: { findUnique: jest.fn(async () => branch) },
+        service_record_case: { findMany: jest.fn(async () => []) },
         employee_schedule: { findMany: jest.fn(async () => [schedule]) }, system_template: { findUnique: jest.fn(() => { throw new Error("global fallback forbidden"); }) } };
     const source = new ClientAutomationSourceReader(database as never, {} as never, {} as never, {} as never);
     const templates = new CaregiverTemplateResolverService(database as never);
@@ -66,7 +67,9 @@ describe("RULE-2 actual caregiver schedule resolver", () => {
             payload: { caregiverSourceSnapshot: { version: 1, groupVersion: 3, schedule: { id: 91, incarnationId, replaced: false, terminatedAt: null }, employee: { id: 11, phone: "01000000011" } } } });
         expect(f.database.employee_schedule.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { branchId, clientId: 7, replaced: false, terminatedAt: null }, take: 501 }));
         expect(f.database.system_template.findUnique).not.toHaveBeenCalled();
-        expect(Object.keys(f.database).sort()).toEqual(["branch", "client", "employee_schedule", "system_template"]);
+        expect(f.database.service_record_case.findMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({ branchId, clientId: { in: [7] } }),
+        }));
     });
     it.each([MessageTriggerEventType.SERVICE_START, MessageTriggerEventType.SERVICE_END])("supports distinct templates in BOTH for %s with event-anchored time", async (event) => {
         const f = fixture();
@@ -361,7 +364,8 @@ async function timingFixture(enabled: boolean, future = false, mixed = false) {
     const aligo = { sendSms: jest.fn(async (request: { receiver: string }) => ({ response: { result_code: 1, message: "성공", msg_id: 9876, success_cnt: 1, error_cnt: 0 }, request })) };
     const logs = createSmsProviderAttemptFixture();
     const delivery = new SmsTriggerDeliveryService(aligo as never, {} as never, logs, new SmsProviderAcceptanceService(logs), undefined, gate, undefined, settings as never, f.templates);
-    const jobRepository = { findForClientAutomationReview: jest.fn(async () => jobs), upsertPendingForRuleGeneration: jest.fn(async (job: MessageTriggerJobEntity, version: Date, stale: boolean, preserve: boolean, tx: unknown) => {
+    const jobRepository = { findQuietHeldClientJobs: jest.fn().mockResolvedValue([]),
+        findForClientAutomationReview: jest.fn(async () => jobs), upsertPendingForRuleGeneration: jest.fn(async (job: MessageTriggerJobEntity, version: Date, stale: boolean, preserve: boolean, tx: unknown) => {
         expect(version).toBeInstanceOf(Date); expect(stale).toBe(false); expect(preserve).toBe(true); expect(tx).toBe(db);
         const previous = jobs.find((row) => row.dedupeKey === job.dedupeKey);
         if (previous) return timingJobCopy(previous);
@@ -794,6 +798,7 @@ function fixture() {
         primaryEmployee: employee(11, "합성 주", "01000000011"), secondaryEmployee: employee(12, "합성 보조", "01000000012") };
     const branch = { id: branchId, name: "합성 지점", systemTemplateSnapshot: null as unknown };
     const database = { client: { findFirst: jest.fn(async () => client) }, branch: { findUnique: jest.fn(async () => branch) },
+        service_record_case: { findMany: jest.fn(async () => []) },
         employee_schedule: { findMany: jest.fn(async () => [schedule]) }, system_template: { findUnique: jest.fn(() => { throw new Error("global fallback forbidden"); }) } };
     const source = new ClientAutomationSourceReader(database as never, {} as never, {} as never, {} as never);
     const templates = new CaregiverTemplateResolverService(database as never);
@@ -856,7 +861,8 @@ async function timingFixture(enabled: boolean, future = false, mixed = false) {
     const aligo = { sendSms: jest.fn(async (request: { receiver: string }) => ({ response: { result_code: 1, message: "성공", msg_id: 9876, success_cnt: 1, error_cnt: 0 }, request })) };
     const logs = createSmsProviderAttemptFixture();
     const delivery = new SmsTriggerDeliveryService(aligo as never, {} as never, logs, new SmsProviderAcceptanceService(logs), undefined, gate, undefined, settings as never, f.templates);
-    const jobRepository = { findForClientAutomationReview: jest.fn(async () => jobs), upsertPendingForRuleGeneration: jest.fn(async (job: MessageTriggerJobEntity, version: Date, stale: boolean, preserve: boolean, tx: unknown) => {
+    const jobRepository = { findQuietHeldClientJobs: jest.fn().mockResolvedValue([]),
+        findForClientAutomationReview: jest.fn(async () => jobs), upsertPendingForRuleGeneration: jest.fn(async (job: MessageTriggerJobEntity, version: Date, stale: boolean, preserve: boolean, tx: unknown) => {
         expect(version).toBeInstanceOf(Date); expect(stale).toBe(false); expect(preserve).toBe(true); expect(tx).toBe(db);
         const previous = jobs.find((row) => row.dedupeKey === job.dedupeKey);
         if (previous) return timingJobCopy(previous);

@@ -1146,26 +1146,33 @@
 }
 
 .m-box {
-  width: 358px;
-  padding: 28px 20px 20px;
-  border-radius: 24px;
-  background: white;
-  text-align: center;
+  display: flex;
+  width: 340px;
+  min-height: 180px;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  border: 1px solid hsl(var(--v3-border));
+  border-radius: 16px;
+  background: hsl(var(--background));
+  box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
 }
 
-.m-box h4 {
+.m-question {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
   margin: 0;
+  padding: 20px 0;
   color: hsl(var(--v3-dark));
-  font-size: 20px;
-  font-weight: 700;
-  line-height: 28px;
-}
-
-.m-box p {
-  margin: 6px 0 24px;
-  color: hsl(var(--v3-text-muted));
-  font-size: 16px;
-  line-height: 24px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  text-align: center;
+  text-wrap: balance;
+  word-break: keep-all;
 }
 
 .acts {
@@ -1181,6 +1188,31 @@
   border-color: hsl(var(--v3-primary-medium));
   background: hsl(var(--v3-dim-white));
   color: hsl(var(--v3-primary));
+}
+
+.m-box .acts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 8px;
+}
+
+.m-box .acts .m-btn {
+  height: 40px;
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.m-box .acts .m-btn.destructive {
+  background: hsl(var(--destructive));
+  color: hsl(var(--destructive-foreground));
+}
+
+.m-box .acts .m-btn.cancel {
+  border-color: hsl(var(--v3-border));
+  background: white;
+  color: hsl(var(--v3-text-muted));
 }
 
 .toast {

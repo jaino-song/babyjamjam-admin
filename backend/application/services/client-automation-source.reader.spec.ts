@@ -158,6 +158,21 @@ function singleLink(links: Awaited<ReturnType<ClientAutomationSourceReader["read
     return link;
 }
 
+it("selects the stored service status for the branch-scoped client automation source", async () => {
+    const findFirst = jest.fn().mockResolvedValue({ id: clientId, serviceStatus: "terminated" });
+    const prisma = {
+        $queryRawUnsafe: jest.fn().mockResolvedValue([{ exists: true }]),
+        client: { findFirst },
+    };
+    const reader = new ClientAutomationSourceReader(prisma as never, {} as never, {} as never, {} as never);
+
+    await expect(reader.readClientAutomationSource(branchId, clientId)).resolves.toMatchObject({ serviceStatus: "terminated" });
+    expect(findFirst).toHaveBeenCalledWith({
+        where: { branchId, id: clientId, deletedAt: null },
+        select: expect.objectContaining({ serviceStatus: true }),
+    });
+});
+
 describe("client automation source reader service-record links", () => {
     it("reads the client-owned case by branch+client instead of the token relation", async () => {
         const row = serviceRecordCase();

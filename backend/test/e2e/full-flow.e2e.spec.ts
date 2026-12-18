@@ -25,6 +25,7 @@ import {
     MessageTriggerTemplateKey,
 } from "domain/constants/message-trigger-catalog";
 import {
+    getCompletedClientServiceRecordDueAt,
     getServiceRecordLinkScheduledFor,
     SERVICE_RECORD_LINK_PRE_BOOKING_REASON,
     SERVICE_RECORD_LINK_RULE_ID,
@@ -38,11 +39,13 @@ import {
     countBusinessDaysKr,
     isoDateInKorea,
     isBusinessDayKr,
+    shiftBusinessDaysKr,
     UnsupportedKoreanHolidayYearError,
 } from "domain/utils/business-days";
 import { JwtGuard } from "infrastructure/auth/jwt.guard";
 import { RECORD_LINK_RECOVERY_REASON } from "infrastructure/database/repositories/record-link-recovery.repository";
 import { PrismaService } from "infrastructure/database/prisma.service";
+import { readClientRecordCompletionLatch } from "infrastructure/database/utils/client-service-record-completion-latch";
 import { GlobalValidationPipe } from "infrastructure/pipes/global-validation.pipe";
 import { TenantModule } from "infrastructure/tenant/tenant.module";
 import { ClientModule } from "module/client.module";
@@ -955,6 +958,9 @@ describeE2E("BJJ-275 full connected flow", () => {
         const employeePhone = `0108${runId}`.slice(0, 11);
         const clientPhone = `0109${runId}`.slice(0, 11);
         const { startDate, endDate } = createTwoBusinessDayServicePeriod();
+        // Both actual sessions are one business day early, so completion moves the client's end date.
+        const firstSessionDate = shiftBusinessDaysKr(startDate, -1);
+        const lastSessionDate = startDate;
         const babyBirth = isoDateInKorea();
 
         const clientRes = await request(app.getHttpServer()).post("/clients").send({
@@ -972,7 +978,10 @@ describeE2E("BJJ-275 full connected flow", () => {
         });
         expect(clientRes.status).toBe(201);
         const clientId = clientRes.body.id as number;
-        expect((await prisma.client.findUniqueOrThrow({ where: { id: clientId } })).suppressGreetingSms).toBe(true);
+        expect(await prisma.client.findUniqueOrThrow({ where: { id: clientId } })).toMatchObject({
+            suppressGreetingSms: true,
+            endDate: new Date(endDate),
+        });
 
         // Rule 고객-04: a new client is 예약 전 and gets no service-record link
         // (기록-09). [예약 확정] is the step that lets the schedule below issue it.
@@ -1038,7 +1047,8 @@ describeE2E("BJJ-275 full connected flow", () => {
         expect(sendSmsSpy).toHaveBeenCalledTimes(callsBefore + 1);
         expect((await prisma.message_trigger_job.findUniqueOrThrow({ where: { id: sent.body.jobId } })).status).toBe("sent");
 
-        const link = await request(app.getHttpServer()).get(`/service-record/link/${prepared.body.preparedLinkToken}`);
+        const linkPath = `/service-record/link/${prepared.body.preparedLinkToken}`;
+        const link = await request(app.getHttpServer()).get(linkPath);
         expect(link.status).toBe(200);
         expect(link.body.valid).toBe(true);
 
@@ -1061,7 +1071,7 @@ describeE2E("BJJ-275 full connected flow", () => {
         expect(header.status).toBe(200);
 
         const submitted = await request(app.getHttpServer()).post("/service-record/sessions/1/submit").set(auth).send({
-            serviceDate: startDate,
+            serviceDate: firstSessionDate,
             answers: { sitzBath: "실시", sleep: "잘 잠", stool: "정상변" },
             paymentConfirmed: true,
             momApproval: "approved",
@@ -1069,7 +1079,7 @@ describeE2E("BJJ-275 full connected flow", () => {
         });
         expect(submitted.status).toBe(201);
         const secondSubmitted = await request(app.getHttpServer()).post("/service-record/sessions/2/submit").set(auth).send({
-            serviceDate: endDate,
+            serviceDate: lastSessionDate,
             answers: { sitzBath: "실시", sleep: "잘 잠", stool: "정상변" },
             paymentConfirmed: true,
             momApproval: "approved",
@@ -1094,13 +1104,26 @@ describeE2E("BJJ-275 full connected flow", () => {
         });
         expect(cases).toHaveLength(1);
         const [serviceCase] = cases;
-        if (!serviceCase) throw new Error("Expected the booked client's service-record case");
-        const dueAt = new Date(Date.now() - 60_000);
-        await prisma.service_record_case.update({
-            where: { id: serviceCase.id },
-            data: { finalizationDueAt: dueAt },
+        if (!serviceCase?.completedAt) throw new Error("Expected a completed service-record case");
+        const latch = await readClientRecordCompletionLatch(prisma, { branchId: BRANCH_ID, clientId });
+        expect(latch?.afterPayload).toMatchObject({ completedAt: serviceCase.completedAt.toISOString() });
+        expect((await prisma.client.findUniqueOrThrow({ where: { id: clientId } })).endDate)
+            .toEqual(new Date(lastSessionDate));
+
+        const dueAt = getCompletedClientServiceRecordDueAt(serviceCase.completedAt);
+        const token = await prisma.service_record_token.findUniqueOrThrow({
+            where: { linkTokenHash: prepared.body.preparedLinkToken },
+            select: { id: true, expiresAt: true },
         });
-        const finalizedCount = await finalizationService.processDueCases(new Date());
+        expect(token.expiresAt).toEqual(dueAt);
+        const callsBeforeFinalization = createDocumentSpy.mock.calls.length;
+        await expect(finalizationService.processDueCases(new Date(dueAt.getTime() - 1))).resolves.toBe(0);
+        expect(createDocumentSpy).toHaveBeenCalledTimes(callsBeforeFinalization);
+        const stillValid = await request(app.getHttpServer()).get(linkPath);
+        expect(stillValid.status).toBe(200);
+        expect(stillValid.body.valid).toBe(true);
+
+        const finalizedCount = await finalizationService.processDueCases(dueAt);
         expect(finalizedCount).toBe(1);
         expect((await prisma.service_record_case.findUniqueOrThrow({ where: { id: serviceCase.id } })).status)
             .toBe("DOCUMENTS_CREATED");
@@ -1108,5 +1131,9 @@ describeE2E("BJJ-275 full connected flow", () => {
         expect(await prisma.eformsign_doc.count({
             where: { serviceRecordCaseId: serviceCase.id, documentKind: "service_record_snapshot" },
         })).toBeGreaterThan(0);
+        expect(await prisma.service_record_token.findUniqueOrThrow({
+            where: { id: token.id },
+            select: { active: true, revokedAt: true },
+        })).toEqual({ active: false, revokedAt: expect.any(Date) });
     }, 30_000);
 });

@@ -20,7 +20,7 @@ describe("ServiceRecordLinkResetResultModal", () => {
             />,
         );
 
-        expect(screen.getByText("메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요.")).toBeInTheDocument();
+        expect(screen.getByText("제공기록지 링크가 재설정되었습니다. 메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요.")).toHaveClass("text-balance");
         expect(screen.getByLabelText("제공기록지 링크")).toHaveValue(serviceRecordUrl);
         expect(screen.getByLabelText("제공기록지 링크").tagName).toBe("TEXTAREA");
 

@@ -15,6 +15,7 @@ export const FIELD_MESSAGE_LABEL_SLOT_CLASS_NAME =
 export interface FieldMessageTextProps {
     /** "ok" is a positive status (e.g. an available phone number). */
     tone: "hint" | "error" | "ok";
+    placement?: "above" | "underneath";
     id?: string;
     children: ReactNode;
     className?: string;
@@ -22,12 +23,14 @@ export interface FieldMessageTextProps {
 }
 
 /**
- * The single-line message shown in a field's label row (`FormField`'s
- * `labelAccessory`). The slot is one label line tall, so text that does not
- * fit is cut with an ellipsis instead of changing the layout.
+ * `above` is the one-line label row (`FormField`'s `labelAccessory`), where
+ * text that does not fit is cut with an ellipsis.
+ * Use `underneath` when the message must be readable in full. Render it as
+ * the last child of `FormField`, directly after the control, not in `labelAccessory`.
  */
 export function FieldMessageText({
     tone,
+    placement = "above",
     id,
     children,
     className,
@@ -38,8 +41,13 @@ export function FieldMessageText({
             id={id}
             data-component={dataComponent}
             data-slot={tone === "error" ? "field-error-message" : "field-message"}
+            data-placement={placement === "underneath" ? placement : undefined}
             tone={tone === "error" ? "error" : "default"}
-            className={cn("m-0 truncate text-right", tone === "ok" && "text-v3-green", className)}
+            className={cn(
+                placement === "underneath" ? "m-0 text-left" : "m-0 truncate text-right",
+                tone === "ok" && "text-v3-green",
+                className,
+            )}
             aria-live="polite"
         >
             {children}

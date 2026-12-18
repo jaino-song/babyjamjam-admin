@@ -4,19 +4,20 @@ import type { MessageTriggerRuleEntity } from "domain/entities/message-trigger-r
 import type { MessageTriggerJobEntity } from "domain/entities/message-trigger-job.entity";
 import type { MessageDispatchSelectedJob } from "domain/repositories/message-trigger-job.repository.interface";
 import { buildSmsClientVariables } from "./sms-client-variables";
-import { PAST_OCCURRENCE_GRACE_MS } from "domain/constants/message-automation-policy";
+import { isClientServiceDateMessageRule, PAST_OCCURRENCE_GRACE_MS } from "domain/constants/message-automation-policy";
+import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
 
 /** Pure recipe input shared by preview and the existing delivery-job materializer. */
 export type MessageTriggerJobRecipe = Parameters<typeof MessageTriggerJobEntity.create>[0];
 
 /** The ordinary materializer and task preview must apply the same live/past gate. */
 export function isMessageRecipeWithinMaterializationWindow(
-    job: Pick<MessageTriggerJobRecipe, "scheduledFor">,
+    job: Pick<MessageTriggerJobRecipe, "scheduledFor"> & Partial<Pick<MessageTriggerJobRecipe, "payload">>,
     rule: Pick<MessageTriggerRuleEntity, "offsetType">,
     includePast: boolean,
     now: Date,
 ): boolean {
-    if (includePast) return true;
+    if (includePast || job.payload?.serviceRecordCompletion) return true;
     const scheduledFor = job.scheduledFor.getTime();
     return scheduledFor >= now.getTime() - PAST_OCCURRENCE_GRACE_MS
         && !(rule.offsetType === MessageTriggerOffsetType.IMMEDIATE && scheduledFor <= now.getTime());
@@ -40,7 +41,9 @@ export interface ClientTriggerSource {
     type: string | null;
     startDate: Date | null;
     endDate: Date | null;
+    serviceStatus?: string | null;
     serviceEndNoticeSentAt: Date | null;
+    serviceRecordCompletedForDispatchAt?: Date;
     createdAt?: Date | null;
     duration?: number | null;
     fullPrice?: string | null;
@@ -125,18 +128,29 @@ export function employeeAssignmentScheduleFingerprint(
     })).digest("hex");
 }
 
+export function isBeforeServiceEndReminder(rule: Pick<MessageTriggerRuleEntity, "eventType" | "offsetType" | "templateKey">): boolean {
+    return rule.eventType === MessageTriggerEventType.SERVICE_END
+        && (rule.offsetType === MessageTriggerOffsetType.BEFORE_DAYS || rule.templateKey === MessageTriggerTemplateKey.SERVICE_END_REMINDER);
+}
+
 export function buildClientMessageRecipe(
     rule: MessageTriggerRuleEntity,
     client: ClientTriggerSource,
     now: Date,
+    options: { manual?: boolean } = {},
 ): MessageTriggerJobRecipe | null {
     if (rule.recipientType !== MessageTriggerRecipientType.CLIENT) return null;
+    if (!options.manual && client.serviceStatus === SERVICE_STATUS.TERMINATED && isClientServiceDateMessageRule(rule)) return null;
     if (!client.phone) return null;
     const anchorDate = getClientAnchorDate(rule.eventType, client);
     if (!anchorDate) return null;
 
-    const scheduledFor = computeScheduledFor(anchorDate, rule, now);
+    const completion = rule.eventType === MessageTriggerEventType.SERVICE_END ? client.serviceRecordCompletedForDispatchAt : undefined;
+    if (completion && (isBeforeServiceEndReminder(rule)
+        || (rule.templateKey === MessageTriggerTemplateKey.SERVICE_END_NOTICE && client.serviceEndNoticeSentAt))) return null;
+    const scheduledFor = completion ?? computeScheduledFor(anchorDate, rule, now);
     const payload = {
+        ...(completion ? { serviceRecordCompletion: true as const } : {}),
         clientId: client.id,
         clientName: client.name,
         memberId: client.id.toString(),

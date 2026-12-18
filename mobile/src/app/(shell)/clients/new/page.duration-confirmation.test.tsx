@@ -7,6 +7,8 @@ import { KR_BUILTIN_CALENDAR, calcEndDateBusinessDays } from "@/lib/date/busines
 import { useClientDialogStore } from "@/stores/client-dialog-store";
 import { useClientWizardStore } from "@/stores/client-wizard-store";
 
+import { clientsApi } from "@/features/clients/api/clients.api";
+
 import NewClientPage from "./page";
 
 const mockCreateClient = jest.fn();
@@ -14,8 +16,6 @@ const mockUpdateClient = jest.fn();
 const mockPush = jest.fn();
 let mockSearchParams = new URLSearchParams();
 let mockEditingClient: Client | undefined;
-let mockEditingContractDocument: object | undefined;
-let mockLatePrefill: Record<string, unknown> = {};
 let mockEmployees: Array<{
   id: number;
   name: string;
@@ -27,21 +27,31 @@ const defaultCalendarHook = mockedCalendarHook.getMockImplementation();
 const mockOutOfPocketPrices = [{ id: 1, duration: 15, fullPrice: "1" }];
 const mockEmptyPrices: never[] = [];
 
+jest.mock("@/hooks/useGetAuthUser", () => ({
+  useGetAuthUser: () => ({
+    data: { id: "staff", branchId: "branch-1", role: "staff", branchRole: "staff" },
+    status: "success",
+    fetchStatus: "idle",
+    refetch: jest.fn(),
+  }),
+}));
 jest.mock("@/hooks/useBusinessDayCalendar");
+
+jest.mock("@/features/clients/api/clients.api", () => {
+  const a = jest.requireActual("@/features/clients/api/clients.api");
+  return { ...a, clientsApi: { ...a.clientsApi, previewEndDateChange: jest.fn() } };
+});
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush }),
   useSearchParams: () => mockSearchParams,
 }));
 
-jest.mock("@tanstack/react-query", () => ({
-  useQuery: () => ({ data: mockEditingContractDocument }),
-}));
-
 jest.mock("@/hooks/useClients", () => ({
   useClient: () => ({ data: mockEditingClient }),
   useCreateClient: () => ({ isPending: false, mutateAsync: mockCreateClient }),
   useUpdateClient: () => ({ isPending: false, mutateAsync: mockUpdateClient }),
+  useTerminateClient: () => ({ mutateAsync: jest.fn(), isPending: false, refreshAfterStale: jest.fn() }),
 }));
 
 jest.mock("@/hooks/useEmployees", () => ({
@@ -49,7 +59,6 @@ jest.mock("@/hooks/useEmployees", () => ({
 }));
 
 jest.mock("@/hooks/useVoucherData", () => ({
-  useAllVoucherPrices: () => ({ data: mockEmptyPrices, isLoading: false, isFetching: false }),
   useOutOfPocketPriceInfos: () => ({
     data: mockOutOfPocketPrices,
     isLoading: false,
@@ -89,14 +98,6 @@ jest.mock("@/hooks/use-navigation-pending", () => ({
 
 jest.mock("@/lib/api/client", () => ({
   api: { get: jest.fn() },
-}));
-
-jest.mock("@/services/api", () => ({
-  eformsignApi: { getDocument: jest.fn() },
-}));
-
-jest.mock("@/lib/eformsign/client-prefill", () => ({
-  buildClientEditPrefillFromEformsignDocument: () => mockLatePrefill,
 }));
 
 const initialForm = {
@@ -177,8 +178,6 @@ describe("mobile client service date confirmation", () => {
     mockPush.mockReset();
     mockSearchParams = new URLSearchParams();
     mockEditingClient = undefined;
-    mockEditingContractDocument = undefined;
-    mockLatePrefill = {};
     mockEmployees = [];
     act(() => useClientDialogStore.getState().reset());
     useClientWizardStore.getState().reset();
@@ -189,6 +188,7 @@ describe("mobile client service date confirmation", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "등록" }));
     const modal = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
+    expect(within(modal).getByText("서비스 제공 일수 기준으로 서비스 기간이 맞지 않아요. 그래도 저장할까요?")).toBeVisible();
 
     expect(mockCreateClient).not.toHaveBeenCalled();
     fireEvent.click(within(modal).getByRole("button", { name: "취소" }));
@@ -418,6 +418,72 @@ describe("mobile client service date confirmation", () => {
     expect(mockPush).toHaveBeenCalledWith("/clients");
   });
 
+  function prepareUnavailableEmployee(...names: string[]) {
+    mockEmployees = [{ id: 17, name: names[0], phone: "010-1111-2222", openToNextWork: false }];
+    for (const name of names) {
+      mockCreateClient.mockRejectedValueOnce({
+        response: {
+          status: 409,
+          data: {
+            code: "EMPLOYEE_ACTIVATION_CONFIRMATION_REQUIRED",
+            unavailableEmployees: [{ id: 17, name }],
+          },
+        },
+      });
+    }
+    renderCreate();
+    act(() => {
+      useClientWizardStore.getState().setField("primaryEmployeeId", 17);
+      useClientWizardStore.getState().setField("endDate", "2026-09-23");
+    });
+  }
+
+  const employeeQuestion = (name: string) =>
+    `${name} 제공인력은 현재 배정이 불가한 상태입니다. 배정 가능 상태로 전환하고 배정을 진행할까요?`;
+  const employeeDialog = () => screen.findByRole("dialog", { name: "제공인력 배정 확인" });
+
+  it("keeps the employee names while the unavailable-employee dialog exits", async () => {
+    const original = window.getComputedStyle.bind(window);
+    const style = jest.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const computed = original(element);
+      if (element.getAttribute("data-component") === "mobile_clients-new_screen_root_unavailable-employee-confirmation") {
+        // Radix reads a live animation name in the browser. JSDOM returns a snapshot.
+        Object.defineProperty(computed, "animationName", {
+          get: () => element.getAttribute("data-state") === "closed" ? "test-exit" : "none",
+        });
+      }
+      return computed;
+    });
+    try {
+      prepareUnavailableEmployee("김관리");
+      fireEvent.click(screen.getByRole("button", { name: "등록" }));
+      const dialog = await employeeDialog();
+      expect(dialog).toHaveAccessibleDescription(employeeQuestion("김관리"));
+      fireEvent.click(within(dialog).getByRole("button", { name: "취소" }));
+
+      expect(dialog).toBeInTheDocument();
+      expect(dialog).toHaveAttribute("data-state", "closed");
+      expect(within(dialog).getByText(employeeQuestion("김관리"))).toBeInTheDocument();
+    } finally {
+      style.mockRestore();
+    }
+  });
+
+  it("shows the next employee names after cancelling and reopening", async () => {
+    prepareUnavailableEmployee("김관리", "이관리");
+    const submit = screen.getByRole("button", { name: "등록" });
+    fireEvent.click(submit);
+    const first = await employeeDialog();
+    expect(first).toHaveAccessibleDescription(employeeQuestion("김관리"));
+    fireEvent.click(within(first).getByRole("button", { name: "취소" }));
+
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    const second = await employeeDialog();
+    expect(second).toHaveAccessibleDescription(employeeQuestion("이관리"));
+    expect(mockCreateClient).toHaveBeenCalledTimes(2);
+  });
+
   it("re-prompts with the changed locked employee set before activating anyone", async () => {
     mockEmployees = [
       { id: 17, name: "김주", phone: "010-1111-2222", openToNextWork: false },
@@ -536,63 +602,35 @@ describe("mobile client service date confirmation", () => {
     await waitFor(() => expect(endDateInput).toHaveValue(calcEndDateBusinessDays("2026-09-04", 15)));
   });
 
-  it("keeps a manual end-date clear after late contract-document hydration", async () => {
-    mockSearchParams = new URLSearchParams("clientId=7");
-    mockEditingClient = { ...editingClient(), eDocId: "late-contract-document" };
-    const view = render(<NewClientPage />);
-
-    await waitFor(() => expect(useClientWizardStore.getState().endDate).toBe("2026-09-08"));
-    act(() => useClientWizardStore.getState().setCurrentStep(2));
-    mockEditingContractDocument = {};
-    view.rerender(<NewClientPage />);
-
-    const endDateInput = screen.getByDisplayValue("2026-09-08");
-    fireEvent.change(endDateInput, { target: { value: "" } });
-    expect(endDateInput).toHaveValue("");
-  });
-
-  it("keeps a manual end-date clear when the pending contract document resolves afterward", async () => {
-    mockSearchParams = new URLSearchParams("clientId=7");
-    mockEditingClient = { ...editingClient(), eDocId: "pending-contract-document" };
-    const view = render(<NewClientPage />);
-
-    await waitFor(() => expect(useClientWizardStore.getState().endDate).toBe("2026-09-08"));
-    act(() => useClientWizardStore.getState().setCurrentStep(2));
-    const endDateInput = screen.getByDisplayValue("2026-09-08");
-    fireEvent.change(endDateInput, { target: { value: "" } });
-    expect(endDateInput).toHaveValue("");
-
-    mockLatePrefill = { endDate: "2026-09-10" };
-    mockEditingContractDocument = {};
-    view.rerender(<NewClientPage />);
-
-    await waitFor(() => expect(endDateInput).toHaveValue(""));
-  });
-
-  it("keeps cached client dates when the client and contract queries are ready on first render", async () => {
+  it("keeps cached client dates when the client query is ready on first render", async () => {
     mockSearchParams = new URLSearchParams("clientId=7");
     mockEditingClient = {
       ...editingClient(),
-      eDocId: "cached-contract-document",
       dueDate: "",
       startDate: "2026-09-01",
       endDate: "2026-09-22",
-    };
-    mockEditingContractDocument = { id: "cached-contract-document" };
-    mockLatePrefill = {
-      dueDate: "2026-08-11",
-      startDate: "2026-09-03",
-      endDate: "2026-09-08",
     };
 
     render(<NewClientPage />);
 
     await waitFor(() => expect(useClientWizardStore.getState().startDate).toBe("2026-09-01"));
     expect(useClientWizardStore.getState().endDate).toBe("2026-09-22");
-    expect(useClientWizardStore.getState().dueDate).toBe("2026-08-11");
   });
 
   it("requires edit confirmation and prevents duplicate confirmed submissions", async () => {
+    (clientsApi.previewEndDateChange as jest.Mock).mockResolvedValue({
+      data: {
+        kind: "NONE",
+        decisionKey: null,
+        period: {
+          before: { startDate: "2026-09-03", endDate: "2026-09-08" },
+          after: { startDate: "2026-09-03", endDate: "2026-09-09" },
+        },
+        sessionCount: null,
+        refusal: null,
+        preview: null,
+      },
+    });
     let finish!: (value: { id: number }) => void;
     mockUpdateClient.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     mockSearchParams = new URLSearchParams("clientId=7");

@@ -11,11 +11,14 @@ import { MessageTriggerRuleEntity } from "domain/entities/message-trigger-rule.e
 import { MessageTriggerEventType, MessageTriggerOffsetType, MessageTriggerRecipientType, MessageTriggerTemplateKey } from "domain/constants/message-trigger-catalog";
 import { SERVICE_RECORD_LINK_RULE_ID, getServiceRecordLinkScheduledFor } from "domain/constants/service-record-link-message";
 import { isManualMessageTriggerJob } from "domain/constants/message-trigger-job-ownership";
+import { isClientServiceDateMessageRule } from "domain/constants/message-automation-policy";
+import { SERVICE_STATUS } from "domain/value-objects/service-status.vo";
 import { agentAutomationScheduleIdentity, canonicalAgentAutomationEffects } from "application/agent/agent-automation-consent";
 import { normalizePhone } from "application/utils/normalize-phone";
 import { AligoDefaultSenderPolicyService } from "./aligo-default-sender-policy.service";
 import { ClientAutomationSourceReader, type ClientAutomationServiceRecordLinkSource } from "./client-automation-source.reader";
 import { SmsTriggerDeliveryService } from "./sms-trigger-delivery.service";
+import { isTerminationCoveredJob } from "./client-termination-message-cancel";
 import { describeClientMessageEffect, type ClientMessageEffectPolicy, type ClientMessageLogicalSubject } from "./client-message-effect-recipe";
 import { buildClientMessageRecipe, buildEmployeeAssignmentMessageRecipe, isMessageRecipeWithinMaterializationWindow,
     shouldSkipClientPreStartCatchUp,
@@ -28,8 +31,10 @@ import {
 } from "./service-record-link-automation-effect-recipe";
 
 const VERSION = "client-automation-impact-v1";
-const FIELDS = ["name", "phone", "type", "startDate", "endDate", "duration", "fullPrice", "grant", "actualPrice"] as const;
+const FIELDS = ["name", "phone", "type", "startDate", "endDate", "duration", "fullPrice", "grant", "actualPrice", "serviceStatus"] as const;
 const CLIENT_EVENTS = new Set([MessageTriggerEventType.CLIENT_CREATED, MessageTriggerEventType.SERVICE_START, MessageTriggerEventType.SERVICE_END]);
+
+type MessageRecipeSource = Pick<MessageTriggerJobRecipe, "recipientPhone" | "payload" | "scheduledFor" | "employeeScheduleId">;
 
 /** Binding hashes accept JSON; materialization sources contain Date instances. */
 function sourceHash(value: unknown): string {
@@ -37,7 +42,7 @@ function sourceHash(value: unknown): string {
 }
 
 /** A materialization timestamp and numeric create placeholder are not business source changes. */
-function recipeSource(recipe: MessageTriggerJobRecipe | null, rule: MessageTriggerRuleEntity, subject?: ClientMessageLogicalSubject): string {
+function recipeSource(recipe: MessageRecipeSource | null, rule: MessageTriggerRuleEntity, subject?: ClientMessageLogicalSubject): string {
     return agentBindingHash(recipe ? {
         phone: normalizePhone(recipe.recipientPhone), name: recipe.payload.recipientName, variables: recipe.payload.templateVariables,
         scheduling: rule.offsetType === MessageTriggerOffsetType.IMMEDIATE ? "materialization-time"
@@ -45,6 +50,10 @@ function recipeSource(recipe: MessageTriggerJobRecipe | null, rule: MessageTrigg
                 : recipe.scheduledFor.toISOString(),
         fingerprint: recipe.payload.employeeScheduleFingerprint ?? null,
     } : null);
+}
+
+function canceledClientEffect(effect: AgentAutomationEffect, rule: MessageTriggerRuleEntity, newRecipe: MessageRecipeSource | null): AgentAutomationEffect {
+    return { ...effect, sourceDigest: agentBindingHash({ canceled: true, after: recipeSource(newRecipe, rule), previous: effect.sourceDigest }) };
 }
 
 function jobVersion(job: MessageTriggerJobReviewSnapshot): string {
@@ -60,7 +69,7 @@ function validDate(value: Date): boolean {
 /** A failed preview is a finite denial descriptor, never a sendable content recipe. */
 function unavailableEffect(input: {
     branchId: string; subject: ClientMessageLogicalSubject; rule: MessageTriggerRuleEntity;
-    recipe: MessageTriggerJobRecipe; policy: ClientMessageEffectPolicy; change: AgentAutomationEffect["change"];
+    recipe: MessageRecipeSource; policy: ClientMessageEffectPolicy; change: AgentAutomationEffect["change"];
     kind: AgentAutomationEffect["kind"]; scheduleIdentity?: string; reason: string;
 }): AgentAutomationEffect {
     const { recipe, rule } = input;
@@ -217,6 +226,7 @@ export class ClientAutomationImpactService implements ClientAutomationImpactPort
             ? { kind: "task-client", taskId: write.taskId }
             : { kind: "client", clientId: write.clientId, clientIdentity: clientIdentity! };
         const after = this.mergeSource(before, write.values, now);
+        const terminating = before !== null && before.serviceStatus !== SERVICE_STATUS.TERMINATED && after.serviceStatus === SERVICE_STATUS.TERMINATED;
         if (!after.name || !after.phone) return this.unavailable("missing-input");
         if (write.values.areaId !== undefined) {
             after.area = write.values.areaId === null ? null : (transaction ? await this.sources.readClientAutomationArea(branchId, write.values.areaId, transaction)
@@ -249,11 +259,13 @@ export class ClientAutomationImpactService implements ClientAutomationImpactPort
         let complete = true;
         const noteUnavailable = (next: NonNullable<ClientAutomationImpact["reason"]>): void => { reason ??= next; };
 
-        for (const rule of rules.filter((entry) => CLIENT_EVENTS.has(entry.eventType) && !isCaregiverTriggerTemplate(entry.templateKey))) {
+        for (const rule of rules) {
+            const terminationRule = terminating && isClientServiceDateMessageRule(rule);
+            if (!CLIENT_EVENTS.has(rule.eventType) || (isCaregiverTriggerTemplate(rule.templateKey) && !terminationRule)) continue;
             if (rule.recipientType !== MessageTriggerRecipientType.CLIENT) { noteUnavailable("source-unavailable"); complete = false; continue; }
             const oldRecipe = before ? buildClientMessageRecipe(rule, before, now) : null;
             const newRecipe = rule.isActive && settings.dispatchEnabled ? buildClientMessageRecipe(rule, after, now) : null;
-            if (before && recipeSource(oldRecipe, rule) === recipeSource(newRecipe, rule)) {
+            if (!terminationRule && before && recipeSource(oldRecipe, rule) === recipeSource(newRecipe, rule)) {
                 // A task coverage record fences newly introduced rules, but it
                 // must not suppress an unchanged rule that was already
                 // independently authorized. Keep its exact current recipe as
@@ -265,9 +277,26 @@ export class ClientAutomationImpactService implements ClientAutomationImpactPort
                 }
                 continue;
             }
-            const scopeJobs = jobs.filter((job) => job.ruleId === rule.id && job.employeeScheduleId === null && !isManualMessageTriggerJob(job));
-            const mutable = scopeJobs.filter((job) => job.status === "pending" || job.status === "processing");
+            const ruleJobs = jobs.filter((job) => job.ruleId === rule.id);
+            const scopeJobs = ruleJobs.filter((job) => job.employeeScheduleId === null && !isManualMessageTriggerJob(job));
             if (scopeJobs.some((job) => job.status === "dispatching")) { noteUnavailable("source-unavailable"); complete = false; continue; }
+            if (terminationRule) {
+                const coveredJobs = ruleJobs.filter((job) => isTerminationCoveredJob(job, rule));
+                const representative = coveredJobs.sort((a, b) => a.id.localeCompare(b.id))[0];
+                if (!representative) continue;
+                const described = oldRecipe ? await describeClientMessageEffect({ branchId, subject, rule,
+                    client: before!, change: "cancel", policy, now, delivery: this.delivery, transaction }) : null;
+                const recipe = oldRecipe ?? { recipientPhone: representative.recipientPhone, scheduledFor: representative.scheduledFor,
+                    payload: representative.payload, employeeScheduleId: null };
+                const effect = described?.status === "effect" ? described.effect : unavailableEffect({
+                    branchId, subject, rule, recipe, policy, change: "cancel", kind: "client-rule",
+                    reason: described?.status === "unavailable" ? described.reason : described ? "source-unavailable" : "client-terminated",
+                });
+                effects.push(canceledClientEffect(effect, rule, newRecipe));
+                coveredJobs.forEach((job) => affected.set(job.id, job));
+                continue;
+            }
+            const mutable = scopeJobs.filter((job) => job.status === "pending" || job.status === "processing");
             const processingImmediate = rule.offsetType === MessageTriggerOffsetType.IMMEDIATE && mutable.some((job) => job.status === "processing");
             if (processingImmediate && mutable.some((job) => job.status === "pending")) {
                 // One operation cannot claim both refresh and cancellation in the
@@ -294,7 +323,7 @@ export class ClientAutomationImpactService implements ClientAutomationImpactPort
                 effect = unavailableEffect({ branchId, subject, rule, recipe, policy, change, kind: "client-rule", reason: unavailable });
                 if (change !== "cancel") noteUnavailable(unavailable);
             }
-            if (change === "cancel") effect = { ...effect, sourceDigest: agentBindingHash({ canceled: true, after: recipeSource(newRecipe, rule), previous: effect.sourceDigest }) };
+            if (change === "cancel") effect = canceledClientEffect(effect, rule, newRecipe);
             effects.push(effect);
             mutable.forEach((job) => affected.set(job.id, job));
         }
@@ -489,10 +518,12 @@ export class ClientAutomationImpactService implements ClientAutomationImpactPort
         }
         if (effects.length > 500) return this.unavailable("source-unavailable");
         const canonical = canonicalAgentAutomationEffects(effects);
+        // The stored status is already bound in before. The projected transition is bound by the reviewed effects and affected jobs.
+        const guardedAfter = { ...after, serviceStatus: before?.serviceStatus };
         return { availability: reason ? "unavailable" : canonical.length ? "available" : "none", ...(reason ? { reason } : {}),
             effects: canonical, grandfatheredEffects: canonicalAgentAutomationEffects(grandfatheredEffects), complete, clientIdentity,
             sourceGuard: sourceHash({ version: VERSION, branchId, subject, before,
-                after: write.kind === "create" ? { ...after, createdAt: "committed-client-creation" } : after, policy,
+                after: write.kind === "create" ? { ...guardedAfter, createdAt: "committed-client-creation" } : guardedAfter, policy,
                 rules: [...reviewRules].sort((a, b) => a.id.localeCompare(b.id)),
                 jobs: jobs.map((job) => ({ id: job.id, version: jobVersion(job) })).sort((a, b) => a.id.localeCompare(b.id)), schedules,
                 serviceRecordLinks,

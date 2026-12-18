@@ -25,7 +25,6 @@ import {
     CreateAndSendContractUsecase,
     ListClientNamesByBranchUsecase,
     ListReviewStageContractsUsecase,
-    SyncClientEndDateUsecase,
     DispatchDocumentHeadlessUsecase,
     FinalizeDocumentHeadlessUsecase,
     AdoptEformsignDocUsecase,
@@ -157,7 +156,6 @@ import { HolidayModule } from "./holiday.module";
         ListReviewStageContractsUsecase,
         ListEformsignLinkConfirmationsUsecase,
         FindClientByIdUsecase,
-        SyncClientEndDateUsecase,
         // Use cases - External API
         FetchAllEformsignDocsFromApiUsecase,
         FetchEformsignDocFromApiUsecase,
@@ -312,7 +310,6 @@ import { HolidayModule } from "./holiday.module";
         VoidContractDocumentUsecase,
         EformsignDocService,
         EformsignCredentialBoundary,
-        SyncClientEndDateUsecase,
         EformsignDocsEventBus,
         EformsignHeadlessProgressService,
         EFORMSIGN_CLIENT_REPOSITORY,

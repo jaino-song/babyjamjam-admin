@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
+import { dashboardQueryKeys } from "@/hooks/useDashboardDue";
 import { holidaySettingsApi } from "@/services/holiday-settings";
 import { holidayReviewApi, type HolidayReviewEvent } from "@/services/holiday-review";
 import type { BranchHolidayYear } from "@/services/holidays";
@@ -327,6 +328,19 @@ describe("HolidaySettingsSection", () => {
     await waitFor(() => {
       expect(invalidate).toHaveBeenCalledWith({ queryKey: ["holiday-settings", "branch-1"] });
       expect(invalidate).toHaveBeenCalledWith({ queryKey: ["holidays", "branch-1"] });
+    });
+  });
+
+  it("invalidates the dashboard due query after saving a holiday", async () => {
+    const { invalidate } = renderSection();
+    await screen.findByText("한글날");
+
+    fireEvent.change(screen.getByLabelText("날짜"), { target: { value: "20261022" } });
+    fireEvent.change(screen.getByLabelText("이름"), { target: { value: "QA-추가 공휴일" } });
+    fireEvent.click(screen.getByRole("button", { name: "공휴일 추가" }));
+
+    await waitFor(() => {
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: dashboardQueryKeys.dueAll() });
     });
   });
 

@@ -496,7 +496,7 @@ export function MessageTriggerEditor({
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
         title="자동 전송 규칙을 삭제할까요?"
-        description="삭제한 규칙은 복구할 수 없어요."
+        description="삭제한 규칙은 복구할 수 없어요. 자동 전송 규칙을 삭제할까요?"
         isDescriptionVisuallyHidden={false}
         approvalLabel="삭제 확인"
         pendingLabel="삭제 중"

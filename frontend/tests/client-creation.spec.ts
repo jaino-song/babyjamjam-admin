@@ -318,7 +318,7 @@ test.describe('Client Creation Flow', () => {
             await expect(endDate).toHaveValue('2026-12-19');
         });
 
-        test('offers all six create statuses in order and saves the selected status', async ({ page }) => {
+        test('offers five create statuses in order and saves the selected status', async ({ page }) => {
             const panel = clientFormPanel(page);
             const status = panel.getByRole('combobox', { name: '계약 상태' });
 
@@ -332,12 +332,11 @@ test.describe('Client Creation Flow', () => {
                 ['replacement_requested', '교체 요청'],
                 ['active', '진행중'],
                 ['completed', '완료'],
-                ['terminated', '중단'],
             ]);
-            await status.selectOption('terminated');
-            await expect(status).toHaveValue('terminated');
+            await status.selectOption('active');
+            await expect(status).toHaveValue('active');
             const body = await submitClientForm(page, panel);
-            expect(body.serviceStatus).toBe('terminated');
+            expect(body.serviceStatus).toBe('active');
         });
 
         test('toggles the optional service flags', async ({ page }) => {
@@ -427,11 +426,8 @@ test.describe('Complete Client Creation Flow', () => {
         await goToNextStep(panel);
 
         for (const label of ['보조 제공인력 2', '보조 제공인력 3']) {
-            const field = panel.getByRole('textbox', { name: label, exact: true });
-            await expect(field).toBeVisible();
-            await expect(field).toBeDisabled();
-            await expect(field).toHaveValue('');
-            expect(await field.getAttribute('placeholder')).toBeNull();
+            await expect(panel.getByText(label, { exact: true })).toHaveCount(0);
+            await expect(panel.getByRole('textbox', { name: label, exact: true })).toHaveCount(0);
         }
         await selectProvider(page, panel, '주 제공인력', '김제공');
         await selectProvider(page, panel, '보조 제공인력 1', '김보조');
@@ -441,8 +437,8 @@ test.describe('Complete Client Creation Flow', () => {
         await expect(records.getByText('아기 기록지', { exact: true })).toBeVisible();
         await expect(records.getByText('둘째 기록지', { exact: true })).toHaveCount(0);
         await expect(panel.getByRole('switch', { name: '메시지 자동 전송' })).toHaveCount(0);
-        await records.getByRole('button', { name: '담당 변경' }).click();
         const owner = records.getByRole('combobox', { name: '아기 기록지 담당자' });
+        await expect(owner).toBeVisible();
         await expect(owner).toHaveValue('0');
         await owner.selectOption({ label: '보조 제공인력 1 · 김보조' });
         await expect(owner).toHaveValue('1');
@@ -450,8 +446,8 @@ test.describe('Complete Client Creation Flow', () => {
         await panel.getByRole('button', { name: '이전' }).click();
         await expect(fetalType).toHaveValue('SEVERE_SINGLETON');
         await goToNextStep(panel);
-        await expect(records.getByText('보조 제공인력 1 · 김보조', { exact: true })).toBeVisible();
-        await records.getByRole('button', { name: '담당 변경' }).click();
+        await expect(owner).toBeVisible();
+        await expect(owner.locator('option:checked')).toHaveText('보조 제공인력 1 · 김보조');
         await expect(owner).toHaveValue('1');
 
         await goToNextStep(panel);
@@ -476,13 +472,11 @@ test.describe('Complete Client Creation Flow', () => {
         await selectProvider(page, panel, '주 제공인력', '김제공');
 
         const records = panel.locator('[data-slot="baby-record-owners"]');
-        const rows = records.locator('[data-source-component="FormField"]');
-        await expect(rows).toHaveText([
-            /첫째 기록지\s*주 제공인력 · 김제공/,
-            /둘째 기록지\s*주 제공인력 · 김제공/,
-        ]);
-        await expect(rows.nth(0)).toBeVisible();
-        await expect(rows.nth(1)).toBeVisible();
+        for (const record of ['첫째 기록지', '둘째 기록지']) {
+            const owner = records.getByRole('textbox', { name: `${record} 담당자` });
+            await expect(owner).toBeVisible();
+            await expect(owner).toHaveValue('주 제공인력 · 김제공');
+        }
 
         await goToNextStep(panel);
         const body = await submitClientForm(page, panel);

@@ -90,6 +90,14 @@ const CLIENT_UPDATE_FIELDS = [
     "serviceStatus", "breastPump", "areaId",
 ] as const satisfies readonly (keyof ClientWriteInput)[];
 
+/** Lifecycle validation only sees changes explicitly requested by the caller. */
+export function requestedClientDurationChange(
+    stored: number | null,
+    requested: number | null | undefined,
+): number | null | undefined {
+    return requested === stored ? undefined : requested;
+}
+
 export function normalizeClientUpdateInput(
     existing: ClientWriteExisting,
     input: ClientWriteInput,

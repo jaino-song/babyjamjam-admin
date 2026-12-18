@@ -1,4 +1,7 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { createProblemDetails } from "@babyjamjam/shared";
+import type { EformsignDocument } from "@babyjamjam/shared/types/eformsign";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import ContractsPage from "./page";
@@ -11,6 +14,8 @@ const mockUseInfiniteContracts = jest.fn();
 const mockServiceRecordTemplateId = jest.fn();
 const mockStatusCounts = jest.fn();
 const mockNotice = jest.fn();
+const mockDeleteDocument = jest.fn();
+const mockGetDocument = jest.fn();
 
 jest.mock("@/components/app/contracts/contract-link-confirmations-notice", () => ({
   ContractLinkConfirmationsNotice: (props: { "data-component": string; branchId: string | null }) => {
@@ -29,7 +34,7 @@ jest.mock("@/hooks/useEformsignAuth", () => ({
 jest.mock("@/hooks/useEformsignDocumentEvents", () => ({ useEformsignDocumentEvents: () => undefined }));
 jest.mock("@/hooks/useEformsignDocuments", () => ({
   eformsignQueryKeys: { documents: () => ["eformsign-documents"] },
-  useDeleteEformsignDocument: () => ({ isPending: false, mutateAsync: jest.fn() }),
+  useDeleteEformsignDocument: () => ({ isPending: false, mutateAsync: mockDeleteDocument }),
 }));
 jest.mock("@/hooks/useEformsign", () => ({
   useEformsign: () => ({ isLoaded: false, openDocument: jest.fn() }),
@@ -72,11 +77,16 @@ jest.mock("@/services/api", () => {
   const actual = jest.requireActual("@/services/api");
   return {
     ...actual,
+    settingsApi: {
+      ...actual.settingsApi,
+      getContractAutomationPolicies: async () => ({ autoFinalize: { enabled: false, graceDays: 0, maxAttempts: 1 } }),
+    },
     eformsignApi: {
       ...actual.eformsignApi,
       getServiceRecordTemplateId: (...args: unknown[]) => mockServiceRecordTemplateId(...args),
       getStatusCounts: (...args: unknown[]) => mockStatusCounts(...args),
       getDocumentClientNames: () => Promise.resolve([]),
+      getDocument: (...args: unknown[]) => mockGetDocument(...args),
     },
   };
 });
@@ -128,6 +138,8 @@ beforeEach(() => {
   mockUseInfiniteContracts.mockReturnValue(listState());
 });
 
+afterEach(() => queryClient.clear());
+
 describe("ContractsPage link-confirmation entry point (계약-05)", () => {
   it("renders the notice between the section nav and the list card while the maternity section is active", async () => {
     mountPage();
@@ -162,5 +174,94 @@ describe("ContractsPage link-confirmation entry point (계약-05)", () => {
     fireEvent.click(screen.getByRole("button", { name: "자동화" }));
     await settle();
     expect(screen.queryByTestId("link-confirmations-notice")).toBeNull();
+  });
+});
+
+it("opens the contract delete modal with the full warning and question in one paragraph", async () => {
+  const document = {
+    id: "doc-to-delete",
+    document_number: "DOC-1",
+    document_name: "삭제 대상 계약서",
+    template: { id: "contract-template", name: "산모 계약서" },
+    created_date: Date.UTC(2026, 10, 1),
+    updated_date: Date.UTC(2026, 10, 1),
+    fields: [{ id: "이용자 성명", value: "삭제대상 고객" }],
+    current_status: { status_type: "002", step_recipients: [{ recipient_type: "signer", name: "삭제대상 고객" }] },
+  };
+  mockUseInfiniteContracts.mockReturnValue(listState({
+    documents: [document],
+    data: { pages: [{ documents: [document], total_rows: 1 }] },
+    totalRows: 1,
+  }));
+  mockGetDocument.mockResolvedValue(document);
+  mountPage();
+  await settle();
+  const user = userEvent.setup();
+  await user.click(screen.getByText("삭제대상 고객"));
+  await user.click(await screen.findByRole("button", { name: "계약 옵션" }));
+  await user.click(await screen.findByRole("menuitem", { name: "삭제" }));
+
+  expect(await screen.findByRole("dialog", { name: "계약서 삭제" })).toHaveAccessibleDescription(
+    "전자문서가 취소되어 수신자가 더 이상 서명할 수 없어요. 복구할 수 없어요. 계약서를 삭제할까요?",
+  );
+});
+
+describe("ContractsPage mutation error alert", () => {
+  const contract: EformsignDocument = {
+    id: "contract-1",
+    document_number: "1",
+    document_name: "테스트 계약서",
+    template: { id: "contract-template", name: "산모 계약서" },
+    creator: { recipient_type: "member", name: "테스트 작성자" },
+    last_editor: { recipient_type: "member", name: "테스트 작성자" },
+    created_date: Date.UTC(2026, 6, 10),
+    updated_date: Date.UTC(2026, 6, 10),
+    current_status: {
+      status_type: "003", status_doc_type: "", status_doc_detail: "",
+      step_type: "", step_index: "", step_name: "", step_recipients: [],
+      step_group: 0, expired_date: 0, _expired: false,
+    },
+    fields: [], next_status: [], previous_status: [], histories: [], recipients: [], detail_template_info: [],
+  };
+
+  it.each([
+    {
+      kind: "transport failure",
+      failure: new Error("transport failed"),
+      message: "에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.",
+      guidanceCount: 0,
+    },
+    {
+      kind: "server problem",
+      failure: {
+        response: {
+          status: 500,
+          data: createProblemDetails({ code: "INTERNAL_ERROR", requestId: "req-contract-unknown", outcome: "UNKNOWN" }),
+        },
+      },
+      message: "요청을 처리하는 중 예상하지 못한 문제가 발생했어요.",
+      guidanceCount: 1,
+    },
+  ])("shows the expected status guidance after a delete $kind", async ({ failure, message, guidanceCount }) => {
+    mockGetDocument.mockResolvedValue(contract);
+    mockUseInfiniteContracts.mockReturnValue(listState({
+      data: { pages: [{ documents: [contract], total_rows: 1 }] },
+      documents: [contract],
+      totalRows: 1,
+    }));
+    mockDeleteDocument.mockRejectedValueOnce(failure);
+    const user = userEvent.setup();
+    mountPage();
+
+    await user.click(await screen.findByText(contract.document_name));
+    await user.click(await screen.findByRole("button", { name: "계약 옵션" }));
+    await user.click(screen.getByRole("menuitem", { name: "삭제" }));
+    const dialog = await screen.findByRole("dialog", { name: "계약서 삭제" });
+    await user.click(within(dialog).getByRole("button", { name: "삭제" }));
+
+    const alert = within(await screen.findByRole("alert"));
+    expect(alert.getAllByText(`삭제: ${message}`)).toHaveLength(1);
+    expect(alert.queryAllByText("다시 실행하기 전에 작업 상태를 확인해 주세요.")).toHaveLength(guidanceCount);
+    expect(alert.getByRole("button", { name: "상태 새로 확인하기" })).toBeEnabled();
   });
 });

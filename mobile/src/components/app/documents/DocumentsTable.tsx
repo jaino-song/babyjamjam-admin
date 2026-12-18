@@ -5,6 +5,7 @@ import { summarizeErrorForLog, normalizeApiError } from "@babyjamjam/shared";
 import { useMemo, useState, useEffect } from "react";
 import { Plus, Upload, FileText, Image, File } from "lucide-react";
 import { LoadingState } from "@/components/app/ui/LoadingState";
+import { MobileTwoButtonModal } from "@/components/app/ui/MobileTwoButtonModal";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Alert } from "@/components/ui/alert";
@@ -414,35 +415,22 @@ export function DocumentsTable() {
                 isLoading={createCategoryMutation.isPending}
             />
 
-            {/* Delete Confirmation Dialog */}
-            <Dialog open={!!deleteDoc} onOpenChange={(open: boolean) => !open && setDeleteDoc(null)}>
-                <DialogContent className="sm:max-w-[400px]">
-                    <DialogHeader>
-                        <DialogTitle>{t(locale, "documents.delete-confirm-title")}</DialogTitle>
-                        <DialogDescription>
-                            {t(locale, "documents.delete-confirm-message")}
-                        </DialogDescription>
-                    </DialogHeader>
-                    <DialogFooter className="gap-2 sm:gap-0">
-                        <Button
-                            variant="outline"
-                            onClick={() => setDeleteDoc(null)}
-                            disabled={deleteMutation.isPending}
-                        >
-                            {t(locale, "common.cancel")}
-                        </Button>
-                        <Button
-                            variant="destructive"
-                            onClick={handleDelete}
-                            disabled={deleteMutation.isPending}
-                            loading={deleteMutation.isPending}
-                            loadingLabel={t(locale, "common.deleting").replace(/[.\u2026]+$/, "")}
-                        >
-                            {t(locale, "common.delete")}
-                        </Button>
-                    </DialogFooter>
-                </DialogContent>
-            </Dialog>
+            <MobileTwoButtonModal
+                data-component={`${DOCUMENTS_TABLE_BASE}_delete-confirm-modal`}
+                open={!!deleteDoc}
+                title={t(locale, "documents.delete-confirm-title")}
+                description={t(locale, "documents.delete-confirm-message")}
+                cancelLabel={t(locale, "common.cancel")}
+                confirmLabel={t(locale, "common.delete")}
+                confirmVariant="destructive"
+                loading={deleteMutation.isPending}
+                loadingLabel={t(locale, "common.deleting").replace(/[.\u2026]+$/, "")}
+                onOpenChange={(open) => {
+                    if (!open && !deleteMutation.isPending) setDeleteDoc(null);
+                }}
+                onCancel={() => setDeleteDoc(null)}
+                onConfirm={handleDelete}
+            />
         </ContentPaper>
     );
 }

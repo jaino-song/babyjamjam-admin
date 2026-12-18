@@ -8,10 +8,6 @@ import {
     UNASSIGNED_REVIEW_STAGE_STATUS_CODES,
     UNASSIGNED_TERMINAL_STATUS_CODES,
 } from "domain/constants/eformsign-doc-status.constants";
-import {
-    SyncClientEndDateUsecase,
-    type SyncedClientEndDate,
-} from "application/usecases/eformsign-doc/sync-client-end-date.usecase";
 import { ReconcileCompletedMirroredEformsignDocUsecase } from "application/usecases/eformsign-doc/reconcile-completed-mirrored-eformsign-doc.usecase";
 import { sanitizeEformsignErrorMessage } from "application/utils/eformsign-error-message";
 import {
@@ -152,7 +148,6 @@ export class EformsignWebhookService {
     constructor(
         private readonly updateStatusUsecase: UpdateEformsignDocStatusUsecase,
         private readonly linkDocumentUsecase: LinkDocumentToClientUsecase,
-        private readonly syncClientEndDateUsecase: SyncClientEndDateUsecase,
         private readonly eventBus: EformsignDocsEventBus,
         private readonly notificationService: NotificationService,
         @Inject(EFORMSIGN_CLIENT_REPOSITORY)
@@ -182,7 +177,7 @@ export class EformsignWebhookService {
     /**
      * BJJ-247 gate: is this document the service-record snapshot template?
      * A service-record document's completion must NOT trigger contract-completion side
-     * effects (link eDocId / sync endDate). Checks all configured 제공기록지 tiers
+     * effects (link eDocId). Checks all configured 제공기록지 tiers
      * (BJJ-multi-tier: base 5회 + optional 10/15/20회), not just the base template —
      * no-op (returns false) when none of the 4 env vars are set, preserving existing behavior.
      */
@@ -701,7 +696,6 @@ export class EformsignWebhookService {
                         documentId,
                         workflow_name,
                         "PDF event",
-                        mirroredDocument,
                     );
                 }
             }
@@ -954,7 +948,6 @@ export class EformsignWebhookService {
                     documentId,
                     workflow_name,
                     "document event",
-                    mirroredDocument,
                 );
             }
         }
@@ -1098,7 +1091,6 @@ export class EformsignWebhookService {
         documentId: string,
         workflowName: string,
         source: string,
-        mirroredDocument?: EformsignApiDocumentResponse | null,
     ): Promise<void> {
         const doc = await this.eformsignDocRepository.findByDocumentId(branchid, documentId);
         if (doc?.documentKind === EFORMSIGN_DOCUMENT_KIND.SERVICE_RECORD_SNAPSHOT) {
@@ -1109,7 +1101,7 @@ export class EformsignWebhookService {
             return;
         }
 
-        // A voided (파기) contract only records its status: no client pointer, period/end-date sync.
+        // A voided (파기) contract only records its status: no client pointer update.
         if (doc?.isVoided) {
             this.logger.log(
                 `Document ${documentId} is voided; skipping contract-completion side effects (${source}).`,
@@ -1127,8 +1119,8 @@ export class EformsignWebhookService {
             // is already linked to (it never infers a client from the
             // recipient phone) inside a repository transaction. Re-read the
             // complete document/client/revision tuple after that transaction so a
-            // delayed completion cannot continue into reconciler/end-date
-            // writes after a newer contract or admin revision has won.
+            // delayed completion still checks whether a newer contract or admin
+            // revision has won before leaving the completion path.
             const currentContractCheck = this.eformsignDocRepository
                 .isCurrentContractDocument;
             if (
@@ -1140,63 +1132,6 @@ export class EformsignWebhookService {
                 );
                 return;
             }
-
-            if (mirroredDocument && this.completedMirrorReconciler) {
-                await this.completedMirrorReconciler.syncLinkedContract({
-                    branchId: branchid,
-                    documentId,
-                    detail: mirroredDocument,
-                });
-            } else {
-                try {
-                    const persist = this.serviceRecordLifecycle
-                        ? {
-                            persist: async (target: SyncedClientEndDate) => {
-                                const fencedSync = this.serviceRecordLifecycle
-                                    ?.syncEndDateFromCurrentContract;
-                                if (typeof fencedSync === "function") {
-                                    await fencedSync.call(this.serviceRecordLifecycle, {
-                                        branchId: branchid,
-                                        clientId: target.clientId,
-                                        endDate: target.endDate,
-                                        documentId,
-                                    });
-                                    return;
-                                }
-                                await this.serviceRecordLifecycle!.syncEndDateFromContract({
-                                    branchId: branchid,
-                                    clientId: target.clientId,
-                                    endDate: target.endDate,
-                                });
-                            },
-                        }
-                        : {};
-                    if (mirroredDocument) {
-                        await this.syncClientEndDateUsecase.executeFromDocument(
-                            branchid,
-                            documentId,
-                            mirroredDocument,
-                            persist,
-                        );
-                    } else {
-                        await this.credentialBoundary.withCredentials(
-                            createEformsignWorkerPrincipal(branchid),
-                            "document.read",
-                            ({ accessToken }) => this.syncClientEndDateUsecase.execute(
-                                branchid,
-                                documentId,
-                                accessToken,
-                                persist,
-                            ),
-                        );
-                    }
-                } catch (error) {
-                    this.logger.error(
-                        `Failed to sync end date for document ${documentId}: ${sanitizeEformsignErrorMessage(error)}`,
-                    );
-                }
-            }
-
         } catch (error) {
             this.logger.error(
                 `Failed to link document ${documentId} to client: ${sanitizeEformsignErrorMessage(error)}`,

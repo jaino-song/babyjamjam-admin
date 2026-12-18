@@ -185,7 +185,7 @@ export function MessagesTriggersPage(): ReactElement {
         </div>
       </div>
     </section>
-    <ApprovalTwoButtonModal data-component={`${AUTOMATION_PAGE_BASE}_leave-modal`} open={leaveOpen} onOpenChange={setLeaveOpen} title="변경 내용을 취소할까요?" description="저장하지 않은 변경 내용은 취소됩니다." isDescriptionVisuallyHidden={false} approvalLabel="변경 취소" onApprove={() => { setEditorDirty(false); setLeaveOpen(false); const action = leaveAction.current; leaveAction.current = null; action?.(); }} />
+    <ApprovalTwoButtonModal data-component={`${AUTOMATION_PAGE_BASE}_leave-modal`} open={leaveOpen} onOpenChange={setLeaveOpen} title="변경 내용을 취소할까요?" description="저장하지 않은 변경 내용은 취소됩니다. 변경 내용을 취소할까요?" isDescriptionVisuallyHidden={false} approvalLabel="변경 취소" onApprove={() => { setEditorDirty(false); setLeaveOpen(false); const action = leaveAction.current; leaveAction.current = null; action?.(); }} />
     </>
   );
 }

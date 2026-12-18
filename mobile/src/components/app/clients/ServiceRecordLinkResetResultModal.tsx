@@ -23,7 +23,7 @@ export function ServiceRecordLinkResetResultModal({
             open={open}
             data-component={dataComponent}
             title="제공기록지 링크가 재설정되었습니다"
-            description="메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요."
+            description="제공기록지 링크가 재설정되었습니다. 메시지는 발송되지 않았습니다. 아래 링크를 복사해 직접 전달해 주세요."
             isDescriptionVisuallyHidden={false}
             size="detail"
             cancelLabel="닫기"
@@ -33,7 +33,7 @@ export function ServiceRecordLinkResetResultModal({
             }}
             onApprove={() => onCopy(serviceRecordUrl)}
         >
-            <div className="space-y-2 pt-5">
+            <div className="space-y-2">
                 <label htmlFor="reset-service-record-link-url" className="block text-[13px] font-semibold text-v3-text">
                     제공기록지 링크
                 </label>

@@ -1,15 +1,18 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { useCreateClient, useUpdateClient } from "@/hooks/useClients";
 import { useOutOfPocketPriceInfos, useVoucherPriceInfos } from "@/hooks/useVoucherData";
+import type { Client } from "@/lib/client/types";
 import { useLocale } from "@/providers/LocaleProvider";
 import { useClientDialogStore } from "@/stores/client-dialog-store";
 
 import { ClientFormDialog } from "../ClientFormDialog";
 
+jest.mock("@/hooks/useBusinessDayCalendar");
 jest.mock("@/hooks/useClients", () => ({
     useCreateClient: jest.fn(),
     useUpdateClient: jest.fn(),
+    useTerminateClient: () => ({ mutateAsync: jest.fn(), isPending: false, refreshAfterStale: jest.fn() }),
 }));
 
 jest.mock("@/hooks/useVoucherData", () => ({
@@ -88,6 +91,58 @@ describe("ClientFormDialog field messages", () => {
         expect(input(/출산 예정일/)).toHaveValue("2026-11-20");
     });
 
+    it("marks the name as required and keeps the due date label and message optional", () => {
+        const dueDate = input(/출산 예정일/);
+        expect(dueDate).toHaveAccessibleName("출산 예정일");
+        expect(input(/이름/)).toHaveAccessibleName("이름 *");
+
+        fireEvent.change(dueDate, { target: { value: "20261120" } });
+        fireEvent.change(dueDate, { target: { value: "" } });
+        expect(slotOf(dueDate)).toBeEmptyDOMElement();
+    });
+
+    it("marks the required fields and leaves optional dates unmarked when editing a client", async () => {
+        const client: Client = {
+            id: 1,
+            name: "QA-고객",
+            birthday: "1990-01-01",
+            dueDate: null,
+            birthDate: null,
+            address: "인천",
+            phone: "010-1234-5678",
+            primaryEmployee: null,
+            secondaryEmployee: null,
+            type: null,
+            duration: null,
+            fullPrice: null,
+            grant: null,
+            actualPrice: null,
+            startDate: null,
+            endDate: null,
+            careCenter: false,
+            voucherClient: false,
+            breastPump: false,
+            serviceStatus: null,
+            bookingConfirmedAt: null,
+            eDocId: null,
+            hasSigned: false,
+            documentStatus: null,
+        };
+
+        cleanup();
+        await act(async () => {
+            render(<ClientFormDialog open onClose={jest.fn()} client={client} />);
+        });
+
+        expect(input(/^이름/)).toHaveAccessibleName("이름 *");
+        expect(input(/^생년월일/)).toHaveAccessibleName("생년월일 *");
+        expect(input(/^연락처/)).toHaveAccessibleName("연락처 *");
+        expect(input(/^주소/)).toHaveAccessibleName("주소 *");
+        expect(input(/^출산 예정일/)).toHaveAccessibleName("출산 예정일");
+        expect(input(/^시작일/)).toHaveAccessibleName("시작일");
+        expect(input(/^종료일/)).toHaveAccessibleName("종료일");
+    });
+
     it("reports a cleared required field, not an untouched one", () => {
         fireEvent.change(input(/주소/), { target: { value: "인천" } });
         expect(slotOf(input(/주소/))).toBeEmptyDOMElement();
@@ -126,7 +181,7 @@ describe("ClientFormDialog field messages", () => {
 
         expect(slotOf(input(/이름/))).toHaveTextContent("이름을 입력해 주세요");
         expect(slotOf(input(/생년월일/))).toHaveTextContent("생년월일을 입력해 주세요");
-        expect(slotOf(input(/출산 예정일/))).toHaveTextContent("출산 예정일을 입력해 주세요");
+        expect(slotOf(input(/출산 예정일/))).toBeEmptyDOMElement();
         expect(slotOf(input(/연락처/))).toHaveTextContent("연락처를 입력해 주세요");
         expect(slotOf(input(/주소/))).toHaveTextContent("주소를 입력해 주세요");
         expect(input(/이름/)).toHaveFocus();

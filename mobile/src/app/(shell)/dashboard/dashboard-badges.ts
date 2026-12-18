@@ -4,9 +4,6 @@ export type DashboardStatusBadge = {
   label: string;
   tone: ListRow["badgeTone"];
   order: number;
-  due?: string;
-  dueSub?: string;
-  dueTone?: ListRow["dueTone"];
 };
 
 export function compactDashboardBadges(

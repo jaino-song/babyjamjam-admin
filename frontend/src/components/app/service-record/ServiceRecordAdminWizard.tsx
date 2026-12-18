@@ -15,6 +15,7 @@ import type {
     ServiceRecordHeaderErrors,
     SignatureSlotProps,
 } from "@babyjamjam/service-record-ui";
+import type { ServiceRecordEditHouseholdRecordRef } from "@babyjamjam/shared/types/service-record";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { TwoButtonModal } from "@/components/app/ui/TwoButtonModal";
@@ -616,6 +617,10 @@ export function ServiceRecordAdminWizard({
     const [sourceIdentity, setSourceIdentity] = useState(initialDraftState);
     // Nothing is saved until 수정 확정: confirmed edits wait here, in this tab only.
     const [pending, setPending] = useState<PendingEdits>(EMPTY_PENDING);
+    const [confirmedOverlay, setConfirmedOverlay] = useState<{
+        overview: AdminServiceRecordEditorOverview;
+        changes: AdminServiceRecordEditChanges;
+    } | null>(null);
     const hasPending = pending.sessions.length > 0 || Object.keys(pending.header).length > 0 || pending.moves.length > 0;
     const baseVector = baseView.plannedSessions.map((entry) => ({
         ...entry,
@@ -623,8 +628,13 @@ export function ServiceRecordAdminWizard({
     }));
     const vector: PlannedVector = pending.vector ?? baseVector;
     const pendingChanges = hasPending ? pendingToOverlay(pending, baseVector) : null;
-    const displayContext = overlayChanges(baseView, pendingChanges);
+    // Saved values bridge the reload, but a replacement overview is authoritative.
+    const confirmedContext = overlayChanges(baseView, confirmedOverlay?.overview === overview ? confirmedOverlay.changes : null);
+    const displayContext = pendingChanges ? overlayChanges(baseView, pendingChanges) : confirmedContext;
     const changedSessionIndexes = new Set((pendingChanges?.sessions ?? []).map((session) => session.sessionIndex));
+    const writtenSessionIndexes = new Set(baseView.context.sessions
+        .filter((session) => session.submittedAt || session.locked)
+        .map((session) => session.sessionIndex));
     const [pageConfirmedSessionIndexes, setPageConfirmedSessionIndexes] = useState<ReadonlySet<number>>(() => new Set());
     const adminEditedSessionIndexes = new Set([
         ...(overview.adminEditConfirmedAtBySession ?? []).map((session) => session.sessionIndex),
@@ -640,7 +650,7 @@ export function ServiceRecordAdminWizard({
     const [pageIdx, setPageIdx] = useState(DAY_PAGES.length - 1);
     const [draft, setDraft] = useState<Record<string, unknown>>({});
     const [supplementalKey, setSupplementalKey] = useState<string | null>(null);
-    const baseSession = baseView.context.sessions.find((session) => session.sessionIndex === day);
+    const baseSession = confirmedContext.sessions.find((session) => session.sessionIndex === day);
     const baseSessionDraft = supplementalKey ? undefined : baseSession
         ? draftForSession(baseSession)
         : { _date: baseVector.find((entry) => entry.sessionIndex === day)?.serviceDate ?? "" };
@@ -694,7 +704,12 @@ export function ServiceRecordAdminWizard({
     const changed = !supplemental && (editingHeader
         ? Object.keys(headerPatch).length > 0 : Object.keys(patch).length > 1 || Boolean(dateMove));
     const selectedCase = overview.cases?.find((item) => item.caseId === overview.record?.id);
+    const caseLabels = Object.fromEntries((overview.cases ?? []).map((item) => [item.caseId, serviceRecordCaseLabel(item)]));
+    const recordLabel = ({ caseId, babyName }: ServiceRecordEditHouseholdRecordRef) =>
+        caseLabels && Object.hasOwn(caseLabels, caseId) ? caseLabels[caseId] : babyName?.trim() || "다른 아기";
     const locked = busy || needsReload || Boolean(supplemental) || selectedCase?.retired === true;
+    const dateEditingDisabled = locked || !writtenSessionIndexes.has(day) || !calendarReady
+        || baseView.scheduleProjectionBlockingReasons.length > 0;
     const resetLocal = () => {
         setScreen("overview");
         setDateMove(null);
@@ -723,6 +738,7 @@ export function ServiceRecordAdminWizard({
         const state = await adminServiceRecordEditApi.getDraft(clientId, ...(selectedCaseId === undefined ? [] : [selectedCaseId]));
         if (!sameSource(before, state)) throw new Error("기록이 조회 중 변경되었습니다. 다시 불러와 주세요.");
         setOverview(fresh);
+        setConfirmedOverlay(null);
         setPageConfirmedSessionIndexes(new Set());
         setSourceIdentity(state);
         knownVersion.current = Math.max(knownVersion.current, state.sourceCaseVersion);
@@ -762,10 +778,12 @@ export function ServiceRecordAdminWizard({
         }
     };
     const selectDate = (next: string) => {
-        if (locked || !calendarReady || baseView.scheduleProjectionBlockingReasons.length) return;
+        if (dateEditingDisabled) return;
         const nextSession = vector.find((item) => item.sessionIndex === day + 1);
         const currentDate = vector.find((item) => item.sessionIndex === day)?.serviceDate;
         if (!nextSession || next === currentDate) { applyDate(next, false); return; }
+        const hasLaterWrittenSession = [...writtenSessionIndexes].some((index) => index > day);
+        if (!hasLaterWrittenSession) { applyDate(next, true); return; }
         // Probe each option on its own: a suffix shift can fail (e.g. into an unloaded calendar year)
         // while keeping later sessions is still valid, and vice versa.
         const probe = (shiftFollowing: boolean) => {
@@ -859,6 +877,7 @@ export function ServiceRecordAdminWizard({
             }
             setError(failure.status === 403 ? "수정 권한이 없습니다. 수정사항은 이 화면에 남아 있어요."
                 : failure.status === 401 ? "로그인이 필요합니다. 수정사항은 이 화면에 남아 있어요."
+                : failure.status === 503 ? "서버 응답이 늦어 저장을 확인하지 못했어요. 잠시 후 다시 시도해 주세요. 수정사항은 이 화면에 남아 있어요."
                 : "저장 결과를 확인하지 못했습니다. 수정사항은 이 화면에 남아 있어요.");
             return;
         }
@@ -866,9 +885,8 @@ export function ServiceRecordAdminWizard({
             : "저장 결과를 확인하지 못했습니다. 수정사항은 이 화면에 남아 있어요.");
     };
     /**
-     * A 409 without a blockingOperation means the server no longer has this tab's draft open. That is
-     * either another tab's 수정 확정 closing it (the case is unchanged, so the staged edits stay) or a
-     * real change to the record (the blocking refresh modal). The server is asked which one it was.
+     * A 409 without a blockingOperation needs a source check before showing the
+     * refusal (or the other-tab message) in place of the refresh modal.
      */
     const handleCommitFailure = async (failure: unknown) => {
         if (!(failure instanceof AdminServiceRecordEditApiError) || failure.status !== 409 || readBlockingOperation(failure.body)) {
@@ -880,6 +898,31 @@ export function ServiceRecordAdminWizard({
             if (sameSource(sourceIdentity, state) && state.sourceCaseVersion <= knownVersion.current) {
                 setPreviewOpen(false);
                 setPreview(null);
+                const blockingReasons = failure.blockingReasons;
+                const isScheduleOverlap = isRecord(failure.body) && failure.body.code === "EMPLOYEE_SCHEDULE_OVERLAP";
+                if (blockingReasons.length > 0 || isScheduleOverlap) {
+                    const lines = describeScheduleBlockingReasons(blockingReasons.map((r) => ({ ...r, message: "" })), { recordLabel });
+                    if (isScheduleOverlap) {
+                        lines.push(...describeScheduleBlockingReasons([{ code: "HOUSEHOLD_SCHEDULE_OVERLAP", message: "" }], { recordLabel }));
+                    }
+                    const labels = lines
+                        .filter((line) => line.text !== GENERIC_BLOCKING_REASON)
+                        .map((line) => line.label.replace(/\.$/, ""));
+                    const request = commitRequest.current;
+                    if (request) await adminServiceRecordEditApi.discardDraft(request.draftId, request.draftVersion).catch(() => undefined);
+                    commitRequest.current = null;
+                    setError(`${labels.join(". ") || "지금은 이 수정을 확정할 수 없어요"}. 수정사항은 이 화면에 남아 있어요.`);
+                    return;
+                }
+
+                if (isRecord(failure.body) && failure.body.code === "REQUEST_STALE") {
+                    const request = commitRequest.current;
+                    if (request) await adminServiceRecordEditApi.discardDraft(request.draftId, request.draftVersion).catch(() => undefined);
+                    commitRequest.current = null;
+                    setError("확인하는 사이에 관련 정보가 바뀌어 이 확인이 취소되었어요. 수정 확정을 다시 눌러 바뀐 내용을 확인해 주세요. 수정사항은 이 화면에 남아 있어요.");
+                    return;
+                }
+
                 commitRequest.current = null;
                 setError("다른 화면에서 수정 확정을 시작해서 이 확인이 취소되었어요. 수정 확정을 다시 눌러 주세요.");
                 return;
@@ -952,7 +995,7 @@ export function ServiceRecordAdminWizard({
                 }
                 prepared = { id: state.draft.id, version: state.draft.draftVersion };
             }
-            const result = await adminServiceRecordEditApi.previewDraft(prepared.id, prepared.version);
+            const result = await adminServiceRecordEditApi.previewDraft(prepared.id, prepared.version, { householdDisplay: true });
             if (result.draftId !== prepared.id || result.draftVersion !== prepared.version) {
                 setPreviewOpen(false);
                 setPreview(null);
@@ -1011,8 +1054,11 @@ export function ServiceRecordAdminWizard({
         const confirmedSessionIndexes = new Set(preview?.contentChanges.changedSessionIndexes ?? []);
         let confirmedVersion: number | null = null;
         try {
-            const result = await adminServiceRecordEditApi.confirmDraft(request.draftId, request.draftVersion, request.previewId, request.idempotencyKey);
+            const result = await adminServiceRecordEditApi.confirmDraft(
+                request.draftId, request.draftVersion, request.previewId, request.idempotencyKey, { householdDisplay: true },
+            );
             if (result.status === "confirmed") {
+                setConfirmedOverlay({ overview, changes: pendingToOverlay(pending, baseVector) });
                 setPageConfirmedSessionIndexes((current) => new Set([...current, ...confirmedSessionIndexes]));
             }
             confirmedVersion = result.caseVersion;
@@ -1021,6 +1067,9 @@ export function ServiceRecordAdminWizard({
             setPending(EMPTY_PENDING);
             setPreviewOpen(false);
             publishServiceRecordRevisionSync({ caseId: result.caseId, caseVersion: result.caseVersion });
+            for (const { caseId, caseVersion } of result.siblings ?? []) {
+                publishServiceRecordRevisionSync({ caseId, caseVersion });
+            }
             // `busy` keeps the editor locked while this loads; only a failed load needs the reload prompt.
             try { await refresh(); }
             catch {
@@ -1164,7 +1213,7 @@ export function ServiceRecordAdminWizard({
                     editing={Boolean(currentSession) || Boolean(sourceDate)}
                     readOnly={locked} adminMode clientSignature={currentSession?.clientSignature ?? null}
                     busy={busy} isRecordFinalized={false}
-                    lockedDays={new Set(baseView.context.sessions.filter((item) => item.submittedAt || item.locked).map((item) => item.sessionIndex))}
+                    lockedDays={writtenSessionIndexes}
                     nextOpenDay={() => 1} hasServiceDateMismatch={false}
                     defaultDate={(index) => dateOnly(displayContext.sessions.find((item) => item.sessionIndex === index)?.serviceDate)
                         || baseView.plannedSessions.find((item) => item.sessionIndex === index)?.serviceDate || ""}
@@ -1173,7 +1222,7 @@ export function ServiceRecordAdminWizard({
                     onHeaderChange={(key, value) => { if (!locked) setHeaderDraft((current) => ({ ...current, [key]: value })); }}
                     onDeliveryTypeChange={(value) => { if (!locked) setHeaderDraft((current) => ({ ...current, deliveryType: value })); }}
                     onSaveHeader={() => void accept()} onOpenDay={openDay}
-                    onOpenServiceDateEditor={() => { if (!locked && calendarReady && !baseView.scheduleProjectionBlockingReasons.length) { setDateError(null); setDateDialogOpen(true); } }}
+                    onOpenServiceDateEditor={() => { if (!dateEditingDisabled) { setDateError(null); setDateDialogOpen(true); } }}
                     onServiceDateChange={selectDate}
                     onFieldChange={(key, value) => { if (!locked) setDraft((current) => ({ ...current, [key]: value })); }}
                     onToggleMulti={(key, option) => {
@@ -1231,7 +1280,7 @@ export function ServiceRecordAdminWizard({
                         serviceDateEditor: ({ "data-component": component, disabled, onOpen }) => (
                             <Button data-component={component} data-slot="sec-edit" type="button" variant="ghost" size="sm"
                                 className="h-[calc(32px*var(--glint-ui-scale,1))] min-h-[calc(32px*var(--glint-ui-scale,1))] rounded-[6px] border-0 px-[calc(4px*var(--glint-ui-scale,1))] text-[calc(14px*var(--glint-ui-scale,1))] leading-[calc(20px*var(--glint-ui-scale,1))] font-bold text-v3-primary"
-                                disabled={disabled || !calendarReady || Boolean(baseView.scheduleProjectionBlockingReasons.length)} aria-label="제공일 수정" onClick={onOpen}>수정</Button>
+                                disabled={disabled || dateEditingDisabled} aria-label="제공일 수정" onClick={onOpen}>수정</Button>
                         ),
                         adminSessionAction: ({ hasInvalidNumericAnswers: slotHasInvalidNumericAnswers }) => (
                             <Button data-component={`${ADMIN_WIZARD_COMPONENT}_body_confirmation-action_confirm`} type="button" variant="positive"
@@ -1262,6 +1311,7 @@ export function ServiceRecordAdminWizard({
             )}
             <ServiceRecordEditPreviewDialog open={previewOpen} onOpenChange={(open) => { if (!open) void closePreview(); }}
                 preview={preview} busy={preparing} onConfirm={confirmCommit}
+                caseLabels={caseLabels}
                 sessionChanges={previewSessionChanges} headerChanges={previewHeaderChanges}
                 confirmBusy={busy} confirmError={error} data-component={`${ADMIN_WIZARD_COMPONENT}_commit-preview`} />
             <AdminServiceDateSheet open={dateDialogOpen} onOpenChange={setDateDialogOpen}
@@ -1269,7 +1319,7 @@ export function ServiceRecordAdminWizard({
                 windowStart={offsetCaseDate(overview.record?.startDate, -CAREGIVER_DATE_WINDOW_DAYS)}
                 windowEnd={offsetCaseDate(overview.record?.endDate, CAREGIVER_DATE_WINDOW_DAYS)}
                 startDate={overview.record?.startDate} endDate={overview.record?.endDate} otherSessions={otherDateSessions}
-                onApply={selectDate} error={dateError} disabled={locked || !calendarReady}
+                onApply={selectDate} error={dateError} disabled={dateEditingDisabled}
                 data-component={`${ADMIN_WIZARD_COMPONENT}_date-selection-dialog`} />
             <Dialog open={Boolean(followPrompt)} onOpenChange={(open) => { if (!open) { setFollowPrompt(null); setDateDialogOpen(true); } }}>
                 <FormDialogShell mobileSheet size="compact" title="뒷 회차들도 변경할까요?"

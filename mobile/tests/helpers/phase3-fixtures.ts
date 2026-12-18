@@ -1,6 +1,7 @@
 import { expect, type Page, type Route } from "@playwright/test";
 
 import { getKoreanHolidays } from "../../src/lib/date/business-days";
+import { installDashboardDueFixture } from "./dashboard-due-fixture";
 
 export const phase3Json = (body: unknown, status = 200) => ({
   status,
@@ -52,6 +53,7 @@ export async function installPhase3ShellFixture(page: Page) {
     }
     await route.fulfill(phase3Json([]));
   });
+  await installDashboardDueFixture(page);
 
   await page.route("**/api/auth/me**", async (route: Route) => {
     await route.fulfill(

@@ -1,7 +1,8 @@
 import type { ComponentProps } from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createProblemDetails } from "@babyjamjam/shared";
 
+import { clientsApi } from "@/features/clients/api/clients.api";
 import { useCreateClient, useUpdateClient } from "@/hooks/useClients";
 import { useOutOfPocketPriceInfos, useVoucherPriceInfos } from "@/hooks/useVoucherData";
 import { useLocale } from "@/providers/LocaleProvider";
@@ -9,9 +10,16 @@ import { useClientDialogStore } from "@/stores/client-dialog-store";
 
 import { ClientFormDialog } from "../ClientFormDialog";
 
+jest.mock("@/hooks/useBusinessDayCalendar");
+jest.mock("@/features/clients/api/clients.api", () => {
+    const a = jest.requireActual("@/features/clients/api/clients.api");
+    return { ...a, clientsApi: { ...a.clientsApi, previewEndDateChange: jest.fn() } };
+});
+
 jest.mock("@/hooks/useClients", () => ({
     useCreateClient: jest.fn(),
     useUpdateClient: jest.fn(),
+    useTerminateClient: () => ({ mutateAsync: jest.fn(), isPending: false, refreshAfterStale: jest.fn() }),
 }));
 
 jest.mock("@/hooks/useVoucherData", () => ({
@@ -81,11 +89,29 @@ const renderDialog = async (client: DialogClient) => {
     });
 };
 
+async function confirmMismatchedPeriod() {
+    const modal = await screen.findByRole("dialog", { name: "서비스 기간 확인" });
+    fireEvent.click(within(modal).getByRole("button", { name: "확인" }));
+}
+
 const calledDto = () => updateMutateAsync.mock.calls[0]?.[0]?.dto;
 
 describe("mobile ClientFormDialog edit saves do not write back a stale snapshot", () => {
     beforeEach(() => {
         jest.clearAllMocks();
+        (clientsApi.previewEndDateChange as jest.Mock).mockResolvedValue({
+            data: {
+                kind: "NONE",
+                decisionKey: null,
+                period: {
+                    before: { startDate: "2026-11-02", endDate: "2026-11-13" },
+                    after: { startDate: "2026-11-02", endDate: "2026-11-16" },
+                },
+                sessionCount: null,
+                refusal: null,
+                preview: null,
+            },
+        });
         (useLocale as jest.Mock).mockReturnValue("ko");
         (useClientDialogStore as unknown as jest.Mock).mockImplementation(
             (selector: (state: { prefillName: string; clearPrefillName: jest.Mock }) => unknown) =>
@@ -108,6 +134,34 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
         expect(updateMutateAsync).toHaveBeenCalledWith({ id: 77, dto: {} });
     });
 
+    it("saves a cleared due date as null without a field message", async () => {
+        await renderDialog(storedClient());
+
+        fireEvent.change(input("dueDate"), { target: { value: "" } });
+        save();
+
+        expect(document.getElementById("dueDate-message")).toBeEmptyDOMElement();
+        await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledWith({ id: 77, dto: { dueDate: null } }));
+    });
+
+    it("blocks saving an incomplete due date with the date message", async () => {
+        await renderDialog(storedClient());
+
+        fireEvent.change(input("dueDate"), { target: { value: "202610" } });
+        await act(async () => { save(); });
+
+        const dueDate = input("dueDate");
+        expect(dueDate).toHaveFocus();
+        // The focused field shows a format hint, then the existing error on blur.
+        expect(document.getElementById("dueDate-message")).toHaveTextContent("YYYY-MM-DD 형식");
+        fireEvent.blur(dueDate);
+        expect(document.getElementById("dueDate-message")).toHaveTextContent("YYYY-MM-DD로 입력해 주세요");
+        expect(updateMutateAsync).not.toHaveBeenCalled();
+
+        fireEvent.change(dueDate, { target: { value: "" } });
+        expect(document.getElementById("dueDate-message")).toBeEmptyDOMElement();
+    });
+
     it("sends only the address for an address-only edit, with no period fields", async () => {
         await renderDialog(storedClient());
 
@@ -118,11 +172,11 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
         expect(updateMutateAsync).toHaveBeenCalledWith({ id: 77, dto: { address: "인천시 연수구" } });
     });
 
-    it("sends the whole period and the opening end date when the start date changes", async () => {
+    it("sends the recalculated period and guards it with the opening end date when the start date changes", async () => {
         await renderDialog(storedClient());
 
         fireEvent.change(input("startDate"), { target: { value: "2026-11-03" } });
-        fireEvent.change(input("endDate"), { target: { value: "2026-11-16" } });
+        await waitFor(() => expect(input("endDate")).toHaveValue("2026-11-16"));
         save();
 
         await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
@@ -152,6 +206,7 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
 
         fireEvent.change(input("endDate"), { target: { value: "2026-11-16" } });
         save();
+        await confirmMismatchedPeriod();
 
         expect(await screen.findByText(END_DATE_CHANGED_MESSAGE)).toBeInTheDocument();
         // The edit stays in the form; nothing was applied and the form is not closed under the user.
@@ -205,6 +260,107 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
         });
     });
 
+    describe("session cut fields", () => {
+        const helper = "회차 조정으로 바뀐 값이에요";
+        const nonVoucherCut = {
+            duration: 18, originalDuration: 20, originalFullPrice: "1000000", originalGrant: "0", originalActualPrice: "1000000",
+        };
+        const unpricedCut = {
+            duration: 10, originalDuration: 15, fullPrice: null, grant: null, actualPrice: null,
+            originalFullPrice: null, originalGrant: null, originalActualPrice: null,
+        };
+
+        function mockPriceTable() {
+            (useOutOfPocketPriceInfos as jest.Mock).mockReturnValue({
+                data: [
+                    { id: 1, duration: 5, fullPrice: "500000" },
+                    { id: 2, duration: 10, fullPrice: "1000000" },
+                    { id: 3, duration: 15, fullPrice: "1500000" },
+                ],
+                isLoading: false,
+                isError: false,
+            });
+        }
+
+        it("disables all six cut voucher fields, showing stored days and amounts", async () => {
+            (useVoucherPriceInfos as jest.Mock).mockReturnValue({ data: [{ duration: 15 }], isLoading: false });
+            await renderDialog(storedClient({
+                voucherClient: true, type: "A통합1형", duration: 14, fullPrice: "2049600", grant: "1216133", actualPrice: "833467",
+                originalDuration: 15, originalFullPrice: "2196000", originalGrant: "1303000", originalActualPrice: "893000",
+            }));
+
+            for (const tab of within(screen.getByRole("tablist")).getAllByRole("tab")) expect(tab).toBeDisabled();
+            expect(input("type")).toBeDisabled();
+            expect(input("duration")).toBeDisabled();
+            expect(input("duration")).toHaveTextContent(/^14일$/);
+            expect(input("duration")).toHaveAccessibleDescription(helper);
+            expect(input("fullPrice")).toBeDisabled();
+            expect(input("fullPrice")).toHaveValue("2,049,600");
+            expect(input("grant")).toBeDisabled();
+            expect(input("grant")).toHaveValue("1,216,133");
+            expect(input("actualPrice")).toBeDisabled();
+            expect(input("actualPrice")).toHaveValue("833,467");
+            expect(screen.getAllByText(helper)).toHaveLength(1);
+            expect(input("startDate")).toBeEnabled();
+            expect(input("endDate")).toBeEnabled();
+        });
+
+        it("shows the disabled cut non-voucher fields even when the price lookup fails", async () => {
+            (useOutOfPocketPriceInfos as jest.Mock).mockReturnValue({ isLoading: false, isError: true });
+            await renderDialog(storedClient(nonVoucherCut));
+
+            for (const tab of within(screen.getByRole("tablist")).getAllByRole("tab")) expect(tab).toBeDisabled();
+            expect(input("duration")).toBeDisabled();
+            expect(input("duration")).toHaveTextContent(/^18일$/);
+            expect(input("fullPrice")).toBeDisabled();
+            expect(input("fullPrice")).toHaveValue("900,000");
+        });
+
+        it("keeps a missing cut price empty even with a matching table row", async () => {
+            mockPriceTable();
+            await renderDialog(storedClient(unpricedCut));
+
+            expect(input("fullPrice")).toBeDisabled();
+            expect(input("fullPrice")).toHaveValue("");
+        });
+
+        it.each([
+            ["omitted", {}],
+            ["null", { originalDuration: null, originalFullPrice: null, originalGrant: null, originalActualPrice: null }],
+        ])("leaves all six never-cut voucher fields editable with %s originals", async (_label, originals) => {
+            (useVoucherPriceInfos as jest.Mock).mockReturnValue({ data: [{ duration: 15 }], isLoading: false });
+            await renderDialog(storedClient({ voucherClient: true, type: "A통합1형", duration: 15, ...originals }));
+
+            for (const tab of within(screen.getByRole("tablist")).getAllByRole("tab")) expect(tab).toBeEnabled();
+            for (const field of ["type", "duration", "fullPrice", "grant", "actualPrice"]) expect(input(field)).toBeEnabled();
+            expect(screen.queryByText(helper)).not.toBeInTheDocument();
+        });
+
+        it("omits all locked values when saving only a cut client's address", async () => {
+            await renderDialog(storedClient(nonVoucherCut));
+
+            fireEvent.change(input("address"), { target: { value: "인천시 연수구" } });
+            save();
+
+            await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
+            expect(calledDto()).toEqual({ address: "인천시 연수구" });
+        });
+
+        it("omits null cut prices when moving the start date after the price table has loaded", async () => {
+            mockPriceTable();
+            await renderDialog(storedClient(unpricedCut));
+
+            fireEvent.change(input("startDate"), { target: { value: "2026-11-03" } });
+            await waitFor(() => expect(input("endDate")).toHaveValue("2026-11-16"));
+            save();
+
+            await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
+            expect(calledDto()).toEqual({
+                startDate: "2026-11-03", endDate: "2026-11-16", expectedEndDate: "2026-11-13", duration: 10,
+            });
+        });
+    });
+
     describe("prices", () => {
         const PRICE_TABLE = [{ id: 1, duration: 10, fullPrice: "1,000,000" }];
 
@@ -236,6 +392,7 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
 
             fireEvent.change(input("endDate"), { target: { value: "2026-11-16" } });
             save();
+            await confirmMismatchedPeriod();
 
             await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
             expect(calledDto()).toEqual(expect.objectContaining({
@@ -280,6 +437,7 @@ describe("mobile ClientFormDialog edit saves do not write back a stale snapshot"
             await waitFor(() => expect(input("fullPrice")).toHaveValue("1,000,000"));
 
             save();
+            await confirmMismatchedPeriod();
 
             await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
             expect(calledDto()).toEqual(expect.objectContaining({ fullPrice: "1000000", actualPrice: "1000000" }));

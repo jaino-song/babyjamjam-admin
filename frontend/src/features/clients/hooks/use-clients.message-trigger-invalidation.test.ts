@@ -21,6 +21,7 @@ describe("client mutation message job invalidation", () => {
     document.cookie = "selected_branch_id=branch-a; path=/";
     (useMutation as jest.Mock).mockImplementation((options) => options);
     (useQueryClient as jest.Mock).mockReturnValue({
+      getQueryCache: () => ({ findAll: () => [] }),
       invalidateQueries,
       refetchQueries,
       setQueriesData,

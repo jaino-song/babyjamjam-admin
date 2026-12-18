@@ -223,7 +223,8 @@ export function EmployeesTable() {
                     }}
                     data-component="mobile_employees_table_delete-approval"
                     title={t(locale, "employees.delete-confirm.title")}
-                    description={t(locale, "employees.delete-confirm.message")}
+                    description={`${t(locale, "employees.delete-confirm.message")} ${t(locale, "employees.delete-confirm.title")}`}
+                    isDescriptionVisuallyHidden={false}
                     approvalLabel={t(locale, "common.delete")}
                     pendingLabel="삭제 중"
                     approvalVariant="destructive"

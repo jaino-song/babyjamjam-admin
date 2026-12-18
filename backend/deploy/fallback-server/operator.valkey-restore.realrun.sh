@@ -42,7 +42,6 @@ services:
     command: ["sh", "-c", "while true; do sleep 1; done"]
     environment:
       SCHEDULERS_ENABLED: "false"
-      SERVICE_RECORD_AUTO_FINALIZE_ENABLED: "false"
       CONTRACT_AUTO_FINALIZE_ENABLED: "false"
       EFORMSIGN_DOCUMENT_JOBS_ACCEPTING_ENABLED: "false"
       EFORMSIGN_DOCUMENT_JOBS_WORKER_ENABLED: "false"

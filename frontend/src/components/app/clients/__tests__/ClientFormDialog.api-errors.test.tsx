@@ -124,13 +124,15 @@ describe("ClientFormDialog API errors", () => {
       bookingConfirmedAt: null, serviceStatus: "pre_booking", ...overrides,
     });
 
-    it("renders an enabled create select with every status, defaulting to pre-booking", async () => {
+    it("offers five create statuses without termination and defaults to pre-booking", async () => {
       renderForm();
       await flushOpenEffect();
       const status = screen.getByLabelText("계약 상태");
       expect(status).toBeEnabled();
       expect(status).toHaveValue("pre_booking");
-      expect(within(status).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual(SERVICE_STATUS_OPTIONS.map((option) => option.value));
+      expect(within(status).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual([
+        "pre_booking", "waiting", "replacement_requested", "active", "completed",
+      ]);
       expect(screen.queryByText("대기·진행·완료는 고객 상세의 [예약 확정]으로 바뀝니다.")).not.toBeInTheDocument();
     });
 
@@ -218,6 +220,187 @@ describe("ClientFormDialog API errors", () => {
       await waitFor(() => expect(mockUpdateClientMutateAsync).toHaveBeenCalled());
       await flushOpenEffect();
       expect(screen.queryByText(/제공기록지 일정 변경에서 날짜를 직접 지정해 주세요/)).not.toBeInTheDocument();
+    });
+  });
+
+  describe("submitted service-record end date", () => {
+    const panelBase = "desktop_clients_page_sections_section-content_list-section_split-layout_detail-panel_form-panel";
+    const dialogBase = "desktop_clients_form-dialog";
+    const panelEndDate = `${panelBase}_end-date-input`;
+    const dialogEndDate = `${dialogBase}_contract-grid_field-end-date`;
+    const serverMessage = "제출된 회차의 날짜보다 이전으로 수정할 수 없어요";
+    const startDate = "2026-11-03";
+    const endDate = "2026-11-05";
+    const client: Client = {
+      ...mockClients[0], birthday: "1990-01-01", duration: 3, voucherClient: false,
+      startDate: "2026-11-02", endDate: "2026-11-10", bookingConfirmedAt: null,
+      birthDate: null, primaryEmployee: null, secondaryEmployee: null, hasSigned: false, documentStatus: null,
+    };
+    const conflict = (code: "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION" | "SERVICE_RECORD_FINALIZED" = "SERVICE_RECORD_END_DATE_BEFORE_LOCKED_SESSION") => ({
+      response: { status: 409, data: createProblemDetails({ code, requestId: "req-bjj-653", status: 409 }) },
+    });
+    const fieldError = (field: string) => document.querySelector(
+      `[data-component="${field}"] [data-slot="field-error-message"]`,
+    );
+    const summary = (base: string) => document.querySelector(`[data-component="${base}_error-summary"]`);
+
+    function PanelHarness({ onClose }: { onClose?: () => void }) {
+      const [step, setStep] = useState(3);
+      const [open, setOpen] = useState(true);
+      return (
+        <ClientFormPanel
+          data-component={panelBase}
+          open={open}
+          activeStep={step}
+          onActiveStepChange={setStep}
+          onClose={() => { setOpen(false); onClose?.(); }}
+          client={client}
+        />
+      );
+    }
+
+    const enterDates = () => {
+      fireEvent.change(screen.getByLabelText("시작일"), { target: { value: startDate } });
+      fireEvent.change(screen.getByLabelText("종료일"), { target: { value: endDate } });
+    };
+    const submit = async (name = "저장") => {
+      const button = screen.getByRole("button", { name });
+      await waitFor(() => expect(button).toBeEnabled());
+      await act(async () => { fireEvent.click(button); });
+    };
+
+    const renderPanelWithRejectedEndDate = async () => {
+      const onClose = jest.fn();
+      const panel = (open: boolean, currentClient: Client = client) => (
+        <ClientFormPanel
+          data-component={panelBase}
+          open={open}
+          activeStep={3}
+          onClose={onClose}
+          client={currentClient}
+        />
+      );
+      mockUpdateClientMutateAsync.mockRejectedValueOnce(conflict());
+      const { rerender } = render(panel(true));
+      await flushOpenEffect();
+      enterDates();
+      await submit();
+      expect(fieldError(panelEndDate)?.textContent).toBe(serverMessage);
+      expect(screen.getByLabelText("종료일")).toHaveAttribute("aria-invalid", "true");
+      return { panel, rerender };
+    };
+
+    it("returns the panel to the contract step and focuses the rejected end date without a summary", async () => {
+      let rejectSave!: (reason: unknown) => void;
+      mockUpdateClientMutateAsync.mockReturnValueOnce(new Promise((_, reject) => { rejectSave = reject; }));
+      render(<PanelHarness />);
+      await flushOpenEffect();
+      enterDates();
+      await submit();
+      expect(mockUpdateClientMutateAsync).toHaveBeenCalledWith({
+        id: client.id, dto: expect.objectContaining({ startDate, endDate }),
+      });
+      // Leave the contract step before the in-flight save returns its error.
+      fireEvent.click(screen.getByRole("button", { name: "이전" }));
+      expect(screen.queryByLabelText("종료일")).not.toBeInTheDocument();
+
+      await act(async () => { rejectSave(conflict()); });
+
+      const input = screen.getByLabelText("종료일");
+      const helper = fieldError(panelEndDate);
+      expect(helper).toHaveAttribute("data-component", `${panelEndDate}_helper`);
+      expect(helper?.textContent).toBe(serverMessage);
+      expect(input).toHaveAttribute("aria-invalid", "true");
+      expect(document.getElementById(input.getAttribute("aria-describedby") ?? "")).toBe(helper);
+      expect(summary(panelBase)).not.toBeInTheDocument();
+      expect(input).toHaveFocus();
+      expect(input).toHaveValue(endDate);
+      expect(screen.getByLabelText("시작일")).toHaveValue(startDate);
+    });
+
+    it("clears the end-date server error on edit and restores client-side range validation", async () => {
+      mockUpdateClientMutateAsync.mockRejectedValueOnce(conflict());
+      render(<PanelHarness />);
+      await flushOpenEffect();
+      enterDates();
+      await submit();
+
+      const input = screen.getByLabelText("종료일");
+      expect(fieldError(panelEndDate)).toBeInTheDocument();
+      fireEvent.change(input, { target: { value: "2026-11-06" } });
+      expect(fieldError(panelEndDate)).not.toBeInTheDocument();
+      expect(input).not.toHaveAttribute("aria-invalid");
+
+      fireEvent.change(input, { target: { value: "2026-11-02" } });
+      expect(fieldError(panelEndDate)?.textContent).toBe("종료일은 시작일 이후여야 해요");
+    });
+
+    it("clears the end-date server error when the open panel switches clients", async () => {
+      const { panel, rerender } = await renderPanelWithRejectedEndDate();
+
+      rerender(panel(true, { ...client, id: client.id + 1 }));
+      await flushOpenEffect();
+
+      expect(fieldError(panelEndDate)).not.toBeInTheDocument();
+      expect(screen.getByLabelText("종료일")).not.toHaveAttribute("aria-invalid");
+    });
+
+    it("clears the end-date server error when the panel reopens for the same client", async () => {
+      const { panel, rerender } = await renderPanelWithRejectedEndDate();
+
+      rerender(panel(false));
+      await flushOpenEffect();
+      rerender(panel(true));
+      await flushOpenEffect();
+
+      expect(fieldError(panelEndDate)).not.toBeInTheDocument();
+      expect(screen.getByLabelText("종료일")).not.toHaveAttribute("aria-invalid");
+    });
+
+    it("puts the same rejection in the dialog end-date slot without a summary", async () => {
+      mockCreateClientMutateAsync.mockRejectedValueOnce(conflict());
+      render(<ClientFormDialog open onClose={jest.fn()} />);
+      await flushOpenEffect();
+      fillRequiredFields();
+      enterDates();
+      await submit("생성");
+
+      expect(mockCreateClientMutateAsync).toHaveBeenCalledWith(expect.objectContaining({ startDate, endDate }));
+      expect(fieldError(dialogEndDate)?.textContent).toBe(serverMessage);
+      expect(summary(dialogBase)).not.toBeInTheDocument();
+    });
+
+    it("keeps SERVICE_RECORD_FINALIZED in the summary, not the end-date slot", async () => {
+      mockUpdateClientMutateAsync.mockRejectedValueOnce(conflict("SERVICE_RECORD_FINALIZED"));
+      render(<PanelHarness />);
+      await flushOpenEffect();
+      enterDates();
+      await submit();
+
+      expect(summary(panelBase)).toHaveTextContent("서비스 기록이 이미 확정되어");
+      expect(fieldError(panelEndDate)).not.toBeInTheDocument();
+    });
+
+    it("clears the end-date server error at the start of a successful retry", async () => {
+      let resolveSave!: (saved: Client) => void;
+      mockUpdateClientMutateAsync.mockRejectedValueOnce(conflict())
+        .mockReturnValueOnce(new Promise<Client>((resolve) => { resolveSave = resolve; }));
+      const onClose = jest.fn();
+      render(<PanelHarness onClose={onClose} />);
+      await flushOpenEffect();
+      enterDates();
+      await submit();
+      expect(fieldError(panelEndDate)).toBeInTheDocument();
+
+      await submit();
+      expect(mockUpdateClientMutateAsync).toHaveBeenCalledTimes(2);
+      expect(fieldError(panelEndDate)).not.toBeInTheDocument();
+      expect(onClose).not.toHaveBeenCalled();
+
+      await act(async () => { resolveSave({ ...client, startDate, endDate }); });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(screen.queryByLabelText("종료일")).not.toBeInTheDocument();
+      expect(fieldError(panelEndDate)).not.toBeInTheDocument();
     });
   });
 
@@ -434,12 +617,18 @@ describe("ClientFormDialog API errors", () => {
   });
 
   it.each([
-    ["transport", new Error("transport failed")],
+    ["transport", new Error("transport failed"),
+      "에러로 정상적으로 처리되지 않았어요. 확인 후 다시 시도해 주세요.", false],
     ["server problem", { response: { status: 500, data: createProblemDetails({
       code: "INTERNAL_ERROR", requestId: "req-unknown", outcome: "UNKNOWN",
-    }) } }],
-  ])("keeps an unknown %s mutation outcome blocked after edits", async (_kind, failure) => {
+    }) } }, "요청을 처리하는 중 예상하지 못한 문제가 발생했어요.", true],
+  ] as const)("keeps an unknown %s mutation outcome blocked after edits", async (_kind, failure, message, showGuidance) => {
     mockCreateClientMutateAsync.mockRejectedValue(failure);
+    const guidance = "다시 실행하기 전에 작업 상태를 확인해 주세요.";
+    const expectErrorCopy = () => {
+      expect(screen.getAllByText(message)).toHaveLength(1);
+      expect(screen.queryAllByText(guidance)).toHaveLength(showGuidance ? 1 : 0);
+    };
 
     render(<ClientFormDialog open onClose={jest.fn()} />);
     await flushOpenEffect();
@@ -448,11 +637,12 @@ describe("ClientFormDialog API errors", () => {
     const submitButton = screen.getByRole("button", { name: "생성" });
     await waitFor(() => expect(submitButton).toBeEnabled());
     fireEvent.click(submitButton);
-    expect(await screen.findByText("다시 실행하기 전에 작업 상태를 확인해 주세요.")).toBeInTheDocument();
+    await screen.findByText(message);
+    expectErrorCopy();
     expect(submitButton).toBeDisabled();
 
     fireEvent.change(screen.getByLabelText(/이름/), { target: { value: "김길동" } });
-    expect(screen.getByText("다시 실행하기 전에 작업 상태를 확인해 주세요.")).toBeInTheDocument();
+    expectErrorCopy();
     expect(submitButton).toBeDisabled();
     fireEvent.click(submitButton);
     expect(mockCreateClientMutateAsync).toHaveBeenCalledTimes(1);

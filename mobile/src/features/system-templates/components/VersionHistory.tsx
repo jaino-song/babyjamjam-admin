@@ -5,6 +5,7 @@ import { History, Eye, RotateCcw, RefreshCcw } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 
 import { LoadingState } from '@/components/app/ui/LoadingState';
+import { MobileTwoButtonModal } from '@/components/app/ui/MobileTwoButtonModal';
 import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
 import { Card } from '@/components/ui/card';
@@ -18,7 +19,6 @@ import {
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -39,9 +39,12 @@ interface Props {
 
 export function VersionHistory({ templateKey, onRollback }: Props) {
   const [open, setOpen] = useState(false);
-  const [confirmDialog, setConfirmDialog] = useState<
-    { type: 'rollback' | 'reset'; version?: number } | null
-  >(null);
+  const [confirmation, setConfirmation] = useState<{
+    open: boolean;
+    action: { type: 'rollback'; version: number } | { type: 'reset' };
+  }>({ open: false, action: { type: 'reset' } });
+  const closeConfirmation = () => setConfirmation((current) => ({ ...current, open: false }));
+  const confirmAction = confirmation.action;
   const [previewVersion, setPreviewVersion] = useState<VersionHistoryItem | null>(null);
 
   const { data: versions, isLoading } = useTemplateVersions(templateKey);
@@ -70,14 +73,14 @@ export function VersionHistory({ templateKey, onRollback }: Props) {
 
   const handleRollback = async (versionNumber: number) => {
     await rollbackMutation.mutateAsync({ key: templateKey, versionNumber });
-    setConfirmDialog(null);
+    closeConfirmation();
     setOpen(false);
     onRollback?.();
   };
 
   const handleReset = async () => {
     await resetMutation.mutateAsync(templateKey);
-    setConfirmDialog(null);
+    closeConfirmation();
     setOpen(false);
     onRollback?.();
   };
@@ -129,7 +132,7 @@ export function VersionHistory({ templateKey, onRollback }: Props) {
                         size="icon"
                         className="h-8 w-8"
                         onClick={() =>
-                          setConfirmDialog({ type: 'rollback', version: version.versionNumber })
+                          setConfirmation({ open: true, action: { type: 'rollback', version: version.versionNumber } })
                         }
                         title="이 버전으로 복원"
                       >
@@ -146,7 +149,7 @@ export function VersionHistory({ templateKey, onRollback }: Props) {
             <Button
               variant="outline"
               className="w-full text-warning border-warning hover:bg-warning/10"
-              onClick={() => setConfirmDialog({ type: 'reset' })}
+              onClick={() => setConfirmation({ open: true, action: { type: 'reset' } })}
             >
               <RefreshCcw className="h-4 w-4 mr-2" />
               기본값으로 초기화
@@ -188,50 +191,26 @@ export function VersionHistory({ templateKey, onRollback }: Props) {
         </DialogContent>
       </Dialog>
 
-      {/* Confirm Dialog */}
-      <Dialog
-        open={!!confirmDialog}
+      <MobileTwoButtonModal
+        data-component="mobile_system-templates_version-history_confirm-modal"
+        open={confirmation.open}
+        title={confirmAction.type === 'rollback' ? '버전 복원' : '기본값 초기화'}
+        description={confirmAction.type === 'rollback'
+          ? `버전 ${confirmAction.version}으로 복원하시겠습니까? 현재 내용은 새 버전으로 저장됩니다.`
+          : '기본값으로 초기화하시겠습니까? 현재 내용은 새 버전으로 저장됩니다.'}
+        cancelLabel="취소"
+        confirmLabel={confirmAction.type === 'rollback' ? '복원' : '초기화'}
+        confirmVariant={confirmAction.type === 'reset' ? 'destructive' : 'default'}
+        loading={isApplying}
+        loadingLabel={confirmAction.type === 'rollback' ? '복원 중' : '초기화 중'}
         onOpenChange={(open) => {
           if (!open && !isApplying) {
-            setConfirmDialog(null);
+            closeConfirmation();
           }
         }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>
-              {confirmDialog?.type === 'rollback' ? '버전 복원' : '기본값 초기화'}
-            </DialogTitle>
-            <DialogDescription>
-              {confirmDialog?.type === 'rollback'
-                ? `버전 ${confirmDialog.version}으로 복원하시겠습니까? 현재 내용은 새 버전으로 저장됩니다.`
-                : '기본값으로 초기화하시겠습니까? 현재 내용은 새 버전으로 저장됩니다.'}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => setConfirmDialog(null)}
-              disabled={isApplying}
-            >
-              취소
-            </Button>
-            <Button
-              variant={confirmDialog?.type === 'reset' ? 'destructive' : 'default'}
-              onClick={() =>
-                confirmDialog?.type === 'rollback'
-                  ? handleRollback(confirmDialog.version!)
-                  : handleReset()
-              }
-              loading={isApplying}
-              loadingLabel={confirmDialog?.type === 'rollback' ? '복원 중' : '초기화 중'}
-              disabled={isApplying}
-            >
-              {confirmDialog?.type === 'rollback' ? '복원' : '초기화'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        onCancel={closeConfirmation}
+        onConfirm={() => confirmAction.type === 'rollback' ? handleRollback(confirmAction.version) : handleReset()}
+      />
     </>
   );
 }

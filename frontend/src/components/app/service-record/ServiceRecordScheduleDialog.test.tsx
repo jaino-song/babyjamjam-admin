@@ -416,6 +416,16 @@ describe("ServiceRecordScheduleDialog", () => {
             expect(api.confirmDraft).toHaveBeenCalledWith("draft-1", 2, "preview-1", expect.any(String));
         });
 
+        it("does not declare household display support", async () => {
+            await renderReady();
+
+            await saveEdited();
+            await waitFor(() => expect(api.confirmDraft).toHaveBeenCalledTimes(1));
+
+            expect(api.previewDraft.mock.calls[0]).toHaveLength(2);
+            expect(api.confirmDraft.mock.calls[0]).toHaveLength(4);
+        });
+
         it("sends the switches the admin chose", async () => {
             await renderReady();
             fireEvent.click(screen.getByRole("switch", { name: "토요일 서비스" }));

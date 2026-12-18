@@ -2,6 +2,7 @@ import {
     buildServiceRecordDocumentFields,
     chunkSessions,
     chunkSessionsByTier,
+    groupServiceRecordDaysByCaregiver,
     selectTemplateTier,
     yymmddToIso,
     type ServiceRecordDayInput,
@@ -439,5 +440,87 @@ describe("buildServiceRecordDocumentFields", () => {
                 slotCount: 2,
             })).toThrow();
         });
+    });
+});
+
+describe("groupServiceRecordDaysByCaregiver", () => {
+    const assignment = (id: string, scheduleId: number, employeeId: number, start: string, end: string) => ({
+        id,
+        scheduleId,
+        employeeId,
+        employeeNameSnapshot: employeeId === 1 ? "첫 제공인력" : "둘째 제공인력",
+        startDate: utc(start),
+        endDate: utc(end),
+    });
+    const row = (scheduleId: number | null, employeeId: number | null, employeeNameSnapshot: string | null, date = "2026-07-09") => ({
+        scheduleId, employeeId, employeeNameSnapshot, serviceDate: utc(date),
+    });
+    const first = assignment("assignment-a", 101, 1, "2026-07-01", "2026-07-15");
+    const second = assignment("assignment-b", 102, 2, "2026-07-01", "2026-07-20");
+
+    it("keeps back-to-back assignments for the same caregiver separate and retains original rows", () => {
+        const days = [row(101, 1, "같은 이름"), row(102, 1, "같은 이름", "2026-07-16")];
+        const groups = groupServiceRecordDaysByCaregiver({
+            assignments: [first, assignment("assignment-b", 102, 1, "2026-07-16", "2026-07-30")],
+            days,
+        });
+        expect(groups).toEqual([
+            { key: "assignment-a", assignmentId: "assignment-a", scheduleId: 101, employeeName: "같은 이름", days: [days[0]] },
+            { key: "assignment-b", assignmentId: "assignment-b", scheduleId: 102, employeeName: "같은 이름", days: [days[1]] },
+        ]);
+        expect(groups[1]?.days[0]).toBe(days[1]);
+    });
+
+    it("uses the assignment's name when the day's name is missing, otherwise keeps the day's name", () => {
+        const grouped = (name: string | null) =>
+            groupServiceRecordDaysByCaregiver({ assignments: [first], days: [row(101, 1, name)] })[0];
+        expect(grouped(null)).toMatchObject({ key: "assignment-a", employeeName: "첫 제공인력" });
+        expect(grouped("저장된 이름")).toMatchObject({ key: "assignment-a", employeeName: "저장된 이름" });
+    });
+
+    it("uses the unknown key only when no named assignment or employee covers the date", () => {
+        const days = [row(null, null, null, "2026-06-30"), row(null, null, null)];
+        expect(groupServiceRecordDaysByCaregiver({ assignments: [first], days })).toEqual([
+            { key: "employee:unknown:미확인 제공인력", assignmentId: null, scheduleId: null, employeeName: "미확인 제공인력", days: [days[0]] },
+            { key: "assignment-a", assignmentId: "assignment-a", scheduleId: 101, employeeName: "첫 제공인력", days: [days[1]] },
+        ]);
+    });
+
+    it("uses the matching employee or the first supplied assignment when no employee is known", () => {
+        const groups = groupServiceRecordDaysByCaregiver({
+            assignments: [first, second],
+            days: [row(null, 2, null), row(null, null, null)],
+        });
+        expect(groups.map(({ key }) => key)).toEqual(["assignment-b", "assignment-a"]);
+    });
+
+    it("does not use the date fallback for an unmatched writing schedule, but does for no schedule", () => {
+        const groups = groupServiceRecordDaysByCaregiver({
+            assignments: [first],
+            days: [row(999, 1, "기록 이름"), row(null, 1, "기록 이름")],
+        });
+        expect(groups[0]).toMatchObject({ key: "employee:1:기록 이름", assignmentId: null, scheduleId: 999 });
+        expect(groups[1]).toMatchObject({ key: "assignment-a", assignmentId: "assignment-a", scheduleId: 101 });
+    });
+
+    it("preserves nonadjacent runs of the same assignment", () => {
+        const groups = groupServiceRecordDaysByCaregiver({
+            assignments: [first, second],
+            days: [row(101, 1, null), row(102, 2, null), row(101, 1, null)],
+        });
+        expect(groups.map(({ key, days }) => [key, days.length])).toEqual([
+            ["assignment-a", 1], ["assignment-b", 1], ["assignment-a", 1],
+        ]);
+    });
+
+    it("uses the writing schedule even for backfilled days before its assignment range", () => {
+        const days = [row(102, 1, null), row(102, 1, null, "2026-07-16")];
+        const groups = groupServiceRecordDaysByCaregiver({
+            assignments: [first, assignment("assignment-b", 102, 1, "2026-07-16", "2026-07-30")],
+            days,
+        });
+        expect(groups).toEqual([
+            { key: "assignment-b", assignmentId: "assignment-b", scheduleId: 102, employeeName: "첫 제공인력", days },
+        ]);
     });
 });

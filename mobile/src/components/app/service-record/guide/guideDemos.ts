@@ -150,7 +150,7 @@ function head(crumb: string, progress = 3): string {
 const back = () => `<div class="${cls("m-back")}">이전</div>`;
 const title = (text: string, badge = "") => `<div class="${cls("m-title")}">${text}${badge ? `<span class="${cls("status")}">${badge}</span>` : ""}</div>`;
 const footer = (label = "다음", disabled = false, deletable = false) => `<div class="${cls("m-foot")}">${deletable ? `<div class="${cls("m-btn delete-outline")}" data-g="del">기록 삭제</div>` : ""}<div class="${cls(`m-btn ${disabled ? "off" : ""}`.trim())}" data-g="go">${label}</div></div>`;
-const modal = (): string => `<div class="${cls("m-modal")}"><div class="${cls("m-box")}"><h4></h4><p></p><div class="${cls("acts")}"><div class="${cls("m-btn cancel")}">취소</div><div class="${cls("m-btn")}" data-g="mok">확인</div></div></div></div><div class="${cls("toast")}"></div>`;
+const modal = (): string => `<div class="${cls("m-modal")}"><div class="${cls("m-box")}"><p class="${cls("m-question")}"></p><div class="${cls("acts")}"><div class="${cls("m-btn cancel")}">취소</div><div class="${cls("m-btn")}" data-g="mok">확인</div></div></div></div><div class="${cls("toast")}"></div>`;
 
 type CardState = "done" | "current" | "locked";
 function cardHTML(index: number, state: CardState): string {
@@ -291,8 +291,7 @@ async function toast(ctx: DemoCtx, text: string, ms = 1300) {
 
 async function confirmModal(ctx: DemoCtx) {
     const md = $(ctx.m, ".m-modal");
-    $(md, "h4").textContent = "제출하시겠어요?";
-    $(md, "p").textContent = "확인하면 4회차 기록이 제출됩니다.";
+    $(md, "p").textContent = "확인하면 4회차 기록이 제출됩니다. 제출하시겠어요?";
     ctx.m.dataset.overlay = "true";
     addClass(md, "on");
     await ctx.run.sleep(900);
@@ -501,8 +500,7 @@ const DEMOS: Record<DemoName, (ctx: DemoCtx) => Promise<void>> = {
         await spotOff(ctx);
         await tap(ctx, del);
         const md = $(ctx.m, ".m-modal");
-        $(md, "h4").textContent = "1회차 기록을 삭제할까요?";
-        $(md, "p").textContent = "기록과 고객 서명이 모두 삭제됩니다.";
+        $(md, "p").textContent = "기록과 고객 서명이 모두 삭제됩니다. 1회차 기록을 삭제할까요?";
         const ok = $(md, "#mok");
         ok.textContent = "삭제";
         addClass(ok, "destructive");

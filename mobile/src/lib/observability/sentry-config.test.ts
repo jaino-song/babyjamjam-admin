@@ -39,6 +39,27 @@ describe("mobile service-record Sentry scope", () => {
     ).toBe("/api/admin/service-records/client/[Filtered]");
   });
 
+  it.each([
+    [
+      "/api/admin/service-records/client/523/form-pages/2?caseId=123e4567-e89b-42d3-a456-426614174000",
+      "/api/admin/service-records/client/[Filtered]/form-pages/2",
+    ],
+    [
+      "/admin/service-records/client/523/form-pages/2?caseId=123e4567-e89b-42d3-a456-426614174000",
+      "/admin/service-records/client/[Filtered]/form-pages/2",
+    ],
+    [
+      "https://backend.example.com/admin/service-records/client/523/form-pages/2?caseId=123e4567-e89b-42d3-a456-426614174000",
+      "https://backend.example.com/admin/service-records/client/[Filtered]/form-pages/2",
+    ],
+  ])("redacts form page identifiers in %s", (input, expected) => {
+    const output = sanitizeSentryUrl(input);
+
+    expect(output).toBe(expected);
+    expect(output).not.toContain("523");
+    expect(output).not.toContain("123e4567-e89b-42d3-a456-426614174000");
+  });
+
   it("redacts the receipt-link token from URLs", () => {
     expect(sanitizeSentryUrl("/receipt/efr_SECRET")).toBe("/receipt/[Filtered]");
     expect(sanitizeSentryUrl("/api/receipt/efr_SECRET/status")).not.toContain("efr_SECRET");

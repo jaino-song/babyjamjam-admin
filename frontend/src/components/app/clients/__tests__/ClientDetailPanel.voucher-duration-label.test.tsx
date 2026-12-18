@@ -83,6 +83,76 @@ beforeEach(() => {
     throw new Error(`Unexpected mocked request: ${url}`);
   });
 });
+
+describe("ClientDetailPanel session cuts", () => {
+  const plainClient: Client = {
+    ...baseClient, type: null, voucherClient: false, duration: 18,
+    fullPrice: "900000", grant: "0", actualPrice: "900000",
+  };
+  const cutClient: Client = {
+    ...plainClient, originalDuration: 20,
+    originalFullPrice: "1000000", originalGrant: "0", originalActualPrice: "1000000",
+  };
+
+  const subtitle = () => document.querySelector('[data-slot="panel-subtitle"]')!;
+  const serviceValue = (label: string) => {
+    const card = document.querySelector<HTMLElement>(`[data-component="${prefix}_content_basic_grid_service-card"]`)!;
+    const row = within(card).getByText(label).closest('[data-source-component="InfoRow"]')!;
+    return row.querySelector('[data-component$="_value"]')!;
+  };
+  const expectChangedValue = (scope: Element, original: string, current: string) => {
+    const struck = scope.querySelector('[data-slot="original"]');
+    expect(struck?.textContent).toBe(`변경 전 ${original}`);
+    expect(struck).toHaveClass("text-v3-text-muted", "line-through");
+    expect(scope.querySelector('[data-slot="current"]')?.textContent).toBe(`변경 후 ${current}`);
+  };
+
+  it("shows changed days and amounts while leaving an unchanged zero grant plain", async () => {
+    render(panel(cutClient));
+    await waitFor(() => expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status).toBe("success"));
+
+    expect(subtitle()).toHaveTextContent("일반 ·");
+    expectChangedValue(subtitle(), "20일", "18일");
+    expectChangedValue(serviceValue("서비스 기간"), "20일", "18일");
+    expectChangedValue(serviceValue("총 서비스 금액"), "1,000,000원", "900,000원");
+    expect(serviceValue("정부지원금").textContent).toBe("0원");
+    expect(serviceValue("정부지원금").querySelector('[data-slot="original"]')).toBeNull();
+    expectChangedValue(serviceValue("본인부담금"), "1,000,000원", "900,000원");
+  });
+
+  it("keeps the voucher label on the original days and strikes all three changed amounts", async () => {
+    render(panel({
+      ...baseClient, type: "A통합1형", duration: 14, originalDuration: 15,
+      fullPrice: "2049600", originalFullPrice: "2196000",
+      grant: "1216133", originalGrant: "1303000",
+      actualPrice: "833467", originalActualPrice: "893000",
+    }));
+    await waitFor(() => expectChangedValue(serviceValue("서비스 기간"), "15일 (표준형)", "14일"));
+    expectChangedValue(serviceValue("총 서비스 금액"), "2,196,000원", "2,049,600원");
+    expectChangedValue(serviceValue("정부지원금"), "1,303,000원", "1,216,133원");
+    expectChangedValue(serviceValue("본인부담금"), "893,000원", "833,467원");
+  });
+
+  it("keeps the plain values for older responses without original fields", async () => {
+    const { container } = render(panel(plainClient));
+    await waitFor(() => expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status).toBe("success"));
+
+    expect(container.querySelector('[data-slot="original"]')).toBeNull();
+    expect(subtitle().textContent).toBe("일반 · 18일");
+    expect(serviceValue("서비스 기간").textContent).toBe("18일");
+    expect(serviceValue("총 서비스 금액").textContent).toBe("900,000원");
+    expect(serviceValue("정부지원금").textContent).toBe("0원");
+    expect(serviceValue("본인부담금").textContent).toBe("900,000원");
+  });
+
+  it("shows changed days and leaves a price with a null original plain", async () => {
+    render(panel({ ...cutClient, originalFullPrice: null }));
+    await waitFor(() => expect(queryClient.getQueryState(voucherQueryKeys.voucherYears)?.status).toBe("success"));
+
+    expectChangedValue(serviceValue("서비스 기간"), "20일", "18일");
+    expect(serviceValue("총 서비스 금액").textContent).toBe("900,000원");
+  });
+});
 afterEach(() => { cleanup(); queryClient.clear(); });
 
 describe("ClientDetailPanel actual service-card voucher duration", () => {

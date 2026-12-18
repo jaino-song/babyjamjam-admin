@@ -22,6 +22,10 @@
       "types": "./utils/business-days.d.ts",
       "require": "./utils/business-days.js"
     },
+    "./utils/dashboard-due-window": {
+      "types": "./utils/dashboard-due-window.d.ts",
+      "require": "./utils/dashboard-due-window.js"
+    },
     "./utils/holiday-calendar": {
       "types": "./utils/holiday-calendar.d.ts",
       "require": "./utils/holiday-calendar.js"

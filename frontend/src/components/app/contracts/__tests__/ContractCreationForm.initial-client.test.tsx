@@ -28,6 +28,7 @@ const mockUpdateClientMutateAsync = jest.fn().mockResolvedValue({});
 const mockDeleteClientMutateAsync = jest.fn().mockResolvedValue({});
 
 let mockClients: Client[] = [];
+let mockVoucherPrices: Array<{ duration: string; fullPrice: number; grant: number; actualPrice: number }> = [];
 const mockAreaTemplates = [
   {
     id: "area-template-namdonggu",
@@ -94,7 +95,7 @@ jest.mock("@/hooks/useEmployees", () => ({
 }));
 
 jest.mock("@/hooks", () => ({
-  useVoucherPriceInfos: () => ({ data: [], isLoading: false }),
+  useVoucherPriceInfos: (type: string) => ({ data: type === "A가1형" ? mockVoucherPrices : [], isLoading: false }),
   useVoucherYears: () => ({ data: [2026], isLoading: false }),
   useAreaTemplates: () => ({ data: mockAreaTemplates, isLoading: false }),
 }));
@@ -230,7 +231,24 @@ describe("ContractCreationForm — initialClient mode", () => {
     mockAuthenticate.mockResolvedValue({ success: true });
     mockGenerateDocument.mockResolvedValue({ document: { id: "tpl-1" }, user_data: {} });
     mockClients = [];
+    mockVoucherPrices = [];
     useFormStore.getState().resetAll();
+  });
+
+  it.each([
+    { duration: 18, options: ["5", "10", "15", "20", "18"] },
+    { duration: 10, options: ["5", "10", "15", "20"] },
+  ])("selects the stored $duration days and renders each duration once", async ({ duration, options }) => {
+    mockVoucherPrices = ["5", "10", "15", "20"].map((days) => ({
+      duration: days, fullPrice: 1000000, grant: 800000, actualPrice: 200000,
+    }));
+    const initialClient = { ...clientA, voucherClient: true, type: "A가1형", duration };
+    renderWithProviders(<ContractCreationForm initialClient={initialClient} activeStep={2} onClose={jest.fn()} />);
+
+    const select = (await screen.findByRole("option", { name: "5일" })).closest("select")!;
+    expect(select).toHaveValue(String(duration));
+    expect(select.selectedOptions[0]).toHaveTextContent(`${duration}일`);
+    expect(Array.from(select.options, (option) => option.value).filter(Boolean)).toEqual(options);
   });
 
   function renderQueueForm(supersedeDocumentId?: string) {
