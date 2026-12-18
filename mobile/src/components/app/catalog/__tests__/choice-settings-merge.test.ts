@@ -3,6 +3,7 @@ import { render } from "@testing-library/react";
 
 import { FormNativeSelect } from "@/components/app/ui/form-section";
 import { TWO_BUTTON_MODAL_SURFACE } from "@/components/app/ui/two-button-modal-look";
+import { InputField } from "@/components/app/v3/InputField";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -64,6 +65,10 @@ describe("mobile catalog choice settings and Tailwind merging", () => {
     [
       createElement(FormNativeSelect, { options: [{ value: "a", label: "A" }] }),
       "combobox", "--choice-field-disabled-bg", "disabled:bg-white",
+    ],
+    [
+      createElement(InputField, { title: "Input", message: "x", messageTone: "error", inputProps: {} }),
+      "textbox", "--choice-input-field-error-bg", "bg-white",
     ],
     [
       createElement(Select, null, createElement(SelectTrigger)),
