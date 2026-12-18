@@ -35,10 +35,6 @@ async function openComposer(page: Page, options: {
     waitForPrimary?: Promise<void>;
 } = {}) {
     await enableE2EAuth(page);
-    await page.context().addCookies([{
-        name: "selected_branch_id", value: "e2e-branch",
-        url: process.env.BASE_URL ?? "http://localhost:3000", sameSite: "Lax",
-    }]);
     const prepareRequests: unknown[] = [];
     const sendRequests: unknown[] = [];
     await page.route("**/api/**", async (route) => {
