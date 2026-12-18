@@ -13,7 +13,7 @@ const CLIENT = {
     serviceStatus: "active", startDate: "2026-07-01", endDate: "2026-07-31", dueDate: "2026-07-01",
 };
 
-test("downloads the same three form pages shown on the client service-record tab", async ({ page, baseURL }) => {
+test("downloads the same three form pages shown on the client service-record tab", async ({ page }) => {
     const pngs = [
         encodeTestPng(9, 13, (x, y) => [40 + x, 2 * y, 100]),
         encodeTestPng(9, 13, (x, y) => [5 * y, 130 + x, 10]),
@@ -25,9 +25,6 @@ test("downloads the same three form pages shown on the client service-record tab
     }
 
     await enableE2EAuth(page);
-    await page.context().addCookies([{
-        name: "selected_branch_id", value: "e2e-branch", url: baseURL ?? "http://localhost:3000", sameSite: "Lax",
-    }]);
     const requests: { n: number; caseId: string | null }[] = [];
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
