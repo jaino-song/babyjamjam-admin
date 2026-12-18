@@ -36,3 +36,48 @@
 .catalog-sample-body-card {
   inline-size: 320px;
 }
+
+.catalog-choices,
+.catalog-choice-row,
+.catalog-choice-facet,
+.catalog-choice-cells,
+.catalog-choice-cell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.catalog-choices {
+  gap: 24px;
+}
+
+.catalog-choice-row {
+  gap: 12px;
+}
+
+.catalog-choice-facet,
+.catalog-choice-cell {
+  gap: 8px;
+}
+
+.catalog-choice-cells {
+  gap: 16px;
+}
+
+.catalog-choice-cell {
+  border-block-start: 1px solid hsl(var(--v3-border));
+  background-color: hsl(var(--v3-bg));
+  padding-block: 8px;
+}
+
+.catalog-choice-options,
+.catalog-choice-surface {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 16px;
+  max-inline-size: 100%;
+}
+
+.catalog-choice-label {
+  overflow-wrap: anywhere;
+}

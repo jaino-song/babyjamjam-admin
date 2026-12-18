@@ -3422,7 +3422,8 @@
         "exports": [
           "catalogSampleComponent",
           "CatalogSection",
-          "CatalogSample"
+          "CatalogSample",
+          "defineCatalogSample"
         ],
         "note": "Catalog-only. Mobile development component inventory."
       },
@@ -3442,7 +3443,8 @@
         "import": "@/components/app/catalog/inventory/InventoryBadges",
         "file": "mobile/src/components/app/catalog/inventory/InventoryBadges.tsx",
         "exports": [
-          "InventoryBadges"
+          "InventoryBadges",
+          "renderBadgeSample"
         ],
         "note": "Catalog-only. Mobile development component inventory."
       },
@@ -3452,7 +3454,8 @@
         "import": "@/components/app/catalog/inventory/InventoryButtons",
         "file": "mobile/src/components/app/catalog/inventory/InventoryButtons.tsx",
         "exports": [
-          "InventoryButtons"
+          "InventoryButtons",
+          "renderButtonSample"
         ],
         "note": "Catalog-only. Mobile development component inventory."
       },
@@ -3462,7 +3465,8 @@
         "import": "@/components/app/catalog/inventory/InventoryCards",
         "file": "mobile/src/components/app/catalog/inventory/InventoryCards.tsx",
         "exports": [
-          "InventoryCards"
+          "InventoryCards",
+          "renderCardSample"
         ],
         "note": "Catalog-only. Mobile development component inventory."
       },
@@ -3472,7 +3476,8 @@
         "import": "@/components/app/catalog/inventory/InventoryInputs",
         "file": "mobile/src/components/app/catalog/inventory/InventoryInputs.tsx",
         "exports": [
-          "InventoryInputs"
+          "InventoryInputs",
+          "renderInputSample"
         ],
         "note": "Catalog-only. Mobile development component inventory."
       },
@@ -3485,6 +3490,56 @@
           "InventoryToasts"
         ],
         "note": "Catalog-only. Mobile development component inventory."
+      },
+      {
+        "name": "CatalogChoices",
+        "layer": "organism",
+        "import": "@/components/app/catalog/choices/CatalogChoices",
+        "file": "mobile/src/components/app/catalog/choices/CatalogChoices.tsx",
+        "exports": [
+          "CatalogChoices"
+        ],
+        "note": "Catalog-only. Mobile development component comparisons."
+      },
+      {
+        "name": "ChoiceCell",
+        "layer": "organism",
+        "import": "@/components/app/catalog/choices/ChoiceCell",
+        "file": "mobile/src/components/app/catalog/choices/ChoiceCell.tsx",
+        "exports": [
+          "ChoiceCell"
+        ],
+        "note": "Catalog-only. Mobile development component comparisons."
+      },
+      {
+        "name": "ChoiceRow",
+        "layer": "organism",
+        "import": "@/components/app/catalog/choices/ChoiceRow",
+        "file": "mobile/src/components/app/catalog/choices/ChoiceRow.tsx",
+        "exports": [
+          "ChoiceRow"
+        ],
+        "note": "Catalog-only. Mobile development component comparisons."
+      },
+      {
+        "name": "ChoiceSamples",
+        "layer": "organism",
+        "import": "@/components/app/catalog/choices/ChoiceSamples",
+        "file": "mobile/src/components/app/catalog/choices/ChoiceSamples.tsx",
+        "exports": [
+          "renderChoiceSamples"
+        ],
+        "note": "Catalog-only. Mobile development component comparisons."
+      },
+      {
+        "name": "PageChoiceSwitcher",
+        "layer": "organism",
+        "import": "@/components/app/catalog/choices/PageChoiceSwitcher",
+        "file": "mobile/src/components/app/catalog/choices/PageChoiceSwitcher.tsx",
+        "exports": [
+          "PageChoiceSwitcher"
+        ],
+        "note": "Catalog-only. Mobile development component comparisons."
       }
     ]
   }

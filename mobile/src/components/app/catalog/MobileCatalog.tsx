@@ -3,6 +3,7 @@
 import { CatalogReadout } from "./CatalogReadout";
 import { catalogCopy } from "./catalog-sample-content";
 import styles from "./catalog.module.css";
+import { CatalogChoices } from "./choices/CatalogChoices";
 import { InventoryBadges } from "./inventory/InventoryBadges";
 import { InventoryButtons } from "./inventory/InventoryButtons";
 import { InventoryCards } from "./inventory/InventoryCards";
@@ -19,6 +20,7 @@ export function MobileCatalog() {
       <div data-slot="catalog-scroll" className="min-h-0 flex-1 overflow-y-auto">
         <div data-slot="catalog-layout" className={styles["catalog-layout"]}>
           <CatalogReadout />
+          <CatalogChoices />
           <div
             id="catalog-inventory"
             data-component="mobile_catalog_page_inventory"
