@@ -196,9 +196,9 @@ describe("EmployeeAutocomplete", () => {
 
     const trigger = screen.getByRole("combobox", { name: "제공인력 1 성함" });
     expect(trigger).toHaveTextContent("홍길동");
-    expect(trigger).toHaveClass("h-[calc(38px*var(--glint-ui-scale,1))]");
-    expect(trigger).toHaveClass("rounded-[calc(12px*var(--glint-ui-scale,1))]");
-    expect(trigger).toHaveClass("border-[1.35px]");
+    expect(trigger).toHaveClass("h-[calc(var(--choice-field-height)*var(--glint-ui-scale,1))]");
+    expect(trigger).toHaveClass("rounded-[calc(var(--choice-field-radius)*var(--glint-ui-scale,1))]");
+    expect(trigger).toHaveClass("border-[length:var(--choice-field-border-width)]");
   });
 
   it("keeps manual typing disabled when an existing employee is selected", async () => {

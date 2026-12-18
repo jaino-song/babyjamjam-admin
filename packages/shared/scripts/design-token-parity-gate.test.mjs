@@ -103,6 +103,14 @@ test("rejects a new frontend-only :root token", () => {
   rejects(changed, 2, "--foo", frontendGlobals);
 });
 
+test("accepts a catalog choice declared only in frontend :root", () => {
+  const changed = withSource(frontendGlobals, (source) =>
+    source.replace(":root {", ":root {\n  --choice-x: 1px;"),
+  );
+  const errors = validateDesignTokens({ sources: changed });
+  assert.deepEqual(errors.filter((error) => error.startsWith("Check 2:")), []);
+});
+
 test("rejects a mobile-only :root token", () => {
   const changed = withSource(mobileGlobals, (source) =>
     source.replace(":root {", ":root {\n  --audit-mobile: 1px;"),

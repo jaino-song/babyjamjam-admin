@@ -5,26 +5,26 @@ import { cn } from "@/lib/utils";
 import { Spinner } from "@/components/ui/spinner";
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full border-2 border-transparent text-sm font-semibold cursor-pointer transition-all duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0 btn-press",
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full border-2 border-transparent text-sm font-(--choice-button-font-weight) cursor-pointer transition-all duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0 btn-press",
   {
     variants: {
       variant: {
         default:
-          "border-0 bg-[hsl(214,100%,34%)] text-white shadow-[0_4px_24px_hsla(214,50%,20%,0.06)] hover:-translate-y-[2px] hover:bg-[hsl(214,100%,30%)] hover:shadow-[0_12px_48px_hsla(214,50%,20%,0.12)]",
+          "border-0 bg-(--choice-button-primary-bg) text-(color:--choice-button-primary-fg) shadow-(--choice-button-primary-shadow) hover:translate-y-(--choice-button-primary-hover-lift) hover:bg-(--choice-button-primary-hover-bg) hover:shadow-(--choice-button-primary-hover-shadow)",
         positive:
-          "border-0 bg-[hsl(214,100%,34%)] text-white shadow-[0_4px_24px_hsla(214,50%,20%,0.06)] hover:-translate-y-[2px] hover:bg-[hsl(214,100%,30%)] hover:shadow-[0_12px_48px_hsla(214,50%,20%,0.12)]",
+          "border-0 bg-(--choice-button-primary-bg) text-(color:--choice-button-primary-fg) shadow-(--choice-button-primary-shadow) hover:translate-y-(--choice-button-primary-hover-lift) hover:bg-(--choice-button-primary-hover-bg) hover:shadow-(--choice-button-primary-hover-shadow)",
         destructive:
-          "bg-v3-burgundy text-white shadow-[0_4px_24px_hsla(348,40%,24%,0.08)] hover:-translate-y-[2px] hover:bg-[hsl(348,58%,34%)] hover:shadow-[0_12px_48px_hsla(348,40%,24%,0.16)]",
+          "bg-(--choice-button-destructive-bg) text-(color:--choice-button-destructive-fg) shadow-(--choice-button-destructive-shadow) hover:translate-y-(--choice-button-destructive-hover-lift) hover:bg-(--choice-button-destructive-hover-bg) hover:shadow-(--choice-button-destructive-hover-shadow)",
         negative:
-          "bg-v3-burgundy text-white shadow-[0_4px_24px_hsla(348,40%,24%,0.08)] hover:-translate-y-[2px] hover:bg-[hsl(348,58%,34%)] hover:shadow-[0_12px_48px_hsla(348,40%,24%,0.16)]",
+          "bg-(--choice-button-destructive-bg) text-(color:--choice-button-destructive-fg) shadow-(--choice-button-destructive-shadow) hover:translate-y-(--choice-button-destructive-hover-lift) hover:bg-(--choice-button-destructive-hover-bg) hover:shadow-(--choice-button-destructive-hover-shadow)",
         outline:
-          "border-v3-border bg-white text-v3-text-muted shadow-none hover:bg-v3-dim-white hover:text-v3-dark",
+          "border-[length:var(--choice-button-outline-border-width)] border-(color:--choice-button-outline-border-color) bg-(--choice-button-outline-bg) text-(color:--choice-button-outline-fg) shadow-(--choice-button-outline-shadow) hover:bg-(--choice-button-outline-hover-bg) hover:text-(color:--choice-button-outline-hover-fg)",
         neutral:
-          "border-v3-border bg-white text-v3-text-muted shadow-none hover:bg-v3-dim-white hover:text-v3-dark",
+          "border-[length:var(--choice-button-outline-border-width)] border-(color:--choice-button-outline-border-color) bg-(--choice-button-outline-bg) text-(color:--choice-button-outline-fg) shadow-(--choice-button-outline-shadow) hover:bg-(--choice-button-outline-hover-bg) hover:text-(color:--choice-button-outline-hover-fg)",
         secondary:
-          "bg-[hsl(214,80%,95%)] text-[hsl(214,100%,34%)] shadow-none hover:bg-[hsl(214,70%,90%)]",
+          "bg-(--choice-button-soft-bg) text-(color:--choice-button-soft-fg) shadow-(--choice-button-soft-shadow) hover:bg-(--choice-button-soft-hover-bg)",
         subtle:
-          "bg-[hsl(214,80%,95%)] text-[hsl(214,100%,34%)] shadow-none hover:bg-[hsl(214,70%,90%)]",
+          "bg-(--choice-button-soft-bg) text-(color:--choice-button-soft-fg) shadow-(--choice-button-soft-shadow) hover:bg-(--choice-button-soft-hover-bg)",
         "positive-outline":
           "border-[hsl(214,100%,34%)] bg-white text-[hsl(214,100%,34%)] shadow-none hover:bg-[hsl(214,80%,95%)]",
         "negative-outline":
@@ -37,10 +37,10 @@ const buttonVariants = cva(
           "bg-google text-google-foreground border border-border shadow-sm hover:bg-muted",
       },
       size: {
-        default: "h-[calc(40px*var(--glint-ui-scale,1))] px-4",
-        md: "h-[calc(40px*var(--glint-ui-scale,1))] px-6",
-        sm: "h-9 px-3 text-xs",
-        lg: "h-[calc(40px*var(--glint-ui-scale,1))] px-8 text-base",
+        default: "h-[calc(var(--choice-button-height)*var(--glint-ui-scale,1))] px-4",
+        md: "h-[calc(var(--choice-button-height)*var(--glint-ui-scale,1))] px-6",
+        sm: "h-[calc(var(--choice-button-sm-height)*var(--glint-ui-scale,1))] px-3 text-xs",
+        lg: "h-[calc(var(--choice-button-height)*var(--glint-ui-scale,1))] px-8 text-base",
         icon: "h-[calc(32px*var(--glint-ui-scale,1))] w-[calc(32px*var(--glint-ui-scale,1))] p-0 relative after:absolute after:left-1/2 after:top-1/2 after:h-[calc(44px*var(--glint-ui-touch-scale,1))] after:w-[calc(44px*var(--glint-ui-touch-scale,1))] after:-translate-x-1/2 after:-translate-y-1/2 after:content-['']",
       },
       width: {

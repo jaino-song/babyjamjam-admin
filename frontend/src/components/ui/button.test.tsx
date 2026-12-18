@@ -32,7 +32,7 @@ describe("Button sizing", () => {
     render(<Button size={size}>저장</Button>);
 
     expect(screen.getByRole("button", { name: "저장" })).toHaveClass(
-      "h-[calc(40px*var(--glint-ui-scale,1))]",
+      "h-[calc(var(--choice-button-height)*var(--glint-ui-scale,1))]",
       "rounded-full",
       padding,
       font,

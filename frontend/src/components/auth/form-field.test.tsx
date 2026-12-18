@@ -19,7 +19,7 @@ describe("FormField", () => {
   it.each([true, "true"] as const)("honours caller aria-invalid %s in the attribute and style", (invalid) => {
     render(<FormField label="이메일" aria-invalid={invalid} />);
     expect(screen.getByLabelText("이메일")).toHaveAttribute("aria-invalid", "true");
-    expect(screen.getByLabelText("이메일")).toHaveClass("border-destructive");
+    expect(screen.getByLabelText("이메일")).toHaveClass("border-(color:--choice-input-error-border-color)");
   });
 
   it("keeps default aria attributes when neither is passed", () => {

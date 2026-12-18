@@ -17,8 +17,8 @@ describe("FormCheckboxField", () => {
     const checkbox = screen.getByRole("checkbox", { name: "운영 중인 지점" });
 
     expect(field).toHaveClass(
-      "h-[calc(38px*var(--glint-ui-scale,1))]",
-      "min-h-[calc(38px*var(--glint-ui-scale,1))]",
+      "h-[calc(var(--choice-field-height)*var(--glint-ui-scale,1))]",
+      "min-h-[calc(var(--choice-field-min-height)*var(--glint-ui-scale,1))]",
     );
     expect(checkbox).toHaveAttribute("name", "isActive");
     expect(checkbox).toBeChecked();

@@ -489,7 +489,7 @@ describe("ServiceRecordAdminWizard 수정 이력 entry", () => {
         expect(actionBar).not.toHaveClass("flex-col");
         expect(actionBar).not.toHaveClass("flex-wrap");
         expect(headerEdit).toHaveClass("min-w-0", "flex-1");
-        expect(historyOpen).toHaveClass("min-w-0", "flex-1", "bg-[hsl(214,100%,34%)]");
+        expect(historyOpen).toHaveClass("min-w-0", "flex-1", "bg-(--choice-button-primary-bg)");
         expect(historyOpen).toHaveAttribute("data-variant", "positive");
         expect(headerEdit).toBeEnabled();
         expect(historyOpen).toBeEnabled();

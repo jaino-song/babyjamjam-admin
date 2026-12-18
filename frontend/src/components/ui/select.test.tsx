@@ -20,11 +20,11 @@ describe("Select Component", () => {
 
     const trigger = container.querySelector('[data-slot="select-trigger"]');
 
-    expect(trigger).toHaveClass("h-[calc(38px*var(--glint-ui-scale,1))]");
-    expect(trigger).toHaveClass("rounded-[calc(12px*var(--glint-ui-scale,1))]");
-    expect(trigger).toHaveClass("border-[1.35px]");
+    expect(trigger).toHaveClass("h-[calc(var(--choice-field-height)*var(--glint-ui-scale,1))]");
+    expect(trigger).toHaveClass("rounded-[calc(var(--choice-field-radius)*var(--glint-ui-scale,1))]");
+    expect(trigger).toHaveClass("border-[length:var(--choice-field-border-width)]");
     expect(trigger).toHaveClass("border-input");
-    expect(trigger).toHaveClass("text-[calc(12px*var(--glint-ui-text-scale,1))]");
+    expect(trigger).toHaveClass("text-[length:calc(var(--choice-field-text-size)*var(--glint-ui-text-scale,1))]");
     expect(trigger).toHaveClass("focus-visible:ring-[3px]");
   });
 
@@ -43,9 +43,9 @@ describe("Select Component", () => {
     const content = document.body.querySelector('[data-slot="select-content"]');
     const item = document.body.querySelector('[data-slot="select-item"]');
 
-    expect(content).toHaveClass("rounded-[calc(22px*var(--glint-ui-scale,1))]");
+    expect(content).toHaveClass("rounded-[calc(var(--choice-select-content-radius)*var(--glint-ui-scale,1))]");
     expect(content).toHaveClass("border-v3-border");
-    expect(item).toHaveClass("rounded-[calc(16px*var(--glint-ui-scale,1))]");
+    expect(item).toHaveClass("rounded-[calc(var(--choice-select-item-radius)*var(--glint-ui-scale,1))]");
     expect(item).toHaveClass("text-v3-dark");
   });
 });

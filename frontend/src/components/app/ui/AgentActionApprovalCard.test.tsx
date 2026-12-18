@@ -54,7 +54,7 @@ describe("AgentActionApprovalCard", () => {
         const card = screen.getByLabelText("처리된 작업 제안");
         expect(card).toHaveClass("border", "rounded-lg", "!shadow-sm", "border-border", "bg-card", "text-card-foreground");
         expect(card).not.toHaveClass("border-0");
-        expect(card).not.toHaveClass("rounded-[calc(16px*var(--glint-ui-scale,1))]");
+        expect(card).not.toHaveClass("rounded-[calc(var(--choice-card-radius)*var(--glint-ui-scale,1))]");
     });
 
     it("renders the contact node directly under the summary", () => {
@@ -149,13 +149,23 @@ describe("AgentActionApprovalCard", () => {
             expect(container.querySelector("table")).toBeNull();
             const withEmpty = render(<AgentActionApprovalCard {...baseProps} changes={{ id: 1 }} preview={undefined} />);
             expect(withEmpty.container.innerHTML).toBe(container.innerHTML);
-            // Expected markup captured from the BASE component (d73c8c490), not from this candidate.
-            // Substitute the locale expiry and the explicit override of the retained custom shadow utility only.
-            // Radius, border width and all other legacy markup remain exact.
+            // The captured markup stays exact after substituting the locale expiry,
+            // the Card shadow override, and the two shared Button class changes.
             const expiry = new Date(baseProps.expiresAt).toLocaleString();
             const baseMarkup = readFileSync(join(__dirname, "AgentActionApprovalCard.legacy.fixture.html"), "utf-8")
                 .replace("{{EXPIRY}}", expiry)
-                .replace('class="rounded-lg border shadow-sm ', 'class="shadow-v3 rounded-lg border !shadow-sm ');
+                .replace('class="rounded-lg border shadow-sm ', 'class="shadow-v3 rounded-lg border !shadow-sm ')
+                .replace("rounded-full border-2 font-semibold ", "rounded-full font-semibold ")
+                .replaceAll("font-semibold cursor-pointer transition-all", "font-(--choice-button-font-weight) cursor-pointer transition-all")
+                .replaceAll(" h-9 px-3 text-xs", " h-[calc(var(--choice-button-sm-height)*var(--glint-ui-scale,1))] px-3 text-xs")
+                .replace(
+                    "bg-[hsl(214,100%,34%)] text-white shadow-[0_4px_24px_hsla(214,50%,20%,0.06)] hover:-translate-y-[2px] hover:bg-[hsl(214,100%,30%)] hover:shadow-[0_12px_48px_hsla(214,50%,20%,0.12)]",
+                    "bg-(--choice-button-primary-bg) text-(color:--choice-button-primary-fg) shadow-(--choice-button-primary-shadow) hover:translate-y-(--choice-button-primary-hover-lift) hover:bg-(--choice-button-primary-hover-bg) hover:shadow-(--choice-button-primary-hover-shadow)",
+                )
+                .replace(
+                    "border-v3-border bg-white text-v3-text-muted shadow-none hover:bg-v3-dim-white hover:text-v3-dark",
+                    "border-[length:var(--choice-button-outline-border-width)] border-(color:--choice-button-outline-border-color) bg-(--choice-button-outline-bg) text-(color:--choice-button-outline-fg) shadow-(--choice-button-outline-shadow) hover:bg-(--choice-button-outline-hover-bg) hover:text-(color:--choice-button-outline-hover-fg)",
+                );
             expect(container.innerHTML).toBe(baseMarkup);
         });
     });

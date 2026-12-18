@@ -137,7 +137,7 @@ describe('ContentPaper', () => {
       render(<ContentPaper>Content</ContentPaper>);
       const paper = screen.getByTestId('ContentPaper');
 
-      expect(paper).toHaveClass('rounded-[calc(16px*var(--glint-ui-scale,1))]');
+      expect(paper).toHaveClass('rounded-[calc(var(--choice-card-radius)*var(--glint-ui-scale,1))]');
     });
 
     it('applies custom className', () => {

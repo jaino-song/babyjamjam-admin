@@ -57,6 +57,7 @@ export const APP_DIVERGENCE_ALLOWLIST = [
   { name: "--animate-spin-slow", reason: "Desktop-only animation." },
   { name: "--animate-v3-float", reason: "Desktop-only animation." },
   { name: "--glint-ui-*", reason: "Desktop-only Glint UI scaling tokens." },
+  { name: "--choice-*", reason: "Phase 3 catalog choice; stage 2 removes" },
 ];
 
 export const UNDEFINED_VAR_ALLOWLIST = [

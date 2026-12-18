@@ -291,8 +291,8 @@ describe("TwoButtonModal", () => {
     render(<TwoButtonModal {...choiceProps} onOpenChange={jest.fn()} onApprove={jest.fn()} />);
 
     const left = screen.getByRole("button", { name: choiceProps.cancelLabel });
-    expect(left).toHaveClass("text-v3-text-secondary", "bg-white", "hover:text-v3-dark");
-    expect(left).not.toHaveClass("text-v3-text-muted");
+    expect(left).toHaveClass("text-v3-text-secondary", "bg-(--choice-button-outline-bg)", "hover:text-(color:--choice-button-outline-hover-fg)");
+    expect(left).not.toHaveClass("text-(color:--choice-button-outline-fg)");
   });
 
   it("a disabled left choice keeps the secondary colour and the disabled dimming", () => {
@@ -310,13 +310,13 @@ describe("TwoButtonModal", () => {
     const { rerender } = render(<TwoButtonModal {...choiceProps} {...actions} approvalVariant="positive" />);
 
     const positive = screen.getByRole("button", { name: choiceProps.approvalLabel });
-    expect(positive).toHaveClass("bg-[hsl(214,100%,34%)]");
+    expect(positive).toHaveClass("bg-(--choice-button-primary-bg)");
     expect(positive).not.toHaveClass("text-v3-text-secondary");
 
     rerender(<TwoButtonModal {...choiceProps} {...actions} approvalVariant="destructive" />);
 
     const destructive = screen.getByRole("button", { name: choiceProps.approvalLabel });
-    expect(destructive).toHaveClass("bg-v3-burgundy");
+    expect(destructive).toHaveClass("bg-(--choice-button-destructive-bg)");
     expect(destructive).not.toHaveClass("text-v3-text-secondary");
   });
 });

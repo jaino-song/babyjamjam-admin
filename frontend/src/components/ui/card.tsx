@@ -15,12 +15,12 @@ const CARD_TITLE_SOURCE_COMPONENT = "CardTitle"
 const CARD_CONTENT_SOURCE_COMPONENT = "CardContent"
 
 const cardVariants = cva(
-  "rounded-[calc(16px*var(--glint-ui-scale,1))] border-0 bg-white text-card-foreground shadow-v3",
+  "rounded-[calc(var(--choice-card-radius)*var(--glint-ui-scale,1))] border-0 bg-white text-card-foreground shadow-v3",
   {
     variants: {
       variant: {
         default: "",
-        v3: "rounded-[calc(16px*var(--glint-ui-scale,1))] border-0 bg-white shadow-v3",
+        v3: "rounded-[calc(var(--choice-card-radius)*var(--glint-ui-scale,1))] border-0 bg-white shadow-v3",
       },
     },
     defaultVariants: {

@@ -71,12 +71,12 @@ it.each([
   expect(button).toHaveClass("rounded-full");
   expect(button).not.toHaveClass("rounded-2xl");
   if (_page === "register") expect(button).toHaveClass("h-10");
-  else expect(button).toHaveClass("h-[calc(40px*var(--glint-ui-scale,1))]");
+  else expect(button).toHaveClass("h-[calc(var(--choice-button-height)*var(--glint-ui-scale,1))]");
 });
 
 it("keeps the narrow login OAuth action pill shaped at 40px", () => {
   render(<LoginPageMobile />);
   const button = screen.getByRole("button", { name: /카카오/ });
-  expect(button).toHaveClass("rounded-full", "h-[calc(40px*var(--glint-ui-scale,1))]");
+  expect(button).toHaveClass("rounded-full", "h-[calc(var(--choice-button-height)*var(--glint-ui-scale,1))]");
   expect(button).not.toHaveClass("rounded-2xl");
 });

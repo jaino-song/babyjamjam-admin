@@ -63,7 +63,7 @@ describe("FormChip selection frame", () => {
   it("keeps the text input's independent border and focus treatment", () => {
     render(<FormTextInput aria-label="이름" />);
     const input = screen.getByRole("textbox", { name: "이름" });
-    expect(input).toHaveClass("border-[1.35px]", "border-input", "focus-visible:ring-inset");
+    expect(input).toHaveClass("border-[length:var(--choice-form-field-border-width)]", "border-input", "focus-visible:ring-inset");
     expect(input).not.toHaveClass("border-2", "border-v3-selectable-border", "hover:border-v3-selectable-border");
     expect(input).not.toHaveAttribute("data-selected");
   });

@@ -64,8 +64,8 @@ export const StatMini = React.forwardRef<HTMLButtonElement | HTMLDivElement, Sta
     const isResponsiveSquare = density === "responsive-square";
     const rootClassName = cn(
       isResponsiveSquare
-        ? "flex h-auto min-h-[calc(96px*var(--glint-ui-scale,1))] aspect-square w-[calc(96px*var(--glint-ui-scale,1))] items-center justify-center whitespace-normal rounded-[calc(20px*var(--glint-ui-scale,1))] border-0 bg-white p-[calc(12px*var(--glint-ui-scale,1))] text-center shadow-v3 min-[961px]:min-h-[calc(85px*var(--glint-ui-scale,1))] min-[961px]:aspect-auto min-[961px]:w-[calc(176px*var(--glint-ui-scale,1))] min-[961px]:justify-start min-[961px]:gap-[calc(16px*var(--glint-ui-scale,1))] min-[961px]:p-[calc(16px*var(--glint-ui-scale,1))] min-[961px]:text-left"
-        : "flex h-auto min-h-[calc(85px*var(--glint-ui-scale,1))] w-[calc(176px*var(--glint-ui-scale,1))] items-center justify-start gap-[calc(16px*var(--glint-ui-scale,1))] whitespace-normal rounded-[calc(20px*var(--glint-ui-scale,1))] border-0 bg-white p-[calc(16px*var(--glint-ui-scale,1))] shadow-v3",
+        ? "flex h-auto min-h-[calc(96px*var(--glint-ui-scale,1))] aspect-square w-[calc(96px*var(--glint-ui-scale,1))] items-center justify-center whitespace-normal rounded-[calc(var(--choice-stat-mini-radius)*var(--glint-ui-scale,1))] border-0 bg-white p-[calc(12px*var(--glint-ui-scale,1))] text-center shadow-v3 min-[961px]:min-h-[calc(85px*var(--glint-ui-scale,1))] min-[961px]:aspect-auto min-[961px]:w-[calc(176px*var(--glint-ui-scale,1))] min-[961px]:justify-start min-[961px]:gap-[calc(16px*var(--glint-ui-scale,1))] min-[961px]:p-[calc(16px*var(--glint-ui-scale,1))] min-[961px]:text-left"
+        : "flex h-auto min-h-[calc(85px*var(--glint-ui-scale,1))] w-[calc(176px*var(--glint-ui-scale,1))] items-center justify-start gap-[calc(16px*var(--glint-ui-scale,1))] whitespace-normal rounded-[calc(var(--choice-stat-mini-radius)*var(--glint-ui-scale,1))] border-0 bg-white p-[calc(16px*var(--glint-ui-scale,1))] shadow-v3",
       // Component-level animation so stats behave identically across pages.
       "animate-v3-pop-up",
       marker && "relative",

@@ -52,7 +52,7 @@ export function SurfaceCard({
       data-component={componentSlots.card}
       sourceComponent={SOURCE_COMPONENT}
       animated={animated}
-      className={cn("rounded-[calc(16px*var(--glint-ui-scale,1))]", className)}
+      className={cn("rounded-[calc(var(--choice-surface-card-radius)*var(--glint-ui-scale,1))]", className)}
     >
       <AuthPanelHeader
         title={title}
