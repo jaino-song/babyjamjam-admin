@@ -5,13 +5,6 @@ const SERVICE_RECORD_URL = "https://mobile.test/service-record/efl_reset";
 
 test("resets the service-record link without resending a message and shows the URL", async ({ page }) => {
     await enableE2EAuth(page);
-    await page.context().addCookies([{
-        name: "selected_branch_id", value: "e2e-branch",
-        url: process.env.BASE_URL ?? "http://localhost:3000", sameSite: "Lax",
-    }]);
-    await page.addInitScript(() => {
-        document.cookie = "selected_branch_id=e2e-branch; path=/; SameSite=Lax";
-    });
     let resetRequestCount = 0;
     let sendRequestCount = 0;
     const pageErrors: string[] = [];
