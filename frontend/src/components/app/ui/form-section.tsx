@@ -11,7 +11,7 @@ import { AppContentCard } from "@/components/ui/app-surface";
 import { SelectableItemFrame } from "@/components/ui/selectable-item";
 
 export const APP_FORM_CONTROL_CLASS_NAME =
-  "flex h-[calc(var(--choice-field-height)*var(--glint-ui-scale,1))] min-h-[calc(var(--choice-field-min-height)*var(--glint-ui-scale,1))] w-full rounded-[calc(var(--choice-field-radius)*var(--glint-ui-scale,1))] border-[length:var(--choice-form-field-border-width)] border-input bg-white px-[calc(14px*var(--glint-ui-scale,1))] py-[calc(8px*var(--glint-ui-scale,1))] text-[length:calc(var(--choice-form-field-text-size)*var(--glint-ui-text-scale,1))] font-(family-name:--choice-field-font-family) font-medium text-v3-dark shadow-none outline-none transition-all focus-visible:border-v3-primary focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-v3-primary/10 disabled:cursor-not-allowed disabled:opacity-(--choice-form-field-disabled-opacity)";
+  "flex h-[calc(var(--choice-field-height)*var(--glint-ui-scale,1))] min-h-[calc(var(--choice-field-min-height)*var(--glint-ui-scale,1))] w-full rounded-[calc(var(--choice-field-radius)*var(--glint-ui-scale,1))] border-[length:var(--choice-form-field-border-width)] border-input bg-white px-[calc(14px*var(--glint-ui-scale,1))] py-[calc(8px*var(--glint-ui-scale,1))] text-[length:calc(var(--choice-form-field-text-size)*var(--glint-ui-text-scale,1))] font-[Pretendard] font-medium text-v3-dark shadow-none outline-none transition-all focus-visible:border-v3-primary focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-v3-primary/10 disabled:cursor-not-allowed disabled:opacity-(--choice-form-field-disabled-opacity)";
 
 const FORM_SECTION_SOURCE_COMPONENT = "FormSection";
 const FORM_GRID_SOURCE_COMPONENT = "FormGrid";
@@ -326,7 +326,7 @@ function FormNativeSelect({
       <select
         data-component={selectDataComponent ?? sub("select")}
         className={cn(
-          "box-border h-[calc(var(--choice-field-height)*var(--glint-ui-scale,1))] min-h-[calc(var(--choice-field-min-height)*var(--glint-ui-scale,1))] w-full appearance-none rounded-[calc(var(--choice-field-radius)*var(--glint-ui-scale,1))] border-[length:var(--choice-field-border-width)] border-input bg-white px-[calc(14px*var(--glint-ui-scale,1))] pr-[calc(44px*var(--glint-ui-scale,1))] text-[length:calc(var(--choice-form-field-text-size)*var(--glint-ui-text-scale,1))] font-(family-name:--choice-field-font-family) font-medium leading-[1.2] text-v3-dark outline-none focus:border-v3-primary focus:ring-[3px] focus:ring-inset focus:ring-v3-primary/10 disabled:cursor-not-allowed disabled:opacity-(--choice-form-field-disabled-opacity)",
+          "box-border h-[calc(var(--choice-field-height)*var(--glint-ui-scale,1))] min-h-[calc(var(--choice-field-min-height)*var(--glint-ui-scale,1))] w-full appearance-none rounded-[calc(var(--choice-field-radius)*var(--glint-ui-scale,1))] border-[length:var(--choice-field-border-width)] border-input bg-white px-[calc(14px*var(--glint-ui-scale,1))] pr-[calc(44px*var(--glint-ui-scale,1))] text-[length:calc(var(--choice-form-field-text-size)*var(--glint-ui-text-scale,1))] font-[Pretendard] font-medium leading-[1.2] text-v3-dark outline-none focus:border-v3-primary focus:ring-[3px] focus:ring-inset focus:ring-v3-primary/10 disabled:cursor-not-allowed disabled:opacity-(--choice-form-field-disabled-opacity)",
           value === "" && "text-v3-text-muted/45 font-normal",
           className,
         )}

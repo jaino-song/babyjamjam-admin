@@ -1,12 +1,14 @@
 import { createElement, type ComponentProps } from "react";
-import { render } from "@testing-library/react";
+import { cleanup, render } from "@testing-library/react/pure";
 
+import { FormNativeSelect, FormTextInput } from "@/components/app/ui/form-section";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CardShell } from "@/components/ui/card-shell";
 import { Input, V3_INPUT_CONTROL_CLASS_NAME } from "@/components/ui/input";
 import { Select, SelectTrigger } from "@/components/ui/select";
 import { SurfaceCard } from "@/components/ui/surface-card";
+import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
 function choiceClass(classes: string, setting: string) {
@@ -19,11 +21,38 @@ const badgeVariants = [
 ] as const satisfies readonly ComponentProps<typeof Badge>["variant"][];
 
 describe("desktop catalog choice settings and Tailwind merging", () => {
+  afterEach(() => {
+    const choiceSettingPrefix = "--choice";
+    try {
+      expect(document.body.querySelector(`[class*="family-name:${choiceSettingPrefix}"]`)).toBeNull();
+    } finally {
+      cleanup();
+    }
+  });
+
+  // Today's rendered font classes, measured at af73b173b with the real cn().
+  it.each([
+    ["SelectTrigger", createElement(Select, null, createElement(SelectTrigger)), "combobox", ["font-normal"]],
+    ["Input v3", createElement(Input, { variant: "v3" }), "textbox", ["font-[Pretendard]"]],
+    ["Input v3-pill", createElement(Input, { variant: "v3-pill" }), "textbox", ["font-[Pretendard]"]],
+    ["Textarea", createElement(Textarea), "textbox", ["font-[Pretendard]"]],
+    ["FormTextInput", createElement(FormTextInput), "textbox", ["font-medium"]],
+    [
+      "FormNativeSelect",
+      createElement(FormNativeSelect, { options: [{ value: "a", label: "A" }] }),
+      "combobox",
+      ["font-medium"],
+    ],
+  ] as const)("preserves the baseline font classes for %s", (_field, element, role, expected) => {
+    const { getByRole } = render(element);
+    const fontClasses = Array.from(getByRole(role).classList).filter((className) => className.startsWith("font-"));
+    expect(fontClasses).toEqual(expected);
+  });
+
   it.each([
     ["radius", "--choice-field-radius", "rounded-xl"],
     ["height", "--choice-field-height", "h-8"],
     ["min height", "--choice-field-min-height", "min-h-0"],
-    ["font family", "--choice-field-font-family", "font-sans"],
   ])("lets a caller override the field's %s", (_family, setting, override) => {
     const existing = choiceClass(V3_INPUT_CONTROL_CLASS_NAME, setting);
     expect(existing).toBeDefined();

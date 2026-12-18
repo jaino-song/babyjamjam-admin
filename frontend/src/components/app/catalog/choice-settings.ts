@@ -109,5 +109,4 @@ export const CHOICE_SETTINGS: readonly ChoiceSetting[] = [
   { name: "--choice-button-outline-border-width", row: "C10", today: "2px", consumers: [buttonFile] },
   { name: "--choice-checkbox-radius", row: "C11", today: "calc(0.5rem - 4px)", consumers: [checkboxFile] },
   { name: "--choice-modal-radius", row: "C12", today: "28px", consumers: [appSurfaceFile] },
-  { name: "--choice-field-font-family", row: "C15", today: "Pretendard", consumers: [inputFile, textareaFile, formSectionFile] },
 ];
