@@ -1,9 +1,11 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
+import { toast } from "@/hooks/use-toast";
 import { MobileCatalog } from "../MobileCatalog";
 import { catalogCopy } from "../catalog-sample-content";
 import { INVENTORY_SAMPLE_IDS } from "../inventory/inventory-checklist";
 
 jest.mock("../CatalogReadout", () => ({ CatalogReadout: () => null }));
+jest.mock("@/hooks/use-toast", () => ({ toast: jest.fn() }));
 
 const importsByException: Record<string, string> = {
   "app-ui-form-native-select": "@/components/app/ui/form-section",
@@ -67,6 +69,26 @@ it("marks only enabled overlay triggers and keeps overlays closed at rest", () =
   expect(document.querySelector('[role="dialog"], [role="listbox"], [role="menu"]')).toBeNull();
   expect(container.querySelectorAll('[data-catalog-sample^="toast/"] button[data-catalog-toast]').length)
     .toBe(container.querySelectorAll('[data-catalog-sample^="toast/"]').length);
+});
+
+it("uses the default toast duration and omits the title for description-only samples", () => {
+  const toastMock = jest.mocked(toast);
+  const { container } = render(<MobileCatalog />);
+  const samples = container.querySelectorAll<HTMLElement>('[data-catalog-sample^="toast/"]');
+
+  for (const [index, sample] of [...samples].entries()) {
+    const trigger = within(sample).getByRole("button", { name: catalogCopy.toastButton });
+    expect(trigger).toHaveAttribute("data-catalog-toast");
+    fireEvent.click(trigger);
+    expect(toastMock).toHaveBeenCalledTimes(index + 1);
+
+    const [options] = toastMock.mock.calls[index];
+    expect(options).not.toHaveProperty("duration");
+    if (sample.dataset.catalogSample?.endsWith("/description-only")) {
+      expect(options).toHaveProperty("description", expect.any(String));
+      expect(options).not.toHaveProperty("title");
+    }
+  }
 });
 
 

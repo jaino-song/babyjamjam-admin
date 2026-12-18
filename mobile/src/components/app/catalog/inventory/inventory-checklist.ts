@@ -197,7 +197,7 @@ export const INVENTORY_SAMPLE_IDS: readonly string[] = [
   "input/ui-input/v3-pill/-/filled", // input.tsx:17, :43 props
   "input/ui-input/v3-pill/-/disabled", // input.tsx:17, :8 disabled
   "input/ui-input/v3-pill/-/error", // input.tsx:17, :40 error
-  "input/v3-input/-/-/empty", // v3/Input.tsx:7; ui/input.tsx:8 placeholder
+  "input/v3-input/-/-/empty", // v3/Input.tsx:7; ui/input.tsx:15 placeholder
   "input/v3-input/-/-/filled", // v3/Input.tsx:7; ui/input.tsx:43 props
   "input/v3-input/-/-/disabled", // v3/Input.tsx:7; ui/input.tsx:15 disabled
   "input/v3-input/-/-/error", // v3/Input.tsx:7; ui/input.tsx:40 error
@@ -232,7 +232,7 @@ export const INVENTORY_SAMPLE_IDS: readonly string[] = [
   "input/ui-switch/-/-/checked.disabled", // switch.tsx:19, :27 checked.disabled
 
   "card/ui-card/default/-/rest", // card.tsx:7, :11, :29, :32
-  "card/ui-card/v3/-/rest", // card.tsx:12, :33–34
+  "card/ui-card/v3/-/rest", // card.tsx:12, :33
   "card/v3-info-card/-/-/rest", // v3/InfoCard.tsx:21, :25
   "card/redesign-list-card/-/-/rest", // primitives.tsx:704–709, :716
   "card/redesign-list-card/-/-/action-loading", // primitives.tsx:726; ListCardHeader.tsx:40–46
@@ -460,10 +460,13 @@ export const INVENTORY_SAMPLE_IDS: readonly string[] = [
   "overlay/app-ui-mobile-two-button-modal/-/-/rest", // MobileTwoButtonModal.tsx:88–101 controlled portal
   "toast/ui-toaster/default/-/title-only", // toaster.tsx:34, :122–129 optional description
   "toast/ui-toaster/default/-/with-description", // toaster.tsx:34, :127–129 description
+  "toast/ui-toaster/default/-/description-only", // toaster.tsx:34, :122 optional title, :127–131 description
   "toast/ui-toaster/success/-/title-only", // toaster.tsx:35, :122–129 optional description
   "toast/ui-toaster/success/-/with-description", // toaster.tsx:35, :127–129 description
+  "toast/ui-toaster/success/-/description-only", // toaster.tsx:35, :122 optional title, :127–131 description
   "toast/ui-toaster/destructive/-/title-only", // toaster.tsx:36, :122–129 optional description
   "toast/ui-toaster/destructive/-/with-description", // toaster.tsx:36, :127–129 description
+  "toast/ui-toaster/destructive/-/description-only", // toaster.tsx:36, :122 optional title, :127–131 description
   "toast/ui-toaster/default/-/long-title", // toaster.tsx:121–125 title wrapping
   "toast/ui-toaster/success/-/with-action", // toaster.tsx:35, :49–67, :133–135 action
 ];

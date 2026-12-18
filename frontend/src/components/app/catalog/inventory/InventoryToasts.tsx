@@ -9,10 +9,13 @@ import { catalogCopy as copy } from "../catalog-sample-content";
 const toastSamples = [
   { variant: "default", state: "title-only", title: copy.toastTitle },
   { variant: "default", state: "with-description", title: copy.toastTitle, description: copy.toastDescription },
+  { variant: "default", state: "description-only", description: copy.toastDescription },
   { variant: "success", state: "title-only", title: copy.toastSuccess },
   { variant: "success", state: "with-description", title: copy.toastSuccess, description: copy.toastDescription },
+  { variant: "success", state: "description-only", description: copy.toastDescription },
   { variant: "destructive", state: "title-only", title: copy.toastError },
   { variant: "destructive", state: "with-description", title: copy.toastError, description: copy.toastErrorDescription },
+  { variant: "destructive", state: "description-only", description: copy.toastErrorDescription },
   { variant: "default", state: "long-title", title: copy.toastLongTitle },
 ] as const;
 
