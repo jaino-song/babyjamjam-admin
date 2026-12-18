@@ -12,6 +12,7 @@ RUN apt-get update \
 WORKDIR /app
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY patches patches
 COPY backend/package.json backend/package.json
 # The backend consumes this vendored package through a file: dependency. Copy
 # its declarations and runtime files before pnpm resolves the dependency.
